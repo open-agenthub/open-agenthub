@@ -1,5 +1,6 @@
 <script setup>
 import ComposerIconButton from './ComposerIconButton.vue'
+import ComposerSendButton from './ComposerSendButton.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, getSharedTranscript, sharedTerminalUrl, terminalUrl } from '../../api.js'
 import { limitHandshake } from '../../lib/handshake.js'
@@ -21,6 +22,15 @@ const scroller = ref(null)
 const text = ref(sessionDrafts.get(props.session.id) || '')
 const fileInput = ref(null)
 const composerInput = ref(null)
+// The box grows with what is typed, up to its cap, and shrinks back once sent (#665): a fixed
+// three-line box took that height from the conversation even while empty.
+function fitInput() {
+  const el = composerInput.value
+  if (!el) return
+  el.style.height = 'auto'
+  if (el.scrollHeight) el.style.height = `${Math.min(el.scrollHeight, 180)}px`
+}
+watch(text, () => { void nextTick(fitInput) })
 const dictating = ref(false)
 function appendSpeech(words) {
   text.value += (/\S$/.test(text.value) ? ' ' : '') + words
@@ -366,9 +376,11 @@ onBeforeUnmount(() => {
     <div v-if="canSend" class="composer message-composer" @dragover.prevent @drop.prevent="dropFiles">
       <ChatAttachments v-if="attachmentItems.length" :items="attachmentItems"
         :retry="attachmentQueue.retry" :remove="attachmentQueue.remove" />
+      <textarea ref="composerInput" v-model="text" :disabled="!canSend" data-chat-input rows="1" aria-label="Message the agent" placeholder="Message the agent — paste, drop, or attach files"
+        @paste="pasteFiles" @keydown="composerKey"></textarea>
+      <!-- One row of the shared controls (#665), as in the terminal session's composer: Stop and
+           Send are marks named by their aria-label and title. -->
       <div class="composer-row">
-        <textarea ref="composerInput" v-model="text" :disabled="!canSend" data-chat-input rows="3" aria-label="Message the agent" placeholder="Message the agent — paste, drop, or attach files"
-          @paste="pasteFiles" @keydown="composerKey"></textarea>
         <input v-if="canAttach" ref="fileInput" class="file-input" type="file" multiple
           @change="addFiles($event.target.files); $event.target.value = ''">
         <ComposerIconButton v-if="canAttach" class="attach" data-chat-attach aria-label="Attach files" title="Attach files"
@@ -376,8 +388,11 @@ onBeforeUnmount(() => {
         <VoiceInput v-if="!sharedToken && !pendingTurn && ['hub', 'browser'].includes(dictation)"
           :key="session.id + ':' + dictation" :mode="dictation"
           @busy="dictating = $event" @transcript="appendSpeech" />
-        <button v-if="busy && canSend" class="stop" data-chat-stop @click="interrupt">◼ Stop</button>
-        <button class="primary" data-chat-send :disabled="!canSubmit" @click="submit">Send</button>
+        <span class="row-gap"></span>
+        <button v-if="busy && canSend" type="button" class="stop" data-chat-stop aria-label="Stop the agent" title="Stop the agent" @click="interrupt">
+          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor" /></svg>
+        </button>
+        <ComposerSendButton type="button" data-chat-send aria-label="Send" title="Send" :disabled="!canSubmit" @click="submit" />
       </div>
       <div class="composer-footer"><span>{{ session.agent || 'Agent' }} · {{ connectionStatus }}</span><span>Enter to send · Shift+Enter for newline</span></div>
       <p v-if="deliveryError" class="delivery-error" role="alert">{{ deliveryError }}</p>
@@ -402,20 +417,27 @@ onBeforeUnmount(() => {
 .note { align-self: center; color: var(--muted-3); font-size: 12px; }
 .note.err { align-self: stretch; color: var(--danger); }
 .note.err pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12px/1.5 var(--mono); }
-.composer button:not(.composer-icon) { align-self: center; padding: 6px 10px; font-size: 12px; white-space: nowrap; }
-.composer .stop { color: var(--danger); border-color: var(--border-3); }
+.composer button:not(.composer-icon) { padding: 0 10px; font-size: 12px; white-space: nowrap; }
+.composer .stop { display: inline-flex; align-items: center; justify-content: center; padding: 0; color: var(--danger); border-color: var(--border-3); }
 .composer .attach:hover { color: var(--accent); }
 .file-input { display: none; }
-.composer { display: flex; flex-direction: column; flex-shrink: 0; gap: 9px; width: calc(100% - 64px); max-width: 840px; align-self: center; box-sizing: border-box; padding: 14px; margin: 8px 0 12px; border: 1px solid var(--border-2); border-radius: 18px; background: var(--panel); box-shadow: 0 6px 24px var(--shadow-sm); }
+.composer { display: flex; flex-direction: column; flex-shrink: 0; gap: 4px; width: calc(100% - 64px); max-width: 840px; align-self: center; box-sizing: border-box; padding: 8px 10px 6px; margin: 6px 0 10px; border: 1px solid var(--border-2); border-radius: 18px; background: var(--panel); box-shadow: 0 6px 24px var(--shadow-sm); }
 .composer:focus-within { border-color: var(--accent); }
-.composer-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
-.composer textarea { min-width: 0; min-height: 72px; max-height: 180px; resize: vertical; font: 14px/1.6 var(--ui); flex: 1 1 100%; order: -1; border: 0; padding: 0; background: transparent; box-shadow: none; }
-.composer .attach { margin-right: auto; }
+/* The shared gap (#665): a touch control's hit area reaches into half of it on each side, and
+   above the row by (hit - drawn) / 2, which the margin keeps off the text field. */
+.composer-row { display: flex; align-items: center; gap: var(--composer-gap); flex-wrap: nowrap; min-width: 0;
+  margin-top: max(0px, calc((var(--composer-hit) - var(--composer-target)) / 2 - 4px)); }
+.composer-row > .row-gap { flex: 1 1 0; min-width: 0; }
+.composer textarea { display: block; min-width: 0; min-height: 24px; max-height: 180px; resize: none; overflow-y: auto; font: 14px/1.6 var(--ui); border: 0; padding: 0; background: transparent; box-shadow: none; }
+.composer textarea:placeholder-shown { overflow-y: hidden; }
+.composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* With a finger the whole field is a 44 px target, one line high. */
+@media (pointer: coarse) { .composer textarea { min-height: 44px; padding-block: 11px; box-sizing: border-box; } }
 .composer-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: var(--muted-3); font-size: 10px; }
 .delivery-error { margin: 0; color: var(--danger); font-size: 12px; }
 .workspace-symbol { display: block; margin: 40px 0 16px; font-size: 36px; color: var(--accent); }
 .empty h2 { color: var(--strong); font-size: 24px; font-weight: 500; }
 .jump-latest { position: absolute; left: 50%; bottom: 240px; transform: translateX(-50%); border-radius: 20px; font-size: 12px; padding: 7px 14px; }
 @media(max-width: 640px) { .chat-inner { padding: 20px 16px; } .composer { width: calc(100% - 20px); } }
-@media (max-width: 640px) { .composer { padding-inline: 10px; } .composer-row { gap: 6px; } }
+@media (max-width: 640px) { .composer { padding-inline: 10px; } }
 </style>

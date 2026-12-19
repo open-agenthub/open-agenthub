@@ -29,7 +29,7 @@ describe('composer queue while the session starts', () => {
     const send = vi.fn(async text => { sent.push(text) })
     const wrapper = composer({ send })
     expect(wrapper.get('textarea').element.disabled).toBe(false)
-    expect(wrapper.get('button[type=submit]').text()).toContain('Queue')
+    expect(wrapper.get('button[type=submit]').attributes('aria-label')).toBe('Queue')
 
     await queue(wrapper, 'first task')
     await queue(wrapper, 'second task')

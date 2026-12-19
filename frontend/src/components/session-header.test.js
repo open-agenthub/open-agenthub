@@ -466,7 +466,10 @@ describe('composer row on the bottom bar layout (#648)', () => {
     const composer = wrapper.get('[data-workspace-composer]')
     expect(composer.find('[data-composer-status]').exists()).toBe(false)
     expect(composer.text()).not.toContain('connecting')
-    expect(composer.get('[data-composer-stop]').text()).toBe('Stop')
+    expect(composer.get('[data-composer-stop]').attributes('aria-label')).toBe('Stop the agent')
+    // Send is a round mark only (#665); its name is for screen readers and the tooltip.
+    expect(composer.get('[data-composer-send]').text()).toBe('')
+    expect(composer.get('[data-composer-send]').attributes('title')).toBe(composer.get('[data-composer-send]').attributes('aria-label'))
     expect(wrapper.get('[data-session-bar] [data-connection-status]').attributes('aria-label')).toBe('Agent: connecting…')
   })
 })

@@ -99,16 +99,50 @@ label { display: block; font-size: 12px; color: var(--muted-2); margin: 0 0 6px;
    readable muted tone instead; dim text in an ANSI colour keeps xterm's rendering. */
 .xterm .xterm-rows span.xterm-dim:not([class*="xterm-fg-"]) { color: var(--term-dim) !important; }
 
-/* Both Workspace composers include controls supplied by nested components.
-   Keep the hit area independent of icon glyphs and the current input device. */
-.message-composer { --composer-target: 30px; }
+/* Both Workspace composers include controls supplied by nested components; they all take their
+   size from these tokens, so attach, microphone, model, account, Auto, Stop and Send line up as one
+   row of one height (#665). The drawn control is smaller than the hit area on a touch screen: at
+   44 px drawn, the row of seven took a second line on a phone and made the composer the tallest
+   thing on screen. The pointer decides, not the width: a narrow window with a mouse needs no
+   44 px targets, a tablet held at 1024 px does.
+   --composer-target  drawn height of a control
+   --composer-min     its minimum drawn width
+   --composer-hit     minimum hit area (WCAG 2.5.8: 24 px with a pointer, 44 px for a finger)
+   --composer-gap     space between controls; the hit area may reach half of it on each side, so
+                      two neighbours' hit areas meet but never overlap */
+.message-composer { --composer-target: 26px; --composer-hit: 24px; --composer-gap: 6px; --composer-min: var(--composer-target); }
 .message-composer :is(button, [data-session-account]) {
-  min-width: var(--composer-target);
+  min-width: var(--composer-min);
   min-height: var(--composer-target);
+  box-sizing: border-box;
 }
 /* The account is a select when it can be switched and a label when not; both sit in the row as a
    chip of the same height as the buttons beside it (#648), the label centred like a button's. */
 .message-composer span[data-session-account] { display: inline-flex; align-items: center; box-sizing: border-box; }
-@media (max-width: 640px), (pointer: coarse) {
-  .message-composer { --composer-target: 44px; }
+/* The hit area grows past the drawn control: up and down to --composer-hit, sideways by half the
+   gap. The offsets are from the padding edge, inside the 1 px border. With a pointer it is the
+   drawn square itself: a rounded corner (the round Send above all) is not hit-tested as part of
+   the button. Only the rows of controls: the buttons in a popover above them sit 3 px apart. */
+.message-composer :is(.composer-controls, .composer-row) button:not([role="dialog"] button) { position: relative; }
+.message-composer :is(.composer-controls, .composer-row) button:not([role="dialog"] button)::before {
+  content: '';
+  position: absolute;
+  inset: min(-1px, calc((var(--composer-target) - var(--composer-hit)) / 2 - 1px)) calc(var(--composer-gap) / -2 - 1px);
+}
+@media (pointer: coarse) {
+  /* Every touch control is at least 36 px wide, which with the 8 px reach makes 44. */
+  .message-composer { --composer-target: 32px; --composer-hit: 44px; --composer-gap: 8px; --composer-min: calc(var(--composer-hit) - var(--composer-gap)); }
+  /* A select draws no pseudo-element: a transparent border is its hit area instead, and a negative
+     margin of the same size keeps the row laid out by the drawn chip. */
+  .message-composer select[data-session-account] {
+    --reach-y: calc((var(--composer-hit) - var(--composer-target)) / 2);
+    --reach-x: calc(var(--composer-gap) / 2);
+    height: var(--composer-hit);
+    border: solid transparent;
+    border-width: var(--reach-y) var(--reach-x);
+    margin: calc(-1 * var(--reach-y)) calc(-1 * var(--reach-x));
+    background-clip: padding-box;
+    box-shadow: inset 0 0 0 1px var(--border-2);
+  }
+  .message-composer select[data-session-account]:focus { border-color: transparent; box-shadow: inset 0 0 0 1px var(--accent); }
 }

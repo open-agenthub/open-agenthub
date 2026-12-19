@@ -841,7 +841,7 @@ function interruptWorkspaceAgent() {
         <WorkspaceActivity v-if="modern" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
         <CliSignInNotice v-if="modern && !isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
           @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="terminalOpened = true; drawerKind = 'agent'" />
-        <CliMenuNotice v-else-if="modern && !isChat && questionMenu" :menu="questionMenu" :can-answer="capabilities.canWrite && isLive"
+        <CliMenuNotice v-else-if="modern && !isChat && questionMenu" :menu="questionMenu" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
           @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @cancel="cancelCliMenu" @open-terminal="terminalOpened = true; drawerKind = 'agent'" />
         <!-- Pending approvals sit next to the composer (#579), one compact row each, in the warning
              colour: where the answer is typed, and impossible to miss without a banner over the
@@ -1086,11 +1086,17 @@ function interruptWorkspaceAgent() {
 .bar-status.sep { color: var(--muted-3); font-weight: 400; }
 .share-attrib { color: var(--muted-2); font-size: 12px; white-space: nowrap; }
 .term-keys { display: none; flex: none; align-items: center; gap: 6px; padding: 4px 12px; border-top: 1px solid var(--border); background: var(--bg); overflow-x: auto; }
-.term-key { min-width: 44px; min-height: 36px; padding: 0 10px; border-radius: 9px; font: 600 13px var(--mono); }
+/* A key is as wide as its label: with min-width set, a flex item may otherwise shrink under its text
+   and "Ctrl-C" ran over its border into the next key. */
+.term-key { flex: none; min-width: 44px; min-height: 36px; padding: 0 8px; border-radius: 9px; font: 600 13px var(--mono); white-space: nowrap; }
 /* .term-wrap raises these above a child component's own display rule (the icon button's grid). */
 .term-wrap .narrow-only-inline { display: none; }
-/* The composer's icon button, reused for Attach, takes its size from the place it sits in. */
-.session-bar, .term-keys { --composer-target: 30px; }
+/* The composer's icon button, reused for Attach, takes its size from the place it sits in: with a
+   pointer the bar's 26 px, like its other buttons and the composer's controls (#665). Its hit
+   area is the drawn square: the rounded corners are not hit-tested as part of the button. */
+.session-bar, .term-keys { --composer-target: 26px; --composer-hit: 24px; }
+:is([data-terminal-attach], [data-terminal-attach-narrow]) { position: relative; }
+:is([data-terminal-attach], [data-terminal-attach-narrow])::before { content: ''; position: absolute; inset: min(-1px, calc((var(--composer-target) - var(--composer-hit)) / 2 - 1px)) -1px; }
 /* The title gives way first, down to a floor: a zero min-width let the flex row squeeze the
    session name to its first letter. */
 .bar-title { display: none; align-items: center; gap: 7px; min-width: 48px; flex: 0 100 auto; overflow: hidden; }
@@ -1224,12 +1230,26 @@ function interruptWorkspaceAgent() {
 }
 /* A touch screen has no keyboard of its own for these. */
 @media (pointer: coarse) { .term-keys { display: flex; } }
-/* Touch targets on a phone are 44 px (#654); the bar is a row of them. */
-@media (max-width: 760px) and (pointer: coarse), (max-width: 520px) {
-  .nav-toggle, .tabs button, .bar-btn, .term-key, .session-bar :deep(.menu-btn), .session-bar :deep(.auto-approve .badge), .term-keys :deep(.auto-approve .badge) { min-height: 44px; min-width: 44px; }
+/* Touch targets are 44 px (#654) on any touch screen, a tablet too, and are drawn at the composer's
+   32 px (#665): drawn at 44 px the bar was the tallest row on a phone. A ::before reaches 6 px above
+   and below the drawn control and not past it sideways: the view switch's buttons sit 2 px apart, so every
+   control is 44 px wide instead. The rows' padding keeps the reach of the key row, the bar and the
+   composer above apart. */
+@media (pointer: coarse) {
+  .session-bar, .term-keys { --composer-target: 32px; --composer-hit: 44px; }
+  .session-bar { padding-top: 7px; }
+  .term-keys { padding-block: 7px; padding-inline: 8px; gap: 4px; }
+  .nav-toggle, .tabs button, .bar-btn, .term-key, .session-bar :deep(.menu-btn), .session-bar :deep(.auto-approve .badge), .term-keys :deep(.auto-approve .badge),
+  [data-terminal-attach], [data-terminal-attach-narrow] {
+    position: relative; height: auto; min-height: var(--composer-target); min-width: var(--composer-hit); box-sizing: border-box; }
+  :is(.nav-toggle, .tabs button, .bar-btn, .term-key, [data-terminal-attach], [data-terminal-attach-narrow])::before,
+  .session-bar :deep(.menu-btn::before), .session-bar :deep(.auto-approve .badge::before), .term-keys :deep(.auto-approve .badge::before) {
+    content: ''; position: absolute; inset: calc((var(--composer-target) - var(--composer-hit)) / 2 - 1px) -1px; }
   .session-bar :deep(.auto-approve .badge), .term-keys :deep(.auto-approve .badge) { justify-content: center; }
-  .term-keys { padding-inline: 8px; }
-  .session-bar, .term-keys { --composer-target: 44px; }
+  /* Its own overflow would clip the reach; the title inside truncates itself. */
+  .nav-toggle { overflow: visible; }
+}
+@media (max-width: 760px) and (pointer: coarse), (max-width: 520px) {
   .share-pop :deep(:is(button, input, select)), .share-head .ghost { min-height: 44px; min-width: 44px; }
   .menu-item { min-height: 44px; }
   .tabs { align-items: stretch; }

@@ -9,7 +9,9 @@ import { ref } from 'vue'
 // ("Submit", "Next"); OpenCode then shows a review of the answers to submit (#284).
 // A question tool's question, header and option descriptions come from the tool's own input
 // (#343); with no menu recognised on the screen they are shown to be answered in the terminal.
-defineProps({ menu: Object, canAnswer: Boolean })
+// readonly: the person may not write to the session at all, as against canAnswer, which is also
+// false while the agent is not live.
+defineProps({ menu: Object, canAnswer: Boolean, readonly: Boolean })
 const emit = defineEmits(['choose', 'answer', 'step', 'confirm', 'cancel', 'open-terminal'])
 const drafts = ref({})
 
@@ -70,7 +72,9 @@ function onKeydown(event, number) {
       <button v-if="canAnswer" type="button" class="step primary" data-cli-submit @click="$emit('confirm')">Submit answers</button>
     </div>
     <p class="cli-menu-hint">
-      {{ menu.kind === 'confirm' ? 'Submit here or in the agent terminal.'
+      <!-- Someone who may not answer (a Viewer, a share link) is not told to (#667 review). -->
+      {{ readonly ? 'Waiting for someone with write access to answer.'
+        : menu.kind === 'confirm' ? 'Submit here or in the agent terminal.'
         : menu.kind === 'question' ? 'Answer it in the agent terminal.'
         : menu.kind !== 'choice' ? 'Type the answer in the agent terminal.'
           : menu.partial ? 'The terminal shows only part of the list; the rest is in the agent terminal.'

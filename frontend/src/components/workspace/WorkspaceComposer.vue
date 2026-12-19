@@ -1,5 +1,6 @@
 <script setup>
 import ComposerIconButton from './ComposerIconButton.vue'
+import ComposerSendButton from './ComposerSendButton.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
 import { completeCommand, leadingCommand, rankCommands, slashQuery } from '../../lib/slash-commands.js'
@@ -43,6 +44,7 @@ function appendSpeech(words) {
 const error = ref('')
 const queued = ref(queues.get(props.sessionId) || [])
 const accepting = computed(() => props.enabled || props.queueable)
+const sendLabel = computed(() => pending.value ? 'Sending…' : props.enabled ? 'Send' : 'Queue')
 const fileInput = ref(null)
 const attachmentVersion = ref(0)
 let attachments = makeAttachmentQueue(props.sessionId)
@@ -344,12 +346,17 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
         <!-- No connection text here (#648): cut to "Claude · di…" on a phone it said nothing. The
              session bar's dot carries the state, and the hint under the composer says what to do. -->
         <span class="controls-gap"></span>
-        <!-- A word next to the mark like Send/Queue (council S12); a bare square, greyed out, read as
-             an empty checkbox. The phone keeps the mark only, as for Send. -->
+        <!-- Stop and Send are marks only, at every width (#665, owner): their words made the row too
+             wide for one line. Each keeps its name for a screen reader and as a tooltip. Stop keeps a
+             border while it can act (council S12): a bare grey square read as an empty checkbox. -->
         <button type="button" class="stop" :disabled="!enabled || pending" aria-label="Stop the agent" title="Stop the agent" data-composer-stop @click="stop">
-          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor" /></svg><span class="send-text"> Stop</span>
+          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor" /></svg>
         </button>
-        <button type="submit" class="primary send" :disabled="dictating || !accepting || pending || !hasContent || !attachmentsSettled"><template v-if="pending">Sending…</template><template v-else><span aria-hidden="true">↑</span><span class="send-text"> {{ enabled ? 'Send' : 'Queue' }}</span></template></button>
+        <!-- One round button for Send and Queue; a queued send carries a small clock, as the queue's
+             rows above say "will be sent when the agent is ready". -->
+        <ComposerSendButton type="submit" class="send" :queue="!enabled" :aria-label="sendLabel" :title="sendLabel"
+          :aria-busy="pending ? 'true' : undefined" data-composer-send
+          :disabled="dictating || !accepting || pending || !hasContent || !attachmentsSettled" />
       </div>
     </div>
     <p v-if="disabledHint" class="composer-hint">{{ disabledHint }}</p>
@@ -365,21 +372,33 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
 </template>
 <style scoped>
 .workspace-composer { width: 100%; max-width: 904px; margin: 0 auto; padding: 6px 32px 10px; box-sizing: border-box; container-type: inline-size; }
-.composer-card { padding: 10px 12px 8px; border: 1px solid var(--border-2); border-radius: 18px; background: var(--panel); box-shadow: 0 6px 24px var(--shadow-sm); }
+.composer-card { padding: 8px 10px 6px; border: 1px solid var(--border-2); border-radius: 18px; background: var(--panel); box-shadow: 0 6px 24px var(--shadow-sm); }
 .composer-input { position: relative; }
 .composer-ghost { position: absolute; inset: 0; pointer-events: none; color: var(--muted-3); white-space: pre-wrap; overflow-wrap: break-word; font: 14px/1.6 var(--ui); }
 .suggestion-hint { color: var(--muted-3); font-size: 10px; }
-textarea { position: relative; display: block; width: 100%; min-height: 45px; max-height: 240px; resize: none; overflow-y: auto; border: 0; background: transparent; padding: 0; font: 14px/1.6 var(--ui); box-shadow: none; }
+textarea { position: relative; display: block; width: 100%; min-height: 24px; max-height: 240px; resize: none; overflow-y: auto; border: 0; background: transparent; padding: 0; font: 14px/1.6 var(--ui); box-shadow: none; }
 textarea:focus { outline: none; }
+/* One line high while empty (#665): the placeholder is cut rather than wrapped into a scrolled
+   second line. */
+textarea:placeholder-shown { overflow-y: hidden; }
+textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-card:focus-within { border-color: var(--accent); }
-.composer-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; color: var(--muted); font-size: 11px; min-width: 0; }
+/* The margin above the row leaves room for the controls' hit areas, which on a touch screen reach
+   past the drawn row and must not cover the bottom of the text field. */
+/* Never a second row (#665), at any width: the model and account chips shrink and truncate
+   instead, and both name themselves in full in their title. */
+.composer-controls { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--composer-gap);
+  margin-top: max(4px, calc((var(--composer-hit) - var(--composer-target)) / 2)); color: var(--muted); font-size: 11px; min-width: 0; }
 .composer-controls > .controls-gap { flex: 1 1 0; min-width: 0; }
 .composer-controls :deep(.model-switch) { min-width: 0; flex: 0 1 auto; }
-.composer-controls :deep(.model-switch .chip) { max-width: 100%; min-width: var(--composer-target); padding: 4px 8px; }
-button { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
-.stop { display: inline-flex; align-items: center; gap: 5px; }
+/* Every chip in the row is drawn at the shared height (#665); the read-only ones are spans and get
+   it here, the buttons from the shared rule in style.css. */
+.composer-controls :deep(:is(.model-switch .chip, .auto-approve .badge, [data-session-account])) {
+  min-height: var(--composer-target); box-sizing: border-box; padding-block: 0; }
+.composer-controls :deep(.model-switch .chip) { max-width: 100%; min-width: var(--composer-target); padding-inline: 8px; }
+button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
+.stop { display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .stop:disabled { border-color: transparent; background: none; color: var(--muted-3); }
-.send { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 .composer-queue { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .composer-queue li { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px dashed var(--border-2); border-radius: 12px; background: var(--panel-2); font-size: 12px; }
 .file-input { display: none; }
@@ -402,31 +421,29 @@ button { padding: 6px 10px; font-size: 12px; border-radius: 9px; }
 @media(max-width: 640px) {
   .workspace-composer { padding-block: 4px 6px; }
   .composer-card { padding: 6px 8px; border-radius: 14px; }
-  textarea { min-height: 24px; }
-  .composer-controls { gap: 4px; margin-top: 4px; }
-  /* One row of 44 px targets on a 390 px phone (#648): with their words the controls took two rows.
-     The words stay in the accessible name and in the title; only their width goes. */
-  .send-text, .composer-controls :deep(.auto-approve .text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* "Auto" instead of "Auto-approve" on a phone (#648): the full words stay the accessible name
+     and the title; only their width goes. */
+  .composer-controls :deep(.auto-approve .text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .composer-controls :deep(.auto-approve .badge) { justify-content: center; }
   .composer-controls :deep(.auto-approve .short) { display: inline; }
-  /* Never a second row for one missing pixel (or a microphone): the model and account chips
-     shrink and truncate instead, and both name themselves in full in their title. */
-  .composer-controls { flex-wrap: nowrap; }
   /* The account is in the ⋯ menu (switch) and its details (billing); here it cost the model chip
      its name ("CLI defa…", council S5). */
   .composer-controls :deep([data-session-account]) { display: none; }
-  /* The whole field is a 44 px target, one line high. */
+}
+/* With a finger the whole field is a 44 px target, one line high. */
+@media (pointer: coarse) {
   textarea { min-height: 44px; padding-block: 11px; box-sizing: border-box; }
-  textarea:placeholder-shown { overflow-y: hidden; }
 }
 @media(max-width: 640px) { .workspace-composer { padding-inline: 10px; } .composer-queue li { flex-wrap: wrap; } .queued-label { width: 100%; } }
-/* Let send actions wrap before the account and model collapse to empty arrows. */
+/* The account gives way before the model collapses to an empty arrow. */
 @container (max-width: 700px) {
   .composer-controls:has([data-session-account]) :deep(.model-switch) { max-width: 32%; }
 }
 @container (max-width: 520px) {
   .composer-controls :deep(.model-switch .chip .label) { display: none; }
-  /* Hidden from sight only: the words stay the toggle's accessible name. */
-  .composer-controls :deep(.auto-approve:not(.on) .text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* Hidden from sight only: the words stay the toggle's accessible name, and "Auto" stays on the
+     chip (#665) — a bare ○ said nothing. */
+  .composer-controls :deep(.auto-approve .text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .composer-controls :deep(.auto-approve .short) { display: inline; }
 }
 </style>

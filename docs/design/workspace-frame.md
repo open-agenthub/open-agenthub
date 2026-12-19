@@ -73,10 +73,67 @@ A multi-model UX review of the first version changed these:
   in ⋯, so the title won. From 520 px Share is back in the bar.
 - **The phone's navigation is a drawer on every page.** Stacked above Home or Settings it left the
   sessions list about one row high. Pages without a session get a bottom bar with the same ☰.
-- **Short labels on a phone:** Auto approve reads "Auto"; Send, Queue and Stop show their mark;
-  the placeholder is "Message the agent…". The full words stay in each accessible name. The
-  account chip lives in ⋯, which has the switch and the billing line. Stop keeps its word wherever
-  Send does: a bare grey square read as an empty checkbox.
+- **Short labels on a phone:** Auto approve reads "Auto"; the placeholder is "Message the
+  agent…". The full words stay in each accessible name. The account chip lives in ⋯, which has
+  the switch and the billing line.
+
+## Compact composer controls (#665)
+
+The owner found the composer's controls too large: at 30 px with a mouse and 44 px on a phone,
+attach, microphone, model, account, Auto, Stop and Send made the composer the tallest thing under
+the conversation, and with their words the row took a second line.
+
+- **One set of tokens for every control in the row** (`style.css`, `.message-composer`):
+  `--composer-target` is the drawn height, `--composer-hit` the minimum hit area and
+  `--composer-gap` the space between. With a pointer: 26, 24 and 6 px. On a touch screen: 32, 44
+  and 8 px. Both composers (the Workspace's and the chat stream's) and the bar's Attach use them,
+  so no control sets a size of its own.
+- **The pointer decides, not the width.** `(pointer: coarse)` switches to the touch sizes. A
+  narrow desktop window with a mouse gets the compact row; a tablet at 1024 px gets 44 px targets.
+  Which labels show is still decided by width, because that is about room, not about the finger.
+- **On a touch screen the hit area is larger than the drawn control.** A `::before` on each button
+  reaches 6 px above and below (32 → 44) and half the gap sideways; every touch control is at
+  least 36 px wide, so 36 + 2 × 4 = 44. Neighbouring hit areas meet in the middle of the gap and
+  never overlap. The round Send button is only 32 px wide, so it reaches 6 px sideways and keeps
+  2 px more margin from Stop. The account select cannot draw a pseudo-element; a transparent
+  border is its hit area and a negative margin of the same size keeps the row laid out by the
+  drawn chip. The margin above the row leaves room for the reach, so it does not cover the text
+  field.
+- **Send is a round paper-plane button and Stop a square mark, at every width** (owner). Queue is
+  the same button with a small marker; "Send", "Queue" and "Stop the agent" are the accessible
+  names and the tooltips. Stop keeps its border while it can act: a bare grey square read as an
+  empty checkbox (council S12).
+- **One row at every width.** The row no longer wraps: the model and account chips truncate and
+  name themselves in full in their title. Below a 520 px composer the Auto chip keeps "Auto" next
+  to its mark instead of the mark alone.
+- **The session bar and the terminal key row follow the same rule.** They switched to 44 px by
+  width (`max-width: 760px and pointer: coarse`, or any view under 520 px): a tablet at 768 px
+  had 26 px targets, a narrow desktop window 44 px ones, and a phone's bar was drawn 44 px high
+  (61 px with padding). Now `(pointer: coarse)` alone decides; the bar's controls are drawn at
+  32 px with a `::before` reaching 6 px up and down and are at least 44 px wide, because the view
+  switch's buttons sit only 2 px apart. The rows' padding keeps the key row's, the bar's and the
+  composer's reach apart.
+- **The hit area is the drawn square with a pointer, too.** A rounded corner is not hit-tested as
+  part of its element, so a 26 px button with a 9 px radius (and the round Send above all) did not
+  cover a centred 24 px square; the same `::before` fills it.
+- **The text field is one line high while empty** with a pointer (it was two) and grows as you
+  type; the placeholder is cut, not wrapped into a scrolled second line. On a touch screen the
+  field stays a 44 px target.
+
+Rejected:
+
+- *Smaller targets on a phone* (32 px drawn and hit). WCAG 2.5.8 allows 24 px with spacing, but
+  a 32 px button next to another in a moving thumb's reach is where mis-taps happen; #654 sets
+  44 px for touch, and the reach keeps that without the drawn size.
+- *Measure the hit area from CSS.* `composer-controls.cjs` hit-tests every pixel of the promised
+  square with `elementFromPoint`, which is what a tap does; it caught the clipped reach of the
+  ☰ button (its own `overflow: hidden`) and the rounded corners, both of which read correctly
+  from the computed styles.
+- *Hit areas by padding.* A 44 px button with a 32 px drawn background inside needs an inner
+  element or `background-clip` on every control, and the borders, hover and the warning state of
+  Auto are drawn on the element itself. The pseudo-element leaves all of them as they were.
+- *Keep the words "Send" and "Stop" from 640 px.* They cost the row about 90 px; the owner asked
+  for the marks only.
 
 ## Rejected alternatives
 
@@ -108,7 +165,9 @@ Chromium:
 - the screenshots and target measurements (1440 and 390 px, light and dark, every role);
 - the on-screen keyboard check (Android and iOS behaviour);
 - the ⋯ menu keyboard and contrast check;
-- typing into the terminal on a touch screen through a live session agent.
+- typing into the terminal on a touch screen through a live session agent;
+- the composer controls' drawn sizes and hit-tested hit areas at 1440, 768 and 390 px
+  (`composer-controls.cjs`, #665).
 
 The numbers are in the pull request.
 

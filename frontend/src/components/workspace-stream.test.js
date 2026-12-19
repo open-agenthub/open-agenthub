@@ -160,6 +160,13 @@ describe('WorkspaceStream', () => {
     socket.onmessage({ data: line({ type: 'user', agenthub_echo: true, message: { content: [{ type: 'text', text: 'go' }] } }) })
     await flushPromises()
     expect(wrapper.find('[data-chat-stop]').exists()).toBe(true)
+    // Stop and Send are marks only (#665), named for screen readers and in their tooltip.
+    for (const [selector, label] of [['[data-chat-stop]', 'Stop the agent'], ['[data-chat-send]', 'Send']]) {
+      const button = wrapper.get(selector)
+      expect(button.text()).toBe('')
+      expect(button.attributes('aria-label')).toBe(label)
+      expect(button.attributes('title')).toBe(label)
+    }
     await wrapper.find('[data-chat-stop]').trigger('click')
     expect(socket.sent).toEqual([{ type: 'interrupt' }])
     socket.onmessage({ data: line({ type: 'result', is_error: false }) })
