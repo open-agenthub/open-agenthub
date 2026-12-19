@@ -56,7 +56,9 @@ Consequences worth knowing:
   from the store, keyed on the user part of each line — which is why `ManualGitCredentials` writes
   exactly the `oauth2` and `x-access-token` values `GitProviderConfig.GitCredUser` uses. That also
   retired the `GITLAB_TOKEN` export that existed to authorize `glab` for manual PATs, and with it
-  a token that every subprocess in the session could read out of the environment.
+  a token that every subprocess in the session could read out of the environment. The user part
+  does not say whether a GitLab token is OAuth or a PAT; see "GitLab OAuth tokens are marked"
+  below for how `glab` is told.
 - **A connected provider still wins.** Git's store helper answers with the first entry matching the
   host, and OAuth lines are written first. A user who both connected a provider and stored a PAT
   for the same host keeps the behaviour they had, including automatic refresh.
@@ -112,6 +114,22 @@ with their own endpoints — `POST /api/credentials/git-pats {kind, host, token}
   first GitLab line in the store (connected providers come first). Without it a user whose only
   GitLab is self-hosted would have `glab` talk to a host they never named. `gh` has no equivalent
   config key, only `GH_HOST`, so it keeps its own default there.
+- **One CLI entry per host, from the host's first store line.** A connected provider and a stored
+  PAT for the same host give two lines for it. Writing both produced a duplicate key under
+  `hosts:`, which is invalid YAML, and `glab` used the first anyway. `setup-cli-auth.sh` now writes
+  only the first line of each host for `glab` and `gh` alike — the same line git's store helper
+  answers with, so the CLIs and git push under one token.
+- **GitLab OAuth tokens are marked `is_oauth2: "true"`.** The `oauth2` user is shared by OAuth
+  tokens and PATs, and without the marker `glab` sends every token as `PRIVATE-TOKEN`, which
+  GitLab answers with 401 for an OAuth token while git itself keeps working. Every token GitLab
+  issues apart from OAuth access tokens has a `gl…-` prefix (`glpat-`, `gldt-`, `glcbt-`, …), so a
+  token without one is marked. The heuristic fails safe: a PAT under an instance's custom prefix is
+  marked too and still works, because GitLab accepts a PAT as a Bearer credential. The alternative
+  was having the backend mark OAuth lines explicitly, which needs a second channel next to the
+  store (the user part is what git sends as the username) for no gain over the prefix. `glab`
+  never tries to renew the token: with no `oauth2_refresh_token` it sends the stored one as is,
+  and the hub's refresh rewrites the store and reruns the script. No `oauth2_expiry_date` is
+  written either — the script does not know the real expiry, and an invented one would hide it.
 
 The credentials page mirrors the model: a list of stored hosts with a kind badge and a remove
 action that confirms inline (first click arms, second removes — no browser popup), and one inline

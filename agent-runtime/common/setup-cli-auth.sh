@@ -11,6 +11,21 @@
 # or a user whose only GitLab is self-hosted would have `glab` talk to a host
 # they never named. gh has no equivalent config key (only GH_HOST), so it keeps
 # its own default there.
+#
+# One entry per host: a user with a connected provider and a stored PAT for the
+# same host has two store lines for it. A second entry is a duplicate YAML key,
+# and both CLIs would then read the first one anyway — so only the first line of
+# a host is written, which is also the line git's store helper answers with.
+#
+# The `oauth2` user is shared by GitLab OAuth tokens and PATs, so it cannot tell
+# glab which header to send. glab sends PRIVATE-TOKEN unless the host carries
+# `is_oauth2: "true"`, and GitLab rejects an OAuth token there with 401. Every
+# token GitLab issues apart from OAuth access tokens carries a `gl…-` prefix
+# (glpat-, gldt-, glcbt-, …), so a token without one is marked as OAuth. A PAT
+# under an instance's custom prefix gets marked too and still works: GitLab
+# accepts a PAT as a Bearer credential. glab never tries to renew a marked host
+# here: without `oauth2_refresh_token` it sends the stored token as is, and the
+# hub rewrites this file whenever it refreshes the token.
 set -euo pipefail
 
 CRED_FILE="${1:-$HOME/.git-credentials}"
@@ -22,6 +37,8 @@ gh_cfg="$HOME/.config/gh/hosts.yml"
 glab_cfg="$HOME/.config/glab-cli/config.yml"
 gh_written=0
 glab_written=0
+gh_hosts=' '
+glab_hosts=' '
 
 while IFS= read -r line; do
   case "$line" in https://*:*@*) ;; *) continue ;; esac
@@ -33,6 +50,8 @@ while IFS= read -r line; do
   [ -n "$host" ] && [ -n "$token" ] || continue
   case "$user" in
     x-access-token) # GitHub-style provider (GitProviderConfig.GitCredUser)
+      case "$gh_hosts" in *" $host "*) continue ;; esac
+      gh_hosts="$gh_hosts$host "
       if [ "$gh_written" = 0 ]; then
         mkdir -p "${gh_cfg%/*}"
         : > "$gh_cfg"
@@ -50,6 +69,8 @@ while IFS= read -r line; do
       } >> "$gh_cfg"
       ;;
     oauth2) # GitLab-style provider
+      case "$glab_hosts" in *" $host "*) continue ;; esac
+      glab_hosts="$glab_hosts$host "
       if [ "$glab_written" = 0 ]; then
         mkdir -p "${glab_cfg%/*}"
         printf 'git_protocol: https\nhost: %s\nhosts:\n' "$host" > "$glab_cfg"
@@ -61,6 +82,10 @@ while IFS= read -r line; do
         printf '        token: %s\n' "$token"
         printf '        api_protocol: https\n'
         printf '        git_protocol: https\n'
+        case "$token" in
+          gl*-*) ;;
+          *) printf '        is_oauth2: "true"\n' ;;
+        esac
       } >> "$glab_cfg"
       ;;
   esac
