@@ -94,8 +94,8 @@ const overlay = `(() => {
   // frames are full-resolution screenshots instead, one at a time (about 20 per second measured),
   // each stamped with the middle of its capture.
   const frames = []
-  // A touch sequence dispatched while a screenshot is in flight never becomes a tap (the page
-  // stayed on the goal chooser), so capture pauses for the ~100 ms of each tap.
+  // A touch or click dispatched while a screenshot is in flight is lost (the page stayed on the
+  // goal chooser), so capture pauses for the ~100 ms of each tap or click.
   let capturing = true, paused = false, inFlight = 0, seq = 0
   const [W, H] = [Math.round(VIEW.width * VIEW.deviceScaleFactor), Math.round(VIEW.height * VIEW.deviceScaleFactor)]
   const worker = async () => {
@@ -103,7 +103,7 @@ const overlay = `(() => {
       if (paused) { await sleep(10); continue }
       inFlight++
       const t1 = Date.now() / 1000
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 90, optimizeForSpeed: true }).catch(() => null)
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: Number(process.env.QUALITY || 85), optimizeForSpeed: true }).catch(() => null)
       inFlight--
       if (!shot) { await sleep(20); continue }
       const file = `f${String(seq++).padStart(5, '0')}.jpg`
@@ -115,7 +115,7 @@ const overlay = `(() => {
   // event waited for an acknowledgement that never came and the take hung on its first tap.
   cdp.on('Page.screencastFrame', f => cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {}))
   await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 10, maxWidth: 160, maxHeight: 160 })
-  const workers = [worker()]
+  const workers = [...Array(Number(process.env.WORKERS || 1))].map((_, i) => sleep(i * 25).then(worker))
   const t0 = Date.now() / 1000
   const started = Date.now() / 1000
   const marks = []
@@ -125,11 +125,9 @@ const overlay = `(() => {
   let pointer = { x: VIEW.width / 2, y: VIEW.height / 2 }
   async function center(locator) {
     await locator.waitFor({ state: 'visible', timeout: 30000 })
-    await locator.evaluate(el => {
-      const r = el.getBoundingClientRect()
-      if (r.top < 70 || r.bottom > innerHeight - 140) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    })
-    await sleep(900)
+    const off = await locator.evaluate(el => { const r = el.getBoundingClientRect(); return r.top < 70 || r.bottom > innerHeight - 140 })
+    if (off) await glide(locator)
+    await sleep(300)
     const box = await locator.boundingBox()
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
   }
@@ -150,24 +148,41 @@ const overlay = `(() => {
       await page.mouse.move(x, y, { steps: 28 })
       pointer = { x, y }
       await sleep(250)
-      await page.mouse.down(); await sleep(80); await page.mouse.up()
+      paused = true
+      for (let i = 0; inFlight && i < 100; i++) await sleep(5)
+      await page.mouse.down(); await sleep(60); await page.mouse.up()
+      paused = false
     }
     await sleep(500)
   }
-  // Smooth reading scroll of whatever scrolls under the given element.
-  async function glide(selector, block = 'center') {
-    await page.locator(selector).first().evaluate((el, block) => el.scrollIntoView({ behavior: 'smooth', block }), block)
-    await sleep(1300)
+  // Slow eased scrolls: at the ~10 frames per second the capture manages, the browser's own smooth
+  // scroll (about 0.4 s) showed as three jumps; 1.2 s of rAF steps reads as a glide.
+  const SCROLL = `window.__reelScroll = (el, delta) => new Promise(done => {
+    const from = el.scrollTop, start = performance.now(), ms = 1200
+    const step = now => { const k = Math.min(1, (now - start) / ms); el.scrollTop = from + delta * (k < .5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2); k < 1 ? requestAnimationFrame(step) : done() }
+    requestAnimationFrame(step)
+  })
+  window.__reelScroller = el => { while (el && el !== document.body && el !== document.documentElement) { const o = getComputedStyle(el).overflowY; if (/auto|scroll/.test(o) && el.scrollHeight > el.clientHeight + 2) return el; el = el.parentElement } return document.scrollingElement }`
+  async function glide(target, block = 'center') {
+    const locator = typeof target === 'string' ? page.locator(target).first() : target
+    await locator.evaluate((el, [block, src]) => {
+      if (!window.__reelScroll) (0, eval)(src)
+      const sc = window.__reelScroller(el.parentElement)
+      const box = sc === document.scrollingElement ? { top: 0, height: innerHeight } : sc.getBoundingClientRect()
+      const r = el.getBoundingClientRect()
+      const delta = block === 'start' ? r.top - box.top - 16 : r.top + r.height / 2 - (box.top + Math.min(box.height, innerHeight - box.top) / 2)
+      return window.__reelScroll(sc, Math.max(-sc.scrollTop, Math.min(delta, sc.scrollHeight - sc.clientHeight - sc.scrollTop)))
+    }, [block, SCROLL])
+    await sleep(200)
   }
   async function scrollBy(px) {
-    await page.evaluate(px => {
-      const g = document.querySelector('[data-onboarding-guide]') || document.body
-      let el = g
-      while (el && el !== document.body && !(el.scrollHeight > el.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement
-      const target = el && el !== document.body ? el : [...g.querySelectorAll('*')].find(e => e.scrollHeight > e.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(e).overflowY)) || document.scrollingElement
-      target.scrollBy({ top: px, behavior: 'smooth' })
-    }, px)
-    await sleep(1200)
+    await page.evaluate(([px, src]) => {
+      if (!window.__reelScroll) (0, eval)(src)
+      const g = document.querySelector('[data-onboarding-guide]')
+      const sc = [...(g || document.body).querySelectorAll('*')].find(e => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 2) || window.__reelScroller(g || document.body)
+      return window.__reelScroll(sc, Math.max(-sc.scrollTop, Math.min(px, sc.scrollHeight - sc.clientHeight - sc.scrollTop)))
+    }, [px, SCROLL])
+    await sleep(200)
   }
   const demo = text => page.evaluate(t => window.__reelDemo?.(t), text)
   const heading = async () => (await page.locator('#guide-heading').textContent()).trim()
@@ -254,9 +269,9 @@ const overlay = `(() => {
     await page.waitForSelector('[data-submit]')
     mark('Edit this task → New session prefilled (Scheduled, weekday cron, local-time hint); not started', 'real')
     await hold(1.2)
-    await page.locator('[data-new-task]').first().evaluate(el => el.scrollIntoView({ behavior: 'smooth', block: 'center' })).catch(() => {})
+    await glide('[data-new-task]').catch(() => {})
     await hold(0.8)
-    await page.locator('[data-new-schedule-local]').first().evaluate(el => el.scrollIntoView({ behavior: 'smooth', block: 'center' })).catch(() => {})
+    await glide('[data-new-schedule-local]').catch(() => {})
     await hold(1.2)
     await tap(page.getByRole('button', { name: 'Cancel', exact: true }))
     await page.waitForSelector('[data-onboarding-guide]')
@@ -267,6 +282,8 @@ const overlay = `(() => {
     await hold(1.3)
     await tap('[data-guide-answer-home]')
     await sleep(800)
+    await hold(0.6)
+    await glide(page.locator('.list-head', { hasText: 'What your agents are up to' }), 'start')
     mark('Home: the demo session listed under "What your agents are up to"', 'real session, no running agent')
     await hold(1.5)
 
@@ -284,7 +301,9 @@ const overlay = `(() => {
     if (await large.isVisible().catch(() => false)) { await tap(large); await glide('[data-team-chart]'); await hold(0.8) }
     await tap('[data-guide-next]')
     await sleep(800)
-    mark('Done → the guide closes', 'real')
+    mark('Done → the guide closes, Home', 'real')
+    await hold(0.8)
+    await glide(page.locator('.list-head', { hasText: 'What your agents are up to' }), 'start').catch(() => {})
     await hold(1.2)
   }
 
