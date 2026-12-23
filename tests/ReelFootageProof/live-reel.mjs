@@ -34,6 +34,12 @@ function reply(msgs, tools) {
   // The release's skill-reminder Stop hook asks once, after real work, whether to save a skill.
   const last = JSON.stringify(msgs.at(-1)?.content || '')
   if (last.includes('Stop hook')) return { blocks: [{ text: 'Nothing reusable here to save as a skill.' }], stop: 'end_turn' }
+  // Clip C: a collaborator's follow-up continues the same work.
+  const lastBlocks = Array.isArray(msgs.at(-1)?.content) ? msgs.at(-1).content : [{ type: 'text', text: String(msgs.at(-1)?.content || '') }]
+  if (lastBlocks.some(b => b.type === 'tool_result' && String(b.tool_use_id).startsWith('toolu_edit')))
+    return { blocks: [{ text: 'Added. **status-update.md** now has six points; the new one:\n\n- Office move: Friday, desks packed by Thursday evening' }], stop: 'end_turn' }
+  if (lastBlocks.some(b => b.type === 'text' && /office move/i.test(b.text)))
+    return { blocks: [{ text: 'Adding the office move to the update.' }, { tool: 'Write', id: 'toolu_edit', input: { file_path: WORK + '/status-update.md', content: '# Weekly status — for the whole team\n\n- Website relaunch: design signed off, build starts Monday\n- Support backlog down from 41 to 18 tickets\n- Hiring: two interviews this week\n- Risk: the payment provider switch slips one week\n- Next: release notes on Thursday\n- Office move: Friday, desks packed by Thursday evening\n' } }], stop: 'tool_use' }
   if (result('toolu_write')) return { blocks: [{ text: 'Done. **status-update.md** is ready for the whole team:\n\n- Website relaunch: design signed off, build starts Monday\n- Support backlog down from 41 to 18 tickets\n- Hiring: two interviews this week\n- Risk: the payment provider switch slips one week\n- Next: release notes on Thursday' }], stop: 'end_turn' }
   if (answer) {
     const who = /leads/i.test(JSON.stringify(answer.content)) ? 'the leads' : 'the whole team'

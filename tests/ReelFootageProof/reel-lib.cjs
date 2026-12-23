@@ -102,7 +102,7 @@ async function signIn(page, UI, user, theme = 'light') {
 function recorder({ page, cdp, PHONE, VIEW, STRIP, errors }, OUT, HOLD = Number(process.env.HOLD || 1800), stripText = process.env.STRIP_TEXT || 'Open AgentHub v1.37.1 · real app · synthetic test users') {
   // What the strip says over time: the neutral line, or "DEMO · …" while something simulated is on
   // screen, plus an optional marker on the right (clip C's "Enterprise").
-  const label = { demo: '', badge: '' }, labels = []
+  const label = { demo: '', badge: '', who: '' }, labels = []
   const relabel = () => labels.push({ ts: Date.now() / 1000, ...label })
   fs.mkdirSync(path.join(OUT, 'frames'), { recursive: true })
   const frames = []
@@ -193,6 +193,8 @@ function recorder({ page, cdp, PHONE, VIEW, STRIP, errors }, OUT, HOLD = Number(
     },
     demo(text) { label.demo = text || ''; relabel() },
     badge(text) { label.badge = text || ''; relabel() },
+    // Who is on screen (clip C switches from the owner to the collaborator).
+    who(text) { label.who = text || ''; relabel() },
     async finish(extra = {}) {
       capturing = false
       await worker
@@ -201,23 +203,30 @@ function recorder({ page, cdp, PHONE, VIEW, STRIP, errors }, OUT, HOLD = Number(
       const W = Math.round(VIEW.width * VIEW.deviceScaleFactor), H = Math.round(VIEW.height * VIEW.deviceScaleFactor)
       const endTs = Date.now() / 1000
       // Strip images, one per distinct label, rendered by the same browser after the take.
-      const kinds = [...new Set(labels.map(l => JSON.stringify([l.demo, l.badge])))]
-      await cdp.send('Emulation.setDeviceMetricsOverride', { ...VIEW, height: STRIP })
-      const esc = t => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
-      for (const [i, k] of kinds.entries()) {
-        const [demo, badge] = JSON.parse(k)
-        await page.setContent(`<html><body style="margin:0;height:${STRIP}px;display:flex;align-items:center;gap:8px;padding:0 10px;box-sizing:border-box;background:#14181f;color:${demo ? '#fff' : '#aab2bf'};font:${demo ? 600 : 500} ${PHONE ? 12 : 13}px/1 system-ui,sans-serif;white-space:nowrap;overflow:hidden">` +
-          `<span style="flex:1;overflow:hidden;text-overflow:ellipsis">${demo ? `<b style="color:#ffd166;letter-spacing:.05em">DEMO</b> · ${esc(demo)}` : esc(stripText)}</span>` +
-          (badge ? `<span style="background:#6d4ce0;color:#fff;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:11px;padding:4px 7px;border-radius:5px">${esc(badge)}</span>` : '') + '</body></html>')
-        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })
-        fs.writeFileSync(path.join(OUT, `strip${i}.png`), Buffer.from(shot.data, 'base64'))
-      }
-      const strip = { height: Math.round(STRIP * VIEW.deviceScaleFactor), segments: labels.map((l, i) => ({ from: l.ts, to: labels[i + 1]?.ts ?? endTs, file: `strip${kinds.indexOf(JSON.stringify([l.demo, l.badge]))}.png`, demo: l.demo, badge: l.badge })) }
+      const files = await renderStrips({ page, cdp, PHONE, VIEW, STRIP }, OUT, labels, stripText)
+      const strip = { height: Math.round(STRIP * VIEW.deviceScaleFactor), segments: labels.map((l, i) => ({ from: l.ts, to: labels[i + 1]?.ts ?? endTs, file: files[i], demo: l.demo, badge: l.badge, who: l.who })) }
       fs.writeFileSync(path.join(OUT, 'frames.json'), JSON.stringify({ variant: PHONE ? 'phone' : 'desktop', width: W, height: H, strip, startedWall: started, endTs, frames, marks, errors, ...extra }, null, 1))
       console.log(`frames: ${frames.length}, errors: ${JSON.stringify(errors)}`)
     }
   }
   return r
+}
+
+// One PNG per distinct strip state; returns the file name for each entry of labels.
+async function renderStrips({ page, cdp, PHONE, VIEW, STRIP }, OUT, labels, stripText) {
+  const kinds = [...new Set(labels.map(l => JSON.stringify([l.demo, l.badge, l.who])))]
+  await cdp.send('Emulation.setDeviceMetricsOverride', { ...VIEW, height: STRIP })
+  const esc = t => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
+  for (const [i, k] of kinds.entries()) {
+    const [demo, badge, who] = JSON.parse(k)
+    await page.setContent(`<html><body style="margin:0;height:${STRIP}px;display:flex;align-items:center;gap:8px;padding:0 10px;box-sizing:border-box;background:#14181f;color:${demo ? '#fff' : '#aab2bf'};font:${demo ? 600 : 500} ${PHONE ? 12 : 13}px/1 system-ui,sans-serif;white-space:nowrap;overflow:hidden">` +
+      (who ? `<span style="background:#2b3240;color:#fff;font-weight:600;font-size:11px;padding:4px 7px;border-radius:5px">${esc(who)}</span>` : '') +
+      `<span style="flex:1;overflow:hidden;text-overflow:ellipsis">${demo ? `<b style="color:#ffd166;letter-spacing:.05em">DEMO</b> · ${esc(demo)}` : esc(stripText)}</span>` +
+      (badge ? `<span style="background:#6d4ce0;color:#fff;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:11px;padding:4px 7px;border-radius:5px">${esc(badge)}</span>` : '') + '</body></html>')
+    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })
+    fs.writeFileSync(path.join(OUT, `strip${i}.png`), Buffer.from(shot.data, 'base64'))
+  }
+  return labels.map(l => `strip${kinds.indexOf(JSON.stringify([l.demo, l.badge, l.who]))}.png`)
 }
 
 const SCROLL = `window.__reelScroll = (el, delta) => new Promise(done => {
@@ -227,4 +236,4 @@ const SCROLL = `window.__reelScroll = (el, delta) => new Promise(done => {
 })
 window.__reelScroller = el => { while (el && el !== document.body && el !== document.documentElement) { const o = getComputedStyle(el).overflowY; if (/auto|scroll/.test(o) && el.scrollHeight > el.clientHeight + 2) return el; el = el.parentElement } return document.scrollingElement }`
 
-module.exports = { open, signIn, recorder, sleep }
+module.exports = { open, signIn, recorder, renderStrips, sleep }
