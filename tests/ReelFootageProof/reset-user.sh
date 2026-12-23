@@ -15,5 +15,7 @@ LD_LIBRARY_PATH=$PG/root/usr/lib/x86_64-linux-gnu:$PG/root/lib/x86_64-linux-gnu 
 delete from session_execution_usage where session_id in (select session_id from session_usage where owner = :'u');
 delete from session_usage where owner = :'u';
 delete from usage_monthly where owner = :'u';
+-- The guide opens by itself only on a first visit (clip B starts there).
+delete from user_onboarding where owner = :'u';
 SQL
 echo "usage cleared for $U"
