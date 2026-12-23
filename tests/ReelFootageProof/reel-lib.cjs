@@ -61,8 +61,11 @@ async function open({ cdpUrl = process.env.CDP, variant = process.env.VARIANT ||
   const PHONE = variant === 'phone'
   // 9:16 and 16:9 frames without letterboxing: 390x693 CSS at 2.7692 is 1080x1920; 1536x864 at
   // 1.25 is 1920x1080.
-  const VIEW = PHONE ? { width: 390, height: 693, deviceScaleFactor: 1080 / 390, mobile: true }
-    : { width: 1536, height: 864, deviceScaleFactor: 1.25, mobile: false }
+  // The label strip sits above the app, so the app gets the frame minus the strip: a label drawn
+  // over the page always covered something (a tool row, "Jump to latest", the cost card).
+  const STRIP = PHONE ? 26 : 24
+  const VIEW = PHONE ? { width: 390, height: 693 - STRIP, deviceScaleFactor: 1080 / 390, mobile: true }
+    : { width: 1536, height: 864 - STRIP, deviceScaleFactor: 1.25, mobile: false }
   const browser = await chromium.connectOverCDP(cdpUrl)
   const ctx = browser.contexts()[0]
   for (const extra of ctx.pages().slice(1)) await extra.close()
@@ -77,7 +80,7 @@ async function open({ cdpUrl = process.env.CDP, variant = process.env.VARIANT ||
   await page.addInitScript(overlayFor(PHONE))
   const errors = []
   page.on('pageerror', e => errors.push(String(e)))
-  return { browser, ctx, page, cdp, PHONE, VIEW, errors }
+  return { browser, ctx, page, cdp, PHONE, VIEW, STRIP, errors }
 }
 
 // Signs in off camera: the identity fixture's page is a test stand-in, not the product.
@@ -96,7 +99,11 @@ async function signIn(page, UI, user, theme = 'light') {
   await page.waitForLoadState('networkidle').catch(() => {})
 }
 
-function recorder({ page, cdp, PHONE, VIEW, errors }, OUT, HOLD = Number(process.env.HOLD || 1800)) {
+function recorder({ page, cdp, PHONE, VIEW, STRIP, errors }, OUT, HOLD = Number(process.env.HOLD || 1800), stripText = process.env.STRIP_TEXT || 'Open AgentHub v1.37.1 · real app · synthetic test users') {
+  // What the strip says over time: the neutral line, or "DEMO · …" while something simulated is on
+  // screen, plus an optional marker on the right (clip C's "Enterprise").
+  const label = { demo: '', badge: '' }, labels = []
+  const relabel = () => labels.push({ ts: Date.now() / 1000, ...label })
   fs.mkdirSync(path.join(OUT, 'frames'), { recursive: true })
   const frames = []
   // A touch or click dispatched while a screenshot is in flight is lost, so capture pauses for
@@ -123,7 +130,7 @@ function recorder({ page, cdp, PHONE, VIEW, errors }, OUT, HOLD = Number(process
       // event waited for an acknowledgement that never came and the take hung on its first tap.
       cdp.on('Page.screencastFrame', f => cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {}))
       await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 10, maxWidth: 160, maxHeight: 160 })
-      capturing = true; started = Date.now() / 1000; worker = capture()
+      capturing = true; started = Date.now() / 1000; relabel(); worker = capture()
     },
     mark(step, real) { marks.push({ t: +(Date.now() / 1000 - started).toFixed(2), step, real }); console.log(marks.at(-1).t, step) },
     hold: (k = 1) => sleep(HOLD * k),
@@ -184,15 +191,29 @@ function recorder({ page, cdp, PHONE, VIEW, errors }, OUT, HOLD = Number(process
       }, [block, SCROLL])
       await sleep(200)
     },
-    demo: (text, top = false) => page.evaluate(([t, top]) => window.__reelDemo?.(t, top), [text, top]),
-    badge: text => page.evaluate(t => window.__reelBadge?.(t), text),
+    demo(text) { label.demo = text || ''; relabel() },
+    badge(text) { label.badge = text || ''; relabel() },
     async finish(extra = {}) {
       capturing = false
       await worker
       await cdp.send('Page.stopScreencast').catch(() => {})
       frames.sort((a, b) => a.ts - b.ts)
       const W = Math.round(VIEW.width * VIEW.deviceScaleFactor), H = Math.round(VIEW.height * VIEW.deviceScaleFactor)
-      fs.writeFileSync(path.join(OUT, 'frames.json'), JSON.stringify({ variant: PHONE ? 'phone' : 'desktop', width: W, height: H, startedWall: started, endTs: Date.now() / 1000, frames, marks, errors, ...extra }, null, 1))
+      const endTs = Date.now() / 1000
+      // Strip images, one per distinct label, rendered by the same browser after the take.
+      const kinds = [...new Set(labels.map(l => JSON.stringify([l.demo, l.badge])))]
+      await cdp.send('Emulation.setDeviceMetricsOverride', { ...VIEW, height: STRIP })
+      const esc = t => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
+      for (const [i, k] of kinds.entries()) {
+        const [demo, badge] = JSON.parse(k)
+        await page.setContent(`<html><body style="margin:0;height:${STRIP}px;display:flex;align-items:center;gap:8px;padding:0 10px;box-sizing:border-box;background:#14181f;color:${demo ? '#fff' : '#aab2bf'};font:${demo ? 600 : 500} ${PHONE ? 12 : 13}px/1 system-ui,sans-serif;white-space:nowrap;overflow:hidden">` +
+          `<span style="flex:1;overflow:hidden;text-overflow:ellipsis">${demo ? `<b style="color:#ffd166;letter-spacing:.05em">DEMO</b> · ${esc(demo)}` : esc(stripText)}</span>` +
+          (badge ? `<span style="background:#6d4ce0;color:#fff;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:11px;padding:4px 7px;border-radius:5px">${esc(badge)}</span>` : '') + '</body></html>')
+        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })
+        fs.writeFileSync(path.join(OUT, `strip${i}.png`), Buffer.from(shot.data, 'base64'))
+      }
+      const strip = { height: Math.round(STRIP * VIEW.deviceScaleFactor), segments: labels.map((l, i) => ({ from: l.ts, to: labels[i + 1]?.ts ?? endTs, file: `strip${kinds.indexOf(JSON.stringify([l.demo, l.badge]))}.png`, demo: l.demo, badge: l.badge })) }
+      fs.writeFileSync(path.join(OUT, 'frames.json'), JSON.stringify({ variant: PHONE ? 'phone' : 'desktop', width: W, height: H, strip, startedWall: started, endTs, frames, marks, errors, ...extra }, null, 1))
       console.log(`frames: ${frames.length}, errors: ${JSON.stringify(errors)}`)
     }
   }
