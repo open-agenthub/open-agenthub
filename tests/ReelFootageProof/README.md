@@ -51,6 +51,7 @@ Three click-throughs on a **release tag**, not main: check the tag out into its 
 | `live-reel.sh <tag checkout> <id>` / `live-reel.mjs` | A's and C's agent: the tag's own session runtime and the CLI version the tag pins, against a local test model; the question goes through the real in-pod `agenthub_sessions` MCP server (`decision_request`) |
 | `record-b.cjs` | B: ready-made task → Every weekday → New session with the time zone field and next run → [brackets] filled → Start → "waiting for its schedule" |
 | `licence.sh <ip> <tag checkout> <version>` | C's local test licence: a throwaway copy with only the licence verification key replaced, built, restarted, licence activated |
+| `licence-key.patch` | the exact source change licence.sh made for the recorded clip C (v1.37.1 has no configuration option for a test key); for reference only, never for a real build |
 | `record-c.cjs` (`PART=owner` / `collaborator`) | C: alice shares her session with bob as Collaborator; bob reviews it and sends a follow-up the agent continues |
 | `restrip.cjs <take> '<json>'` | re-renders a take's strip with other texts (C's collaborator take cannot be repeated on the same session) |
 | `reset-user.sh <user>`, `stop-agent.sh`, `s3-stub.mjs` | retakes: stop the agent, delete the user's sessions, usage and guide state |

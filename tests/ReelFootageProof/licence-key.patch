@@ -1,0 +1,16 @@
+# The only change licence.sh makes to the v1.37.1 (a74e3ec3) sources for clip C, as used on
+# 2026-12-23. The public key is the local test key of that run (a new one is made per rig);
+# its private half never left the rig. Never commit this to a real build.
+--- a/backend/Licensing/EnterpriseLicense.cs	2026-12-23 01:32:47.578180422 +0000
++++ b/backend/Licensing/EnterpriseLicense.cs	2026-12-23 01:32:47.590180247 +0000
+@@ -46,8 +46,8 @@
+     // https://license.instances.open-agenthub.on-mb.com/.well-known/license-public-key
+     public const string PublicKeyPem =
+         "-----BEGIN PUBLIC KEY-----\n" +
+-        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENDMdfhXxq6QIPPLuuGr334DRiK49\n" +
+-        "bNvN8FuXbCoRUJ2r+UwS3QNdzamE1S3objGVAhdlPbrZWNwH/Aa/CQUHuQ==\n" +
++        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEw41Y+V5M3kkshjMkZMktJgDXBjxq\n" +
++        "NoloalYViyHp7sYdhO3xhHK848Ud+fI45UD21giMLim/6BF5pweGGANXMQ==\n" +
+         "-----END PUBLIC KEY-----";
+ 
+     private readonly ILicenseStore _store;
