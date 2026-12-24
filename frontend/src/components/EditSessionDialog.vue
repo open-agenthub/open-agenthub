@@ -88,15 +88,17 @@ const scheduled = computed(() => props.session.mode === 'Scheduled')
 // text back over it.
 const openedPrompt = ref('')
 const taskEdited = computed(() => scheduled.value && f.value.prompt !== openedPrompt.value)
-const taskConflict = computed(() => taskEdited.value && (props.session.prompt || '') !== openedPrompt.value)
+const currentTask = ref(props.session.prompt || '')
+const taskConflict = computed(() => taskEdited.value && currentTask.value !== openedPrompt.value)
 // Untouched, the field simply follows the session; only an edit in progress is held and asked about.
 watch(() => props.session.prompt, prompt => {
+  currentTask.value = prompt || ''
   if (taskEdited.value) return
   f.value.prompt = prompt || ''
   openedPrompt.value = prompt || ''
 })
-function takeNewTask() { f.value.prompt = props.session.prompt || ''; openedPrompt.value = f.value.prompt }
-function keepMyTask() { openedPrompt.value = props.session.prompt || '' }
+function takeNewTask() { f.value.prompt = currentTask.value; openedPrompt.value = f.value.prompt }
+function keepMyTask() { openedPrompt.value = currentTask.value }
 // Refused by the hub as on create; saying so at the field beats a 400 after Save. Only once the
 // field was changed: an untouched task is not sent, so it cannot block saving a title.
 const taskMissing = computed(() => taskEdited.value && !f.value.prompt.trim())
@@ -121,6 +123,7 @@ function reset(session) {
     credentialId: session.credentialId || '',
     accountFailover: session.accountFailover === 'off' ? 'off' : 'auto'
   }
+  currentTask.value = session.prompt || ''
   openedPrompt.value = session.prompt || ''
   autoDelete.value = autoDeleteForm(session)
   resources.value = resourceForm(session)
@@ -203,7 +206,7 @@ async function save() {
       ? { commitTrailer: f.value.commitTrailer, schedule: f.value.schedule, timeZone: f.value.timeZone, title: f.value.title, description: f.value.description, projectId: f.value.projectId || null, autoApprove: f.value.autoApprove, ...expiry,
           // The task is patched into the CronJob's template like the schedule (#724). Sent only when
           // changed, so saving a title does not rewrite the template.
-          ...(taskEdited.value ? { prompt: f.value.prompt } : {}) }
+          ...(taskEdited.value ? { prompt: f.value.prompt, expectedPrompt: openedPrompt.value } : {}) }
       : {
           ...expiry,
           title: f.value.title,
@@ -254,6 +257,12 @@ async function save() {
     notify({ kind: 'ok', text: restart ? 'Saved. The session restarts with the new values.' : 'Session saved.' })
     emit('updated', updated)
   } catch (e) {
+    if (taskEdited.value && e.status === 409) {
+      try {
+        currentTask.value = (await api.getSession(props.session.id)).prompt || ''
+        if (taskConflict.value) return
+      } catch { /* Keep the original error if the refresh fails. */ }
+    }
     error.value = String(e.message || e)
     developer.value?.reveal(error.value)
   }

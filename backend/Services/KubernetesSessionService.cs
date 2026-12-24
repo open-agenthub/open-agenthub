@@ -2138,6 +2138,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
+        // Compare under the lifecycle lock before a combined edit can change the template or other settings.
+        if (req.Prompt is not null && req.ExpectedPrompt is { } expected && expected != (rec.Prompt ?? ""))
+            throw new TaskChangedException();
         RefusePendingReplacement(rec);
         if (req.ProjectIdSpecified && req.ProjectId != rec.ProjectId) {
             var projectPod = await TryReadPodAsync($"session-{id}", ct);
@@ -3390,3 +3393,5 @@ public sealed class AgentHubOptions
     /// <see cref="TranscriptTail.MinMiB"/>..<see cref="TranscriptTail.MaxMiB"/>.</summary>
     public int HistoryMaxMiB { get; set; } = TranscriptTail.DefaultMiB;
 }
+
+public sealed class TaskChangedException() : InvalidOperationException("The task changed elsewhere.");
