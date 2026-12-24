@@ -2,7 +2,7 @@
 import CommitTrailer from "./CommitTrailer.vue"
 import ScheduleFields from './ScheduleFields.vue'
 import { useProgressWarnings } from '../lib/progress-warning.js'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
 import {
   accountsFor, agentPayload, buildEphemeralApiSources, defaultAccountId, defaultAgentForm, ephemeralNameFromUrl,
@@ -88,6 +88,7 @@ const scheduled = computed(() => props.session.mode === 'Scheduled')
 // text back over it.
 const openedPrompt = ref('')
 const taskEdited = computed(() => scheduled.value && f.value.prompt !== openedPrompt.value)
+const conflictNotice = ref(null)
 const currentTask = ref(props.session.prompt || '')
 const taskConflict = computed(() => taskEdited.value && currentTask.value !== openedPrompt.value)
 // Untouched, the field simply follows the session; only an edit in progress is held and asked about.
@@ -260,7 +261,13 @@ async function save() {
     if (taskEdited.value && e.status === 409) {
       try {
         currentTask.value = (await api.getSession(props.session.id)).prompt || ''
-        if (taskConflict.value) return
+        if (taskConflict.value) {
+          await nextTick()
+          // Save is disabled now and its sticky footer can cover both choices on a phone.
+          conflictNotice.value?.scrollIntoView?.({ block: 'center' })
+          conflictNotice.value?.focus({ preventScroll: true })
+          return
+        }
       } catch { /* Keep the original error if the refresh fails. */ }
     }
     error.value = String(e.message || e)
@@ -295,7 +302,7 @@ async function save() {
           <textarea id="edit-task" v-model="f.prompt" class="task" data-edit-task required :aria-invalid="taskMissing ? 'true' : null"
             aria-describedby="edit-task-hint"></textarea>
           <small id="edit-task-hint" class="hint" :class="{ warn: taskMissing }" data-edit-task-hint>{{ taskMissing ? 'A scheduled session needs a task.' : 'Applies from the next scheduled run; a run in progress keeps its task.' }}</small>
-          <div v-if="taskConflict" class="conflict" role="alert" data-edit-task-conflict>
+          <div v-if="taskConflict" ref="conflictNotice" tabindex="-1" class="conflict" role="alert" data-edit-task-conflict>
             <p>The task was changed elsewhere after you opened this dialog.</p>
             <div class="conflict-actions">
               <button type="button" data-edit-task-take @click="takeNewTask">Use the new task</button>
@@ -482,7 +489,7 @@ async function save() {
 .footer .err, .restart-choice { flex-basis: 100%; margin: 0; }
 .restart-choice span { font-size: 12px; line-height: 1.5; }
 @media (pointer: coarse), (max-width: 760px) {
-  .embed-inner :deep(:is(button, select, input:not([type="checkbox"]):not([type="radio"]))) { min-height: 44px; }
+  .conflict-actions button, .embed-inner :deep(:is(button, select, input:not([type="checkbox"]):not([type="radio"]))) { min-height: 44px; }
 }
 @media (max-width: 760px) {
   .grid3 { grid-template-columns: 1fr; }
