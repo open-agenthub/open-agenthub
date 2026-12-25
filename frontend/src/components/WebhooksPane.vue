@@ -96,8 +96,9 @@ function providerName(id) {
       <h3 class="pane-head">Webhooks</h3>
       <p class="note">
         Start an autonomous session when a merge request / pull request event arrives from
-        GitLab or GitHub. Paste the generated URL and secret into the repository's webhook
+        GitLab, GitHub or Forgejo. Paste the generated URL and secret into the repository's webhook
         settings (GitLab: Settings → Webhooks, "Merge request events" + secret token;
+        Forgejo: add a Forgejo webhook, select pull request events and set the secret;
         GitHub: Settings → Webhooks, content type <code>application/json</code>,
         event "Pull requests" + secret).
       </p>

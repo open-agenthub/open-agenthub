@@ -1,6 +1,6 @@
 # Git webhook triggers
 
-A webhook trigger starts an autonomous session whenever GitLab or GitHub delivers a
+A webhook trigger starts an autonomous session whenever GitLab, GitHub or Forgejo delivers a
 merge request / pull request event — for example an automatic review session for every
 new MR.
 
@@ -11,7 +11,7 @@ new MR.
      is used to clone the repository. Leave empty for public repositories.
    - **Events**: which MR/PR actions start a session (default: `opened`, `reopened`;
      also available: `updated`, `closed`, `merged`). GitLab action names are normalized
-     to these values, so one trigger works for both providers.
+     to these values, so one trigger works across providers.
    - **Repository filter** (optional): a case-insensitive substring of the repository's
      full name (`group/repo`). Deliveries from other repositories are ignored.
    - **Prompt template**: the session prompt. Placeholders are replaced from the event:
@@ -35,6 +35,15 @@ In the repository: **Settings → Webhooks → Add new webhook**
 - **Secret token**: the secret from the trigger (sent as `X-Gitlab-Token`)
 - **Trigger**: check **Merge request events** only
 
+## Registering the webhook in Forgejo
+
+Choose **Settings → Webhooks → Add webhook → Forgejo**. Enter the generated URL,
+select POST with JSON and set the trigger secret. Subscribe to pull request events.
+Use trusted repositories: a session runs under the trigger owner's account. The
+handler ignores pull requests from other repositories, including forks, because
+it checks out the source branch from the target repository. A merged close maps
+to `merged`; edits and new commits map to `updated`.
+
 ## Registering the webhook in GitHub
 
 In the repository: **Settings → Webhooks → Add webhook**
@@ -50,7 +59,7 @@ In the repository: **Settings → Webhooks → Add webhook**
 
 - The delivery endpoint (`POST /api/git/webhooks/<id>`) is public by design; every
   delivery is authenticated with the trigger's secret (GitLab: constant-time token
-  comparison, GitHub: HMAC-SHA256 over the raw body).
+  comparison, GitHub and Forgejo: HMAC-SHA256 over the raw body).
 - Unsubscribed actions, filtered repositories, and non-MR/PR events (pushes, pings, …)
   are acknowledged with `200` and ignored, so the hook can stay coarse on the provider
   side.

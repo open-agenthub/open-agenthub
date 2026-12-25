@@ -51,13 +51,16 @@ public sealed class GitWebhooksController : ControllerBase
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "stored_secret_unavailable" });
         }
         var githubSignature = Request.Headers[WebhookSignatureVerifier.GitHubSignatureHeader].FirstOrDefault();
-        var authentic = githubSignature is not null
+        var forgejo = Request.Headers[WebhookSignatureVerifier.ForgejoSignatureHeader].FirstOrDefault();
+        var authentic = forgejo is not null
+            ? WebhookSignatureVerifier.VerifyBodySignature(forgejo, body, secret)
+            : githubSignature is not null
             ? WebhookSignatureVerifier.VerifyGitHubSignature(githubSignature, body, secret)
             : WebhookSignatureVerifier.VerifyGitLabToken(
                 Request.Headers[WebhookSignatureVerifier.GitLabTokenHeader].FirstOrDefault(), secret);
         if (!authentic) return Unauthorized();
 
-        var evt = GitWebhookParser.Parse(Encoding.UTF8.GetString(body));
+        var evt = GitWebhookParser.Parse(Encoding.UTF8.GetString(body), forgejo is not null);
         if (evt is null) return Ignored("not a merge request / pull request event");
 
         var events = trigger.Info.Events.Count > 0 ? trigger.Info.Events : WebhookTriggerEvents.Default;
