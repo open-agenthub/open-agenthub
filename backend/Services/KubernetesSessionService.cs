@@ -34,7 +34,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private readonly ISessionExecutionStore? _executions;
     private readonly SessionWorkspaceVolumes? _workspaceVolumes;
     private readonly Ee.Sharing.ISessionMcpPolicyReader? _mcpPolicies;
-    private readonly Kubernetes _k8s;
+    private readonly WorkloadClient _k8s;
     private readonly ISessionExpiryLock? _runtimeUpdateLock;
     private readonly ISessionInterruptionStore? _interruptions;
     private readonly SessionDefaultsStore? _defaults;
@@ -91,7 +91,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         AgentHub.Api.Permissions.PermissionStore? switchPermissions = null, IExecutionUsageSnapshots? executionUsage = null, ISessionMessageStore? switchMessages = null, SessionMessageDelivery? switchDelivery = null,
         Ee.Sharing.ISessionMcpPolicyReader? mcpPolicies = null, SessionDefaultsStore? defaults = null,
         ISessionInterruptionStore? interruptions = null,
-        IDecisionRequestStore? decisionRequests = null)
+        IDecisionRequestStore? decisionRequests = null, PodmanRuntime? local = null)
     {
         _interruptions = interruptions;
         _decisionRequests = decisionRequests;
@@ -141,10 +141,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // and not the request host.
         _frontendOrigin = cfg["FrontendOrigin"];
 
-        _k8s = cluster ?? new Kubernetes(KubernetesClientConfiguration.IsInCluster()
-            ? KubernetesClientConfiguration.InClusterConfig()
-            : KubernetesClientConfiguration.BuildConfigFromConfigFile());
-        _workspaceVolumes = workspaceStore is null ? null : new SessionWorkspaceVolumes(_k8s, workspaceStore, _opts.Namespace);
+        _k8s = new WorkloadClient(cluster, local);
+        _workspaceVolumes = workspaceStore is null || local is not null ? null : new SessionWorkspaceVolumes(_k8s.Cluster!, workspaceStore, _opts.Namespace);
     }
 
     // ---------------------------------------------------------------- Credentials
@@ -908,7 +906,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             .Where(pod => pod.Status?.Phase == "Running" && !string.IsNullOrEmpty(pod.Status.PodIP)
                 && pod.Metadata?.Labels?.ContainsKey(SessionLabel) == true)
             .Select(pod => pod.Metadata.Labels[SessionLabel]);
-        var schedules = await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
+        var schedules = _k8s.Local is not null ? new V1CronJobList { Items = [] } : await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
             labelSelector: owner is null ? $"{ComponentLabel}=cronjob" : $"{OwnerLabel}={Sanitize(owner)},{ComponentLabel}=cronjob",
             resourceVersion: "0", cancellationToken: ct);
         var scheduled = schedules.Items.Where(c => c.Metadata.Labels?.ContainsKey(SessionLabel) == true)
@@ -1027,6 +1025,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task<SessionInfo> CreateSessionCoreAsync(string owner, CreateSessionRequest req, bool allowMigratedClaudeAuto, CancellationToken ct)
     {
+        if (_k8s.Local is not null && req.Mode == SessionMode.Scheduled)
+            throw new ArgumentException("Scheduled sessions require Kubernetes.");
         if (req.Mode is SessionMode.Autonomous or SessionMode.Scheduled && string.IsNullOrWhiteSpace(req.Prompt))
             throw new ArgumentException("A prompt is required for Autonomous/Scheduled sessions.");
         var schedule = SessionSchedule.Normalize(req.Mode, req.Schedule);
@@ -1440,7 +1440,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             labelSelector: $"{ComponentLabel}=agent", cancellationToken: ct);
         var ids = pods.Items.Select(p => (p.Metadata?.Labels is { } labels && labels.TryGetValue(SessionLabel, out var sid) ? sid : null))
             .Where(id => id is not null).Distinct();
-        var cronJobs = await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
+        var cronJobs = _k8s.Local is not null ? new V1CronJobList { Items = [] } : await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
             labelSelector: $"{ComponentLabel}=cronjob", cancellationToken: ct);
         ids = ids.Concat(cronJobs.Items.Select(p => (p.Metadata?.Labels is { } labels && labels.TryGetValue(SessionLabel, out var sid) ? sid : null)))
             .Where(id => id is not null).Distinct();
@@ -2523,6 +2523,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 await _k8s.CoreV1.CreateNamespacedPodAsync(new V1Pod { Metadata = meta, Spec = podSpec },
                     _opts.Namespace, cancellationToken: ct);
             }
+            catch (Exception ex) when (_k8s.Local is not null && ex is not k8s.Autorest.HttpOperationException)
+            {
+                // Local init containers run synchronously. A failed clone has no remaining
+                // workload to update a Pending record, even when the caller disconnected.
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await _store.UpdateStatusAsync(rec.Id, SessionStatus.Paused, deadline.Token);
+                throw;
+            }
             catch (k8s.Autorest.HttpOperationException ex) when ((int)ex.Response.StatusCode is 400 or 403 or 422)
             {
                 rec.FailureReason = SessionStartupFailure.Admission(ex.Response.Content ?? ex.Message).Message;
@@ -2555,7 +2563,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var unfinishedMoves = new HashSet<string>();
         if (records.Any(r => r.Mode == SessionMode.Scheduled))
         {
-            var schedules = await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
+            var schedules = _k8s.Local is not null ? new V1CronJobList { Items = [] } : await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
                 labelSelector: $"{OwnerLabel}={Sanitize(owner)},{ComponentLabel}=cronjob",
                 resourceVersion: "0", cancellationToken: ct);
             foreach (var cron in schedules.Items.Where(cron => cron.Metadata.Labels.ContainsKey(SessionLabel)))

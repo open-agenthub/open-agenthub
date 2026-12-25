@@ -12,12 +12,13 @@ namespace AgentHub.Api.Services;
 /// </summary>
 public static class SessionProducers
 {
-    public static async Task<bool> ExistAsync(Kubernetes cluster, string ns, string id, CancellationToken ct)
+    public static async Task<bool> ExistAsync(WorkloadClient cluster, string ns, string id, CancellationToken ct)
     {
         var name = $"session-{id}";
         if ((await cluster.CoreV1.ListNamespacedPodAsync(ns,
             labelSelector: $"agenthub.dev/session={id}", cancellationToken: ct)).Items.Count != 0) return true;
         if (await ExistsAsync(() => cluster.CoreV1.ReadNamespacedPodAsync(name, ns, cancellationToken: ct))) return true;
+        if (cluster.Local is not null) return false;
         if (await ExistsAsync(() => cluster.BatchV1.ReadNamespacedCronJobAsync(name, ns, cancellationToken: ct))) return true;
         return (await cluster.BatchV1.ListNamespacedJobAsync(ns, cancellationToken: ct)).Items
             .Any(job => job.Metadata.OwnerReferences?.Any(reference => reference.Kind == "CronJob" && reference.Name == name) == true);

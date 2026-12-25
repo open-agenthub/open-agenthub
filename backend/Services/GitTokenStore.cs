@@ -25,19 +25,18 @@ public sealed class KubernetesGitTokenStore : IGitTokenStore
 {
     private const string OwnerLabel = "agenthub.dev/owner";
 
-    private readonly IKubernetes _k8s;
+    private readonly WorkloadClient _k8s;
     private readonly string _ns;
 
-    public KubernetesGitTokenStore(IConfiguration cfg)
-        : this(new Kubernetes(KubernetesClientConfiguration.IsInCluster()
-            ? KubernetesClientConfiguration.InClusterConfig()
-            : KubernetesClientConfiguration.BuildConfigFromConfigFile()), cfg["AgentHub:Namespace"] ?? "agenthub")
+    public KubernetesGitTokenStore(IConfiguration cfg, PodmanRuntime? local = null)
     {
+        _k8s = new WorkloadClient(null, local);
+        _ns = cfg["AgentHub:Namespace"] ?? "agenthub";
     }
 
     public KubernetesGitTokenStore(IKubernetes k8s, string ns)
     {
-        _k8s = k8s;
+        _k8s = new WorkloadClient(k8s, null);
         _ns = ns;
     }
 
