@@ -235,7 +235,7 @@ watch(needsYouData, data => {
 })
 function continueGuide() {
   const r = guideResume.value
-  guideResume.value = r ? { ...r, step: nextStep(r.path, r.step) || r.step } : null
+  guideResume.value = r ? { ...r, step: nextStep(r.path, r.step, config.capabilities?.scheduled) || r.step } : null
   openGuide()
 }
 provide('openGuide', openGuide)

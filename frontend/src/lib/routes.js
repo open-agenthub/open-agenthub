@@ -9,7 +9,7 @@ export function sharedTokenFromPath(pathname) {
 // to the default instead of rendering an empty settings body.
 export const SETTINGS_DEFAULT_TAB = 'credentials'
 export const PERSONAL_SETTINGS_TABS = ['profile', 'account', 'credentials', 'secrets', 'mcp-connect', 'mcp', 'skills', 'notifications', 'tokens', 'webhooks']
-export const ADMIN_SETTINGS_TABS = ['users', 'session-defaults', 'org-mcp', 'limits', 'groups', 'billing', 'license']
+export const ADMIN_SETTINGS_TABS = ['runtime', 'users', 'session-defaults', 'org-mcp', 'limits', 'groups', 'billing', 'license']
 
 export function isSettingsTab(tab) {
   return PERSONAL_SETTINGS_TABS.includes(tab) || ADMIN_SETTINGS_TABS.includes(tab)

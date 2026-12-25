@@ -4,6 +4,8 @@ import ScheduleFields from './ScheduleFields.vue'
 import { useProgressWarnings } from '../lib/progress-warning.js'
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
+import { config } from '../auth.js'
+import { runtimeAllows } from '../lib/runtime.js'
 import {
   accountsFor, agentPayload, buildEphemeralApiSources, defaultAccountId, defaultAgentForm, ephemeralNameFromUrl,
   filterAgentOptions, gitPatIdsChange, gitPatOptions, gitPatSelectionFor, mcpBadgeLabel, policyPayload,
@@ -54,7 +56,7 @@ const timingNote = computed(() => {
   if (offerRestart.value && restartNow.value) return ''
   if (offerRestart.value) return `The new ${restartWhat.value} apply at the next start; everything else applies now.`
   if (nextStartNote.value) return `New resources apply at the session's next start; a running ${props.session.mode.toLowerCase()} session is not restarted for them.`
-  return 'Title, auto approve, auto-delete and secret files apply now; image, root mode, resources, system prompt and secret variables at the next start.'
+  return 'Title, auto approve, auto-delete and secret files apply now; runtime settings, resources, system prompt and secret variables at the next start.'
 })
 const restartWhat = computed(() => [resourcesPending.value && 'resources', secretsPending.value && 'secret variables'].filter(Boolean).join(' and '))
 const autoDelete = ref(autoDeleteForm(null))
@@ -210,9 +212,9 @@ async function save() {
           description: f.value.description,  // "" clears it
           systemPrompt: f.value.systemPrompt, // "" clears it; a scheduled session never sends it
           policy: policyPayload(f.value),
-          image: f.value.image.trim(),          // empty = default agent image
+          ...(runtimeAllows(config, 'customImages') ? { image: f.value.image.trim() } : {}),
           commitTrailer: f.value.commitTrailer,
-          runAsRoot: f.value.runAsRoot,
+          ...(runtimeAllows(config, 'rootSessions') ? { runAsRoot: f.value.runAsRoot } : {}),
           autoApprove: f.value.autoApprove,
           ...resourcePayload(resources.value),
           repos: repos.value,
@@ -312,7 +314,7 @@ async function save() {
             <span class="knob"></span>
             <span class="toggle-label">{{ f.autoApprove ? 'On' : 'Off' }}</span>
           </button>
-          <p v-if="f.autoApprove && f.runAsRoot" class="warn">
+          <p v-if="runtimeAllows(config, 'rootSessions') && f.autoApprove && f.runAsRoot" class="warn">
             With <b>Run as root</b> the agent may run any command as root in this container,
             unattended. Only do this for a container you would hand over anyway.
           </p>
@@ -397,9 +399,9 @@ async function save() {
               <label>Extra tools <span class="dim">— MCP servers (.mcp.json), empty = none</span></label>
               <textarea data-mcp-config v-model="f.mcpConfigJson" placeholder='{ "mcpServers": { … } }'></textarea>
             </div>
-            <div class="field"><label>Container image</label><input data-image v-model="f.image" class="mono" placeholder="default agent image" /></div>
+            <div v-if="runtimeAllows(config, 'customImages')" class="field"><label>Container image</label><input data-image v-model="f.image" class="mono" placeholder="default agent image" /></div>
             <SessionResourceFields v-model="resources" :session="session" />
-            <label class="check">
+            <label v-if="runtimeAllows(config, 'rootSessions')" class="check">
               <input data-root type="checkbox" v-model="f.runAsRoot" />
               <span><b>Run as root</b> — install tools via apt, npm&nbsp;-g, …</span>
             </label>

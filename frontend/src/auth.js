@@ -25,6 +25,7 @@ let apiKeyUser = null
 // /api/config answers; the backend's version replaces it, since image.tag moves every
 // component together and the backend is the one that actually runs the deployment.
 export const config = reactive({
+  runtime: '', supportedRuntimes: [], capabilities: {},
   dictationMode: 'off',
   mcpEnabled: false, mcpUrl: '', mcpAuthMode: '',
   gitEnabled: false, slackEnabled: false, telegramEnabled: false, signalEnabled: false, browserEnabled: false,
@@ -37,6 +38,9 @@ export async function initAuth() {
   let cfg = { authority: '' }
   try { cfg = await (await fetch('/api/config')).json() }
   catch (e) { console.error('Could not load auth config (/api/config) – auth disabled', e) }
+  config.runtime = cfg.runtime || ''
+  config.supportedRuntimes = cfg.supportedRuntimes || []
+  config.capabilities = cfg.capabilities || {}
   config.mcpEnabled = !!cfg.mcpEnabled
   config.mcpUrl = typeof cfg.mcpUrl === 'string' ? cfg.mcpUrl : ''
   config.mcpAuthMode = cfg.authMode || (cfg.authority ? 'oidc' : 'insecureDev')

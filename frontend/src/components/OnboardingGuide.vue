@@ -5,7 +5,7 @@ import { api, config } from '../api.js'
 import { filterAgentOptions } from '../lib/agent.js'
 import { readableError } from '../lib/errors.js'
 import {
-  BILLING_TEXT, DEMOS, DEMO_AGENTS, EXAMPLE_RESULT, LARGE_TEAM, PATHS, SUGGESTED_PATH, PROMPTS, SCHEDULED_CADENCE, SCHEDULED_PROMPTS, SCHEDULED_TITLES, SMALL_TEAM, STEPS, TEMPLATES, TOKEN_GUIDE_URL,
+  BILLING_TEXT, DEMOS, DEMO_AGENTS, EXAMPLE_RESULT, LARGE_TEAM, PATHS, SUGGESTED_PATH, PROMPTS, SCHEDULED_CADENCE, SCHEDULED_PROMPTS, SCHEDULED_TITLES, SMALL_TEAM, guideSteps, TEMPLATES, TOKEN_GUIDE_URL,
   RUN_COST_TEXT, demoAccountOptions, demoPayload, demoStatus, markDone, pathProgress, scheduleSummary, signInStatus
 } from '../lib/onboarding.js'
 import GlossaryTerm from './GlossaryTerm.vue'
@@ -24,8 +24,9 @@ const props = defineProps({
 const emit = defineEmits(['update', 'close', 'settings', 'new', 'open-session', 'demo-started', 'step', 'home'])
 
 const path = ref(props.resume?.path || null)
-const index = ref(props.resume?.step ? Math.max(0, (STEPS[props.resume.path] || []).indexOf(props.resume.step)) : 0)
-const steps = computed(() => path.value ? STEPS[path.value] : ['goal'])
+const scheduling = config.capabilities?.scheduled !== false
+const steps = computed(() => path.value ? guideSteps(path.value, scheduling) : ['goal'])
+const index = ref(props.resume?.step ? Math.max(0, steps.value.indexOf(props.resume.step)) : 0)
 const step = computed(() => steps.value[index.value] || 'goal')
 const isLast = computed(() => index.value === steps.value.length - 1)
 const heading = ref(null)
@@ -216,7 +217,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
                 <summary>Preview the task</summary>
                 <pre tabindex="0" :aria-label="`Task: ${t.title}`" data-guide-template-prompt>{{ t.prompt }}</pre>
               </details>
-              <label class="choice toggle"><input v-model="weekday[t.key]" type="checkbox" :data-guide-template-weekday="t.key">
+              <label v-if="scheduling" class="choice toggle"><input v-model="weekday[t.key]" type="checkbox" :data-guide-template-weekday="t.key">
                 <span>{{ weekdays.label }} <small>· {{ zone }}</small></span></label>
               <div v-if="weekday[t.key]" data-guide-template-schedule-note>
                 <GuideScheduleNote :auto-approve="approveDefault" />

@@ -22,6 +22,7 @@ import { canPause, isSessionStopped, questionTooltip, sessionStatus, statusStyle
 import { sessionCapabilities } from '../lib/access.js'
 import { canConvert, convertedLabel } from '../lib/conversion.js'
 import { config } from '../auth.js'
+import { runtimeName } from '../lib/runtime.js'
 import { api, getSharedConversation } from '../api.js'
 import { repoShortName, sessionRepoUrl } from '../lib/text.js'
 import { fullMessageTime, shortMessageTime } from '../lib/message-time.js'
@@ -1136,6 +1137,7 @@ function interruptWorkspaceAgent() {
             <span v-if="converted" class="converted" data-converted-from> ({{ converted }})</span>
             <span v-if="session.agent"> · {{ session.agent }}<template v-if="session.authMode"> / {{ authLabel(session.authMode) }}</template></span>
           </span>
+          <span v-if="session.runtime" class="menu-meta" data-session-runtime>Runtime: {{ runtimeName(session.runtime) }}</span>
           <span v-if="repoLabel" class="menu-meta mono">{{ repoLabel }}</span>
           <span v-if="session.schedule" class="menu-meta cron">▶ {{ session.schedule }} {{ session.timeZone || 'Etc/UTC' }}</span>
           <!-- Two lines and its own Edit link (#728 review): on a phone the task pushed Edit session

@@ -8,7 +8,7 @@ using k8s.Models;
 
 namespace AgentHub.Api.Services;
 
-public sealed class SessionWorkspaceVolumes(Kubernetes cluster, ISessionWorkspaceStore store, string ns)
+public sealed class SessionWorkspaceVolumes(IKubernetes cluster, ISessionWorkspaceStore store, string ns)
 {
     public const string NonceLabel = "agenthub.dev/workspace";
     public static bool Supported(SessionRecord record) => record.Mode == SessionMode.Interactive

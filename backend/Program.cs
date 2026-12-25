@@ -31,8 +31,24 @@ catch (AgentHub.Api.Auth.HubAuthConfigurationException e)
     return 1;
 }
 builder.Services.AddSharedDataProtection(builder.Configuration);
+var runtime = builder.Configuration["AgentHub:Runtime"] ?? "Kubernetes";
+var podman = runtime == "Podman";
+switch (runtime)
+{
+    case "Kubernetes": break;
+    case "Podman":
+        foreach (var key in new[] { "Browser:Enabled", "Network:Enabled", "SessionContainers:Enabled",
+            "AgentHub:AllowCustomImage", "AgentHub:AllowRootSessions", "AgentHub:WorkspaceVolumePersistent" })
+            builder.Configuration[key] = "false";
+        builder.Services.AddSingleton<LocalSecrets>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<LocalSecrets>());
+        builder.Services.AddSingleton<PodmanRuntime>();
+        break;
+    default: throw new InvalidOperationException("Unknown AgentHub:Runtime.");
+}
 builder.Services.AddSingleton(hubAuth);
-if (hubAuth.Mode == HubAuthMode.ApiKey)
+if (podman) builder.Services.AddSingleton<IForwardedPeerGuard, LocalCapabilities>();
+else if (hubAuth.Mode == HubAuthMode.ApiKey)
 {
     builder.Services.AddSingleton<KubernetesForwardedPeerGuard>();
     builder.Services.AddSingleton<IForwardedPeerGuard>(sp => sp.GetRequiredService<KubernetesForwardedPeerGuard>());
@@ -62,7 +78,8 @@ builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserLeaseStore, AgentHub.
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserSessionLock, AgentHub.Api.Browser.PostgresBrowserSessionLock>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IAgentPodIdentityResolver, AgentHub.Api.Browser.KubernetesAgentPodIdentityResolver>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserRequestAuthorizer, AgentHub.Api.Browser.BrowserRequestAuthorizer>();
-builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserClusterClient, AgentHub.Api.Browser.KubernetesBrowserClusterClient>();
+if (podman) builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserClusterClient, LocalCapabilities>();
+else builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserClusterClient, AgentHub.Api.Browser.KubernetesBrowserClusterClient>();
 builder.Services.AddHttpClient<AgentHub.Api.Browser.IBrowserRuntimeClient, AgentHub.Api.Browser.BrowserRuntimeClient>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserService, AgentHub.Api.Browser.KubernetesBrowserService>();
 builder.Services.AddHostedService<AgentHub.Api.Browser.BrowserReconcileService>();
@@ -368,7 +385,8 @@ builder.Services.AddHostedService<ClaudeLoginRefreshService>();
 // Runtime network port requests: agents ask for extra ports (agenthub_network MCP),
 // the owner approves via the permission channel, approved ports become NetworkPolicies.
 builder.Services.AddSingleton<AgentHub.Api.Network.IPortGrantStore, AgentHub.Api.Network.PortGrantStore>();
-builder.Services.AddSingleton<AgentHub.Api.Network.INetworkPolicyClient, AgentHub.Api.Network.KubernetesNetworkPolicyClient>();
+if (podman) builder.Services.AddSingleton<AgentHub.Api.Network.INetworkPolicyClient, LocalCapabilities>();
+else builder.Services.AddSingleton<AgentHub.Api.Network.INetworkPolicyClient, AgentHub.Api.Network.KubernetesNetworkPolicyClient>();
 builder.Services.AddSingleton<AgentHub.Api.Network.NetworkPortService>();
 builder.Services.AddSingleton<AgentHub.Api.Network.INetworkSessionCleanup>(sp =>
     sp.GetRequiredService<AgentHub.Api.Network.NetworkPortService>());
@@ -847,12 +865,30 @@ app.MapPost("/mcp/session/{sessionId}/{name}", async (HttpContext ctx, string se
 app.MapMethods("/mcp/session/{sessionId}/{name}", new[] { "GET" },
     () => Results.StatusCode(StatusCodes.Status405MethodNotAllowed)).AllowAnonymous();
 
+// Read the effective settings after the selected driver has applied its restrictions.
+var sessionOptions = app.Configuration.GetSection("AgentHub").Get<AgentHubOptions>() ?? new();
+var capabilities = new
+{
+    interactive = true,
+    autonomous = true,
+    scheduled = !podman,
+    rootSessions = sessionOptions.AllowRootSessions,
+    customImages = sessionOptions.AllowCustomImage,
+    persistentWorkspaces = sessionOptions.WorkspaceVolumePersistent,
+    browserSessions = app.Configuration.GetValue("Browser:Enabled", true),
+    sessionContainers = app.Configuration.GetValue("SessionContainers:Enabled", false),
+    dynamicNetworkAccess = app.Configuration.GetValue("Network:Enabled", true)
+};
+
 // Runtime config for the frontend (static nginx image, no build-time env vars):
 // authMode tells it which login to show; authority is only set in OIDC mode.
 app.MapGet("/api/config", (IGitAuthService git, AgentHub.Api.Ee.Slack.SlackOptions slack) => Results.Ok(new
 {
     // "oidc", "apiKey" or "insecureDev": which login the frontend shows, and whether it warns.
     authMode = hubAuth.ConfigName,
+    runtime = runtime.ToLowerInvariant(),
+    supportedRuntimes = new[] { "kubernetes", "podman" },
+    capabilities,
     authority = oidc["Authority"] ?? "",
     clientId = oidc["ClientId"] ?? "agenthub",
     scope = oidc["Scope"] ?? "openid profile email",
@@ -869,7 +905,7 @@ app.MapGet("/api/config", (IGitAuthService git, AgentHub.Api.Ee.Slack.SlackOptio
     signalEnabled = signalOpts.Enabled,
     // The getting-started guide offers its live browser demo only where a session can get a
     // browser; elsewhere a demo would promise a pane that never appears (#692).
-    browserEnabled = (app.Configuration.GetSection("Browser").Get<AgentHub.Api.Browser.BrowserOptions>() ?? new()).Enabled,
+    browserEnabled = capabilities.browserSessions,
     // Only with this source does the frontend send its ID token along; otherwise it stays in the browser.
     sendIdToken = hubAuth.Mode == AgentHub.Api.Auth.HubAuthMode.Oidc
         && app.Services.GetRequiredService<AgentHub.Api.Ee.Identity.GroupSourceOptions>().Source

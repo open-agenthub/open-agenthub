@@ -15,9 +15,16 @@ import SkillsPane from './SkillsPane.vue'
 import GroupsPane from './GroupsPane.vue'
 import WebhooksPane from './WebhooksPane.vue'
 import SecretsPane from './SecretsPane.vue'
+import { runtimeName } from '../lib/runtime.js'
 import { initials } from '../lib/text.js'
 import { REPO_URL, docsUrl, versionLabel } from '../lib/docs.js'
 
+const features = {
+  interactive: 'Interactive sessions', autonomous: 'Autonomous sessions', scheduled: 'Scheduled sessions',
+  persistentWorkspaces: 'Persistent workspaces for eligible sessions', rootSessions: 'Root sessions',
+  customImages: 'Custom images', browserSessions: 'Remote browser', sessionContainers: 'Helper containers',
+  dynamicNetworkAccess: 'Network port requests'
+}
 const emit = defineEmits(['close', 'navigate'])
 const props = defineProps({
   initialTab: { type: String, default: SETTINGS_DEFAULT_TAB },
@@ -38,7 +45,8 @@ const personalTabs = computed(() => [
   { key: 'webhooks', label: 'Webhooks' }
 ].filter(t => !t.show || t.show()))
 
-const adminTabs = [
+const adminTabs = computed(() => [
+  { key: 'runtime', label: 'Execution runtime', show: () => config.runtime },
   { key: 'session-defaults', label: 'Session defaults' },
   { key: 'users', label: 'Users & seats' },
   { key: 'org-mcp', label: 'Org MCP catalog' },
@@ -46,7 +54,7 @@ const adminTabs = [
   { key: 'groups', label: 'Skill publishing' },
   { key: 'billing', label: 'Billing & invoices' },
   { key: 'license', label: 'License' }
-]
+].filter(t => !t.show || t.show()))
 // `requested` is what the URL (via initialTab) or a subnav click asked for; `active` is what
 // can actually be shown. They differ for an admin tab while the admin check is still pending
 // or for a non-admin, and for `account` when no git provider is configured. The fallback is
@@ -56,7 +64,7 @@ const requested = ref(props.initialTab)
 watch(() => props.initialTab, tab => { requested.value = tab })
 const visibleTabs = computed(() => [
   ...personalTabs.value.map(t => t.key),
-  ...(props.isAdmin ? adminTabs.map(t => t.key) : [])
+  ...(props.isAdmin ? adminTabs.value.map(t => t.key) : [])
 ])
 const active = computed(() => visibleTabs.value.includes(requested.value) ? requested.value : SETTINGS_DEFAULT_TAB)
 function select(tab) { requested.value = tab; emit('navigate', tab) }
@@ -97,7 +105,7 @@ async function deleteAccount() {
     <div class="body">
       <div v-if="active === 'profile'" class="pane">
         <h3>Profile</h3>
-        <div class="card profile-card">
+        <div class="card info-card">
           <div class="prow">
             <span class="avatar">{{ initials(auth.displayName || auth.user) }}</span>
             <div>
@@ -151,6 +159,22 @@ async function deleteAccount() {
       <WebhooksPane v-else-if="active === 'webhooks'" />
       <AdminView v-else-if="active === 'users'" embedded section="seats" />
       <McpServersPane v-else-if="active === 'org-mcp'" :is-admin="true" mode="org" />
+      <div v-else-if="active === 'runtime'" class="pane">
+        <h3>Execution runtime</h3>
+        <section class="card info-card" data-runtime-info>
+          <div class="prow">
+            <div class="grow">
+              <div class="plabel">Active driver</div>
+              <div class="pvalue" data-runtime>{{ runtimeName(config.runtime) }}</div>
+              <div v-if="config.supportedRuntimes?.length" class="pmeta">Drivers included in this build: {{ config.supportedRuntimes.map(runtimeName).join(', ') }}</div>
+            </div>
+          </div>
+          <div class="prow border" v-for="(label, feature) in features" :key="feature">
+            <span class="grow">{{ label }}</span>
+            <span class="pmeta">{{ config.capabilities[feature] ? 'Enabled' : 'Unavailable' }}</span>
+          </div>
+        </section>
+      </div>
       <div v-else-if="active === 'session-defaults'" class="pane"><SessionDefaultsPane /></div>
       <AdminLimitsView v-else-if="active === 'limits'" embedded />
       <AdminView v-else-if="active === 'billing'" embedded section="billing" />
@@ -171,7 +195,7 @@ async function deleteAccount() {
 .body { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .pane { max-width: 560px; padding: 26px 30px; }
 .pane h3 { font-size: 22px; margin: 0 0 16px; }
-.profile-card { padding: 18px 20px; }
+.info-card { padding: 18px 20px; }
 .prow { display: flex; align-items: center; gap: 14px; }
 .prow.border { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px; }
 .grow { flex: 1; }

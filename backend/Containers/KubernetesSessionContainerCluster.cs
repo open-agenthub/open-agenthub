@@ -37,15 +37,10 @@ public interface ISessionContainerCluster
 
 public sealed class KubernetesSessionContainerCluster : ISessionContainerCluster
 {
-    private readonly Kubernetes _k8s;
+    private readonly Lazy<Kubernetes> _client = new(() => new Kubernetes(KubernetesClientConfiguration.IsInCluster()
+        ? KubernetesClientConfiguration.InClusterConfig() : KubernetesClientConfiguration.BuildConfigFromConfigFile()));
+    private Kubernetes _k8s => _client.Value;
 
-    public KubernetesSessionContainerCluster()
-    {
-        var config = KubernetesClientConfiguration.IsInCluster()
-            ? KubernetesClientConfiguration.InClusterConfig()
-            : KubernetesClientConfiguration.BuildConfigFromConfigFile();
-        _k8s = new Kubernetes(config);
-    }
 
     public async Task<string?> ReadConfigMapValueAsync(string namespaceName, string name, string key, CancellationToken ct = default)
     {

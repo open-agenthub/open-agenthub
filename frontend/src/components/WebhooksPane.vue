@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { api, config } from '../api.js'
+import { filterAgentOptions } from '../lib/agent.js'
 
 // Webhook triggers: a GitLab/GitHub webhook (new MR/PR) starts an autonomous session.
 // The delivery URL + secret are shown exactly once after creation (inline, no popup).
@@ -23,6 +24,7 @@ const events = ref(['opened', 'reopened'])
 const repoFilter = ref('')
 const promptTemplate = ref(DEFAULT_TEMPLATE)
 const agent = ref('Claude')
+const agents = ref(filterAgentOptions([]))
 const autoApprove = ref(false)
 const creating = ref(false)
 
@@ -36,6 +38,13 @@ const confirmingId = ref('')
 
 async function load() {
   loading.value = true; error.value = ''
+  if (config.runtime) {
+    try {
+      const { agents: allowed } = await api.getAllowedAgents()
+      agents.value = allowed.length ? filterAgentOptions(allowed) : []
+      if (!allowed.includes(agent.value)) agent.value = agents.value[0]?.value || ''
+    } catch (e) { error.value = String(e.message || e); agents.value = []; agent.value = '' }
+  }
   try { triggers.value = await api.listWebhookTriggers() }
   catch (e) { error.value = String(e.message || e) }
   finally { loading.value = false }
@@ -153,11 +162,7 @@ function providerName(id) {
           <div>
             <label>Agent</label>
             <select v-model="agent" data-webhook-agent>
-              <option>Claude</option>
-              <option>Codex</option>
-              <option>Cursor</option>
-              <option>OpenClaw</option>
-              <option>OpenCode</option>
+              <option v-for="item in agents" :key="item.value" :value="item.value">{{ item.label }}</option>
             </select>
           </div>
           <label class="check auto">
@@ -167,7 +172,7 @@ function providerName(id) {
         </div>
         <div class="actions">
           <button class="primary" data-webhook-create
-            :disabled="creating || !name.trim() || !promptTemplate.trim() || !events.length"
+            :disabled="creating || !agent || !name.trim() || !promptTemplate.trim() || !events.length"
             @click="create">{{ creating ? 'Creating…' : 'Create webhook' }}</button>
         </div>
       </section>

@@ -4,6 +4,8 @@ import { browserZone } from '../lib/schedule.js'
 import ScheduleFields from './ScheduleFields.vue'
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { api } from '../api.js'
+import { config } from '../auth.js'
+import { runtimeAllows, runtimeName } from '../lib/runtime.js'
 import {
   agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
   filterAgentOptions, gitPatIdsPayload, gitPatOptions, gitPatSelectionFor, mcpBadgeLabel, policyFromForm,
@@ -33,8 +35,9 @@ const props = defineProps({ initialProjectId: { type: String, default: '' }, emb
 const MODES = [
   { key: 'Interactive', hint: 'watch & reply' },
   { key: 'Autonomous', hint: 'works through a prompt on its own' },
-  { key: 'Scheduled', hint: 'runs on a schedule (CronJob)' }
+  { key: 'Scheduled', hint: 'runs on a schedule' }
 ]
+const modes = MODES.filter(mode => runtimeAllows(config, mode.key.toLowerCase()))
 const repos = ref([])
 const developer = ref(null)
 const connected = ref(false)
@@ -55,7 +58,7 @@ const ephemeralSaveToLibrary = ref(false)
 const form = ref({
   title: props.initialTitle,
   description: '',
-  mode: props.initialMode === 'Scheduled' ? 'Scheduled' : 'Interactive',
+  mode: props.initialMode === 'Scheduled' && runtimeAllows(config, 'scheduled') ? 'Scheduled' : 'Interactive',
   uiMode: preferredUi(),
   prompt: props.initialPrompt,
   systemPrompt: '',
@@ -112,7 +115,7 @@ onMounted(async () => {
   try { providerAccounts.value = (await api.listProviderAccounts()) || {} } catch { /* one login needs no choice */ }
   try {
     const allowed = await api.getAllowedAgents()
-    agentChoices.value = filterAgentOptions(allowed?.agents)
+    agentChoices.value = allowed?.agents?.length === 0 && config.runtime ? [] : filterAgentOptions(allowed?.agents)
     if (!agentChoices.value.some(option => option.value === form.value.agent) && agentChoices.value[0]) {
       form.value.agent = agentChoices.value[0].value
     }
@@ -228,9 +231,9 @@ async function submit() {
         saveToLibrary: ephemeralSaveToLibrary.value
       }),
       policy: policyPayload(form.value),
-      image: form.value.image.trim() || null,
+      image: runtimeAllows(config, 'customImages') ? form.value.image.trim() || null : null,
       commitTrailer: form.value.commitTrailer,
-      runAsRoot: form.value.runAsRoot,
+      runAsRoot: runtimeAllows(config, 'rootSessions') && form.value.runAsRoot,
       autoApprove: form.value.autoApprove,
       ...resourcePayload(resources.value),
       ...autoDeletePayload(autoDelete.value)
@@ -249,6 +252,7 @@ async function submit() {
   <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || $emit('close')">
     <div :class="embedded ? 'embed-inner' : 'modal'">
       <h3 class="form-title">New session</h3>
+      <p v-if="config.runtime" class="hint" data-runtime>Execution runtime: <strong>{{ runtimeName(config.runtime) }}</strong></p>
       <h4 class="general">General</h4>
 
       <div class="card sect">
@@ -263,12 +267,13 @@ async function submit() {
         <div class="field">
           <label>Mode</label>
           <div class="chips-box">
-            <button v-for="m in MODES" :key="m.key" type="button" class="chip" :class="{ on: form.mode === m.key }"
+            <button v-for="m in modes" :key="m.key" type="button" class="chip" :class="{ on: form.mode === m.key }"
               :aria-pressed="form.mode === m.key" data-mode-option @click="form.mode = m.key">{{ m.key }}</button>
           </div>
           <small class="hint">{{ modeHint }}</small>
         </div>
-        <AgentDecisionCard v-model:agent="form.agent" v-model:auth-mode="form.authMode"
+        <p v-if="!agentChoices.length" class="warn">No agent images are available for this account on the active runtime.</p>
+        <AgentDecisionCard v-else v-model:agent="form.agent" v-model:auth-mode="form.authMode"
           v-model:open-claw-api-key-source="form.openClawApiKeySource" v-model:credential-id="form.credentialId"
           v-model:model-endpoint-url="form.modelEndpointUrl" v-model:model-name="form.modelName"
           :accounts="providerAccounts"
@@ -312,7 +317,7 @@ async function submit() {
           <input type="checkbox" v-model="form.autoApprove" :disabled="loadingDefaults" data-new-auto-approve />
           <span><b>Auto approve</b> — run tools without asking. Recommended only for non-root containers.</span>
         </label>
-        <p v-if="form.autoApprove && form.runAsRoot" class="warn">
+        <p v-if="runtimeAllows(config, 'rootSessions') && form.autoApprove && form.runAsRoot" class="warn">
           Auto approve with <b>Run as root</b> lets the agent run any command as root in this
           container, unattended. Only do this for a container you would hand over anyway.
         </p>
@@ -370,9 +375,9 @@ async function submit() {
             <label>Extra tools <span class="dim">— MCP servers the agent can use (.mcp.json)</span></label>
             <textarea data-mcp-config v-model="form.mcpConfigJson" placeholder='{ "mcpServers": { "docs": { "url": "https://mcp.example.com/sse" } } }'></textarea>
           </div>
-          <div class="field"><label>Container image</label><input data-image v-model="form.image" class="mono" placeholder="default agent image" /></div>
+          <div v-if="runtimeAllows(config, 'customImages')" class="field"><label>Container image</label><input data-image v-model="form.image" class="mono" placeholder="default agent image" /></div>
           <SessionResourceFields v-model="resources" />
-          <label class="check">
+          <label v-if="runtimeAllows(config, 'rootSessions')" class="check">
             <input data-root type="checkbox" v-model="form.runAsRoot" />
             <span><b>Run as root</b> — only if the task needs system packages (apt, npm&nbsp;-g, …)</span>
           </label>
@@ -383,7 +388,7 @@ async function submit() {
       <p v-if="error" class="err" role="alert">{{ error }}</p>
 
       <div class="row">
-        <button class="primary" data-submit :disabled="loadingDefaults || busy || secretOpen || secretClash" @click="submit">{{ busy ? 'Starting…' : 'Start session' }}</button>
+        <button class="primary" data-submit :disabled="!agentChoices.length || loadingDefaults || busy || secretOpen || secretClash" @click="submit">{{ busy ? 'Starting…' : 'Start session' }}</button>
         <button @click="$emit('close')">Cancel</button>
         <span class="dim note-inline">The selected agent and terminal tools are set up automatically.</span>
       </div>
