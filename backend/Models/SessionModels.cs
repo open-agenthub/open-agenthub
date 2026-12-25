@@ -991,14 +991,23 @@ public record CredentialStatus
 public record GitPatInfo(string Id, string Kind, string Host, string? Label = null, bool IsDefault = false,
     string? AuthorName = null, string? AuthorEmail = null);
 
-/// <summary>The two kinds of PAT a session knows how to use; the kind decides the user part of
-/// the store line and therefore which CLI (<c>glab</c> or <c>gh</c>) is configured.</summary>
+/// <summary>The kinds of PAT a session knows how to use; the kind decides the user part of
+/// the store line so runtimes can distinguish credentials by provider.</summary>
 public static class GitPatKind
 {
     public const string GitLab = "gitlab";
     public const string GitHub = "github";
+    public const string Forgejo = "forgejo";
 
-    public static bool IsValid(string? kind) => kind is GitLab or GitHub;
+    public static bool IsValid(string? kind) => kind is GitLab or GitHub or Forgejo;
+
+    public static string CredentialUser(string kind) => kind switch
+    {
+        GitHub => "x-access-token",
+        GitLab => "oauth2",
+        Forgejo => "forgejo",
+        _ => throw new ArgumentException("Unknown Git provider kind.")
+    };
 }
 
 /// <summary>

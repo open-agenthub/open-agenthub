@@ -272,16 +272,16 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
       <!-- Build · git -->
       <template v-else-if="step === 'git'">
         <h2 id="guide-heading" ref="heading" tabindex="-1">Connect where your code lives</h2>
-        <p class="lead-text">A repository is the folder with your app’s code, kept on a service such as GitHub or GitLab.</p>
+        <p class="lead-text">A repository is the folder with your app’s code, kept on a service such as GitHub, GitLab or Forgejo.</p>
         <p v-if="gitConnected" class="done-note" data-guide-git-done>✓ A git account is already connected. You can go on.</p>
         <template v-else-if="config.gitEnabled">
-          <p>Connect GitHub or GitLab once, so agents can read your repository and propose changes.</p>
+          <p>Connect GitHub, GitLab or Forgejo once, so agents can read your repository and propose changes.</p>
           <div class="actions">
-            <button type="button" class="primary" data-guide-connect-git @click="emit('settings', 'account')">Connect GitHub or GitLab</button>
+            <button type="button" class="primary" data-guide-connect-git @click="emit('settings', 'account')">Connect GitHub, GitLab or Forgejo</button>
           </div>
         </template>
         <template v-else>
-          <p>Your administrator has not connected GitHub or GitLab to AgentHub. You can ask them to, or add a personal access token yourself.</p>
+          <p>Your administrator has not connected GitHub, GitLab or Forgejo to AgentHub. You can ask them to, or add a personal access token yourself.</p>
           <div class="actions">
             <button type="button" data-guide-open-credentials @click="emit('settings', 'credentials')">Add a token under Credentials</button>
             <a class="link-out" :href="TOKEN_GUIDE_URL" target="_blank" rel="noopener" data-guide-token-guide>How to create a token ↗</a>

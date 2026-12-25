@@ -556,8 +556,14 @@ git:
   # https://<ingress.host>/api/git/callback/<id>. `baseUrl` enables self-hosted instances.
   # Scopes default to "repo read:user" (GitHub) / "api read_user" (GitLab).
   providers: []
+  #  - id: forgejo
+  #    type: forgejo
+  #    displayName: Forgejo
+  #    baseUrl: https://git.example.com
+  #    clientId: ""
+  #    clientSecret: ""
   #  - id: github
-  #    type: github            # github | gitlab
+  #    type: github            # github | gitlab | forgejo
   #    displayName: GitHub
   #    baseUrl: ""             # e.g. https://git.example.com for GitHub Enterprise
   #    clientId: ""

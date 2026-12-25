@@ -41,7 +41,7 @@ public sealed class ChatRepoService
 
         var projects = await CollectProjectsAsync(owner, query, ct);
         if (projects is null)
-            return "No git account connected. Connect GitHub/GitLab in AgentHub → Settings → Connected accounts.";
+            return "No git account connected. Connect GitHub/GitLab/Forgejo in AgentHub → Settings → Connected accounts.";
         if (projects.Count == 0)
             return string.IsNullOrWhiteSpace(query)
                 ? "No projects found on your connected accounts."
@@ -82,7 +82,7 @@ public sealed class ChatRepoService
 
             var projects = await CollectProjectsAsync(owner, reference, ct);
             if (projects is null)
-                return ChatRepoResolution.Fail("No git account connected — connect GitHub/GitLab in AgentHub → Settings → Connected accounts, or use a full clone URL (+https://…).");
+                return ChatRepoResolution.Fail("No git account connected — connect GitHub/GitLab/Forgejo in AgentHub → Settings → Connected accounts, or use a full clone URL (+https://…).");
 
             var match = PickProject(projects, reference);
             if (match.Count == 0)

@@ -54,7 +54,7 @@ const patError = ref('')
 // Inline two-step remove (no confirm() popup): the first click arms, the second removes.
 const confirmingPat = ref('')
 const canAddPat = computed(() => !patBusy.value && newPat.value.host.trim() && newPat.value.token.trim())
-const kindLabel = (kind) => (kind === 'github' ? 'GitHub' : 'GitLab')
+const kindLabel = (kind) => ({ github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' })[kind]
 // "Default" only means something on a host with a second token; on its own a token is simply used.
 const sharesHost = pat => pats.value.filter(other => other.host === pat.host).length > 1
 const authorOf = pat => [pat.authorName, pat.authorEmail && `<${pat.authorEmail}>`].filter(Boolean).join(' ')
@@ -155,13 +155,13 @@ async function save() {
         </div>
 
         <div v-if="config.gitEnabled" class="git-hint" data-git-hint="connect">
-          <div class="gh-text"><b>Easier for repositories:</b> connect your GitHub/GitLab account — sessions then clone
+          <div class="gh-text"><b>Easier for repositories:</b> connect your GitHub/GitLab/Forgejo account — sessions then clone
           and push through it without any pasted tokens.</div>
           <button class="gh-btn" @click="$emit('accounts')">Connect an account →</button>
         </div>
         <div v-else class="git-hint" data-git-hint="helm">
           <div class="gh-text"><b>Tip for admins:</b> account connect (OAuth) is not configured on this instance.
-          Register an OAuth app at your GitHub/GitLab and set <code>git.providers</code>
+          Register an OAuth app at your GitHub/GitLab/Forgejo and set <code>git.providers</code>
           (clientId/clientSecret) plus <code>git.stateKey</code> in the Helm values — users can then connect
           their accounts here instead of pasting tokens.
           <a :href="docsUrl('git')" target="_blank" rel="noopener">Callback URL and scopes ↗</a></div>
@@ -242,17 +242,18 @@ async function save() {
               <select id="pat-kind" v-model="newPat.kind" data-git-pat-kind>
                 <option value="gitlab">GitLab</option>
                 <option value="github">GitHub</option>
+                <option value="forgejo">Forgejo</option>
               </select>
             </div>
             <div class="field">
               <label for="pat-host">Host</label>
               <input id="pat-host" v-model="newPat.host" data-git-pat-host type="text" autocomplete="off"
-                :placeholder="newPat.kind === 'github' ? 'github.com' : 'gitlab.example.com'" @keyup.enter="addPat" />
+                :placeholder="newPat.kind === 'github' ? 'github.com' : `${newPat.kind}.example.com`" @keyup.enter="addPat" />
             </div>
             <div class="field">
               <label for="pat-token">Token</label>
               <input id="pat-token" v-model="newPat.token" data-git-pat-token type="password" autocomplete="off"
-                :placeholder="newPat.kind === 'github' ? 'ghp_…' : 'glpat-…'" @keyup.enter="addPat" />
+                :placeholder="newPat.kind === 'github' ? 'ghp_…' : newPat.kind === 'forgejo' ? 'Access token' : 'glpat-…'" @keyup.enter="addPat" />
             </div>
             <div class="field pat-add-btn">
               <button type="button" class="primary" data-git-pat-add :disabled="!canAddPat" @click="addPat">

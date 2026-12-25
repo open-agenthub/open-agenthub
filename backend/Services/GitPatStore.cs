@@ -149,7 +149,7 @@ public static class GitPatStore
         {
             kind = request.Kind?.Trim().ToLowerInvariant()!;
             if (!GitPatKind.IsValid(kind))
-                throw new ArgumentException("The token kind must be 'gitlab' or 'github'.");
+                throw new ArgumentException("The token kind must be 'gitlab', 'github' or 'forgejo'.");
             host = request.Host?.Trim().ToLowerInvariant()!;
             if (!ManualGitCredentials.IsValidHost(host))
                 throw new ArgumentException(

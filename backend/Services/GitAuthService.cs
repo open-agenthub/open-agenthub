@@ -107,6 +107,14 @@ public sealed class GitAuthService : IGitAuthService, IGitTokenChanges
         _providers = _providers.Where(p => !string.IsNullOrWhiteSpace(p.Id)
             && !string.IsNullOrWhiteSpace(p.ClientId) && !string.IsNullOrWhiteSpace(p.ClientSecret)).ToList();
 
+        foreach (var provider in _providers)
+        {
+            if (!GitPatKind.IsValid(provider.Kind)) throw new InvalidOperationException("Unknown Git provider kind.");
+            if (provider.Kind == GitPatKind.Forgejo && (!provider.HasBaseUrl || !Uri.TryCreate(provider.BaseUrl, UriKind.Absolute, out var uri)
+                || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo != "" || uri.Query != "" || uri.Fragment != ""))
+                throw new InvalidOperationException("Forgejo requires an HTTPS BaseUrl without credentials, query or fragment.");
+        }
+
         // Signed OAuth state (owner|provider|nonce|exp). Shared key so the browser
         // redirect callback verifies across replicas. Falls back to an ephemeral key
         // (single-replica dev) with a warning.
@@ -161,6 +169,7 @@ public sealed class GitAuthService : IGitAuthService, IGitTokenChanges
             ["scope"] = string.IsNullOrWhiteSpace(p.Scopes) ? p.DefaultScopes : p.Scopes,
             ["state"] = state
         };
+        if (string.IsNullOrEmpty(q["scope"])) q.Remove("scope");
         return Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(p.AuthorizeUrl, q);
     }
 
@@ -215,6 +224,32 @@ public sealed class GitAuthService : IGitAuthService, IGitTokenChanges
         var client = _http.CreateClient();
         client.DefaultRequestHeaders.UserAgent.ParseAdd("open-agenthub");
 
+        if (p.Kind == GitPatKind.Forgejo)
+        {
+            client.DefaultRequestHeaders.Authorization = new("Bearer", token);
+            var projects = new List<GitProject>();
+            // /user/repos includes private and organisation memberships; global search also
+            // returns unrelated public repositories. Follow Forgejo's page links by number.
+            for (var page = 1; page <= 100; page++)
+            {
+                using var response = await client.GetAsync($"{p.ApiBase}/user/repos?limit=50&page={page}", ct);
+                response.EnsureSuccessStatusCode();
+                using var json = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
+                foreach (var repo in json.RootElement.EnumerateArray())
+                {
+                    var name = repo.GetProperty("full_name").GetString()!;
+                    if (!name.Contains(q, StringComparison.OrdinalIgnoreCase)) continue;
+                    var url = repo.GetProperty("clone_url").GetString()!;
+                    if (!Uri.TryCreate(url, UriKind.Absolute, out var clone) || clone.Scheme != "https"
+                        || clone.UserInfo.Length != 0 || !clone.Authority.Equals(p.GitHost, StringComparison.OrdinalIgnoreCase)) continue;
+                    projects.Add(new GitProject { Name = repo.GetProperty("name").GetString()!, FullName = name,
+                        Url = url, DefaultBranch = repo.GetProperty("default_branch").GetString(), ProviderId = p.Id });
+                    if (projects.Count == 50) return projects;
+                }
+                if (!response.Headers.TryGetValues("Link", out var links) || !links.Any(link => link.Contains("rel=\"next\""))) break;
+            }
+            return projects;
+        }
         if (p.Kind == "github")
         {
             client.DefaultRequestHeaders.Authorization = new("Bearer", token);
@@ -447,7 +482,7 @@ public sealed class GitAuthService : IGitAuthService, IGitTokenChanges
             using var resp = await client.GetAsync($"{p.ApiBase}/user", ct);
             if (!resp.IsSuccessStatusCode) return null;
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-            return p.Kind == "github"
+            return p.Kind is "github" or "forgejo"
                 ? doc.RootElement.GetProperty("login").GetString()
                 : doc.RootElement.GetProperty("username").GetString();
         }

@@ -44,7 +44,7 @@ onMounted(() => {
     <div :class="embedded ? 'embed-inner' : 'modal'">
       <h3>Account · Git connections</h3>
       <p class="note">
-        Connect a GitHub or GitLab account so sessions can list, clone and push your projects — no personal access token needed. Tokens are stored server-side and never shown.
+        Connect a GitHub, GitLab or Forgejo account so sessions can list, clone and push your projects — no personal access token needed. Tokens are stored server-side and never shown.
         <a :href="docsUrl('git')" target="_blank" rel="noopener">Setting this up ↗</a>
       </p>
 

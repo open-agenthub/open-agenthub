@@ -4,7 +4,7 @@ using AgentHub.Api.Models;
 namespace AgentHub.Api.Services;
 
 /// <summary>
-/// Turns a manually stored GitHub or GitLab personal access token into git-credential-store lines.
+/// Turns a manually stored GitHub, GitLab or Forgejo personal access token into git-credential-store lines.
 ///
 /// This replaces the credential helper the pod used to install for a stored GitLab PAT. That helper
 /// was registered globally, with no host attached:
@@ -76,7 +76,7 @@ public static class ManualGitCredentials
         foreach (var entry in entries)
         {
             if (!IsValidToken(entry.Token) || !IsValidHost(entry.Host)) continue;
-            var user = entry.Kind == GitPatKind.GitHub ? GitHubUser : GitLabUser;
+            var user = GitPatKind.CredentialUser(entry.Kind);
             lines.Add($"https://{Uri.EscapeDataString(user)}:{Uri.EscapeDataString(entry.Token)}@{entry.Host}");
         }
         return lines;
