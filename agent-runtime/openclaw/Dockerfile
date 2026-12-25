@@ -33,7 +33,7 @@ COPY openclaw/dependency-pins.json openclaw/pin-dependencies.js /tmp/openclaw-pi
 # docs/image-os-packages.md.
 ARG OS_PACKAGES_REFRESH
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-      git openssh-client ca-certificates bash curl tar python3 python3-pip python3-venv \
+      git xz-utils openssh-client ca-certificates bash curl tar python3 python3-pip python3-venv \
  && npm install -g openclaw@${OPENCLAW_VERSION} \
  && node /tmp/openclaw-pins/pin-dependencies.js apply /usr/local/lib/node_modules/openclaw /tmp/openclaw-pins/dependency-pins.json \
  && (cd /usr/local/lib/node_modules/openclaw && npm install --omit=dev --ignore-scripts --no-audit --no-fund) \
@@ -59,6 +59,7 @@ COPY --from=builder /opt/session-agent/node_modules /opt/session-agent/node_modu
 COPY session-agent/package.json /opt/session-agent/package.json
 COPY session-agent/server.js /opt/session-agent/server.js
 COPY common /opt/session-agent/common
+RUN /opt/session-agent/common/install-gt.sh "$TARGETARCH"
 COPY common/git-profile.sh /etc/profile.d/agenthub-git.sh
 COPY files /opt/session-agent/files
 COPY browser /opt/session-agent/browser

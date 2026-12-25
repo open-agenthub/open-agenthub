@@ -59,6 +59,11 @@ Consequences worth knowing:
   a token that every subprocess in the session could read out of the environment. The user part
   does not say whether a GitLab token is OAuth or a PAT; see "GitLab OAuth tokens are marked"
   below for how `glab` is told.
+- **`gt` signs in to Forgejo.** Packaged images include `gt`. For HTTPS store lines
+  with user `forgejo`, the first credential for each host is sent to `gt auth login`
+  on stdin. The token must allow reading the account profile. When the session's
+  credential selection changes, the runtime clears the CLI's host and credential
+  files before signing in again.
 - **A connected provider still wins.** Git's store helper answers with the first entry matching the
   host, and OAuth lines are written first. A user who both connected a provider and stored a PAT
   for the same host keeps the behaviour they had, including automatic refresh.

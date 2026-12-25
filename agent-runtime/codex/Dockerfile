@@ -25,7 +25,7 @@ ENV CODEX_VERSION=${CODEX_VERSION}
 # docs/image-os-packages.md.
 ARG OS_PACKAGES_REFRESH
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-      git openssh-client ca-certificates bash curl tar python3 python3-pip python3-venv bubblewrap procps \
+      git xz-utils openssh-client ca-certificates bash curl tar python3 python3-pip python3-venv bubblewrap procps \
  && npm install -g @openai/codex@${CODEX_VERSION} \
  && codex --version 2>&1 | grep -Fq "$CODEX_VERSION" \
  && mkdir -p /tmp/gh /tmp/glab \
@@ -48,6 +48,7 @@ COPY --from=builder /opt/session-agent/node_modules /opt/session-agent/node_modu
 COPY session-agent/package.json /opt/session-agent/package.json
 COPY session-agent/server.js /opt/session-agent/server.js
 COPY common /opt/session-agent/common
+RUN /opt/session-agent/common/install-gt.sh "$TARGETARCH"
 COPY common/git-profile.sh /etc/profile.d/agenthub-git.sh
 COPY files /opt/session-agent/files
 COPY browser /opt/session-agent/browser
