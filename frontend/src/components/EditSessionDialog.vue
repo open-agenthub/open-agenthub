@@ -2,7 +2,7 @@
 import CommitTrailer from "./CommitTrailer.vue"
 import ScheduleFields from './ScheduleFields.vue'
 import { useProgressWarnings } from '../lib/progress-warning.js'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
 import {
   accountsFor, agentPayload, buildEphemeralApiSources, defaultAccountId, defaultAgentForm, ephemeralNameFromUrl,
@@ -88,15 +88,18 @@ const scheduled = computed(() => props.session.mode === 'Scheduled')
 // text back over it.
 const openedPrompt = ref('')
 const taskEdited = computed(() => scheduled.value && f.value.prompt !== openedPrompt.value)
-const taskConflict = computed(() => taskEdited.value && (props.session.prompt || '') !== openedPrompt.value)
+const conflictNotice = ref(null)
+const currentTask = ref(props.session.prompt || '')
+const taskConflict = computed(() => taskEdited.value && currentTask.value !== openedPrompt.value)
 // Untouched, the field simply follows the session; only an edit in progress is held and asked about.
 watch(() => props.session.prompt, prompt => {
+  currentTask.value = prompt || ''
   if (taskEdited.value) return
   f.value.prompt = prompt || ''
   openedPrompt.value = prompt || ''
 })
-function takeNewTask() { f.value.prompt = props.session.prompt || ''; openedPrompt.value = f.value.prompt }
-function keepMyTask() { openedPrompt.value = props.session.prompt || '' }
+function takeNewTask() { f.value.prompt = currentTask.value; openedPrompt.value = f.value.prompt }
+function keepMyTask() { openedPrompt.value = currentTask.value }
 // Refused by the hub as on create; saying so at the field beats a 400 after Save. Only once the
 // field was changed: an untouched task is not sent, so it cannot block saving a title.
 const taskMissing = computed(() => taskEdited.value && !f.value.prompt.trim())
@@ -121,6 +124,7 @@ function reset(session) {
     credentialId: session.credentialId || '',
     accountFailover: session.accountFailover === 'off' ? 'off' : 'auto'
   }
+  currentTask.value = session.prompt || ''
   openedPrompt.value = session.prompt || ''
   autoDelete.value = autoDeleteForm(session)
   resources.value = resourceForm(session)
@@ -203,7 +207,7 @@ async function save() {
       ? { commitTrailer: f.value.commitTrailer, schedule: f.value.schedule, timeZone: f.value.timeZone, title: f.value.title, description: f.value.description, projectId: f.value.projectId || null, autoApprove: f.value.autoApprove, ...expiry,
           // The task is patched into the CronJob's template like the schedule (#724). Sent only when
           // changed, so saving a title does not rewrite the template.
-          ...(taskEdited.value ? { prompt: f.value.prompt } : {}) }
+          ...(taskEdited.value ? { prompt: f.value.prompt, expectedPrompt: openedPrompt.value } : {}) }
       : {
           ...expiry,
           title: f.value.title,
@@ -254,6 +258,18 @@ async function save() {
     notify({ kind: 'ok', text: restart ? 'Saved. The session restarts with the new values.' : 'Session saved.' })
     emit('updated', updated)
   } catch (e) {
+    if (taskEdited.value && e.status === 409) {
+      try {
+        currentTask.value = (await api.getSession(props.session.id)).prompt || ''
+        if (taskConflict.value) {
+          await nextTick()
+          // Save is disabled now and its sticky footer can cover both choices on a phone.
+          conflictNotice.value?.scrollIntoView?.({ block: 'center' })
+          conflictNotice.value?.focus({ preventScroll: true })
+          return
+        }
+      } catch { /* Keep the original error if the refresh fails. */ }
+    }
     error.value = String(e.message || e)
     developer.value?.reveal(error.value)
   }
@@ -286,7 +302,7 @@ async function save() {
           <textarea id="edit-task" v-model="f.prompt" class="task" data-edit-task required :aria-invalid="taskMissing ? 'true' : null"
             aria-describedby="edit-task-hint"></textarea>
           <small id="edit-task-hint" class="hint" :class="{ warn: taskMissing }" data-edit-task-hint>{{ taskMissing ? 'A scheduled session needs a task.' : 'Applies from the next scheduled run; a run in progress keeps its task.' }}</small>
-          <div v-if="taskConflict" class="conflict" role="alert" data-edit-task-conflict>
+          <div v-if="taskConflict" ref="conflictNotice" tabindex="-1" class="conflict" role="alert" data-edit-task-conflict>
             <p>The task was changed elsewhere after you opened this dialog.</p>
             <div class="conflict-actions">
               <button type="button" data-edit-task-take @click="takeNewTask">Use the new task</button>
@@ -473,7 +489,7 @@ async function save() {
 .footer .err, .restart-choice { flex-basis: 100%; margin: 0; }
 .restart-choice span { font-size: 12px; line-height: 1.5; }
 @media (pointer: coarse), (max-width: 760px) {
-  .embed-inner :deep(:is(button, select, input:not([type="checkbox"]):not([type="radio"]))) { min-height: 44px; }
+  .conflict-actions button, .embed-inner :deep(:is(button, select, input:not([type="checkbox"]):not([type="radio"]))) { min-height: 44px; }
 }
 @media (max-width: 760px) {
   .grid3 { grid-template-columns: 1fr; }
