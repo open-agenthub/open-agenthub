@@ -20,6 +20,26 @@ namespace AgentHub.Api.Tests;
 public class UsageStoresPostgresTests
 {
     [PostgreSqlFact]
+    public async Task DeletePreservesLastTitleAndSpend()
+    {
+        await using var db = await PostgresUsageDatabase.CreateAsync();
+        await db.AddSessionAsync("s", "alice", AgentAuthMode.ApiKey);
+        await db.Usage.AddDeltaAsync(new SessionUsageDelta { SessionId = "s", CostUsd = 2.50, InputTokens = 100 });
+        await db.ExecuteAsync("UPDATE sessions SET title='Nightly report' WHERE id='s'");
+        var before = Assert.Single(await db.Usage.ListByOwnerAsync("alice"));
+        Assert.Equal("Nightly report", before.Title);
+        await db.Sessions.DeleteAsync("s");
+        var after = Assert.Single(await db.Usage.ListByOwnerAsync("alice"));
+        Assert.Equal(2.50, before.CostUsd);
+        if (Environment.GetEnvironmentVariable("USAGE_PROOF_FILE") is { } path)
+            await File.WriteAllTextAsync(path, System.Text.Json.JsonSerializer.Serialize(after, System.Text.Json.JsonSerializerOptions.Web));
+        Assert.Equal("Deleted session · Nightly report", after.Title);
+        Assert.Equal(before.InputTokens, after.InputTokens);
+        Assert.Equal(before.CostUsd, after.CostUsd);
+        Assert.Equal(before.SessionId, after.SessionId);
+    }
+
+    [PostgreSqlFact]
     public async Task NewExecutionAddsFullFirstReportEvenWhenItExceedsOldCounters()
     {
         await using var db = await PostgresUsageDatabase.CreateAsync();

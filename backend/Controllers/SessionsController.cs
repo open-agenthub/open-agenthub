@@ -118,6 +118,7 @@ public sealed class SessionsController : ControllerBase
         catch (AgentNotAllowedException e) { return ForbiddenAgent(e); }
         catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
+        catch (TaskChangedException e) { return Conflict(new { code = "task_changed", error = e.Message }); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
     }
 

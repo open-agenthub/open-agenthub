@@ -37,10 +37,11 @@ public sealed class AgentHubMcpTools(
     public async Task<SessionInfo> UpdateSession(string sessionId, string? title = null, string? description = null,
         string? schedule = null, string? timeZone = null,
         [Description("New task for a Scheduled session; not blank. Other modes refuse it.")] string? prompt = null,
+        [Description("Original task text. Omit to allow unconditional replacement.")] string? expectedPrompt = null,
         CancellationToken ct = default)
     {
         try { return await sessions.UpdateSessionAsync(Owner, sessionId, new UpdateSessionRequest
-            { Title = title, Description = description, Schedule = schedule, TimeZone = timeZone, Prompt = prompt }, ct); }
+            { Title = title, Description = description, Schedule = schedule, TimeZone = timeZone, Prompt = prompt, ExpectedPrompt = expectedPrompt }, ct); }
         catch (KeyNotFoundException) { throw new McpException("session_not_found"); }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException)
         { throw new McpException(error.Message); }

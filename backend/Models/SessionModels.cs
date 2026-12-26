@@ -554,6 +554,7 @@ public record UpdateSessionRequest
     /// keeps the text it started with. Any other session has already been handed its prompt.
     /// </summary>
     public string? Prompt { get; init; }
+    public string? ExpectedPrompt { get; init; }
     /// <summary>Custom container image; empty string resets to the default agent image.</summary>
     public string? Image { get; init; }
     public bool? CommitTrailer { get; init; }
@@ -640,6 +641,7 @@ public sealed record RemoteUpdateSessionRequest
     /// <summary>A scheduled session's task, like <see cref="UpdateSessionRequest.Prompt"/>. A token
     /// that may create a session with a task may also change the task of one it owns.</summary>
     public string? Prompt { get; init; }
+    public string? ExpectedPrompt { get; init; }
     public List<SessionSecretAccess>? SecretGrants { get; init; }
     public string? Title { get; init; }
     public string? Description { get; init; }
@@ -652,7 +654,7 @@ public sealed record RemoteUpdateSessionRequest
     public UpdateSessionRequest ToUpdate() => new()
     {
         Title = Title,
-        Schedule = Schedule, TimeZone = TimeZone, Prompt = Prompt,
+        Schedule = Schedule, TimeZone = TimeZone, Prompt = Prompt, ExpectedPrompt = ExpectedPrompt,
         Description = Description,
         AutoDeleteAfterSeconds = AutoDeleteAfterSeconds,
         AutoDeleteFrom = AutoDeleteFrom,

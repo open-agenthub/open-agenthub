@@ -43,3 +43,8 @@ frontend for a before/after comparison.
 
 A run executing the task: there is no kubelet, so the proof stops at the pod spec the next run
 would start with (`AGENTHUB_PROMPT` in its environment).
+
+For the save race, set AGENTHUB_TEST_POSTGRES_CONNECTION_STRING to a disposable database
+and run `dotnet test tests/AgentHub.Api.Tests --filter FullyQualifiedName~TaskRaceTests`.
+Two HTTP PATCH requests use the production controller, service, lock and store with a local
+Kubernetes API stand-in. The losing edit also retries after the lock is free.

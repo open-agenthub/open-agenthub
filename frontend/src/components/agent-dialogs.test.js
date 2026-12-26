@@ -9,7 +9,7 @@ import CredentialsDialog from './CredentialsDialog.vue'
 const mocks = vi.hoisted(() => ({
   api: {
     sessionDefaults: vi.fn().mockResolvedValue({ autoApprove: true }),
-    createSession: vi.fn(), updateSession: vi.fn(), duplicateSession: vi.fn(),
+    getSession: vi.fn(), createSession: vi.fn(), updateSession: vi.fn(), duplicateSession: vi.fn(),
     getCredentialStatus: vi.fn(), storeCredentials: vi.fn(),
     deleteSubscriptionCredential: vi.fn(),
     addGitPat: vi.fn(), deleteGitPat: vi.fn(),
@@ -520,6 +520,20 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-submit]').trigger('click')
     expect(mocks.api.updateSession.mock.calls[0][1]).not.toHaveProperty('prompt')
     expect(wrapper.find('[data-edit-task-conflict]').exists()).toBe(false)
+  })
+
+  it('holds a rejected task until the new baseline is accepted', async () => {
+    const session = { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', prompt: 'Task A' }
+    const wrapper = mount(EditSessionDialog, { props: { session, projects: [] }, ...mountOptions })
+    mocks.api.updateSession.mockRejectedValueOnce({ status: 409 })
+    mocks.api.getSession.mockResolvedValueOnce({ prompt: 'Task B' })
+    await wrapper.get('[data-edit-task]').setValue('Mine')
+    await wrapper.get('[data-submit]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-edit-task-conflict]').attributes('role')).toBe('alert')
+    await wrapper.get('[data-edit-task-keep]').trigger('click')
+    await wrapper.get('[data-submit]').trigger('click')
+    expect(mocks.api.updateSession.mock.calls[1][1]).toMatchObject({ prompt: 'Mine', expectedPrompt: 'Task B' })
   })
 
   it('asks before overwriting a task changed elsewhere while it was being edited (#728)', async () => {

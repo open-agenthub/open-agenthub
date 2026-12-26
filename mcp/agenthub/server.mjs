@@ -109,6 +109,7 @@ register('session_update', {
     schedule: z.string().min(1).max(128).optional(),
     timeZone: z.string().min(1).max(128).optional(),
     // The same cap as session_create's prompt; blank and non-scheduled sessions are refused by the hub.
+    expectedPrompt: z.string().max(100_000).optional().describe("Original task text. Omit to allow unconditional replacement."),
     prompt: z.string().min(1).max(100_000).optional()
   })
 }, async ({ sessionId, ...body }) => text(sanitizeSession(await client.update(sessionId, body))));

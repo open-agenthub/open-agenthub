@@ -74,7 +74,7 @@ function repoLabel(s) { return repoShortName(sessionRepoUrl(s)) }
           <div class="spend-head"><span>Top spend by session</span><span class="more">Usage →</span></div>
           <template v-if="topSpend.length">
             <div v-for="r in topSpend" :key="r.sessionId" class="spend-row">
-              <div class="spend-line"><span class="spend-title">{{ r.title || r.sessionId }}</span><span class="spend-cost">{{ formatCost(r.spend) }}</span></div>
+              <div class="spend-line"><span class="spend-title">{{ r.title || 'Untitled session' }}</span><span class="spend-cost">{{ formatCost(r.spend) }}</span></div>
               <div class="spend-bar"><div class="spend-fill" :style="{ width: r.pct + '%' }"></div></div>
             </div>
           </template>
@@ -119,6 +119,8 @@ function repoLabel(s) { return repoShortName(sessionRepoUrl(s)) }
 .click:hover { border-color: var(--border-3); }
 .spend { padding: 15px 17px; flex: 1; }
 .spend-head { display: flex; justify-content: space-between; font-weight: 600; font-size: 13px; margin-bottom: 10px; }
+button.more { min-height: 24px; }
+@media (max-width: 700px) { .home :deep(button) { min-height: 44px; min-width: 44px; } }
 .more { color: var(--muted-3); font-weight: 500; font-size: 12px; }
 .more:hover { color: var(--accent); background: none; }
 .spend-row { margin-bottom: 8px; }

@@ -9,7 +9,7 @@ public sealed class SessionUsage
 {
     public required string SessionId { get; init; }
     public required string Owner { get; init; }
-    /// <summary>Session title (joined from the sessions table); may be null if the session was deleted.</summary>
+    /// <summary>Live title or a deletion label with the last known title.</summary>
     public string? Title { get; init; }
     public long InputTokens { get; init; }
     public long OutputTokens { get; init; }
@@ -157,6 +157,16 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
                 updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
             );
             -- API-equivalent estimate from the static price table (ClaudePricing).
+            ALTER TABLE session_usage ADD COLUMN IF NOT EXISTS deleted_title TEXT;
+            -- Capture renames in the deletion transaction, even for sessions with no recent usage.
+            CREATE OR REPLACE FUNCTION remember_usage_title() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                UPDATE session_usage SET deleted_title = OLD.title WHERE session_id = OLD.id AND owner = OLD.owner;
+                RETURN OLD;
+            END;
+            $$;
+            CREATE OR REPLACE TRIGGER remember_usage_title AFTER DELETE ON sessions
+                FOR EACH ROW EXECUTE FUNCTION remember_usage_title();
             ALTER TABLE session_usage ADD COLUMN IF NOT EXISTS estimated_cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0;
             ALTER TABLE session_usage ADD COLUMN IF NOT EXISTS auth_mode TEXT;
             -- Pod resource consumption (fed by POST /internal/sessions/{id}/resources).
@@ -421,7 +431,9 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
     }
 
     private const string SelectBase = """
-        SELECT u.session_id, u.owner, s.title,
+        SELECT u.session_id, u.owner,
+               CASE WHEN s.id IS NULL THEN concat('Deleted session', ' · ' || nullif(trim(u.deleted_title), ''))
+                    ELSE s.title END,
                u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_creation_tokens,
                u.cost_usd, u.estimated_cost_usd, u.auth_mode, u.created_at, u.updated_at,
                u.cpu_seconds, u.memory_bytes, u.peak_memory_bytes, u.rx_bytes, u.tx_bytes,

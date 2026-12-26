@@ -183,7 +183,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         }
     }
 
-    private KubernetesSessionService CreateService()
+    internal KubernetesSessionService CreateService(PostgresSharingDatabase? database = null)
     {
         var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch
         {
@@ -210,10 +210,10 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         {
             ["AgentHub:Namespace"] = "proof", ["AgentHub:SkillLibraryMcp"] = "false"
         }).Build();
-        return new(config, store, projects, RuntimeProofProxy.Make<IArtifactStore>(), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
+        return new(config, database?.Sessions ?? store, projects, RuntimeProofProxy.Make<IArtifactStore>(), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
             new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []),
             new AllowAllAgentsProvider(), null!, null!, new InMemoryEphemeralApiMcpStore(), null!,
-            NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: new OpenLock(), cluster: _cluster);
+            NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration), cluster: _cluster);
     }
 
     private Task Store(SessionRecord record)
