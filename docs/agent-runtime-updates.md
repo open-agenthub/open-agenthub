@@ -208,6 +208,13 @@ Both looked exactly like "the policy hook stopped firing". If this smoke test fa
 a bump, check the advertised tool names and the transport before concluding that
 enforcement broke.
 
+Codex 0.180.0 made automatic approval review the default for eligible `workspace-write` sessions
+(its release notes, #68884). It does not reach AgentHub sessions: the driver starts Codex with
+`danger-full-access`, and the TUI with approval policy `never`, so the managed PreToolUse hook is the
+only approver. `tests/CodexInteractivePermissionsProof` gives the same twelve results on 0.179.0 and
+0.180.0. Moving the driver to `workspace-write` would need a pinned reviewer first, or Codex could
+answer approvals that belong to a person.
+
 `fixtures/codex-turn-notify-smoke.js` pins the second managed-hook contract the same way:
 the `Stop` hook's `last_assistant_message` and `transcript_path` fields, the hook process
 inheriting `AGENTHUB_*`, and silence in exec mode. It is what opens a Codex session's chat
