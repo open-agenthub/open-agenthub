@@ -135,7 +135,7 @@ async function saveLimit() {
         <div class="table-head">Cost by session</div>
         <div class="thead"><span>SESSION</span><span>TOKENS</span><span>MIX</span><span>RESOURCES</span><span class="right">COST / USAGE</span></div>
         <div v-for="r in sorted" :key="r.sessionId" class="trow">
-          <span class="ttitle">{{ r.title || r.sessionId }}<span v-if="usageSource(r)" class="tsource">{{ usageSource(r) }}</span></span>
+          <span class="ttitle">{{ r.title || 'Untitled session' }}<span v-if="usageSource(r)" class="tsource">{{ usageSource(r) }}</span></span>
           <span class="tnum">{{ formatTokens(totalTokens(r)) }}</span>
           <span class="tbar"><span class="bar small"><span v-for="s in segments(r)" :key="s.key" class="seg" :style="{ width: s.pct + '%', background: s.color }"></span></span></span>
           <span class="tnum tres" :title="hasResources(r) ? `CPU ${formatCpuSeconds(r.cpuSeconds)} · peak memory ${formatBytes(r.peakMemoryBytes)} · received ${formatBytes(r.rxBytes)} · sent ${formatBytes(r.txBytes)}` : ''">
@@ -188,7 +188,8 @@ h2 { font-size: 28px; font-weight: 700; margin: 0; }
 .thead { display: grid; grid-template-columns: 1.8fr 0.7fr 1fr 1.6fr 1fr; padding: 8px 18px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: var(--muted-3); border-top: 1px solid var(--border); }
 .trow { display: grid; grid-template-columns: 1.8fr 0.7fr 1fr 1.6fr 1fr; padding: 11px 18px; border-top: 1px solid var(--border); align-items: center; }
 .trow:hover { background: var(--hover); }
-.ttitle { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 10px; }
+@media (max-width: 700px) { .budget-edit :is(input, button) { min-height: 44px; min-width: 44px; } }
+.ttitle { font-weight: 500; overflow-wrap: anywhere; min-width: 0; padding-right: 10px; }
 .tsource { margin-left: 8px; font-size: 11px; font-weight: 500; color: var(--muted-3); }
 .tnum { font-family: var(--mono); font-size: 12px; color: var(--muted); }
 .tbar { display: flex; padding-right: 14px; }
