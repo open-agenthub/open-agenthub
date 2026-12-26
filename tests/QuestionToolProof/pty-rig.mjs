@@ -69,9 +69,11 @@ http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const ev = (type, data) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n')
       const items = Array.isArray(json.input) ? json.input : []
-      if (process.env.CODEX_ASK && (json.tools || []).some(t => t.name === 'request_user_input') && JSON.stringify(items).includes('ASK-ME') && !items.some(i => i.type === 'function_call_output')) {
+      // From 0.179.0 Codex offers the question tool inside a message_user namespace and ignores a call
+      // without it, which looks like a screen the detector failed to read.
+      if (process.env.CODEX_ASK && (json.tools || []).some(t => t.name === 'request_user_input' || t.name === 'message_user') && JSON.stringify(items).includes('ASK-ME') && !items.some(i => i.type === 'function_call_output')) {
         ev('response.created', { response: { id: 'resp_q' } })
-        ev('response.output_item.done', { output_index: 0, item: { type: 'function_call', id: 'fc_1', call_id: 'call_q1', name: 'request_user_input', arguments: process.env.CODEX_ASK } })
+        ev('response.output_item.done', { output_index: 0, item: { type: 'function_call', id: 'fc_1', call_id: 'call_q1', name: 'request_user_input', ...((json.tools || []).some(t => t.name === 'message_user') ? { namespace: 'message_user' } : {}), arguments: process.env.CODEX_ASK } })
         ev('response.completed', { response: { id: 'resp_q', usage: { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 } } })
         return res.end()
       }
