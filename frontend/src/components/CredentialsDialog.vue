@@ -211,7 +211,7 @@ async function save() {
         <div class="subsection" data-git-pats>
           <h5>Personal access tokens</h5>
           <small class="lead">For HTTPS remotes when no account is connected. A token is only ever sent to its host,
-            and it also authorizes <code>gh</code> / <code>glab</code> for that host. A host can have several — a
+            and it also authorizes <code>gh</code>, <code>glab</code> or <code>gt</code> for that host. A host can have several — a
             personal one and a group or project token — told apart by their label; a session uses one per host, the
             default unless it picks another. Adding a token with the host and label of a listed one replaces it.</small>
 

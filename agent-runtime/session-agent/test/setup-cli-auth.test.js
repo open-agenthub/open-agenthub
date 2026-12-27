@@ -165,7 +165,7 @@ test('glab keeps the first credential and marks only unprefixed tokens as OAuth'
   }
 });
 
-test('both CLIs follow the first store line per host through a live refresh', t => {
+test('both CLIs follow the first store line per host through a live refresh', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-refresh-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   for (const token of ['original', 'refreshed']) {
@@ -175,7 +175,7 @@ test('both CLIs follow the first store line per host through a live refresh', t 
       `https://x-access-token:gho_${token}@code.example.com`,
       'https://x-access-token:ghp_fallback@code.example.com'
     ].join('\n');
-    gitIdentity.install({ home, credentials }, { setupCliAuth: scriptPath });
+    await gitIdentity.install({ home, credentials }, { setupCliAuth: scriptPath });
     const { hosts } = configFor(home, 'glab-cli', 'config.yml');
     assert.deepEqual(Object.keys(hosts), ['git.example.com']);
     assert.equal(hosts['git.example.com'].token, token);
@@ -187,7 +187,7 @@ test('both CLIs follow the first store line per host through a live refresh', t 
   }
 });
 
-test('gt follows successful logins across host changes without leaking tokens or losing preferences', t => {
+test('gt follows successful logins across host changes without leaking tokens or losing preferences', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-gt-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const dir = path.join(home, '.config', 'gitea-cli');
@@ -217,7 +217,7 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 `, { mode: 0o755 });
-  function install(lines) {
+  async function install(lines) {
     let output = '';
     function run(command, args, options) {
       if (command === 'git') return '';
@@ -227,22 +227,22 @@ esac
       if (result.status !== 0) throw new Error(`unexpected exit from ${command}: ${result.stderr}`);
       return result.stdout;
     }
-    gitIdentity.install({ home, credentials: lines.join('\n') }, { setupCliAuth: scriptPath, run });
+    await gitIdentity.install({ home, credentials: lines.join('\n') }, { setupCliAuth: scriptPath, run });
     assert.doesNotMatch(output, /-secret/);
     assert.equal(configFor(home, 'gitea-cli', 'config.yml').editor, 'vi');
     return output;
   }
-  install(['https://forgejo:first-secret@git.example.com:8443', 'https://forgejo:other-secret@git.example.com:8443']);
+  await install(['https://forgejo:first-secret@git.example.com:8443', 'https://forgejo:other-secret@git.example.com:8443']);
   assert.equal(readIfExists(path.join(dir, 'calls')), 'https://git.example.com:8443\n');
   assert.equal(readIfExists(path.join(dir, 'credentials/test')), 'first-secret\n');
-  install([]);
+  await install([]);
   for (const name of ['hosts.yml', 'credentials']) assert.equal(fs.existsSync(path.join(dir, name)), false);
-  const log = install(['https://forgejo:rejected-secret@git.example.com:8443',
+  const log = await install(['https://forgejo:rejected-secret@git.example.com:8443',
     'https://forgejo:next-secret@git.example.com:9443', 'https://forgejo:last-secret@code.example.com']);
   assert.match(log, /gt could not authenticate/);
   assert.equal(configFor(home, 'gitea-cli', 'config.yml').default_host, 'https://git.example.com:9443');
-  install(['https://forgejo:last-secret@code.example.com']);
+  await install(['https://forgejo:last-secret@code.example.com']);
   assert.equal(configFor(home, 'gitea-cli', 'config.yml').default_host, 'https://code.example.com');
-  install(['https://forgejo:rejected-secret@code.example.com']);
+  await install(['https://forgejo:rejected-secret@code.example.com']);
   assert.equal(fs.existsSync(path.join(dir, 'credentials')), false);
 });

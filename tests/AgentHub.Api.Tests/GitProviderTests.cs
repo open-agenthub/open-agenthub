@@ -31,6 +31,14 @@ public sealed class GitProviderTests
             NullLogger<GitAuthService>.Instance, store, new KeyedLock(), new GitOAuthRefreshOptions());
     }
 
+    [Fact]
+    public void UnknownTypeIdentifiesTheConfiguredProvider()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => Service(kind: "forje"));
+        Assert.Contains("work", error.Message);
+        Assert.Contains("forje", error.Message);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("http://git.example.com")]

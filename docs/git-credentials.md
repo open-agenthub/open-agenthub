@@ -462,3 +462,18 @@ The picker searches the connected account’s repositories rather than global pu
 results. It filters full names locally, fetching pages of 50 in sequence. It stops
 after 50 matches or 100 pages, whichever comes first, without a truncation notice.
 A narrower query can find later matches within those pages, but not beyond them.
+
+### Live CLI updates
+
+Serialize complete credential replacements because all hosts share CLI files.
+Parallel logins can restore an older token after a switch or removal. Awaiting
+the setup child asynchronously keeps the session responsive while preserving
+completion semantics for the caller. Each gt login has four seconds plus one
+second for termination. A failed host does not prevent subsequent logins.
+Multiple slow hosts can still delay acknowledgement of a credential update.
+
+### Upgrade note
+
+Unknown configured Git provider types now stop startup. Check the provider ID
+and value in the startup error and choose `github`, `gitlab` or `forgejo`.
+Defaulting unknown values to GitLab could send requests to the wrong endpoint.

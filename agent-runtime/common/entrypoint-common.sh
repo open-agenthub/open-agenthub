@@ -61,11 +61,11 @@ if [ -f /secrets/gitcreds/credentials ]; then
   git config --global credential.helper store
 fi
 
-# Derives gh/glab config from that same store, so a manual PAT authenticates the CLIs
+# Derives gh/glab/gt config from that same store, so a manual PAT authenticates the CLIs
 # exactly like a connected provider does. That is what retired the GITLAB_TOKEN export
 # this used to fall back to — which also keeps the token out of the session environment,
 # where `env` and every subprocess could read it.
-"$RUNTIME/common/setup-cli-auth.sh" || echo "[entrypoint] WARN: gh/glab auth setup failed"
+"$RUNTIME/common/setup-cli-auth.sh" || echo "[entrypoint] WARN: gh/glab/gt auth setup failed"
 
 # The commit author of each selected token, per host (docs/git-credentials.md). After the owner's
 # own user.name/user.email above, so for a remote on that host the token's identity wins.

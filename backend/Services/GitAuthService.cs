@@ -109,7 +109,7 @@ public sealed class GitAuthService : IGitAuthService, IGitTokenChanges
 
         foreach (var provider in _providers)
         {
-            if (!GitPatKind.IsValid(provider.Kind)) throw new InvalidOperationException("Unknown Git provider kind.");
+            if (!GitPatKind.IsValid(provider.Kind)) throw new InvalidOperationException($"Unknown Git provider type '{provider.Type}' for provider '{provider.Id}'.");
             // Git's credential store matches the whole authority, not a path on a shared host.
             if (provider.Kind == GitPatKind.Forgejo && !IsDedicatedHttpsOrigin(provider.BaseUrl))
                 throw new InvalidOperationException("Forgejo requires a dedicated HTTPS origin without a path, credentials, query or fragment.");

@@ -1831,7 +1831,7 @@ function createCommonServer(options = {}) {
    * (docs/git-credentials.md, "Switching the token of a running session"). Body
    * `{credentials, authors}` — the whole store and the per-host authors, rebuilt by the hub the
    * same way as at spawn. Nothing restarts: git reads the store and its config on every command,
-   * and gh/glab read theirs on every call, so the next push already uses the new token.
+   * and gh/glab/gt read theirs on every call, so the next push already uses the new token.
    */
   async function handleGitCredentialRequest(request, response) {
     if (!tokenMatches(request.headers['x-agent-token'])) {
@@ -1855,9 +1855,9 @@ function createCommonServer(options = {}) {
       return;
     }
     try {
-      installGitIdentity({ home: env.HOME || '/home/agent', ...payload });
+      await installGitIdentity({ home: env.HOME || '/home/agent', ...payload });
     } catch (error) {
-      console.error('[agent] Installing git credentials failed:', error.message);
+      console.error('[agent] Installing git credentials failed.');
       fileError(response, 500, 'git_credentials_install_failed');
       return;
     }
