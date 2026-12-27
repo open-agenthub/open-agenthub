@@ -117,9 +117,18 @@ function ensureInclude(home, run = execFileSync) {
 
 /**
  * Installs a payload: the store when `credentials` is given (an empty one removes the file — the
- * session now has no token), the authors, the include, and gh/glab derived from the store again.
+ * session now has no token), the authors, the include, and gh/glab/gt derived from the store again.
  */
-function install({ home, credentials, authors }, { fsImpl = fs, run = execFileSync, setupCliAuth } = {}) {
+function install(payload, options = {}) {
+  // All hosts share the same files. Queue cleanup too so an older login cannot
+  // recreate credentials after a later removal. A failed update must allow retries.
+  const next = pending.then(() => applyIdentity(payload, options));
+  pending = next.catch(() => {});
+  return next;
+}
+let pending = Promise.resolve();
+
+async function applyIdentity({ home, credentials, authors }, { fsImpl = fs, run = execFileSync, setupCliAuth } = {}) {
   if (typeof credentials === 'string') {
     const store = path.join(home, '.git-credentials');
     if (credentials) {
@@ -135,10 +144,19 @@ function install({ home, credentials, authors }, { fsImpl = fs, run = execFileSy
     const gt = path.join(home, '.config', 'gitea-cli');
     fsImpl.rmSync(path.join(gt, 'hosts.yml'), { force: true });
     fsImpl.rmSync(path.join(gt, 'credentials'), { recursive: true, force: true });
-    if (setupCliAuth) run('bash', [setupCliAuth, store], { env: { ...process.env, HOME: home } });
   }
   writeAuthors(home, authors || [], fsImpl);
   ensureInclude(home, run);
+  if (setupCliAuth && typeof credentials === 'string') {
+    const execute = run === execFileSync ? require('node:util').promisify(require('node:child_process').execFile) : run;
+    const result = await execute('bash', [setupCliAuth, path.join(home, '.git-credentials')],
+      { env: { ...process.env, HOME: home } });
+    // Only relay fixed diagnostics. Shell errors may include credential input.
+    for (const line of (result.stderr || '').split('\n')) {
+      if (/^\[entrypoint\] WARN: gt (login timed out or host unreachable|could not authenticate|could not set the default host)$/.test(line))
+        console.warn(line);
+    }
+  }
 }
 
 module.exports = { parsePayload, install, writeAuthors, ensureInclude, remotePatterns, authorsInclude, MAX_CREDENTIALS_BYTES };
@@ -156,5 +174,5 @@ if (require.main === module) {
       console.error(`[git-identity] ignoring ${file}: ${error.message}`);
     }
   }
-  install({ home, authors });
+  applyIdentity({ home, authors }).catch(() => { process.exitCode = 1; });
 }

@@ -74,10 +74,15 @@ while IFS= read -r line; do
       case "$gt_hosts" in *" $host "*) continue ;; esac
       gt_hosts="$gt_hosts$host "
       if command -v gt >/dev/null; then
-        if printf '%s\n' "$token" | gt auth login --host "https://$host" --with-token --credential-store file --no-input --yes >/dev/null 2>&1; then
+        if diagnostic=$(printf '%s\n' "$token" | timeout -k 1s 4s gt auth login --host "https://$host" --with-token --credential-store file --no-input --yes 2>&1 >/dev/null); then
           gt_default="${gt_default:-https://$host}"
         else
-          echo '[entrypoint] WARN: gt could not authenticate (requires read:user)' >&2
+          # Classify failures locally because CLI diagnostics may contain secrets.
+          case "$?:$diagnostic" in
+            124:*|137:*|*"cannot reach"*|*"timeout"*|*"timed out"*) echo "[entrypoint] WARN: gt login timed out or host unreachable" >&2 ;;
+            *) echo "[entrypoint] WARN: gt could not authenticate" >&2 ;;
+          esac
+          unset diagnostic
         fi
       fi
       ;;
@@ -107,6 +112,6 @@ done < "$CRED_FILE"
 # gt login keeps the old default even after its credentials are gone. Set only
 # this preference, leaving the user's editor, aliases and other settings intact.
 if [ -n "$gt_default" ]; then
-  gt config set default_host "$gt_default" --no-input >/dev/null 2>&1 ||
+  timeout -k 1s 4s gt config set default_host "$gt_default" --no-input >/dev/null 2>&1 ||
     echo '[entrypoint] WARN: gt could not set the default host' >&2
 fi
