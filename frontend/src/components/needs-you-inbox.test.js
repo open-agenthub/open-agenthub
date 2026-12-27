@@ -81,7 +81,7 @@ describe('NeedsYouInbox', () => {
     const card = wrapper.get('[data-inbox-item="decision:d1"]')
     expect(card.text()).toContain('Deploy now?')
     expect(card.get('.context').text()).toBe('Tests pass.\nMigration is irreversible.')
-    await card.get('[data-inbox-option="1"]').trigger('click')
+    await card.get('[data-decision-option="1"]').trigger('click')
     await flushPromises()
     expect(mocks.api.answerDecision).toHaveBeenCalledWith('d1', { option: 1 })
     expect(wrapper.emitted('changed')).toHaveLength(1)
@@ -90,7 +90,7 @@ describe('NeedsYouInbox', () => {
 
   it('sends a typed answer', async () => {
     const wrapper = mountInbox({ decisions: [decision({ options: [] })], approvals: [] })
-    await wrapper.get('[data-inbox-text="decision:d1"]').setValue('  use the EU region  ')
+    await wrapper.get('[data-inbox-item="decision:d1"] [data-decision-text]').setValue('  use the EU region  ')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.api.answerDecision).toHaveBeenCalledWith('d1', { text: 'use the EU region' })
@@ -108,7 +108,7 @@ describe('NeedsYouInbox', () => {
   it('says so when someone else answered first, and drops the item', async () => {
     mocks.api.answerDecision.mockRejectedValueOnce(Object.assign(new Error('409'), { status: 409 }))
     const wrapper = mountInbox({ decisions: [decision(), decision({ id: 'd2', question: 'Second?' })], approvals: [] })
-    await wrapper.get('[data-inbox-item="decision:d1"] [data-inbox-option="0"]').trigger('click')
+    await wrapper.get('[data-inbox-item="decision:d1"] [data-decision-option="0"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-inbox-item="decision:d1"]').exists()).toBe(false)
     expect(wrapper.emitted('changed')).toHaveLength(1)
@@ -117,7 +117,7 @@ describe('NeedsYouInbox', () => {
   it('shows a viewer the request without answer controls', () => {
     const wrapper = mountInbox({ decisions: [decision({ canAnswer: false })], approvals: [] })
     const card = wrapper.get('[data-inbox-item="decision:d1"]')
-    expect(card.find('[data-inbox-option]').exists()).toBe(false)
+    expect(card.find('[data-decision-option]').exists()).toBe(false)
     expect(card.text()).toContain('the owner or a collaborator answers it')
   })
 
@@ -147,9 +147,9 @@ describe('NeedsYouInbox', () => {
   const two = () => ({ decisions: [decision(), decision({ id: 'd2', sessionId: 's5', question: 'Second?', createdAt: t(4) })], approvals: [] })
   it('leaves Enter, Space and the number keys to a focused button (#789 review)', async () => {
     const wrapper = mountInbox(two())
-    const button = wrapper.get('[data-inbox-item="decision:d2"] [data-inbox-option="1"]')
+    const button = wrapper.get('[data-inbox-item="decision:d2"] [data-decision-option="1"]')
     button.element.focus()
-    for (const key of ['Enter', ' ', '1', 'o', 'j']) {
+    for (const key of ['Enter', ' ', 'o', 'j']) {
       const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
       button.element.dispatchEvent(event)
       expect(event.defaultPrevented, key).toBe(false)
@@ -157,6 +157,29 @@ describe('NeedsYouInbox', () => {
     await flushPromises()
     expect(wrapper.emitted('select')).toBeUndefined()
     expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+  })
+
+  it('takes a number key on a focused option for that card, not the selected one (#795)', async () => {
+    const wrapper = mountInbox(two())
+    await flushPromises()
+    const button = wrapper.get('[data-inbox-item="decision:d2"] [data-decision-option="0"]')
+    button.element.focus()
+    await button.trigger('keydown', { key: '2' })
+    await flushPromises()
+    expect(mocks.api.answerDecision.mock.calls).toEqual([['d2', { option: 1 }]])
+  })
+
+  it('goes to the own words with "t" and back to the list, on the same card, with Escape (#795)', async () => {
+    const wrapper = mountInbox(two())
+    await flushPromises()
+    const list = wrapper.get('[data-needs-you]'), field = wrapper.get('[data-inbox-item="decision:d2"] [data-decision-text]')
+    field.element.focus()
+    await field.trigger('focusin')
+    await field.trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(list.element)
+    expect(wrapper.findAll('[data-inbox-selected="true"]').map(card => card.attributes('data-inbox-item'))).toEqual(['decision:d2'])
+    await list.trigger('keydown', { key: 't' })
+    expect(document.activeElement).toBe(field.element)
   })
 
   it('keeps the selected card when a poll puts another before it (#789 review)', async () => {
@@ -201,7 +224,7 @@ describe('NeedsYouInbox', () => {
   it('gives the focus back to the button whose answer was refused', async () => {
     const wrapper = mountInbox(two())
     await flushPromises() // The list has taken its first focus.
-    const button = wrapper.get('[data-inbox-item="decision:d1"] [data-inbox-option="0"]')
+    const button = wrapper.get('[data-inbox-item="decision:d1"] [data-decision-option="0"]')
     mocks.api.answerDecision.mockImplementationOnce(async () => { document.activeElement.blur(); throw new Error('503') })
     button.element.focus()
     await button.trigger('click')
@@ -213,7 +236,7 @@ describe('NeedsYouInbox', () => {
     browserLike()
     const wrapper = mountInbox(two())
     await flushPromises() // The list has taken its first focus.
-    const button = wrapper.get('[data-inbox-item="decision:d1"] [data-inbox-option="0"]')
+    const button = wrapper.get('[data-inbox-item="decision:d1"] [data-decision-option="0"]')
     button.element.focus()
     await button.trigger('click')
     await flushPromises()
@@ -222,7 +245,7 @@ describe('NeedsYouInbox', () => {
 
   it('ignores shortcuts while an answer is being typed', async () => {
     const wrapper = mountInbox({ decisions: [decision()], approvals: [] })
-    await wrapper.get('[data-inbox-text="decision:d1"]').trigger('keydown', { key: '1' })
+    await wrapper.get('[data-inbox-item="decision:d1"] [data-decision-text]').trigger('keydown', { key: '1' })
     expect(mocks.api.answerDecision).not.toHaveBeenCalled()
   })
 

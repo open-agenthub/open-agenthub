@@ -1,6 +1,7 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
 import RoutineFields from './RoutineFields.vue'
+import { systemPromptError } from '../lib/new-task.js'
 import { useProgressWarnings } from '../lib/progress-warning.js'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
@@ -187,7 +188,9 @@ function credentialChange() {
 }
 
 async function save() {
-  busy.value = true; error.value = ''
+  error.value = scheduled.value ? '' : systemPromptError(f.value.systemPrompt)
+  if (error.value) return
+  busy.value = true
   if (f.value.mcpConfigJson.trim()) {
     try { JSON.parse(f.value.mcpConfigJson) }
     catch { error.value = 'MCP config is not valid JSON.'; developer.value?.reveal(error.value); busy.value = false; return }

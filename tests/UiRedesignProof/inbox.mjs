@@ -27,7 +27,7 @@ async function open(browser, theme, width) {
   const measure = async state => {
     const layout = await page.evaluate(min => ({
       sideways: document.scrollingElement.scrollWidth - innerWidth,
-      small: [...document.querySelectorAll('.home button, .home input')].filter(el => el.checkVisibility()).map(el => { const r = el.getBoundingClientRect(); return [el.textContent.trim().slice(0, 24), Math.round(r.width), Math.round(r.height)] }).filter(([, w, h]) => w < min || h < min)
+      small: [...document.querySelectorAll('.home button, .home :is(input, textarea)')].filter(el => el.checkVisibility()).map(el => { const r = el.getBoundingClientRect(); return [el.textContent.trim().slice(0, 24), Math.round(r.width), Math.round(r.height)] }).filter(([, w, h]) => w < min || h < min)
     }), phone ? 44 : 24)
     check(layout.sideways <= 0 && !layout.small.length, `layout ${width} ${theme} ${state} ${JSON.stringify(layout)}`)
   }
@@ -71,25 +71,32 @@ await page.route('**/api/decisions/**', route => route.request().method() === 'P
 let holdAnswers = true
 const cards = page.locator('[data-inbox-item^="decision:"]'), last = cards.last(), lastId = (await last.getAttribute('data-inbox-item')).split(':')[1]
 for (const key of ['Enter', 'Space']) {
-  await last.locator('[data-inbox-option="0"]').focus()
+  await last.locator('[data-decision-option="0"]').focus()
   await page.keyboard.press('Tab')
-  check(await page.evaluate(() => document.activeElement.dataset.inboxOption) === '1', `Tab reaches the second option (${key})`)
+  check(await page.evaluate(() => document.activeElement.dataset.decisionOption) === '1', `Tab reaches the second option (${key})`)
   sent.length = 0
   await page.keyboard.press(key)
   await page.waitForTimeout(300)
   check(sent.length === 1 && sent[0].includes(lastId) && sent[0].includes('"option":1'), `${key} answers the focused card with the focused option: ${sent}`)
   check(new URL(page.url()).pathname === '/', `${key} opens no session`)
   await page.waitForTimeout(300)
-  check(await page.evaluate(() => document.activeElement.dataset.inboxOption) === '1', `after a refused answer the focus is back on its button (${key})`)
+  check(await page.evaluate(() => document.activeElement.dataset.decisionOption) === '1', `after a refused answer the focus is back on its button (${key})`)
 }
 holdAnswers = false
 // The first press takes the keyboard focus away from the list; nothing may move under the pointer.
 const answer = page.getByRole('button', { name: 'Without voucher' })
+const where = await answer.boundingBox()
+console.log('     before scrolling the answer is at y', Math.round(where.y), 'of', page.viewportSize().height)
+// Raw mouse coordinates do not scroll: the keys above may have moved the first card off the screen.
+await answer.scrollIntoViewIfNeeded()
 const before = await answer.boundingBox()
+sent.length = 0
 await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
 await page.mouse.down()
 check(JSON.stringify(await answer.boundingBox()) === JSON.stringify(before), 'the button stays put between press and release')
 await page.mouse.up()
+await page.waitForTimeout(300)
+check(sent.length === 1 && sent[0].includes('"option":0'), `the mouse click sends the answer: ${sent}`)
 await page.getByRole('button', { name: 'Allow once' }).click()
 await page.waitForTimeout(700)
 check(await page.evaluate(() => document.activeElement.hasAttribute('data-needs-you')), 'after an answer the list has the focus')

@@ -3,7 +3,7 @@ import CommitTrailer from "./CommitTrailer.vue"
 import { browserZone } from '../lib/schedule.js'
 import RoutineFields from './RoutineFields.vue'
 import { config } from '../auth.js'
-import { EXAMPLES, KINDS, ruleConflicts, rulesFor, rulesPrompt, scheduleWords, SYSTEM_PROMPT_MAX, titleFrom, withRules } from '../lib/new-task.js'
+import { EXAMPLES, KINDS, ruleConflicts, rulesFor, rulesPrompt, scheduleWords, systemPromptError, titleFrom, withRules } from '../lib/new-task.js'
 import { ref, computed, onMounted, watch, nextTick, useId } from 'vue'
 import { api } from '../api.js'
 import {
@@ -248,8 +248,9 @@ async function submit() {
     return
   }
   // Ticking a rule again after the text was written can still pass the limit.
-  if (withRules(form.value.systemPrompt, rulesText.value).length > SYSTEM_PROMPT_MAX) {
-    error.value = `The system prompt and the rules are longer than ${SYSTEM_PROMPT_MAX.toLocaleString()} characters together. Shorten the system prompt.`
+  const tooLong = systemPromptError(form.value.systemPrompt, rulesText.value)
+  if (tooLong) {
+    error.value = tooLong
     void jump('[data-system-prompt]', { details: true })
     return
   }
