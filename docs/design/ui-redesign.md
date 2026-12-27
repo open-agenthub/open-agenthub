@@ -128,6 +128,9 @@ The drawing puts the conversation first. What it needs, in this order:
 5. **A question is a sheet at the bottom**, in the place of the composer, with the answers at full
    width. *Later* sets it aside: a decision can wait for hours, and until then the person may want to
    write to the agent. The CLI's own menus and approvals keep the composer below them.
+   A question that arrives while someone writes does not open: the sheet would take their field and
+   the letters typed next. It is read out and waits as *Review question*. After an answer the focus
+   goes to the next question or back to the composer, and the draft is kept.
 6. **New task starts with the text.** The kinds become one row of buttons under it, and what their
    cards said becomes a line below, with the reason why one is not available. When, rules and agent
    stay next to *Start task*, as links to their settings.

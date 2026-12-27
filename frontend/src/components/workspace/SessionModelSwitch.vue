@@ -119,6 +119,7 @@ onBeforeUnmount(() => {
   <div v-if="view" ref="root" class="model-switch" :class="{ inline: placement === 'inline' }" data-model-switch @focusout="onFocusOut">
     <button v-if="canSwitch" type="button" class="chip" data-model-switch-toggle :aria-expanded="open" aria-haspopup="dialog"
       :aria-label="`Model: ${current || 'CLI default'}`" :title="`${current || 'CLI default'} — ${switchModeNote(mode, session.agent)}`" @click="toggle">
+      <svg class="mark" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h8v8H5zM7 2v3M11 2v3M7 13v3M11 13v3M2 7h3M2 11h3M13 7h3M13 11h3" /></svg>
       <span class="value" data-model-current>{{ current || 'CLI default' }}</span><NavIcon name="up" class="chevron" />
     </button>
     <span v-else class="chip readonly" data-model-readonly :title="`The model this session runs on: ${current || 'CLI default'}`">
@@ -155,6 +156,9 @@ onBeforeUnmount(() => {
 .model-switch { position: relative; display: inline-flex; }
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; padding: 5px 10px; border: 1px solid var(--border-2); border-radius: 8px; background: none; color: var(--text); font-size: 12px; }
 .chip.readonly { color: var(--muted); }
+.mark { display: none; }
+/* The smallest phones left one letter of the name. The button's own name still says it all. */
+@container chat (max-width: 340px) { button.chip .mark { display: block; } button.chip .value { display: none; } }
 .chip .value { font-weight: 600; }
 .chevron { width: 16px; height: 16px; }
 .chip .value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

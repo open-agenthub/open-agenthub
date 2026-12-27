@@ -188,9 +188,35 @@ const sessionBar = ref(null)
 const barCompact = ref(false)
 // --- A phone's bars leave while the person reads (#783, lib/reading-bars.js) ---
 const phoneQuery = window.matchMedia?.('(max-width: 760px)')
+const phone = ref(Boolean(phoneQuery?.matches))
+const onPhoneChange = event => { phone.value = event.matches }
+phoneQuery?.addEventListener?.('change', onPhoneChange)
+onBeforeUnmount(() => phoneQuery?.removeEventListener?.('change', onPhoneChange))
 const readingOn = ref(false)
 const bars = readingBars()
 const decisionSheet = ref(false)
+const decisionBanner = ref(null)
+// On a phone the questions stand below the conversation in the page too, not only on the screen:
+// moved by CSS alone, Tab went to them first and to the composer only after every message.
+const sheetPlace = ref(null)
+const composerBox = () => sessionBar.value?.closest('.term-wrap')?.querySelector('.message-composer')
+const writingToAgent = () => phone.value && Boolean(composerBox()?.contains(document.activeElement))
+// The field itself would open the keyboard again after a tap on an answer; the box around it is
+// where Tab goes on to the field.
+async function leaveQuestions(typing) {
+  await nextTick()
+  const box = composerBox()
+  if (!box) { focusBarStart(); return }
+  if (typing) { box.querySelector('textarea')?.focus(); return }
+  box.tabIndex = -1
+  box.focus({ preventScroll: true })
+}
+function focusBarStart() { sessionBar.value?.querySelector('.tabs button')?.focus() }
+async function quoteMessage(text) {
+  // The sheet covers the field the quote goes into.
+  if (phone.value && decisionSheet.value) await decisionBanner.value?.setAside()
+  composer.value?.quote(text)
+}
 const barsNeeded = computed(() => !['chat', 'browser'].includes(view.value) || isStopped.value || decisionSheet.value || pendingPermissions.value.length > 0
   || Boolean(cliMenu.value) || workspaceActivity.value.state === 'waiting')
 const barsHidden = computed(() => readingOn.value && !barsNeeded.value)
@@ -199,10 +225,10 @@ async function onReading(event) {
   const el = event.target
   if (!phoneQuery?.matches || !el.matches?.('.conversation-scroll, .chat-scroll')) return
   const next = bars.scrolled(el)
-  if (next === 'hide' && !readingOn.value) {
+  if (next === 'hide' && !readingOn.value && !barsNeeded.value) {
     // What holds the focus or an open menu is in use.
     const root = event.currentTarget.closest('.term-wrap')
-    if (document.activeElement?.closest?.(BARS) || root.querySelector(':is(.phone-head, .session-bar, .message-composer) [aria-expanded="true"]')) return
+    if ((document.activeElement?.closest?.(BARS) && !document.activeElement.matches('.message-composer')) || root.querySelector(':is(.phone-head, .session-bar, .message-composer) [aria-expanded="true"]')) return
     readingOn.value = true
   } else if (next === 'show' && barsHidden.value) {
     // The bars take their room from the bottom, so the last line would slip behind them.
@@ -218,7 +244,6 @@ async function showBars() {
   await nextTick()
   ;(root?.querySelector('.message-composer textarea') || root?.querySelector('[data-phone-head] button, [data-session-bar] button'))?.focus()
 }
-watch([() => props.session.id, view], () => { readingOn.value = false; bars.reset() })
 let compactUntil = 0
 let barObserver = null
 function measureBar() {
@@ -749,6 +774,10 @@ watch(() => isLive.value && capabilities.value.canShell, allowed => {
 })
 // What the bar offers. Changes needs a repository; without one it is in ⋯, because an agent can
 // clone one by itself.
+// Down here because it reads all of what the bars wait for at once.
+// Also while something is needed: scrolling behind an open question must not hide the composer that
+// comes back once the question is set aside.
+watch([() => props.session.id, view, barsNeeded], () => { readingOn.value = false; bars.reset() }, { flush: 'sync' })
 const hasRepo = computed(() => !!repoLabel.value)
 const panes = computed(() => [
   { name: 'chat', label: 'Chat' },
@@ -903,6 +932,7 @@ function interruptWorkspaceAgent() {
           fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 4-2.4M19 12.9a10 10 0 0 0-2-1.5M12 20h.01" /></svg>
         <SessionMark v-else :session="session" /><span class="title">{{ session.title }}</span></button>
       <template v-else><SessionMark :session="session" /><span class="title">{{ session.title }}</span></template>
+      <span v-if="!capabilities.canWrite" class="head-role" data-head-role>{{ session.accessRole || 'Read-only' }}</span>
     </header>
     <p v-if="runtimeUpdateError" role="alert">{{ runtimeUpdateError }}</p>
     <div v-if="runtimeUpdateConfirmation && capabilities.canManage && !sharedToken" role="alertdialog" aria-label="Confirm runtime update" class="perm">
@@ -1001,7 +1031,9 @@ function interruptWorkspaceAgent() {
       </div>
     </div>
     <SecretRequestBanner v-if="capabilities.canManage && !sharedToken" :session-id="session.id" />
-    <DecisionBanner v-if="!sharedToken" :session-id="session.id" @sheet="decisionSheet = $event" />
+    <Teleport :to="sheetPlace" :disabled="!phone || !sheetPlace">
+      <DecisionBanner v-if="!sharedToken" ref="decisionBanner" :session-id="session.id" :writing="writingToAgent" @sheet="decisionSheet = $event" @done="leaveQuestions" />
+    </Teleport>
     <SessionWorkspace ref="workspace" :session="session" :can-write="capabilities.canWrite" :shared-token="sharedToken"
       :initial-view="initialView" :working="turnRunning" @view-change="onViewChange" @stop="stopFromBrowser">
       <template #terminal>
@@ -1029,10 +1061,10 @@ function interruptWorkspaceAgent() {
         </div>
       </template>
       <div class="terminal-stack" @scroll.capture.passive="onReading">
-        <button v-if="barsHidden" type="button" class="show-bars" :aria-label="canCompose || canTask ? 'Write a message' : 'Show the controls'" data-show-bars @click="showBars"><NavIcon :name="canCompose || canTask ? 'chat' : 'up'" /></button>
+        <button v-if="barsHidden" type="button" class="show-bars" :aria-label="canCompose || canTask ? 'Write a message' : capabilities.canWrite ? 'Show the controls' : 'Read-only: show the controls'" :class="{ worded: !capabilities.canWrite }" data-show-bars @click="showBars"><NavIcon :name="canCompose || canTask ? 'chat' : 'up'" /><span v-if="!capabilities.canWrite">Read-only</span></button>
         <ConversationTimeline v-if="!isChat" ref="timeline" @find-covered="find()" :key="session.id" :session-id="session.id" :shared-token="sharedToken" :items="transcriptItems" :loading="transcriptBusy" :starting="conversationStarting"
           :error="transcriptError" :source="conversation?.source" :can-quote="canCompose" :inviting="canTask"
-          :start-index="conversation?.source === 'native' ? conversation.offset : 0" :has-earlier="conversation?.offset > 0" @load-earlier="loadEarlier" :pending="pendingItems" @retry="loadTranscript" @quote="composer?.quote($event)" @dismiss-pending="dismissPending" @send-pending="sendPendingNow"
+          :start-index="conversation?.source === 'native' ? conversation.offset : 0" :has-earlier="conversation?.offset > 0" @load-earlier="loadEarlier" :pending="pendingItems" @retry="loadTranscript" @quote="quoteMessage" @dismiss-pending="dismissPending" @send-pending="sendPendingNow"
           :decided="decidedPermissions" :steps="steps" />
         <WorkspaceStream v-if="isChat" :dictation="!sharedToken ? config.dictationMode : 'off'" :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" @status="statuses.agent = $event" @activity="agentActivity = $event">
           <!-- The session's controls and the Shell drawer's toggle sit in the chat composer's row too
@@ -1117,6 +1149,7 @@ function interruptWorkspaceAgent() {
         </div>
       </div>
     </SessionWorkspace>
+    <div ref="sheetPlace" class="sheet-place"></div>
     <!-- The session bar sits under the conversation (#648): the controls are where the composer is,
          and the whole height above goes to the conversation or the terminal. It spans the Files and
          Browser panes too, so nothing in it hides when a phone shows one of them instead of the agent. -->
@@ -1314,6 +1347,8 @@ function interruptWorkspaceAgent() {
 /* Healthy or idle takes no room, but stays a live region so a lost connection is announced. */
 .conn.ok, .conn.none { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .show-bars { display: none; }
+/* Takes the focus after the last answer (leaveQuestions). */
+.terminal-stack :deep(.message-composer:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 18px; }
 .phone-head { display: none; flex: none; align-items: center; gap: 10px; box-sizing: border-box; height: 48px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--bg); }
 .nav-toggle { display: flex; flex: 1; min-width: 0; min-height: 44px; padding: 0 8px; gap: 10px; align-items: center; border: none; border-radius: 10px; background: none; color: var(--muted); font-size: 16px; }
 .nav-toggle:hover, .nav-toggle[aria-expanded='true'] { background: var(--panel-2); color: var(--text); }
@@ -1486,11 +1521,17 @@ function interruptWorkspaceAgent() {
   .phone-head { display: flex; transition: margin-top .15s, visibility .15s; }
   .bars-hidden .phone-head { margin-top: -48px; visibility: hidden; }
   .bars-hidden :is(.session-bar, .terminal-stack :deep(.message-composer)) { display: none; }
+  .head-role { flex: none; padding: 2px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 13px; }
+  .phone-head > .title { flex: 1; }
   .bars-hidden .show-bars { position: absolute; z-index: 3; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); display: grid; place-items: center; width: 52px; height: 52px; padding: 0;
     border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); box-shadow: 0 4px 16px var(--shadow-md); }
+  .bars-hidden .show-bars.worded { grid-auto-flow: column; gap: 6px; width: auto; height: 44px; padding: 0 16px; border-radius: 22px; font-size: 14px; }
   /* A question's sheet has its own field and stands where the composer was; "Later" brings that back. */
   .sheet-open .terminal-stack :deep(.message-composer) { display: none; }
-  .term-keys, .session-bar { order: 2; }
+  .sheet-place { display: contents; }
+  /* The button that brings the bars back says it meanwhile. */
+  .bars-hidden .watching { display: none; }
+  .phone-head > :first-child:not(.nav-toggle) { margin-left: 8px; }
   .approvals { border: 0; border-radius: 20px 20px 0 0; background: var(--ask); }
   .perm.approval { padding: 14px 16px; border: 0; background: none; }
   .perm.approval strong { font-size: 16px; }

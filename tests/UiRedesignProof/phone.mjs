@@ -81,6 +81,10 @@ async function reading(theme) {
   for (let i = 0; i < 12; i++) { await page.swipe(250); await page.waitForTimeout(120); states.push((await seen(page)).bar) }
   assert.ok(states.indexOf(true) >= 0 && !states.slice(states.indexOf(true)).includes(false), `no flicker at the end: ${states}`)
   assert.ok(await page.locator('.conversation-scroll').evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight < 48), 'still at the end')
+  // Copy and Quote answer 22 px around their middle, although they are drawn smaller (#654).
+  const missed = await page.evaluate(() => [...document.querySelectorAll('.message-actions button')].filter(b => { const r = b.getBoundingClientRect(); return r.top > 60 && r.bottom < 550 }).flatMap(b => { const r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+    return [[0, -21], [0, 21], [-21, 0], [21, 0]].filter(([dx, dy]) => document.elementFromPoint(x + dx, y + dy)?.closest('button') !== b).map(d => `${b.textContent} ${d}`) }))
+  assert.deepEqual(missed, [], 'the touch area of Copy and Quote')
   console.log(theme, `reading gives the conversation ${before} -> ${after} px; back by scrolling, by the button and at the end`)
 }
 async function above(theme) {
@@ -100,6 +104,41 @@ async function above(theme) {
   await expectSeen(page, { picture: true, chat: true })
   console.log(theme, 'browser above the chat', JSON.stringify(box))
 }
+async function reader(theme) {
+  const page = await open({ theme, conversation: talk, more: { accessRole: 'Viewer', sharedBy: 'bob' } })
+  await page.waitForSelector('.timeline >> text=Line 39')
+  assert.equal(await page.locator('[data-head-role]').innerText(), 'Viewer')
+  await page.screenshot({ path: `${OUT}/viewer-${theme}.png` })
+  await page.swipe(-1800); await page.swipe(400)
+  await expectSeen(page, { name: false, bar: false, back: true })
+  assert.equal((await page.locator('[data-show-bars]').innerText()).trim(), 'Read-only')
+  await page.screenshot({ path: `${OUT}/viewer-reading-${theme}.png` })
+  await page.locator('[data-show-bars]').tap()
+  await expectSeen(page, { name: true, bar: true, back: false })
+  // A share link needs a licence to be made, so its answers are written in; the page is the real one.
+  const link = await page.context().newPage()
+  await link.route('**/api/shared/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/session')) return route.fulfill({ json: { id: ID, title: 'Fix flaky checkout test', phase: 'Running', mode: 'Interactive', agent: 'Claude', authMode: 'Subscription', uiMode: 'terminal', accessRole: 'Viewer', sharedBy: 'bob', repos: [] } })
+    if (path.endsWith('/conversation')) return route.fulfill({ json: new URL(route.request().url()).searchParams.get('offset') === '40' ? { ...talk, offset: 40, entries: [] } : talk })
+    return route.fulfill({ json: path.endsWith('/files') ? [] : {} })
+  })
+  await link.goto(`${UI}/shared/proof`)
+  await link.waitForSelector('.timeline >> text=Line 39')
+  assert.equal(await link.locator('[data-phone-head] .title').innerText(), 'Fix flaky checkout test')
+  assert.equal(await link.locator('[data-head-role]').innerText(), 'Viewer')
+  await link.screenshot({ path: `${OUT}/share-link-${theme}.png` })
+  console.log(theme, 'a reader sees "Viewer" next to the name and "Read-only" while the bars are away')
+}
+async function smallest(theme) {
+  const page = await open({ theme, width: 320, conversation: talk, more: full })
+  await page.waitForSelector('[data-browser-pane]')
+  const chip = page.locator('.composer-card [data-model-switch-toggle]')
+  assert.ok(await chip.locator('.mark').isVisible() && !await chip.locator('.value').isVisible())
+  assert.match(await chip.getAttribute('aria-label'), /^Model: .{3}/)
+  await page.screenshot({ path: `${OUT}/smallest-${theme}.png` })
+  console.log(theme, '320 px: the model is an icon with its full name for a screen reader')
+}
 async function question(theme) {
   const page = await open({ theme, id: ASKING, conversation: talk })
   await page.waitForSelector('[data-decision-sheet]')
@@ -109,9 +148,32 @@ async function question(theme) {
   assert.deepEqual(found, { gap: 0, left: 0, width: 390, small: [] })
   await page.screenshot({ path: `${OUT}/question-${theme}.png` })
   await page.swipe(-600, 90, 250); await page.swipe(300, 90, 250); await expectSeen(page, { name: true, bar: true, back: false }, 'an open question keeps the bars')
-  await page.locator('[data-decision-later]').tap()
+  // The way of the focus: Later -> the draft, back -> the question, an answer -> the composer's box.
+  const at = () => page.evaluate(() => { const e = document.activeElement; return e.dataset.decisionHeading !== undefined ? 'question' : e.matches('.message-composer textarea') ? 'draft' : e.matches('.message-composer') ? 'composer' : e.closest('[data-decision-sheet]') ? `sheet: ${(e.textContent || e.placeholder).trim()}` : e.matches('.jump-latest') ? 'jump to latest' : e.closest('.timeline') ? 'message' : e.closest('[data-session-bar]') ? 'bar' : e.tagName })
+  const way = []
+  const step = async (name, act) => { await act(); await page.waitForTimeout(150); way.push(`${name} -> ${await at()}`) }
+  await step('Later', () => page.locator('[data-decision-later]').tap())
   await expectSeen(page, bars, 'set aside')
-  await page.screenshot({ path: `${OUT}/question-later-${theme}.png` })
+  await page.keyboard.type('half a sentence')
+  await page.screenshot({ path: `${OUT}/focus-1-later-${theme}.png` })
+  await step('Shift+Tab', () => page.keyboard.press('Shift+Tab'))
+  await step('Review', () => page.locator('[data-decision-review]').press('Enter'))
+  await page.screenshot({ path: `${OUT}/focus-2-review-${theme}.png` })
+  await step('Tab', () => page.keyboard.press('Tab'))
+  await step('Shift+Tab', () => page.keyboard.press('Shift+Tab'))
+  await step('Shift+Tab', () => page.keyboard.press('Shift+Tab'))
+  await step('Shift+Tab', () => page.keyboard.press('Shift+Tab'))
+  // The hub's question stays open for the next run: the answer goes to a stand-in, and so does the list after it.
+  await page.route('**/decisions/*/answer', route => route.fulfill({ status: 204 }))
+  await page.route(`**/sessions/${ASKING}/decisions`, route => route.fulfill({ json: [] }))
+  await page.locator('[data-decision-option="0"]').focus()
+  await step('answer', () => page.keyboard.press('Enter'))
+  await expectSeen(page, bars, 'answered')
+  await page.screenshot({ path: `${OUT}/focus-3-answered-${theme}.png` })
+  await step('Tab', () => page.keyboard.press('Tab'))
+  assert.equal(await page.inputValue('.message-composer textarea'), 'half a sentence', 'the draft is still there')
+  console.log(theme, way.join(' | '))
+  assert.deepEqual(way, ['Later -> draft', 'Shift+Tab -> jump to latest', 'Review -> question', 'Tab -> sheet: Yes, push it', 'Shift+Tab -> sheet: Later', 'Shift+Tab -> jump to latest', 'Shift+Tab -> message', 'answer -> composer', 'Tab -> draft'])
   console.log(theme, 'question sheet at the bottom; "Later" brings the composer back')
 }
 try {
@@ -149,5 +211,5 @@ try {
     await page.waitForFunction(() => document.activeElement?.closest('[data-phone-head]'))
   }))
   console.log('one row with everything in it; the name opens the navigation and gets the focus back')
-  for (const step of [reading, above, question]) await Promise.all(['light', 'dark'].map(step))
+  for (const step of [reading, above, reader, smallest, question]) await Promise.all(['light', 'dark'].map(step))
 } finally { await browser.close() }
