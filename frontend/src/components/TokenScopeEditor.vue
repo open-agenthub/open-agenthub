@@ -18,7 +18,7 @@ const emit = defineEmits(['update:modelValue'])
 const agentsWithAccounts = computed(() =>
   AGENTS.filter(agent => Array.isArray(props.accounts?.[agent]) && props.accounts[agent].length))
 const allowsAnything = computed(() => draftAllowsAnything(props.modelValue))
-const kindLabel = kind => (kind === 'github' ? 'GitHub' : 'GitLab')
+const kindLabel = kind => ({ github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' })[kind]
 
 function toggleAccount(agent, id) {
   const current = props.modelValue.providerAccounts[agent] || []

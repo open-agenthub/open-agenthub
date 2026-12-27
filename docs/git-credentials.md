@@ -437,3 +437,21 @@ A provider outage through expiry, or a request that straddles immediate token
 invalidation, can still fail. The next pass retries transient failures.
 
 See `tests/ScheduledGitProof/` for the controller and HTTPS Git reproduction.
+
+### Forgejo
+
+Choose **Forgejo** for a personal access token. Prefer a scoped token and a dedicated
+non-admin account: Forgejo 17 OAuth grants are **not** scope-limited.
+
+For account connection, register a confidential OAuth application with redirect
+`https://<hub>/api/git/callback/forgejo`. Set `Git:Providers:0:Id` and `Type` to
+`forgejo`, `DisplayName` to `Forgejo`, and `BaseUrl` to a dedicated HTTPS origin
+such as `https://git.example.com:8443`. A path prefix (including `/api/v1`) is
+rejected: Git offers credentials to the whole host and port, not just that path.
+Supply `ClientId`, `ClientSecret` and a shared
+`Git:StateKey` through the deployment's secret store.
+
+The picker searches the connected account’s repositories rather than global public
+results. It filters full names locally, fetching pages of 50 in sequence. It stops
+after 50 matches or 100 pages, whichever comes first, without a truncation notice.
+A narrower query can find later matches within those pages, but not beyond them.

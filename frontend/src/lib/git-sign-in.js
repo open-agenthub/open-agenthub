@@ -6,6 +6,15 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
 
+export async function connectGitProvider(provider) {
+  if (provider.type === 'forgejo' && !confirm(
+    `Forgejo OAuth gives AgentHub unrestricted access to your account on ${provider.displayName}. ` +
+    'For narrower access, use a scoped personal access token or a dedicated account. Continue?'
+  )) return
+  const { url } = await api.gitConnectUrl(provider.id)
+  location.href = url
+}
+
 // A refusal can happen while the session runs; once a minute is far below the renewal cadence.
 export const GIT_SIGN_IN_RECHECK_MS = 60_000
 
@@ -27,8 +36,7 @@ export function useRefusedGitProviders(getSession, enabled = () => true) {
   async function signIn(provider) {
     error.value = ''
     try {
-      const { url } = await api.gitConnectUrl(provider.id)
-      location.href = url
+      await connectGitProvider(provider)
     } catch (e) { error.value = String(e.message || e) }
   }
   onMounted(() => { load(); timer = setInterval(load, GIT_SIGN_IN_RECHECK_MS) })

@@ -14,7 +14,7 @@ const props = defineProps({
   modelValue: { type: Array, default: () => [] }
 })
 const emit = defineEmits(['update:modelValue'])
-const kindLabel = kind => (kind === 'github' ? 'GitHub' : 'GitLab')
+const kindLabel = kind => ({ github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' })[kind]
 const hosts = computed(() => gitPatHosts(props.options))
 
 function chosenFor(group) {
