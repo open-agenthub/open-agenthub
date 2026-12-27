@@ -8,10 +8,9 @@ using k8s;
 namespace AgentHub.Api.Services;
 
 public sealed class ClaudeStateCleanup(IArtifactStore artifacts, ISessionStore sessions, ISessionExpiryLock locks,
-    IConfiguration configuration, Kubernetes? cluster = null)
+    IConfiguration configuration, Kubernetes? cluster = null, PodmanRuntime? local = null)
 {
-    private readonly Kubernetes _cluster = cluster ?? new Kubernetes(KubernetesClientConfiguration.IsInCluster()
-        ? KubernetesClientConfiguration.InClusterConfig() : KubernetesClientConfiguration.BuildConfigFromConfigFile());
+    private readonly WorkloadClient _cluster = new WorkloadClient(cluster, local);
     private readonly string _namespace = configuration["AgentHub:Namespace"] ?? "agenthub-sessions";
     public sealed record Result(int Scanned, int Missing, int Clean, int Rewritten, int Skipped, int Failed);
     public const int MaxArchiveBytes = 256 * 1024 * 1024;

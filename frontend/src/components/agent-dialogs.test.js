@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { config } from '../auth.js'
 import NewSessionDialog from './NewSessionDialog.vue'
 import EditSessionDialog from './EditSessionDialog.vue'
 import DuplicateSessionDialog from './DuplicateSessionDialog.vue'
@@ -39,6 +40,55 @@ describe('agent-aware session dialogs', () => {
     mocks.api.duplicateSession.mockResolvedValue({ id: 'copy' })
     mocks.api.storeCredentials.mockResolvedValue(null)
     mocks.api.getAllowedAgents.mockResolvedValue({ agents: ['Claude', 'Codex', 'Cursor', 'OpenClaw', 'OpenCode'] })
+  })
+
+  const dialogs = [
+    ['New', NewSessionDialog, { projects: [] }],
+    ['Edit', EditSessionDialog, { session: baseSession, projects: [] }],
+    ['Duplicate', DuplicateSessionDialog, { session: baseSession, projects: [] }]
+  ]
+  it.each(dialogs)('%s keeps runtime choices closed while loading, on empty results and on failure', async (_, component, props) => {
+    config.runtime = 'podman'
+    try {
+      for (const failed of [false, true]) {
+        if (failed) mocks.api.getAllowedAgents.mockRejectedValueOnce(new Error('offline'))
+        else mocks.api.getAllowedAgents.mockResolvedValueOnce({ agents: [] })
+        const wrapper = mount(component, { props, ...mountOptions })
+        expect(wrapper.find('[data-agent-option]').exists()).toBe(false)
+        expect(wrapper.get('[data-submit]').element.disabled).toBe(true)
+        await flushPromises()
+        expect(wrapper.find('[data-agent-option]').exists()).toBe(false)
+        expect(wrapper.get('[data-submit]').element.disabled).toBe(true)
+        expect(wrapper.text()).toContain(failed ? 'Could not load available agents' : 'No agents are available')
+        wrapper.unmount()
+      }
+    } finally { config.runtime = '' }
+  })
+
+  it.each(dialogs)('%s only offers available agents when the original agent has no image', async (name, component, props) => {
+    config.runtime = 'podman'
+    try {
+      mocks.api.getAllowedAgents.mockResolvedValueOnce({ agents: ['Codex'] })
+      const wrapper = mount(component, { props, ...mountOptions })
+      await flushPromises()
+      expect(wrapper.findAll('[data-agent-option]')).toHaveLength(1)
+      const codex = wrapper.get('[data-agent-option="Codex"]')
+      if (name !== 'New') {
+        expect(wrapper.get('[data-submit]').element.disabled).toBe(true)
+        await codex.trigger('click')
+      }
+      expect(codex.attributes('aria-pressed')).toBe('true')
+      expect(wrapper.get('[data-submit]').element.disabled).toBe(false)
+      wrapper.unmount()
+    } finally { config.runtime = '' }
+  })
+
+  it.each(dialogs)('%s keeps the legacy catalog when the endpoint is unavailable', async (_, component, props) => {
+    mocks.api.getAllowedAgents.mockRejectedValueOnce(new Error('not supported'))
+    const wrapper = mount(component, { props, ...mountOptions })
+    await flushPromises()
+    expect(wrapper.findAll('[data-agent-option]')).toHaveLength(5)
+    wrapper.unmount()
   })
 
   it('hides disallowed agents in New Session', async () => {

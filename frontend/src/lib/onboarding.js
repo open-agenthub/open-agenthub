@@ -32,8 +32,13 @@ export const STEPS = {
   assistant: ['goal', 'signin', 'assistant-demo', 'reach', 'schedule', 'outcome', 'team']
 }
 
-export function nextStep(path, step) {
+export function guideSteps(path, scheduled) {
   const steps = STEPS[path] || []
+  return scheduled === false ? steps.filter(step => step !== 'schedule') : steps
+}
+
+export function nextStep(path, step, scheduled) {
+  const steps = guideSteps(path, scheduled)
   return steps[steps.indexOf(step) + 1] || null
 }
 

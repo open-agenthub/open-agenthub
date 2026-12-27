@@ -14,7 +14,13 @@ public sealed class AgentsController : ControllerBase
 {
     private readonly IAllowedAgentsProvider _allowed;
 
-    public AgentsController(IAllowedAgentsProvider allowed) => _allowed = allowed;
+    private readonly Services.PodmanRuntime? _local;
+
+    public AgentsController(IAllowedAgentsProvider allowed, Services.PodmanRuntime? local = null)
+    {
+        _allowed = allowed;
+        _local = local;
+    }
 
     public sealed record AllowedAgentsResponse(IReadOnlyList<string> Agents);
 
@@ -23,6 +29,7 @@ public sealed class AgentsController : ControllerBase
     public async Task<IActionResult> GetAllowed(CancellationToken ct)
     {
         var agents = await _allowed.GetAllowedAsync(ct);
-        return Ok(new AllowedAgentsResponse(agents.Select(a => a.ToString()).ToArray()));
+        var available = agents.Where(a => _local is null || _local.HasConfiguredImage(a));
+        return Ok(new AllowedAgentsResponse(available.Select(a => a.ToString()).ToArray()));
     }
 }

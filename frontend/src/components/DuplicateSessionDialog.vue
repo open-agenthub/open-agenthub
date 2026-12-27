@@ -1,8 +1,10 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
+import { config } from '../auth.js'
+import { useAgentChoices } from '../lib/agent-choices.js'
 import {
-  agentPayload, defaultAgentForm, filterAgentOptions, gitPatIdsChange, gitPatOptions, gitPatSelectionFor,
+  agentPayload, defaultAgentForm, gitPatIdsChange, gitPatOptions, gitPatSelectionFor,
   mcpBadgeLabel, policyPayload, toolsPlaceholder, commandsPlaceholder
 } from '../lib/agent.js'
 import { autoDeleteForm, autoDeletePayload } from '../lib/expiry.js'
@@ -37,8 +39,7 @@ const selectedGitPats = ref([])
 watch([gitPats, () => props.session.id], ([options]) => {
   selectedGitPats.value = gitPatSelectionFor(props.session.gitPatIds, options)
 })
-const allowedAgents = ref([])
-const agentChoices = computed(() => filterAgentOptions(allowedAgents.value, { include: props.session?.agent }))
+const { agentChoices, agentNotice, loadAgents } = useAgentChoices(config, () => props.session.agent)
 // Saved MCP servers; selection overrides the copied list independently of includeMcp.
 const savedMcpServers = ref([])
 const selectedMcpIds = ref([])
@@ -89,14 +90,13 @@ watch([secrets, copiedSecretIds], ([options, copied]) => {
 onMounted(async () => {
   try { credentialStatus.value = await api.getCredentialStatus() } catch { /* advisory only */ }
   try { providerAccounts.value = (await api.listProviderAccounts()) || {} } catch { /* one login needs no choice */ }
-  try {
-    const allowed = await api.getAllowedAgents()
-    allowedAgents.value = allowed?.agents || []
-  } catch { /* keep unrestricted catalog */ }
+  await loadAgents()
   try { savedMcpServers.value = await api.mcpServers() } catch { /* library is optional */ }
   try { storedSecrets.value = (await api.listSecrets()) || [] } catch { /* older backend: no secrets */ }
 })
+const agentAvailable = computed(() => agentChoices.value.some(option => option.value === agentForm.value.agent))
 async function submit() {
+  if (!agentAvailable.value) return
   busy.value = true; error.value = ''
   try {
     emit('duplicated', await api.duplicateSession(props.session.id, {
@@ -154,7 +154,8 @@ async function submit() {
         </label>
       </div>
     </div>
-    <AgentDecisionCard v-model:agent="agentForm.agent" v-model:auth-mode="agentForm.authMode"
+    <p v-if="!agentAvailable" class="warn">{{ agentNotice || 'The original agent is unavailable. Choose another agent.' }}</p>
+    <AgentDecisionCard v-if="agentChoices.length" v-model:agent="agentForm.agent" v-model:auth-mode="agentForm.authMode"
       v-model:open-claw-api-key-source="agentForm.openClawApiKeySource" v-model:credential-id="agentForm.credentialId"
       :accounts="providerAccounts" :mode="session.mode"
       :legacy-auth-mode="session.authMode" :credential-status="credentialStatus" :options="agentChoices" />
@@ -181,7 +182,7 @@ async function submit() {
       </div>
     </div>
     <p v-if="error" class="err">{{ error }}</p>
-    <div class="row"><button class="primary" data-submit :disabled="busy || secretClash || taskMissing" @click="submit">{{ busy ? 'Duplicating…' : 'Duplicate' }}</button><button @click="$emit('close')">Cancel</button></div>
+    <div class="row"><button class="primary" data-submit :disabled="!agentAvailable || busy || secretClash || taskMissing" @click="submit">{{ busy ? 'Duplicating…' : 'Duplicate' }}</button><button @click="$emit('close')">Cancel</button></div>
   </div></div>
 </template>
 <style scoped>

@@ -12,12 +12,11 @@ namespace AgentHub.Api.Services;
 /// </summary>
 public sealed class TranscriptHistoryTrim(IArtifactStore artifacts, ISessionStore sessions, ISessionExpiryLock locks,
     IConfiguration configuration, ILogger<TranscriptHistoryTrim> log, Kubernetes? cluster = null,
-    Func<string, CancellationToken, Task<bool>>? hasProducer = null)
+    Func<string, CancellationToken, Task<bool>>? hasProducer = null, PodmanRuntime? local = null)
 {
     // Held for a whole pass, so that with several replicas one scans and the others skip.
     public const string PassLock = "transcript-history-trim";
-    private readonly Lazy<Kubernetes> _cluster = new(() => cluster ?? new Kubernetes(KubernetesClientConfiguration.IsInCluster()
-        ? KubernetesClientConfiguration.InClusterConfig() : KubernetesClientConfiguration.BuildConfigFromConfigFile()));
+    private readonly Lazy<WorkloadClient> _cluster = new(() => new WorkloadClient(cluster, local));
     private readonly string _namespace = configuration["AgentHub:Namespace"] ?? "agenthub-sessions";
     private readonly int _window = TranscriptTail.Bytes(configuration);
 

@@ -4,9 +4,12 @@ import ScheduleFields from './ScheduleFields.vue'
 import { useProgressWarnings } from '../lib/progress-warning.js'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
+import { useAgentChoices } from '../lib/agent-choices.js'
+import { config } from '../auth.js'
+import { runtimeAllows } from '../lib/runtime.js'
 import {
   accountsFor, agentPayload, buildEphemeralApiSources, defaultAccountId, defaultAgentForm, ephemeralNameFromUrl,
-  filterAgentOptions, gitPatIdsChange, gitPatOptions, gitPatSelectionFor, mcpBadgeLabel, policyPayload,
+  gitPatIdsChange, gitPatOptions, gitPatSelectionFor, mcpBadgeLabel, policyPayload,
   toolsPlaceholder, commandsPlaceholder
 } from '../lib/agent.js'
 import { autoDeleteForm, autoDeletePayload } from '../lib/expiry.js'
@@ -54,7 +57,7 @@ const timingNote = computed(() => {
   if (offerRestart.value && restartNow.value) return ''
   if (offerRestart.value) return `The new ${restartWhat.value} apply at the next start; everything else applies now.`
   if (nextStartNote.value) return `New resources apply at the session's next start; a running ${props.session.mode.toLowerCase()} session is not restarted for them.`
-  return 'Title, auto approve, auto-delete and secret files apply now; image, root mode, resources, system prompt and secret variables at the next start.'
+  return 'Title, auto approve, auto-delete and secret files apply now; runtime settings, resources, system prompt and secret variables at the next start.'
 })
 const restartWhat = computed(() => [resourcesPending.value && 'resources', secretsPending.value && 'secret variables'].filter(Boolean).join(' and '))
 const autoDelete = ref(autoDeleteForm(null))
@@ -72,8 +75,7 @@ const selectedGitPats = ref([])
 watch([gitPats, () => props.session.id], ([options]) => {
   selectedGitPats.value = gitPatSelectionFor(props.session.gitPatIds, options)
 })
-const allowedAgents = ref([])
-const agentChoices = computed(() => filterAgentOptions(allowedAgents.value, { include: props.session?.agent }))
+const { agentChoices, agentNotice, loadAgents } = useAgentChoices(config, () => props.session.agent)
 // Saved MCP servers from the personal library (own + org + shared with me).
 const savedMcpServers = ref([])
 const selectedMcpIds = ref([])
@@ -158,10 +160,7 @@ const { secretOpen, secretsLoaded, secretCreated } = useInlineSecret(
 onMounted(async () => {
   try { credentialStatus.value = await api.getCredentialStatus() } catch { /* advisory only */ }
   try { providerAccounts.value = (await api.listProviderAccounts()) || {} } catch { /* one login needs no choice */ }
-  try {
-    const allowed = await api.getAllowedAgents()
-    allowedAgents.value = allowed?.agents || []
-  } catch { /* keep unrestricted catalog */ }
+  await loadAgents()
   try { savedMcpServers.value = await api.mcpServers() } catch { /* library is optional */ }
   try {
     storedSecrets.value = (await api.listSecrets()) || []
@@ -186,7 +185,9 @@ function credentialChange() {
   return { credentialId: chosen }
 }
 
+const agentAvailable = computed(() => scheduled.value || agentChoices.value.some(option => option.value === f.value.agent))
 async function save() {
+  if (!agentAvailable.value) return
   busy.value = true; error.value = ''
   if (f.value.mcpConfigJson.trim()) {
     try { JSON.parse(f.value.mcpConfigJson) }
@@ -214,9 +215,9 @@ async function save() {
           description: f.value.description,  // "" clears it
           systemPrompt: f.value.systemPrompt, // "" clears it; a scheduled session never sends it
           policy: policyPayload(f.value),
-          image: f.value.image.trim(),          // empty = default agent image
+          ...(runtimeAllows(config, 'customImages') ? { image: f.value.image.trim() } : {}),
           commitTrailer: f.value.commitTrailer,
-          runAsRoot: f.value.runAsRoot,
+          ...(runtimeAllows(config, 'rootSessions') ? { runAsRoot: f.value.runAsRoot } : {}),
           autoApprove: f.value.autoApprove,
           ...resourcePayload(resources.value),
           repos: repos.value,
@@ -328,7 +329,7 @@ async function save() {
             <span class="knob"></span>
             <span class="toggle-label">{{ f.autoApprove ? 'On' : 'Off' }}</span>
           </button>
-          <p v-if="f.autoApprove && f.runAsRoot" class="warn">
+          <p v-if="runtimeAllows(config, 'rootSessions') && f.autoApprove && f.runAsRoot" class="warn">
             With <b>Run as root</b> the agent may run any command as root in this container,
             unattended. Only do this for a container you would hand over anyway.
           </p>
@@ -336,7 +337,8 @@ async function save() {
       </div>
       <AutoDeleteCard v-model="autoDelete" :scheduled="scheduled" :expires-at="session.expiresAt || null" />
       <template v-if="!scheduled">
-        <AgentDecisionCard v-model:agent="f.agent" v-model:auth-mode="f.authMode"
+        <p v-if="!agentAvailable" class="warn">{{ agentNotice || 'The original agent is unavailable. Choose another agent.' }}</p>
+        <AgentDecisionCard v-if="agentChoices.length" v-model:agent="f.agent" v-model:auth-mode="f.authMode"
           v-model:open-claw-api-key-source="f.openClawApiKeySource" v-model:credential-id="f.credentialId"
           v-model:model-endpoint-url="f.modelEndpointUrl" v-model:model-name="f.modelName"
           :accounts="providerAccounts" :mode="session.mode"
@@ -413,9 +415,9 @@ async function save() {
               <label>Extra tools <span class="dim">— MCP servers (.mcp.json), empty = none</span></label>
               <textarea data-mcp-config v-model="f.mcpConfigJson" placeholder='{ "mcpServers": { … } }'></textarea>
             </div>
-            <div class="field"><label>Container image</label><input data-image v-model="f.image" class="mono" placeholder="default agent image" /></div>
+            <div v-if="runtimeAllows(config, 'customImages')" class="field"><label>Container image</label><input data-image v-model="f.image" class="mono" placeholder="default agent image" /></div>
             <SessionResourceFields v-model="resources" :session="session" />
-            <label class="check">
+            <label v-if="runtimeAllows(config, 'rootSessions')" class="check">
               <input data-root type="checkbox" v-model="f.runAsRoot" />
               <span><b>Run as root</b> — install tools via apt, npm&nbsp;-g, …</span>
             </label>
@@ -432,7 +434,7 @@ async function save() {
           <input type="checkbox" v-model="restartNow" data-resources-restart-now />
           <span><b>Restart now to apply the new {{ restartWhat }}.</b> A turn in progress is interrupted; the conversation continues.</span>
         </label>
-        <button class="primary" data-submit :disabled="busy || secretOpen || secretClash || taskMissing || taskConflict" @click="save">{{ busy ? (offerRestart && restartNow ? 'Saving and restarting…' : 'Saving…') : (offerRestart && restartNow ? 'Save and restart' : 'Save changes') }}</button>
+        <button class="primary" data-submit :disabled="!agentAvailable || busy || secretOpen || secretClash || taskMissing || taskConflict" @click="save">{{ busy ? (offerRestart && restartNow ? 'Saving and restarting…' : 'Saving…') : (offerRestart && restartNow ? 'Save and restart' : 'Save changes') }}</button>
         <button @click="$emit('close')">Cancel</button>
         <span v-if="timingNote" class="dim note-inline" data-save-timing :data-resources-next-start="nextStartNote ? '' : null">{{ timingNote }}</span>
       </div>

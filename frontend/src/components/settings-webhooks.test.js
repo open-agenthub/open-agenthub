@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   config: { gitEnabled: true },
   api: {
     listWebhookTriggers: vi.fn(),
+    getAllowedAgents: vi.fn(),
     createWebhookTrigger: vi.fn(),
     deleteWebhookTrigger: vi.fn(),
     gitProviders: vi.fn()
@@ -35,6 +36,20 @@ describe('WebhooksPane', () => {
     mocks.api.gitProviders.mockResolvedValue([
       { id: 'gitlab', displayName: 'GitLab', connected: true }
     ])
+  })
+
+  it('leaves trigger creation disabled if the runtime catalog cannot be loaded', async () => {
+    mocks.config.runtime = 'podman'
+    try {
+      mocks.api.getAllowedAgents.mockRejectedValueOnce(new Error('offline'))
+      const wrapper = mount(WebhooksPane)
+      await flushPromises()
+      await wrapper.get('[data-webhook-name]').setValue('review-bot')
+      expect(wrapper.text()).toContain('Could not load available agents')
+      expect(wrapper.find('[data-webhook-agent]').exists()).toBe(false)
+      expect(wrapper.get('[data-webhook-create]').element.disabled).toBe(true)
+      wrapper.unmount()
+    } finally { delete mocks.config.runtime }
   })
 
   it('lists existing triggers with their delivery URL', async () => {

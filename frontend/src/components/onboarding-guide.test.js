@@ -45,6 +45,20 @@ async function toStep(wrapper, path, heading) {
   for (let i = 0; i < 10 && !wrapper.get('#guide-heading').text().includes(heading); i++) await click(wrapper, '[data-guide-next]')
 }
 
+it.each(['empty', 'failed'])('does not offer sign-in or demos when the runtime agent response is %s', async result => {
+  config.runtime = 'podman'
+  try {
+    if (result === 'failed') vi.mocked(api.getAllowedAgents).mockRejectedValueOnce(new Error('offline'))
+    const wrapper = open()
+    await click(wrapper, '[data-guide-path="assistant"]')
+    expect(wrapper.find('[data-guide-signin]').exists()).toBe(false)
+    expect(wrapper.get('[data-guide-no-agents]').text()).toContain(result === 'failed' ? 'Could not load' : 'No agents are available')
+    for (let i = 0; i < 10 && !wrapper.find('[data-guide-demo]').exists(); i++) await click(wrapper, '[data-guide-next]')
+    expect(wrapper.get('[data-guide-demo]').element.disabled).toBe(true)
+    wrapper.unmount()
+  } finally { delete config.runtime }
+})
+
 describe('when the guide opens by itself', () => {
   it('opens for a new user without own sessions only', () => {
     expect(shouldAutoOpen({ stored: false, sessions: [] })).toBe(true)
