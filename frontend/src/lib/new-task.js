@@ -48,6 +48,24 @@ export function rulesPrompt(kind, ticked, scheduled) {
     : `Before you ${list}, stop and ask the person first, and wait for the answer.`
 }
 
+// Words with which a task plainly asks for what a rule forbids. In a routine nobody is there to
+// sort that out, so the page points at it. Only a hint: nouns ("minimum order", "read my emails") and
+// negated verbs are left alone, and what it misses the rule still covers.
+const ASKS = {
+  send: /\b(send|submit|publish|reply to|forward|e-?mail (?:it|them|me|us|him|her|the|a|to)|verschick\w*|versende\w*|sende|senden)\b/gi,
+  push: /\b(push|open a pull request|create a pull request|prepare a pull request|merge)\b/gi,
+  spend: /\b(buy|purchase|pay|place an order|book|kaufe\w*|bestelle\w*|bezahle\w*)\b/gi,
+  delete: /\b(delete|remove|erase|lösche\w*|entferne\w*)(?![\wäöüß])/gi
+}
+const NEGATED = /\b(?:not|never|don['’]t|without|no|nicht|nie|kein\w*)\s+(?:\S+\s+){0,2}$/i
+export function ruleConflicts(task, kind, ticked) {
+  return rulesFor(kind).filter(rule => ticked.includes(rule.key)).flatMap(rule => {
+    const words = ASKS[rule.key === 'send' && kind === 'code' ? 'push' : rule.key]
+    const found = [...String(task || '').matchAll(words)].find(match => !NEGATED.test(task.slice(0, match.index)))
+    return found ? [{ key: rule.key, word: found[0], act: rule.act }] : []
+  })
+}
+
 export function withRules(systemPrompt, rules) {
   return [String(systemPrompt || '').trim(), rules].filter(Boolean).join('\n\n')
 }

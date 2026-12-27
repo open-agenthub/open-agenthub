@@ -3,7 +3,7 @@ import CommitTrailer from "./CommitTrailer.vue"
 import { browserZone } from '../lib/schedule.js'
 import RoutineFields from './RoutineFields.vue'
 import { config } from '../auth.js'
-import { EXAMPLES, KINDS, rulesFor, rulesPrompt, titleFrom, withRules } from '../lib/new-task.js'
+import { EXAMPLES, KINDS, ruleConflicts, rulesFor, rulesPrompt, titleFrom, withRules } from '../lib/new-task.js'
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { api } from '../api.js'
 import {
@@ -111,6 +111,7 @@ const routineBlocked = computed(() => kind.value === 'browser' ? 'Not for browse
 const rules = computed(() => rulesFor(kind.value))
 const tickedRules = ref(['send', 'spend', 'delete'])
 const rulesText = computed(() => rulesPrompt(kind.value, tickedRules.value, needsSchedule.value))
+const conflicts = computed(() => needsSchedule.value ? ruleConflicts(form.value.prompt, kind.value, tickedRules.value) : [])
 const examples = computed(() => EXAMPLES[kind.value])
 async function useExample(text) {
   form.value.prompt = text
@@ -315,9 +316,13 @@ async function submit() {
           <button type="button" class="to-billing" data-open-billing @click="moreOpen = true">Choose agent and billing</button></p>
           <fieldset data-new-rules>
             <legend>{{ needsSchedule ? 'Tell the agent not to' : 'Tell the agent to ask before it' }}</legend>
+            <!-- Said, never decided: unticking a rule by itself would undo a choice nobody saw change. -->
+            <p v-for="conflict in conflicts" :key="conflict.key" class="conflict" role="status" :data-rule-conflict="conflict.key">Your task asks the agent to “{{ conflict.word }}”, and the rule below tells it not to {{ conflict.act }}. Untick the rule if this routine should.</p>
             <label v-for="rule in rules" :key="rule.key" class="rule"><span>{{ needsSchedule ? rule.act : rule.label }}</span>
               <input v-model="tickedRules" type="checkbox" :value="rule.key" :data-rule="rule.key" /></label>
             <small class="hint">{{ needsSchedule ? 'Nobody can answer during a routine: the agent leaves the step out and says so. ' : '' }}An instruction to the agent, not a lock.</small>
+            <details class="preview" open data-rules-preview><summary>Adds to the instructions</summary>
+              <p>{{ rulesText || 'Nothing. No rule is ticked.' }}</p></details>
           </fieldset>
         <div class="field">
           <label>Project</label>
@@ -468,6 +473,9 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .routine-fields { margin-top: 14px; }
 .rule { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; margin: 0; border-bottom: 1px solid var(--border); color: var(--text); font-size: 16px; font-weight: 400; cursor: pointer; }
 .rule input { flex: none; width: 22px; height: 22px; accent-color: var(--accent); }
+.conflict { margin: 0 0 10px; padding: 12px 14px; border-radius: 12px; background: var(--ask); color: var(--text); font-size: 15px; }
+.preview { margin-top: 10px; } .preview summary { min-height: 28px; color: var(--muted); font-size: 14px; line-height: 28px; cursor: pointer; }
+.preview p { margin: 4px 0 0; padding: 10px 14px; border-radius: 12px; background: var(--panel-2); font-size: 14px; }
 .more > summary { min-height: 32px; color: var(--accent); font-size: 16px; font-weight: 600; cursor: pointer; list-style: none; }
 .more > summary::-webkit-details-marker { display: none; }
 .more > summary::after { content: ' +'; } .more[open] > summary::after { content: ' −'; }
@@ -487,7 +495,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
    chips sit edge to edge in their box. */
 @media (pointer: coarse), (max-width: 760px) {
   .chip, .more > summary { min-height: 44px; }
-  .more > summary { line-height: 44px; }
+  .more > summary, .preview summary { min-height: 44px; line-height: 44px; }
   .to-billing { min-height: 44px; }
   /* The same for every control of the form, the agent card's choices included. */
   .embed-inner :deep(:is(button, select, input:not([type="checkbox"]):not([type="radio"]))) { min-height: 44px; }

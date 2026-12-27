@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { EXAMPLES, fromCron, KINDS, REPEATS, rulesPrompt, scheduleWords, titleFrom, toCron, withRules } from './new-task.js'
+import { EXAMPLES, fromCron, KINDS, REPEATS, ruleConflicts, rulesPrompt, scheduleWords, titleFrom, toCron, withRules } from './new-task.js'
 
 describe('new task', () => {
   it('has four examples for every kind', () => {
@@ -11,6 +11,17 @@ describe('new task', () => {
     expect(rulesPrompt('code', [], true)).toBe('')
     expect(withRules(' Be brief. ', 'Ask.')).toBe('Be brief.\n\nAsk.')
     expect(withRules('', '')).toBe('')
+  })
+  it('sees when a task asks for what a rule forbids, and stays quiet otherwise', () => {
+    const all = ['send', 'spend', 'delete'], keys = (task, kind = 'research', ticked = all) => ruleConflicts(task, kind, ticked).map(c => c.key)
+    expect(keys('Write the report and send it to the team.')).toEqual(['send'])
+    expect(keys('Email the list to me, then delete the old files.')).toEqual(['send', 'delete'])
+    expect(keys('Bericht erstellen und verschicken, alte Dateien löschen')).toEqual(['send', 'delete'])
+    expect(keys('Fix it and push the branch', 'code')).toEqual(['send'])
+    expect(keys('Send the report', 'research', ['delete'])).toEqual([])
+    for (const quiet of ['Compare minimum order, price and delivery time.', 'Summarise my emails.', 'Do not send anything.', 'Never delete or remove a file.', 'Check the sender', ''])
+      expect(keys(quiet), quiet).toEqual([])
+    for (const kind of ['browser', 'research']) for (const [, text] of EXAMPLES[kind]) expect(keys(text, kind), text).toEqual([])
   })
   it('names a task by its first words', () => {
     expect(titleFrom('Update all minor versions, run the tests. Then stop.')).toBe('Update all minor versions, run the tests')

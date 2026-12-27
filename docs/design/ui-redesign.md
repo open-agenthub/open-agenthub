@@ -65,6 +65,10 @@ until the owner decides.
 - **The rules are sentences in the session's instructions**, ticked by default as drawn, so a session
   started with this page carries them unless the person unticks them. The page calls them "An
   instruction to the agent, not a lock."
+- **The page shows the exact sentences** under *Adds to the instructions*. For a routine it also
+  points out when the task asks for what a rule forbids ("send it to the team"). It never unticks a
+  rule by itself. The check knows a few English and German verbs and can miss a wording; the rule
+  still applies then.
 - **A task needs no title.** Without one it is named by its first words. "Session" for every
   untitled task made the list unreadable.
 - **Repeat and time are words over the same cron expression.** One the words cannot say keeps its
