@@ -12,6 +12,10 @@ import fs from 'node:fs';
 const host = process.env.HOST || 'http://127.0.0.1:8613';
 const session = process.env.SESSION || 's-claude';
 const via = process.env.VIA || 'slack';
+// ANSWER_TEXT: answer by replying with text instead of pressing the second option (#795).
+const typed = process.env.ANSWER_TEXT;
+const expected = typed || 'Wait until Monday';
+const line = typed ? `Answered in their own words: ${typed}` : 'Decided: Wait until Monday';
 const checks = [];
 const check = (ok, what, detail) => { checks.push({ ok: !!ok, what }); console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${detail ? ` — ${detail}` : ''}`); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -38,8 +42,8 @@ for (let i = 0; i < 40 && !(tgPrompt && slackPrompt); i++) {
 check(tgPrompt && tgPrompt.json.text.includes('Decision needed: Deploy release 2.4 to production now?')
   && tgPrompt.json.text.includes('cannot be rolled back') && tgPrompt.json.text.includes('Reply to this message'),
   'Telegram got the question, context, numbered options as buttons and the reply hint');
-check(slackPrompt && slackPrompt.body.includes(`dec:text:${id}`) && slackPrompt.json.thread_ts,
-  'Slack got the question in the session thread, with option buttons and "Type an answer…"');
+check(slackPrompt && slackPrompt.body.includes(`dec:text:${id}`) && slackPrompt.body.includes('Reply in this thread') && slackPrompt.json.thread_ts,
+  'Slack got the question in the session thread, with option buttons and the own-words button');
 const stored = (await api('alice', `/api/decisions/${id}`));
 check(stored.status === 'pending', 'both copies are open while nobody has answered');
 
@@ -49,19 +53,27 @@ const click = (user, action) => post('/__slack/envelope', {
   actions: [{ action_id: action }]
 });
 
+const say = (user, text) => post('/__slack/envelope', { event: {
+  type: 'message', user, text, channel: slackPrompt.json.channel, ts: `17000002${Date.now() % 100}.000001`, thread_ts: slackPrompt.json.thread_ts
+} });
+
 // Only what the relays post from here on counts: the stand-ins keep every earlier run's calls.
 let mark = (await calls()).length;
 if (via === 'slack') {
-  await click('U_VICTOR', `dec:0:${id}`);
-  await click('U_MALLORY', `dec:0:${id}`);
-  check((await api('alice', `/api/decisions/${id}`)).status === 'pending', 'a viewer\'s and a stranger\'s Slack clicks answer nothing');
+  for (const user of ['U_VICTOR', 'U_MALLORY']) await (typed ? say(user, 'yes, go ahead') : click(user, `dec:0:${id}`));
+  check((await api('alice', `/api/decisions/${id}`)).status === 'pending', 'a viewer\'s and a stranger\'s Slack ' + (typed ? 'replies' : 'clicks') + ' answer nothing');
   const refusals = (await calls()).slice(mark).filter(c => c.method === 'chat.postEphemeral');
   // SlackSenderGate tells each refused sender once per session (in memory), so a second run on
   // the same host sends no new notice: at most one each, and never in public.
   check(refusals.length <= 2 && refusals.every(c => /owner/.test(c.json.text)) && !(await calls()).slice(mark).some(c => c.method === 'chat.postMessage'),
     'each is told at most once, privately, that only the owner or a collaborator answers', `${refusals.length} notice(s)`);
   mark = (await calls()).length;
-  await click('U_CAROL', `dec:1:${id}`);
+  await (typed ? say('U_CAROL', typed) : click('U_CAROL', `dec:1:${id}`));
+} else if (typed) {
+  await post('/__tg/update', { message: {
+    message_id: 900, text: typed, from: { id: 1, is_bot: false, username: 'alice_tg' }, chat: { id: 5, type: 'private' },
+    reply_to_message: { message_id: Number(await promptMessageId()) }
+  } });
 } else {
   await post('/__tg/update', { callback_query: {
     id: 'cb-proof', data: `dec:1:${id}`, from: { id: 1, username: 'alice_tg' },
@@ -72,7 +84,7 @@ if (via === 'slack') {
 let closed;
 for (let i = 0; i < 60 && closed?.status !== 'answered'; i++) { await sleep(250); closed = await api('alice', `/api/decisions/${id}`); }
 const who = via === 'slack' ? 'carol' : 'alice';
-check(closed.status === 'answered' && closed.answer === 'Wait until Monday' && closed.answeredBy === who && closed.answeredVia === via,
+check(closed.status === 'answered' && closed.answer === expected && closed.answerOption === (typed ? null : 1) && closed.answeredBy === who && closed.answeredVia === via,
   `the ${via} answer is recorded as ${who}'s, via ${via}`, `${closed.answer} by ${closed.answeredBy} via ${closed.answeredVia}`);
 
 let all = [];
@@ -84,16 +96,16 @@ for (let i = 0; i < 40; i++) {
 const label = via === 'slack' ? 'Slack' : 'Telegram';
 const tgEdit = all.find(c => c.platform === 'telegram' && c.method === 'editMessageText');
 const slackUpdate = all.find(c => c.platform === 'slack' && c.method === 'chat.update');
-check(tgEdit && tgEdit.json.text.includes(`Decided: Wait until Monday — by ${who} via ${label}`) && !tgEdit.json.reply_markup,
+check(tgEdit && tgEdit.json.text.includes(`${line} — by ${who} via ${label}`) && !tgEdit.json.reply_markup,
   'the Telegram copy now says who decided and has no buttons', tgEdit?.json.text.split('\n').at(-1));
-check(slackUpdate && slackUpdate.json.text.includes(`Decided: Wait until Monday — by ${who} via ${label}`) && slackUpdate.json.blocks?.length === 0,
+check(slackUpdate && slackUpdate.json.text.includes(`${line} — by ${who} via ${label}`) && slackUpdate.json.blocks?.length === 0,
   'the Slack copy now says who decided and has no buttons', slackUpdate?.json.text.split('\n').at(-1));
 
 if (via === 'telegram') {
   await click('U_ALICE', `dec:0:${id}`);
   const late = (await calls()).slice(mark).filter(c => c.method === 'chat.postEphemeral').at(-1);
   check(late && /already answered/.test(late.json.text), 'a late Slack click is told the request is closed');
-  check((await api('alice', `/api/decisions/${id}`)).answer === 'Wait until Monday', 'and changes nothing');
+  check((await api('alice', `/api/decisions/${id}`)).answer === expected, 'and changes nothing');
 }
 
 if (process.env.HOST_LOG) {

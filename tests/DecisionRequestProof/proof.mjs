@@ -97,6 +97,15 @@ check((await api('mallory', 'GET', `/api/decisions/${item.id}`)).status === 404,
 check((await api('mallory', 'POST', `/api/decisions/${item.id}/answer`, { option: 0 })).status === 404, 'a stranger\'s answer is refused (404)');
 check(!(await api('mallory', 'GET', '/api/decisions')).json?.some(d => d.id === item.id), 'a stranger\'s inbox does not list it');
 
+// ALLOW_TEXT=0 (model.mjs): a gate the agent restricted to its options. Otherwise the CLI sent nothing
+// about typed answers, or true, and they are accepted.
+const gate = process.env.ALLOW_TEXT === '0';
+check(item.allowText === !gate, gate ? 'the agent turned typed answers off for this request' : 'typed answers are accepted beside the options');
+if (gate) {
+  const refused = await api('alice', 'POST', `/api/decisions/${item.id}/answer`, { text: 'something else' });
+  check(refused.status === 400 && refused.json?.error === 'option_required', 'even the owner\'s typed answer is refused (400)');
+}
+
 // 3. A collaborator answers late — past Codex's default 60 s MCP limit.
 const wait = answerAfter - (Date.now() - started);
 if (wait > 0) await sleep(wait);
@@ -104,6 +113,9 @@ if (wait > 0) await sleep(wait);
 // ANSWER_BY=browser also covers the chat relays (relay.mjs): the answer comes from elsewhere.
 const answerer = process.env.ANSWER_BY === 'browser' ? (process.env.ANSWERER || 'alice') : 'carol';
 const via = process.env.ANSWER_VIA || 'web';
+// ANSWER_TEXT: the answer is typed in the person's own words instead of one of the options (#795).
+const typed = process.env.ANSWER_TEXT;
+const expected = typed || 'Wait until Monday';
 let answered;
 if (process.env.ANSWER_BY === 'browser') {
   for (let i = 0; i < 300; i++) {
@@ -112,7 +124,7 @@ if (process.env.ANSWER_BY === 'browser') {
     await sleep(1000);
   }
 } else {
-  answered = await api('carol', 'POST', `/api/decisions/${item.id}/answer`, { option: 1 });
+  answered = await api('carol', 'POST', `/api/decisions/${item.id}/answer`, typed ? { text: typed } : { option: 1 });
 }
 check(answered.status === 200 && answered.json?.answeredBy === answerer, `${answerer} answers`, `HTTP ${answered.status} after ${Math.round((Date.now() - started) / 1000)}s`);
 check((await api('alice', 'POST', `/api/decisions/${item.id}/answer`, { option: 0 })).status === 409, 'a second answer is a conflict (first answer wins)');
@@ -122,14 +134,19 @@ const code = await Promise.race([exited, sleep(Number(process.env.EXIT_WAIT_MS |
 if (code === 'timeout') child.kill();
 const modelLog = fs.existsSync(path.join(out, 'model.log')) ? fs.readFileSync(path.join(out, 'model.log'), 'utf8') : '';
 const resultLine = (modelLog.split('\n').filter(l => l.includes(agent === 'claude' ? 'claude tool_result' : 'codex function_call_output')).at(-1) ?? '').replaceAll('\\', '');
-check(/"status":"answered"/.test(resultLine) && /Wait until Monday/.test(resultLine) && resultLine.includes(`"answeredBy":"${answerer}"`) && resultLine.includes(`"answeredVia":"${via}"`),
+check(/"status":"answered"/.test(resultLine) && resultLine.includes(`"answer":"${expected}"`) && resultLine.includes(`"answeredBy":"${answerer}"`) && resultLine.includes(`"answeredVia":"${via}"`),
   `the ${agent} CLI's tool result carries the person's answer`, resultLine.slice(0, 300));
+check(typed
+  ? resultLine.includes('"freeText":true') && resultLine.includes(`The person answered in their own words: ${typed}`)
+    && resultLine.includes('"question":"Deploy release 2.4 to production now?"') && !resultLine.includes('"option":')
+  : resultLine.includes('"option":1') && !resultLine.includes('freeText'),
+typed ? 'the tool result says it is the person\'s own words, with the question' : 'the tool result carries the option\'s index and is not marked as free text');
 check(output.includes('DECIDED'), `the ${agent} CLI finished its turn with the answer`, `exit ${code}`);
 
 // 5. Audit and flag.
 const history = (await api('victor', 'GET', `/api/sessions/${sessionId}/decisions`)).json ?? [];
 const audited = history.find(d => d.id === item.id);
-check(audited && audited.answeredBy === answerer && audited.answeredVia === via && audited.answer === 'Wait until Monday' && audited.resolvedAt,
+check(audited && audited.answeredBy === answerer && audited.answeredVia === via && audited.answer === expected && audited.answerOption === (typed ? null : 1) && audited.resolvedAt,
   'the history keeps who answered what, where and when', audited && `${audited.answeredBy} via ${audited.answeredVia} at ${audited.resolvedAt}`);
 check((await api('alice', 'GET', `/__session/${sessionId}`)).json?.questionPending === false, 'the waiting flag is cleared');
 finish();

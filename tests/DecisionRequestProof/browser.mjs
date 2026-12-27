@@ -45,7 +45,7 @@ await as('victor');
 await page.goto(app);
 const viewerItem = page.locator(`[data-inbox-item="decision:${decision.id}"]`);
 await viewerItem.waitFor({ timeout: 20_000 });
-check(await viewerItem.locator('[data-inbox-option]').count() === 0 && /owner or a collaborator answers/.test(await viewerItem.innerText()),
+check(await viewerItem.locator('[data-decision-option]').count() === 0 && /owner or a collaborator answers/.test(await viewerItem.innerText()),
   'a viewer sees the decision without answer controls');
 check(await page.locator(`[data-inbox-item="approval:${perm}"]`).count() === 0, 'a viewer is not shown the owner\'s tool approval');
 await page.screenshot({ path: path.join(out, 'inbox-viewer.png') });
@@ -68,7 +68,7 @@ const driver = await context.newCDPSession(page);
 await driver.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
 await page.setViewportSize({ width: 390, height: 844 });
 await page.screenshot({ path: path.join(out, 'inbox-owner-phone.png'), fullPage: true });
-const phoneButton = await item.locator('[data-inbox-option="0"]').boundingBox();
+const phoneButton = await item.locator('[data-decision-option="0"]').boundingBox();
 const phoneRow = await item.locator('.actions').boundingBox();
 check(phoneButton && phoneButton.height >= 44 && phoneButton.width >= phoneRow.width * 0.95, 'on a phone each answer is a full-width 44 px target',
   phoneButton && `${Math.round(phoneButton.width)}×${Math.round(phoneButton.height)} in a ${Math.round(phoneRow.width)} px row`);

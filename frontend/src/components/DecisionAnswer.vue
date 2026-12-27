@@ -72,5 +72,7 @@ defineExpose({ focusText })
 </template>
 
 <style scoped>
+/* Options and Send stay on one line while a longer answer grows the field upwards. */
+.answer-controls { align-items: flex-end; }
 kbd { font-family: var(--mono); font-size: 10px; opacity: .65; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
 </style>

@@ -72,7 +72,7 @@ inject what a person does in the chat apps. `GET /__relay/calls` returns everyth
 `relay.mjs` acts in the chat apps while the CLI waits (`proof.mjs` with `ANSWER_BY=browser
 ANSWERER=… ANSWER_VIA=…`). It checks:
 - both relays posted the question, context and options as buttons (Telegram adds the reply hint,
-  Slack adds "Type an answer…").
+  Slack adds the own-words button and hint).
 - `VIA=slack`: a viewer's and a stranger's clicks answer nothing and are told privately; the
   collaborator's click answers.
 - `VIA=telegram`: the owner's button answers, and a late Slack click is told the request is closed.
@@ -85,6 +85,27 @@ PROOF_URL=http://127.0.0.1:8613 ConnectionStrings__Postgres="…;Database=proof6
 AGENT=claude … ANSWER_BY=browser ANSWERER=carol ANSWER_VIA=slack ANSWER_AFTER=0 node tests/DecisionRequestProof/proof.mjs &
 HOST=http://127.0.0.1:8613 SESSION=s-claude VIA=slack HOST_LOG=$S/host.log node tests/DecisionRequestProof/relay.mjs
 ```
+
+## In the person's own words (#795)
+
+`model.mjs` sends no `allowText`, so these runs prove the default; `ALLOW_TEXT=0` makes the request a
+strict gate. `ANSWER_TEXT="…"` makes every script answer with that text instead of an option:
+
+- `proof.mjs` (`ANSWER_BY` unset) answers over the API. It checks that the CLI's tool result has
+  `freeText`, the question and "The person answered in their own words: …", and no `option`.
+- `relay.mjs` replies in the Slack session thread (`VIA=slack`; a viewer's and a stranger's replies
+  answer nothing) or to the Telegram prompt (`VIA=telegram`).
+- `freetext.mjs` answers in its own headless Chromium: `SURFACE=inbox` by keyboard, `SURFACE=session`
+  by touch at 390 px. It measures the controls and takes the screenshots.
+
+```sh
+AGENT=claude … ANSWER_BY=browser ANSWERER=alice ANSWER_AFTER=0 ANSWER_TEXT="Only the API" node tests/DecisionRequestProof/proof.mjs &
+APP=http://127.0.0.1:5173 HOST=http://127.0.0.1:8081 SESSION=s-claude SURFACE=inbox ANSWER_TEXT="Only the API" \
+  OUT=$S/out PW=<dir with node_modules/playwright> node tests/DecisionRequestProof/freetext.mjs
+```
+
+For "before" pictures, run the `Host/` and the web app of the older build (`HOST=` also sets where Vite
+sends `/api`) and add `SHOTS_ONLY=1 TAG=before`.
 
 Use a fresh host for exact notice counts. `SlackSenderGate` tells each refused sender only once
 per session, and only in memory.
