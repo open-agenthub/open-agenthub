@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { phaseColor, canPause, tabLabel, PHASE_COLORS, sessionStatus, statusStyle } from './status.js'
+import { phaseColor, canPause, tabLabel, PHASE_COLORS, sessionStatus, statusStyle, dayLabel, sessionLine, sessionMark } from './status.js'
 
 describe('phaseColor', () => {
   it('maps known phases', () => {
@@ -87,5 +87,31 @@ describe('interruption status (#621)', () => {
   })
   it('leaves a session given up on as Paused', () => {
     expect(sessionStatus({ phase: 'Paused', interruption: { state: 'gaveUp' } })).toBe('Paused')
+  })
+})
+
+describe('sidebar mark and line (#783)', () => {
+  const now = new Date(2026, 5, 10, 12, 0)
+  it('says what the hub knows and never more', () => {
+    expect(sessionLine({ phase: 'Running', questionOpen: true }, now)).toBe('Waiting for your answer')
+    expect(sessionLine({ phase: 'Running', questionPending: true }, now)).toBe('Your turn')
+    expect(sessionLine({ phase: 'Running', questionPending: true, accessRole: 'Viewer' }, now)).toBe('Waiting for an answer')
+    expect(sessionLine({ phase: 'Running' }, now)).toBe('Running')
+    expect(sessionLine({ phase: 'Pending' }, now)).toBe('Starting')
+    expect(sessionLine({ phase: 'Scheduled' }, now)).toBe('No upcoming run')
+    expect(sessionLine({ phase: 'Scheduled', nextRunAt: new Date(2026, 5, 11, 7, 0).toISOString() }, now)).toMatch(/^Next run .*0?7[:.]00/)
+    expect(sessionLine({ phase: 'Succeeded', lastActivityAt: new Date(2026, 5, 10, 1, 0).toISOString() }, now)).toBe('Finished today')
+    expect(sessionLine({ phase: 'Succeeded', lastActivityAt: new Date(2026, 5, 9, 23, 59).toISOString() }, now)).toBe('Finished yesterday')
+  })
+  it('names a date once a weekday would be ambiguous', () => {
+    const line = days => sessionLine({ phase: 'Scheduled', nextRunAt: new Date(2026, 5, 10 + days, 7, 0).toISOString() }, now)
+    expect(line(2)).not.toContain('12')
+    expect(line(8)).toContain('18')
+    expect(dayLabel(new Date(2026, 4, 1).toISOString(), now)).toMatch(/1/)
+  })
+  it('gives each state its own mark', () => {
+    const marks = [{ phase: 'Running' }, { phase: 'Running', questionPending: true }, { phase: 'Pending' }, { phase: 'Pending', failureReason: 'x' },
+      { phase: 'Failed' }, { phase: 'Failed', interruption: { state: 'restarting' } }, { phase: 'Paused' }, { phase: 'Scheduled' }, { phase: 'Succeeded' }].map(sessionMark)
+    expect(marks).toEqual(['work', 'ask', 'start', 'failed', 'failed', 'start', 'rest', 'rest', 'rest'])
   })
 })

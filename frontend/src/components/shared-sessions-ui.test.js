@@ -46,8 +46,7 @@ describe('shared sessions in the list', () => {
   it('marks role, owner and parent in the sidebar row, without owner actions', () => {
     const wrapper = mount(SessionList, { props: { sessions: nestShared([child, parent]) } })
     const row = wrapper.find('[data-session-row="c"]')
-    expect(row.find('.role').text()).toBe('· Collaborator')
-    expect(row.find('.owner').text()).toBe('by alice ·')
+    expect(row.get('.meta').text()).toContain('· Collaborator · by alice')
     expect(row.find('[data-child-marker]').text()).toBe('· child of Release prep')
     expect(row.classes()).toContain('nested')
     expect(row.attributes('data-child-of')).toBe('p')

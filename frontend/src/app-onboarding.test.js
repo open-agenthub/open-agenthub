@@ -95,7 +95,7 @@ describe('getting-started guide in the app', () => {
     wrapper.unmount()
   })
 
-  it('drops the guide task when New session is left: the next "+ Give an agent a task" is empty, Interactive and unattributed (#700)', async () => {
+  it('drops the guide task when New session is left: the next "New task" is empty, Interactive and unattributed (#700)', async () => {
     const wrapper = await app('/getting-started')
     await wrapper.get('[data-stub-template]').trigger('click')
     await flushPromises()
@@ -103,7 +103,7 @@ describe('getting-started guide in the app', () => {
     await flushPromises()
     // Back in the guide at the same place.
     expect(wrapper.find('[data-guide-stub]').exists()).toBe(true)
-    await wrapper.findAll('button').find(b => b.text().includes('Give an agent a task')).trigger('click')
+    await wrapper.get('[data-new-task]').trigger('click')
     await flushPromises()
     const form = wrapper.get('[data-new-stub]')
     expect(form.text()).toBe('')
@@ -119,7 +119,7 @@ describe('getting-started guide in the app', () => {
     await wrapper.get('[data-nav-guide]').trigger('click'); await flushPromises()
     await wrapper.get('[data-stub-template]').trigger('click'); await flushPromises()
     await wrapper.get('[data-nav-guide]').trigger('click'); await flushPromises()
-    await wrapper.findAll('button').find(b => b.text().includes('Give an agent a task')).trigger('click')
+    await wrapper.get('[data-new-task]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-new-stub]').text()).toBe('')
     wrapper.unmount()

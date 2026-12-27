@@ -71,14 +71,14 @@ export function questionTooltip(session) {
 
 /** Badge foreground/background per display status. */
 export const STATUS_STYLES = {
-  Running:   { color: 'var(--running)', bg: 'color-mix(in srgb, var(--ok) 10%, transparent)' },
+  Running:   { color: 'var(--running)', bg: 'color-mix(in srgb, var(--running) 10%, transparent)' },
   Starting:  { color: 'var(--accent)', bg: 'color-mix(in srgb, var(--accent) 10%, transparent)' },
   [RESTARTING]: { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
   Waiting:   { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
   [QUESTION_OPEN]: { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
   Scheduled: { color: 'var(--sched)', bg: 'color-mix(in srgb, var(--sched) 10%, transparent)' },
   Paused:    { color: 'var(--paused)', bg: 'color-mix(in srgb, var(--muted) 10%, transparent)' },
-  Done:      { color: 'var(--accent)', bg: 'color-mix(in srgb, var(--accent) 10%, transparent)' },
+  Done:      { color: 'var(--ok)', bg: 'color-mix(in srgb, var(--ok) 10%, transparent)' },
   Failed:    { color: 'var(--danger)', bg: 'color-mix(in srgb, var(--danger) 10%, transparent)' }
 }
 
@@ -89,4 +89,39 @@ export function statusStyle(session) {
 /** Ended or scheduled sessions replace input with their saved-state notice. */
 export function isSessionStopped(session) {
   return ['Paused', 'Succeeded', 'Failed', 'Stopped', 'Scheduled'].includes(session?.phase)
+}
+
+/** The shape of a session's mark (components/SessionMark.vue): wants the person, failed, starting,
+ *  running, or at rest. */
+export function sessionMark(session) {
+  if (session?.questionOpen || session?.questionPending) return 'ask'
+  if (session?.interruption?.state === 'restarting') return 'start'
+  if (session?.failureReason || session?.phase === 'Failed') return 'failed'
+  if (session?.phase === 'Pending') return 'start'
+  return session?.phase === 'Running' ? 'work' : 'rest'
+}
+
+/** The one line under a session's name in the sidebar (#783). It says only what the hub knows:
+ *  the list carries no progress or result, so none is suggested. */
+export function sessionLine(session, now = new Date()) {
+  if (!session) return ''
+  if (session.questionOpen) return 'Waiting for your answer'
+  if (session.questionPending) return session.accessRole === 'Viewer' ? 'Waiting for an answer' : 'Your turn'
+  if (session.phase === 'Scheduled') {
+    const next = session.nextRunAt && new Date(session.nextRunAt)
+    // The weekday alone would be ambiguous from a week ahead on; then the date replaces it.
+    const near = next && next - now < 6 * 86_400_000
+    return next ? `Next run ${next.toLocaleString([], { ...(near ? { weekday: 'short' } : { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' })}` : 'No upcoming run'
+  }
+  if (session.phase === 'Succeeded') return session.lastActivityAt ? `Finished ${dayLabel(session.lastActivityAt, now)}` : 'Finished'
+  return sessionStatus(session)
+}
+
+/** "today", "yesterday", or the date. */
+export function dayLabel(iso, now = new Date()) {
+  const midnight = date => new Date(date.getFullYear(), date.getMonth(), date.getDate())
+  const days = Math.round((midnight(now) - midnight(new Date(iso))) / 86_400_000)
+  if (days === 0) return 'today'
+  if (days === 1) return 'yesterday'
+  return new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short' })
 }

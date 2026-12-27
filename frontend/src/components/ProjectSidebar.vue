@@ -150,13 +150,13 @@ async function removeProject(project) {
 .shared-project .group-head { padding-left: 16px; }
 .shared-name { overflow: hidden; text-overflow: ellipsis; }
 .project-groups { padding-bottom: 8px; }
-.project-group { margin: 0 0 6px; }
-.group-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 2px 4px; color: var(--muted-3); font-size: 12px; font-weight: 600; }
+.project-group { margin: 0 0 14px; }
+.group-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 8px 2px 8px; color: var(--muted); font-size: 13px; font-weight: 500; }
 .group-title { display: flex; align-items: center; gap: 7px; padding: 2px 4px; border: 0; background: none; color: inherit; font-size: inherit; font-weight: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .group-title:hover { border: 0; background: none; color: var(--muted); }
 .chevron { width: 10px; }
 .group-title i { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
-small { font-family: var(--mono); font-weight: 400; color: var(--faint); }
+small { font-weight: 400; color: var(--faint); }
 .group-head { position: relative; }
 .project-name { overflow: hidden; text-overflow: ellipsis; }
 /* Like session actions, take space from the title only while visible. Hidden buttons stay in
@@ -174,7 +174,7 @@ small { font-family: var(--mono); font-weight: 400; color: var(--faint); }
 .group-controls [data-menu-closes]:is(:hover, :focus-visible) { background: var(--panel-2); }
 .group-controls .delete[data-menu-closes] { color: var(--danger); }
 .none { color: var(--muted-3); font-size: 13px; text-align: center; padding: 16px; }
-.new-project { display: block; border: 0; background: none; color: var(--faint); font-size: 12px; font-weight: 600; padding: 6px 8px; }
+.new-project { display: block; border: 0; background: none; color: var(--muted); font-size: 13px; font-weight: 500; padding: 6px 12px; }
 .new-project:hover { color: var(--muted); background: none; }
 /* Target sizes (#654): 24 px with a pointer, 44 px on a phone, where this list is the drawer. */
 .group-title, .new-project, .group-controls button { min-height: 24px; min-width: 24px; }

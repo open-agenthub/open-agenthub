@@ -11,11 +11,14 @@ import { canConvert } from '../lib/conversion.js'
 import { resourceSummary } from '../lib/resources.js'
 import { nestShared } from '../lib/projects.js'
 import { groupLabel } from '../lib/groups.js'
+import { formatNextRun } from '../lib/schedule.js'
 
 const props = defineProps({
   sessions: { type: Array, default: () => [] },
   projects: { type: Array, default: () => [] },
-  query: { type: String, default: '' }
+  query: { type: String, default: '' },
+  // The Routines page: the same rows, only the sessions that run on a schedule.
+  routines: { type: Boolean, default: false }
 })
 const emit = defineEmits(['select', 'new', 'remove', 'resume', 'pause', 'edit', 'duplicate', 'converted'])
 
@@ -43,9 +46,10 @@ function groupKey(s) {
   }
 }
 
-const filtered = computed(() => props.sessions
+const own = computed(() => props.routines ? props.sessions.filter(s => s.mode === 'Scheduled') : props.sessions)
+const filtered = computed(() => own.value
   .filter(s => sessionMatches(s, props.query))
-  .filter(s => filter.value === 'All' || sessionStatus(s) === filter.value))
+  .filter(s => props.routines || filter.value === 'All' || sessionStatus(s) === filter.value))
 
 const groups = computed(() => {
   const names = [...new Set(filtered.value.map(groupKey))]
@@ -56,21 +60,21 @@ const groups = computed(() => {
 })
 
 const counts = computed(() => ({
-  total: props.sessions.length,
-  running: props.sessions.filter(s => ['Running', 'Pending'].includes(s.phase)).length,
-  waiting: props.sessions.filter(needsYou).length
+  total: own.value.length,
+  running: own.value.filter(s => ['Running', 'Pending'].includes(s.phase)).length,
+  waiting: own.value.filter(needsYou).length
 }))
 
 function repoLine(s) {
   const repo = repoShortName(sessionRepoUrl(s))
-  return [repo, s.schedule && `${s.schedule} ${s.timeZone || 'Etc/UTC'}`].filter(Boolean).join(' · ')
+  return [repo, s.schedule && `${s.schedule} ${s.timeZone || 'Etc/UTC'}`, s.schedule && `next run ${formatNextRun(s.nextRunAt, s.timeZone)}`].filter(Boolean).join(' · ')
 }
 </script>
 <template>
   <div class="sessions-page">
     <div class="head">
       <div>
-        <h2>Sessions</h2>
+        <h2>{{ routines ? 'Routines' : 'All sessions' }}</h2>
         <div class="sub">{{ counts.total }} total · {{ counts.running }} running<template v-if="counts.waiting"> · {{ counts.waiting }} waiting on you</template></div>
       </div>
       <div class="group-by">
@@ -78,7 +82,7 @@ function repoLine(s) {
         <button v-for="g in GROUP_BYS" :key="g" class="chip" :class="{ on: groupBy === g }" @click="groupBy = g">{{ g }}</button>
       </div>
     </div>
-    <div class="filters">
+    <div v-if="!routines" class="filters">
       <button v-for="f in FILTERS" :key="f" class="chip filter" :class="{ on: filter === f }" @click="filter = f">{{ f }}</button>
     </div>
     <div v-for="grp in groups" :key="grp.name" class="group">
@@ -114,8 +118,8 @@ function repoLine(s) {
       </div>
     </div>
     <div v-if="!groups.length" class="empty">
-      <p>No sessions match.</p>
-      <button class="primary" @click="$emit('new')">+ Give an agent a task</button>
+      <p>{{ routines && !own.length ? 'No routines yet. A routine is a task an agent repeats on a schedule.' : 'No sessions match.' }}</p>
+      <button class="primary" @click="$emit('new')">{{ routines ? 'New routine' : 'New task' }}</button>
     </div>
   </div>
 </template>
