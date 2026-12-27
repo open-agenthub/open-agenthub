@@ -1,6 +1,6 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
-import ScheduleFields from './ScheduleFields.vue'
+import RoutineFields from './RoutineFields.vue'
 import { useProgressWarnings } from '../lib/progress-warning.js'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
@@ -285,7 +285,7 @@ async function save() {
       <p class="note" v-if="scheduled">Delete and recreate the session to change its agent, billing, policy, or runtime settings.</p>
 
       <div v-if="scheduled" class="card sect">
-        <ScheduleFields v-model:schedule="f.schedule" v-model:time-zone="f.timeZone" :saved="session" />
+        <RoutineFields v-model:schedule="f.schedule" v-model:time-zone="f.timeZone" :saved="session" />
         <p class="note">A previous job may delay the run.</p>
       </div>
       <div class="card sect">

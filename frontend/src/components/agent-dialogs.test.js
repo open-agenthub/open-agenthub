@@ -67,7 +67,7 @@ describe('agent-aware session dialogs', () => {
     const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
     await wrapper.get('[data-agent-option="Codex"]').trigger('click')
     await wrapper.get('[data-auth-option="ApiKey"]').trigger('click')
-    await wrapper.findAll('[data-mode-option]').find(button => button.text() === 'Autonomous').trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
     await wrapper.get('[data-advanced]').trigger('click')
     await wrapper.get('[data-policy="allowedTools"]').setValue('Read\nEdit')
     await wrapper.get('[data-policy="allowedMcpTools"]').setValue('')
@@ -130,7 +130,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-agent-option="Cursor"]').trigger('click')
     await wrapper.get('[data-auth-option="ApiKey"]').trigger('click')
     expect(wrapper.find('[data-auth-option="Auto"]').exists()).toBe(false)
-    await wrapper.findAll('[data-mode-option]').find(button => button.text() === 'Autonomous').trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
     await wrapper.get('[data-advanced]').trigger('click')
     expect(wrapper.get('[data-policy="allowedTools"]').attributes('placeholder')).toContain('Shell(')
     expect(wrapper.get('[data-policy="allowedTools"]').attributes('placeholder')).toContain('Read(**)')
@@ -148,7 +148,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-agent-option="OpenCode"]').trigger('click')
     await wrapper.get('[data-auth-option="ApiKey"]').trigger('click')
     expect(wrapper.find('[data-openclaw-source]').exists()).toBe(false)
-    await wrapper.findAll('[data-mode-option]').find(button => button.text() === 'Autonomous').trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
     await wrapper.get('[data-advanced]').trigger('click')
     expect(wrapper.get('[data-policy="allowedTools"]').attributes('placeholder')).toContain('Glob')
     expect(wrapper.find('[data-policy="allowedCommands"]').exists()).toBe(true)
@@ -169,7 +169,7 @@ describe('agent-aware session dialogs', () => {
     expect(wrapper.find('[data-auth-option="Auto"]').exists()).toBe(false)
     expect(wrapper.find('[data-openclaw-source]').exists()).toBe(true)
     await wrapper.get('[data-openclaw-source-option="OpenAI"]').trigger('click')
-    await wrapper.findAll('[data-mode-option]').find(button => button.text() === 'Autonomous').trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
     await wrapper.get('[data-submit]').trigger('click')
 
     expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
@@ -236,7 +236,7 @@ describe('agent-aware session dialogs', () => {
 
   it('creates Claude automation with native MCP rules and exact shell command semantics', async () => {
     const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
-    await wrapper.findAll('[data-mode-option]').find(button => button.text() === 'Autonomous').trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
     await wrapper.get('[data-advanced]').trigger('click')
     expect(wrapper.get('[data-policy="allowedCommands"]').element.previousElementSibling.textContent).toContain('Exact shell commands')
     expect(wrapper.get('[data-claude-command-semantics]').text()).toContain('compound commands are rejected')
@@ -298,7 +298,7 @@ describe('agent-aware session dialogs', () => {
   it('changes untouched New-session policy defaults with the selected provider', async () => {
     const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
     await wrapper.get('[data-agent-option="Codex"]').trigger('click')
-    await wrapper.findAll('[data-mode-option]').find(button => button.text() === 'Autonomous').trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
     await wrapper.get('[data-advanced]').trigger('click')
     expect(wrapper.get('[data-policy="allowedTools"]').element.value).not.toContain('Bash(git*)')
     expect(wrapper.get('[data-policy="allowedCommands"]').element.value).toContain('git status')
@@ -307,7 +307,7 @@ describe('agent-aware session dialogs', () => {
   it('resets untouched policy to Cursor defaults when switching from Codex', async () => {
     const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
     await wrapper.get('[data-agent-option="Codex"]').trigger('click')
-    await wrapper.findAll('[data-mode-option]').find(button => button.text() === 'Autonomous').trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
     await wrapper.get('[data-advanced]').trigger('click')
     expect(wrapper.get('[data-policy="allowedTools"]').element.value).toContain('Read')
     expect(wrapper.get('[data-policy="allowedTools"]').element.value).toContain('Edit')
@@ -322,12 +322,12 @@ describe('agent-aware session dialogs', () => {
 
   it('hides automation policy in Interactive but retains it across mode toggles', async () => {
     const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
-    await wrapper.findAll('[data-mode-option]').find(button => button.text() === 'Autonomous').trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
     await wrapper.get('[data-advanced]').trigger('click')
     await wrapper.get('[data-policy="allowedCommands"]').setValue('npm test')
-    await wrapper.findAll('[data-mode-option]').find(button => button.text() === 'Interactive').trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(false)
     expect(wrapper.find('[data-policy="allowedCommands"]').exists()).toBe(false)
-    await wrapper.findAll('[data-mode-option]').find(button => button.text() === 'Autonomous').trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
     expect(wrapper.get('[data-policy="allowedCommands"]').element.value).toBe('npm test')
   })
 
@@ -438,7 +438,7 @@ describe('agent-aware session dialogs', () => {
     expect(wrapper.get('[data-system-prompt-count]').text()).toMatch(/^34 \/ 20[,.  ]?000$/)
     await wrapper.get('[data-submit]').trigger('click')
     expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
-      systemPrompt: 'You review, you do not commit.'
+      systemPrompt: expect.stringMatching(/^You review, you do not commit\.\n\nBefore you /)
     }))
   })
 
@@ -456,6 +456,8 @@ describe('agent-aware session dialogs', () => {
   it('sends no system prompt when the field is left blank on create', async () => {
     const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
     await flushPromises()
+    // The three "ask before" rules are sentences in it (#783); without them nothing is sent.
+    for (const rule of wrapper.findAll('[data-rule]')) await rule.setValue(false)
     await wrapper.get('[data-submit]').trigger('click')
     expect(mocks.api.createSession.mock.calls[0][0].systemPrompt).toBeNull()
   })
@@ -623,7 +625,7 @@ describe('agent-aware session dialogs', () => {
     const autonomous = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
     await autonomous.get('[data-agent-option="Codex"]').trigger('click')
     await autonomous.get('[data-auth-option="ApiKey"]').trigger('click')
-    await autonomous.findAll('[data-mode-option]').find(button => button.text() === 'Autonomous').trigger('click')
+    await autonomous.get('[data-autonomous]').setValue(true)
     await flushPromises()
     expect(autonomous.get('[data-readiness]').text()).toContain('OpenAI API key is stored')
   })

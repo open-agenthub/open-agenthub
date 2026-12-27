@@ -58,6 +58,24 @@ until the owner decides.
 
 "New" means new screens over existing data: Inbox, Routines and Connections need no new endpoint.
 
+## New task
+
+- **The kind of work is not stored.** It picks the examples, shows the repositories for *Code* and
+  words the first rule. A picked repository stays visible when the kind changes, because it is sent.
+- **The rules are sentences in the session's instructions**, ticked by default as drawn, so a session
+  started with this page carries them unless the person unticks them. The page calls them "An
+  instruction to the agent, not a lock."
+- **A task needs no title.** Without one it is named by its first words. "Session" for every
+  untitled task made the list unreadable.
+- **Repeat and time are words over the same cron expression.** One the words cannot say keeps its
+  own field, so editing an old schedule never rewrites it. The Routines page uses the same words.
+- **"Work on its own"** is the Autonomous mode and is offered for *Now* only.
+- **Agent, image and tools** opens by itself when the hub refuses the session: the reason is often
+  about a field in there.
+
+Rejected: *guessing the kind from the text.* A wrong guess would switch the examples and the
+repository field while someone is typing.
+
 ## Inbox count
 
 The headline and badge count what blocks an agent: decisions, approvals, open CLI questions. Today
@@ -125,4 +143,5 @@ backend and compared with its screen at 1440 and 390 px, light and dark.
 
 - [ ] Remove `feat/ui-redesign` from the `pull_request` branches in `.github/workflows/test.yml` and `codeql.yml`.
 - [ ] Website documentation for every changed page.
+- [ ] Browser proof scripts that use the old form (`data-mode-option`, *Start session*): use `[data-when]` and `[data-autonomous]`.
 - [ ] Browser proof scripts under `tests/` that click old labels ("+ Give an agent a task") still open the right page, or say which release they belong to.

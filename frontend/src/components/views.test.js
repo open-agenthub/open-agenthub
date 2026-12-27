@@ -310,8 +310,7 @@ describe('NewSessionDialog interface choice', () => {
     const wrapper = mountDialog()
     expect(wrapper.findAll('[data-ui-mode-option]').map(b => b.text())).toEqual(['Workspace', 'Terminal'])
 
-    const autonomous = wrapper.findAll('[data-mode-option]').find(b => b.text() === 'Autonomous')
-    await autonomous.trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
     expect(wrapper.findAll('[data-ui-mode-option]')).toHaveLength(2)
   })
 
@@ -325,10 +324,8 @@ describe('NewSessionDialog interface choice', () => {
     expect(mocks.api.createSession.mock.calls[0][0].uiMode).toBe('terminal')
 
     await chatChip.trigger('click')
-    const autonomous = wrapper.findAll('[data-mode-option]').find(b => b.text() === 'Autonomous')
-    await autonomous.trigger('click')
-    const interactive = wrapper.findAll('[data-mode-option]').find(b => b.text() === 'Interactive')
-    await interactive.trigger('click')
+    await wrapper.get('[data-autonomous]').setValue(true)
+    await wrapper.get('[data-autonomous]').setValue(false)
     await wrapper.find('[data-submit]').trigger('click')
     await flushPromises()
     expect(mocks.api.createSession.mock.calls[1][0].uiMode).toBe('terminal')

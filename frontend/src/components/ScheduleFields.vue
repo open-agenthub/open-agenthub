@@ -5,7 +5,8 @@ import { browserZone, formatNextRun } from '../lib/schedule.js'
 
 const schedule = defineModel('schedule', { type: String, required: true })
 const zone = defineModel('timeZone', { type: String, required: true })
-const props = defineProps({ saved: Object })
+// cron: false where the page says the repeat in words; the time zone and the next run always show.
+const props = defineProps({ saved: Object, cron: { type: Boolean, default: true } })
 const id = useId()
 const zones = [...new Set(['Etc/UTC', browserZone(), zone.value, ...(Intl.supportedValuesOf?.('timeZone') || [])])]
 const preview = ref('')
@@ -32,8 +33,8 @@ watch([schedule, zone, () => props.saved?.nextRunAt], ([cron, timeZone], _, clea
 
 <template>
   <div class="field">
-    <div class="schedule-fields">
-      <div>
+    <div class="schedule-fields" :class="{ single: !cron }">
+      <div v-show="cron">
         <label :for="id">Schedule (cron)</label>
         <input :id="id" v-model="schedule" class="mono short" data-schedule maxlength="128" placeholder="0 6 * * 1-5" />
       </div>
@@ -53,6 +54,7 @@ watch([schedule, zone, () => props.saved?.nextRunAt], ([cron, timeZone], _, clea
 .schedule-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; }
 .mono { font-family: var(--mono); }
 small { display: block; color: var(--muted-2); margin-top: 6px; overflow-wrap: anywhere; }
+.schedule-fields.single { grid-template-columns: 1fr; }
 @media (max-width: 760px) { .schedule-fields { grid-template-columns: 1fr; } }
 @media (pointer: coarse) { input { min-height: 44px; } }
 </style>
