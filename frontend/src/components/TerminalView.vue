@@ -1529,6 +1529,8 @@ function interruptWorkspaceAgent() {
   /* A question's sheet has its own field and stands where the composer was; "Later" brings that back. */
   .sheet-open .terminal-stack :deep(.message-composer) { display: none; }
   .sheet-place { display: contents; }
+  /* Two worded buttons do not share the middle and the right at 320 px. */
+  .terminal-stack:has(> .show-bars.worded) :deep(.jump-latest) { left: 16px; transform: none; }
   /* The button that brings the bars back says it meanwhile. */
   .bars-hidden .watching { display: none; }
   .phone-head > :first-child:not(.nav-toggle) { margin-left: 8px; }

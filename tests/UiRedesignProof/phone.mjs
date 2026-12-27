@@ -113,6 +113,12 @@ async function reader(theme) {
   await expectSeen(page, { name: false, bar: false, back: true })
   assert.equal((await page.locator('[data-show-bars]').innerText()).trim(), 'Read-only')
   await page.screenshot({ path: `${OUT}/viewer-reading-${theme}.png` })
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    const [jump, back] = [await page.locator('.jump-latest').boundingBox(), await page.locator('[data-show-bars]').boundingBox()]
+    assert.ok(jump.x >= 0 && jump.x + jump.width + 8 <= back.x, `the two buttons stand apart at ${width} px`)
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
   await page.locator('[data-show-bars]').tap()
   await expectSeen(page, { name: true, bar: true, back: false })
   // A share link needs a licence to be made, so its answers are written in; the page is the real one.
