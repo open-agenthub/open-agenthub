@@ -1,0 +1,120 @@
+# UI redesign (#783): plan and decisions
+
+The owner drafted eleven desktop and eight phone screens. This file maps them to what the product
+does today, records where every existing capability goes, and names the places where the drawing
+promises something the backend does not do, with the honest variant. Work lands on
+`feat/ui-redesign` in one pull request per phase; `main` and the stable chart stay as they are
+until the owner decides.
+
+## Where the drawing and the product disagree
+
+| Drawn | What is true today | What we build |
+|---|---|---|
+| Browser work **as a routine** | A scheduled run has no browser: the pod gets `AGENTHUB_BROWSER_ENABLED=0` and `KubernetesBrowserService` refuses it. | *As a routine* is disabled for *Browser work*, with the reason and "Use Research for pages that need no sign-in". Giving scheduled runs a browser is a backend feature of its own (**decision 1**). |
+| "Ask me before the agent sends / spends / deletes" | No policy knows what sending or buying is. Approval works per tool call. | The three checkboxes add plain sentences to the session's instructions (`systemPrompt`), under the heading *Tell the agent to ask before it…* with the note "An instruction to the agent, not a lock." |
+| The same boxes on a routine | A scheduled run has no `decision_request` and nobody answers its approvals. | On a routine the heading reads *Tell the agent not to…* and the sentence says: do not do it, report it in the result. |
+| Shield button "Asks first", tooltip "before sending, buying or deleting" | Auto-approve off: every tool the session has not been allowed is asked. On: nothing is asked. | "Asks first" / "Auto-approve on", the existing toggle with its confirmation and root warning. Tooltip: "Asks before using a tool you have not allowed." |
+| "14 of 23", "About 3 minutes left" | No agent reports counts or durations. | No estimate, ever. A progress card appears only where the agent keeps its own step list in its transcript, as "4 of 10 steps". Without a list, the activity line stays. |
+| Sidebar line "Downloading, 14 of 23" | The session list knows phase, open question, next run, failure, last activity. | "Running", "Waiting for your answer", "Your turn", "Next run Mon 07:00", "Finished today", "Cannot start". |
+| "12 pages changed, pull request is ready" + *Review* / *Open file* | The list carries no result. | Title, project and finish time, one *Open* action. A stored one-line result is a possible later backend change (**decision 3**). |
+| "6 min" next to *Working now* | Creation and last activity are known, the length of a turn is not. | "Active 6 min ago" from last activity. |
+| Browser bar with address, back, reload | The pane shows the real Chromium window, which has its own. | No second, dead address bar. |
+| "Agent steers" / "Take over" | There is no control lock: person and agent can act at once. | The bar says "You and the agent share this browser". While a turn runs it offers *Stop the agent*, the existing interrupt. |
+| "Undo" after answering | An answer reaches the agent at once. | No undo. |
+| "Thinking effort: Low / Medium / High" | The model catalog lists efforts, but no API sets one. | The model picker ships without effort. Effort follows as its own change with a proof against each pinned CLI, and only for the CLIs that pass (**decision 2**). |
+| "Model for the next message" | The switch changes the session, from the next message on; some CLIs need a restart. | "Model from the next message on", with the existing restart notes. |
+| *Create pull request* | No such API. | *Ask for a pull request*: sends a visible message to the agent, which uses the person's git access. Only for a live session with a repository and write access. |
+| "Read along" on the agent terminal | Owners and collaborators can type there. | "Read along" for viewers only. |
+| "Keys are stored for you alone and never shown again" | The web app never shows a stored value, but a collaborator with terminal input can read the secrets of a session shared with them, and a cluster administrator can read Kubernetes secrets. | "Stored keys are never shown again." |
+| *Add a file* on New task | Files belong to a session, which does not exist yet. | Left out at first. Later: start, upload, then send the task. |
+| "Search index", GitHub letters, sample sessions | Sample content. | The person's saved MCP servers and configured providers. |
+| "2 sessions failed to start" + *Remove both* | Deleting works per session. | Same line; removing names the sessions and asks first. |
+
+## Where everything lives afterwards
+
+| Capability today | New place |
+|---|---|
+| Give an agent a task / New session form | **New task**; every present field stays, behind *Agent, image and tools* |
+| Autonomous mode | New task → *Agent, image and tools* → "Work on its own, without waiting for me" |
+| Home: Needs you | **Inbox**, question cards; keyboard map unchanged |
+| Home: running, sessions, shared with me | Inbox → *Working now*, *Finished since yesterday*; **All sessions**, shared ones marked |
+| Home: API cost, top spend; Usage & cost | Usage & cost page, opened from the account menu |
+| Sidebar search, ⌘K | Search field on Inbox and All sessions; ⌘K everywhere; icon on the collapsed rail |
+| Projects: new, reorder, rename, colour, secrets, share, delete | Same menu on the project heading in the sidebar |
+| Session row actions (pause, resume, duplicate, edit, share, organise, delete) | Same row menu; All sessions |
+| Scheduled sessions | **Routines** (next run, edit task, pause by editing, delete) and All sessions |
+| Getting started, sign out, version, GitHub link | Account menu at the foot of the sidebar |
+| Workspace / Terminal / Shell | Bottom bar: **Chat**, **Terminal** with *Agent* and *Your shell* tabs |
+| Files, Changes, Browser (pop-out, drag, resize) | Bottom bar: **Files**, **Changes** (sessions with a repository), **Browser**; opens beside the chat |
+| Model switch, account, attach, dictation, stop, queue, slash commands, suggestions | Composer, same components |
+| Auto-approve | Composer shield button; in the bar when the terminal fills the view |
+| Find, problems, messages, edit, provider switch, continue locally, secrets list, runtime update, convert | Bottom bar's ⋯ menu; problems keep their own mark |
+| Approvals, CLI questions, sign-in, decisions, secret requests, stalled turn | Next to the composer, as now |
+| Credentials, connected accounts, MCP servers, chat apps | **Connections**, using the same panes; their `/settings/...` addresses keep working |
+| Profile, interface, secrets, skills, API tokens, webhooks, connect to AgentHub | Settings |
+| Users & seats, session defaults, org MCP, limits, skill publishing, billing, licence | Settings → Admin, unchanged |
+| Shared links, read-only and collaborator roles | Same views with the same limits |
+| Banners (insecure mode, no admin, data from API-key mode) | Unchanged: they are safety notices |
+
+"New" means new screens over existing data: Inbox, Routines and Connections need no new endpoint.
+
+## Inbox count
+
+The headline and badge count what blocks an agent: decisions, approvals, open CLI questions. Today
+the badge also counts failed sessions and finished turns. Those move to *Finished since yesterday*
+("Your turn") and to the problem line, so nothing disappears, but the number gets smaller. Counting
+everything was rejected: "Two agents need an answer" would be false for a session that failed.
+
+## Tokens
+
+The design has two palettes of nine roles. They replace the *values* in `theme.css`; token names
+stay, so components change colour without being edited, and `theme.test.js` keeps guarding contrast.
+
+| Role | Light | Dark | Existing tokens |
+|---|---|---|---|
+| Page | `#FFFFFF` | `#15173B` | `--bg`, `--panel` |
+| Side, cards, composer | `#EDF0FF` | `#0E1030` | `--sidebar`, `--panel-2`, `--pane-*` |
+| Text | `#15183D` | `#F2F3FF` | `--text`, `--strong` |
+| Muted | `#52567D` | `#ABB0DA` | `--muted*`, `--faint` |
+| Hairline | `#DBE0F7` | `#303466` | `--border*` |
+| Action | `#2746E6` | `#8EA1FF` | `--accent`, `--running` |
+| Selected, own message | `#D8DFFF` | `#2A2F66` | new `--soft` |
+| Question surface | `#FFEBDC` | `#4A2F2B` | new `--ask` |
+| Question mark, badge | `#FF9147` with `#15183D` text | same | new `--ask-strong`, `--on-ask-strong` |
+| Added / removed | `#DDF3E6` / `#FBE1DF` | `#174440` / `#4B2340` | `--diff-*` |
+
+Measured departures from the drawing:
+
+- Focus ring: `#FF9147` on white is 2.2:1, below the 3:1 a focus mark needs. We use the action colour (6.8:1 light, 7.1:1 dark).
+- Input borders: `#DBE0F7` on white is 1.3:1. Fields use `#7C83B8` (3.6:1) and `#6E76BC` (4.1:1).
+- The first answer button is dark navy in both themes; on the dark question surface that is 1.4:1. In dark it is inverted.
+- Running is blue, not green, so state is never colour alone: filled, outlined and orange marks differ in shape or label too.
+
+Type: Funnel Display for headings and Funnel Sans for text (both OFL, bundled with the app),
+JetBrains Mono as now. Text 16 px in conversation and forms, 14–15 px in lists. Radii 10, 12, 16,
+20. Controls 40 px with a mouse and 44 px on coarse pointers. The theme default stays *System*.
+
+## Phases
+
+1. Tokens, fonts, shell, sidebar, account menu.
+2. Inbox.
+3. Session: bottom bar, side panes, composer, model picker, collapsed work steps ("Worked for 4 min", from message times; "3 steps" when a transcript has none).
+4. New task, Routines.
+5. Connections.
+6. Phone: chat first, bars that hide while reading, composer above the keyboard, question sheet, session list.
+
+Phones keep working in every phase; phase 6 redesigns them. Each phase is proven on the real
+backend and compared with its screen at 1440 and 390 px, light and dark.
+
+## Rejected
+
+- **A second frontend behind a switch.** Two shells mean every fix twice, and the branch with its pre-release already gives the owner a way to try it.
+- **New token names throughout.** It would touch every component in phase 1 and conflict with each merge of `main`.
+- **Showing the drawn progress and guard rails as they are.** They would look like guarantees. Someone relying on "asks before it spends money" would learn otherwise from a bill.
+
+## Open decisions
+
+1. Should scheduled runs get a browser and a way to ask? Until then, browser routines are unavailable.
+2. Is effort needed in the first pre-release, or may it follow?
+3. Should sessions store a one-line result for *Finished since yesterday*?
+4. Smaller inbox count, as described above: agreed?
