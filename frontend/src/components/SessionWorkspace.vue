@@ -17,52 +17,37 @@ import WorkspaceDiffPane from './workspace/WorkspaceDiffPane.vue'
 const props = defineProps({
   session: { type: Object, required: true },
   canWrite: { type: Boolean, default: false },
-  sharedToken: { type: String, default: null }
+  sharedToken: { type: String, default: null },
+  // What the session opens with: 'chat', or 'terminal' for people who prefer the agent's console.
+  initialView: { type: String, default: 'chat' },
+  // A turn runs, so the browser pane can offer to stop it.
+  working: { type: Boolean, default: false }
 })
+const emit = defineEmits(['view-change', 'stop'])
 const inProject = computed(() => !!props.session.projectId)
 
 const splitPercent = ref(50)
-const mobilePane = ref((props.session?.browser?.phase || 'Stopped') !== 'Stopped' ? 'browser' : 'agent')
 const browserRunning = computed(() => (props.session?.browser?.phase || 'Stopped') !== 'Stopped')
-// Hiding is local to this view and leaves the lease alone: stopping the browser would end the
-// agent's page mid-task, and the agent is the one that asked for it. The flag lives here rather
-// than in TerminalView's tabs because this component wraps both surfaces, so switching between
-// Workspace and Terminal keeps the person's choice instead of popping the pane back open.
-const browserHidden = ref(false)
+// The one pane open beside the chat, or 'chat' for none (#783): the session bar is the only switch.
+// The layout around it never changes shape. It used to be two templates, and opening the first pane
+// rebuilt the slot, which closed and reopened the live terminal connection.
+const firstView = () => props.initialView === 'chat' && browserRunning.value ? 'browser' : props.initialView
+const view = ref(firstView())
+const shown = name => view.value === name
+// Leaving the browser is local to this view and keeps the lease: stopping it would end the agent's
+// page mid-task, and the agent is the one that asked for it. Mounted is not the same as shown, so
+// that a look at Files does not drop the browser's connection.
+const browserOpened = ref(browserRunning.value)
 // Keep the window owner mounted when its column collapses; unmounting closes the pop-out.
 const browserPane = ref(null)
 const browserPoppedOut = ref(false)
-const tabDragging = ref(false)
-const browserDocked = computed(() => browserVisible.value && !browserPoppedOut.value)
 function onPopoutChange(value) {
   browserPoppedOut.value = value
-  const next = !value && browserVisible.value ? 'browser' : (filesVisible.value ? 'files' : 'agent')
-  activeCompanion.value = next === 'agent' ? 'files' : next
-  mobilePane.value = next
+  if (value) { if (shown('browser')) view.value = 'chat' }
+  else if (browserRunning.value && shown('chat')) view.value = 'browser'
 }
-function startBrowserDrag(event) {
-  tabDragging.value = true
-  event.dataTransfer.effectAllowed = 'move'
-  event.dataTransfer.setData('text/plain', 'Browser')
-}
-function dropBrowser(event) {
-  if (!tabDragging.value) return
-  event.preventDefault()
-  tabDragging.value = false
-  browserPane.value?.popOut({ screenX: event.screenX, screenY: event.screenY })
-}
-function endBrowserDrag(event) {
-  if (tabDragging.value && (event.screenX !== 0 || event.screenY !== 0) && (event.clientX <= 0 || event.clientY <= 0 ||
-      event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) dropBrowser(event)
-  tabDragging.value = false
-}
-const browserVisible = computed(() => browserRunning.value && !browserHidden.value)
+const browserMounted = computed(() => browserRunning.value && browserOpened.value)
 let dragging = false
-const activeCompanion = ref(browserVisible.value ? 'browser' : 'files')
-// Changes is a view of the Files pane, not a companion of its own (#180): the session bar has one
-// entry point for the workspace's files and what changed in them. It stays opt-in per viewer —
-// the diff pane mounts, and polls, only while this viewer has Changes picked in an open Files pane.
-const filesView = ref('files')
 // No choice yet lets the first presentation introduce Files. A viewer's close must
 // survive both later presentations and the replay of the current one on remount.
 let filesChoice
@@ -74,7 +59,8 @@ function rememberFiles(choice) {
   filesChoice = choice
   try { localStorage.setItem(filesKey(), choice) } catch { /* keep the in-memory choice */ }
 }
-const filesOpen = ref(false)
+// Mounted: an upload keeps running while the person looks at another pane.
+const filesOpened = ref(false)
 const files = ref([])
 const selectedId = ref(null)
 const fileCapabilities = ref({})
@@ -89,9 +75,6 @@ let eventStream
 const LIVE_FALLBACK_POLL_MS = 30_000
 const liveConnected = ref(false)
 const selectedFile = computed(() => files.value.find(file => file.id === selectedId.value) || null)
-const filesVisible = computed(() => filesOpen.value || Boolean(selectedFile.value))
-const diffOpen = computed(() => filesVisible.value && filesView.value === 'changes')
-const companionVisible = computed(() => browserVisible.value || filesVisible.value)
 const isPresented = computed(() => Boolean(selectedId.value && presentation.value?.fileId === selectedId.value))
 
 function capabilitiesRequest() {
@@ -127,13 +110,11 @@ async function refreshPresentation(generation = loadGeneration) {
       if (!files.value.some(file => file.id === next.fileId)) await refreshFiles(generation)
       if (generation !== loadGeneration || filesChoice === 'closed' || presentation.value?.revision !== next.revision) return
       selectedId.value = next.fileId
-      filesOpen.value = true
-      filesView.value = 'files'
-      activeCompanion.value = 'files'
-      mobilePane.value = 'files'
+      filesOpened.value = true
+      view.value = 'files'
     } else if (previouslyPresented && selectedId.value === previouslyPresented) {
       selectedId.value = null
-      if (filesChoice !== 'open') hideFiles()
+      if (filesChoice !== 'open') leaveFiles()
     }
   } catch { /* presentation is optional */ }
 }
@@ -146,14 +127,14 @@ function schedulePresentationPoll(generation) {
   clearTimeout(presentationTimer)
   presentationTimer = setTimeout(async () => {
     if (generation !== loadGeneration) return
-    if (filesOpen.value) await refreshFiles(generation)
+    if (filesOpened.value) await refreshFiles(generation)
     await refreshPresentation(generation)
     if (generation === loadGeneration) schedulePresentationPoll(generation)
   }, pollDelay())
 }
 async function onSessionEvent(generation) {
   if (generation !== loadGeneration) return
-  if (filesOpen.value) await refreshFiles(generation)
+  if (filesOpened.value) await refreshFiles(generation)
   await refreshPresentation(generation)
 }
 function openEventStream(generation) {
@@ -171,9 +152,9 @@ function openEventStream(generation) {
 }
 async function initializeFiles() {
   try { filesChoice = localStorage.getItem(filesKey()) } catch { filesChoice = null }
-  filesOpen.value = filesChoice === 'open'
-  activeCompanion.value = !filesOpen.value && browserDocked.value ? 'browser' : 'files'
-  mobilePane.value = filesOpen.value || browserDocked.value ? activeCompanion.value : 'agent'
+  filesOpened.value = filesChoice === 'open'
+  // The terminal a person prefers wins over Files; a running browser is what the agent works in now.
+  if (props.initialView === 'chat' && filesOpened.value) view.value = 'files'
   const generation = ++loadGeneration
   clearTimeout(presentationTimer)
   eventStream?.close()
@@ -186,26 +167,23 @@ async function initializeFiles() {
   openEventStream(generation)
   schedulePresentationPoll(generation)
 }
-function selectFile(id) {
-  selectedId.value = id; filesOpen.value = true; filesView.value = 'files'; activeCompanion.value = 'files'; mobilePane.value = 'files'
-}
+function selectFile(id) { selectedId.value = id; filesOpened.value = true; view.value = 'files' }
 // The pane stays open on the list: closing it as well would make the delete look like a crash.
 // The row goes at once rather than at the next listing, and the presentation is re-read because
 // the backend dismissed it if this was the file being presented.
 async function onFileDeleted(id) {
   files.value = files.value.filter(file => file.id !== id)
-  if (selectedId.value === id) { selectedId.value = null; filesOpen.value = true }
+  if (selectedId.value === id) selectedId.value = null
   await Promise.all([refreshFiles(), refreshPresentation()])
 }
 function closeFiles() {
   rememberFiles('closed')
-  hideFiles()
+  leaveFiles()
 }
-function hideFiles() {
-  filesOpen.value = false
+function leaveFiles() {
+  filesOpened.value = false
   selectedId.value = null
-  filesView.value = 'files'
-  if (browserDocked.value) { activeCompanion.value = 'browser'; mobilePane.value = 'browser' } else mobilePane.value = 'agent'
+  if (shown('files')) view.value = 'chat'
 }
 async function dismissPresentation() {
   if (!props.canWrite || props.sharedToken) return
@@ -216,39 +194,46 @@ async function dismissPresentation() {
   } catch { /* keep the current presentation visible */ }
 }
 function closeBrowser() {
-  browserHidden.value = true
-  if (filesVisible.value) { activeCompanion.value = 'files'; mobilePane.value = 'files' } else mobilePane.value = 'agent'
+  // A popped-out window belongs to this pane; only its own close or Bring back ends it.
+  if (!browserPoppedOut.value) browserOpened.value = false
+  if (shown('browser')) view.value = 'chat'
 }
 function openBrowser() {
   if (!browserRunning.value) return
   if (browserPoppedOut.value) { browserPane.value?.bringBack(); return }
-  browserHidden.value = false
-  activeCompanion.value = 'browser'; mobilePane.value = 'browser'
+  browserOpened.value = true
+  view.value = 'browser'
 }
-function closeCompanion(which) {
-  if (which === 'browser') closeBrowser()
-  else closeFiles()
+// Chat closes whatever is open, and says so for each: a Files pane closed here must stay closed
+// when the agent presents its next file.
+function show(name) {
+  if (name === 'files') return openFiles()
+  if (name === 'browser') return openBrowser()
+  if (name !== 'chat') { view.value = name; return }
+  if (filesOpened.value) closeFiles()
+  // Nothing beside the chat: a browser picture nobody sees need not keep streaming.
+  closeBrowser()
+  view.value = 'chat'
 }
-// Escape closes the pane only from its own chrome — tabs, file list, preview toolbar. While the
-// remote browser's canvas has focus, keys are forwarded to the page the agent is driving, and
-// taking Escape there would make it impossible to dismiss a dialog inside that page.
-function onCompanionKey(event) {
+// Escape closes the pane only from its own chrome. While the remote browser's canvas or a terminal
+// has focus, the key belongs to the page the agent is driving or the program running there.
+function onPaneKey(event) {
   if (event.key !== 'Escape' || event.defaultPrevented) return
-  if (event.target?.closest?.('[data-browser-canvas]')) return
+  if (event.target?.closest?.('[data-browser-canvas], .xterm')) return
   event.preventDefault()
-  closeCompanion(activeCompanion.value)
+  show('chat')
 }
 async function openFiles() {
   rememberFiles('open')
-  filesOpen.value = true
-  activeCompanion.value = 'files'; mobilePane.value = 'files'
+  filesOpened.value = true
+  view.value = 'files'
   const generation = loadGeneration
   await refreshFiles(generation)
-  if (generation !== loadGeneration || !filesOpen.value || selectedId.value) return
+  if (generation !== loadGeneration || !filesOpened.value || selectedId.value) return
   selectedId.value = files.value.find(file => file.id === presentation.value?.fileId)?.id ?? files.value[0]?.id ?? null
 }
-// The session bar toggles both panes in one click (#648), so it needs to know which are shown.
-defineExpose({ openFiles, openBrowser, closeFiles, closeBrowser, filesShown: filesVisible, browserShown: browserDocked })
+watch(view, value => emit('view-change', value), { immediate: true })
+defineExpose({ view, show, popOutBrowser: position => browserPane.value?.popOut(position) })
 
 function clamp(value) { return Math.min(75, Math.max(25, value)) }
 function resizeBy(delta) { splitPercent.value = clamp(splitPercent.value + delta) }
@@ -277,15 +262,15 @@ function startDragging(event) {
 }
 onMounted(initializeFiles)
 watch(() => props.session.id, () => {
-  filesView.value = 'files'; files.value = []; selectedId.value = null; filesOpen.value = false; browserHidden.value = false
+  view.value = firstView(); files.value = []; selectedId.value = null; filesOpened.value = false; browserOpened.value = browserRunning.value
   presentation.value = null; presentationRevision = -1; void initializeFiles()
 })
-// A browser that stops and is requested again is a new lease the agent wants seen, so the
-// person's earlier "hide" does not carry over to it.
-watch(browserRunning, running => { if (!running) browserHidden.value = false })
-watch(browserVisible, visible => {
-  if (visible && !filesOpen.value && !selectedFile.value) { activeCompanion.value = 'browser'; mobilePane.value = 'browser' }
-  else if (!visible && activeCompanion.value === 'browser') activeCompanion.value = 'files'
+// A browser that starts is a new lease the agent wants seen, so an earlier "hide" does not carry
+// over. It does not take the place of a pane the person is looking at.
+watch(browserRunning, running => {
+  browserOpened.value = running
+  if (running) { if (shown('chat')) view.value = 'browser' }
+  else if (shown('browser')) view.value = 'chat'
 })
 onBeforeUnmount(() => {
   stopDragging()
@@ -297,93 +282,50 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="companionVisible" class="workspace-shell">
+  <div class="workspace-shell">
     <div v-if="browserPoppedOut" class="browser-return" role="status">Browser in separate window · <button type="button" @click="browserPane?.bringBack()">Bring back</button></div>
-    <div v-if="tabDragging" class="browser-drop" @dragover.prevent @drop="dropBrowser">Drop here to pop out Browser</div>
-    <nav class="workspace-tabs" aria-label="Session view">
-      <button v-if="filesVisible" data-mobile-workspace-tab="files" :class="{ active: mobilePane === 'files' }" @click="mobilePane = 'files'; activeCompanion = 'files'">Files</button>
-      <button v-if="browserDocked" data-mobile-workspace-tab="browser" :class="{ active: mobilePane === 'browser' }" @click="mobilePane = 'browser'; activeCompanion = 'browser'">Browser</button>
-      <button data-mobile-workspace-tab="agent" :class="{ active: mobilePane === 'agent' }" @click="mobilePane = 'agent'">Agent</button>
-    </nav>
-    <div data-session-split class="session-split" :style="{ '--browser-width': `${splitPercent}%` }">
-      <div v-show="browserDocked || filesVisible" class="companion-side" :class="{ 'mobile-hidden': mobilePane === 'agent' }" @keydown="onCompanionKey">
-        <!-- Each pane closes from its own tab, which is the one row present for both panes at every
-             width; the phone tab strip above only switches between panes and the agent. -->
-        <nav class="companion-tabs" aria-label="Companion view">
-          <span v-if="filesVisible" class="companion-tab" :class="{ active: activeCompanion === 'files' }">
-            <button data-workspace-tab="files" @click="activeCompanion = 'files'">Files</button>
-            <button type="button" class="tab-close" data-files-close aria-label="Close files" title="Close files (Esc)" @click="closeFiles">×</button>
-          </span>
-          <span v-if="browserDocked" class="companion-tab" :class="{ active: activeCompanion === 'browser' }">
-            <button data-workspace-tab="browser" draggable="true" @dragstart="startBrowserDrag" @dragend="endBrowserDrag" @click="activeCompanion = 'browser'">Browser</button>
-            <button type="button" class="tab-close" data-browser-close aria-label="Close browser" title="Close browser (Esc) — the agent keeps it" @click="closeBrowser">×</button>
-          </span>
-        </nav>
+    <div data-session-split class="session-split" :data-pane="view" :style="{ '--browser-width': `${splitPercent}%` }">
+      <section v-show="view !== 'chat'" class="companion-side" aria-label="Workspace" data-session-pane @keydown="onPaneKey">
         <div class="companion-body">
-          <div v-show="activeCompanion === 'files'" class="files-companion">
-            <div class="files-views" role="tablist" aria-label="Files view">
-              <button type="button" role="tab" data-files-view="files" :aria-selected="filesView === 'files'" @click="filesView = 'files'">Files</button>
-              <button type="button" role="tab" data-files-view="changes" :aria-selected="filesView === 'changes'" @click="filesView = 'changes'">Changes</button>
-            </div>
-            <WorkspaceDiffPane v-if="diffOpen" :session-id="session.id" :shared-token="sharedToken" :active="activeCompanion === 'files' && mobilePane !== 'agent'" />
-            <FilesPane v-show="filesView === 'files'" :session-id="session.id" :files="files" :selected-id="selectedId"
+          <FilesPane v-if="filesOpened" v-show="view === 'files'" :session-id="session.id" :files="files" :selected-id="selectedId"
             :capabilities="fileCapabilities" :can-write="canWrite && !sharedToken" :shared-token="sharedToken"
             :presented="isPresented" :presented-id="presentation?.fileId || null" :in-project="inProject"
             @select="selectFile" @dismiss="dismissPresentation"
             @uploaded="refreshFiles()" @deleted="onFileDeleted" />
-          </div>
-          <BrowserPane ref="browserPane" v-if="browserVisible" v-show="browserDocked && activeCompanion === 'browser'" @popout-change="onPopoutChange" :session="session" :can-write="canWrite" :shared-token="sharedToken" />
+          <!-- Mounted only while shown: it polls the pod. -->
+          <WorkspaceDiffPane v-if="view === 'changes'" :session-id="session.id" :shared-token="sharedToken" active />
+          <BrowserPane ref="browserPane" v-if="browserMounted" v-show="view === 'browser'" :working="working" @stop="emit('stop')" @popout-change="onPopoutChange"
+            :session="session" :can-write="canWrite" :shared-token="sharedToken" />
+          <!-- Always mounted: the agent's terminal carries the chat's messages, too. -->
+          <div v-show="view === 'terminal'" class="terminal-companion"><slot name="terminal" /></div>
         </div>
-      </div>
-      <div v-show="browserDocked || filesVisible" class="split-seam" role="separator" tabindex="0" aria-label="Companion width" aria-orientation="vertical" aria-valuemin="25" aria-valuemax="75" :aria-valuenow="Math.round(splitPercent)" @keydown="onSeparatorKey" @pointerdown="startDragging"><span></span></div>
-      <div class="terminal-side" :class="{ 'mobile-hidden': (browserDocked || filesVisible) && mobilePane !== 'agent' }"><slot /></div>
+      </section>
+      <div v-show="view !== 'chat'" class="split-seam" role="separator" tabindex="0" aria-label="Pane width" aria-orientation="vertical" aria-valuemin="25" aria-valuemax="75" :aria-valuenow="Math.round(splitPercent)" @keydown="onSeparatorKey" @pointerdown="startDragging"><span></span></div>
+      <div class="chat-side" :class="{ beside: view !== 'chat' }"><slot /></div>
     </div>
   </div>
-  <div v-else class="terminal-only"><slot /></div>
 </template>
 
 <style scoped>
-.browser-return { padding: 4px 12px; font-size: 12px; color: var(--muted-3); }
-.browser-return button { font-size: 12px; }
-.browser-drop { padding: 18px; text-align: center; border: 2px dashed var(--accent); }
-.workspace-shell, .terminal-only { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.browser-return { padding: 4px 12px; font-size: 14px; color: var(--muted); }
+.browser-return button { font-size: 14px; }
+.workspace-shell { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .session-split { flex: 1; display: flex; min-width: 0; min-height: 0; }
-/* A grid without grid-template-columns gets an implicit auto column, and Chromium sizes that to
-   its content's min-content width even when the item says min-width: 0. A Files preview with a
-   table then came out wider than this column and painted under the conversation (#420).
-   minmax(0, 1fr) pins every pane to the column, and the clip keeps anything a pane still
-   overflows inside it rather than on the conversation side of the seam. */
-.companion-side { flex: 0 0 var(--browser-width); display: grid; grid-template-rows: 34px minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; background: var(--pane-bar-2); }
-.companion-tabs { display: flex; align-items: end; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid var(--pane-line); background: var(--pane-bar); }
-.companion-tab { display: inline-flex; align-items: center; height: 29px; border-radius: 6px 6px 0 0; }
-.companion-tab.active { background: var(--pane-active); box-shadow: inset 0 -2px var(--accent); }
-.companion-tab button { height: 29px; padding: 4px 6px 4px 10px; border: 0; color: var(--pane-dim); background: transparent; font: 700 10px var(--mono); text-transform: uppercase; }
-.companion-tab.active button { color: var(--pane-strong); }
-.companion-tab .tab-close { min-width: 26px; padding: 0 8px 0 4px; font: 15px/1 var(--ui); text-transform: none; }
-.companion-tab .tab-close:hover, .companion-tab .tab-close:focus-visible { color: var(--accent); }
+.companion-side { flex: 0 0 var(--browser-width); display: flex; box-sizing: border-box; padding: 12px 0 12px 12px; min-width: 0; min-height: 0; }
 /* A size container, so the Files pane can lay out for the column it gets (the split goes down to
-   25 %) rather than for the window. */
-.companion-body { min-width: 0; min-height: 0; overflow: hidden; container-type: inline-size; }
-.files-companion { display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); height: 100%; min-height: 0; }
-.files-views { display: flex; gap: 2px; padding: 4px 8px; border-bottom: 1px solid var(--pane-line); background: var(--pane-bar-2); }
-.files-views button { padding: 3px 10px; border: 0; border-radius: 6px; color: var(--pane-dim); background: transparent; font-size: 12px; font-weight: 600; }
-.files-views button:hover { color: var(--pane-strong); background: var(--pane-hover); }
-.files-views button[aria-selected="true"] { color: var(--pane-strong); background: var(--pane-active); }
+   25 %) rather than for the window. A grid needs minmax(0, 1fr): an implicit column takes its
+   content's width, and a wide preview painted over the conversation (#420). */
+.companion-body { flex: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; border-radius: 18px; background: var(--panel-2); container-type: inline-size; }
+.terminal-companion { display: flex; min-width: 0; min-height: 0; }
 /* Opaque, so nothing painted beside the column can show through the conversation. */
-.terminal-side { flex: 1 1 auto; display: flex; min-width: 0; min-height: 0; background: var(--bg); }
-.split-seam { position: relative; flex: 0 0 9px; cursor: col-resize; background: var(--seam-bg); border-inline: 1px solid var(--seam-line); outline: none; touch-action: none; }
-.split-seam span { position: absolute; inset: 50% 2px auto; height: 42px; transform: translateY(-50%); border-radius: 6px; background: var(--seam-grip); transition: background .15s, box-shadow .15s; }
+.chat-side { flex: 1 1 auto; display: flex; min-width: 0; min-height: 0; background: var(--bg); }
+.split-seam { position: relative; flex: 0 0 12px; cursor: col-resize; outline: none; touch-action: none; }
+.split-seam span { position: absolute; inset: 50% 4px auto; height: 42px; transform: translateY(-50%); border-radius: 6px; background: var(--border); transition: background .15s, box-shadow .15s; }
 .split-seam:hover span, .split-seam:focus-visible span { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent); }
-.workspace-tabs { display: none; height: 38px; flex: 0 0 38px; align-items: center; gap: 2px; padding: 4px; background: var(--bg); border-bottom: 1px solid var(--border); }
-.workspace-tabs button { flex: 1; padding: 5px 10px; border: 0; border-radius: 7px; color: var(--muted-3); background: transparent; font-size: 12px; }
-.workspace-tabs button.active { color: var(--strong); background: var(--panel-2); }
+/* A phone shows one thing at a time; the bar switches. */
 @media (max-width: 760px) {
-  .workspace-tabs { display: flex; }
-  .session-split { display: block; }
-  .companion-side, .terminal-side { width: 100%; height: 100%; }
-  .split-seam { display: none; }
-  /* A finger needs more than the 26px a pointer gets. */
-  .companion-tab .tab-close { min-width: 40px; }
-  .mobile-hidden { display: none; }
+  .companion-side { flex-basis: 100%; padding: 0; }
+  .companion-body { border-radius: 0; }
+  .split-seam, .chat-side.beside { display: none; }
 }
 </style>

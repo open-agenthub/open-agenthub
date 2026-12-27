@@ -204,11 +204,11 @@ describe('compact approvals and auto approve (#579)', () => {
     expect(mocks.api.updateSession).toHaveBeenCalledWith('s1', { autoApprove: true })
   })
 
-  it('keeps auto approve in sight in the terminal tab, in the session bar', async () => {
+  it('keeps auto approve in sight beside the terminal and, where that covers the composer, in its key row', async () => {
     const wrapper = mountView({ initialUi: 'terminal', session: session({ autoApprove: true }) })
     await flushPromises()
-    const state = wrapper.get('[data-session-bar] [data-auto-approve-state]')
-    expect(state.attributes('data-on')).toBe('true')
+    for (const place of ['[data-workspace-composer]', '[data-terminal-keys]'])
+      expect(wrapper.get(`${place} [data-auto-approve-state]`).attributes('data-on'), place).toBe('true')
     expect(wrapper.find('[data-session-bar] [data-model-switch]').exists()).toBe(false)
   })
 

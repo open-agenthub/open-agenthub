@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { SessionWorkspaceStub } from './workspace/session-workspace-stub.js'
 import TerminalView from './TerminalView.vue'
 import SessionsView from './SessionsView.vue'
 import ConvertSessionCard from './ConvertSessionCard.vue'
@@ -37,7 +38,7 @@ const finished = (extra = {}) => ({
 function mountTerminal(session, props = {}) {
   return mount(TerminalView, {
     props: { session, ...props },
-    global: { stubs: { TerminalPane: true, ChatPane: true, ShareSessionDialog: true, SessionWorkspace: { template: '<div><slot /></div>' } } }
+    global: { stubs: { TerminalPane: true, ChatPane: true, ShareSessionDialog: true, SessionWorkspace: SessionWorkspaceStub } }
   })
 }
 
@@ -99,10 +100,10 @@ describe('continuing an autonomous session interactively', () => {
 
   it('switches the open session to the surface picked on the card', async () => {
     const wrapper = mountTerminal(finished({ agent: 'Codex' }), { initialUi: 'terminal' })
-    expect(wrapper.find('[data-open-workspace]').classes()).not.toContain('on')
+    expect(wrapper.find('[data-view="chat"]').classes()).not.toContain('on')
     await wrapper.find('[data-convert-workspace]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-open-workspace]').classes()).toContain('on')
+    expect(wrapper.find('[data-view="chat"]').classes()).toContain('on')
   })
 
   it('says per agent whether the conversation survives', () => {

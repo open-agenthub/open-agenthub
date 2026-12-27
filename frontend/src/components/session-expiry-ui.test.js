@@ -5,6 +5,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import NewSessionDialog from './NewSessionDialog.vue'
 import EditSessionDialog from './EditSessionDialog.vue'
 import DuplicateSessionDialog from './DuplicateSessionDialog.vue'
+import { SessionWorkspaceStub } from './workspace/session-workspace-stub.js'
 import TerminalView from './TerminalView.vue'
 import SessionList from './SessionList.vue'
 import SessionsView from './SessionsView.vue'
@@ -178,7 +179,7 @@ describe('the expiry badge', () => {
   beforeEach(() => vi.useFakeTimers({ now: NOW, toFake: ['Date'] }))
   afterEach(() => vi.useRealTimers())
 
-  const stubs = { TerminalPane: true, ShareSessionDialog: true, SessionWorkspace: { template: '<div><slot /></div>' } }
+  const stubs = { TerminalPane: true, ShareSessionDialog: true, SessionWorkspace: SessionWorkspaceStub }
 
   it('shows the remaining time in the session header, in the warning colour under an hour', () => {
     const far = mount(TerminalView, { props: { session: { ...baseSession, expiresAt: inMs(5 * 3600e3), autoDeleteFrom: 'lastActivity' } }, global: { stubs } })
