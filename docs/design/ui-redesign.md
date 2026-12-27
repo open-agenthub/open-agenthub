@@ -204,6 +204,7 @@ backend and compared with its screen at 1440 and 390 px, light and dark.
 
 ## Before the merge to main
 
-- [ ] Remove `feat/ui-redesign` from the `pull_request` branches in `.github/workflows/test.yml` and `codeql.yml`.
-- [ ] Website documentation for every changed page.
+- [x] `feat/ui-redesign` is out of the `pull_request` branches in `.github/workflows/test.yml` and `codeql.yml`.
+- [x] Website documentation for every changed page: a pull request in the website repository, merged with the release.
+- [ ] The interface used once on a real iPhone and a real Android phone. The proofs ran in Chromium with touch events and a shortened page for the keyboard; Safari was not tested.
 - [x] Browser proof scripts that use the old form or old labels: brought up to date, or listed with the release they belong to in `tests/README.md`.
