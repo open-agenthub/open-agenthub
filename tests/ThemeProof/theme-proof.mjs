@@ -23,7 +23,7 @@ const base = { agent: 'Claude', authMode: 'Subscription', mode: 'Interactive', u
 const sessions = [
   // Terminal transport: the Workspace reads its conversation from /conversation (the fixture's
   // entries) instead of a live stream.
-  { ...base, id: 's-run', title: 'Release notes for 2.4', phase: 'Running', agent: 'Codex', uiMode: 'terminal', autoApprove: true, browser: { phase: 'Running' } },
+  { ...base, id: 's-run', title: 'Release notes for 2.4', phase: 'Running', agent: 'Codex', uiMode: 'terminal', autoApprove: true, browser: { phase: 'Running' }, repos: [{ url: 'https://example.com/acme/web.git' }] },
   { ...base, id: 's-ask', title: 'Migrate billing tables', phase: 'Running', questionPending: true },
   { ...base, id: 's-sched', title: 'Nightly dependency check', phase: 'Scheduled', mode: 'Scheduled', schedule: '0 3 * * *' },
   { ...base, id: 's-fail', title: 'Flaky upload test', phase: 'Failed', agent: 'Codex' },
@@ -110,10 +110,9 @@ async function newPage(browser, { theme, width, system = 'dark' }) {
   return { context, page, errors }
 }
 
-// Files sits in the session's "⋯" menu, which renders its items only while open.
-async function openFiles(page) {
-  if (!await page.locator('[data-open-files]').count()) await page.locator('[data-session-menu-toggle]').first().dispatchEvent('click')
-  await page.locator('[data-open-files]').dispatchEvent('click')
+// Files and Changes are views of their own in the session bar (#783).
+async function openView(page, name) {
+  await page.locator(`[data-session-bar] [data-view="${name}"]`).dispatchEvent('click')
   await page.waitForTimeout(500)
 }
 
@@ -123,13 +122,10 @@ const SCREENS = {
   sessions: { path: '/', action: async page => { await page.getByText('All sessions').dispatchEvent('click') } },
   workspace: { path: '/s/s-run', wait: '[data-approval]' },
   'workspace-question': { path: '/s/s-ask' },
-  files: { path: '/s/s-run', action: openFiles },
-  changes: { path: '/s/s-run', action: async page => {
-    await openFiles(page)
-    await page.locator('[data-files-view="changes"]').dispatchEvent('click')
-  } },
+  files: { path: '/s/s-run', action: page => openView(page, 'files') },
+  changes: { path: '/s/s-run', action: page => openView(page, 'changes') },
   terminal: { path: '/s/s-run', action: async page => { await page.getByRole('button', { name: 'Terminal', exact: true }).dispatchEvent('click') } },
-  'new-session': { path: '/', action: async page => { await page.getByText(/give an agent a task/i).first().dispatchEvent('click') } },
+  'new-session': { path: '/', action: async page => { await page.locator('button[data-new-task]').first().dispatchEvent('click') } },
   // Interface has no URL of its own; it is reached from the settings menu.
   'settings-interface': { path: '/settings/profile', action: async page => {
     await page.locator('[data-settings-tab="interface"]').dispatchEvent('click')

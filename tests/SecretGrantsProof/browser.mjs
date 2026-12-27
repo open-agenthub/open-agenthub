@@ -6,7 +6,6 @@
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
-import newTask from '../new-task.cjs'
 const require = createRequire(import.meta.url)
 const { chromium } = require('playwright-core')
 
@@ -101,15 +100,14 @@ await page.close()
 
 // 4. New session: grant starts at Not allowed; "This session" creates a non-inheritable grant.
 page = await open({ width: 1280, height: 900 }, '/')
-await newTask.openNewTask(page, { details: true })
+await page.locator('button.task-btn').click()
 const picker = page.locator('[data-secret-grants]')
 await picker.waitFor()
-await newTask.openLibrary(page)
 check('new dialog: every secret starts at Not allowed', (await picker.locator('[aria-checked="true"]').evaluateAll(b => b.map(x => x.dataset.grantLevel))).every(l => l === 'none'))
 await picker.locator(`[data-secret-grant="${FILE}"] [data-grant-level="session"]`).click()
 await picker.screenshot({ path: `${out}/5-new-dialog.png` })
 const created = page.waitForResponse(r => r.url().endsWith('/api/sessions') && r.request().method() === 'POST')
-await page.locator('[data-submit]').click()
+await page.locator('[data-submit]', { hasText: 'Start session' }).click()
 const newId = (await (await created).json()).id
 check('new dialog: created with a non-inheritable grant', JSON.stringify(await grantsOf(newId)) === JSON.stringify([`${FILE}:false:granted`]), JSON.stringify(await grantsOf(newId)))
 

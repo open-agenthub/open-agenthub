@@ -1,4 +1,4 @@
-// The way into New task and its folded parts for the browser proofs. In one place because a dozen
+// The way into New task, its folded parts and Edit for the browser proofs. In one place because a dozen
 // proofs open this form on the way to what they prove, and each broke on its own when it changed (#783).
 //   const { openNewTask, openDetails, setMode } = require('../new-task.cjs')     // .cjs
 //   import newTask from '../new-task.cjs'                                         // .mjs
@@ -28,8 +28,16 @@ async function setMode(page, mode) {
 
 /** Stored secrets a session does not have yet are folded into the library (#698). */
 async function openLibrary(page) {
-  const toggle = page.locator('[data-library]')
+  const toggle = page.locator('[data-library]:visible').last()
+  // The list comes from the hub; a session that has every secret shows no library at all.
+  await toggle.waitFor({ timeout: 3000 }).catch(() => {})
   if (await toggle.count() && await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
 }
 
-module.exports = { openNewTask, openDetails, openLibrary, setMode }
+/** Edit sits in the session bar's ⋯. */
+async function openEditSession(page) {
+  await page.locator('[data-session-bar] [data-session-menu-toggle]').last().click()
+  await page.locator('[data-edit-session]').click()
+}
+
+module.exports = { openNewTask, openDetails, openLibrary, setMode, openEditSession }

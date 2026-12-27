@@ -50,10 +50,10 @@ async function overview(expected) {
 }
 async function openEdit() {
   await page.goto(`http://127.0.0.1:5173/s/${session.id}`)
-  await page.waitForSelector('button:has-text("Edit session")', { timeout: 20000 })
-  await page.click('button:has-text("Edit session")')
+  await newTask.openEditSession(page)
   await page.waitForSelector('[data-advanced]')
-  await page.click('[data-advanced]')
+  // The section remembers that it was opened.
+  if (await page.getAttribute('[data-advanced]', 'aria-expanded') === 'false') await page.click('[data-advanced]')
   await page.waitForSelector('[data-session-resources-fields]')
 }
 
@@ -112,7 +112,7 @@ await page.locator('[data-session-resources-fields]').screenshot({ path: `${out}
 await page.setViewportSize({ width: 390, height: 844 })
 await page.goto('http://127.0.0.1:5173/')
 await newTask.openNewTask(page, { details: true })
-if (!(await page.$('[data-session-resources-fields]'))) await page.click('[data-advanced]')
+if (!await page.isVisible('[data-session-resources-fields]')) await page.click('[data-advanced]')
 await page.waitForSelector('[data-session-resources-fields]', { timeout: 10000 })
 const fields = await page.$('[data-session-resources-fields]')
 if (fields) {

@@ -11,13 +11,13 @@ defineProps({
 <template>
   <div class="schedule-note" data-guide-schedule-note>
     <p v-if="summary" class="local" data-guide-schedule-local>{{ summary.line }}</p>
-    <p>You can change the time zone<span v-if="zone"> ({{ zone }})</span> in New session.</p>
+    <p>You can change the time zone<span v-if="zone"> ({{ zone }})</span> in New task.</p>
     <p>Scheduled runs work unattended. <em>Auto approve</em> is
       <strong data-guide-schedule-auto-approve>{{ autoApprove === null ? '…' : autoApprove ? 'on' : 'off' }}</strong> by default here.
       These instructions tell the agent what to do and avoid; they are not a technical restriction. Start with one manual run and review the result before scheduling it.</p>
     <details class="details">
       <summary>Details</summary>
-      <p>With Auto approve on, tool-approval requests handled by AgentHub are approved automatically; the agent’s own checks and MCP restrictions still apply. With it off, requests that need approval wait for the session owner for a limited time — under Needs you, for agents that send them to AgentHub; unanswered requests expire and the requested action is denied.</p>
+      <p>With Auto approve on, tool-approval requests handled by AgentHub are approved automatically; the agent’s own checks and MCP restrictions still apply. With it off, requests that need approval wait for the session owner for a limited time — in the Inbox, for agents that send them to AgentHub; unanswered requests expire and the requested action is denied.</p>
     </details>
   </div>
 </template>
