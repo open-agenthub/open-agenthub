@@ -10,7 +10,6 @@ await page.goto(process.env.UI)
 await page.getByRole('button', { name: 'Sign in' }).click()
 await page.getByRole('link', { name: 'Sign in as alice' }).click()
 await page.waitForSelector('[data-session-row]')
-// Inbox takes focus on opening, for its own j/k keys; the tab order is walked from a page that does not.
 await page.goto(process.env.UI + '/connections')
 await page.waitForSelector('[data-session-row]')
 const focused = () => page.evaluate(() => {
@@ -19,7 +18,11 @@ const focused = () => page.evaluate(() => {
 })
 let failed = 0
 const check = (ok, text) => { if (!ok) failed++; console.log(ok ? 'ok  ' : 'FAIL', text) }
-const stops = []
+// Start on the sidebar's first control: after a load the browser's own starting point is wherever
+// Inbox, which every load renders for a moment, last had focus.
+await page.keyboard.press('Tab')
+await page.locator('.brand-home').focus()
+const stops = [await focused()]
 for (let i = 0; i < 10; i++) { await page.keyboard.press('Tab'); stops.push(await focused()) }
 console.log(stops.map(s => s.name).join(' > '))
 check(stops.slice(0, 8).map(s => s.name.replace(/\s*\d+$/, '').trim()).join('|') === 'Open AgentHub — Inbox|Hide sidebar|New task|Find a session|Inbox|All sessions|Routines|Connections', 'sidebar tab order')
