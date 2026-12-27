@@ -1,9 +1,14 @@
 Fonts in this application
 
+Every font bundled with the web app, unmodified as published by its package. None of them declares
+a Reserved Font Name.
+
 @fontsource-variable/funnel-display
   Copyright 2024 The Funnel Project Authors (https://github.com/Dicotype/Funnel)
+  In the font files: Copyright 2023 The Funnel Project Authors (https://github.com/Dicotype/Funnel)
 @fontsource-variable/funnel-sans
   Copyright 2024 The Funnel Project Authors (https://github.com/Dicotype/Funnel)
+  In the font files: Copyright 2023 The Funnel Project Authors (https://github.com/Dicotype/Funnel)
 @fontsource/jetbrains-mono
   Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono) JetBrainsMono-Italic[wght].ttf: Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 
