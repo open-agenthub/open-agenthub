@@ -1,12 +1,13 @@
 <script setup>
 import SessionMenu from './workspace/SessionMenu.vue'
 import SessionIcon from './SessionIcon.vue'
-import { canPause, questionTooltip, sessionStatus, statusStyle } from '../lib/status.js'
+import SessionMark from './SessionMark.vue'
+import { canPause, sessionLine } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { authLabel } from '../lib/agent.js'
 import { formatRemaining, isExpiringSoon } from '../lib/expiry.js'
 import { groupLabel } from '../lib/groups.js'
-import { nextTick, ref, watch } from 'vue'
+import { inject, nextTick, ref, watch } from 'vue'
 
 const moreActions = [
   ['organize', 'Organize session'], ['duplicate', 'Duplicate session'], ['edit', 'Edit session'],
@@ -14,6 +15,18 @@ const moreActions = [
 ]
 const props = defineProps({ sessions: Array, active: String })
 defineEmits(['select', 'remove', 'resume', 'pause', 'edit', 'duplicate', 'share', 'organize', 'drag-session', 'drop-session'])
+
+const asking = inject('sessionsAsking', ref(new Set()))
+function hasProblem(s) { return Boolean(s.failureReason || s.secretsWithdrawn || s.scheduleSecretsOutdated || s.scheduleMoveUnfinished) }
+const isShared = s => Boolean(s.accessRole) && s.accessRole !== 'Owner'
+function access(s) {
+  if (!isShared(s)) return ''
+  return [`${s.accessRole}, shared by ${s.sharedBy}`, s.sharedViaProject ? `via project ${s.sharedViaProject}` : s.sharedViaGroup && `via group ${groupLabel(s.sharedViaGroup)}`].filter(Boolean).join(' ')
+}
+function details(s) {
+  return [s.title, access(s), s.description, [s.mode, s.agent && (s.authMode ? `${s.agent} / ${authLabel(s.authMode)}` : s.agent)].filter(Boolean).join(' · '),
+    s.schedule && `${s.schedule} ${s.timeZone || 'Etc/UTC'}`].filter(Boolean).join('\n')
+}
 
 // A session picked near the bottom of the sidebar grows by its actions on a touch screen; without
 // this the new lines, the very reason for the tap, sat below the fold of the drawer.
@@ -24,21 +37,24 @@ watch(() => props.active, id => {
 </script>
 <template>
   <ul ref="list" class="list"><li v-for="s in sessions" :key="s.id" :class="{ active: s.id === active, nested: s.nestDepth > 0 }" :style="s.nestDepth ? { '--nest': s.nestDepth } : null" :data-session-row="s.id" :data-child-of="s.nestDepth ? s.parentSessionId : null" :draggable="sessionCapabilities(s).canManage" @dragstart="$emit('drag-session', $event, s.id)" @dragover.prevent @drop.stop.prevent="$emit('drop-session', $event, s)" @click="$emit('select', s.id)">
-    <!-- An open question dialog (#361) gets a marker of its own, not the blinking "your turn" dot. -->
-    <span v-if="s.questionOpen" class="question" :title="questionTooltip(s)" :aria-label="questionTooltip(s)" data-session-question>?</span>
-    <span v-else class="dot" :class="{ ask: s.questionPending }" :style="{ background: statusStyle(s).color }"></span>
+    <SessionMark :session="s" />
     <div class="info">
       <!-- The row takes the click; this button is its keyboard stop. Where only the selected row
            shows actions, a row had no focusable element left and could not be reached with Tab. -->
-      <div class="title"><button type="button" class="pick" :title="s.title" :aria-current="s.id === active ? 'true' : null" data-session-pick>{{ s.title }}</button></div>
+      <div class="title"><button type="button" class="pick" :title="details(s)" :aria-current="s.id === active ? 'true' : null" data-session-pick>{{ s.title }}</button></div>
       <!-- Only a marker: the full diagnostic wrapped over a dozen lines here and pushed the other
            sessions out of view. The selected session's Workspace shows it in full. -->
       <div v-if="s.failureReason" class="startup-failure" data-session-failure-marker>Cannot start · open for details</div>
       <div v-if="s.secretsWithdrawn" class="startup-failure" data-secrets-withdrawn>Secrets withdrawn · open to retry</div>
       <div v-if="s.scheduleSecretsOutdated" class="startup-failure" data-schedule-secrets-outdated>Schedule secrets outdated · open to update</div>
       <div v-if="s.scheduleMoveUnfinished" class="startup-failure" data-schedule-move-unfinished>Move unfinished · schedule paused</div>
-      <div v-if="s.description" class="desc" data-session-description>{{ s.description }}</div>
-      <div class="meta"><span v-if="s.sharedBy" class="owner">by {{ s.sharedBy }} · </span><span class="st" :style="{ color: statusStyle(s).color }" :title="questionTooltip(s) || null">{{ sessionStatus(s) }}</span><span v-if="s.mode && s.mode !== sessionStatus(s)"> · {{ s.mode }}</span><span v-if="s.agent"> · {{ s.agent }}<template v-if="s.authMode"> / {{ authLabel(s.authMode) }}</template></span><span v-if="s.accessRole && s.accessRole !== 'Owner'" class="role"> · {{ s.accessRole }}</span><span v-if="s.sharedViaProject" class="owner" data-shared-via-project> · via project {{ s.sharedViaProject }}</span><span v-else-if="s.sharedViaGroup" class="owner" data-shared-via-group> · via group {{ groupLabel(s.sharedViaGroup) }}</span><span v-if="s.parentTitle" class="child" :title="'Child of ' + s.parentTitle" data-child-marker> · child of {{ s.parentTitle }}</span><span v-if="s.schedule" class="cron"> · ▶ {{ s.schedule }} {{ s.timeZone || 'Etc/UTC' }}</span><span v-if="s.expiresAt" class="expires" :class="{ soon: isExpiringSoon(s.expiresAt) }" data-expires-at> · <SessionIcon name="expiry" /> {{ formatRemaining(s.expiresAt) }}</span></div>
+      <!-- One line (#783). Agent, mode, schedule and description stood here too and made a list of six
+           sessions fill the sidebar; All sessions shows them, and the row's tooltip names them. -->
+      <!-- The role comes first and also next to a problem: it decides what the person may do about it, and
+           the end of the line is what a long group name cuts off. -->
+      <div v-if="!hasProblem(s) || isShared(s)" class="meta"><span v-if="isShared(s)" data-session-role>{{ s.accessRole }}</span><span v-if="!hasProblem(s)" data-session-line>{{ isShared(s) ? ' · ' : '' }}{{ sessionLine(s, undefined, asking.has(s.id)) }}</span><span v-if="s.sharedBy"> · by {{ s.sharedBy }}</span><span v-if="s.sharedViaProject" data-shared-via-project> · via project {{ s.sharedViaProject }}</span><span v-else-if="s.sharedViaGroup" data-shared-via-group> · via group {{ groupLabel(s.sharedViaGroup) }}</span><span v-if="s.parentTitle" :title="'Child of ' + s.parentTitle" data-child-marker> · child of {{ s.parentTitle }}</span></div>
+      <!-- Auto-delete takes the session away, so it stays visible, on a line that is not cut off. -->
+      <div v-if="s.expiresAt" class="meta expires" :class="{ soon: isExpiringSoon(s.expiresAt) }" data-expires-at><SessionIcon name="expiry" /> {{ formatRemaining(s.expiresAt) }}</div>
     </div>
     <span v-if="sessionCapabilities(s).canManage" class="acts">
       <button class="act touch" title="Organize session" aria-label="Organize session" @click.stop="$emit('organize', s.id)">⋮</button>
@@ -60,28 +76,19 @@ watch(() => props.active, id => {
   </li><li v-if="!sessions.length" class="none">No sessions yet.</li></ul>
 </template>
 <style scoped>
-.startup-failure { color: var(--danger); font-size: 11px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.startup-failure { color: var(--danger); font-size: 13px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list { list-style: none; margin: 0; padding: 0 0 4px; }
-.list li { position: relative; display: flex; align-items: flex-start; gap: 9px; padding: 8px 6px 8px 8px; border-radius: 9px; margin-bottom: 1px; cursor: pointer; --row-bg: var(--sidebar); }
-.list li:hover, .list li:focus-within { --row-bg: var(--hover); background: var(--row-bg); }
-.list li.active { --row-bg: var(--panel-2); background: var(--row-bg); }
-.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; margin-top: 6px; }
-.dot.ask { animation: blink 1.1s steps(2, start) infinite; }
-.question { width: 14px; height: 14px; margin: 1px -3px 0 -4px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--warn); color: var(--sidebar); font-size: 10px; font-weight: 800; line-height: 1; cursor: help; }
-@keyframes blink { 50% { opacity: .25; } }
+.list li { position: relative; display: flex; align-items: flex-start; gap: 11px; padding: 7px 6px 7px 12px; border-radius: 10px; margin-bottom: 1px; cursor: pointer; --row-bg: var(--sidebar); }
+.list li:hover, .list li:focus-within { --row-bg: color-mix(in srgb, var(--soft) 45%, var(--sidebar)); background: var(--row-bg); }
+.list li.active { --row-bg: var(--soft); background: var(--row-bg); }
 .info { flex: 1; min-width: 0; }
-.title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title { font-size: 15px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .pick:hover { border: 0; background: none; }
 .pick:focus-visible { outline-offset: -2px; }
-.desc { font-size: 11px; color: var(--muted-2); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.meta { font-size: 11px; color: var(--muted-3); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.st { font-weight: 700; }
-.role, .owner { color: var(--accent); }
-.child { color: var(--muted-2); }
+.meta { font-size: 13px; color: var(--muted); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Children of a shared session sit under it (#410); capped so a deep chain keeps its title. */
-.list li.nested { padding-left: calc(8px + min(var(--nest), 4) * 12px); }
-.cron { color: var(--sched); }
+.list li.nested { padding-left: calc(12px + min(var(--nest), 4) * 12px); }
 .expires { color: var(--muted); }
 .expires.soon { color: var(--warn); font-weight: 700; }
 /* Idle rows need the full title width (#179). Bring the controls into flow before revealing

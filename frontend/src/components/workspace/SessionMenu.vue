@@ -11,7 +11,8 @@ const props = defineProps({
   // Shown as a dot on the button: something in the menu wants attention (open messages, an
   // outdated image) and would otherwise be invisible behind a closed menu.
   attention: { type: String, default: '' },
-  // 'up' where the bar sits at the bottom of the view (#648), else the panel would open off screen.
+  // 'up' where the bar sits at the bottom of the view (#648), else the panel would open off screen;
+  // 'up-start' the same from the left edge, for the account at the foot of the sidebar (#783).
   placement: { type: String, default: 'down' }
 })
 const opensUp = ref(false)
@@ -27,9 +28,10 @@ const panelId = `session-menu-${Math.random().toString(36).slice(2, 10)}`
 const focusable = () => focusableIn(panel.value)
 
 async function toggle() {
-  // The sidebar clips overflow. A menu on its last visible row needs to open back into the list.
+  // The sidebar and the session pages clip overflow. A menu on their last visible row needs to open
+  // back into the list.
   if (!open.value && props.placement === 'sidebar') {
-    const bounds = root.value.closest('.side-sessions')?.getBoundingClientRect()
+    const bounds = root.value.closest('.side-sessions, [data-menu-bounds]')?.getBoundingClientRect()
     const trigger = button.value.getBoundingClientRect()
     opensUp.value = bounds && trigger.top - bounds.top > bounds.bottom - trigger.bottom
   }
@@ -42,7 +44,9 @@ function close({ refocus = false } = {}) {
   if (refocus) button.value?.focus()
 }
 function onKeydown(event) {
-  if (event.key === 'Escape') { event.stopPropagation(); close({ refocus: true }); return }
+  // A closed menu leaves Escape to what it sits in: swallowed here, it kept the phone's drawer open
+  // whenever the focus was on one of its ⋯ buttons.
+  if (event.key === 'Escape') { if (!open.value) return; event.stopPropagation(); close({ refocus: true }); return }
   // Tab stays in the open panel (#648), as in the bar's other popovers; it closes with Escape.
   if (event.key === 'Tab' && open.value && panel.value?.contains(event.target)) { trapKeydown(event, panel.value, () => close({ refocus: true })); return }
   if (!open.value || !panel.value?.contains(event.target)) return
@@ -97,7 +101,8 @@ defineExpose({ close, open: openPanel, focus: () => button.value?.focus({ preven
 .attention { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); }
 .panel { position: absolute; top: calc(100% + 8px); right: 0; z-index: 60; width: max-content; min-width: 200px; max-width: min(320px, calc(100vw - 32px)); max-height: 70vh; overflow-y: auto;
   display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--panel); border: 1px solid var(--border-3); border-radius: var(--radius-lg); box-shadow: 0 16px 48px var(--shadow-lg); }
-.panel.up { top: auto; bottom: calc(100% + 8px); }
+.panel.up, .panel.up-start { top: auto; bottom: calc(100% + 8px); }
+.panel.up-start { right: auto; left: 0; }
 .panel:focus { outline: none; }
 .panel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

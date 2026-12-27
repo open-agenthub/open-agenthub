@@ -26,19 +26,18 @@ describe('open question dialog', () => {
     expect(marker).toHaveLength(1)
     expect(wrapper.find('[data-session-row="q"] [data-session-question]').attributes('title'))
       .toBe('Question open: Which database should the migration target?')
-    expect(wrapper.find('[data-session-row="q"] .st').text()).toBe('Question open')
-    expect(wrapper.find('[data-session-row="p"] .dot').classes()).toContain('ask')
-    expect(wrapper.find('[data-session-row="p"] .st').text()).toBe('Waiting')
-    expect(wrapper.find('[data-session-row="p"] .st').attributes('title')).toBeUndefined()
-    expect(wrapper.find('[data-session-row="i"] .dot').classes()).not.toContain('ask')
-    expect(wrapper.find('[data-session-row="i"] .st').text()).toBe('Running')
+    expect(wrapper.find('[data-session-row="q"] [data-session-line]').text()).toBe('Waiting for your answer')
+    expect(wrapper.find('[data-session-row="p"] [data-session-mark]').attributes('data-session-mark')).toBe('ask')
+    expect(wrapper.find('[data-session-row="p"] [data-session-line]').text()).toBe('Your turn')
+    expect(wrapper.find('[data-session-row="i"] [data-session-mark]').attributes('data-session-mark')).toBe('work')
+    expect(wrapper.find('[data-session-row="i"] [data-session-line]').text()).toBe('Running')
   })
 
   it('drops the marker once the dialog is answered', async () => {
     const wrapper = mount(SessionList, { props: { sessions: [asking] } })
     await wrapper.setProps({ sessions: [{ ...asking, questionOpen: false, questionTitle: null }] })
     expect(wrapper.find('[data-session-question]').exists()).toBe(false)
-    expect(wrapper.find('.st').text()).toBe('Running')
+    expect(wrapper.find('[data-session-line]').text()).toBe('Running')
   })
 
   it('says "Question open" in the session status, with the question as tooltip', () => {

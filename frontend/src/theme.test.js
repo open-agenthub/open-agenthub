@@ -15,7 +15,7 @@ function tokens(selector) {
 }
 const dark = tokens(':root')
 const light = tokens(':root[data-theme="light"]')
-const LAYOUT = ['--radius', '--radius-lg', '--mono', '--ui', '--display']
+const LAYOUT = ['--radius', '--radius-lg', '--radius-xl', '--mono', '--ui', '--display']
 
 describe('theme tokens (#609)', () => {
   it('defines every colour token in both themes', () => {
@@ -26,10 +26,11 @@ describe('theme tokens (#609)', () => {
   // Text on the surfaces it is actually used on. Adding a token pair here is cheaper than finding
   // the unreadable label in a screenshot.
   const TEXT_ON = {
-    '--text': ['--bg', '--panel', '--panel-2', '--sidebar', '--input', '--hover'],
+    '--text': ['--bg', '--panel', '--panel-2', '--sidebar', '--input', '--hover', '--soft', '--ask'],
+    '--on-ask-strong': ['--ask-strong'],
     '--btn-text': ['--bg', '--panel', '--panel-2'],
     '--code-text': ['--input'],
-    '--muted': ['--bg', '--panel', '--panel-2', '--sidebar'],
+    '--muted': ['--bg', '--panel', '--panel-2', '--sidebar', '--soft'],
     '--muted-2': ['--bg', '--panel', '--sidebar'],
     '--muted-3': ['--bg', '--panel', '--panel-2', '--sidebar'],
     '--faint': ['--bg', '--panel', '--panel-2', '--sidebar'],

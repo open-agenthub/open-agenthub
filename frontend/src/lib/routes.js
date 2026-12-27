@@ -4,6 +4,15 @@ export function sharedTokenFromPath(pathname) {
   try { return decodeURIComponent(match[1]) } catch { return match[1] }
 }
 
+// Pages of the shell with an address of their own (#783), so a reload or a bookmark lands on them
+// again. New task, edit and share have none: they are forms over a session or an empty draft.
+const PAGE_PATHS = { sessions: '/sessions', routines: '/routines', connections: '/connections', usage: '/usage', guide: '/getting-started' }
+export function pagePath(page) { return PAGE_PATHS[page] || null }
+export function pageFromPath(pathname) {
+  const path = String(pathname || '').replace(/\/$/, '')
+  return Object.keys(PAGE_PATHS).find(page => PAGE_PATHS[page] === path) || null
+}
+
 // Settings tabs by URL segment. The lists live here rather than in SettingsView so that the
 // URL parser and the subnav agree on what a valid tab is — an unknown segment must fall back
 // to the default instead of rendering an empty settings body.

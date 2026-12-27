@@ -1,0 +1,21 @@
+# UI redesign proof (#783)
+
+Screenshots and layout checks of the redesigned pages against the real backend, compared by eye
+with the design. Generated images and JSON go to the session's Files, never into the repository.
+
+1. `tests/ComposerStopProof/rig.sh <pod-ip>` brings up Postgres, a real kube-apiserver, this
+   branch's backend in OIDC mode, an identity fixture and an HTTPS Vite.
+2. Stop its `kubelet-lite.mjs` and run `pods.mjs` instead. It is the same stand-in, but it lets a
+   pod be finished or failed.
+3. `seed.mjs` creates one session per state through the API and posts the questions with each
+   pod's own callback token, as the in-pod tool does.
+4. `shell.mjs` signs in and visits every shell view at 1440 and 390 px in light and dark. It
+   reports sideways scrolling, targets under 24 px (mouse) or 44 px (touch), font errors and page
+   errors.
+
+5. `keys.mjs` checks the sidebar with the keyboard only: tab order, focus rings, Escape, reload.
+6. `access.mjs` opens rows with Enter and Space, walks the phone drawer's focus and shows a Viewer's
+   sidebar. The shared list is a stand-in there, because sharing needs a licence.
+
+The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
+pages from `main` served on the same port.

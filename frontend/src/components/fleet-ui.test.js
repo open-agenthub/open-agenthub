@@ -306,7 +306,7 @@ describe('messaging the agent from the session view', () => {
 })
 
 describe('agent descriptions in the session lists', () => {
-  it('sidebar list shows the description line only when set', () => {
+  it('sidebar rows keep to one line and name the description in the tooltip (#783)', () => {
     const wrapper = mount(SessionList, {
       props: {
         sessions: [
@@ -316,9 +316,10 @@ describe('agent descriptions in the session lists', () => {
       }
     })
 
-    const descriptions = wrapper.findAll('[data-session-description]')
-    expect(descriptions).toHaveLength(1)
-    expect(descriptions[0].text()).toBe('Implements tasks from the reviewer')
+    expect(wrapper.find('[data-session-description]').exists()).toBe(false)
+    const [described, bare] = wrapper.findAll('[data-session-pick]')
+    expect(described.attributes('title')).toContain('Implements tasks from the reviewer')
+    expect(bare.attributes('title')).toMatch(/^Bare\n/)
   })
 
   it('sessions page rows show the description under the title', () => {

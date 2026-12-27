@@ -1,6 +1,6 @@
-export const SIDEBAR_DEFAULT = 248
-// Narrower than this the brand row cuts its own name and the collapse button off (measured: 228px).
-export const SIDEBAR_MIN = 232
+export const SIDEBAR_DEFAULT = 264
+// Narrower than this the brand row cuts its own name off next to its two buttons.
+export const SIDEBAR_MIN = 252
 export const SIDEBAR_MAX = 480
 const KEY = 'agenthub.sidebar'
 
