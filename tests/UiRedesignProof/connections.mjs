@@ -114,6 +114,10 @@ try {
       if (width === 390) {
         await page.locator('[data-connections-jumps] button', { hasText: 'Messages' }).click()
         assert.ok(await page.locator('#connections-messages').evaluate(e => e.getBoundingClientRect().top < innerHeight / 2 && e === document.activeElement), 'the jump shows its group')
+        const ring = () => page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle)
+        const tapped = await ring()
+        await page.locator('[data-connections-jumps] button', { hasText: 'Tools' }).press('Enter')
+        assert.deepEqual([tapped, await ring(), await page.evaluate(() => document.activeElement.id)], ['none', 'solid', 'connections-tools'], 'a ring after a key, none after a tap')
       }
     }),
     (async () => {

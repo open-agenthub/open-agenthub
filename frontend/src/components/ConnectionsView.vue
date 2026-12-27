@@ -212,7 +212,9 @@ h3 { margin: 0; font-size: 22px; }
 .head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 16px; }
 .head .link { min-height: 40px; }
 .jumps { display: none; }
+/* Headings take the focus after a jump or a retry. A keyboard user has to see where it went. */
 h2:focus, h3:focus { outline: none; }
+h2:focus-visible, h3:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
 section > p { margin: 4px 0 12px; color: var(--muted); }
 ul { list-style: none; margin: 0; padding: 0; }
 li { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--border); }
