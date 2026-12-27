@@ -109,3 +109,5 @@ It is where a relay's link (`/s/<id>?decision=<id>`) lands; the linked request i
 
 Rejected: *deleting the reviewed sessions that are still there without asking again.* A change means
 something happened to these sessions, for example that somebody started one again.
+- **The cards use the shared answer** (`DecisionAnswer.vue`, #795), as the session's banner does. The
+  person's own words get a line of their own: beside three options the field was too narrow to read.

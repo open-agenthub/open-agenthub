@@ -13,6 +13,7 @@ import SecretGrantsPicker from './SecretGrantsPicker.vue'
 import SecretConflictNote from './SecretConflictNote.vue'
 import { secretIdsChange, secretOptions, secretSelectionFor, chosenSecrets, secretConflicts } from '../lib/secrets.js'
 import SystemPromptField from './SystemPromptField.vue'
+import { systemPromptError } from '../lib/new-task.js'
 import SessionResourceFields from './SessionResourceFields.vue'
 import { resourceForm, resourcePayload } from '../lib/resources.js'
 import { formatNextRun } from '../lib/schedule.js'
@@ -97,7 +98,9 @@ onMounted(async () => {
   try { storedSecrets.value = (await api.listSecrets()) || [] } catch { /* older backend: no secrets */ }
 })
 async function submit() {
-  busy.value = true; error.value = ''
+  error.value = systemPromptError(systemPrompt.value)
+  if (error.value) return
+  busy.value = true
   try {
     emit('duplicated', await api.duplicateSession(props.session.id, {
       title: title.value.trim() || `Copy of ${props.session.title}`,

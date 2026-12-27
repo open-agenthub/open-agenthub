@@ -72,6 +72,11 @@ export function withRules(systemPrompt, rules) {
   return [String(systemPrompt || '').trim(), rules].filter(Boolean).join('\n\n')
 }
 
+export function systemPromptError(systemPrompt, rules = '') {
+  return withRules(systemPrompt, rules).length > SYSTEM_PROMPT_MAX
+    ? `The system prompt${rules ? ' and the rules are' : ' is'} longer than ${SYSTEM_PROMPT_MAX.toLocaleString()} characters${rules ? ' together' : ''}. Shorten the system prompt.` : ''
+}
+
 // A task needs no name of its own: the first words of it are what the person recognises in the list.
 export function titleFrom(task) {
   const line = String(task || '').trim().split('\n')[0].replace(/^[#>*\-\s]+/, '')

@@ -8,6 +8,7 @@ import { api } from '../api.js'
 import { age, deadlineLabel, inboxKey } from '../lib/needs-you.js'
 import { blockingItems } from '../lib/inbox.js'
 import { permissionTitle } from '../lib/permissions.js'
+import DecisionAnswer from './DecisionAnswer.vue'
 
 const props = defineProps({
   sessions: { type: Array, default: () => [] },
@@ -26,7 +27,7 @@ const selectedItem = computed(() => items.value.find(item => item.key === select
 let movedOn = 0
 const SETTLE_MS = 600
 const said = ref('')
-const texts = ref({})
+const answers = new Map()
 const busy = ref('')
 const errors = ref({})
 const now = ref(Date.now())
@@ -76,17 +77,10 @@ async function act(item, run) {
   }
 }
 
-const chooseOption = (item, option) => act(item, () => api.answerDecision(item.id, { option }))
-function sendText(item) {
-  const text = (texts.value[item.key] || '').trim()
-  if (!text) return
-  return act(item, () => api.answerDecision(item.id, { text }))
-}
+const answerDecision = (item, body) => act(item, () => api.answerDecision(item.id, body))
 const decideApproval = (item, decision) => act(item, () => api.decidePermission(item.sessionId, item.id, decision))
 
-function focusText(item) {
-  nextTick(() => root.value?.querySelector(`[data-inbox-text="${item.key}"]`)?.focus())
-}
+function keepAnswer(key, component) { if (component) answers.set(key, component); else answers.delete(key) }
 
 function onKey(event) {
   // Only while the list itself has the focus, which is when the ring shows. On a button Enter and
@@ -105,8 +99,8 @@ function onKey(event) {
     nextTick(() => root.value?.querySelector('[data-inbox-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }))
   } else if (action.open) emit('select', item.sessionId)
   else if (action.approval) decideApproval(item, action.approval)
-  else if (action.option !== undefined) chooseOption(item, action.option)
-  else if (action.text) focusText(item)
+  else if (action.option !== undefined) answerDecision(item, { option: action.option })
+  else if (action.text) answers.get(item.key)?.focusText()
 }
 
 // The list takes the keyboard as soon as it is there, which is what j/k and the number keys are
@@ -139,15 +133,9 @@ onBeforeUnmount(() => clearInterval(clock))
           <div class="question" data-inbox-question>{{ item.question }}</div>
           <div v-if="item.context" class="context">{{ item.context }}</div>
           <div v-if="item.deadlineAt" class="deadline">{{ deadlineLabel(item.deadlineAt, now) }}</div>
-          <div v-if="item.canAnswer" class="actions answer-controls">
-            <button v-for="(option, n) in item.options" :key="n" type="button" :class="{ primary: n === 0 }" :disabled="!!busy"
-              :data-inbox-option="n" @click.stop="chooseOption(item, n)"><kbd v-if="n < 9">{{ n + 1 }}</kbd>{{ option }}</button>
-            <form v-if="item.allowText" class="text" @submit.prevent="sendText(item)">
-              <input v-model="texts[item.key]" :data-inbox-text="item.key" :disabled="!!busy"
-                :placeholder="item.options.length ? 'Or type an answer…' : 'Type your answer…'" aria-label="Your answer" />
-              <button type="submit" :class="{ primary: !item.options.length }" :disabled="!!busy || !(texts[item.key] || '').trim()">Send</button>
-            </form>
-          </div>
+          <!-- The card with the focus is the selected one, so the list goes on from there after Escape. -->
+          <DecisionAnswer v-if="item.canAnswer" :ref="component => keepAnswer(item.key, component)" class="actions" :question="item.question" :options="item.options"
+            :allow-text="item.allowText" :busy="!!busy" shortcuts @focusin="selectedKey = item.key" @answer="body => answerDecision(item, body)" @leave="root?.focus({ preventScroll: true })" />
           <div v-else class="view-only">You can see this request; the owner or a collaborator answers it.</div>
         </template>
 
@@ -182,11 +170,11 @@ onBeforeUnmount(() => clearInterval(clock))
    vanished on a mouse press moved the buttons before the release, and the click was lost. */
 .said { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .inbox:focus .card.selected { outline: 3px solid var(--accent); outline-offset: 2px; }
-kbd { position: absolute; top: -9px; left: 10px; min-width: 18px; box-sizing: border-box; padding: 0 4px; border-radius: 5px; background: var(--accent); color: var(--on-accent); font: 700 11px/18px var(--mono); text-align: center; pointer-events: none; visibility: hidden; }
-.inbox:focus .card.selected kbd { visibility: visible; }
+.card :deep(kbd) { position: absolute; top: -9px; left: 10px; min-width: 18px; box-sizing: border-box; padding: 0 4px; border: 0; border-radius: 5px; opacity: 1; background: var(--accent); color: var(--on-accent); font: 700 11px/18px var(--mono); text-align: center; pointer-events: none; visibility: hidden; }
+.inbox:focus .card.selected :deep(kbd) { visibility: visible; }
 .hint { grid-column: 1 / -1; margin-top: -8px; font-size: 13px; color: var(--muted); visibility: hidden; }
 .inbox:focus .hint { visibility: visible; }
-@media (pointer: coarse) { kbd, .hint { display: none; } }
+@media (pointer: coarse) { .card :deep(kbd), .hint { display: none; } }
 .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 14px; }
 .urgent { padding: 0 8px; border-radius: 6px; background: var(--ask-strong); color: var(--on-ask-strong); font-weight: 700; }
 .link.session { min-width: 24px; min-height: 24px; padding: 0; border: 0; background: none; color: var(--text); font-size: 14px; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
@@ -197,12 +185,15 @@ kbd { position: absolute; top: -9px; left: 10px; min-width: 18px; box-sizing: bo
 .deadline, .view-only { font-size: 14px; }
 .summary { margin: 0; max-height: 8em; overflow-y: auto; padding: 10px 12px; border-radius: 10px; background: var(--bg); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .actions { margin-top: auto; padding-top: 4px; gap: 8px; }
-.actions button { min-height: 46px; padding: 0 18px; border: 2px solid var(--ask-button); border-radius: 12px; background: transparent; color: var(--ask-button); font-size: 16px; font-weight: 600; }
-.actions button:hover { background: color-mix(in srgb, var(--ask-button) 10%, transparent); color: var(--ask-button); border-color: var(--ask-button); }
-.actions button.primary, .actions button.primary:hover { background: var(--ask-button); color: var(--on-ask-button); font-weight: 600; }
-.actions input { min-height: 46px; padding: 0 14px; font-size: 16px; }
+.actions :deep(button) { min-height: 46px; padding: 0 18px; border: 2px solid var(--ask-button); border-radius: 12px; background: transparent; color: var(--ask-button); font-size: 16px; font-weight: 600; }
+.actions :deep(button:hover) { background: color-mix(in srgb, var(--ask-button) 10%, transparent); color: var(--ask-button); border-color: var(--ask-button); }
+.actions :deep(button.primary), .actions :deep(button.primary:hover) { background: var(--ask-button); color: var(--on-ask-button); font-weight: 600; }
+/* The person's own words get a line of their own: beside three options the field was a few letters wide. */
+.actions :deep(form) { flex: 1 1 100%; gap: 8px; }
+.actions :deep(textarea) { min-height: 46px; padding: 11px 14px; font-size: 16px; line-height: 1.4; background: var(--bg); }
+.actions :deep(.limit) { font-size: 14px; }
 .err { margin: 0; color: var(--danger); font-size: 14px; }
 /* The session's name opens it, so it is a full target for a finger; the margin keeps the drawn line where it was. */
 @media (pointer: coarse), (max-width: 760px) { .link.session { min-height: 44px; min-width: 44px; margin-block: -10px; } }
-@media (max-width: 560px) { .card { padding: 18px; } .question { font-size: 21px; } }
+@media (max-width: 560px) { .actions :deep(textarea) { padding-inline: 9px; } .actions :deep(form button) { padding-inline: 14px; } .card { padding: 18px; } .question { font-size: 21px; } }
 </style>

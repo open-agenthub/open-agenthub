@@ -20,19 +20,20 @@ defineEmits(['update:modelValue'])
 
 const length = computed(() => props.added ? withRules(props.modelValue, props.added).length : (props.modelValue || '').length)
 const left = computed(() => SYSTEM_PROMPT_MAX - length.value)
-const own = computed(() => SYSTEM_PROMPT_MAX - (props.added ? props.added.length + 2 : 0))
+// No maxlength: it cut a long paste without a word, and the agent got half of the rules. The forms
+// refuse to save instead (systemPromptError).
 const nearCap = computed(() => length.value >= SYSTEM_PROMPT_MAX * 0.9)
 </script>
 
 <template>
   <div class="field">
     <label :for="id">System prompt <span class="dim">— standing rules for this session, optional</span></label>
-    <textarea :id="id" :value="modelValue" data-system-prompt class="prompt" :maxlength="own" :readonly="readonly"
+    <textarea :id="id" :value="modelValue" data-system-prompt class="prompt" :aria-invalid="left < 0 ? 'true' : undefined" :aria-describedby="id + '-count'" :readonly="readonly"
       placeholder="e.g. You review, you do not commit. Answer in short bullet points."
       @input="$emit('update:modelValue', $event.target.value)"></textarea>
     <div class="meta">
       <small class="hint">{{ readonly && readonlyHint ? readonlyHint : 'Appended to the agent’s own instructions; applies on the next start or resume.' }}</small>
-      <small class="count" :class="{ near: nearCap }" data-system-prompt-count>{{ length.toLocaleString() }} / {{ SYSTEM_PROMPT_MAX.toLocaleString() }}{{ added ? ` with the rules · ${left < 0 ? `${(-left).toLocaleString()} too many` : `${left.toLocaleString()} left`}` : '' }}</small>
+      <small :id="id + '-count'" class="count" :class="{ near: nearCap, over: left < 0 }" data-system-prompt-count>{{ length.toLocaleString() }} / {{ SYSTEM_PROMPT_MAX.toLocaleString() }}{{ added ? ' with the rules' : '' }}{{ left < 0 ? ` · ${(-left).toLocaleString()} too many` : added ? ` · ${left.toLocaleString()} left` : '' }}</small>
     </div>
   </div>
 </template>
@@ -44,5 +45,7 @@ const nearCap = computed(() => length.value >= SYSTEM_PROMPT_MAX * 0.9)
 .hint { flex: 1 1 240px; color: var(--muted-3); font-size: 12px; }
 .count { min-width: 0; overflow-wrap: anywhere; color: var(--faint); font-family: var(--mono); font-size: 11px; }
 .count.near { color: var(--warn); }
+.count.over { color: var(--danger); font-weight: 700; }
+.prompt[aria-invalid] { border-color: var(--danger); }
 .dim { color: var(--faint); font-weight: 400; }
 </style>
