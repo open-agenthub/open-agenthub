@@ -167,5 +167,6 @@ onBeforeUnmount(() => {
 .status { display: block; margin-top: 8px; font-size: 11px; line-height: 1.5; color: var(--muted-3); }
 .status.ok { color: var(--ok); }
 .status.warn { color: var(--warn); }
-@media (max-width: 640px) { .pop { position: fixed; top: auto; bottom: 12px; left: 16px; right: 16px; width: auto; } }
+/* As specific as .pop.up: weaker, its bottom offset won and put the picker above the phone's screen. */
+@media (max-width: 640px) { .pop:not(.inline) { position: fixed; top: auto; bottom: 12px; left: 16px; right: 16px; width: auto; } }
 </style>
