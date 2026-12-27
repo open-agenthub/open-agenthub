@@ -898,10 +898,11 @@ public sealed class InternalController : ControllerBase
     }
 
     // What the agent learns: the answer and who gave it, so it can say "decided by …" in its own
-    // report. Not the context or the options it sent itself.
+    // report. Not the context or the options it sent itself; the question, because decision_wait
+    // knows only an id, and typed text means little without what it answers.
     private static object AgentDecision(DecisionRequest r) => new
     {
-        id = r.Id, status = r.Status, answer = r.Answer, option = r.AnswerOption,
+        id = r.Id, status = r.Status, question = r.Question, answer = r.Answer, option = r.AnswerOption,
         answeredBy = r.AnsweredBy, answeredVia = r.AnsweredVia, resolvedAt = r.ResolvedAt, deadlineAt = r.DeadlineAt
     };
 

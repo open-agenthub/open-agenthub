@@ -16,7 +16,8 @@ const MARK = 'PROOF-613';
 const ARGS = {
   question: 'Deploy release 2.4 to production now?',
   options: ['Deploy now', 'Wait until Monday'],
-  allowText: true,
+  // Left out unless a run sets it: typed answers have to work for an agent that never heard of them.
+  ...(process.env.ALLOW_TEXT ? { allowText: process.env.ALLOW_TEXT === '1' } : {}),
   context: 'All 312 tests pass.\nThe database migration cannot be rolled back.',
   urgency: 'high',
   deadlineMinutes: 120,

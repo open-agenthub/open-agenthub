@@ -138,7 +138,9 @@ foreach (var agent in new[] { "claude", "codex" })
     });
     await shares.UpsertDirectAsync("alice", $"s-{agent}", "carol", ShareRole.Collaborator);
     await shares.UpsertDirectAsync("alice", $"s-{agent}", "victor", ShareRole.Viewer);
-    await threads.UpsertAsync(new SlackThread($"s-{agent}", "alice", "C0PROOF", agent == "claude" ? "1700000000.000100" : "1700000000.000200"));
+    // SLACK_THREAD=0: the session has no thread, so its prompt is a message with a thread of its own (#795).
+    if (Environment.GetEnvironmentVariable("SLACK_THREAD") != "0")
+        await threads.UpsertAsync(new SlackThread($"s-{agent}", "alice", "C0PROOF", agent == "claude" ? "1700000000.000100" : "1700000000.000200"));
 }
 var completions = app.Services.GetService<ChatCompletions>();
 if (completions is not null)
@@ -246,8 +248,8 @@ app.MapPost("/__tg/update", async (HttpRequest request) =>
     return Results.Ok();
 });
 app.MapGet("/__relay/calls", () => Results.Json(standIns.Calls.ToList()));
-app.MapGet("/__relay/prompt/{id}", async (string id, IDecisionRequestStore store) =>
-    await store.GetAsync(id) is { } r && r.Prompts.FirstOrDefault(p => p.Platform == "telegram") is { } prompt
+app.MapGet("/__relay/prompt/{id}", async (string id, string? platform, IDecisionRequestStore store) =>
+    await store.GetAsync(id) is { } r && r.Prompts.FirstOrDefault(p => p.Platform == (platform ?? "telegram")) is { } prompt
         ? Results.Ok(new { prompt.MessageRef }) : Results.NotFound());
 
 app.Urls.Add(selfUrl);
