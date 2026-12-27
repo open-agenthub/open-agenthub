@@ -56,6 +56,30 @@ const NAV = [
   { key: 'routines', label: 'Routines' }, { key: 'connections', label: 'Connections' }
 ]
 const navOn = key => key === 'inbox' ? !page.value && !activeId.value : page.value === key
+// The phone's drawer is a dialog over the page: it takes the focus, the page behind it is inert, and
+// closing gives the focus back to whatever opened it. "Phone" follows the width, so a drawer left
+// open while the window grows cannot leave the desktop page inert.
+const phone = ref(false)
+let phoneQuery
+const followPhone = () => { phone.value = phoneQuery.matches; if (!phone.value) mobileNavigationOpen.value = false }
+const drawerOpen = computed(() => phone.value && mobileNavigationOpen.value)
+const drawerClose = ref(null)
+let drawerOpener = null
+function openNavigation() {
+  drawerOpener = document.activeElement
+  mobileNavigationOpen.value = true
+}
+watch(drawerOpen, async open => {
+  await nextTick()
+  if (open && !searchOpen.value) drawerClose.value?.focus()
+})
+// Choosing something in the drawer opens a page that may set the focus itself; only a focus that
+// was lost with the drawer goes to the button that opens it again.
+watch(mobileNavigationOpen, async open => {
+  if (open) return
+  await nextTick()
+  if (phone.value && document.activeElement === document.body) document.querySelector('[data-navigation-toggle]')?.focus()
+}, { flush: 'post' })
 function navigate(key) { if (key === 'inbox') goHome(); else openPage(key); mobileNavigationOpen.value = false }
 const searchBox = ref(null)
 const sharedToken = sharedTokenFromPath(location.pathname)
@@ -300,7 +324,7 @@ const searchOpen = ref(false)
 const searchButton = ref(null)
 async function openSearch() {
   if (sidebarCollapsed.value) toggleSidebar()
-  if (window.matchMedia?.('(max-width: 760px)').matches) mobileNavigationOpen.value = true
+  if (phone.value) openNavigation()
   searchOpen.value = true
   await nextTick()
   searchBox.value?.focus()
@@ -317,6 +341,7 @@ function onSearchBlur(event) {
   if (!query.value && !event.currentTarget.contains(event.relatedTarget)) searchOpen.value = false
 }
 function onKey(e) {
+  if (e.key === 'Escape' && drawerOpen.value) { closeNavigation(); return }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); void openSearch() }
 }
 
@@ -344,12 +369,15 @@ async function handleLicenseReturn() {
 }
 
 watch([activeId, page, settingsTab], () => { mobileNavigationOpen.value = false })
-// The phone's navigation drawer closes on Escape and gives focus back to the button that opened
-// it, as the bar's other popovers do.
 function closeNavigation() {
   mobileNavigationOpen.value = false
-  void nextTick(() => document.querySelector('[data-navigation-toggle]')?.focus())
+  const opener = drawerOpener
+  drawerOpener = null
+  // After the page behind has stopped being inert; an inert element cannot take the focus.
+  void nextTick(() => (opener?.isConnected && opener !== document.body ? opener : document.querySelector('[data-navigation-toggle]'))?.focus())
 }
+const LIST_PAGES = ['sessions', 'routines']
+const onListPage = computed(() => LIST_PAGES.includes(page.value) || !page.value && !activeId.value)
 const pageLabel = computed(() => page.value === 'settings' ? 'Settings' : page.value === 'usage' ? 'Usage & cost' : page.value === 'sessions' ? 'All sessions'
   : page.value === 'routines' ? 'Routines' : page.value === 'connections' ? 'Connections'
   : page.value === 'new' ? 'New task' : page.value === 'admin' ? 'Admin' : page.value === 'guide' ? 'Getting started' : page.value ? 'Open AgentHub' : 'Inbox')
@@ -363,6 +391,8 @@ watch([page, settingsTab, activeId], ([current, tab, id]) => {
 })
 
 onMounted(async () => {
+  phoneQuery = window.matchMedia?.('(max-width: 760px)')
+  if (phoneQuery) { followPhone(); phoneQuery.addEventListener?.('change', followPhone) }
   if (needsLogin || sharedToken) return
   if (!(await handleLicenseReturn())) restoreLocation()
   window.addEventListener('popstate', restoreLocation)
@@ -385,6 +415,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  phoneQuery?.removeEventListener?.('change', followPhone)
   window.removeEventListener('popstate', restoreLocation)
   window.removeEventListener('keydown', onKey)
   if (refreshTimer) clearInterval(refreshTimer)
@@ -397,9 +428,10 @@ onBeforeUnmount(() => {
   <div v-else-if="needsLogin" class="login"><div class="login-card"><h1>Open AgentHub</h1><p>Please sign in to manage your agent sessions.</p><button class="primary" @click="auth.login()">Sign in</button></div></div>
   <div v-else class="shell" :class="{ 'session-open': activeSession && !page, 'mobile-navigation-open': mobileNavigationOpen, 'side-collapsed': sidebarCollapsed, 'side-resizing': sidebarResizing }"
     :style="{ '--side-width': `${sidebarWidth}px` }">
-    <aside class="side" id="app-sidebar" data-sidebar @keydown.esc="mobileNavigationOpen && closeNavigation()">
+    <aside class="side" id="app-sidebar" data-sidebar :role="drawerOpen ? 'dialog' : null" :aria-modal="drawerOpen ? 'true' : null" :aria-label="drawerOpen ? 'Sessions and navigation' : null">
       <div class="brand"><button type="button" class="brand-home" aria-label="Open AgentHub — Inbox" @click="goHome"><BrandMark /><span>Open AgentHub</span></button>
-        <button type="button" class="icon-btn side-toggle" data-sidebar-collapse aria-controls="app-sidebar" aria-expanded="true" title="Hide sidebar" aria-label="Hide sidebar" @click="toggleSidebar"><NavIcon name="collapse" /></button></div>
+        <button type="button" class="icon-btn side-toggle" data-sidebar-collapse aria-controls="app-sidebar" aria-expanded="true" title="Hide sidebar" aria-label="Hide sidebar" @click="toggleSidebar"><NavIcon name="collapse" /></button>
+        <button v-if="phone" ref="drawerClose" type="button" class="icon-btn" title="Close navigation" aria-label="Close navigation" data-drawer-close-nav @click="closeNavigation"><NavIcon name="close" /></button></div>
       <div class="task-row"><button class="primary task-btn" data-new-task @click="openPage('new')"><NavIcon name="plus" />New task</button>
         <button ref="searchButton" type="button" class="search-btn" title="Find a session (⌘K)" aria-label="Find a session" :aria-expanded="searchOpen ? 'true' : 'false'" data-search-toggle @click="searchOpen ? closeSearch() : openSearch()"><NavIcon name="search" /></button></div>
       <div v-if="searchOpen" class="side-search" data-side-search @keydown.esc.stop="closeSearch" @focusout="onSearchBlur">
@@ -434,8 +466,8 @@ onBeforeUnmount(() => {
     </nav>
     <!-- On a phone the sidebar is a drawer over the page on every page (council S7); stacked above
          Home or Settings it left the sessions list about one row high. -->
-    <div v-if="mobileNavigationOpen" class="scrim" aria-hidden="true" data-navigation-scrim @click="mobileNavigationOpen = false"></div>
-    <div class="main">
+    <div v-if="mobileNavigationOpen" class="scrim" aria-hidden="true" data-navigation-scrim @click="closeNavigation"></div>
+    <div class="main" :inert="drawerOpen">
       <div v-if="auth.insecure" class="banner error" role="alert" data-insecure-dev-banner>
         <span>Insecure development mode: there is no login, and anyone who can reach this instance acts as admin. Configure OIDC or an API key before exposing it.</span>
       </div>
@@ -462,8 +494,8 @@ onBeforeUnmount(() => {
         <div v-else-if="page === 'duplicate' && editSession" class="page"><DuplicateSessionDialog :key="editSession.id" embedded :session="editSession" :projects="projects" @close="closePage" @duplicated="created" /></div>
         <div v-else-if="page === 'share' && editSession" class="page"><ShareSessionDialog :key="editSession.id" embedded :session="editSession" @close="closePage" /></div>
         <TerminalView @runtime-updated="refresh" @transferred="refresh" v-else-if="activeSession" :key="activeSession.id" :session="activeSession" :initial-ui="initialUi"
-          :show-title="sidebarCollapsed" :navigation-open="mobileNavigationOpen" @navigation="mobileNavigationOpen = !mobileNavigationOpen" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" />
-        <SessionsView v-else-if="page === 'sessions' || page === 'routines'" :key="page" :routines="page === 'routines'" :sessions="sessions" :projects="projects" :query="query" @select="selectSession" @new="page === 'routines' ? openRoutine() : openPage('new')" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" />
+          :show-title="sidebarCollapsed" :navigation-open="mobileNavigationOpen" @navigation="openNavigation" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" />
+        <SessionsView v-else-if="page === 'sessions' || page === 'routines'" :key="page" :routines="page === 'routines'" :sessions="sessions" :projects="projects" :query="query" @select="selectSession" @new="page === 'routines' ? openRoutine() : openPage('new')" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" @clear-query="query = ''; searchOpen = false" />
         <ConnectionsView v-else-if="page === 'connections'" @open="openSettings" />
         <UsageView v-else-if="page === 'usage'" />
         <p v-else-if="activeId && sessionsLoaded" role="status" class="page">This session is unavailable or is not shared with this account. Sign in with the invited account or ask the owner for access.</p>
@@ -473,8 +505,13 @@ onBeforeUnmount(() => {
            navigation, in the same place. -->
       <nav v-if="!(activeSession && !page)" class="phone-bar" aria-label="Navigation" data-phone-bar>
         <button type="button" class="phone-nav" data-navigation-toggle aria-controls="app-sidebar" :aria-expanded="mobileNavigationOpen ? 'true' : 'false'"
-          :aria-label="`${pageLabel} — sessions and navigation`" @click="mobileNavigationOpen = !mobileNavigationOpen">
+          :aria-label="`${pageLabel} — sessions and navigation`" @click="openNavigation">
           <NavIcon name="menu" /><span class="phone-page">{{ pageLabel }}</span><span v-if="inboxCount" class="wait-badge" :title="`${inboxCount} item(s) need you`">{{ inboxCount }}</span></button>
+        <template v-if="onListPage">
+          <span class="spacer"></span>
+          <button type="button" class="primary phone-task" data-phone-new @click="page === 'routines' ? openRoutine() : openPage('new')"><NavIcon name="plus" />{{ page === 'routines' ? 'New routine' : 'New task' }}</button>
+          <button type="button" class="search-btn" aria-label="Find a session" data-phone-search @click="openSearch"><NavIcon name="search" /></button>
+        </template>
       </nav>
     </div>
   </div>
@@ -514,6 +551,7 @@ onBeforeUnmount(() => {
 .side-account { display: flex; align-items: center; gap: 4px; flex: none; padding-top: 8px; }
 .settings-btn { width: 40px; height: 40px; }
 .scrim, .phone-bar { display: none; }
+.phone-task { display: inline-flex; align-items: center; gap: 8px; min-height: 46px; font-size: 15px; font-weight: 600; white-space: nowrap; }
 .rail { width: 56px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 0 12px; background: var(--sidebar); }
 .rail-item { position: relative; }
 .rail .rail-task, .rail .rail-task:hover { background: var(--accent); color: var(--on-accent); }
@@ -549,7 +587,7 @@ onBeforeUnmount(() => {
     padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); border-right: 1px solid var(--border); box-shadow: 0 16px 48px var(--shadow-lg); }
   .scrim { display: block; position: fixed; inset: 0; z-index: 65; background: var(--overlay); }
   .phone-bar { display: flex; flex: none; align-items: center; gap: 8px; padding: 5px 8px calc(5px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border); background: var(--bg); }
-  .phone-nav { display: inline-flex; align-items: center; gap: 10px; padding: 0 12px; border: none; border-radius: 10px; background: none; color: var(--text); font-size: 16px; }
-  .phone-page { font-family: var(--display); font-size: 14px; font-weight: 700; }
+  .phone-nav { min-width: 0; display: inline-flex; align-items: center; gap: 10px; padding: 0 12px; border: none; border-radius: 10px; background: none; color: var(--text); font-size: 16px; }
+  .phone-page { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--display); font-size: 14px; font-weight: 700; }
 }
 </style>

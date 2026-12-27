@@ -18,8 +18,13 @@ defineEmits(['select', 'remove', 'resume', 'pause', 'edit', 'duplicate', 'share'
 
 const asking = inject('sessionsAsking', ref(new Set()))
 function hasProblem(s) { return Boolean(s.failureReason || s.secretsWithdrawn || s.scheduleSecretsOutdated || s.scheduleMoveUnfinished) }
+const isShared = s => Boolean(s.accessRole) && s.accessRole !== 'Owner'
+function access(s) {
+  if (!isShared(s)) return ''
+  return [`${s.accessRole}, shared by ${s.sharedBy}`, s.sharedViaProject ? `via project ${s.sharedViaProject}` : s.sharedViaGroup && `via group ${groupLabel(s.sharedViaGroup)}`].filter(Boolean).join(' ')
+}
 function details(s) {
-  return [s.title, s.description, [s.mode, s.agent && (s.authMode ? `${s.agent} / ${authLabel(s.authMode)}` : s.agent)].filter(Boolean).join(' · '),
+  return [s.title, access(s), s.description, [s.mode, s.agent && (s.authMode ? `${s.agent} / ${authLabel(s.authMode)}` : s.agent)].filter(Boolean).join(' · '),
     s.schedule && `${s.schedule} ${s.timeZone || 'Etc/UTC'}`].filter(Boolean).join('\n')
 }
 
@@ -45,7 +50,9 @@ watch(() => props.active, id => {
       <div v-if="s.scheduleMoveUnfinished" class="startup-failure" data-schedule-move-unfinished>Move unfinished · schedule paused</div>
       <!-- One line (#783). Agent, mode, schedule and description stood here too and made a list of six
            sessions fill the sidebar; All sessions shows them, and the row's tooltip names them. -->
-      <div v-if="!hasProblem(s)" class="meta"><span data-session-line>{{ sessionLine(s, undefined, asking.has(s.id)) }}</span><span v-if="s.accessRole && s.accessRole !== 'Owner'"> · {{ s.accessRole }}</span><span v-if="s.sharedBy"> · by {{ s.sharedBy }}</span><span v-if="s.sharedViaProject" data-shared-via-project> · via project {{ s.sharedViaProject }}</span><span v-else-if="s.sharedViaGroup" data-shared-via-group> · via group {{ groupLabel(s.sharedViaGroup) }}</span><span v-if="s.parentTitle" :title="'Child of ' + s.parentTitle" data-child-marker> · child of {{ s.parentTitle }}</span></div>
+      <!-- The role comes first and also next to a problem: it decides what the person may do about it, and
+           the end of the line is what a long group name cuts off. -->
+      <div v-if="!hasProblem(s) || isShared(s)" class="meta"><span v-if="isShared(s)" data-session-role>{{ s.accessRole }}</span><span v-if="!hasProblem(s)" data-session-line>{{ isShared(s) ? ' · ' : '' }}{{ sessionLine(s, undefined, asking.has(s.id)) }}</span><span v-if="s.sharedBy"> · by {{ s.sharedBy }}</span><span v-if="s.sharedViaProject" data-shared-via-project> · via project {{ s.sharedViaProject }}</span><span v-else-if="s.sharedViaGroup" data-shared-via-group> · via group {{ groupLabel(s.sharedViaGroup) }}</span><span v-if="s.parentTitle" :title="'Child of ' + s.parentTitle" data-child-marker> · child of {{ s.parentTitle }}</span></div>
       <!-- Auto-delete takes the session away, so it stays visible, on a line that is not cut off. -->
       <div v-if="s.expiresAt" class="meta expires" :class="{ soon: isExpiringSoon(s.expiresAt) }" data-expires-at><SessionIcon name="expiry" /> {{ formatRemaining(s.expiresAt) }}</div>
     </div>

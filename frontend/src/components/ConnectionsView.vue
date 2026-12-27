@@ -16,7 +16,7 @@ const groups = computed(() => [
 </script>
 <template>
   <div class="connections" data-connections>
-    <header><h2>Connections</h2><p>Everything your agents may use, in one place. Stored keys are never shown again.</p></header>
+    <header><h2>Connections</h2><p>Everything your agents may use, in one place. This page does not show a stored key again.</p></header>
     <div class="groups">
       <section v-for="group in groups" :key="group.title">
         <h3>{{ group.title }}</h3>

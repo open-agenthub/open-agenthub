@@ -14,6 +14,8 @@ with the design. Generated images and JSON go to the session's Files, never into
    errors.
 
 5. `keys.mjs` checks the sidebar with the keyboard only: tab order, focus rings, Escape, reload.
+6. `access.mjs` opens rows with Enter and Space, walks the phone drawer's focus and shows a Viewer's
+   sidebar. The shared list is a stand-in there, because sharing needs a licence.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.

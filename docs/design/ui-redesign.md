@@ -25,7 +25,7 @@ until the owner decides.
 | "Model for the next message" | The switch changes the session, from the next message on; some CLIs need a restart. | "Model from the next message on", with the existing restart notes. |
 | *Create pull request* | No such API. | *Ask for a pull request*: sends a visible message to the agent, which uses the person's git access. Only for a live session with a repository and write access. |
 | "Read along" on the agent terminal | Owners and collaborators can type there. | "Read along" for viewers only. |
-| "Keys are stored for you alone and never shown again" | The web app never shows a stored value, but a collaborator with terminal input can read the secrets of a session shared with them, and a cluster administrator can read Kubernetes secrets. | "Stored keys are never shown again." |
+| "Keys are stored for you alone and never shown again" | The web app never shows a stored value, but a collaborator with terminal input can read the secrets of a session shared with them, and a cluster administrator can read Kubernetes secrets. | "This page does not show a stored key again." |
 | *Add a file* on New task | Files belong to a session, which does not exist yet. | Left out at first. Later: start, upload, then send the task. |
 | "Search index", GitHub letters, sample sessions | Sample content. | The person's saved MCP servers and configured providers. |
 | "2 sessions failed to start" + *Remove both* | Deleting works per session. | Same line; removing names the sessions and asks first. |

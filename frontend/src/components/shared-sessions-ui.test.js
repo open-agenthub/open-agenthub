@@ -46,12 +46,20 @@ describe('shared sessions in the list', () => {
   it('marks role, owner and parent in the sidebar row, without owner actions', () => {
     const wrapper = mount(SessionList, { props: { sessions: nestShared([child, parent]) } })
     const row = wrapper.find('[data-session-row="c"]')
-    expect(row.get('.meta').text()).toContain('· Collaborator · by alice')
+    expect(row.get('.meta').text()).toMatch(/^Collaborator · .* · by alice/)
     expect(row.find('[data-child-marker]').text()).toBe('· child of Release prep')
     expect(row.classes()).toContain('nested')
     expect(row.attributes('data-child-of')).toBe('p')
     expect(row.find('.acts').exists()).toBe(false)
     expect(wrapper.find('[data-session-row="p"]').classes()).not.toContain('nested')
+  })
+
+  it('shows the role next to a problem, and names the whole share to assistive technology', () => {
+    const failed = { ...child, id: 'f', phase: 'Failed', failureReason: 'Clone failed', accessRole: 'Viewer', sharedBy: 'alice', sharedViaGroup: 'agenthub:a-group-with-a-very-long-name' }
+    const row = mount(SessionList, { props: { sessions: [failed] } }).get('[data-session-row="f"]')
+    expect(row.text()).toContain('Cannot start')
+    expect(row.get('.meta').text()).toMatch(/^Viewer · by alice/)
+    expect(row.get('[data-session-pick]').attributes('title')).toMatch(/Viewer, shared by alice via group .*a-group-with-a-very-long-name/)
   })
 
   // #630: a session shared with a group names the group and its source, and alerts once like any share.
@@ -60,7 +68,7 @@ describe('shared sessions in the list', () => {
     const row = mount(SessionList, { props: { sessions: [viaGroup] } }).find('[data-session-row="v"]')
     expect(row.find('[data-shared-via-group]').text()).toBe('· via group ops · AgentHub')
     const page = mount(SessionsView, { props: { sessions: [viaGroup] } })
-    expect(page.find('[data-shared-via-group]').text()).toBe('· via group ops · AgentHub')
+    expect(page.find('[data-shared-via-group]').text()).toBe('via group ops · AgentHub')
     expect(detectAlerts([own], [own, viaGroup])).toEqual([{ id: 'v', title: 'Ops review', kind: 'shared', by: 'alice' }])
     expect(detectAlerts([own, viaGroup], [own, viaGroup])).toEqual([])
   })
@@ -72,8 +80,8 @@ describe('shared sessions in the list', () => {
     expect(titles.slice(titles.indexOf('Release prep'), titles.indexOf('Release prep') + 2)).toEqual(['Release prep', 'Write changelog'])
     const childRow = rows.find(r => r.find('.row-title').text() === 'Write changelog')
     expect(childRow.classes()).toContain('nested')
-    expect(childRow.find('[data-shared-role]').text()).toBe('· Collaborator · by alice')
-    expect(childRow.find('[data-child-marker]').text()).toBe('· child of Release prep')
+    expect(childRow.find('[data-shared-role]').text()).toBe('Collaborator · by alice')
+    expect(childRow.find('[data-child-marker]').text()).toBe('child of Release prep')
   })
 })
 
