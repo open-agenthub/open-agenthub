@@ -65,6 +65,8 @@ A multi-model UX review of the first version changed these:
   the ☰ button. The element stays a live region either way.
 - **Which session:** at 1100 px and wider the bar starts with "● Running · title". On a phone the
   ☰ button carries the title.
+  *Changed in #783:* that button is a row of its own at the top of a phone, see `ui-redesign.md`. With
+  five views and ⚠ in the bar the 30 % below had become one letter.
 - **Decision: below 520 px Share stays in ⋯, and the title has a 30 % minimum width.** The council
   asked both for the title to stay readable (S1) and for Share as a 44 px icon in the phone bar
   (S9); at 390 px the bar cannot hold both in one row. Measured in Chromium with the owner's bar

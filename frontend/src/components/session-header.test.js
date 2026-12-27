@@ -446,10 +446,12 @@ describe('session bar at the bottom (#648) and the terminal without a composer (
     expect(wrapper.get('[data-bar-status]').text()).toBe('Running')
   })
 
-  it('opens the navigation from the bar, except behind a share link', async () => {
+  it('names the session at the top of a phone and opens the navigation there, except behind a share link', async () => {
     wrapper = mountView({ navigationOpen: true })
     await flushPromises()
-    const toggle = wrapper.get('[data-navigation-toggle]')
+    const toggle = wrapper.get('[data-phone-head] [data-navigation-toggle]')
+    expect(toggle.text()).toContain('Coder')
+    expect(wrapper.find('[data-session-bar] [data-navigation-toggle]').exists()).toBe(false)
     expect(toggle.attributes('aria-expanded')).toBe('true')
     expect(toggle.attributes('aria-controls')).toBe('app-sidebar')
     await toggle.trigger('click')
@@ -459,6 +461,7 @@ describe('session bar at the bottom (#648) and the terminal without a composer (
     await flushPromises()
     expect(wrapper.find('[data-navigation-toggle]').exists()).toBe(false)
     expect(wrapper.get('[data-bar-title]').classes()).toContain('link')
+    expect(wrapper.get('[data-phone-head] .title').text()).toBe('Coder')
     expect(wrapper.get('[data-shared-info]').text()).toBe('Shared session · Viewer · shared by alice')
   })
 

@@ -41,6 +41,9 @@ const browserOpened = ref(browserRunning.value)
 // Keep the window owner mounted when its column collapses; unmounting closes the pop-out.
 const browserPane = ref(null)
 const browserPoppedOut = ref(false)
+// A phone only: the picture above the chat, or over it.
+const browserCovers = ref(false)
+watch(browserRunning, () => { browserCovers.value = false })
 // Asking for the browser back shows it, whatever is open; a window closed on the way does not take a
 // pane away from the person.
 function onPopoutChange(value, asked) {
@@ -302,7 +305,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="workspace-shell">
     <div v-if="browserPoppedOut" class="browser-return" role="status">Browser in separate window · <button type="button" @click="browserPane?.bringBack()">Bring back</button></div>
-    <div ref="split" data-session-split class="session-split" :data-pane="view" :style="{ '--browser-width': `${splitPercent}%` }">
+    <div ref="split" data-session-split class="session-split" :data-pane="view" :class="{ covered: browserCovers }" :style="{ '--browser-width': `${splitPercent}%` }">
       <section v-show="view !== 'chat'" class="companion-side" tabindex="-1" :aria-label="PANE_NAMES[view]" data-session-pane @keydown="onPaneKey">
         <div class="companion-body">
           <FilesPane v-if="filesOpened" v-show="view === 'files'" :session-id="session.id" :files="files" :selected-id="selectedId"
@@ -312,7 +315,7 @@ onBeforeUnmount(() => {
             @uploaded="refreshFiles()" @deleted="onFileDeleted" />
           <!-- Mounted only while shown: it polls the pod. -->
           <WorkspaceDiffPane v-if="view === 'changes'" :session-id="session.id" :shared-token="sharedToken" active />
-          <BrowserPane ref="browserPane" v-if="browserMounted" v-show="view === 'browser'" :working="working" @stop="emit('stop')" @popout-change="onPopoutChange"
+          <BrowserPane ref="browserPane" v-if="browserMounted" v-show="view === 'browser'" :working="working" @stop="emit('stop')" @popout-change="onPopoutChange" :covers="browserCovers" @cover="browserCovers = $event"
             :session="session" :can-write="canWrite" :shared-token="sharedToken" />
           <!-- Always mounted: the agent's terminal carries the chat's messages, too. -->
           <div v-show="view === 'terminal'" class="terminal-companion"><slot name="terminal" /></div>
@@ -352,5 +355,13 @@ onBeforeUnmount(() => {
   .companion-side { flex-basis: 100%; padding: 0; }
   .companion-body { border-radius: 0; }
   .split-seam, .chat-side.beside { display: none; }
+}
+/* A phone shows the browser's picture as wide as the screen, whatever height it gets, so covering the
+   chat with it left most of the pane empty. It stands above the chat in the picture's own shape. */
+@media (max-width: 640px) {
+  .session-split[data-pane='browser']:not(.covered) { flex-direction: column; }
+  .session-split[data-pane='browser']:not(.covered) .companion-side { flex: 0 0 auto; height: min(calc(62.5vw + 52px), 50%); }
+  .session-split[data-pane='browser']:not(.covered) .chat-side.beside { display: flex; min-width: 0; }
+  :global(:root[data-keyboard-open] .session-split[data-pane='browser']:has(.chat-side :focus) .companion-side) { display: none; }
 }
 </style>
