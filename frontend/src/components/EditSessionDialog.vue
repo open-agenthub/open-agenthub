@@ -1,6 +1,6 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
-import ScheduleFields from './ScheduleFields.vue'
+import RoutineFields from './RoutineFields.vue'
 import { useProgressWarnings } from '../lib/progress-warning.js'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
@@ -200,6 +200,7 @@ async function save() {
     })
     // Off has to be said as 0: null would mean "leave the stored deadline alone".
     const expiry = autoDeletePayload(autoDelete.value, { off: 0 })
+    if (scheduled.value && props.session.schedule && !f.value.schedule.trim()) { error.value = 'Choose when this routine runs before you save it.'; busy.value = false; return }
     const payload = scheduled.value
       // Auto approve and the auto-delete deadline are not part of the pod spec, so they are
       // safe to change for a scheduled session. Its schedule patches the CronJob itself;
@@ -285,7 +286,7 @@ async function save() {
       <p class="note" v-if="scheduled">Delete and recreate the session to change its agent, billing, policy, or runtime settings.</p>
 
       <div v-if="scheduled" class="card sect">
-        <ScheduleFields v-model:schedule="f.schedule" v-model:time-zone="f.timeZone" :saved="session" />
+        <RoutineFields v-model:schedule="f.schedule" v-model:time-zone="f.timeZone" :saved="session" />
         <p class="note">A previous job may delay the run.</p>
       </div>
       <div class="card sect">

@@ -15,6 +15,7 @@ import { resourceSummary } from '../lib/resources.js'
 import { nestShared } from '../lib/projects.js'
 import { groupLabel } from '../lib/groups.js'
 import { formatNextRun } from '../lib/schedule.js'
+import { scheduleWords } from '../lib/new-task.js'
 
 const props = defineProps({
   sessions: { type: Array, default: () => [] },
@@ -72,7 +73,7 @@ const counts = computed(() => ({
 
 function repoLine(s) {
   const repo = repoShortName(sessionRepoUrl(s))
-  return [s.schedule && `Next run ${formatNextRun(s.nextRunAt, s.timeZone)}`, s.schedule, repo].filter(Boolean).join(' · ')
+  return [s.schedule && `Next run ${formatNextRun(s.nextRunAt, s.timeZone)}`, scheduleWords(s.schedule), repo].filter(Boolean).join(' · ')
 }
 </script>
 <template>
