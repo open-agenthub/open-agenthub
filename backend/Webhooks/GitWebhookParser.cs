@@ -5,7 +5,7 @@ namespace AgentHub.Api.Webhooks;
 /// <summary>Provider-neutral view of a merge-request / pull-request webhook event.</summary>
 public sealed record GitWebhookEvent
 {
-    /// <summary>"merge_request" (GitLab) or "pull_request" (GitHub).</summary>
+    /// <summary>"merge_request" (GitLab) or "pull_request" (GitHub or Forgejo).</summary>
     public required string Kind { get; init; }
     /// <summary>Normalized action: "opened", "reopened", "updated", "closed", "merged", ….</summary>
     public required string Action { get; init; }
@@ -23,13 +23,13 @@ public sealed record GitWebhookEvent
 }
 
 /// <summary>
-/// Parses GitLab merge_request hooks and GitHub pull_request events into
+/// Parses GitLab merge_request hooks and GitHub or Forgejo pull_request events into
 /// <see cref="GitWebhookEvent"/>. Any other payload (push, issues, ping, …)
 /// returns null and is ignored by the delivery endpoint.
 /// </summary>
 public static class GitWebhookParser
 {
-    public static GitWebhookEvent? Parse(string body)
+    public static GitWebhookEvent? Parse(string body, bool forgejo = false)
     {
         JsonDocument doc;
         try { doc = JsonDocument.Parse(body); }
@@ -39,12 +39,35 @@ public static class GitWebhookParser
         {
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return null;
+            if (forgejo) return ParseForgejo(root);
             if (root.TryGetProperty("object_kind", out var kind)
                 && kind.GetString() == "merge_request") return ParseGitLab(root);
             if (root.TryGetProperty("pull_request", out var pr)
                 && pr.ValueKind == JsonValueKind.Object) return ParseGitHub(root, pr);
             return null;
         }
+    }
+
+    private static GitWebhookEvent? ParseForgejo(JsonElement root)
+    {
+        // A fork's head is not a branch in the target repository. Never run on a
+        // same-named branch or hand target credentials to a fork implicitly.
+        if (!root.TryGetProperty("pull_request", out var pull) || pull.ValueKind != JsonValueKind.Object
+            || !pull.TryGetProperty("head", out var head) || head.ValueKind != JsonValueKind.Object
+            || !head.TryGetProperty("repo", out var source)) return null;
+
+        var parsed = ParseGitHub(root, pull);
+        if (parsed is null || parsed.RepoFullName.Length == 0 || parsed.SourceBranch.Length == 0
+            || !Str(source, "full_name").Equals(parsed.RepoFullName, StringComparison.OrdinalIgnoreCase)) return null;
+        return parsed with
+        {
+            Action = parsed.Action switch
+            {
+                "synchronized" or "synchronize" or "edited" => "updated",
+                "closed" when pull.TryGetProperty("merged", out var merged) && merged.ValueKind == JsonValueKind.True => "merged",
+                _ => parsed.Action
+            }
+        };
     }
 
     private static GitWebhookEvent? ParseGitLab(JsonElement root)
@@ -67,15 +90,19 @@ public static class GitWebhookParser
         };
     }
 
-    private static GitWebhookEvent ParseGitHub(JsonElement root, JsonElement pr)
+    private static GitWebhookEvent? ParseGitHub(JsonElement root, JsonElement pr)
     {
+        // TryGetInt64 throws for non-numbers. Fall back only if the root field
+        // is absent, not when a malformed value would otherwise be masked.
+        if (!root.TryGetProperty("number", out var number)) pr.TryGetProperty("number", out number);
+        if (number.ValueKind != JsonValueKind.Number || !number.TryGetInt64(out var id) || id < 1) return null;
+
         root.TryGetProperty("repository", out var repo);
         return new GitWebhookEvent
         {
             Kind = "pull_request",
             Action = Str(root, "action").ToLowerInvariant(),
-            Number = root.TryGetProperty("number", out var n) && n.TryGetInt64(out var v) ? v
-                : pr.TryGetProperty("number", out var pn) && pn.TryGetInt64(out var pv) ? pv : 0,
+            Number = id,
             Title = Str(pr, "title"),
             Description = Str(pr, "body"),
             SourceBranch = pr.TryGetProperty("head", out var head) ? Str(head, "ref") : "",
