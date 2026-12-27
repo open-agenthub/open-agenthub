@@ -45,7 +45,26 @@ describe('in-app permission approvals', () => {
     expect(wrapper.text()).toContain('The agent wants to use Bash.')
     expect(wrapper.text()).toContain('Run a shell command.')
     const labels = wrapper.findAll('.perm-actions button').map(b => b.text())
-    expect(labels).toEqual(['Allow', 'Always allow', 'Allow everything', 'Deny'])
+    expect(labels).toEqual(['Allow', 'Deny', 'Always allow', 'Allow everything'])
+  })
+
+  it('tells a viewer that somebody is waited for when the hub knows, and only "Read-only" otherwise (#800 review)', async () => {
+    const wrapper = mountView({ session: session({ accessRole: 'Viewer' }) })
+    await flushPromises()
+    const terminal = wrapper.findComponent({ name: 'TerminalPane' })
+    terminal.vm.$emit('status', 'connected')
+    terminal.vm.$emit('activity', { state: 'working', source: 'hooks' })
+    await flushPromises()
+    expect(wrapper.get('[data-watching]').text()).toBe('Read-only')
+    expect(wrapper.get('[data-workspace-activity]').classes()).not.toContain('said-below')
+    await wrapper.setProps({ session: session({ accessRole: 'Viewer', questionPending: true }) })
+    expect(wrapper.get('[data-watching]').text()).toBe('Read-only · Waiting for the owner or a collaborator')
+    expect(wrapper.get('[data-workspace-activity]').classes()).toContain('said-below')
+    // A finished turn sets the same flag; nobody is waited for then.
+    terminal.vm.$emit('activity', { state: 'idle', source: 'hooks' })
+    await flushPromises()
+    expect(wrapper.get('[data-watching]').text()).toBe('Read-only')
+    wrapper.unmount()
   })
 
   it('says once that an approval waits, and marks the chat while a pane may cover it (#783)', async () => {
@@ -90,7 +109,7 @@ describe('in-app permission approvals', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    await wrapper.findAll('.perm-actions button')[1].trigger('click')
+    await wrapper.findAll('.perm-actions button').find(b => b.text() === 'Always allow').trigger('click')
     await flushPromises()
 
     expect(mocks.api.decidePermission).toHaveBeenCalledWith('s1', 'p1', 'allowAlways')

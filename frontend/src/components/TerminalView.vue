@@ -158,7 +158,13 @@ const answerBehindPane = computed(() => view.value === 'chat' || workspaceActivi
   : workspaceActivity.value.reason === 'approval' ? 'the agent waits for your approval' : 'the agent waits for your answer')
 // The approval row below says it with the tool's name; the activity line would be the same sentence
 // twice. It stays for a screen reader, whose live region it is, and for people without that row.
-const activityRepeated = computed(() => pendingPermissions.value.length > 0 && workspaceActivity.value.reason === 'approval')
+const activityRepeated = computed(() => waitsForOthers.value || pendingPermissions.value.length > 0 && workspaceActivity.value.reason === 'approval')
+// Someone who only watches: what they can know about a turn that waits. A new turn clears the hub's
+// flag, so set while the agent works it is a decision or a secret somebody has to give. A tool
+// approval is not told to a viewer at all, and then this says no more than "Read-only".
+const watching = computed(() => !capabilities.value.canWrite)
+const waitsForOthers = computed(() => watching.value && isLive.value
+  && (workspaceActivity.value.state === 'waiting' || (workspaceActivity.value.state === 'working' && Boolean(props.session.questionPending || props.session.questionOpen))))
 const turnRunning = computed(() => canCompose.value &&
   (agentActivity.value.source === 'output' || ['working', 'waiting'].includes(agentActivity.value.state)))
 // The banner over the session (#343): "asking" only while a question is open. The hub's
@@ -665,19 +671,19 @@ async function refreshTranscript(force = false) {
   } catch {}
 }
 
-// 'agent' and 'shell' are the terminal pane's tabs; everything else is a pane, or the chat.
 // With the keyboard the focus goes along: the panes come before the bar in the page, so Tab from the
 // button that opened one led past it. Escape or Chat then returns to that button.
 let opener = null
-async function show(name, event) {
-  const byKeyboard = event?.detail === 0 && name !== 'chat'
-  if (byKeyboard) opener = event.currentTarget?.closest?.('[data-session-menu-panel]') ? '[data-session-menu-toggle]' : `[data-view="${name}"]`
-  await openPane(name)
+async function pressPane(name, event) {
+  const byKeyboard = event.detail === 0 && name !== 'chat'
+  if (byKeyboard) opener = event.currentTarget.closest('[data-session-menu-panel]') ? '[data-session-menu-toggle]' : `[data-view="${name}"]`
+  await show(name)
   if (!byKeyboard) return
   await nextTick()
   document.querySelector('[data-session-pane]')?.focus({ preventScroll: true })
 }
-async function openPane(name) {
+// 'agent' and 'shell' are the terminal pane's tabs; everything else is a pane, or the chat.
+async function show(name) {
   if (name === 'agent' || name === 'shell') { terminalTab.value = name; name = 'terminal' }
   if (name === 'terminal' && terminalTab.value === 'shell') shellOpened.value = true
   await workspace.value?.show(name)
@@ -695,7 +701,7 @@ function onViewChange(name) {
 // Find is in the chat. Where a pane covers it, the field opened unseen and the click seemed dead.
 async function find({ toggle = false } = {}) {
   if (timeline.value?.onScreen?.() !== false) return toggle ? timeline.value?.toggleFind() : timeline.value?.openFind()
-  await openPane('chat')
+  await show('chat')
   await nextTick()
   await timeline.value?.openFind()
 }
@@ -705,7 +711,7 @@ watch(() => isLive.value && capabilities.value.canShell, allowed => {
   if (allowed || terminalTab.value !== 'shell') return
   shellOpened.value = false
   if (!isChat.value) terminalTab.value = 'agent'
-  else if (terminalShown.value) void openPane('chat')
+  else if (terminalShown.value) void show('chat')
 })
 // What the bar offers. Changes needs a repository; without one it is in ⋯, because an agent can
 // clone one by itself.
@@ -1017,11 +1023,12 @@ function interruptWorkspaceAgent() {
             </div>
             <div class="perm-actions">
               <button class="bar-btn primary" @click="decidePermission(p.id, 'allow')">Allow</button>
+              <!-- The two answers to this request first, then the ones that change what is asked later. -->
+              <button class="bar-btn danger" @click="decidePermission(p.id, 'deny')">Deny</button>
               <button class="bar-btn" title="Allow, and do not ask again for this tool" @click="decidePermission(p.id, 'allowAlways')">Always allow</button>
               <button v-if="capabilities.canManage && !sharedToken" class="bar-btn" data-auto-approve
                       :disabled="autoApproveBusy" :title="autoApproveHint" :aria-expanded="confirmingAllowAll ? 'true' : 'false'"
                       @click="confirmingAllowAll = !confirmingAllowAll">Allow everything</button>
-              <button class="bar-btn danger" @click="decidePermission(p.id, 'deny')">Deny</button>
             </div>
           </div>
           <div v-if="confirmingAllowAll" class="perm approval allow-all-confirm" role="alertdialog" :aria-label="AUTO_APPROVE_QUESTION"
@@ -1058,6 +1065,7 @@ function interruptWorkspaceAgent() {
             <SessionAccount v-if="controlsAt === 'composer' && showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceComposer>
+        <p v-if="watching && !isStopped" class="watching" role="status" data-watching>Read-only{{ waitsForOthers ? ' · Waiting for the owner or a collaborator' : '' }}</p>
         <div v-if="isStopped" class="session-input-state" data-session-input-state>
           <SessionStoppedNotice :session="session" :shared-token="sharedToken" :conversation-empty="conversationEmpty" @resume="$emit('resume', $event)" @failure-details="problemsMenu?.open()" />
           <ConvertSessionCard v-if="showConvert" :session="session" @converted="onConverted" />
@@ -1110,8 +1118,8 @@ function interruptWorkspaceAgent() {
       <span class="bar-gap"></span>
       <nav class="tabs" aria-label="View">
         <button v-for="pane in panes" :key="pane.name" type="button" :class="{ on: view === pane.name }" :aria-pressed="view === pane.name ? 'true' : 'false'"
-          :aria-label="pane.name === 'chat' && answerBehindPane ? `Chat — ${answerBehindPane}` : pane.label" :title="pane.name === 'chat' && answerBehindPane ? answerBehindPane : pane.label" :data-view="pane.name" :draggable="pane.name === 'browser' ? 'true' : undefined"
-          @dragend="endPaneDrag($event, pane.name)" @click="show(pane.name, $event)"><NavIcon :name="pane.name" /><span class="tab-text">{{ pane.label }}</span><span v-if="pane.name === 'chat' && answerBehindPane" class="tab-mark" aria-hidden="true" data-chat-waiting></span></button>
+          :aria-label="pane.name === 'chat' && answerBehindPane ? `Chat — ${answerBehindPane}` : pane.label" :title="pane.name === 'chat' && answerBehindPane ? answerBehindPane : pane.name === 'terminal' && !isChat && isLive && capabilities.canShell ? 'Terminal — the agent’s, and your own shell' : pane.label" :data-view="pane.name" :draggable="pane.name === 'browser' ? 'true' : undefined"
+          @dragend="endPaneDrag($event, pane.name)" @click="pressPane(pane.name, $event)"><NavIcon :name="pane.name" /><span class="tab-text">{{ pane.label }}</span><span v-if="pane.name === 'chat' && answerBehindPane" class="tab-mark" aria-hidden="true" data-chat-waiting>!</span></button>
       </nav>
       <span class="bar-gap"></span>
       <!-- Find moved here from the toolbar above the conversation (#712); the row it opens floats over
@@ -1210,7 +1218,7 @@ function interruptWorkspaceAgent() {
         </div>
         <button v-if="capabilities.canManage && !sharedToken" type="button" class="menu-item" data-menu-closes data-provider-switch-open
           @click="providerSwitch?.toggle()">{{ replacementPending ? 'Provider replacement…' : 'Switch provider…' }}</button>
-        <button v-if="!hasRepo" type="button" class="menu-item" data-menu-closes data-open-changes @click="show('changes', $event)">Changes</button>
+        <button v-if="!hasRepo" type="button" class="menu-item" data-menu-closes data-open-changes @click="pressPane('changes', $event)">Changes</button>
         <button v-if="canAskForPullRequest" type="button" class="menu-item below-wide" data-menu-closes data-menu-pull-request :disabled="askingForPullRequest" @click="askForPullRequest">Ask for a pull request</button>
         <div v-if="controlsAt === 'toolbar' && barCompact && (showModelSwitch || showAutoApprove)" class="menu-controls" data-menu-session-controls>
           <SessionModelSwitch v-if="showModelSwitch" placement="inline" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
@@ -1348,7 +1356,8 @@ function interruptWorkspaceAgent() {
 /* The words fit from 1100 px on; below that the same action is in ⋯. */
 .wide-bar { display: none; margin-left: 6px; }
 .tabs button { position: relative; }
-.tab-mark { display: none; position: absolute; top: 6px; right: 8px; width: 10px; height: 10px; border-radius: 50%; background: var(--ask-strong); }
+.tab-mark { display: none; position: absolute; top: 1px; right: 2px; width: 17px; height: 17px; box-sizing: border-box; border: 2px solid var(--on-ask-strong); border-radius: 50%; background: var(--ask-strong); color: var(--on-ask-strong); font: 800 11px/13px var(--ui); text-align: center; }
+/* The dark ring and the sign carry it: the orange alone is 2:1 on the light bar. */
 .acct-note { color: var(--accent-2); background: var(--info-surface); border-bottom: 1px solid var(--info-line); }
 .readonly { margin-left: 10px; font-size: 12px; }
 .readonly-mark { display: none; }
@@ -1420,6 +1429,7 @@ function interruptWorkspaceAgent() {
 .msg-expand { margin-left: auto; padding: 0; font-size: 11px; color: var(--accent); }
 .messages-empty { padding: 14px 20px; color: var(--muted); font-size: 12px; }
 .msg-body { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.watching { flex: none; margin: 0; padding: 10px 24px 12px; color: var(--muted); font-size: 15px; }
 .terminal-stack .said-below { position: absolute; padding: 0; border: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .session-input-state { flex: none; min-width: 0; }
 .terminal-stack { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; container: chat / inline-size; }

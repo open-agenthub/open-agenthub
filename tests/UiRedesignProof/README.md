@@ -24,6 +24,8 @@ with the design. Generated images and JSON go to the session's Files, never into
    sidebar. The shared list is a stand-in there, because sharing needs a licence.
 9. `session-keys.mjs` walks the session view with real keys: find behind a covering pane, focus into
    and out of panes, the model picker, the separator, the browser window and a session that ends.
+10. `session-states.mjs` measures a filled queue, an approval on a phone, the browser bar, the mark on
+    Chat and the line a viewer reads. It needs a pending approval.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.

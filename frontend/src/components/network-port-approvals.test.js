@@ -48,7 +48,7 @@ describe('in-app network port approvals', () => {
     // Same inline banner as tool permissions — no popup.
     expect(wrapper.find('.perm').exists()).toBe(true)
     const labels = wrapper.findAll('.perm-actions button').map(b => b.text())
-    expect(labels).toEqual(['Allow', 'Always allow', 'Allow everything', 'Deny'])
+    expect(labels).toEqual(['Allow', 'Deny', 'Always allow', 'Allow everything'])
   })
 
   it('renders a browser-to-agent request with the direction label', async () => {
@@ -82,7 +82,7 @@ describe('in-app network port approvals', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    await wrapper.findAll('.perm-actions button')[3].trigger('click')
+    await wrapper.findAll('.perm-actions button').find(b => b.text() === 'Deny').trigger('click')
     await flushPromises()
 
     expect(mocks.api.decidePermission).toHaveBeenCalledWith('s1', 'n1', 'deny')

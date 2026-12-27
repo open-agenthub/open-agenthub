@@ -267,11 +267,11 @@ onBeforeUnmount(() => {
   <section data-browser-pane class="browser-pane" :class="`is-${phase.toLowerCase()}`" :aria-label="statusLabel">
     <div class="browser-strip">
       <!-- Nobody holds the browser alone: there is no lock, so the bar does not claim one (#783). -->
-      <span class="browser-mark">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span>
+      <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared with the agent' : 'The agent’s browser' }}</span></span>
       <span v-if="clipboardNotice" class="browser-state is-notice" role="status">{{ clipboardNotice }}</span>
       <span v-else-if="connectionState !== 'connected' || phase !== 'Running'" class="browser-state">{{ statusLabel }}</span>
       <span class="strip-gap"></span>
-      <button v-if="canWrite && working && !standalone && !poppedOut" type="button" data-browser-stop title="Ends the agent's current turn" @click="emit('stop')">Stop the agent</button>
+      <button v-if="canWrite && working && !standalone && !poppedOut" type="button" data-browser-stop aria-label="Stop the agent" title="Stop the agent — ends its current turn" @click="emit('stop')">Stop<span class="long">&nbsp;the agent</span></button>
       <button v-if="!standalone && !poppedOut" type="button" @click="popOut()">Pop out</button>
     </div>
     <div v-show="!poppedOut" ref="host" class="browser-canvas" data-browser-canvas @keydown.capture="keypad"></div>
@@ -295,12 +295,21 @@ onBeforeUnmount(() => {
 .browser-strip button { flex: none; min-height: 36px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--bg); color: var(--text); font-size: 14px; font-weight: 600; }
 .browser-mark { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .strip-gap { flex: 1; }
+.short { display: none; }
+/* Narrow, who shares the browser and whether it is connected were both cut to a few letters: the short
+   words, and the state on a line of its own while there is one. */
+@container (max-width: 640px) {
+  .long { display: none; } .short { display: inline; }
+  .browser-strip { flex-wrap: wrap; gap: 0 8px; }
+  .browser-strip .browser-state { order: 3; flex: 0 0 100%; padding-bottom: 6px; font-size: 14px; }
+  .browser-pane:has(.browser-state) { --strip: 76px; }
+}
 @media (pointer: coarse) { .browser-strip button { min-height: 44px; } }
 .browser-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-state.is-notice { font-weight: 600; }
 .browser-canvas { flex: 1; min-height: 0; overflow: hidden; border-radius: 13px; background: var(--pane-canvas); }
 .browser-canvas :deep(canvas) { outline: none; }
-.browser-overlay { position: absolute; inset: 48px 0 0; border-radius: 13px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; color: var(--pane-text); background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 34%), var(--pane-canvas); }
+.browser-overlay { position: absolute; inset: var(--strip, 48px) 0 0; border-radius: 13px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; color: var(--pane-text); background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 34%), var(--pane-canvas); }
 .browser-overlay strong { font: 600 13px var(--ui); }
 .browser-overlay small { max-width: 330px; color: var(--pane-muted); font: 11px/1.55 var(--ui); }
 .orbit { width: 23px; height: 23px; border: 1px solid var(--pane-line-2); border-top-color: var(--accent); border-radius: 50%; animation: orbit .9s linear infinite; }
