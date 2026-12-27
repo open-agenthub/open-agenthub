@@ -1,10 +1,12 @@
 <script setup>
 import { useProgressWarnings } from '../../lib/progress-warning.js'
+import NavIcon from '../NavIcon.vue'
 // The model of a running session, next to the composer (#579; in the session bar before that, #478,
 // docs/design/live-model-switch.md). Owners and
 // collaborators pick from the account's list (#461) or type an id; the hub switches the running
 // conversation where the CLI can and confirms it, or stores the pick for the next restart, and
-// this says which before anything is pressed. Viewers see the model only.
+// this says which before anything is pressed. Viewers see the model only. A click on a listed model
+// is the pick (#783); only an id typed by hand needs the button, since half an id is no pick.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../../api.js'
 import { capabilityText, modelOptions } from '../../lib/model-catalog.js'
@@ -65,6 +67,7 @@ function toggle() {
   open.value = !open.value
   if (open.value) { draft.value = current.value; result.value = null; void load() }
 }
+function pick(id) { draft.value = id; void apply() }
 async function apply() {
   if (!ready.value) return
   if (mode.value === 'restart' && !await progress.confirm(props.session.id, 'Save')) return
@@ -106,28 +109,28 @@ onBeforeUnmount(() => {
 <template>
   <div v-if="view" ref="root" class="model-switch" :class="{ inline: placement === 'inline' }" data-model-switch>
     <button v-if="canSwitch" type="button" class="chip" data-model-switch-toggle :aria-expanded="open" aria-haspopup="dialog"
-      :title="switchModeNote(mode, session.agent)" @click="toggle">
-      <span class="label">Model</span><span class="mono value" data-model-current>{{ current || 'CLI default' }}</span><span aria-hidden="true">▾</span>
+      :aria-label="`Model: ${current || 'CLI default'}`" :title="`${current || 'CLI default'} — ${switchModeNote(mode, session.agent)}`" @click="toggle">
+      <span class="value" data-model-current>{{ current || 'CLI default' }}</span><NavIcon name="up" class="chevron" />
     </button>
-    <span v-else class="chip readonly" data-model-readonly title="The model this session runs on">
-      <span class="label">Model</span><span class="mono value" data-model-current>{{ current || 'CLI default' }}</span>
+    <span v-else class="chip readonly" data-model-readonly :title="`The model this session runs on: ${current || 'CLI default'}`">
+      <span class="value" data-model-current>{{ current || 'CLI default' }}</span>
     </span>
     <div v-if="open" class="pop" :class="placement" role="dialog" aria-label="Switch model" data-model-switch-pop>
+      <strong class="heading">{{ mode === 'live' ? 'Model from the next message on' : 'Model from the next restart on' }}</strong>
       <p class="note" :class="mode" data-model-switch-mode>{{ switchModeNote(mode, session.agent) }}</p>
       <ul v-if="models.length" class="options" aria-label="Models this account offers">
         <li v-for="model in models" :key="model.id">
-          <button type="button" class="option" :class="{ on: choice === model.id }" :aria-pressed="choice === model.id"
-            :data-model-switch-option="model.id" :title="model.description || ''" @click="draft = model.id">
-            <span class="mono">{{ model.id }}</span>
-            <span v-if="model.id === current" class="tag">current</span>
-            <span v-else-if="model.isDefault" class="tag">default</span>
-            <span v-if="capabilityText(model)" class="caps">{{ capabilityText(model) }}</span>
+          <button type="button" class="option" :class="{ on: model.id === current }" :aria-pressed="model.id === current"
+            :disabled="applying || (blocked && model.id !== current)" :data-model-switch-option="model.id" @click="pick(model.id)">
+            <span class="about"><span class="name">{{ model.id }}<span v-if="model.isDefault && model.id !== current" class="tag"> · default</span></span>
+              <span v-if="model.description || capabilityText(model)" class="caps">{{ model.description || capabilityText(model) }}</span></span>
+            <svg v-if="model.id === current" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 9.500 3.500 3.500L14 5.500" /></svg>
           </button>
         </li>
       </ul>
       <p v-else class="note muted">No list for this account yet; type the model id.</p>
       <div class="row">
-        <input v-model="draft" class="mono" :list="listId" aria-label="Model id" placeholder="model id" autocomplete="off"
+        <input v-model="draft" class="mono" :list="listId" aria-label="Another model id" placeholder="Another model id" autocomplete="off"
           spellcheck="false" data-model-switch-input @keydown.enter.prevent="apply" />
         <button type="button" class="primary" data-model-switch-apply :disabled="!ready" @click="apply">
           {{ applying ? (mode === 'live' ? 'Switching…' : 'Saving…') : mode === 'live' ? 'Switch' : 'Save for restart' }}</button>
@@ -143,29 +146,34 @@ onBeforeUnmount(() => {
 .model-switch { position: relative; display: inline-flex; }
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; padding: 5px 10px; border: 1px solid var(--border-2); border-radius: 8px; background: none; color: var(--text); font-size: 12px; }
 .chip.readonly { color: var(--muted); }
-.chip .label { color: var(--muted-3); font-size: 11px; }
+.chip .value { font-weight: 600; }
+.chevron { width: 16px; height: 16px; }
 .chip .value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.pop { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; width: min(420px, calc(100vw - 32px)); padding: 12px; border: 1px solid var(--border-2); border-radius: 12px; background: var(--panel); box-shadow: 0 8px 28px var(--shadow-lg); }
-.pop.up { top: auto; bottom: calc(100% + 6px); right: auto; left: 0; }
+.pop { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; width: min(340px, calc(100vw - 32px)); box-sizing: border-box; padding: 12px; border: 1px solid var(--border); border-radius: 18px; background: var(--panel); box-shadow: 0 8px 28px var(--shadow-lg); }
+.pop.up { top: auto; bottom: calc(100% + 8px); }
 .model-switch.inline { flex-direction: column; align-items: flex-start; max-width: 100%; }
 .pop.inline { position: static; width: 100%; box-sizing: border-box; margin-top: 6px; box-shadow: none; }
 /* The picker's rows sit close together and the panel can scroll, so on a touch screen each reserves
    the whole touch height rather than reaching past its edge (#654, review of #713). */
 @media (pointer: coarse) { .pop :is(button, input) { min-height: var(--composer-hit, 44px); box-sizing: border-box; } }
-.note { margin: 0 0 8px; font-size: 11px; line-height: 1.5; color: var(--muted-3); }
+.heading { display: block; margin: 0 4px 4px; color: var(--muted); font-size: 14px; font-weight: 500; }
+.note { margin: 0 4px 8px; font-size: 12px; line-height: 1.5; color: var(--muted-3); }
 .note.restart { color: var(--warn); }
 .options { display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow-y: auto; margin: 0 0 8px; padding: 0; list-style: none; }
-.option { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; width: 100%; padding: 5px 8px; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--text); font-size: 12px; text-align: left; }
+.option { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 12px; border: 0; border-radius: 12px; background: none; color: var(--text); font-size: 15px; text-align: left; }
+.option:disabled { color: var(--muted); cursor: default; }
+.about { flex: 1; min-width: 0; line-height: 1.3; }
+.name { display: block; font-weight: 600; overflow-wrap: anywhere; }
 .option:hover { background: var(--panel-2); }
-.option.on { border-color: var(--strong); }
-.option .mono { overflow-wrap: anywhere; }
-.tag { color: var(--ok); font-size: 11px; }
-.caps { color: var(--muted-3); font-size: 11px; }
+.option.on { background: var(--soft); }
+.tag { color: var(--muted); font-weight: 400; font-size: 13px; }
+.caps { display: block; color: var(--muted); font-size: 13px; }
 .row { display: flex; gap: 6px; }
 .row input { flex: 1 1 auto; min-width: 0; padding: 6px 8px; font-size: 12px; }
 .row button { flex: 0 0 auto; padding: 6px 10px; font-size: 12px; border-radius: 8px; }
 .status { display: block; margin-top: 8px; font-size: 11px; line-height: 1.5; color: var(--muted-3); }
 .status.ok { color: var(--ok); }
 .status.warn { color: var(--warn); }
-@media (max-width: 640px) { .pop { position: fixed; top: auto; bottom: 12px; left: 16px; right: 16px; width: auto; } }
+/* As specific as .pop.up: weaker, its bottom offset won and put the picker above the phone's screen. */
+@media (max-width: 640px) { .pop:not(.inline) { position: fixed; top: auto; bottom: 12px; left: 16px; right: 16px; width: auto; } }
 </style>

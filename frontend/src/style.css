@@ -147,6 +147,9 @@ label { display: block; font-size: 12px; color: var(--muted-2); margin: 0 0 6px;
                       two neighbours' hit areas meet but never overlap */
 .trailer, .message-composer, .session-bar, .term-keys, .jump-latest, .answer-controls, .conversation-find, .drawer-header { --composer-hit: 24px; }
 .message-composer, .answer-controls, .conversation-find { --composer-target: 26px; --composer-gap: 6px; --composer-min: var(--composer-target); }
+/* The redesign draws the composer's own row at 40 px with a mouse (#783); 26 px was #665's answer to
+   a row that carried its words and borders. A finger keeps the sizes below. */
+@media not (pointer: coarse) { .message-composer { --composer-target: 40px; --composer-gap: 2px; } }
 .message-composer :is(button, [data-session-account]) {
   min-width: var(--composer-min);
   min-height: var(--composer-target);
@@ -160,6 +163,11 @@ label { display: block; font-size: 12px; color: var(--muted-2); margin: 0 0 6px;
 .message-composer :is(.composer-controls, .composer-row) .model-switch { min-width: 0; flex: 0 1 auto; }
 .message-composer :is(.composer-controls, .composer-row) :is(.model-switch .chip, .auto-approve .badge, [data-session-account]) {
   min-height: var(--composer-target); box-sizing: border-box; padding-block: 0; }
+/* Flat until pointed at or open: the card is the frame. A flag that is on keeps its warning fill. */
+.message-composer :is(.composer-controls, .composer-row) :is(.composer-icon, .model-switch .chip, .auto-approve:not(.on) .badge, [data-session-account]) {
+  border-color: transparent; border-radius: 10px; background: none; color: var(--text); font-size: 15px; }
+.message-composer :is(.composer-controls, .composer-row) .auto-approve .badge { border-radius: 10px; font-size: 15px; gap: 7px; }
+.message-composer :is(.composer-controls, .composer-row) :is(.composer-icon, .model-switch button.chip, .auto-approve:not(.on) button.badge, select[data-session-account]):is(:hover:not(:disabled), [aria-expanded=true]) { background: var(--soft); }
 .message-composer :is(.composer-controls, .composer-row) .model-switch .chip { max-width: 100%; min-width: var(--composer-target); padding-inline: 8px; }
 @media (max-width: 640px) {
   /* "Auto" instead of "Auto-approve" on a phone (#648): the full words stay the accessible name

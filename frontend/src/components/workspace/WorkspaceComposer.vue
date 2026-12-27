@@ -345,7 +345,7 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
       <span :id="`suggestion-${sessionId}`" class="visually-hidden">{{ ghost ? `Suggested message: ${ghost}` : '' }}</span>
       <textarea ref="input" v-model="text" :disabled="!accepting || pending" rows="1" aria-label="Message the agent"
         :aria-describedby="ghost ? `suggestion-${sessionId}` : undefined"
-        :placeholder="ghost ? '' : phone ? 'Message the agent…' : 'Give your agent a task… / for commands · Shift+Enter for a new line'" aria-autocomplete="list" :aria-expanded="menuOpen"
+        :placeholder="ghost ? '' : phone ? 'Message the agent…' : 'Message to the agent · / for commands'" aria-autocomplete="list" :aria-expanded="menuOpen"
         :aria-controls="menuOpen ? `slash-menu-${sessionId}` : undefined"
         :aria-activedescendant="menuOpen ? `slash-${sessionId}-${menuIndex}` : undefined"
         @keydown="keydown" @input="trackCaret" @click="trackCaret" @keyup="trackCaret" @paste="pasteFiles"></textarea>
@@ -357,15 +357,16 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
           @change="addFiles($event.target.files); $event.target.value = ''">
         <ComposerIconButton v-if="attach" class="attach" data-composer-attach aria-label="Attach files" title="Attach files — or paste an image"
           :disabled="!canAttach" @click="fileInput?.click()" />
-        <VoiceInput v-if="['hub', 'browser'].includes(dictation) && accepting && !pending"
-          :key="sessionId + ':' + dictation" :mode="dictation"
-          @busy="dictating = $event" @transcript="appendSpeech" />
         <!-- The session's own controls (#579): model picker and auto approve, at the place a chat app
              keeps them, so the bar above the conversation no longer needs a second line for them. -->
         <slot name="controls" />
         <!-- No connection text here (#648): cut to "Claude · di…" on a phone it said nothing. The
              session bar's dot carries the state, and the hint under the composer says what to do. -->
         <span class="controls-gap"></span>
+        <slot name="model" />
+        <VoiceInput v-if="['hub', 'browser'].includes(dictation) && accepting && !pending"
+          :key="sessionId + ':' + dictation" :mode="dictation"
+          @busy="dictating = $event" @transcript="appendSpeech" />
         <!-- Stop and Send are marks only, at every width (#665, owner): their words made the row too
              wide for one line. Each keeps its name for a screen reader and as a tooltip. Stop is there
              only while a turn runs (#686). -->
@@ -390,7 +391,8 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
 </template>
 <style scoped>
 .workspace-composer { width: 100%; max-width: 904px; margin: 0 auto; padding: 6px 32px 10px; box-sizing: border-box; container-type: inline-size; }
-.composer-card { padding: 8px 10px 6px; border: 1px solid var(--border-2); border-radius: 18px; background: var(--panel); box-shadow: 0 6px 24px var(--shadow-sm); }
+.composer-card { padding: 12px 6px 6px; border-radius: 22px; background: var(--panel-2); }
+.composer-input { margin-inline: 14px; }
 .composer-input { position: relative; }
 /* One line, like the empty field under it: a wrapped suggestion ran over the control row. The
    full text is the title and the field's description, and accepting it puts all of it in. */
@@ -406,13 +408,13 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
   inset: calc((min(var(--composer-target), var(--composer-hit)) - var(--composer-hit)) / 2 - 1px) -1px; }
 .suggestion-accept:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-textarea { position: relative; display: block; width: 100%; min-height: 24px; max-height: 240px; resize: none; overflow-y: auto; border: 0; background: transparent; padding: 0; font: 14px/1.6 var(--ui); box-shadow: none; }
+textarea { position: relative; display: block; width: 100%; min-height: 24px; max-height: 240px; resize: none; overflow-y: auto; border: 0; background: transparent; padding: 0; font: 16px/1.5 var(--ui); box-shadow: none; }
 textarea:focus { outline: none; }
 /* One line high while empty (#665): the placeholder is cut rather than wrapped into a scrolled
    second line. */
 textarea:placeholder-shown { overflow-y: hidden; }
 textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.composer-card:focus-within { border-color: var(--accent); }
+.composer-card:has(textarea:focus-visible) { box-shadow: 0 0 0 2px var(--accent); }
 /* The margin above the row leaves room for the controls' hit areas, which on a touch screen reach
    past the drawn row and must not cover the bottom of the text field. */
 /* Never a second row (#665), at any width: the model and account chips shrink and truncate
@@ -442,7 +444,7 @@ button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
    padding and gaps, so the conversation keeps the height and the controls stay 44 px targets. */
 @media(max-width: 640px) {
   .workspace-composer { padding-block: 4px 6px; }
-  .composer-card { padding: 6px 8px; border-radius: 14px; }
+  .composer-card { padding: 8px 6px 6px; border-radius: 18px; }
 }
 /* With a finger the whole field is a 44 px target, one line high. */
 @media (pointer: coarse) {
@@ -454,7 +456,6 @@ button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
   .composer-controls:has([data-session-account]) :deep(.model-switch) { max-width: 32%; }
 }
 @container (max-width: 520px) {
-  .composer-controls :deep(.model-switch .chip .label) { display: none; }
   /* Hidden from sight only: the words stay the toggle's accessible name, and "Auto" stays on the
      chip (#665) — a bare ○ said nothing. */
   .composer-controls :deep(.auto-approve .text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

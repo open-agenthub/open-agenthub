@@ -931,12 +931,14 @@ function interruptWorkspaceAgent() {
             <div ref="chatDrawer" class="chat-drawer-slot"></div>
           </template>
           <template v-if="chatComposer" #controls>
-            <SessionModelSwitch v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
-            <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
             <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
               :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
             <button v-if="isLive && capabilities.canShell" type="button" class="shell-toggle" :aria-expanded="terminalOpened && drawerKind === 'shell'"
               data-drawer-shell @click="toggleDrawer('shell', $event.currentTarget)">›_ Shell</button>
+          </template>
+          <template v-if="chatComposer" #model>
+            <SessionModelSwitch v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
+            <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceStream>
         <WorkspaceActivity v-if="modern && !isChat" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
@@ -1009,10 +1011,12 @@ function interruptWorkspaceAgent() {
           :suggestion="canCompose && !questionMenu && agentActivity.state !== 'working' ? promptSuggestion : ''" :send="sendWorkspaceMessage" :interrupt="interruptWorkspaceAgent" @sent="onComposerSent" :load-commands="sharedToken ? undefined : loadAgentCommands"
           :attach="sharedToken ? undefined : attachWorkspaceFiles">
           <template #controls>
-            <SessionModelSwitch v-if="controlsAt === 'composer' && showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
-            <SessionAccount v-if="controlsAt === 'composer' && showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
             <AutoApproveToggle v-if="controlsAt === 'composer' && showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
               :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
+          </template>
+          <template #model>
+            <SessionModelSwitch v-if="controlsAt === 'composer' && showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
+            <SessionAccount v-if="controlsAt === 'composer' && showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceComposer>
         <div v-if="isStopped" class="session-input-state" data-session-input-state>

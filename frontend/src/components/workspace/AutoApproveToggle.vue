@@ -17,13 +17,16 @@ const props = defineProps({
   placement: { type: String, default: 'up' }
 })
 const emit = defineEmits(['toggle'])
+// The state reads from the shape and the words, not from the colour alone.
+const SHIELD = 'M9 2 3.5 4v4.5c0 3.600 2.300 6.200 5.500 7.500 3.200-1.300 5.500-3.900 5.500-7.500V4z'
+const OPEN_SHIELD = SHIELD + 'M9 5.500v3.500M9 11.700v.1'
 const confirming = ref(false)
 const root = ref(null)
 const confirmButton = ref(null)
 const warning = computed(() => autoApproveWarning(props.runAsRoot))
 const title = computed(() => props.on
   ? `Auto approve is on — tools run without asking. ${warning.value}${props.canToggle ? ' Click to turn it off.' : ''}`
-  : 'Auto approve is off — the agent asks before it uses a tool outside its allow list.')
+  : 'Asks before using a tool you have not allowed.')
 
 async function click() {
   if (!props.canToggle || props.busy) return
@@ -42,10 +45,10 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', onOutside); 
   <div v-if="canToggle || on" ref="root" class="auto-approve" :class="{ on, inline: placement === 'inline' }" data-auto-approve-state :data-on="on ? 'true' : 'false'">
     <button v-if="canToggle" type="button" class="badge" data-auto-approve-toggle :aria-pressed="on ? 'true' : 'false'"
       :aria-expanded="on ? undefined : (confirming ? 'true' : 'false')" :disabled="busy" :title="title" @click="click">
-      <span class="mark" aria-hidden="true">{{ on ? '⚠' : '○' }}</span><span class="text">{{ on ? 'Auto-approve on' : 'Auto-approve' }}</span><span class="short" aria-hidden="true">Auto</span>
+      <svg class="mark" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path :d="on ? OPEN_SHIELD : SHIELD" /></svg><span class="text">{{ on ? 'Auto-approve on' : 'Asks first' }}</span><span class="short" aria-hidden="true">{{ on ? 'Auto' : 'Asks' }}</span>
     </button>
     <span v-else class="badge" :title="title" data-auto-approve-badge>
-      <span class="mark" aria-hidden="true">⚠</span><span class="text">Auto-approve on</span><span class="short" aria-hidden="true">Auto</span>
+      <svg class="mark" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path :d="OPEN_SHIELD" /></svg><span class="text">Auto-approve on</span><span class="short" aria-hidden="true">Auto</span>
     </span>
     <div v-if="confirming" class="confirm" :class="placement" role="dialog" aria-label="Turn on auto approve" data-auto-approve-confirm>
       <strong>{{ AUTO_APPROVE_QUESTION }}</strong>
@@ -62,7 +65,7 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', onOutside); 
 .auto-approve { position: relative; display: inline-flex; flex: none; }
 .badge { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--border-2); border-radius: 8px; background: none; color: var(--muted-3); font-size: 11px; white-space: nowrap; }
 .on .badge { border-color: var(--warn); background: var(--warn-fill); color: var(--warn); font-weight: 700; }
-.mark { font-size: 11px; line-height: 1; }
+.mark { flex: none; }
 /* A narrow parent (the phone composer, the terminal key row) shows "Auto" and keeps the full words
    as the accessible name; a bare ⚠ said nothing (council S5). */
 .short { display: none; }

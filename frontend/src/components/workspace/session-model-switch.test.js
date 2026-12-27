@@ -53,6 +53,19 @@ describe('session model switch', () => {
     wrapper.unmount(); restart.unmount()
   })
 
+  it('switches with one click on a listed model, and not while a turn runs (#783)', async () => {
+    const api = client({ switchSessionModel: vi.fn().mockResolvedValue({ model: 'gpt-6-luna', mode: 'live' }) })
+    const wrapper = await opened({ session, client: api, busy: 'turn_running' })
+    const option = wrapper.get('[data-model-switch-option="gpt-6-luna"]')
+    expect(option.element.disabled).toBe(true)
+    await wrapper.setProps({ busy: '' })
+    await option.trigger('click')
+    await flushPromises()
+    expect(api.switchSessionModel).toHaveBeenCalledTimes(1)
+    expect(option.attributes('aria-pressed')).toBe('true')
+    wrapper.unmount()
+  })
+
   it('reports a refusal in words and keeps the old model', async () => {
     const refusal = Object.assign(new Error('model_refused'), { status: 422, code: 'model_refused', detail: "Model 'mock-b' is unavailable" })
     const api = client({ switchSessionModel: vi.fn().mockRejectedValue(refusal) })
