@@ -39,8 +39,10 @@ export function inboxSections({ sessions = [], decisions = [], approvals = [] } 
 }
 
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine']
-export function inboxHeadline(sessionsAsking, sessions = 0) {
+// readOnly: requests listed that only somebody else can answer. "No questions" above one was untrue.
+export function inboxHeadline(sessionsAsking, sessions = 0, readOnly = 0) {
   if (sessionsAsking === 1) return 'One agent needs an answer'
   if (sessionsAsking > 1) return `${WORDS[sessionsAsking] || sessionsAsking} agents need an answer`
+  if (readOnly) return 'No answers needed from you'
   return sessions ? 'No questions right now' : 'Give an agent a task'
 }

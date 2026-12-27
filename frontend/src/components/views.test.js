@@ -145,23 +145,72 @@ describe('HomeView', () => {
     expect(home([]).get('.headline').text()).toBe('Give an agent a task')
   })
 
-  it('folds old failures into one line and deletes them only after naming them', async () => {
-    const wrapper = home()
-    const old = wrapper.get('[data-inbox-old-failures]')
-    expect(old.text()).toContain('One older session has failed.')
-    expect(old.text()).not.toContain('Broke long ago')
-    await old.get('[data-old-failures-remove]').trigger('click')
-    expect(wrapper.emitted('remove-many')).toBeUndefined()
-    expect(old.get('[data-old-failures-confirm]').text()).toContain('Delete “Broke long ago”?')
-    await old.get('[data-old-failures-confirm-yes]').trigger('click')
-    expect(wrapper.emitted('remove-many')).toEqual([[['old']]])
+  const failed = (id, extra = {}) => ({ id, title: 'Session', phase: 'Failed', failureReason: 'Clone failed', lastActivityAt: '2026-01-02T10:00:00Z', createdAt: '2026-01-01T10:00:00Z', ...extra })
+  const homeWith = sessions => mount(HomeView, { props: { sessions, projects: [{ id: 'p1', name: 'Web shop' }] }, attachTo: document.body })
+
+  it('deletes exactly the old failures it showed, told apart by project and time (#789 review)', async () => {
+    const wrapper = homeWith([failed('a', { projectId: 'p1' }), failed('b')])
+    await wrapper.get('[data-old-failures-remove]').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-old-failures-cancel]').element)
+    expect(wrapper.findAll('[data-review]').map(li => li.attributes('data-review')).sort()).toEqual(['a', 'b'])
+    expect(wrapper.get('[data-review="a"]').text()).toContain('Web shop')
+    // A poll brings a third: it was never on screen, so nothing is deleted until it was looked at.
+    await wrapper.setProps({ sessions: [failed('a', { projectId: 'p1' }), failed('b'), failed('c')] })
+    expect(wrapper.findAll('[data-review]')).toHaveLength(2)
+    expect(wrapper.get('[data-old-failures-confirm-yes]').element.disabled).toBe(true)
+    await wrapper.get('[data-old-failures-again]').trigger('click')
+    expect(wrapper.findAll('[data-review]')).toHaveLength(3)
+    await wrapper.get('[data-old-failures-confirm-yes]').trigger('click')
+    expect(wrapper.emitted('remove-many')).toHaveLength(1)
+    expect(wrapper.emitted('remove-many')[0][0].sort()).toEqual(['a', 'b', 'c'])
+    wrapper.unmount()
   })
 
-  it('caps a list and leads to the same list in All sessions', async () => {
-    const wrapper = home(Array.from({ length: 9 }, (_, i) => ({ ...base, id: `r${i}`, title: `R${i}`, phase: 'Running', lastActivityAt: ago(i) })))
-    expect(ids(wrapper, 'running')).toHaveLength(6)
-    await wrapper.get('[data-inbox-section="running"] .more').trigger('click')
-    expect(wrapper.emitted('sessions')).toEqual([['Running']])
+  it('does not delete a session that was started again after the review', async () => {
+    const wrapper = homeWith([failed('a'), failed('b')])
+    await wrapper.get('[data-old-failures-remove]').trigger('click')
+    await wrapper.setProps({ sessions: [failed('a'), failed('b', { phase: 'Running' })] })
+    await wrapper.get('[data-old-failures-confirm-yes]').trigger('click')
+    expect(wrapper.emitted('remove-many')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('closes the question with Escape or Hide and gives the focus back', async () => {
+    const wrapper = homeWith([failed('a')])
+    const remove = wrapper.get('[data-old-failures-remove]')
+    await remove.trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-old-failures-cancel]').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('[data-old-failures-confirm]').exists()).toBe(false)
+    expect(document.activeElement).toBe(remove.element)
+    await wrapper.get('[data-old-failures-show]').trigger('click')
+    await remove.trigger('click')
+    await wrapper.get('[data-old-failures-show]').trigger('click')
+    expect(wrapper.find('[data-old-failures-confirm]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('opens a long list in place and leads to the paused ones', async () => {
+    const many = Array.from({ length: 8 }, (_, i) => ({ id: `r${i}`, title: `Run ${i}`, phase: 'Running', mode: 'Interactive' }))
+    const wrapper = homeWith([...many, { id: 'q', title: 'Resting', phase: 'Paused' }])
+    const rows = () => wrapper.findAll('[data-inbox-section="running"] [data-home-session]').length
+    expect(rows()).toBe(6)
+    await wrapper.get('[data-more="running"]').trigger('click')
+    expect(rows()).toBe(8)
+    expect(wrapper.get('[data-more="running"]').text()).toBe('Show fewer')
+    await wrapper.get('[data-inbox-paused]').trigger('click')
+    expect(wrapper.emitted('sessions')).toEqual([['Paused']])
+    wrapper.unmount()
+  })
+
+  it('says why a session failed in full, and "Requested" for one that has not started', () => {
+    const wrapper = homeWith([failed('a', { lastActivityAt: new Date().toISOString(), failureReason: 'The pod failed with a long reason' }),
+      { id: 'n', title: 'New', phase: 'Pending', mode: 'Interactive', lastActivityAt: new Date().toISOString() }])
+    expect(wrapper.get('[data-failure-reason]').text()).toBe('The pod failed with a long reason')
+    expect(wrapper.get('[data-inbox-section="running"]').text()).toContain('Requested just now')
+    wrapper.unmount()
   })
 })
 

@@ -22,11 +22,35 @@ async function open(browser, theme, width) {
   await page.getByRole('button', { name: 'Sign in' }).click()
   await page.getByRole('link', { name: 'Sign in as alice' }).click()
   await page.waitForSelector('[data-inbox-item]')
-  const layout = await page.evaluate(min => ({
-    sideways: document.scrollingElement.scrollWidth - innerWidth,
-    small: [...document.querySelectorAll('.home button, .home input')].filter(el => el.checkVisibility()).map(el => [el.textContent.trim().slice(0, 24), Math.round(el.getBoundingClientRect().height)]).filter(([, h]) => h < min)
-  }), phone ? 44 : 24)
-  check(layout.sideways <= 0 && !layout.small.length, `layout ${width} ${theme} ${JSON.stringify(layout)}`)
+  page.setDefaultTimeout(8000)
+  // Height and width, for a session called "X" as well: its name is a button of its own size.
+  const measure = async state => {
+    const layout = await page.evaluate(min => ({
+      sideways: document.scrollingElement.scrollWidth - innerWidth,
+      small: [...document.querySelectorAll('.home button, .home input')].filter(el => el.checkVisibility()).map(el => { const r = el.getBoundingClientRect(); return [el.textContent.trim().slice(0, 24), Math.round(r.width), Math.round(r.height)] }).filter(([, w, h]) => w < min || h < min)
+    }), phone ? 44 : 24)
+    check(layout.sideways <= 0 && !layout.small.length, `layout ${width} ${theme} ${state} ${JSON.stringify(layout)}`)
+  }
+  await measure('at rest')
+  await page.locator('.link.session').first().evaluate(el => { el.dataset.was = el.textContent; el.textContent = 'X' })
+  await measure('with a one-letter name')
+  await page.locator('.link.session').first().evaluate(el => { el.textContent = el.dataset.was })
+  if (phone) {
+    const reason = page.locator('[data-failure-reason]').first()
+    check(await reason.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).whiteSpace !== 'nowrap'), `the failure reason wraps ${theme}`)
+    await reason.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(OUT, `inbox-failure-${width}-${theme}.png`) })
+  }
+  await page.locator('[data-old-failures-remove]').click()
+  await measure('while asking to delete')
+  check(await page.evaluate(() => document.activeElement.hasAttribute('data-old-failures-cancel') && document.activeElement.getBoundingClientRect().bottom <= innerHeight), `Cancel has the focus and is on screen ${width} ${theme}`)
+  await page.screenshot({ path: join(OUT, `inbox-delete-${width}-${theme}.png`) })
+  await page.keyboard.press('Escape')
+  check(await page.evaluate(() => document.activeElement.hasAttribute('data-old-failures-remove')), `Escape gives the focus back ${width} ${theme}`)
+  await page.locator('[data-old-failures-show]').click()
+  await measure('with old failures open')
+  await page.locator('[data-old-failures-show]').click()
+  await page.locator('.home').evaluate(el => el.scrollTo(0, 0))
   await page.screenshot({ path: join(OUT, `inbox-${width}-${theme}.png`) })
   await page.locator('.home').evaluate(el => el.scrollTo(0, el.scrollHeight))
   await page.waitForTimeout(150)
@@ -37,9 +61,26 @@ const browser = await chromium.launch()
 const [page] = await Promise.all([['light', 1440], ['dark', 1440], ['light', 390], ['dark', 390]].map(([theme, width]) => open(browser, theme, width)))
 
 check(await page.locator('[data-inbox-section="yourTurn"]').innerText().then(t => t.includes('Research trade fairs')), 'a finished turn is under Your turn')
-check(await page.evaluate(() => document.activeElement.hasAttribute('data-needs-you')), 'the questions have the keyboard')
 const headline = () => page.locator('[data-inbox-headline]').textContent()
 check(await headline() === 'Three agents need an answer', 'headline counts the agents')
+// Real keys on real buttons: Tab to the second option of the LAST decision, then Enter. It must answer
+// that card with that option, and open nothing.
+const sent = []
+page.on('request', request => { if (request.method() === 'POST' && /\/(decisions|permissions)\//.test(request.url())) sent.push(`${new URL(request.url()).pathname} ${request.postData()}`) })
+await page.route('**/api/decisions/**', route => route.request().method() === 'POST' && holdAnswers ? route.fulfill({ status: 503, json: { error: 'held by the proof' } }) : route.continue())
+let holdAnswers = true
+const cards = page.locator('[data-inbox-item^="decision:"]'), last = cards.last(), lastId = (await last.getAttribute('data-inbox-item')).split(':')[1]
+for (const key of ['Enter', 'Space']) {
+  await last.locator('[data-inbox-option="0"]').focus()
+  await page.keyboard.press('Tab')
+  check(await page.evaluate(() => document.activeElement.dataset.inboxOption) === '1', `Tab reaches the second option (${key})`)
+  sent.length = 0
+  await page.keyboard.press(key)
+  await page.waitForTimeout(300)
+  check(sent.length === 1 && sent[0].includes(lastId) && sent[0].includes('"option":1'), `${key} answers the focused card with the focused option: ${sent}`)
+  check(new URL(page.url()).pathname === '/', `${key} opens no session`)
+}
+holdAnswers = false
 // The first press takes the keyboard focus away from the list; nothing may move under the pointer.
 const answer = page.getByRole('button', { name: 'Without voucher' })
 const before = await answer.boundingBox()
@@ -52,7 +93,6 @@ await page.waitForFunction(() => document.querySelector('[data-inbox-headline]')
 const left = api('/api/needs-you')
 check(left.decisions.length === 1 && left.approvals.length === 0, 'the backend has the answer and the approval')
 await page.locator('[data-old-failures-remove]').click()
-await page.screenshot({ path: join(OUT, 'inbox-delete-1440-light.png') })
 await page.locator('[data-old-failures-confirm-yes]').click()
 await page.locator('[data-inbox-old-failures]').waitFor({ state: 'detached' })
 check(!api('/api/sessions').some(s => ['Nightly backup check', 'Price import'].includes(s.title)), 'the old failures are gone from the backend')

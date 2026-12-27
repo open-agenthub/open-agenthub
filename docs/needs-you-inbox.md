@@ -88,3 +88,18 @@ left the adjacent text field barely wider than its padding.
 
 `DecisionBanner` shows a session's open decisions above its conversation, with the same controls.
 It is where a relay's link (`/s/<id>?decision=<id>`) lands; the linked request is outlined.
+
+## Keys and deletion after the review of #789
+
+- **The keys work only while the list itself has the focus**, and the ring shows whenever they do. A
+  handler that also saw keys from the buttons opened a session when somebody pressed Enter on an
+  answer. The selection is kept by the request's key, because every poll can reorder the list. A
+  selected card that disappears by itself leaves nothing selected: the next key was meant for it.
+- **A key within 600 ms of an answer does nothing.** A double press would otherwise answer the card
+  that moved up.
+- **Removing old failures deletes only what was on screen.** Pressing *Remove* takes a copy of the
+  list, with project and dates because titles repeat. If the live list differs by then, *Delete* is
+  off until the person has looked again.
+
+Rejected: *deleting the reviewed sessions that are still there without asking again.* A change means
+something happened to these sessions, for example that somebody started one again.
