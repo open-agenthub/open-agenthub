@@ -107,5 +107,18 @@ p.cli-menu-header { display: inline-block; margin: 0 0 6px; }
 .number { color: var(--muted-3); font-variant-numeric: tabular-nums; }
 .cli-menu-hint { margin: 8px 0 0; color: var(--muted-3); font-size: 11px; }
 .link { border: 0; background: none; padding: 0 4px; color: var(--accent); font-size: 11px; text-decoration: underline; }
-@media(max-width: 640px) { .cli-menu { width: calc(100% - 20px); } }
+/* A phone: the same sheet as a question to the person (DecisionBanner, #783), right above the composer. */
+@media (max-width: 760px) {
+  .cli-menu { width: 100%; max-width: none; max-height: 60%; overflow-y: auto; margin: 0 0 8px; padding: 14px 16px; border: 0; border-radius: 20px 20px 0 0; background: var(--ask); color: var(--strong); font-size: 14px; }
+  .cli-menu-title { color: inherit; font-size: 17px; }
+  .cli-menu-header { color: inherit; border-color: currentColor; font-size: 13px; }
+  .cli-menu-options { gap: 8px; }
+  .cli-menu-options button { min-height: 48px; align-items: center; background: var(--bg); color: var(--text); font-size: 16px; }
+  .cli-menu-options button.step { align-self: stretch; background: var(--strong); color: var(--bg); }
+  .free-text { align-items: center; background: var(--bg); } .free-text .number { padding: 0; }
+  .free-text textarea { min-height: 44px; padding-block: 9px; font-size: 16px; }
+  .option-description, .cli-menu-hint { color: inherit; font-size: 14px; }
+  .cli-menu-options button .option-description { color: var(--muted); }
+  .link { min-height: 44px; color: inherit; font-size: 14px; }
+}
 </style>

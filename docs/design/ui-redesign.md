@@ -121,12 +121,16 @@ The drawing puts the conversation first. What it needs, in this order:
    one row to save height; step 2 gives that height back while reading.
 2. **Both bars leave while reading down the conversation** and come back on scrolling up, at the end, and
    whenever something needs an answer. A bar that holds the focus or an open menu stays. The way
-   back is a button too, because not everyone scrolls.
+   back is a button too, because not everyone scrolls. Near the end they stay: the room they give
+   would by itself reach the end and bring them straight back.
 3. **With the keyboard open only the composer stays** below the conversation.
 4. **The browser sits above the chat** instead of covering it, with *Take over* and full screen.
-5. **A question is a sheet at the bottom**, over the bars, with the answers at full width.
-6. **New task starts with the text.** The kinds become one row of buttons under it; when, rules and
-   agent are one line each.
+5. **A question is a sheet at the bottom**, in the place of the composer, with the answers at full
+   width. *Later* sets it aside: a decision can wait for hours, and until then the person may want to
+   write to the agent. The CLI's own menus and approvals keep the composer below them.
+6. **New task starts with the text.** The kinds become one row of buttons under it, and what their
+   cards said becomes a line below, with the reason why one is not available. When, rules and agent
+   stay next to *Start task*, as links to their settings.
 
 Different from the drawing: ☰ instead of "‹", because it opens the navigation over the session and
 does not leave it. The view switch and ⋯ stay in the bottom bar: a phone without them could reach
@@ -175,7 +179,7 @@ JetBrains Mono as now. Text 16 px in conversation and forms, 14–15 px in lists
 3. Session: bottom bar, side panes, composer, model picker, collapsed work steps ("Worked for 4 min", from message times; "3 steps" when a transcript has none).
 4. New task, Routines.
 5. Connections.
-6. Phone: chat first, bars that hide while reading, composer above the keyboard, question sheet, session list.
+6. Phone: chat first, bars that hide while reading, composer above the keyboard, question sheet. The session list was done with phases 1 and 2.
 
 Phones keep working in every phase; phase 6 redesigns them. Each phase is proven on the real
 backend and compared with its screen at 1440 and 390 px, light and dark.

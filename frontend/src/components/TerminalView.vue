@@ -3,6 +3,7 @@ import { useProgressWarnings } from '../lib/progress-warning.js'
 import SessionIcon from './SessionIcon.vue'
 import SessionMark from './SessionMark.vue'
 import NavIcon from './NavIcon.vue'
+import { readingBars } from '../lib/reading-bars.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import TerminalPane from './TerminalPane.vue'
 import SessionWorkspace from './SessionWorkspace.vue'
@@ -185,6 +186,39 @@ const timeline = ref(null)
 // come back only once that much room exists instead of flickering in and out at the edge.
 const sessionBar = ref(null)
 const barCompact = ref(false)
+// --- A phone's bars leave while the person reads (#783, lib/reading-bars.js) ---
+const phoneQuery = window.matchMedia?.('(max-width: 760px)')
+const readingOn = ref(false)
+const bars = readingBars()
+const decisionSheet = ref(false)
+const barsNeeded = computed(() => !['chat', 'browser'].includes(view.value) || isStopped.value || decisionSheet.value || pendingPermissions.value.length > 0
+  || Boolean(cliMenu.value) || workspaceActivity.value.state === 'waiting')
+const barsHidden = computed(() => readingOn.value && !barsNeeded.value)
+const BARS = '.phone-head, .session-bar, .message-composer'
+async function onReading(event) {
+  const el = event.target
+  if (!phoneQuery?.matches || !el.matches?.('.conversation-scroll, .chat-scroll')) return
+  const next = bars.scrolled(el)
+  if (next === 'hide' && !readingOn.value) {
+    // What holds the focus or an open menu is in use.
+    const root = event.currentTarget.closest('.term-wrap')
+    if (document.activeElement?.closest?.(BARS) || root.querySelector(':is(.phone-head, .session-bar, .message-composer) [aria-expanded="true"]')) return
+    readingOn.value = true
+  } else if (next === 'show' && barsHidden.value) {
+    // The bars take their room from the bottom, so the last line would slip behind them.
+    const left = el.scrollHeight - el.scrollTop - el.clientHeight
+    readingOn.value = false
+    if (left < 48) { await nextTick(); el.scrollTop = el.scrollHeight - el.clientHeight - left }
+  } else if (next === 'show') readingOn.value = false
+}
+async function showBars() {
+  const root = sessionBar.value?.closest('.term-wrap')
+  readingOn.value = false
+  bars.reset()
+  await nextTick()
+  ;(root?.querySelector('.message-composer textarea') || root?.querySelector('[data-phone-head] button, [data-session-bar] button'))?.focus()
+}
+watch([() => props.session.id, view], () => { readingOn.value = false; bars.reset() })
 let compactUntil = 0
 let barObserver = null
 function measureBar() {
@@ -859,7 +893,7 @@ function interruptWorkspaceAgent() {
 }
 </script>
 <template>
-  <div class="term-wrap">
+  <div class="term-wrap" :class="{ 'bars-hidden': barsHidden, 'sheet-open': decisionSheet }" :data-shown-view="view">
     <!-- A phone's own row for the session's name (#783). In the bar below it shared one row with five
          views, ⚠ and ⋯, and with all of them it was down to one letter. -->
     <header class="phone-head" data-phone-head>
@@ -967,7 +1001,7 @@ function interruptWorkspaceAgent() {
       </div>
     </div>
     <SecretRequestBanner v-if="capabilities.canManage && !sharedToken" :session-id="session.id" />
-    <DecisionBanner v-if="!sharedToken" :session-id="session.id" />
+    <DecisionBanner v-if="!sharedToken" :session-id="session.id" @sheet="decisionSheet = $event" />
     <SessionWorkspace ref="workspace" :session="session" :can-write="capabilities.canWrite" :shared-token="sharedToken"
       :initial-view="initialView" :working="turnRunning" @view-change="onViewChange" @stop="stopFromBrowser">
       <template #terminal>
@@ -994,7 +1028,8 @@ function interruptWorkspaceAgent() {
             :session="session" kind="shell" :active="shellActive" @status="statuses.shell = $event" />
         </div>
       </template>
-      <div class="terminal-stack">
+      <div class="terminal-stack" @scroll.capture.passive="onReading">
+        <button v-if="barsHidden" type="button" class="show-bars" :aria-label="canCompose || canTask ? 'Write a message' : 'Show the controls'" data-show-bars @click="showBars"><NavIcon :name="canCompose || canTask ? 'chat' : 'up'" /></button>
         <ConversationTimeline v-if="!isChat" ref="timeline" @find-covered="find()" :key="session.id" :session-id="session.id" :shared-token="sharedToken" :items="transcriptItems" :loading="transcriptBusy" :starting="conversationStarting"
           :error="transcriptError" :source="conversation?.source" :can-quote="canCompose" :inviting="canTask"
           :start-index="conversation?.source === 'native' ? conversation.offset : 0" :has-earlier="conversation?.offset > 0" @load-earlier="loadEarlier" :pending="pendingItems" @retry="loadTranscript" @quote="composer?.quote($event)" @dismiss-pending="dismissPending" @send-pending="sendPendingNow"
@@ -1278,7 +1313,8 @@ function interruptWorkspaceAgent() {
 .conn.down { color: var(--danger); }
 /* Healthy or idle takes no room, but stays a live region so a lost connection is announced. */
 .conn.ok, .conn.none { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.phone-head { display: none; flex: none; align-items: center; gap: 10px; min-height: 48px; padding: 2px 8px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.show-bars { display: none; }
+.phone-head { display: none; flex: none; align-items: center; gap: 10px; box-sizing: border-box; height: 48px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--bg); }
 .nav-toggle { display: flex; flex: 1; min-width: 0; min-height: 44px; padding: 0 8px; gap: 10px; align-items: center; border: none; border-radius: 10px; background: none; color: var(--muted); font-size: 16px; }
 .nav-toggle:hover, .nav-toggle[aria-expanded='true'] { background: var(--panel-2); color: var(--text); }
 .nav-icon, .nav-conn { flex: none; }
@@ -1435,7 +1471,7 @@ function interruptWorkspaceAgent() {
 .watching { flex: none; margin: 0; padding: 10px 24px 12px; color: var(--muted); font-size: 15px; }
 .terminal-stack .said-below { position: absolute; padding: 0; border: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .session-input-state { flex: none; min-width: 0; }
-.terminal-stack { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; container: chat / inline-size; }
+.terminal-stack { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; container: chat / inline-size; }
 .terminal-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); }
 .terminal-tabs { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px; }
 .terminal-tabs > button[data-terminal-tab] { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--text); font-size: 15px; font-weight: 600; }
@@ -1447,13 +1483,29 @@ function interruptWorkspaceAgent() {
 /* The app's sidebar is hidden on a phone (App.vue, same breakpoint), so the bar brings back the
    way to it and says which session this is. */
 @media (max-width: 760px) {
-  .phone-head { display: flex; }
+  .phone-head { display: flex; transition: margin-top .15s, visibility .15s; }
+  .bars-hidden .phone-head { margin-top: -48px; visibility: hidden; }
+  .bars-hidden :is(.session-bar, .terminal-stack :deep(.message-composer)) { display: none; }
+  .bars-hidden .show-bars { position: absolute; z-index: 3; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); display: grid; place-items: center; width: 52px; height: 52px; padding: 0;
+    border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); box-shadow: 0 4px 16px var(--shadow-md); }
+  /* A question's sheet has its own field and stands where the composer was; "Later" brings that back. */
+  .sheet-open .terminal-stack :deep(.message-composer) { display: none; }
+  .term-keys, .session-bar { order: 2; }
+  .approvals { border: 0; border-radius: 20px 20px 0 0; background: var(--ask); }
+  .perm.approval { padding: 14px 16px; border: 0; background: none; }
+  .perm.approval strong { font-size: 16px; }
+  .perm.approval .perm-summary { min-height: 44px; color: inherit; font-size: 14px; }
   .bar-title { display: none; }
   /* The icons alone: four words and the title do not share a phone's row. */
   .tab-text { display: none; }
   /* The ☰ button shows a lost connection in place of the session's mark; the live region stays. A
      share link has no such button and keeps the icon. */
   .bar-title:not(.link) ~ .conn { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+/* Half a phone is left while the keyboard is open: the conversation and the composer get it. The
+   bars return with the keyboard's own close button; one that holds the focus never goes. */
+@media (max-width: 760px) {
+  :global(:root[data-keyboard-open] .term-wrap:not([data-shown-view='terminal']):has(.message-composer :focus) :is(.phone-head, .session-bar)) { display: none; }
 }
 /* A touch screen has no keyboard of its own for these. */
 @media (pointer: coarse) { .term-keys { display: flex; } }

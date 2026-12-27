@@ -15,9 +15,11 @@ const props = defineProps({
   sharedToken: { type: String, default: null },
   standalone: { type: Boolean, default: false },
   // A turn runs: the person can stop the agent before using the browser themselves.
-  working: { type: Boolean, default: false }
+  working: { type: Boolean, default: false },
+  // On a phone the picture stands above the chat, or covers it (SessionWorkspace).
+  covers: { type: Boolean, default: false }
 })
-const emit = defineEmits(['popout-change', 'stop'])
+const emit = defineEmits(['popout-change', 'stop', 'cover'])
 const host = ref(null)
 const poppedOut = ref(false)
 let popout
@@ -272,7 +274,8 @@ onBeforeUnmount(() => {
       <span v-else-if="connectionState !== 'connected' || phase !== 'Running'" class="browser-state">{{ statusLabel }}</span>
       <span class="strip-gap"></span>
       <button v-if="canWrite && working && !standalone && !poppedOut" type="button" data-browser-stop aria-label="Stop the agent" title="Stop the agent — ends its current turn" @click="emit('stop')">Stop<span class="long">&nbsp;the agent</span></button>
-      <button v-if="!standalone && !poppedOut" type="button" @click="popOut()">Pop out</button>
+      <button v-if="!standalone && !poppedOut" type="button" class="cover" data-browser-cover @click="emit('cover', !covers)">{{ covers ? 'Show chat' : 'Full screen' }}</button>
+      <button v-if="!standalone && !poppedOut" type="button" class="pop-out" @click="popOut()">Pop out</button>
     </div>
     <div v-show="!poppedOut" ref="host" class="browser-canvas" data-browser-canvas @keydown.capture="keypad"></div>
     <BrowserDialog v-if="canWrite && !poppedOut && phase === 'Running' && connectionState === 'connected'"
@@ -295,7 +298,7 @@ onBeforeUnmount(() => {
 .browser-strip button { flex: none; min-height: 36px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--bg); color: var(--text); font-size: 14px; font-weight: 600; }
 .browser-mark { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .strip-gap { flex: 1; }
-.short { display: none; }
+.short, .browser-strip .cover { display: none; }
 /* Narrow, who shares the browser and whether it is connected were both cut to a few letters: the short
    words, and the state on a line of its own while there is one. */
 @container (max-width: 640px) {
@@ -303,6 +306,12 @@ onBeforeUnmount(() => {
   .browser-strip { flex-wrap: wrap; gap: 0 8px; }
   .browser-strip .browser-state { order: 3; flex: 0 0 100%; padding-bottom: 6px; font-size: 14px; }
   .browser-pane:has(.browser-state) { --strip: 76px; }
+}
+/* Above the chat on a phone: this button in the place of Pop out, which there only opens a tab. */
+@media (max-width: 640px) {
+  .browser-strip .cover { display: block; }
+  .browser-strip .pop-out { display: none; }
+  .browser-pane { border-radius: 0; }
 }
 @media (pointer: coarse) { .browser-strip button { min-height: 44px; } }
 .browser-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

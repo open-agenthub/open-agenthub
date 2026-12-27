@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import { trapKeydown } from './focus-trap.js'
-import { keyboardInset } from './viewport-keyboard.js'
+import { keyboardInset, keyboardWatcher } from './viewport-keyboard.js'
 
 function panel() {
   document.body.innerHTML = '<div id="p"><button id="a">A</button><input id="b"><button id="c" disabled>C</button><button id="d">D</button></div><button id="out">out</button>'
@@ -49,6 +49,21 @@ describe('popover focus trap', () => {
     expect(trapKeydown(esc, panel(), close)).toBe(true)
     expect(close).toHaveBeenCalled()
     expect(esc.stopPropagation).toHaveBeenCalled()
+  })
+})
+
+describe('open keyboard', () => {
+  const field = { matches: () => true }, win = (innerHeight, more = {}) => ({ innerWidth: 390, innerHeight, visualViewport: { height: innerHeight }, document: { activeElement: field }, ...more })
+  it('is seen whether it shrinks the page or lies over it', () => {
+    const page = keyboardWatcher(), over = keyboardWatcher()
+    expect([page(win(844)), page(win(500)), page(win(844))]).toEqual([false, true, false])
+    expect([over(win(844)), over(win(844, { visualViewport: { height: 500 } }))]).toEqual([false, true])
+  })
+  it('is not a browser bar, a turned phone or a small window without a field', () => {
+    const open = keyboardWatcher()
+    expect([open(win(844)), open(win(760)), open(win(390, { innerWidth: 844 }))]).toEqual([false, false, false])
+    const small = keyboardWatcher(); small(win(844))
+    expect(small(win(500, { document: { activeElement: null } }))).toBe(false)
   })
 })
 

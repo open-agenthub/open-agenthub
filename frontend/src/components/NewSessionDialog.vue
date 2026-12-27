@@ -1,6 +1,7 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
 import { browserZone } from '../lib/schedule.js'
+import TaskKinds from './TaskKinds.vue'
 import RoutineFields from './RoutineFields.vue'
 import { config } from '../auth.js'
 import { EXAMPLES, KINDS, ruleConflicts, rulesFor, rulesPrompt, scheduleWords, systemPromptError, titleFrom, withRules } from '../lib/new-task.js'
@@ -107,6 +108,7 @@ const browserReady = computed(() => config.browserEnabled !== false)
 const kind = ref(browserReady.value && props.initialMode !== 'Scheduled' ? 'browser' : 'research')
 const kindBlocked = key => key !== 'browser' ? '' : !browserReady.value ? 'The browser is switched off on this instance.'
   : needsSchedule.value ? 'A routine has no browser. Use Research for pages that need no sign-in.' : ''
+const kindChoices = computed(() => KINDS.map(k => ({ ...k, blocked: kindBlocked(k.key) })))
 const routineBlocked = computed(() => kind.value === 'browser' ? 'Not for browser work: a routine has no browser. Use Research for pages that need no sign-in.' : '')
 const rules = computed(() => rulesFor(kind.value))
 // Per kind: the first rule means something else for code, and unticking "sends" in Research had
@@ -320,11 +322,7 @@ async function submit() {
   <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || $emit('close')">
     <div :class="embedded ? 'embed-inner' : 'modal'" class="new-task" ref="page">
       <h1 class="form-title">What should get done?</h1>
-      <div class="kinds" role="group" aria-label="Kind of work">
-        <button v-for="k in KINDS" :key="k.key" type="button" class="kind" :class="{ on: kind === k.key }" :aria-pressed="kind === k.key ? 'true' : 'false'"
-          :data-kind="k.key" :disabled="!!kindBlocked(k.key) && kind !== k.key" @click="kind = k.key">
-          <strong>{{ k.name }}</strong><span>{{ kindBlocked(k.key) || k.info }}</span></button>
-      </div>
+      <TaskKinds v-if="!narrow" v-model="kind" :kinds="kindChoices" />
       <div class="columns">
         <div class="left">
           <div class="task-card">
@@ -334,6 +332,7 @@ async function submit() {
             <textarea id="new-task-text" ref="taskBox" v-model="form.prompt" class="task" data-new-task @input="replaced = ''"
               :placeholder="needsPrompt ? 'What should the agent do?' : 'What should the agent do? Leave it empty to start and write in the chat.'"></textarea>
           </div>
+          <TaskKinds v-if="narrow" v-model="kind" :kinds="kindChoices" compact />
         <!-- A picked repository stays in sight when the kind changes: it is still sent. -->
           <div v-show="kind === 'code' || repos.length" class="card sect" data-new-repositories>
           <label>Repositories <span class="dim">— optional, pick one or more</span></label>
@@ -508,12 +507,6 @@ async function submit() {
 .modal { width: 1100px; }
 .embed-inner { max-width: 1100px; margin: 0 auto; }
 .form-title { margin: 12px 0 28px; font-size: clamp(30px, 4vw, 46px); font-weight: 600; line-height: 1.1; }
-.kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 28px; }
-.kind { display: flex; flex-direction: column; gap: 3px; min-height: 76px; padding: 12px 18px; border: 2px solid var(--border); border-radius: 16px; background: none; color: var(--text); text-align: left; white-space: normal; }
-.kind strong { font-size: 18px; font-weight: 600; } .kind span { color: var(--muted); font-size: 15px; font-weight: 400; }
-.kind:hover:not(:disabled) { border-color: var(--accent); }
-.kind.on { border-color: var(--accent); background: var(--soft); }
-.kind:disabled { opacity: 1; border-style: dashed; cursor: not-allowed; } .kind:disabled strong { color: var(--muted); }
 .columns { display: flex; flex-wrap: wrap; gap: 28px 40px; align-items: flex-start; }
 .left { flex: 3 1 440px; min-width: 0; } .right { flex: 2 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 22px; }
 .task-card { padding: 22px; border-radius: 20px; background: var(--panel-2); }
@@ -591,6 +584,10 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   .summary button { min-width: 0; padding-inline: 4px; font-size: 13px; line-height: 1.25; }
 }
 @media (max-width: 760px) {
+  /* The text first and large: it is all most tasks need. */
+  .form-title { margin: 0 0 16px; font-size: 28px; }
+  .task-card { padding: 16px; } .task { min-height: 240px; }
+  .examples { margin-top: 14px; }
   .grid3 { grid-template-columns: 1fr; }
 }
 </style>
