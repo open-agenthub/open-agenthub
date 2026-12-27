@@ -546,13 +546,7 @@ public sealed class TelegramUpdateService : BackgroundService
         }
         catch (DecisionRefusedException refused)
         {
-            return refused.Code switch
-            {
-                "decision_closed" => "This request was already answered, withdrawn or expired.",
-                "decision_not_allowed" or "not_found" => "Your account cannot decide for this session.",
-                "option_required" => "Please choose one of the buttons.",
-                _ => $"The answer was not accepted ({refused.Code})."
-            };
+            return DecisionRelayText.Refused(refused.Code);
         }
     }
 

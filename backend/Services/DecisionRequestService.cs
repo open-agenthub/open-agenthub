@@ -105,8 +105,10 @@ public sealed class DecisionRequestService(
             Owner = session.Owner,
             Question = question,
             Options = options,
+            // On unless the agent turned it off: options cover what the agent thought of, and a person
+            // whose answer is not among them could otherwise only pick a wrong one or not answer (#795).
             // Without options a typed answer is the only possible one.
-            AllowText = options.Count == 0 || body.AllowText == true,
+            AllowText = options.Count == 0 || body.AllowText != false,
             Context = Paragraphs(body.Context, MaxContext),
             Urgency = urgency,
             DeadlineAt = body.DeadlineMinutes is { } minutes ? now.AddMinutes(minutes) : null,
@@ -166,7 +168,10 @@ public sealed class DecisionRequestService(
         else
         {
             if (!request.AllowText) throw new DecisionRefusedException(400, "option_required");
-            var text = Paragraphs(answer.Text, MaxText) ?? throw new DecisionRefusedException(400, "answer_required");
+            // Refused rather than cut: the agent would act on half of what the person wrote, and
+            // nobody would notice.
+            var text = Paragraphs(answer.Text, int.MaxValue) ?? throw new DecisionRefusedException(400, "answer_required");
+            if (text.Length > MaxText) throw new DecisionRefusedException(400, "answer_too_long");
             resolution = new DecisionResolution(DecisionRequest.Answered, text, null, principal, via);
         }
 
@@ -297,7 +302,8 @@ public sealed class DecisionRequestService(
         // its plain replies into the terminal on "question", stay out of it; the notifiers without
         // an observer (Signal, the n8n webhook) still tell the owner, with a link to answer.
         var link = _origin is null ? "the web app" : $"{_origin}/s/{Uri.EscapeDataString(session.Id)}?decision={request.Id}";
-        var options = request.Options.Count == 0 ? "" : $" Options: {string.Join(" | ", request.Options)}.";
+        var options = request.Options.Count == 0 ? ""
+            : $" Options: {string.Join(" | ", request.Options)}{(request.AllowText ? ", or your own words" : "")}.";
         await Task.WhenAll(notifiers.Select(n => n.NotifyAsync(session, EventType,
             $"The agent asks for a decision: {request.Question}{options} Answer in {link}", ct)));
     }

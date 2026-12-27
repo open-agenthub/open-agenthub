@@ -14,6 +14,24 @@ opens a request and waits for the answer; `decision_wait {id, waitMinutes?}` wai
 `decision_cancel {id}` withdraws it. The answer comes back as the option's text and index, or the
 typed text, with who answered and where (`web`, a relay's name).
 
+**A typed answer is accepted beside the options by default** (#795); `allowText: false` turns it off for
+one request, for a gate where nothing but the listed options makes sense. The options are what the
+agent thought of. A person who wanted something else could otherwise only pick a wrong option or leave
+the agent waiting. A typed answer comes back with `freeText: true`, the question, and the note "The
+person answered in their own words: …", and without `option`.
+
+- *Rejected: only leaving out `option`.* An agent that expects one of its options then compares the
+  text with them and takes the nearest one as the decision.
+- *Rejected: a second field named `allowFreeText`.* `allowText` has been in the tool, the API and the
+  table since #613. Two names for one switch would need a rule for when they disagree. Only its default
+  changed: an agent runtime from before the change sends nothing and gets the new default too, and an
+  explicit `false` still means what it did.
+- A typed answer over 4000 characters is refused (`answer_too_long`), not cut. The agent would act on
+  half of what the person wrote.
+- In the web app both surfaces, the inbox and the session banner, use `DecisionAnswer.vue`, so options,
+  field, keys and limit cannot drift apart. The number keys keep choosing options; `t` or Tab reaches
+  the field and Escape leaves it.
+
 - *Rejected: the hub's remote MCP server (`/mcp`, personal token).* Its caller is a person's
   token, not a session, so there is nothing to attach the question to, nobody whose collaborators
   may answer, and no session to show as waiting. The per-session server is in every runtime —
@@ -65,7 +83,8 @@ registering one more observer, without touching the flow.
 Telegram and Slack post a request with its options as buttons (`TelegramDecisionRelay`,
 `SlackDecisionRelay`). Each goes to the same place as a tool approval: the session's conversation
 when it still is the owner's linked chat, otherwise the owner's direct messages. A typed answer is
-a reply to the Telegram message, or the "Type an answer…" button in Slack, which opens a modal.
+a reply to the Telegram message; in Slack it is a reply in the prompt's thread, or the "Answer in your
+own words…" button, which opens a modal.
 Every copy is recorded on the request (`relay_prompts`). When the request closes anywhere — an
 answer in the web app, a button in the other relay, the deadline, the agent withdrawing it — each
 copy is edited to say how, and its buttons go.
@@ -88,9 +107,17 @@ copy is edited to say how, and its buttons go.
   second time and point the chat's plain replies at the agent's terminal, where the agent is
   not reading while it waits in its tool call. Signal has no buttons. It posts the request like
   a question with the link to answer in the web app. The n8n webhook receives `decision`.
-- *Rejected: plain replies in the session thread as answers.* Those already go to the agent's
-  terminal; making them mean "answer" while a request is open would make the same message mean
-  two things depending on timing. A reply to the prompt itself, or the modal, is unambiguous.
+- **A plain reply in the Slack session thread answers the open request** (#795). #613 rejected this,
+  because the same message then means an answer or terminal input depending on timing. In use the
+  rejection was worse: Slack has no reply to one message of a thread, so people replied under the
+  prompt, and the text went into the terminal of an agent that was waiting in its tool call and not
+  reading. The prompt now says that a reply answers it, and once it is closed it says what was
+  answered. The reply is an answer only while exactly one request in that thread takes text. With
+  several open, nothing is guessed: the sender is told privately that the message was not sent and to
+  use the button. With `allowText: false` the reply goes to the agent as before. The sender check is the
+  one for buttons (`SlackSenderGate`). Files are not answers and take their usual way.
+- *Still rejected for Telegram: plain messages as answers.* Telegram has a real reply to a message, so
+  a message that is not one stays input for the agent.
 
 ### Adding a relay (Teams, #99)
 

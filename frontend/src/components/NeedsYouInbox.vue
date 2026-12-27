@@ -7,6 +7,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
 import { age, deadlineLabel, inboxItems, inboxKey } from '../lib/needs-you.js'
 import { permissionTitle } from '../lib/permissions.js'
+import DecisionAnswer from './DecisionAnswer.vue'
 
 const props = defineProps({
   sessions: { type: Array, default: () => [] },
@@ -19,7 +20,7 @@ const answered = ref(new Set())
 const items = computed(() => inboxItems({ sessions: props.sessions, ...props.needsYou })
   .filter(item => !answered.value.has(item.key)))
 const selected = ref(0)
-const texts = ref({})
+const answers = new Map()
 const busy = ref('')
 const errors = ref({})
 const now = ref(Date.now())
@@ -49,21 +50,19 @@ async function act(item, run) {
   }
 }
 
-const chooseOption = (item, option) => act(item, () => api.answerDecision(item.id, { option }))
-function sendText(item) {
-  const text = (texts.value[item.key] || '').trim()
-  if (!text) return
-  return act(item, () => api.answerDecision(item.id, { text }))
-}
+const answerDecision = (item, body) => act(item, () => api.answerDecision(item.id, body))
 const decideApproval = (item, decision) => act(item, () => api.decidePermission(item.sessionId, item.id, decision))
 
-function focusText(item) {
-  nextTick(() => root.value?.querySelector(`[data-inbox-text="${item.key}"]`)?.focus())
+function keepAnswer(key, component) {
+  if (component) answers.set(key, component)
+  else answers.delete(key)
 }
 
 function onKey(event) {
   // Typing an answer must not trigger the shortcuts.
   if (event.target?.closest?.('input, textarea')) return
+  // Enter on a focused button presses that button; as "open" it left the page instead of answering.
+  if (event.key === 'Enter' && event.target?.closest?.('button')) return
   const item = items.value[selected.value]
   const action = inboxKey(event, item)
   if (!action) return
@@ -73,8 +72,8 @@ function onKey(event) {
     nextTick(() => root.value?.querySelector('[data-inbox-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }))
   } else if (action.open) emit('select', item.sessionId)
   else if (action.approval) decideApproval(item, action.approval)
-  else if (action.option !== undefined) chooseOption(item, action.option)
-  else if (action.text) focusText(item)
+  else if (action.option !== undefined) answerDecision(item, { option: action.option })
+  else if (action.text) answers.get(item.key)?.focusText()
 }
 
 const kindLabel = { decision: 'Decision', approval: 'Approval', question: 'Question', failure: 'Failed', waiting: 'Waiting' }
@@ -107,15 +106,9 @@ onBeforeUnmount(() => clearInterval(clock))
           <div class="question" data-inbox-question>{{ item.question }}</div>
           <div v-if="item.context" class="context">{{ item.context }}</div>
           <div v-if="item.deadlineAt" class="deadline">{{ deadlineLabel(item.deadlineAt, now) }}</div>
-          <div v-if="item.canAnswer" class="actions answer-controls">
-            <button v-for="(option, n) in item.options" :key="n" type="button" :class="{ primary: n === 0 }" :disabled="busy === item.key"
-              :data-inbox-option="n" @click.stop="chooseOption(item, n)"><kbd v-if="n < 9">{{ n + 1 }}</kbd>{{ option }}</button>
-            <form v-if="item.allowText" class="text" @submit.prevent="sendText(item)">
-              <input v-model="texts[item.key]" :data-inbox-text="item.key" :disabled="busy === item.key"
-                :placeholder="item.options.length ? 'Or type an answer…' : 'Type your answer…'" aria-label="Your answer" />
-              <button type="submit" :class="{ primary: !item.options.length }" :disabled="busy === item.key || !(texts[item.key] || '').trim()">Send</button>
-            </form>
-          </div>
+          <DecisionAnswer v-if="item.canAnswer" :ref="component => keepAnswer(item.key, component)" :options="item.options"
+            :allow-text="item.allowText" :busy="busy === item.key" shortcuts @focusin="selected = index"
+            @answer="body => answerDecision(item, body)" @leave="root?.focus({ preventScroll: true })" />
           <div v-else class="view-only">You can see this request; the owner or a collaborator answers it.</div>
         </template>
 
@@ -139,7 +132,7 @@ onBeforeUnmount(() => clearInterval(clock))
         </template>
         <p v-if="errors[item.key]" class="err" role="alert">{{ errors[item.key] }}</p>
       </article>
-      <div class="hint" aria-hidden="true">j/k move · 1–9 choose · t type · a allow · A always · d deny · o open</div>
+      <div class="hint" aria-hidden="true">j/k move · 1–9 choose · t own words · a allow · A always · d deny · o open</div>
     </template>
     <template v-else>
       <div class="head calm"><span class="dot calm"></span>NOTHING NEEDS YOU</div>

@@ -52,8 +52,9 @@ answering it here in the meantime gets 409 and the item is dropped with a note.
 ## Keyboard and phone
 
 The list takes focus on Home: `j`/`k` (or the arrow keys) move, `1`–`9` choose a decision's
-option, `t` focuses its text field, `a` allows, `A` always allows, `d` denies, `o`/Enter opens the
-session. Shortcuts are ignored while typing. The inbox and banner share the control tokens from #667.
+option, `t` focuses its own-words field (Escape leaves it), `a` allows, `A` always allows, `d`
+denies, `o`/Enter opens the session. On a focused button Enter presses that button, and the number
+keys mean the request the button belongs to. Shortcuts are ignored while typing. The inbox and banner share the control tokens from #667.
 With a mouse, single-line controls are 26 px high. A coarse pointer gets the full 44 px
 hit area in the layout because extending into the gap risks overlap when options wrap.
 A width breakpoint alone missed tablets and enlarged narrow mouse windows. On touch screens

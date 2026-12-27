@@ -12,8 +12,9 @@ namespace AgentHub.Api.Ee.Slack;
 
 /// <summary>
 /// Posts a decision request (docs/decision-requests.md) into the session's Slack thread, or the
-/// owner's DM, with one button per option and, when typed answers are allowed, a "Type an answer"
-/// button that opens a modal. <see cref="SlackSocketModeService"/> takes clicks and the modal to
+/// owner's DM, with one button per option and, when typed answers are allowed, a button that
+/// opens a modal for one; a reply in the prompt's thread is a typed answer too.
+/// <see cref="SlackSocketModeService"/> takes clicks, the modal and replies to
 /// <see cref="DecisionRequestService"/>, the same path as the web app. Once the request is closed
 /// anywhere, the message says how and its buttons go.
 /// </summary>
@@ -23,6 +24,8 @@ public sealed class SlackDecisionRelay(SlackOptions opts, IEnterpriseLicense lic
 {
     public const string Platform = "slack";
     public const string TextModalCallback = "decision_text";
+    public const string TextButton = "Answer in your own words…";
+    public const string ReplyHint = "_Reply in this thread to answer in your own words._";
 
     public async Task OpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct = default)
     {
@@ -62,6 +65,7 @@ public sealed class SlackDecisionRelay(SlackOptions opts, IEnterpriseLicense lic
         var text = $":grey_question: *{(DecisionRelayText.Urgency(r) == "" ? "" : "Urgent — ")}Decision needed* "
             + $"{(string.IsNullOrWhiteSpace(title) ? "" : $"· _{Escape(title)}_")}\n*{Escape(r.Question)}*";
         if (DecisionRelayText.Context(r) is { } context) text += "\n" + Escape(context);
+        if (DecisionRelayText.Hint(r, ReplyHint) is { } hint) text += "\n" + hint;
         var buttons = r.Options.Select((option, i) => (object)new
         {
             type = "button", text = new { type = "plain_text", text = Label(option) },
@@ -70,7 +74,7 @@ public sealed class SlackDecisionRelay(SlackOptions opts, IEnterpriseLicense lic
         if (r.AllowText)
             buttons.Add(new
             {
-                type = "button", text = new { type = "plain_text", text = "Type an answer…" },
+                type = "button", text = new { type = "plain_text", text = TextButton },
                 action_id = DecisionAction.Text(r.Id), value = r.Id
             });
         return
@@ -80,7 +84,7 @@ public sealed class SlackDecisionRelay(SlackOptions opts, IEnterpriseLicense lic
         ];
     }
 
-    /// <summary>The modal a "Type an answer…" click opens; the request id travels as private_metadata.</summary>
+    /// <summary>The modal the "own words" button opens; the request id travels as private_metadata.</summary>
     public static object TextModal(DecisionRequest r) => new
     {
         type = "modal",

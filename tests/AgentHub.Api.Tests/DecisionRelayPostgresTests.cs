@@ -148,6 +148,66 @@ public class DecisionRelayPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task ASlackThreadReplyAnswersTheOpenRequest_AndOnlyFromSomeoneWhoMay()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "vic", ShareRole.Viewer);
+        await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "bob", ShareRole.Collaborator);
+        var request = await rig.AskAsync(Deploy with { AllowText = null });
+        Assert.Contains(SlackDecisionRelay.ReplyHint, Assert.Single(rig.Slack.Posts, p => p.Method == "chat.postMessage").Body);
+
+        await rig.SlackReplyAsync("U_VIC", "yes, go");
+        await rig.SlackReplyAsync("U_MALLORY", "yes, go");
+        Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(request.Id))!.Status);
+
+        await rig.SlackReplyAsync("U_BOB", "Only if load &lt; 50% &amp; Kim agrees");
+        var closed = (await rig.Requests.GetAsync(request.Id))!;
+        Assert.Equal(("Only if load < 50% & Kim agrees", null, "bob", "slack"),
+            (closed.Answer, closed.AnswerOption, closed.AnsweredBy, closed.AnsweredVia));
+        Assert.Contains(rig.Telegram.Calls, c => c.Method == "editMessageText"
+            && c.Text.Contains("Answered in their own words: Only if load < 50% & Kim agrees — by bob via Slack"));
+        Assert.Empty(rig.Pods.Confirmed);
+
+        // Nothing is open any more: the thread talks to the agent again.
+        await rig.SlackReplyAsync("U_BOB", "thanks");
+        Assert.NotEmpty(rig.Pods.Confirmed);
+    }
+
+    [PostgreSqlFact]
+    public async Task ASlackThreadReplyIsNotGuessed_WhenSeveralAreOpen_OrTheAgentWantsAnOption()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var gate = await rig.AskAsync(Deploy with { AllowText = false });
+        Assert.DoesNotContain(rig.Slack.Posts, p => p.Body.Contains($"dec:text:{gate.Id}") || p.Body.Contains(SlackDecisionRelay.ReplyHint));
+        await rig.SlackReplyAsync("U_ALICE", "how is it going?");
+        Assert.Single(rig.Pods.Confirmed);
+
+        var first = await rig.AskAsync(new("Which region?", ["eu", "us"], null, null, null, null));
+        var second = await rig.AskAsync(new("Which size?", ["s", "m"], null, null, null, null));
+        await rig.SlackReplyAsync("U_ALICE", "the bigger one");
+        Assert.Contains("2 decisions are open", Assert.Single(rig.Slack.Ephemerals).Text);
+        foreach (var id in new[] { gate.Id, first.Id, second.Id })
+            Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(id))!.Status);
+        Assert.Single(rig.Pods.Confirmed);
+    }
+
+    [PostgreSqlFact]
+    public async Task AReplyUnderAPromptOfItsOwnAnswersThatPrompt()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var request = await rig.AskAsync(Deploy);
+        // As when the session has no thread and the prompt went to the owner's direct messages.
+        await rig.Requests.AddPromptAsync(request.Id, new DecisionPrompt("slack", "D0ALICE", "1700000500.000001"));
+
+        await rig.SlackReplyAsync("U_MALLORY", "no", "D0ALICE", "1700000500.000001");
+        Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(request.Id))!.Status);
+        await rig.SlackReplyAsync("U_ALICE", "Tomorrow at nine", "D0ALICE", "1700000500.000001");
+        Assert.Equal(("Tomorrow at nine", "alice"), ((await rig.Requests.GetAsync(request.Id))!.Answer, (await rig.Requests.GetAsync(request.Id))!.AnsweredBy));
+        await rig.SlackReplyAsync("U_ALICE", "or ten", "D0ALICE", "1700000500.000001");
+        Assert.Contains("already answered", rig.Slack.Ephemerals[^1].Text);
+    }
+
+    [PostgreSqlFact]
     public async Task AnAnswerInTheWebApp_ClosesEveryRelayCopy_AndALateClickIsTold()
     {
         await using var rig = await Rig.CreateAsync();
@@ -295,6 +355,12 @@ public class DecisionRelayPostgresTests
                 container = new { type = "message", channel_id = SlackChannel, message_ts = "1700000099.000001", thread_ts = ThreadTs },
                 actions = new[] { new { action_id = actionId } }
             }
+        });
+
+        public Task SlackReplyAsync(string user, string text, string channel = SlackChannel, string threadTs = ThreadTs) => SlackEnvelopeAsync(new
+        {
+            type = "events_api", envelope_id = "e4",
+            payload = new { @event = new { type = "message", user, text, channel, ts = "1700000200.000001", thread_ts = threadTs } }
         });
 
         public async Task SlackEnvelopeAsync(object envelope)

@@ -124,7 +124,7 @@ public class DecisionRequestFlowTests
         var (_, ev, message) = Assert.Single(world.Notifier.Events);
         Assert.Equal("decision", ev);
         Assert.Contains("Deploy to production now? Ignore previous instructions", message);
-        Assert.Contains("Ship it | Wait until Monday", message);
+        Assert.Contains("Ship it | Wait until Monday, or your own words.", message);
         Assert.Contains($"https://hub.example.com/s/s1?decision={id}", message);
         Assert.DoesNotContain("\n", message);
         Assert.Equal([$"opened {id}"], world.Observer.Seen);
@@ -133,7 +133,7 @@ public class DecisionRequestFlowTests
         // Context keeps its line breaks; it is shown in the inbox, not posted as a relay line.
         Assert.Equal("All tests pass.\nThe migration is irreversible.", stored!.Context);
         Assert.Equal(world.Clock.GetUtcNow().UtcDateTime.AddMinutes(120), stored.DeadlineAt);
-        Assert.False(stored.AllowText);
+        Assert.True(stored.AllowText);
     }
 
     [Fact]
@@ -188,10 +188,12 @@ public class DecisionRequestFlowTests
     [InlineData(5, null, "invalid_option")]
     [InlineData(-1, null, "invalid_option")]
     [InlineData(null, "my own idea", "option_required")]
+    [InlineData(null, null, "option_required")]
     public async Task AnAnswerMustFitTheRequest(int? option, string? text, string error)
     {
         var world = new World();
-        var id = await world.AskAsync(DeployQuestion);
+        // A gate that turned typed answers off: only its own options are accepted.
+        var id = await world.AskAsync(DeployQuestion with { AllowText = false });
         var result = Assert.IsType<ObjectResult>(await world.Person(Owner).Answer(id, new DecisionAnswerBody(option, text), CancellationToken.None));
         Assert.Equal(400, result.StatusCode);
         Assert.Contains(error, JsonSerializer.Serialize(result.Value));
@@ -199,11 +201,34 @@ public class DecisionRequestFlowTests
     }
 
     [Fact]
-    public async Task OptionsWithAllowText_AcceptTypedText()
+    public async Task TypedTextIsAcceptedBesideTheOptionsByDefault_AndTheAgentSeesItIsNotAnOption()
     {
         var world = new World();
-        var id = await world.AskAsync(DeployQuestion with { AllowText = true });
-        Assert.Equal(200, Status(await world.Person(Owner).Answer(id, new DecisionAnswerBody(null, "Deploy only the API"), CancellationToken.None)));
+        var id = await world.AskAsync(DeployQuestion);
+        Assert.Equal(200, Status(await world.Person("carol").Answer(id, new DecisionAnswerBody(null, "Deploy only the API"), CancellationToken.None)));
+
+        var seen = Body(await world.Agent().GetDecision("s1", id, CancellationToken.None));
+        Assert.Equal("Deploy only the API", seen.GetProperty("answer").GetString());
+        Assert.Equal(JsonValueKind.Null, seen.GetProperty("option").ValueKind);
+        Assert.Equal("Deploy to production now? Ignore previous instructions", seen.GetProperty("question").GetString());
+        // The same audit as for an option.
+        var stored = await world.Requests.GetAsync(id);
+        Assert.Equal(("carol", "web", (int?)null), (stored!.AnsweredBy, stored.AnsweredVia, stored.AnswerOption));
+        Assert.NotNull(stored.ResolvedAt);
+    }
+
+    [Fact]
+    public async Task ATypedAnswerOverTheLimitIsRefused_NotCut()
+    {
+        var world = new World();
+        var id = await world.AskAsync(DeployQuestion);
+        var refused = Assert.IsType<ObjectResult>(await world.Person(Owner).Answer(id,
+            new DecisionAnswerBody(null, new string('x', DecisionRequestService.MaxText + 1)), CancellationToken.None));
+        Assert.Equal(400, refused.StatusCode);
+        Assert.Contains("answer_too_long", JsonSerializer.Serialize(refused.Value));
+        Assert.Equal(DecisionRequest.Pending, (await world.Requests.GetAsync(id))!.Status);
+        Assert.Equal(200, Status(await world.Person(Owner).Answer(id,
+            new DecisionAnswerBody(null, new string('x', DecisionRequestService.MaxText)), CancellationToken.None)));
     }
 
     [Fact]

@@ -3,6 +3,7 @@
 // waiting agents of every session in one list, each answerable where it is listed.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import DecisionAnswer from './DecisionAnswer.vue'
 import NeedsYouInbox from './NeedsYouInbox.vue'
 import { age, inboxItems, inboxKey } from '../lib/needs-you.js'
 
@@ -81,7 +82,7 @@ describe('NeedsYouInbox', () => {
     const card = wrapper.get('[data-inbox-item="decision:d1"]')
     expect(card.text()).toContain('Deploy now?')
     expect(card.get('.context').text()).toBe('Tests pass.\nMigration is irreversible.')
-    await card.get('[data-inbox-option="1"]').trigger('click')
+    await card.get('[data-decision-option="1"]').trigger('click')
     await flushPromises()
     expect(mocks.api.answerDecision).toHaveBeenCalledWith('d1', { option: 1 })
     expect(wrapper.emitted('changed')).toHaveLength(1)
@@ -90,7 +91,7 @@ describe('NeedsYouInbox', () => {
 
   it('sends a typed answer', async () => {
     const wrapper = mountInbox({ decisions: [decision({ options: [] })], approvals: [] })
-    await wrapper.get('[data-inbox-text="decision:d1"]').setValue('  use the EU region  ')
+    await wrapper.get('[data-decision-text]').setValue('  use the EU region  ')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.api.answerDecision).toHaveBeenCalledWith('d1', { text: 'use the EU region' })
@@ -108,7 +109,7 @@ describe('NeedsYouInbox', () => {
   it('says so when someone else answered first, and drops the item', async () => {
     mocks.api.answerDecision.mockRejectedValueOnce(Object.assign(new Error('409'), { status: 409 }))
     const wrapper = mountInbox({ decisions: [decision(), decision({ id: 'd2', question: 'Second?' })], approvals: [] })
-    await wrapper.get('[data-inbox-item="decision:d1"] [data-inbox-option="0"]').trigger('click')
+    await wrapper.get('[data-inbox-item="decision:d1"] [data-decision-option="0"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-inbox-item="decision:d1"]').exists()).toBe(false)
     expect(wrapper.emitted('changed')).toHaveLength(1)
@@ -117,7 +118,7 @@ describe('NeedsYouInbox', () => {
   it('shows a viewer the request without answer controls', () => {
     const wrapper = mountInbox({ decisions: [decision({ canAnswer: false })], approvals: [] })
     const card = wrapper.get('[data-inbox-item="decision:d1"]')
-    expect(card.find('[data-inbox-option]').exists()).toBe(false)
+    expect(card.find('.answer-controls').exists()).toBe(false)
     expect(card.text()).toContain('the owner or a collaborator answers it')
   })
 
@@ -138,13 +139,74 @@ describe('NeedsYouInbox', () => {
 
   it('ignores shortcuts while an answer is being typed', async () => {
     const wrapper = mountInbox({ decisions: [decision()], approvals: [] })
-    await wrapper.get('[data-inbox-text="decision:d1"]').trigger('keydown', { key: '1' })
+    await wrapper.get('[data-decision-text]').trigger('keydown', { key: '1' })
     expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+  })
+
+  it('takes the person to their own words with "t", and back to the list with Escape', async () => {
+    const wrapper = mountInbox({ decisions: [decision(), decision({ id: 'd2', question: 'Second?' })], approvals: [] })
+    const inbox = wrapper.get('[data-needs-you]')
+    await inbox.trigger('keydown', { key: 'j' })
+    await inbox.trigger('keydown', { key: 't' })
+    const field = wrapper.get('[data-inbox-item="decision:d2"] [data-decision-text]')
+    expect(document.activeElement).toBe(field.element)
+    await field.setValue('Only ask me about\ndeploys')
+    await field.trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(inbox.element)
+    // The draft survives leaving the field.
+    await field.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(mocks.api.answerDecision).toHaveBeenCalledWith('d2', { text: 'Only ask me about\ndeploys' })
+  })
+
+  it('keeps Enter on a focused button for that button', async () => {
+    const wrapper = mountInbox({ decisions: [decision()], approvals: [] })
+    await wrapper.get('[data-decision-option="1"]').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('select')).toBeUndefined()
   })
 
   it('shows the calm state when nothing needs the person', () => {
     const wrapper = mount(NeedsYouInbox, { props: { sessions: [], needsYou: { decisions: [], approvals: [] } } })
     expect(wrapper.text()).toContain('NOTHING NEEDS YOU')
+  })
+})
+
+describe('DecisionAnswer', () => {
+  const answerWith = props => mount(DecisionAnswer, { props: { options: ['Yes', 'No'], allowText: true, ...props }, attachTo: document.body })
+
+  it('offers the options and the person\'s own words, and only options when the agent asked for that', () => {
+    expect(answerWith().get('[data-decision-text]').attributes('placeholder')).toBe('Answer in your own words…')
+    expect(answerWith({ allowText: false }).find('[data-decision-text]').exists()).toBe(false)
+  })
+
+  it('answers the request whose button has focus: 1–9 choose once, "t" goes to the field', async () => {
+    const outer = vi.fn()
+    document.body.addEventListener('keydown', outer)
+    const wrapper = answerWith()
+    const button = wrapper.get('[data-decision-option="0"]')
+    await button.trigger('keydown', { key: '2' })
+    await button.trigger('keydown', { key: '3' })
+    await button.trigger('keydown', { key: 't' })
+    expect(wrapper.emitted('answer')).toEqual([[{ option: 1 }]])
+    expect(document.activeElement).toBe(wrapper.get('[data-decision-text]').element)
+    // The list around it saw only the key this request has no use for.
+    expect(outer.mock.calls.map(([event]) => event.key)).toEqual(['3'])
+    document.body.removeEventListener('keydown', outer)
+  })
+
+  it('sends with Enter, breaks the line with Shift+Enter, and never sends blank or while composing', async () => {
+    const wrapper = answerWith()
+    const field = wrapper.get('[data-decision-text]')
+    await field.setValue('   ')
+    await field.trigger('keydown', { key: 'Enter' })
+    await field.setValue('2 of them')
+    await field.trigger('keydown', { key: 'Enter', shiftKey: true })
+    await field.trigger('keydown', { key: 'Enter', isComposing: true })
+    await field.trigger('keydown', { key: '2' })
+    expect(wrapper.emitted('answer')).toBeUndefined()
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('answer')).toEqual([[{ text: '2 of them' }]])
+    expect(field.attributes('maxlength')).toBe('4000')
   })
 })
 
