@@ -2,13 +2,13 @@ namespace AgentHub.Api.Models;
 
 /// <summary>
 /// A configured Git OAuth provider (from configuration Git:Providers).
-/// Supports github/gitlab, including self-hosted instances via BaseUrl.
+/// Supports github/gitlab/forgejo, including self-hosted instances via BaseUrl.
 /// </summary>
 public sealed class GitProviderConfig
 {
     /// <summary>Stable id used in URLs and stored per-repo (e.g. "github", "gitlab-corp").</summary>
     public string Id { get; set; } = "";
-    /// <summary>"github" or "gitlab".</summary>
+    /// <summary>"github", "gitlab" or "forgejo".</summary>
     public string Type { get; set; } = "";
     public string DisplayName { get; set; } = "";
     /// <summary>Instance base URL. Default: github.com / gitlab.com.</summary>
@@ -22,18 +22,25 @@ public sealed class GitProviderConfig
     // Treat an empty BaseUrl like an absent one: config sources cannot express null, so
     // "not set" arrives as "". Falling through with "" would make every derived URL
     // relative, and the browser would just navigate back into the app.
-    private bool HasBaseUrl => !string.IsNullOrWhiteSpace(BaseUrl);
-    public string WebBase => (HasBaseUrl ? BaseUrl! : (Kind == "github" ? "https://github.com" : "https://gitlab.com")).TrimEnd('/');
-    public string ApiBase => Kind == "github"
-        ? (HasBaseUrl ? $"{WebBase}/api/v3" : "https://api.github.com")
-        : $"{WebBase}/api/v4";
-    public string AuthorizeUrl => Kind == "github" ? $"{WebBase}/login/oauth/authorize" : $"{WebBase}/oauth/authorize";
-    public string TokenUrl => Kind == "github" ? $"{WebBase}/login/oauth/access_token" : $"{WebBase}/oauth/token";
-    public string DefaultScopes => Kind == "github" ? "repo read:user" : "api read_user";
-    /// <summary>Host used in the git credential store line.</summary>
-    public string GitHost => new Uri(WebBase).Host;
-    /// <summary>Username part of the git credential (provider-specific).</summary>
-    public string GitCredUser => Kind == "github" ? "x-access-token" : "oauth2";
+    internal bool HasBaseUrl => !string.IsNullOrWhiteSpace(BaseUrl);
+    public string WebBase => HasBaseUrl ? BaseUrl!.TrimEnd('/') : Kind switch
+    {
+        "github" => "https://github.com",
+        "gitlab" => "https://gitlab.com",
+        _ => throw new InvalidOperationException("Git provider requires an explicit BaseUrl.")
+    };
+    public string ApiBase => Kind switch
+    {
+        "github" => HasBaseUrl ? $"{WebBase}/api/v3" : "https://api.github.com",
+        "forgejo" => $"{WebBase}/api/v1",
+        "gitlab" => $"{WebBase}/api/v4",
+        _ => throw new InvalidOperationException("Unknown Git provider kind.")
+    };
+    public string AuthorizeUrl => Kind == "gitlab" ? $"{WebBase}/oauth/authorize" : $"{WebBase}/login/oauth/authorize";
+    public string TokenUrl => Kind == "gitlab" ? $"{WebBase}/oauth/token" : $"{WebBase}/login/oauth/access_token";
+    public string DefaultScopes => Kind switch { "github" => "repo read:user", "forgejo" => "", _ => "api read_user" };
+    public string GitHost => new Uri(WebBase).Authority;
+    public string GitCredUser => GitPatKind.CredentialUser(Kind);
 }
 
 /// <summary>Public view of a provider + whether the current user is connected.</summary>

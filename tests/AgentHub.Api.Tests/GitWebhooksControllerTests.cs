@@ -101,6 +101,68 @@ public class GitWebhooksControllerTests
         Assert.Empty(sessions.Created);
     }
 
+    // ------------------------------------------------------------------ Forgejo
+
+    [Theory]
+    [InlineData(WebhookTestPayloads.ForgejoOpened, "opened")]
+    [InlineData(WebhookTestPayloads.ForgejoSynchronized, "updated")]
+    [InlineData(WebhookTestPayloads.ForgejoEdited, "updated")]
+    [InlineData(WebhookTestPayloads.ForgejoMerged, "merged")]
+    public async Task Forgejo_SignedDelivery_StartsSessionForNormalizedAction(string payload, string action)
+    {
+        var (store, trigger) = Store(promptTemplate: "{{action}} #{{id}} into {{target_branch}}", events: [action]);
+        var sessions = new RecordingWebhookSessionService();
+        var controller = Controller(store, sessions);
+        SetForgejoRequest(controller, payload);
+
+        AssertStatus(await controller.Deliver(trigger.Info.Id, CancellationToken.None), "started");
+        var (_, request) = Assert.Single(sessions.Created);
+        Assert.Equal($"{action} #1 into main", request.Prompt);
+        var repo = Assert.Single(request.Repos);
+        Assert.Equal("https://example.com/alice/demo.git", repo.Url);
+        Assert.Equal("fix/login", repo.Branch);
+    }
+
+    [Fact]
+    public async Task Forgejo_WrongSecret_Returns401WithoutStartingSession()
+    {
+        var (store, trigger) = Store();
+        var sessions = new RecordingWebhookSessionService();
+        var controller = Controller(store, sessions);
+        SetForgejoRequest(controller, WebhookTestPayloads.ForgejoOpened, "wrong-secret");
+
+        Assert.IsType<UnauthorizedResult>(await controller.Deliver(trigger.Info.Id, CancellationToken.None));
+        Assert.Empty(sessions.Created);
+    }
+
+    [Fact]
+    public async Task Forgejo_Fork_IsIgnoredEvenWithCompatibilityHeaders()
+    {
+        var (store, trigger) = Store();
+        var sessions = new RecordingWebhookSessionService();
+        var controller = Controller(store, sessions);
+        SetForgejoRequest(controller, WebhookTestPayloads.ForgejoFork);
+
+        AssertStatus(await controller.Deliver(trigger.Info.Id, CancellationToken.None), "ignored");
+        Assert.Empty(sessions.Created);
+    }
+
+    [Theory]
+    [InlineData(WebhookTestPayloads.ForgejoOpened, WebhookTestPayloads.ForgejoOpened)]
+    [InlineData(WebhookTestPayloads.ForgejoSynchronized, WebhookTestPayloads.ForgejoEdited)]
+    public async Task Forgejo_RetryOrRapidUpdates_StartOnlyOneSession(string first, string second)
+    {
+        var (store, trigger) = Store(events: ["opened", "updated"]);
+        var sessions = new RecordingWebhookSessionService();
+        var controller = Controller(store, sessions);
+        SetForgejoRequest(controller, first);
+        AssertStatus(await controller.Deliver(trigger.Info.Id, CancellationToken.None), "started");
+        SetForgejoRequest(controller, second);
+        AssertStatus(await controller.Deliver(trigger.Info.Id, CancellationToken.None), "duplicate");
+        Assert.Single(sessions.Created);
+        Assert.Equal(1, store.TouchCalls);
+    }
+
     // ------------------------------------------------------------------ filtering
 
     [Fact]
@@ -271,6 +333,16 @@ public class GitWebhooksControllerTests
         controller.Request.Headers["X-Hub-Signature-256"] = "sha256=" + Convert.ToHexString(
             HMACSHA256.HashData(Encoding.UTF8.GetBytes(signingSecret),
                 Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
+    }
+
+    private static void SetForgejoRequest(ControllerBase controller, string payload, string signingSecret = Secret)
+    {
+        // Real deliveries include the compatibility signature too. Selecting it
+        // instead would skip the fork check and action normalization.
+        SetGitHubRequest(controller, payload, signingSecret);
+        controller.Request.Headers["X-Forgejo-Event"] = "pull_request";
+        controller.Request.Headers["X-Forgejo-Signature"] = Convert.ToHexStringLower(
+            HMACSHA256.HashData(Encoding.UTF8.GetBytes(signingSecret), Encoding.UTF8.GetBytes(payload)));
     }
 
     private static void AssertStatus(IActionResult result, string expected)
