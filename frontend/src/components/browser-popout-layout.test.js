@@ -47,6 +47,19 @@ it('shows Files when browser is popped out and collapses after Files closes', as
   wrapper.unmount()
 })
 
+it('shows the browser when it is asked back, and keeps Files when its window is just closed (#800 review)', async () => {
+  for (const [asked, pane] of [[true, 'browser'], [false, 'files']]) {
+    const wrapper = mountWorkspace()
+    wrapper.findComponent(BrowserStub).vm.$emit('popout-change', true)
+    await wrapper.vm.openFiles?.()
+    await wrapper.vm.show('files')
+    wrapper.findComponent(BrowserStub).vm.$emit('popout-change', false, asked)
+    await flushPromises()
+    expect(wrapper.get('[data-session-split]').attributes('data-pane')).toBe(pane)
+    wrapper.unmount()
+  }
+})
+
 it('keeps Files selected when a stopped browser closes its pop-out during unmount', async () => {
   const ClosingBrowser = {
     template: '<div />', emits: ['popout-change'],

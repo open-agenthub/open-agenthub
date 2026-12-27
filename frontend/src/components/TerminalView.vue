@@ -666,18 +666,47 @@ async function refreshTranscript(force = false) {
 }
 
 // 'agent' and 'shell' are the terminal pane's tabs; everything else is a pane, or the chat.
-async function show(name) {
+// With the keyboard the focus goes along: the panes come before the bar in the page, so Tab from the
+// button that opened one led past it. Escape or Chat then returns to that button.
+let opener = null
+async function show(name, event) {
+  const byKeyboard = event?.detail === 0 && name !== 'chat'
+  if (byKeyboard) opener = event.currentTarget?.closest?.('[data-session-menu-panel]') ? '[data-session-menu-toggle]' : `[data-view="${name}"]`
+  await openPane(name)
+  if (!byKeyboard) return
+  await nextTick()
+  document.querySelector('[data-session-pane]')?.focus({ preventScroll: true })
+}
+async function openPane(name) {
   if (name === 'agent' || name === 'shell') { terminalTab.value = name; name = 'terminal' }
   if (name === 'terminal' && terminalTab.value === 'shell') shellOpened.value = true
   await workspace.value?.show(name)
 }
 function onViewChange(name) {
   // Closed from inside with Escape, the pane takes the focus with it; the bar is where to go on.
-  if (name === 'chat' && document.activeElement?.closest?.('[data-session-pane]'))
-    void nextTick(() => sessionBar.value?.querySelector('[data-view="chat"]')?.focus())
+  if (name === 'chat' && document.activeElement?.closest?.('[data-session-pane]')) {
+    const back = opener || `[data-view="${view.value}"]`
+    void nextTick(() => ([...sessionBar.value?.querySelectorAll(back) || []].pop() || sessionBar.value?.querySelector('[data-view="chat"]'))?.focus())
+  }
+  if (name === 'chat') opener = null
   view.value = name
   if (name === 'terminal' && terminalTab.value === 'shell') shellOpened.value = true
 }
+// Find is in the chat. Where a pane covers it, the field opened unseen and the click seemed dead.
+async function find({ toggle = false } = {}) {
+  if (timeline.value?.onScreen?.() !== false) return toggle ? timeline.value?.toggleFind() : timeline.value?.openFind()
+  await openPane('chat')
+  await nextTick()
+  await timeline.value?.openFind()
+}
+// The shell goes when the session ends or the role changes. Its tab went too, and the pane was empty
+// over a chat it covered.
+watch(() => isLive.value && capabilities.value.canShell, allowed => {
+  if (allowed || terminalTab.value !== 'shell') return
+  shellOpened.value = false
+  if (!isChat.value) terminalTab.value = 'agent'
+  else if (terminalShown.value) void openPane('chat')
+})
 // What the bar offers. Changes needs a repository; without one it is in ⋯, because an agent can
 // clone one by itself.
 const hasRepo = computed(() => !!repoLabel.value)
@@ -950,7 +979,7 @@ function interruptWorkspaceAgent() {
         </div>
       </template>
       <div class="terminal-stack">
-        <ConversationTimeline v-if="!isChat" ref="timeline" :key="session.id" :session-id="session.id" :shared-token="sharedToken" :items="transcriptItems" :loading="transcriptBusy" :starting="conversationStarting"
+        <ConversationTimeline v-if="!isChat" ref="timeline" @find-covered="find()" :key="session.id" :session-id="session.id" :shared-token="sharedToken" :items="transcriptItems" :loading="transcriptBusy" :starting="conversationStarting"
           :error="transcriptError" :source="conversation?.source" :can-quote="canCompose" :inviting="canTask"
           :start-index="conversation?.source === 'native' ? conversation.offset : 0" :has-earlier="conversation?.offset > 0" @load-earlier="loadEarlier" :pending="pendingItems" @retry="loadTranscript" @quote="composer?.quote($event)" @dismiss-pending="dismissPending" @send-pending="sendPendingNow"
           :decided="decidedPermissions" :steps="steps" />
@@ -1082,7 +1111,7 @@ function interruptWorkspaceAgent() {
       <nav class="tabs" aria-label="View">
         <button v-for="pane in panes" :key="pane.name" type="button" :class="{ on: view === pane.name }" :aria-pressed="view === pane.name ? 'true' : 'false'"
           :aria-label="pane.name === 'chat' && answerBehindPane ? `Chat — ${answerBehindPane}` : pane.label" :title="pane.name === 'chat' && answerBehindPane ? answerBehindPane : pane.label" :data-view="pane.name" :draggable="pane.name === 'browser' ? 'true' : undefined"
-          @dragend="endPaneDrag($event, pane.name)" @click="show(pane.name)"><NavIcon :name="pane.name" /><span class="tab-text">{{ pane.label }}</span><span v-if="pane.name === 'chat' && answerBehindPane" class="tab-mark" aria-hidden="true" data-chat-waiting></span></button>
+          @dragend="endPaneDrag($event, pane.name)" @click="show(pane.name, $event)"><NavIcon :name="pane.name" /><span class="tab-text">{{ pane.label }}</span><span v-if="pane.name === 'chat' && answerBehindPane" class="tab-mark" aria-hidden="true" data-chat-waiting></span></button>
       </nav>
       <span class="bar-gap"></span>
       <!-- Find moved here from the toolbar above the conversation (#712); the row it opens floats over
@@ -1090,7 +1119,7 @@ function interruptWorkspaceAgent() {
            wrapped the phone bar for the owner, a Viewer and a share link alike. -->
       <button v-if="!isChat && !barCompact" type="button" class="bar-btn icon-btn find-toggle" data-find-toggle aria-label="Find in conversation"
         :title="`Find in conversation (${findShortcut})`" :aria-keyshortcuts="findShortcut === '⌘F' ? 'Meta+F' : 'Control+F'" :aria-expanded="timeline?.findOpen ? 'true' : 'false'"
-        @click="timeline?.toggleFind()"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+        @click="find({ toggle: true })"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
           stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg></button>
       <template v-if="capabilities.canManage">
         <button v-if="canPause(session)" class="bar-btn icon-btn wide-only" aria-label="Pause" title="Pause" @click="$emit('pause', session.id)"><NavIcon name="pause" /></button>
@@ -1159,7 +1188,7 @@ function interruptWorkspaceAgent() {
         </div>
         <!-- First when the bar has no room for find's own button (#712). -->
         <button v-if="!isChat && barCompact" type="button" class="menu-item" data-find-menu
-          @click="sessionMenu.close({ refocus: true }); timeline?.openFind()"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none"
+          @click="sessionMenu.close({ refocus: true }); find()"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>Find in conversation</button>
         <!-- Where the bar is too narrow to hold them, the session's own actions are in here rather
              than pushing the bar onto a second line; CSS displays one of each pair. -->
@@ -1181,7 +1210,7 @@ function interruptWorkspaceAgent() {
         </div>
         <button v-if="capabilities.canManage && !sharedToken" type="button" class="menu-item" data-menu-closes data-provider-switch-open
           @click="providerSwitch?.toggle()">{{ replacementPending ? 'Provider replacement…' : 'Switch provider…' }}</button>
-        <button v-if="!hasRepo" type="button" class="menu-item" data-menu-closes data-open-changes @click="show('changes')">Changes</button>
+        <button v-if="!hasRepo" type="button" class="menu-item" data-menu-closes data-open-changes @click="show('changes', $event)">Changes</button>
         <button v-if="canAskForPullRequest" type="button" class="menu-item below-wide" data-menu-closes data-menu-pull-request :disabled="askingForPullRequest" @click="askForPullRequest">Ask for a pull request</button>
         <div v-if="controlsAt === 'toolbar' && barCompact && (showModelSwitch || showAutoApprove)" class="menu-controls" data-menu-session-controls>
           <SessionModelSwitch v-if="showModelSwitch" placement="inline" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
@@ -1447,6 +1476,8 @@ function interruptWorkspaceAgent() {
   /* In ⋯ the panel scrolls: the rows reserve the whole touch height, as the menu items do. */
   .menu-controls :deep(:is(.chip, .badge, button, input, select)), .menu-controls > [data-session-account] { min-height: var(--composer-hit); box-sizing: border-box; }
 }
+/* Allow and Deny are the most consequential taps here: full targets, not the bar's reach. */
+@media (pointer: coarse) { .perm .bar-btn { min-height: 44px; } }
 @media (max-width: 760px) and (pointer: coarse), (max-width: 520px) {
   .share-pop :deep(:is(button, input, select)), .share-head .ghost { min-height: 44px; min-width: 44px; }
   .tabs { align-items: stretch; }
@@ -1476,6 +1507,11 @@ function interruptWorkspaceAgent() {
   .perm.approval .perm-text { flex: 1 1 calc(100% - 24px); flex-wrap: wrap; }
   .perm.approval strong { white-space: normal; overflow-wrap: anywhere; }
   .perm.approval :is(.perm-actions, .confirm-actions) { flex-wrap: wrap; }
+}
+@container chat (max-width: 420px) {
+  /* Four answers in one row on a phone, as before. */
+  .perm.approval .perm-actions { gap: 5px; }
+  .perm.approval .perm-actions .bar-btn { padding-inline: 9px; font-size: 13px; }
 }
 /* Pause, Resume and Share go into the menu here; with them the owner's bar fits a 390 px phone in
    one row. Anything that still does not fit wraps instead of scrolling the page sideways, and the

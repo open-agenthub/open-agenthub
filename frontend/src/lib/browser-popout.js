@@ -13,16 +13,16 @@ export function openBrowserPopout(state, restored, position) {
     if (event.data?.type === 'browser-popout-ready') update()
     if (event.data?.type === 'browser-popout-return') close()
   }
-  const close = () => {
+  const close = (asked = true) => {
     if (finished) return
     finished = true
     clearInterval(timer)
     window.removeEventListener('message', receive)
     child.close()
-    restored()
+    restored(asked)
   }
   window.addEventListener('message', receive)
   // Polling also covers an OS window close and cross-origin navigation, where unload is unreliable.
-  const timer = setInterval(() => { if (child.closed) close() }, 500)
+  const timer = setInterval(() => { if (child.closed) close(false) }, 500)
   return { close, update }
 }
