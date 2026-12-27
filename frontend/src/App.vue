@@ -253,7 +253,7 @@ async function pause(id) {
   await api.pauseSession(id)
   await refresh()
 }
-async function remove(id) { if (!confirm('Really delete this session? (S3 artifacts are kept)')) return; await api.deleteSession(id); if (activeId.value === id) activeId.value = null; await refresh() }
+async function remove(id) { if (!confirm('Really delete this session? Its conversation and files are deleted with it.')) return; await api.deleteSession(id); if (activeId.value === id) activeId.value = null; await refresh() }
 async function created(session, ui) {
   const task = guideResume.value?.kind === 'task' ? guideResume.value : null
   if (task && guideState.value) void updateGuide(markDone(guideState.value, task.done))
