@@ -364,3 +364,7 @@ unused copy to the image. A process-wide offline setting would also break npm
 in the workspace. Keep existing settings on restore and leave project config,
 the model catalogue and account refresh alone. Recheck both the picker and a
 denied tool call when updating the CLI.
+
+The gt 2.3.0 pin updates the linked networking library and standard library.
+Updating the base image alone leaves those dependencies inside the executable.
+Verify both architecture archives against the published checksums on every bump.

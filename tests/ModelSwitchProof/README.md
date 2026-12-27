@@ -71,3 +71,6 @@ loopback families: Vite's proxy resolves `localhost` to `::1` first) that forwar
 to the host and the terminal socket to the session agent, and then checks the owner's switch, the
 next turn, the refusal during a running turn, a viewer, a collaborator and the 390 px layout.
 The seeded row keeps the callback token of its first insert, so the token is fixed.
+
+`phone-picker.mjs` opens the picker at 390 px in both themes against a running hub and session and
+fails when any part of it is outside the screen.

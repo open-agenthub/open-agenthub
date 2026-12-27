@@ -107,6 +107,14 @@ public sealed class GitAuthService : IGitAuthService, IGitTokenChanges
         _providers = _providers.Where(p => !string.IsNullOrWhiteSpace(p.Id)
             && !string.IsNullOrWhiteSpace(p.ClientId) && !string.IsNullOrWhiteSpace(p.ClientSecret)).ToList();
 
+        foreach (var provider in _providers)
+        {
+            if (!GitPatKind.IsValid(provider.Kind)) throw new InvalidOperationException($"Unknown Git provider type '{provider.Type}' for provider '{provider.Id}'.");
+            // Git's credential store matches the whole authority, not a path on a shared host.
+            if (provider.Kind == GitPatKind.Forgejo && !IsDedicatedHttpsOrigin(provider.BaseUrl))
+                throw new InvalidOperationException("Forgejo requires a dedicated HTTPS origin without a path, credentials, query or fragment.");
+        }
+
         // Signed OAuth state (owner|provider|nonce|exp). Shared key so the browser
         // redirect callback verifies across replicas. Falls back to an ephemeral key
         // (single-replica dev) with a warning.
@@ -119,6 +127,12 @@ public sealed class GitAuthService : IGitAuthService, IGitTokenChanges
         }
         _stateKey = Encoding.UTF8.GetBytes(key);
     }
+
+    private static bool IsDedicatedHttpsOrigin(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsWellFormedOriginalString()
+        && uri.Scheme == Uri.UriSchemeHttps && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == ""
+        // Check the original path: Uri normalizes /shared/.. to /.
+        && !url.AsSpan("https://".Length).TrimEnd('/').Contains('/');
 
     public bool AnyConfigured => _providers.Count > 0;
 
@@ -161,6 +175,7 @@ public sealed class GitAuthService : IGitAuthService, IGitTokenChanges
             ["scope"] = string.IsNullOrWhiteSpace(p.Scopes) ? p.DefaultScopes : p.Scopes,
             ["state"] = state
         };
+        if (string.IsNullOrEmpty(q["scope"])) q.Remove("scope");
         return Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(p.AuthorizeUrl, q);
     }
 
@@ -215,6 +230,34 @@ public sealed class GitAuthService : IGitAuthService, IGitTokenChanges
         var client = _http.CreateClient();
         client.DefaultRequestHeaders.UserAgent.ParseAdd("open-agenthub");
 
+        if (p.Kind == GitPatKind.Forgejo)
+        {
+            client.DefaultRequestHeaders.Authorization = new("Bearer", token);
+            var projects = new List<GitProject>();
+            // /user/repos includes private and organisation memberships; global search also
+            // returns unrelated public repositories. Follow Forgejo's page links by number.
+            for (var page = 1; page <= 100; page++)
+            {
+                using var response = await client.GetAsync($"{p.ApiBase}/user/repos?limit=50&page={page}", ct);
+                response.EnsureSuccessStatusCode();
+                using var json = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
+                foreach (var repo in json.RootElement.EnumerateArray())
+                {
+                    var name = repo.GetProperty("full_name").GetString()!;
+                    if (!name.Contains(q, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!repo.TryGetProperty("clone_url", out var field) || field.ValueKind != JsonValueKind.String
+                        || field.GetString() is not { } url || !Uri.TryCreate(url, UriKind.Absolute, out var clone)
+                        || !clone.IsWellFormedOriginalString() || clone.Scheme != Uri.UriSchemeHttps
+                        || clone.UserInfo != "" || clone.Query != "" || clone.Fragment != "" || clone.AbsolutePath == "/"
+                        || !clone.Authority.Equals(p.GitHost, StringComparison.OrdinalIgnoreCase)) continue;
+                    projects.Add(new GitProject { Name = repo.GetProperty("name").GetString()!, FullName = name,
+                        Url = url, DefaultBranch = repo.GetProperty("default_branch").GetString(), ProviderId = p.Id });
+                    if (projects.Count == 50) return projects;
+                }
+                if (!response.Headers.TryGetValues("Link", out var links) || !links.Any(link => link.Contains("rel=\"next\""))) break;
+            }
+            return projects;
+        }
         if (p.Kind == "github")
         {
             client.DefaultRequestHeaders.Authorization = new("Bearer", token);
@@ -447,7 +490,7 @@ public sealed class GitAuthService : IGitAuthService, IGitTokenChanges
             using var resp = await client.GetAsync($"{p.ApiBase}/user", ct);
             if (!resp.IsSuccessStatusCode) return null;
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-            return p.Kind == "github"
+            return p.Kind is "github" or "forgejo"
                 ? doc.RootElement.GetProperty("login").GetString()
                 : doc.RootElement.GetProperty("username").GetString();
         }

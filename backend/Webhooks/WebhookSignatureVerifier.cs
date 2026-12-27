@@ -11,6 +11,7 @@ namespace AgentHub.Api.Webhooks;
 public static class WebhookSignatureVerifier
 {
     public const string GitLabTokenHeader = "X-Gitlab-Token";
+    public const string ForgejoSignatureHeader = "X-Forgejo-Signature";
     public const string GitHubSignatureHeader = "X-Hub-Signature-256";
 
     /// <summary>GitLab sends the shared secret verbatim in <c>X-Gitlab-Token</c>.</summary>
@@ -29,8 +30,15 @@ public static class WebhookSignatureVerifier
         const string prefix = "sha256=";
         if (!headerValue.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
 
+        return VerifyBodySignature(headerValue[prefix.Length..], body, secret);
+    }
+
+    // Forgejo sends the raw hex digest, without GitHub's algorithm prefix.
+    public static bool VerifyBodySignature(string hex, ReadOnlySpan<byte> body, string secret)
+    {
+        if (hex.Length != 64 || string.IsNullOrEmpty(secret)) return false;
         byte[] declared;
-        try { declared = Convert.FromHexString(headerValue[prefix.Length..]); }
+        try { declared = Convert.FromHexString(hex); }
         catch (FormatException) { return false; }
 
         var computed = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), body);

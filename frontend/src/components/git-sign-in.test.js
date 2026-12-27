@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import TerminalView from './TerminalView.vue'
 import AccountDialog from './AccountDialog.vue'
@@ -20,6 +20,8 @@ vi.mock('../api.js', () => ({ api: mocks.api, config: {}, getSharedConversation:
 const refused = { id: 'gitlab', type: 'gitlab', displayName: 'GitLab', connected: true, needsSignIn: true, username: 'owner' }
 const fine = { id: 'github', type: 'github', displayName: 'GitHub', connected: true, needsSignIn: false }
 const session = { id: 's1', title: 'Coder', phase: 'Running', mode: 'Interactive', accessRole: 'Owner', browser: { phase: 'Stopped' }, repos: [{ url: 'https://gitlab.example.com/group/project.git', providerId: 'gitlab' }] }
+
+afterEach(() => vi.unstubAllGlobals())
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -64,6 +66,20 @@ describe('the problems entry', () => {
 })
 
 describe('Settings → Account', () => {
+  it('warns before requesting unrestricted access and lets the owner cancel', async () => {
+    mocks.api.gitProviders.mockResolvedValue([{ id: 'work', type: 'forgejo', displayName: 'Work', connected: false }])
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.stubGlobal('confirm', confirm)
+    const wrapper = mount(AccountDialog, { props: { embedded: true } })
+    await flushPromises()
+    await wrapper.get('button.primary').trigger('click')
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/unrestricted.*scoped personal access token.*dedicated account/))
+    expect(mocks.api.gitConnectUrl).not.toHaveBeenCalled()
+    await wrapper.get('button.primary').trigger('click')
+    expect(mocks.api.gitConnectUrl).toHaveBeenCalledWith('work')
+    wrapper.unmount()
+  })
+
   it('shows a refused grant as needing a new sign-in', async () => {
     const wrapper = mount(AccountDialog, { props: { embedded: true } })
     await flushPromises()
