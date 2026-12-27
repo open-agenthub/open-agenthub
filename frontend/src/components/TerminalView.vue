@@ -154,6 +154,11 @@ watch(() => props.session.id, () => { promptSuggestion.value = ''; agentActivity
 // A runtime without turn hooks (source "output") only knows whether the screen changed in the
 // last moments: Stop would vanish during a quiet tool run and flash on an idle redraw, so there it
 // stays while the agent is connected, as before #686. Esc at an idle prompt does nothing.
+const answerBehindPane = computed(() => view.value === 'chat' || workspaceActivity.value.state !== 'waiting' ? ''
+  : workspaceActivity.value.reason === 'approval' ? 'the agent waits for your approval' : 'the agent waits for your answer')
+// The approval row below says it with the tool's name; the activity line would be the same sentence
+// twice. It stays for a screen reader, whose live region it is, and for people without that row.
+const activityRepeated = computed(() => pendingPermissions.value.length > 0 && workspaceActivity.value.reason === 'approval')
 const turnRunning = computed(() => canCompose.value &&
   (agentActivity.value.source === 'output' || ['working', 'waiting'].includes(agentActivity.value.state)))
 // The banner over the session (#343): "asking" only while a question is open. The hub's
@@ -954,7 +959,7 @@ function interruptWorkspaceAgent() {
                (#665), as in the terminal session's composer (#579): a row of their own under it cost
                a line of conversation. -->
           <template #activity>
-            <WorkspaceActivity v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
+            <WorkspaceActivity :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
           </template>
           <template v-if="chatComposer" #controls>
             <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
@@ -965,7 +970,7 @@ function interruptWorkspaceAgent() {
             <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceStream>
-        <WorkspaceActivity v-if="!isChat" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
+        <WorkspaceActivity v-if="!isChat" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
         <CliSignInNotice v-if="!isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
           @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
@@ -1076,8 +1081,8 @@ function interruptWorkspaceAgent() {
       <span class="bar-gap"></span>
       <nav class="tabs" aria-label="View">
         <button v-for="pane in panes" :key="pane.name" type="button" :class="{ on: view === pane.name }" :aria-pressed="view === pane.name ? 'true' : 'false'"
-          :aria-label="pane.label" :title="pane.label" :data-view="pane.name" :draggable="pane.name === 'browser' ? 'true' : undefined"
-          @dragend="endPaneDrag($event, pane.name)" @click="show(pane.name)"><NavIcon :name="pane.name" /><span class="tab-text">{{ pane.label }}</span></button>
+          :aria-label="pane.name === 'chat' && answerBehindPane ? `Chat — ${answerBehindPane}` : pane.label" :title="pane.name === 'chat' && answerBehindPane ? answerBehindPane : pane.label" :data-view="pane.name" :draggable="pane.name === 'browser' ? 'true' : undefined"
+          @dragend="endPaneDrag($event, pane.name)" @click="show(pane.name)"><NavIcon :name="pane.name" /><span class="tab-text">{{ pane.label }}</span><span v-if="pane.name === 'chat' && answerBehindPane" class="tab-mark" aria-hidden="true" data-chat-waiting></span></button>
       </nav>
       <span class="bar-gap"></span>
       <!-- Find moved here from the toolbar above the conversation (#712); the row it opens floats over
@@ -1313,6 +1318,8 @@ function interruptWorkspaceAgent() {
 .session-bar :deep(.menu-btn):is(:hover, [aria-expanded='true']) { background: var(--soft); }
 /* The words fit from 1100 px on; below that the same action is in ⋯. */
 .wide-bar { display: none; margin-left: 6px; }
+.tabs button { position: relative; }
+.tab-mark { display: none; position: absolute; top: 6px; right: 8px; width: 10px; height: 10px; border-radius: 50%; background: var(--ask-strong); }
 .acct-note { color: var(--accent-2); background: var(--info-surface); border-bottom: 1px solid var(--info-line); }
 .readonly { margin-left: 10px; font-size: 12px; }
 .readonly-mark { display: none; }
@@ -1384,6 +1391,7 @@ function interruptWorkspaceAgent() {
 .msg-expand { margin-left: auto; padding: 0; font-size: 11px; color: var(--accent); }
 .messages-empty { padding: 14px 20px; color: var(--muted); font-size: 12px; }
 .msg-body { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.terminal-stack .said-below { position: absolute; padding: 0; border: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .session-input-state { flex: none; min-width: 0; }
 .terminal-stack { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; container: chat / inline-size; }
 .terminal-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); }
@@ -1399,9 +1407,6 @@ function interruptWorkspaceAgent() {
 @media (max-width: 760px) {
   .nav-toggle { display: inline-flex; }
   .bar-title:not(.link) { display: none; }
-  /* The terminal covers the composer here, so its key row carries auto approve, mouse or finger. */
-  .term-keys { display: flex; }
-  .term-wrap .narrow-only-inline { display: inline-flex; align-items: center; justify-content: center; }
   /* The icons alone: four words and the title do not share a phone's row. */
   .tab-text { display: none; }
   /* The ☰ button shows a lost connection in place of its status dot; the live region stays. */
@@ -1450,7 +1455,12 @@ function interruptWorkspaceAgent() {
 @container session-view (max-width: 760px) {
   .conn-text { display: none; }
 }
-@container session-view (max-width: 860px) {
+@container session-view (max-width: 899px) {
+  /* A pane covers the chat here (SessionWorkspace), so the terminal's key row carries auto approve,
+     mouse or finger, and the Chat button says when an answer is waiting behind the pane. */
+  .term-keys { display: flex; }
+  .term-wrap .narrow-only-inline { display: inline-flex; align-items: center; justify-content: center; }
+  .tab-mark { display: block; }
   .tab-text { display: none; }
   .tabs button { min-width: 44px; padding: 0; }
 }
@@ -1461,6 +1471,7 @@ function interruptWorkspaceAgent() {
    line of their own. By the chat's width, not the view's: beside a pane the row said "The agent
    wants to use" with the tool and the command cut off, next to Allow (#783). */
 @container chat (max-width: 760px) {
+  .terminal-stack :deep(.workspace-composer) { padding-inline: 12px; }
   .perm.approval { flex-wrap: wrap; }
   .perm.approval .perm-text { flex: 1 1 calc(100% - 24px); flex-wrap: wrap; }
   .perm.approval strong { white-space: normal; overflow-wrap: anywhere; }

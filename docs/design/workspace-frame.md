@@ -401,6 +401,13 @@ of them at a time.
 - **The layout has one shape.** It used to be two templates, with and without a companion. Opening
   the first pane rebuilt everything in the slot, and the live terminal connection was closed and
   opened again. Now panes are shown and hidden around content that stays mounted.
+- **The chat keeps 480 px, or the pane covers it.** Measured with a pending approval: at 420 px its
+  four buttons took a second row and the composer cut the model's name. Below 900 px of session
+  view (a 1024 px window with the sidebar open) a pane takes the whole width, as on a phone. The
+  Chat button then shows an orange mark, and says why in its name, while an approval or a question
+  waits behind the pane.
+- **A pending approval is said once,** by its own row. The activity line with the same sentence is
+  kept for screen readers only, and stays visible for a Viewer, who has no such row.
 - **Terminal has two tabs, Agent and Your shell.** "Read along" appears for a Viewer only, because
   an owner or collaborator does type into the agent's terminal. The drawer below the conversation
   is gone: the pane shows the same two things at once, with more rows for the CLI's own menus.

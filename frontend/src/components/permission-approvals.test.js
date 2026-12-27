@@ -48,6 +48,20 @@ describe('in-app permission approvals', () => {
     expect(labels).toEqual(['Allow', 'Always allow', 'Allow everything', 'Deny'])
   })
 
+  it('says once that an approval waits, and marks the chat while a pane may cover it (#783)', async () => {
+    mocks.api.listPermissions.mockResolvedValue([{ id: 'p1', tool: 'Bash', summary: 'npm test' }])
+    const wrapper = mountView()
+    await flushPromises()
+    // Still there for a screen reader: it is the live region.
+    expect(wrapper.get('[data-workspace-activity]').classes()).toContain('said-below')
+    expect(wrapper.find('[data-chat-waiting]').exists()).toBe(false)
+    await wrapper.get('[data-view="terminal"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-chat-waiting]').exists()).toBe(true)
+    expect(wrapper.get('[data-view="chat"]').attributes('aria-label')).toBe('Chat — the agent waits for your approval')
+    wrapper.unmount()
+  })
+
   it('turns on auto approve from the prompt and clears the pending requests', async () => {
     mocks.api.listPermissions.mockResolvedValueOnce([{ id: 'p1', tool: 'Bash', summary: null }])
     const wrapper = mountView()

@@ -235,7 +235,15 @@ async function openFiles() {
 watch(view, value => emit('view-change', value), { immediate: true })
 defineExpose({ view, show, popOutBrowser: position => browserPane.value?.popOut(position) })
 
-function clamp(value) { return Math.min(75, Math.max(25, value)) }
+// The chat keeps 480 px (the CSS below does the same when the window shrinks), so the separator
+// does not report a width the pane cannot have.
+const CHAT_MIN_PX = 480
+const split = ref(null)
+function clamp(value) {
+  const width = split.value?.clientWidth || 0
+  const most = width ? 100 * (width - CHAT_MIN_PX - 12) / width : 75
+  return Math.max(25, Math.min(75, most, value))
+}
 function resizeBy(delta) { splitPercent.value = clamp(splitPercent.value + delta) }
 function onSeparatorKey(event) {
   if (event.key === 'ArrowLeft') { event.preventDefault(); resizeBy(-5) }
@@ -284,7 +292,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="workspace-shell">
     <div v-if="browserPoppedOut" class="browser-return" role="status">Browser in separate window · <button type="button" @click="browserPane?.bringBack()">Bring back</button></div>
-    <div data-session-split class="session-split" :data-pane="view" :style="{ '--browser-width': `${splitPercent}%` }">
+    <div ref="split" data-session-split class="session-split" :data-pane="view" :style="{ '--browser-width': `${splitPercent}%` }">
       <section v-show="view !== 'chat'" class="companion-side" aria-label="Workspace" data-session-pane @keydown="onPaneKey">
         <div class="companion-body">
           <FilesPane v-if="filesOpened" v-show="view === 'files'" :session-id="session.id" :files="files" :selected-id="selectedId"
@@ -311,19 +319,22 @@ onBeforeUnmount(() => {
 .browser-return button { font-size: 14px; }
 .workspace-shell { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .session-split { flex: 1; display: flex; min-width: 0; min-height: 0; }
-.companion-side { flex: 0 0 var(--browser-width); display: flex; box-sizing: border-box; padding: 12px 0 12px 12px; min-width: 0; min-height: 0; }
+.companion-side { flex: 0 1 var(--browser-width); display: flex; box-sizing: border-box; padding: 12px 0 12px 12px; min-width: 0; min-height: 0; }
 /* A size container, so the Files pane can lay out for the column it gets (the split goes down to
    25 %) rather than for the window. A grid needs minmax(0, 1fr): an implicit column takes its
    content's width, and a wide preview painted over the conversation (#420). */
 .companion-body { flex: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; border-radius: 18px; background: var(--panel-2); container-type: inline-size; }
 .terminal-companion { display: flex; min-width: 0; min-height: 0; }
 /* Opaque, so nothing painted beside the column can show through the conversation. */
-.chat-side { flex: 1 1 auto; display: flex; min-width: 0; min-height: 0; background: var(--bg); }
+.chat-side { flex: 1 1 0; display: flex; min-width: 0; min-height: 0; background: var(--bg); }
+/* Measured: at 420 px an approval's buttons took a second row and the composer cut the model's name. */
+.chat-side.beside { min-width: 480px; }
 .split-seam { position: relative; flex: 0 0 12px; cursor: col-resize; outline: none; touch-action: none; }
 .split-seam span { position: absolute; inset: 50% 4px auto; height: 42px; transform: translateY(-50%); border-radius: 6px; background: var(--border); transition: background .15s, box-shadow .15s; }
 .split-seam:hover span, .split-seam:focus-visible span { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent); }
-/* A phone shows one thing at a time; the bar switches. */
-@media (max-width: 760px) {
+/* Without room for 480 px of chat and about as much pane, one thing at a time; the bar switches. By
+   the session view's width (TerminalView's container): at 1024 px the open sidebar leaves 760. */
+@container session-view (max-width: 899px) {
   .companion-side { flex-basis: 100%; padding: 0; }
   .companion-body { border-radius: 0; }
   .split-seam, .chat-side.beside { display: none; }

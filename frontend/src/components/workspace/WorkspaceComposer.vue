@@ -451,11 +451,15 @@ button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
   textarea { min-height: 44px; padding-block: 11px; box-sizing: border-box; }
 }
 @media(max-width: 640px) { .workspace-composer { padding-inline: 10px; } .composer-queue li { flex-wrap: wrap; } .queued-label { width: 100%; } }
+/* Beside a pane: less margin, and the account is named in ⋯, so the model keeps its whole name. */
+@container (max-width: 560px) {
+  .composer-controls :deep([data-session-account]) { display: none; }
+}
 /* The account gives way before the model collapses to an empty arrow. */
-@container (max-width: 700px) {
+@container (560px < width <= 700px) {
   .composer-controls:has([data-session-account]) :deep(.model-switch) { max-width: 32%; }
 }
-@container (max-width: 520px) {
+@container (max-width: 430px) {
   /* Hidden from sight only: the words stay the toggle's accessible name, and "Auto" stays on the
      chip (#665) — a bare ○ said nothing. */
   .composer-controls :deep(.auto-approve .text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

@@ -3,13 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { diffCount, diffLines } from '../../lib/diff-lines.js'
 import { api, getSharedWorkspaceDiff } from '../../api.js'
 const props = defineProps({ sessionId: { type: String, required: true }, sharedToken: { type: String, default: null }, active: { type: Boolean, default: true } })
-const comparison = ref('base'), result = ref(null), error = ref(''), loading = ref(false)
+const comparison = ref('base'), result = ref(null), error = ref('')
 let timer, generation = 0, disposed = false
 async function refresh() {
   clearTimeout(timer)
   if (disposed || !props.active || document.hidden) return
   const current = ++generation
-  loading.value = true
   try {
     const next = props.sharedToken ? await getSharedWorkspaceDiff(props.sharedToken, comparison.value) : await api.workspaceDiff(props.sessionId, comparison.value)
     if (current !== generation || disposed) return
@@ -18,7 +17,7 @@ async function refresh() {
     if (current !== generation || disposed) return
     result.value = null; error.value = 'Changes are unavailable. The session must be running with a compatible runtime.'
   } finally {
-    if (current === generation && !disposed) { loading.value = false; timer = setTimeout(refresh, 3000) }
+    if (current === generation && !disposed) timer = setTimeout(refresh, 3000)
   }
 }
 function restart() { generation++; result.value = null; clearTimeout(timer); void refresh() }
@@ -35,15 +34,20 @@ const repositories = computed(() => (result.value?.repositories || []).map(repo 
   <section class="diff-pane" data-workspace-diff aria-label="Code changes">
     <div class="diff-toolbar">
       <label>Compare with <select v-model="comparison" aria-label="Diff comparison"><option value="base">Branch base</option><option value="head">Current commit (HEAD)</option></select></label>
-      <span v-if="loading" role="status">Refreshing…</span>
     </div>
     <p v-if="error" role="status">{{ error }}</p>
+    <!-- Only the first read: the pane reads again every few seconds, and a word that comes and goes
+         with it says nothing. -->
+    <div v-if="!result && !error" class="reading" data-diff-loading>
+      <p role="status">Reading the changes…</p>
+      <div v-for="n in 2" :key="n" class="skeleton" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    </div>
     <template v-if="result">
       <p v-if="result.truncated" role="status">Some changes were omitted because the review limit was reached.</p>
-      <p v-if="!result.repositories.length">No repositories found in this session.</p>
+      <p v-if="!result.repositories.length" class="nothing">No repositories found in this session.</p>
       <section v-for="repo in repositories" :key="repo.path">
         <h3>{{ repo.path }} <small v-if="repo.base">{{ repo.base.slice(0, 12) }}</small></h3>
-        <p v-if="repo.error">Repository could not be read.</p><p v-else-if="!repo.files.length">No changes.</p>
+        <p v-if="repo.error">Repository could not be read.</p><p v-else-if="!repo.files.length" class="nothing" data-diff-empty>{{ comparison === 'head' ? 'No changes since the current commit.' : 'No changes since the branch base.' }}</p>
         <details v-for="file in repo.files" :key="file.path" open>
           <summary><span class="path">{{ file.path }}</span><span v-if="file.count" class="count">{{ file.count }}</span></summary>
           <p v-if="file.omitted">{{ omission[file.omitted] || 'Patch omitted' }}</p>
@@ -72,5 +76,12 @@ code { display: block; width: max-content; min-width: 100%; font: inherit; }
 .number { display: inline-block; width: 52px; color: var(--muted); text-align: right; user-select: none; }
 .mark { display: inline-block; width: 30px; text-align: center; }
 .addition { color: var(--diff-add-fg); background: var(--diff-add-bg); } .deletion { color: var(--diff-del-fg); background: var(--diff-del-bg); } .hunk { color: var(--diff-hunk); } .metadata { color: var(--diff-meta); }
+.nothing { padding: 18px; border-radius: 16px; background: var(--panel-2); color: var(--muted); }
+.reading p { color: var(--muted); }
+.skeleton { display: grid; gap: 14px; margin-bottom: 12px; padding: 18px; border-radius: 16px; background: var(--panel-2); }
+.skeleton i { height: 12px; border-radius: 6px; background: var(--soft); animation: reading 1.4s ease-in-out infinite alternate; }
+.skeleton i:first-child { width: 40%; } .skeleton i:nth-child(3) { width: 82%; } .skeleton i:last-child { width: 64%; }
+@keyframes reading { from { opacity: .45; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .skeleton i { animation: none; } }
 @media (pointer: coarse) { select { min-height: 44px; } }
 </style>
