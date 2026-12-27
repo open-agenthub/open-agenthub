@@ -118,14 +118,15 @@ describe('shared sessions on home', () => {
       ...Array.from({ length: 8 }, (_, i) => ({ ...own, id: `own-${i}` })),
       { ...parent, questionPending: true }, child, project
     ] } })
-    const rows = wrapper.findAll('[data-home-shared] .row')
+    const rows = wrapper.findAll('[data-home-shared] .line')
     expect(rows.map(r => r.attributes('data-home-session'))).toEqual(['p', 'c', 'project'])
     expect(rows[0].text()).toContain('Collaborator · shared by alice')
     expect(rows[2].text()).toContain('Question open')
     expect(rows[2].text()).toContain('Viewer · shared by alice')
-    expect(wrapper.find('.headline').text()).toBe('One thing needs you.')
-    expect(wrapper.findAll('[data-inbox-item]')).toHaveLength(1)
-    expect(wrapper.find('[data-inbox-item]').text()).toContain('shared by alice')
+    // The collaborator's own turn is listed as theirs; the Viewer's open question blocks nobody here.
+    expect(wrapper.find('.headline').text()).toBe('No questions right now')
+    expect(wrapper.findAll('[data-inbox-item]')).toHaveLength(0)
+    expect(wrapper.get('[data-inbox-section="yourTurn"]').text()).toContain('shared by alice')
     await rows[2].trigger('click')
     expect(wrapper.emitted('select')).toEqual([['project']])
     await wrapper.setProps({ sessions: [own] })

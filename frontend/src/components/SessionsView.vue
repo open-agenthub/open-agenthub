@@ -21,7 +21,9 @@ const props = defineProps({
   projects: { type: Array, default: () => [] },
   query: { type: String, default: '' },
   // The Routines page: the same rows, only the sessions that run on a schedule.
-  routines: { type: Boolean, default: false }
+  routines: { type: Boolean, default: false },
+  // The Inbox's "See all" arrives with the list it came from already chosen.
+  initialFilter: { type: String, default: 'All' }
 })
 const emit = defineEmits(['select', 'new', 'remove', 'resume', 'pause', 'edit', 'duplicate', 'converted', 'clear-query'])
 
@@ -34,7 +36,7 @@ const SHARED_GROUP = 'Shared with me'
 const GROUP_BYS = ['Project', 'Repository', 'Status', 'None']
 const FILTERS = ['All', 'Running', QUESTION_OPEN, 'Waiting', 'Scheduled', 'Paused', 'Done', 'Failed']
 const groupBy = ref('Project')
-const filter = ref('All')
+const filter = ref(props.initialFilter)
 
 const projectName = computed(() => Object.fromEntries(props.projects.map(p => [p.id, p.name])))
 

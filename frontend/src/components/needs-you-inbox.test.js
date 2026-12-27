@@ -122,18 +122,102 @@ describe('NeedsYouInbox', () => {
   })
 
   it('is driven by the keyboard: move, choose an option, approve, open', async () => {
+    const clock = vi.spyOn(Date, 'now')
+    const start = Date.now()
     const wrapper = mountInbox()
     const inbox = wrapper.get('[data-needs-you]')
     // The approval is first: allow it with "a".
     await inbox.trigger('keydown', { key: 'a' })
     await flushPromises()
     expect(mocks.api.decidePermission).toHaveBeenCalledWith('s2', 'p1', 'allow')
-    // The decision is selected next: choose its first option with "1".
+    // The decision is selected next, but a second press right away was meant for the approval.
+    await inbox.trigger('keydown', { key: '1' })
+    await flushPromises()
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+    clock.mockReturnValue(start + 5000)
     await inbox.trigger('keydown', { key: '1' })
     await flushPromises()
     expect(mocks.api.answerDecision).toHaveBeenCalledWith('d1', { option: 0 })
+    clock.mockReturnValue(start + 10000)
     await inbox.trigger('keydown', { key: 'o' })
     expect(wrapper.emitted('select')[0]).toEqual(['s3'])
+    clock.mockRestore()
+  })
+
+  const two = () => ({ decisions: [decision(), decision({ id: 'd2', sessionId: 's5', question: 'Second?', createdAt: t(4) })], approvals: [] })
+  it('leaves Enter, Space and the number keys to a focused button (#789 review)', async () => {
+    const wrapper = mountInbox(two())
+    const button = wrapper.get('[data-inbox-item="decision:d2"] [data-inbox-option="1"]')
+    button.element.focus()
+    for (const key of ['Enter', ' ', '1', 'o', 'j']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      button.element.dispatchEvent(event)
+      expect(event.defaultPrevented, key).toBe(false)
+    }
+    await flushPromises()
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+  })
+
+  it('keeps the selected card when a poll puts another before it (#789 review)', async () => {
+    const wrapper = mountInbox(two())
+    const selected = () => wrapper.findAll('[data-inbox-selected="true"]').map(card => card.attributes('data-inbox-item'))
+    expect(selected()).toEqual(['decision:d1'])
+    const later = two()
+    await wrapper.setProps({ needsYou: { ...later, approvals: [approval()] } })
+    expect(wrapper.findAll('[data-inbox-item]')[0].attributes('data-inbox-item')).toBe('approval:p1')
+    expect(selected()).toEqual(['decision:d1'])
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '2' })
+    await flushPromises()
+    expect(mocks.api.answerDecision.mock.calls).toEqual([['d1', { option: 1 }]])
+  })
+
+  it('answers nothing in place of a card that went away by itself', async () => {
+    const wrapper = mountInbox(two())
+    await wrapper.setProps({ needsYou: { decisions: [two().decisions[1]], approvals: [] } })
+    expect(wrapper.find('[data-inbox-selected="true"]').exists()).toBe(false)
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '1' })
+    await flushPromises()
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+  })
+
+  it('ignores a held key and any key while an answer is on its way, and says once it is sent', async () => {
+    let finish
+    mocks.api.answerDecision.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountInbox(two())
+    const list = wrapper.get('[data-needs-you]')
+    await list.trigger('keydown', { key: '1', repeat: true })
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+    await list.trigger('keydown', { key: '1' })
+    await list.trigger('keydown', { key: '1' })
+    expect(mocks.api.answerDecision).toHaveBeenCalledTimes(1)
+    finish({})
+    await flushPromises()
+    expect(wrapper.get('[data-inbox-said]').text()).toBe('Answer sent to Deploy bot.')
+  })
+
+  // A browser drops the focus of a button that gets disabled; happy-dom keeps it, so that is done here.
+  const browserLike = () => mocks.api.answerDecision.mockImplementationOnce(async () => { await Promise.resolve(); document.activeElement.blur() })
+  it('gives the focus back to the button whose answer was refused', async () => {
+    const wrapper = mountInbox(two())
+    await flushPromises() // The list has taken its first focus.
+    const button = wrapper.get('[data-inbox-item="decision:d1"] [data-inbox-option="0"]')
+    mocks.api.answerDecision.mockImplementationOnce(async () => { document.activeElement.blur(); throw new Error('503') })
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(button.element)
+  })
+
+  it('gives the focus back to the list after a button answered', async () => {
+    browserLike()
+    const wrapper = mountInbox(two())
+    await flushPromises() // The list has taken its first focus.
+    const button = wrapper.get('[data-inbox-item="decision:d1"] [data-inbox-option="0"]')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-needs-you]').element)
   })
 
   it('ignores shortcuts while an answer is being typed', async () => {
@@ -142,9 +226,24 @@ describe('NeedsYouInbox', () => {
     expect(mocks.api.answerDecision).not.toHaveBeenCalled()
   })
 
-  it('shows the calm state when nothing needs the person', () => {
+  it('takes the keyboard when the first question arrives, but not from someone typing', async () => {
+    const field = document.createElement('input')
+    document.body.append(field)
+    const wrapper = mount(NeedsYouInbox, { props: { sessions, needsYou: { decisions: [], approvals: [] } }, attachTo: document.body })
+    await wrapper.setProps({ sessions: [], needsYou: { decisions: [], approvals: [] } })
+    field.focus()
+    await wrapper.setProps({ needsYou: { decisions: [decision()], approvals: [] } })
+    expect(document.activeElement).toBe(field)
+    await wrapper.setProps({ needsYou: { decisions: [], approvals: [] } })
+    field.blur()
+    await wrapper.setProps({ needsYou: { decisions: [decision()], approvals: [] } })
+    expect(document.activeElement).toBe(wrapper.get('[data-needs-you]').element)
+    wrapper.unmount(); field.remove()
+  })
+
+  it('takes no room when nothing needs the person; the page says so in its headline', () => {
     const wrapper = mount(NeedsYouInbox, { props: { sessions: [], needsYou: { decisions: [], approvals: [] } } })
-    expect(wrapper.text()).toContain('NOTHING NEEDS YOU')
+    expect(wrapper.text()).toBe('')
   })
 })
 
@@ -168,11 +267,9 @@ describe('DecisionBanner', () => {
 describe('HomeView', () => {
   it('hands the polled inbox data to the inbox, not the status helper of the same name', async () => {
     const { default: HomeView } = await import('./HomeView.vue')
-    mocks.api.usageSummary = vi.fn().mockRejectedValue(new Error('off'))
-    mocks.api.usageSessions = vi.fn().mockRejectedValue(new Error('off'))
     const wrapper = mount(HomeView, { props: { sessions, needsYou: { decisions: [decision()], approvals: [] } } })
     await flushPromises()
     expect(wrapper.find('[data-inbox-item="decision:d1"]').exists()).toBe(true)
-    expect(wrapper.find('.headline').text()).toBe('4 things need you.')
+    expect(wrapper.find('.headline').text()).toBe('Two agents need an answer')
   })
 })

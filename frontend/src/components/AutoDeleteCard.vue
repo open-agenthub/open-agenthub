@@ -53,7 +53,7 @@ const baseHint = computed(() => BASES.find(b => b.key === props.modelValue.from)
       </div>
       <small class="hint">
         {{ scheduled ? 'A scheduled session runs from a CronJob nobody attaches to, so it can only count from its start.' : baseHint }}
-        Minimum 5 minutes, maximum 365 days. S3 artifacts are kept.
+        Minimum 5 minutes, maximum 365 days. The conversation and files are deleted with the session.
       </small>
       <p v-if="expiresAt" class="expires" :class="{ soon }" data-auto-delete-expires>
         {{ remaining === 'expired' ? 'Due for deletion on the next sweep.' : `Expires in ${remaining}.` }}

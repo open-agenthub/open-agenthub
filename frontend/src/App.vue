@@ -32,7 +32,7 @@ import { readableError } from './lib/errors.js'
 import { watchResume } from './lib/reconnect.js'
 import { SETTINGS_DEFAULT_TAB, pageFromPath, pagePath, settingsPath, settingsTabFromPath, sharedTokenFromPath } from './lib/routes.js'
 import { detectAlerts, showAlert } from './lib/desktop-notify.js'
-import { inboxItems } from './lib/needs-you.js'
+import { answerCount } from './lib/inbox.js'
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, clampSidebarWidth, loadSidebarLayout, saveSidebarLayout } from './lib/sidebar-layout.js'
 
 const sessions = ref([])
@@ -80,7 +80,7 @@ watch(mobileNavigationOpen, async open => {
   await nextTick()
   if (phone.value && document.activeElement === document.body) document.querySelector('[data-navigation-toggle]')?.focus()
 }, { flush: 'post' })
-function navigate(key) { if (key === 'inbox') goHome(); else openPage(key); mobileNavigationOpen.value = false }
+function navigate(key) { sessionsFilter.value = 'All'; if (key === 'inbox') goHome(); else openPage(key); mobileNavigationOpen.value = false }
 const searchBox = ref(null)
 const sharedToken = sharedTokenFromPath(location.pathname)
 const activeSession = computed(() => sessions.value.find(session => session.id === activeId.value) || null)
@@ -93,7 +93,7 @@ const needsYouData = ref({ decisions: [], approvals: [] })
 // Sessions with an open decision or approval. The list's own flag cannot tell those from a turn
 // that simply ended, and the sidebar would say "Your turn" under a question.
 provide('sessionsAsking', computed(() => new Set([...(needsYouData.value?.decisions || []), ...(needsYouData.value?.approvals || [])].filter(item => item.canAnswer).map(item => item.sessionId))))
-const inboxCount = computed(() => inboxItems({ sessions: sessions.value, ...needsYouData.value }).length)
+const inboxCount = computed(() => answerCount({ sessions: sessions.value, ...needsYouData.value }))
 async function refreshNeedsYou() {
   // An older backend has no /api/needs-you; the inbox then shows what the session flags say.
   try { needsYouData.value = await api.needsYou() } catch { /* keep the last answer */ }
@@ -186,6 +186,8 @@ function openPage(name, projectId = '') {
 function projectUpdated(project) {
   projects.value = projects.value.map(p => p.id === project.id ? project : p)
 }
+const sessionsFilter = ref('All')
+function openSessions(filter = 'All') { openPage('sessions'); sessionsFilter.value = filter }
 // "New routine" is New task with the schedule already chosen.
 function openRoutine() { openPage('new'); newMode.value = 'Scheduled' }
 function openEdit(id) { editId.value = id; page.value = 'edit' }
@@ -288,7 +290,13 @@ async function pause(id) {
   await api.pauseSession(id)
   await refresh()
 }
-async function remove(id) { if (!confirm('Really delete this session? (S3 artifacts are kept)')) return; await api.deleteSession(id); if (activeId.value === id) activeId.value = null; await refresh() }
+async function remove(id) { if (!confirm('Really delete this session? Its conversation and files are deleted with it.')) return; await api.deleteSession(id); if (activeId.value === id) activeId.value = null; await refresh() }
+// From the Inbox's old failures, which has asked already and named every session.
+async function removeMany(ids) {
+  try { for (const id of ids) await api.deleteSession(id) }
+  catch (e) { notify({ kind: 'error', text: `Not every session could be deleted: ${readableError(e)}` }) }
+  await refresh()
+}
 async function created(session, ui) {
   const task = guideResume.value?.kind === 'task' ? guideResume.value : null
   if (task && guideState.value) void updateGuide(markDone(guideState.value, task.done))
@@ -438,7 +446,7 @@ onBeforeUnmount(() => {
         <SessionSearch ref="searchBox" v-model="query" :sessions="sessions" @select="selectSession" /></div>
       <nav class="nav" aria-label="Main">
         <button v-for="item in NAV" :key="item.key" type="button" class="nav-item" :class="{ on: navOn(item.key) }" :aria-current="navOn(item.key) ? 'page' : null"
-          :data-nav="item.key" @click="navigate(item.key)"><span>{{ item.label }}</span><span v-if="item.key === 'inbox' && inboxCount" class="wait-badge" data-nav-needs-you :title="`${inboxCount} item(s) need you`">{{ inboxCount }}</span></button>
+          :data-nav="item.key" @click="navigate(item.key)"><span>{{ item.label }}</span><span v-if="item.key === 'inbox' && inboxCount" class="wait-badge" data-nav-needs-you :title="`${inboxCount} question(s) for you`">{{ inboxCount }}</span></button>
       </nav>
       <ProjectSidebar class="side-sessions" :projects="projects" :sessions="sessions" :active="activeId" :query="query" @new="openPage('new', $event)" @select="selectSession" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @share="openShare" @projects-changed="refresh" />
       <!-- The account sits at the foot of the sidebar (#648), where the person looks for it; what
@@ -459,7 +467,7 @@ onBeforeUnmount(() => {
       <button type="button" class="icon-btn rail-task" title="New task" aria-label="New task" @click="openPage('new')"><NavIcon name="plus" /></button>
       <button type="button" class="icon-btn" title="Find a session (⌘K)" aria-label="Find a session" data-rail-search @click="openSearch"><NavIcon name="search" /></button>
       <button v-for="item in NAV" :key="item.key" type="button" class="icon-btn rail-item" :class="{ on: navOn(item.key) }" :title="item.label" :aria-current="navOn(item.key) ? 'page' : null"
-        :aria-label="item.key === 'inbox' && inboxCount ? `${item.label}, ${inboxCount} item(s) need you` : item.label" @click="navigate(item.key)"><NavIcon :name="item.key" /><span v-if="item.key === 'inbox' && inboxCount" class="wait-badge rail-badge" aria-hidden="true">{{ inboxCount }}</span></button>
+        :aria-label="item.key === 'inbox' && inboxCount ? `${item.label}, ${inboxCount} question(s) for you` : item.label" @click="navigate(item.key)"><NavIcon :name="item.key" /><span v-if="item.key === 'inbox' && inboxCount" class="wait-badge rail-badge" aria-hidden="true">{{ inboxCount }}</span></button>
       <span class="spacer"></span>
       <button type="button" class="icon-btn" :class="{ on: page === 'settings' }" title="Settings" aria-label="Settings" @click="openSettings()"><NavIcon name="settings" /></button>
       <AccountMenu compact :page="page || ''" @profile="openSettings('profile')" @usage="openPage('usage')" @guide="openGuide" />
@@ -495,18 +503,18 @@ onBeforeUnmount(() => {
         <div v-else-if="page === 'share' && editSession" class="page"><ShareSessionDialog :key="editSession.id" embedded :session="editSession" @close="closePage" /></div>
         <TerminalView @runtime-updated="refresh" @transferred="refresh" v-else-if="activeSession" :key="activeSession.id" :session="activeSession" :initial-ui="initialUi"
           :show-title="sidebarCollapsed" :navigation-open="mobileNavigationOpen" @navigation="openNavigation" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" />
-        <SessionsView v-else-if="page === 'sessions' || page === 'routines'" :key="page" :routines="page === 'routines'" :sessions="sessions" :projects="projects" :query="query" @select="selectSession" @new="page === 'routines' ? openRoutine() : openPage('new')" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" @clear-query="query = ''; searchOpen = false" />
+        <SessionsView v-else-if="page === 'sessions' || page === 'routines'" :key="page" :routines="page === 'routines'" :initial-filter="sessionsFilter" :sessions="sessions" :projects="projects" :query="query" @select="selectSession" @new="page === 'routines' ? openRoutine() : openPage('new')" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" @clear-query="query = ''; searchOpen = false" />
         <ConnectionsView v-else-if="page === 'connections'" @open="openSettings" />
         <UsageView v-else-if="page === 'usage'" />
         <p v-else-if="activeId && sessionsLoaded" role="status" class="page">This session is unavailable or is not shared with this account. Sign in with the invited account or ask the owner for access.</p>
-        <HomeView v-else :sessions="sessions" :needs-you="needsYouData" @changed="refresh" @select="selectSession" @sessions="openPage('sessions')" @usage="openPage('usage')" @new="openPage('new')" @resume="resume" />
+        <HomeView v-else :sessions="sessions" :projects="projects" :needs-you="needsYouData" @changed="refresh" @select="selectSession" @sessions="openSessions" @new="openPage('new')" @remove-many="removeMany" />
       </section>
       <!-- Pages other than a session have no session bar; on a phone this one holds the way to the
            navigation, in the same place. -->
       <nav v-if="!(activeSession && !page)" class="phone-bar" aria-label="Navigation" data-phone-bar>
         <button type="button" class="phone-nav" data-navigation-toggle aria-controls="app-sidebar" :aria-expanded="mobileNavigationOpen ? 'true' : 'false'"
           :aria-label="`${pageLabel} — sessions and navigation`" @click="openNavigation">
-          <NavIcon name="menu" /><span class="phone-page">{{ pageLabel }}</span><span v-if="inboxCount" class="wait-badge" :title="`${inboxCount} item(s) need you`">{{ inboxCount }}</span></button>
+          <NavIcon name="menu" /><span class="phone-page">{{ pageLabel }}</span><span v-if="inboxCount" class="wait-badge" :title="`${inboxCount} question(s) for you`">{{ inboxCount }}</span></button>
         <template v-if="onListPage">
           <span class="spacer"></span>
           <button type="button" class="primary phone-task" data-phone-new @click="page === 'routines' ? openRoutine() : openPage('new')"><NavIcon name="plus" />{{ page === 'routines' ? 'New routine' : 'New task' }}</button>

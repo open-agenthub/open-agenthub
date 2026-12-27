@@ -137,7 +137,7 @@ describe('getting-started guide in the app', () => {
     // The question arrives in Needs you, then is answered.
     mocks.api.needsYou.mockResolvedValue({ decisions: [{ id: 'q', sessionId: 'd1', question: 'Which?' }], approvals: [] })
     setInterval.mock.calls[0][0](); await flushPromises()
-    expect(wrapper.get('[data-guide-return]').text()).toContain('Answer it under Needs you')
+    expect(wrapper.get('[data-guide-return]').text()).toContain('Answer it in your Inbox')
     mocks.api.needsYou.mockResolvedValue({ decisions: [], approvals: [] })
     setInterval.mock.calls[0][0](); await flushPromises()
     expect(wrapper.get('[data-guide-return]').text()).toContain('your agent asked, you decided')
