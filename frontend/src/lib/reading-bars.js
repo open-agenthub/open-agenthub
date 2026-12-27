@@ -8,11 +8,13 @@ const END_PX = 48 // what the conversation itself counts as "at the end"
 const AWAY_PX = 360
 
 export function readingBars() {
-  let top = null, height = 0, travelled = 0
+  let top = null, height = 0, width = 0, travelled = 0
   return {
     reset() { top = null; travelled = 0 },
     /** @returns {'hide'|'show'|null} */
     scrolled(el) {
+      // A turned phone wraps the text anew and the browser corrects the position: nobody scrolled.
+      if (el.clientWidth !== width) { top = null; travelled = 0; width = el.clientWidth }
       const left = el.scrollHeight - el.scrollTop - el.clientHeight
       const moved = top === null ? 0 : el.scrollTop - top
       const grown = top === null ? 0 : el.scrollHeight - height

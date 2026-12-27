@@ -3,7 +3,7 @@ import { readingBars } from './reading-bars.js'
 
 let bars, el
 const to = (scrollTop, more = {}) => { Object.assign(el, { scrollTop }, more); return bars.scrolled(el) }
-beforeEach(() => { bars = readingBars(); el = { scrollHeight: 5000, clientHeight: 600, scrollTop: 1000 }; bars.scrolled(el) })
+beforeEach(() => { bars = readingBars(); el = { scrollHeight: 5000, clientHeight: 600, scrollTop: 1000, clientWidth: 390 }; bars.scrolled(el) })
 
 describe('bars while reading', () => {
   it('go when reading on and come back on the way up', () => {
@@ -20,6 +20,9 @@ describe('bars while reading', () => {
   })
   it('go while the answer is still growing', () => {
     expect(to(1100, { scrollHeight: 5040 })).toBe('hide')
+  })
+  it('do not take a turned phone for scrolling', () => {
+    expect([to(700, { clientWidth: 844, scrollHeight: 3000 }), to(690), to(730)]).toEqual([null, null, 'hide'])
   })
   it('do not count the first position as a movement', () => {
     bars.reset()
