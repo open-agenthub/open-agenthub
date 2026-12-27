@@ -60,38 +60,41 @@ function fromList(list, title) {
 }
 
 // The list the agent keeps for itself, or null: { done, total, current }. Read from Claude Code's
-// TodoWrite and TaskCreate/TaskUpdate and Codex's update_plan. Only a list that is known in full and
-// was touched since the person last wrote counts: with the first tasks not loaded "2 of 3" would be
-// a wrong number, and a list left over from an earlier request says nothing about this one.
+// TodoWrite and TaskCreate/TaskUpdate and Codex's update_plan. A call counts only once its own result
+// confirms it: Claude Code refuses TodoWrite where the tool is switched off, and counting the call
+// showed "1 of 4 steps" for a list that never existed. Only a list that is known in full and was
+// touched since the person last wrote counts: with the first tasks not loaded "2 of 3" would be a
+// wrong number, and a list left over from an earlier request says nothing about this one.
+const CONFIRMED = { TodoWrite: /^Todos have been modified successfully/, update_plan: /^Plan updated/ }
 export function agentSteps(items) {
-  let steps = null
-  let tasks = new Map()
-  let creating = 0
-  let whole = true
-  let fresh = false
+  let steps, tasks, updates, asked, whole, fresh
+  const forget = () => { steps = null; tasks = new Map(); updates = new Map(); asked = null; whole = true; fresh = false }
+  forget()
   for (const item of items) {
-    if (item.role === 'boundary') { steps = null; tasks = new Map(); creating = 0; whole = true; fresh = false }
+    const text = item.text || ''
+    if (item.role === 'boundary') forget()
     else if (item.role === 'user') fresh = false
-    else if (item.role === 'result') {
-      const made = creating ? /^Task #(\d+) created successfully: (.*)/.exec(item.text || '') : null
-      if (!made) continue
-      creating -= 1
-      if (Number(made[1]) !== tasks.size + 1) whole = false
-      tasks.set(made[1], { title: made[2], status: 'pending' })
-      fresh = true
-      steps = null
-    } else if (item.role === 'tool') {
-      const input = /^(?:TodoWrite|update_plan|TaskCreate|TaskUpdate)$/.test(item.tool || '') ? parsed(item.text) : undefined
-      if (input === undefined) continue
-      if (item.tool === 'TaskCreate') { creating += 1; continue }
-      fresh = true
-      if (item.tool === 'TaskUpdate') {
-        const task = tasks.get(String(input?.taskId ?? ''))
-        if (!task) { whole = false; continue }
-        if (input.status) task.status = input.status
-        if (input.subject) task.title = input.subject
-        steps = null
-      } else steps = item.tool === 'TodoWrite' ? fromList(input?.todos, 'content') : fromList(input?.plan, 'step')
+    else if (item.role === 'tool') {
+      if (item.tool === 'TodoWrite') asked = { tool: item.tool, list: fromList(parsed(text)?.todos, 'content') }
+      else if (item.tool === 'update_plan') asked = { tool: item.tool, list: fromList(parsed(text)?.plan, 'step') }
+      else if (item.tool === 'TaskUpdate') {
+        const input = parsed(text), id = String(input?.taskId ?? '')
+        updates.set(id, [...(updates.get(id) || []), input])
+      }
+    } else if (item.role === 'result') {
+      const made = /^Task #(\d+) created successfully(?:: (.*))?/.exec(text)
+      const updated = /^Updated task #(\d+)/.exec(text)
+      if (asked && CONFIRMED[asked.tool].test(text)) { steps = asked.list; asked = null; fresh = true }
+      else if (made) {
+        if (Number(made[1]) !== tasks.size + 1) whole = false
+        tasks.set(made[1], { title: made[2] || '', status: 'pending' })
+        steps = null; fresh = true
+      } else if (updated) {
+        const input = updates.get(updated[1])?.shift(), task = tasks.get(updated[1])
+        if (!task || !input) whole = false
+        else { if (input.status) task.status = input.status; if (input.subject) task.title = input.subject }
+        steps = null; fresh = true
+      }
     }
   }
   if (!fresh) return null

@@ -37,27 +37,36 @@ describe('workLabel', () => {
 })
 
 describe('agentSteps', () => {
-  const todos = (...statuses) => ({ todos: statuses.map((status, i) => ({ content: `Step ${i + 1}`, status })) })
+  const list = (...statuses) => statuses.map((status, i) => ({ content: `Step ${i + 1}`, status }))
+  const saved = 'Todos have been modified successfully. Ensure that you continue to use the todo list'
+  const todo = (...statuses) => [tool('TodoWrite', { todos: list(...statuses) }), result(saved)]
   it('reads the last full list of Claude Code and Codex', () => {
-    expect(agentSteps([user(), tool('TodoWrite', todos('in_progress', 'pending')), tool('TodoWrite', todos('completed', 'in_progress'))]))
-      .toEqual({ done: 1, total: 2, current: 'Step 2' })
-    expect(agentSteps([user(), tool('update_plan', { plan: [{ step: 'Look', status: 'completed' }, { step: 'Fix', status: 'in_progress' }] })]))
+    expect(agentSteps([user(), ...todo('in_progress', 'pending'), ...todo('completed', 'in_progress')])).toEqual({ done: 1, total: 2, current: 'Step 2' })
+    expect(agentSteps([user(), tool('update_plan', { plan: [{ step: 'Look', status: 'completed' }, { step: 'Fix', status: 'in_progress' }] }), result('Plan updated')]))
       .toEqual({ done: 1, total: 2, current: 'Fix' })
   })
-  it('follows tasks created and updated one by one', () => {
+  // The CLI's own answer where the tool is switched off, seen on the rig.
+  it('shows nothing for a list the CLI refused', () => {
+    const refused = result('<tool_use_error>Error: No such tool available: TodoWrite. TodoWrite is disabled for this session, in subagents as well as here.</tool_use_error>')
+    expect(agentSteps([user(), tool('TodoWrite', { todos: list('completed', 'in_progress') }), refused])).toBe(null)
+    expect(agentSteps([user(), tool('TodoWrite', { todos: list('completed', 'in_progress') })])).toBe(null)
+    expect(agentSteps([user(), ...todo('in_progress', 'pending'), tool('TodoWrite', { todos: list('completed', 'completed') }), refused])).toEqual({ done: 0, total: 2, current: 'Step 1' })
+  })
+  it('follows tasks created and updated one by one, in the order they were confirmed', () => {
     const made = [user(), tool('TaskCreate'), tool('TaskCreate'), result('Task #1 created successfully: Look'), result('Task #2 created successfully: Fix')]
     expect(agentSteps(made)).toEqual({ done: 0, total: 2, current: '' })
-    expect(agentSteps([...made, tool('TaskUpdate', { taskId: '1', status: 'completed' }), tool('TaskUpdate', { taskId: '2', status: 'in_progress' })]))
-      .toEqual({ done: 1, total: 2, current: 'Fix' })
+    const moved = [tool('TaskUpdate', { taskId: '1', status: 'completed' }), tool('TaskUpdate', { taskId: '2', status: 'in_progress' })]
+    expect(agentSteps([...made, ...moved])).toEqual({ done: 0, total: 2, current: '' })
+    expect(agentSteps([...made, ...moved, result('Updated task #2 status'), result('Updated task #1 status')])).toEqual({ done: 1, total: 2, current: 'Fix' })
   })
   it('says nothing about a list it does not know in full', () => {
-    expect(agentSteps([tool('TaskUpdate', { taskId: '4', status: 'completed' }), tool('TaskCreate'), result('Task #9 created successfully: Late')])).toBe(null)
-    expect(agentSteps([tool('TodoWrite', '{"todos":[{"content":"cut o')])).toBe(null)
+    expect(agentSteps([tool('TaskUpdate', { taskId: '4', status: 'completed' }), result('Updated task #4 status'), tool('TaskCreate'), result('Task #9 created successfully: Late')])).toBe(null)
+    expect(agentSteps([tool('TodoWrite', '{"todos":[{"content":"cut o'), result(saved)])).toBe(null)
   })
   it('says nothing without a list, once it is done, or when it belongs to an earlier request', () => {
-    expect(agentSteps([user(), tool('Bash'), result('Task #1 created successfully: not a task tool')])).toBe(null)
-    expect(agentSteps([tool('TodoWrite', todos('completed', 'completed'))])).toBe(null)
-    expect(agentSteps([tool('TodoWrite', todos('completed', 'pending')), user()])).toBe(null)
-    expect(agentSteps([tool('TodoWrite', todos('completed', 'pending')), { role: 'boundary' }])).toBe(null)
+    expect(agentSteps([user(), tool('Bash'), result('ok')])).toBe(null)
+    expect(agentSteps(todo('completed', 'completed'))).toBe(null)
+    expect(agentSteps([...todo('completed', 'pending'), user()])).toBe(null)
+    expect(agentSteps([...todo('completed', 'pending'), { role: 'boundary' }])).toBe(null)
   })
 })
