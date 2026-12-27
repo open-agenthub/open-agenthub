@@ -69,6 +69,16 @@ until the owner decides.
   points out when the task asks for what a rule forbids ("send it to the team"). It never unticks a
   rule by itself. The check knows a few English and German verbs and can miss a wording; the rule
   still applies then.
+- **What will happen stands next to the button**: when, rules, agent and billing, each leading to its
+  setting. On a phone all three are below the screen, and a task could be started without seeing them.
+- **Nothing that is sent may be hidden by the kind.** The Git tokens are chosen under *Agent, image and
+  tools* for every kind, and each kind keeps its own rules: unticking *sends* in Research had allowed
+  *pushes* in Code.
+- **An example replaces the text and offers Undo.** Asking first would cost a click each time.
+- **A routine without a time has no schedule.** The last time is not kept: it was saved although the
+  person had just cleared it.
+- **The rules count against the limit of the instructions**, and for a routine they are fixed once it
+  is saved. The page says both. It says what the agent is asked, not what it will do.
 - **A task needs no title.** Without one it is named by its first words. "Session" for every
   untitled task made the list unreadable.
 - **Repeat and time are words over the same cron expression.** One the words cannot say keeps its

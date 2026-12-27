@@ -435,7 +435,7 @@ describe('agent-aware session dialogs', () => {
     // Unlike the task, the standing rules are not tied to automation, so no mode toggle is needed.
     expect(wrapper.find('[data-system-prompt]').exists()).toBe(true)
     await wrapper.get('[data-system-prompt]').setValue('  You review, you do not commit.  ')
-    expect(wrapper.get('[data-system-prompt-count]').text()).toMatch(/^34 \/ 20[,.  ]?000$/)
+    expect(wrapper.get('[data-system-prompt-count]').text()).toMatch(/^155 \/ 20[,.  ]?000 with the rules/)
     await wrapper.get('[data-submit]').trigger('click')
     expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
       systemPrompt: expect.stringMatching(/^You review, you do not commit\.\n\nBefore you /)

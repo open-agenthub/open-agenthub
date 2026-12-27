@@ -65,6 +65,9 @@ export function ruleConflicts(task, kind, ticked) {
   })
 }
 
+// Mirrors SessionSystemPrompt.MaxLength in the backend, which counts the person's text and the rules
+// together.
+export const SYSTEM_PROMPT_MAX = 20000
 export function withRules(systemPrompt, rules) {
   return [String(systemPrompt || '').trim(), rules].filter(Boolean).join('\n\n')
 }

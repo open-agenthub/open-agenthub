@@ -3,8 +3,8 @@ import CommitTrailer from "./CommitTrailer.vue"
 import { browserZone } from '../lib/schedule.js'
 import RoutineFields from './RoutineFields.vue'
 import { config } from '../auth.js'
-import { EXAMPLES, KINDS, ruleConflicts, rulesFor, rulesPrompt, scheduleWords, titleFrom, withRules } from '../lib/new-task.js'
-import { ref, computed, onMounted, watch, nextTick } from 'vue'
+import { EXAMPLES, KINDS, ruleConflicts, rulesFor, rulesPrompt, scheduleWords, SYSTEM_PROMPT_MAX, titleFrom, withRules } from '../lib/new-task.js'
+import { ref, computed, onMounted, watch, nextTick, useId } from 'vue'
 import { api } from '../api.js'
 import {
   agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
@@ -32,6 +32,7 @@ const emit = defineEmits(['project-updated', 'close', 'created'])
 // initialPrompt/initialMode/initialSchedule/initialTitle/initialScheduleHint: a task handed over by the getting-started guide (#692, #700).
 const props = defineProps({ initialProjectId: { type: String, default: '' }, embedded: { type: Boolean, default: false }, projects: { type: Array, default: () => [] }, initialPrompt: { type: String, default: '' }, initialMode: { type: String, default: '' }, initialSchedule: { type: String, default: '' }, initialTitle: { type: String, default: '' }, initialScheduleHint: { type: String, default: '' } })
 
+const ids = useId()
 const repos = ref([])
 const developer = ref(null)
 const connected = ref(false)
@@ -246,6 +247,12 @@ async function submit() {
     taskBox.value?.focus()
     return
   }
+  // Ticking a rule again after the text was written can still pass the limit.
+  if (withRules(form.value.systemPrompt, rulesText.value).length > SYSTEM_PROMPT_MAX) {
+    error.value = `The system prompt and the rules are longer than ${SYSTEM_PROMPT_MAX.toLocaleString()} characters together. Shorten the system prompt.`
+    void jump('[data-system-prompt]', { details: true })
+    return
+  }
   if (form.value.mcpConfigJson.trim()) {
     try { JSON.parse(form.value.mcpConfigJson) }
     catch { error.value = 'MCP config is not valid JSON.'; developer.value?.reveal(error.value); return }
@@ -357,7 +364,9 @@ async function submit() {
             <p v-for="conflict in conflicts" :key="conflict.key" class="conflict" role="status" :data-rule-conflict="conflict.key">Your task asks the agent to “{{ conflict.word }}”, and the rule below tells it not to {{ conflict.act }}. Untick the rule if this routine should.</p>
             <label v-for="rule in rules" :key="rule.key" class="rule"><span>{{ needsSchedule ? rule.act : rule.label }}</span>
               <input v-model="tickedRules" type="checkbox" :value="rule.key" :data-rule="rule.key" /></label>
-            <small class="hint">{{ needsSchedule ? 'Nobody can answer during a routine: the agent leaves the step out and says so. ' : '' }}An instruction to the agent, not a lock.</small>
+            <!-- What we ask for, not what will happen: nothing holds the agent to it. -->
+            <small v-if="tickedRules.length" class="hint" data-rules-hint>{{ needsSchedule ? 'Nobody can answer during a routine. We ask the agent to skip these steps and report them. ' : '' }}An instruction to the agent, not a lock.</small>
+            <small v-if="needsSchedule" class="hint" data-rules-fixed>The rules are fixed once the routine is saved. To change them later, create it again.</small>
             <details class="preview" open data-rules-preview><summary>Adds to the instructions</summary>
               <p>{{ rulesText || 'Nothing. No rule is ticked.' }}</p></details>
           </fieldset>
@@ -376,12 +385,12 @@ async function submit() {
             <summary>Agent, image and tools</summary>
             <div class="more-body">
               <div class="field">
-                <label>Title <span class="dim">— empty: the first words of the task</span></label>
-                <input v-model="form.title" data-new-title :placeholder="titleFrom(form.prompt) || 'e.g. Resolve ticket OPS-1423'" />
+                <label :for="ids + '-title'">Title <span class="dim">— empty: the first words of the task</span></label>
+                <input :id="ids + '-title'" v-model="form.title" data-new-title :placeholder="titleFrom(form.prompt) || 'e.g. Resolve ticket OPS-1423'" />
               </div>
               <div class="field">
-                <label>Description <span class="dim">— what is this agent for? Shown to the other agents of the project.</span></label>
-                <input v-model="form.description" data-description maxlength="500" placeholder="e.g. Reviews merge requests and hands findings to the coder" />
+                <label :for="ids + '-description'">Description <span class="dim">— what is this agent for? Shown to the other agents of the project.</span></label>
+                <input :id="ids + '-description'" v-model="form.description" data-description maxlength="500" placeholder="e.g. Reviews merge requests and hands findings to the coder" />
               </div>
               <label v-if="!needsSchedule" class="check own"><input v-model="onItsOwn" type="checkbox" data-autonomous />
                 <span><b>Work on its own</b>, without waiting for me. The session ends when the task is done.</span></label>
@@ -398,7 +407,7 @@ async function submit() {
           </div>
           <small class="hint">{{ uiHint }}</small>
         </div>
-        <SystemPromptField v-model="form.systemPrompt" />
+        <SystemPromptField v-model="form.systemPrompt" :added="rulesText" />
         <GitPatPicker v-model="selectedGitPats" :options="gitPats" />
         <p v-if="gitAccess" class="hint git-access" data-git-access>{{ gitAccess }}</p>
         <InlineSecret v-if="secretsLoaded" v-model:open="secretOpen"
