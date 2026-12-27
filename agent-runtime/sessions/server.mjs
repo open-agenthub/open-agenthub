@@ -138,17 +138,21 @@ register('decision_request', {
     + 'irreversible step — rather than asking in your output, which nobody may be watching. The question '
     + 'appears in the owner\'s "Needs you" inbox in the web app and in their chat apps; the owner or a '
     + 'collaborator of this session answers. Give a one-line question, up to 10 short options (or none '
-    + 'for a free-text answer; allowText true accepts text besides the options), and context: what you '
-    + 'found, the trade-offs, what you recommend. urgency low|normal|high; deadlineMinutes closes the '
+    + 'for an open question), and context: what you found, the trade-offs, what you recommend. '
+    + 'By default the person can answer in their own words instead of picking an option, so be ready for an '
+    + 'answer you did not list; set allowText false only when nothing but the listed options makes sense, '
+    + 'such as a strict yes/no gate. urgency low|normal|high; deadlineMinutes closes the '
     + 'request as "expired" if nobody answered by then. Waits up to waitMinutes (default 10, at most 30). '
-    + 'Returns status "answered" with answer (the option text or typed text), option (its index) and '
-    + 'answeredBy; "pending" when nobody answered in time — the request stays open, so call '
-    + 'decision_wait later; "expired" or "cancelled" otherwise. Asking the same question again returns '
+    + 'Returns status "answered" with answer and answeredBy, plus option (the index) when an option was '
+    + 'picked, or freeText true and a note when the person wrote their own answer: follow what it says '
+    + 'rather than mapping it to the nearest option; "pending" when nobody answered in time — the '
+    + 'request stays open, so call decision_wait later; "expired" or "cancelled" otherwise. Asking the same question again returns '
     + 'the open request.',
   inputSchema: z.object({
     question: z.string().min(1).max(500),
     options: z.array(z.string().min(1).max(100)).max(10).optional(),
-    allowText: z.boolean().optional(),
+    allowText: z.boolean().optional()
+      .describe('Accept an answer in the person\'s own words besides the options. Default true.'),
     context: z.string().max(4000).optional(),
     urgency: z.enum(['low', 'normal', 'high']).optional(),
     deadlineMinutes: z.number().int().min(1).max(10_080).optional(),

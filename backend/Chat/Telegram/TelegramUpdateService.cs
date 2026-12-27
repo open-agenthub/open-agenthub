@@ -542,17 +542,13 @@ public sealed class TelegramUpdateService : BackgroundService
         try
         {
             var closed = await _decisions.AnswerAsync(linked.Owner, id, answer, TelegramDecisionRelay.Platform, ct);
-            return $"✅ Sent: {closed.Answer}";
+            // A typed reply gets a message of its own, which is read apart from the prompt; a button's toast is
+            // shown on it and has room for the answer only.
+            return answer.Text is null ? $"✅ Sent: {closed.Answer}" : $"✅ Sent: {closed.Answer}\n❓ {closed.Question}";
         }
         catch (DecisionRefusedException refused)
         {
-            return refused.Code switch
-            {
-                "decision_closed" => "This request was already answered, withdrawn or expired.",
-                "decision_not_allowed" or "not_found" => "Your account cannot decide for this session.",
-                "option_required" => "Please choose one of the buttons.",
-                _ => $"The answer was not accepted ({refused.Code})."
-            };
+            return DecisionRelayText.Refused(refused.Code);
         }
     }
 

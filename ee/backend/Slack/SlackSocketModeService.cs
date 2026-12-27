@@ -166,6 +166,7 @@ public sealed class SlackSocketModeService : BackgroundService
         var thread = await _threads.GetByThreadTsAsync(threadTs, ct);
         if (thread is null)
         {
+            if (await HandlePromptReplyAsync(ev, threadTs, textReply, ids.Length > 0, ct)) return;
             if (ev.TryGetProperty("channel", out var channelValue) && channelValue.GetString() is { } channel &&
                 await _threads.IsDeletedThreadAsync(channel, threadTs, ct))
                 await _slack.PostMessageAsync(channel, DeletedThreadAnswer, threadTs, ct);
@@ -427,7 +428,7 @@ public sealed class SlackSocketModeService : BackgroundService
     }
 
     /// <summary>
-    /// A decision prompt's option button, or its "Type an answer…" button, which opens the modal.
+    /// A decision prompt's option button, or its "own words" button, which opens the modal.
     /// The clicker must be allowed to write to the session (owner or Collaborator) and answers as
     /// the AgentHub account their Slack identity maps to; <see cref="DecisionRequestService"/> then
     /// applies the same rule as the web app, and <see cref="SlackDecisionRelay"/> closes every copy.
@@ -456,7 +457,7 @@ public sealed class SlackSocketModeService : BackgroundService
         await AnswerDecisionAsync(principal, request, new DecisionAnswerBody(option, null), channel, slackUser, threadTs, ct);
     }
 
-    /// <summary>The "Type an answer…" modal was submitted.</summary>
+    /// <summary>The "own words" modal was submitted.</summary>
     private async Task HandleDecisionModalAsync(JsonElement p, CancellationToken ct)
     {
         if (_decisions is null || _decisionRequests is null) return;
@@ -475,6 +476,27 @@ public sealed class SlackSocketModeService : BackgroundService
         await AnswerDecisionAsync(principal, request, new DecisionAnswerBody(null, text), prompt?.Channel, slackUser, null, ct);
     }
 
+    /// <summary>
+    /// A reply in the thread under a prompt that stands on its own (the session had no thread when
+    /// it asked, so the prompt was posted as its own message): that thread belongs to nothing else, so
+    /// the reply answers that prompt, whatever else is open. A late one is told so and goes nowhere. False
+    /// when the thread is not a prompt's: a reply in the session's thread is input for the agent.
+    /// </summary>
+    private async Task<bool> HandlePromptReplyAsync(JsonElement ev, string threadTs, string text, bool files, CancellationToken ct)
+    {
+        if (_decisions is null || _decisionRequests is null) return false;
+        // A file's own notification has no "channel"; its file_share message follows and is handled.
+        if (!ev.TryGetProperty("channel", out var ch) || ch.GetString() is not { } channel) return false;
+        if (await _decisionRequests.FindByPromptAsync(SlackDecisionRelay.Platform, channel, threadTs, ct) is not { } request) return false;
+        var slackUser = ev.TryGetProperty("user", out var u) ? u.GetString() : null;
+        if (await DecisionSenderAsync(slackUser, request, channel, threadTs, ct) is not { } principal) return true;
+        if (files)
+            await NotifyDecisionAsync(channel, slackUser, threadTs, "Please answer the decision with text and send files separately.", ct);
+        else
+            await AnswerDecisionAsync(principal, request, new DecisionAnswerBody(null, Unescape(text)), channel, slackUser, threadTs, ct);
+        return true;
+    }
+
     private async Task<string?> DecisionSenderAsync(string? slackUser, DecisionRequest request, string? channel, string? threadTs,
         CancellationToken ct)
     {
@@ -491,12 +513,7 @@ public sealed class SlackSocketModeService : BackgroundService
         try { await _decisions!.AnswerAsync(principal, request.Id, answer, SlackDecisionRelay.Platform, ct); }
         catch (DecisionRefusedException refused)
         {
-            await NotifyDecisionAsync(channel, slackUser, threadTs, refused.Code switch
-            {
-                "decision_closed" => "This request was already answered, withdrawn or expired.",
-                "decision_not_allowed" or "not_found" => "Your account cannot decide for this session.",
-                _ => $"The answer was not accepted ({refused.Code})."
-            }, ct);
+            await NotifyDecisionAsync(channel, slackUser, threadTs, DecisionRelayText.Refused(refused.Code), ct);
         }
     }
 
@@ -531,6 +548,9 @@ public sealed class SlackSocketModeService : BackgroundService
     private const string DeletedThreadAnswer = ":wastebasket: This session was deleted. This thread remains as its history.";
 
     private static string Escape(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+
+    // Message text arrives with these three encoded, unlike a modal's value; the answer is kept as typed.
+    private static string Unescape(string s) => s.Replace("&lt;", "<").Replace("&gt;", ">").Replace("&amp;", "&");
 
     private static string DecisionVerb(string? decision)
         => decision == "deny" ? "Denied" : "Allowed";

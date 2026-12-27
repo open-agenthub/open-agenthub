@@ -5,5 +5,5 @@ import base from '../../frontend/vite.config.js'
 
 const config = base({ mode: 'development' })
 config.root = fileURLToPath(new URL('../../frontend', import.meta.url))
-config.server.proxy = { '/api': { target: 'http://127.0.0.1:8081', changeOrigin: true } }
+config.server.proxy = { '/api': { target: process.env.HOST || 'http://127.0.0.1:8081', changeOrigin: true } }
 export default config

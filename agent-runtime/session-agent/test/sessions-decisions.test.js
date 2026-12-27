@@ -41,6 +41,19 @@ test('decision_request sends the question and returns the answer with who gave i
   assert.deepEqual(result, { id: 'd1', status: 'answered', answer: 'Ship it', option: 0, answeredBy: 'alice', answeredVia: 'web' });
 });
 
+test('an answer in the person\'s own words is marked as one, with the question it answers', async () => {
+  const { waitDecision } = await load();
+  const typed = { id: 'd7', status: 'answered', question: 'Notify whom?', answer: 'Only me, and only at night', option: null, answeredBy: 'alice', answeredVia: 'slack' };
+  assert.deepEqual(await waitDecision(fakeClient({ status: [typed] }), { id: 'd7' }, clock()), {
+    id: 'd7', status: 'answered', answer: 'Only me, and only at night', freeText: true, question: 'Notify whom?',
+    note: 'The person answered in their own words: Only me, and only at night', answeredBy: 'alice', answeredVia: 'slack'
+  });
+  // A chosen option carries none of it, so an agent can tell the two apart.
+  const chosen = await waitDecision(fakeClient({ status: [{ ...typed, answer: 'Both', option: 0 }] }), { id: 'd7' }, clock());
+  assert.equal(chosen.option, 0);
+  assert.equal('freeText' in chosen || 'note' in chosen, false);
+});
+
 test('an unanswered request stays open and says how to keep waiting', async () => {
   const { requestDecision } = await load();
   const client = fakeClient({ create: { id: 'd2', status: 'pending' }, status: [] });
@@ -75,7 +88,7 @@ test('an expired, cancelled or raced request reports its final state', async () 
     { id: 'd5', status: 'cancelled' });
   // A person answered just before the agent withdrew: the answer wins and is reported.
   assert.deepEqual(await cancelDecision(fakeClient({ cancel: { id: 'd6', status: 'answered', answer: 'no', option: null } }), { id: 'd6' }),
-    { id: 'd6', status: 'answered', answer: 'no' });
+    { id: 'd6', status: 'answered', answer: 'no', freeText: true, note: 'The person answered in their own words: no' });
 });
 
 test('Codex gets a tool timeout on agenthub_sessions long enough for the longest wait', () => {

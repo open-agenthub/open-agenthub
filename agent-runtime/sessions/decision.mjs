@@ -24,6 +24,13 @@ function result(answer) {
   if (answer?.status === 'answered') {
     out.answer = answer.answer;
     if (Number.isInteger(answer.option)) out.option = answer.option;
+    else {
+      // Said in words, not only by a missing index: an agent that expects one of its options would
+      // otherwise match the text against them and take the nearest one for the decision.
+      out.freeText = true;
+      if (answer.question) out.question = answer.question;
+      out.note = `The person answered in their own words: ${answer.answer}`;
+    }
     if (answer.answeredBy) out.answeredBy = answer.answeredBy;
     if (answer.answeredVia) out.answeredVia = answer.answeredVia;
   }

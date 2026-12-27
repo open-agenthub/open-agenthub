@@ -4,10 +4,10 @@
 // answers without going back to Home. Same answers, same rules as the Home inbox.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
+import DecisionAnswer from './DecisionAnswer.vue'
 
 const props = defineProps({ sessionId: { type: String, required: true } })
 const decisions = ref([])
-const texts = ref({})
 const busy = ref('')
 const errors = ref({})
 const focused = new URLSearchParams(location.search).get('decision')
@@ -30,11 +30,6 @@ async function answer(d, body) {
   }
 }
 
-function sendText(d) {
-  const text = (texts.value[d.id] || '').trim()
-  if (text) answer(d, { text })
-}
-
 onMounted(() => {
   refresh()
   // The agent is blocked in its tool call while this is open; the same cadence as the approvals.
@@ -48,14 +43,8 @@ watch(() => props.sessionId, refresh)
   <section v-for="d in open" :key="d.id" class="decision" :class="{ focused: d.id === focused }" :data-decision-banner="d.id">
     <div class="head"><b>The agent asks you to decide:</b> {{ d.question }}<span v-if="d.urgency === 'high'" class="urgent">urgent</span></div>
     <div v-if="d.context" class="context">{{ d.context }}</div>
-    <div v-if="d.canAnswer" class="actions answer-controls">
-      <button v-for="(option, n) in d.options" :key="n" type="button" :class="{ primary: n === 0 }" :disabled="busy === d.id"
-        :data-decision-option="n" @click="answer(d, { option: n })">{{ option }}</button>
-      <form v-if="d.allowText" class="text" @submit.prevent="sendText(d)">
-        <input v-model="texts[d.id]" :disabled="busy === d.id" :placeholder="d.options.length ? 'Or type an answer…' : 'Type your answer…'" aria-label="Your answer" data-decision-text />
-        <button type="submit" :disabled="busy === d.id || !(texts[d.id] || '').trim()">Send</button>
-      </form>
-    </div>
+    <DecisionAnswer v-if="d.canAnswer" :question="d.question" :options="d.options" :allow-text="d.allowText" :busy="busy === d.id"
+      @answer="body => answer(d, body)" />
     <div v-else class="dim">The owner or a collaborator answers this.</div>
     <p v-if="errors[d.id]" class="err" role="alert">{{ errors[d.id] }}</p>
   </section>

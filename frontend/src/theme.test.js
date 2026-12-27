@@ -30,7 +30,7 @@ describe('theme tokens (#609)', () => {
     '--on-ask-strong': ['--ask-strong'],
     '--btn-text': ['--bg', '--panel', '--panel-2'],
     '--code-text': ['--input'],
-    '--muted': ['--bg', '--panel', '--panel-2', '--sidebar', '--soft'],
+    '--muted': ['--bg', '--panel', '--panel-2', '--sidebar', '--input', '--soft'],
     '--muted-2': ['--bg', '--panel', '--sidebar'],
     '--muted-3': ['--bg', '--panel', '--panel-2', '--sidebar'],
     '--faint': ['--bg', '--panel', '--panel-2', '--sidebar'],

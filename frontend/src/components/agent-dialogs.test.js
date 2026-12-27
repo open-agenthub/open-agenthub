@@ -462,6 +462,21 @@ describe('agent-aware session dialogs', () => {
     expect(mocks.api.createSession.mock.calls[0][0].systemPrompt).toBeNull()
   })
 
+  it('refuses to save or duplicate with a system prompt over the limit, and keeps all of it', async () => {
+    const long = 'x'.repeat(20001)
+    for (const [dialog, call] of [[EditSessionDialog, 'updateSession'], [DuplicateSessionDialog, 'duplicateSession']]) {
+      const wrapper = mount(dialog, { props: { session: { ...baseSession, mode: 'Interactive' }, projects: [] }, ...mountOptions })
+      await flushPromises()
+      await wrapper.get('[data-system-prompt]').setValue(long)
+      await wrapper.get('[data-submit]').trigger('click')
+      await flushPromises()
+      expect(mocks.api[call], call).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('longer than 20,000 characters')
+      expect(wrapper.get('[data-system-prompt]').element.value).toHaveLength(20001)
+      wrapper.unmount()
+    }
+  })
+
   it('prefills the system prompt on edit and sends an empty string to clear it', async () => {
     const wrapper = mount(EditSessionDialog, {
       props: { session: { ...baseSession, systemPrompt: 'be terse' }, projects: [] },
