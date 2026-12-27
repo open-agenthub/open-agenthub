@@ -1,11 +1,11 @@
 #!/bin/sh
 set -eu
 case "$1" in
-  amd64) sha=6fc39a36d9d326ad1f2fbd08cf07f317fce8e16a9355422b104aade14b25c8e6 ;;
-  arm64) sha=becd84f74bf15ca7da6aa423418575c48f17f444f3a696d2c325ebd372a27e5b ;;
+  amd64) sha=75ec6a309b9594c4aad0b36dfd64ebd0e8563ac0cdb51bc000371a247bcb2ef0 ;;
+  arm64) sha=83617a4a56ac34288f03bc09e0e7d656d503e31b3300eb1bcee9d2cd0297d408 ;;
   *) exit 1 ;;
 esac
-version=2.0.0
+version=2.3.0
 file=$(mktemp)
 trap 'rm -f "$file"' EXIT
 curl -fsSL "https://gitea.com/gitea/cli/releases/download/v${version}/gitea-cli-${version}-linux-${1}.xz" -o "$file"
