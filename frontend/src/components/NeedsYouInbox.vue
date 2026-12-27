@@ -43,17 +43,17 @@ watch(items, (list, before) => {
 function done(item) {
   const at = items.value.findIndex(other => other.key === item.key)
   const next = items.value[at + 1] || items.value[at - 1]
-  // The button that was pressed goes with its card, and the focus with it.
-  const inside = root.value?.contains(document.activeElement)
   if (selectedKey.value === item.key) { selectedKey.value = next?.key || ''; movedOn = Date.now() }
   answered.value = new Set([...answered.value, item.key])
   said.value = `Answer sent to ${item.sessionTitle}.`
   emit('changed')
-  if (inside) nextTick(() => (root.value || document.querySelector('[data-inbox-headline]'))?.focus({ preventScroll: true }))
 }
 
 async function act(item, run) {
   if (busy.value) return
+  // Read before the controls are disabled: a browser drops the focus of a button at that moment, and
+  // afterwards nothing says where the person was.
+  const from = root.value?.contains(document.activeElement) ? document.activeElement : null
   busy.value = item.key
   said.value = ''
   errors.value = { ...errors.value, [item.key]: '' }
@@ -67,6 +67,12 @@ async function act(item, run) {
     if (e.status === 409) done(item)
   } finally {
     busy.value = ''
+    await nextTick()
+    // Not if the person has gone somewhere else meanwhile. A refused answer goes back to its button.
+    if (from && (!document.activeElement || document.activeElement === document.body)) {
+      const target = from.isConnected && from !== root.value ? from : root.value || document.querySelector('[data-inbox-headline]')
+      target?.focus({ preventScroll: true })
+    }
   }
 }
 
