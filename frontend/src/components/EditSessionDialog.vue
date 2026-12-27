@@ -200,6 +200,7 @@ async function save() {
     })
     // Off has to be said as 0: null would mean "leave the stored deadline alone".
     const expiry = autoDeletePayload(autoDelete.value, { off: 0 })
+    if (scheduled.value && props.session.schedule && !f.value.schedule.trim()) { error.value = 'Choose when this routine runs before you save it.'; busy.value = false; return }
     const payload = scheduled.value
       // Auto approve and the auto-delete deadline are not part of the pod spec, so they are
       // safe to change for a scheduled session. Its schedule patches the CronJob itself;

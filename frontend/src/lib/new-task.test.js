@@ -7,7 +7,7 @@ describe('new task', () => {
   })
   it('asks the person in a session and forbids in a routine, where nobody answers', () => {
     expect(rulesPrompt('browser', ['send', 'spend', 'delete'], false)).toBe('Before you send or submit anything, spend money or delete anything, stop and ask the person first, and wait for the answer.')
-    expect(rulesPrompt('code', ['send'], true)).toBe('Nobody can answer you during this run. Do not push to a repository. If the task needs it, leave that step out and say so in your result.')
+    expect(rulesPrompt('code', ['push'], true)).toBe('Nobody can answer you during this run. Do not push to a repository. If the task needs it, leave that step out and say so in your result.')
     expect(rulesPrompt('code', [], true)).toBe('')
     expect(withRules(' Be brief. ', 'Ask.')).toBe('Be brief.\n\nAsk.')
     expect(withRules('', '')).toBe('')
@@ -17,7 +17,7 @@ describe('new task', () => {
     expect(keys('Write the report and send it to the team.')).toEqual(['send'])
     expect(keys('Email the list to me, then delete the old files.')).toEqual(['send', 'delete'])
     expect(keys('Bericht erstellen und verschicken, alte Dateien löschen')).toEqual(['send', 'delete'])
-    expect(keys('Fix it and push the branch', 'code')).toEqual(['send'])
+    expect(keys('Fix it and push the branch', 'code', ['push'])).toEqual(['push'])
     expect(keys('Send the report', 'research', ['delete'])).toEqual([])
     for (const quiet of ['Compare minimum order, price and delivery time.', 'Summarise my emails.', 'Do not send anything.', 'Never delete or remove a file.', 'Check the sender', ''])
       expect(keys(quiet), quiet).toEqual([])

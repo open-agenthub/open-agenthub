@@ -3,13 +3,13 @@ import CommitTrailer from "./CommitTrailer.vue"
 import { browserZone } from '../lib/schedule.js'
 import RoutineFields from './RoutineFields.vue'
 import { config } from '../auth.js'
-import { EXAMPLES, KINDS, ruleConflicts, rulesFor, rulesPrompt, titleFrom, withRules } from '../lib/new-task.js'
+import { EXAMPLES, KINDS, ruleConflicts, rulesFor, rulesPrompt, scheduleWords, titleFrom, withRules } from '../lib/new-task.js'
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { api } from '../api.js'
 import {
   agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
   filterAgentOptions, gitPatIdsPayload, gitPatOptions, gitPatSelectionFor, mcpBadgeLabel, policyFromForm,
-  policyPayload, toolsPlaceholder, commandsPlaceholder, authOptions, credentialReadiness
+  policyPayload, toolsPlaceholder, commandsPlaceholder, authLabel, authOptions, credentialReadiness
 } from '../lib/agent.js'
 import { autoDeleteForm, autoDeletePayload } from '../lib/expiry.js'
 import DeveloperSettings from './DeveloperSettings.vue'
@@ -27,7 +27,6 @@ import SystemPromptField from './SystemPromptField.vue'
 import SessionResourceFields from './SessionResourceFields.vue'
 import { resourceForm, resourcePayload } from '../lib/resources.js'
 import { placeholdersIn } from '../lib/onboarding.js'
-import NavIcon from './NavIcon.vue'
 
 const emit = defineEmits(['project-updated', 'close', 'created'])
 // initialPrompt/initialMode/initialSchedule/initialTitle/initialScheduleHint: a task handed over by the getting-started guide (#692, #700).
@@ -91,7 +90,7 @@ const busy = ref(false)
 const error = ref('')
 // A refusal about a field in there would otherwise point at something out of sight.
 const moreOpen = ref(false)
-watch(error, text => { if (text && !placeholders.value.length) moreOpen.value = true })
+watch(error, text => { if (text && !placeholders.value.length && !(needsSchedule.value && !form.value.schedule.trim())) moreOpen.value = true })
 watch(secretOpen, open => { if (open) moreOpen.value = true })
 const needsPrompt = computed(() => form.value.mode !== 'Interactive')
 const needsSchedule = computed(() => form.value.mode === 'Scheduled')
@@ -109,16 +108,49 @@ const kindBlocked = key => key !== 'browser' ? '' : !browserReady.value ? 'The b
   : needsSchedule.value ? 'A routine has no browser. Use Research for pages that need no sign-in.' : ''
 const routineBlocked = computed(() => kind.value === 'browser' ? 'Not for browser work: a routine has no browser. Use Research for pages that need no sign-in.' : '')
 const rules = computed(() => rulesFor(kind.value))
-const tickedRules = ref(['send', 'spend', 'delete'])
+// Per kind: the first rule means something else for code, and unticking "sends" in Research had
+// allowed pushing as well.
+const ticked = ref(Object.fromEntries(KINDS.map(k => [k.key, rulesFor(k.key).map(rule => rule.key)])))
+const tickedRules = computed({ get: () => ticked.value[kind.value], set: value => { ticked.value = { ...ticked.value, [kind.value]: value } } })
 const rulesText = computed(() => rulesPrompt(kind.value, tickedRules.value, needsSchedule.value))
 const conflicts = computed(() => needsSchedule.value ? ruleConflicts(form.value.prompt, kind.value, tickedRules.value) : [])
 const examples = computed(() => EXAMPLES[kind.value])
+// An example takes the place of what was written; the text it replaced can be had back until the
+// person writes on. Going from one untouched example to the next loses nothing.
+const replaced = ref('')
+const isExample = text => Object.values(EXAMPLES).some(list => list.some(([, example]) => example === text))
 async function useExample(text) {
+  const before = form.value.prompt
+  if (before === text) return
+  replaced.value = before.trim() && !isExample(before) ? before : ''
   form.value.prompt = text
   fromExample.value = true
   await nextTick()
   selectPlaceholder()
 }
+function undoExample() { form.value.prompt = replaced.value; replaced.value = ''; taskBox.value?.focus() }
+
+// What the page is about to do, next to the button that does it: on a phone all of it is below the
+// screen. Each part leads to where it is changed.
+const whenSummary = computed(() => needsSchedule.value ? scheduleWords(form.value.schedule) || 'No time chosen' : onItsOwn.value ? 'Now, on its own' : 'Now')
+const rulesSummary = computed(() => { const n = tickedRules.value.length; return !n ? 'No rules' : needsSchedule.value ? `${n} thing${n === 1 ? '' : 's'} not allowed` : `Asks before ${n} thing${n === 1 ? '' : 's'}` })
+const agentSummary = computed(() => `${agentChoices.value.find(o => o.value === form.value.agent)?.label || form.value.agent}, ${form.value.authMode === 'CustomEndpoint' ? 'own endpoint' : authLabel(form.value.authMode).replace('Subscription', 'subscription')}`)
+const page = ref(null)
+async function jump(selector, { details = false } = {}) {
+  if (details) moreOpen.value = true
+  await nextTick()
+  const target = page.value?.querySelector(selector)
+  target?.scrollIntoView({ block: 'center' })
+  target?.focus({ preventScroll: true })
+}
+const toBilling = () => jump('[data-auth-option][aria-pressed="true"], [data-auth-option]', { details: true })
+const narrow = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 760px)').matches === true
+// Sent whatever kind is picked, so it is said and changed in one place that is always there.
+const gitAccess = computed(() => {
+  if (!gitPats.value.length) return ''
+  const chosen = gitPats.value.filter(pat => selectedGitPats.value.includes(pat.id))
+  return chosen.length ? `This session can use your Git tokens for ${chosen.map(pat => pat.host).join(', ')}.` : 'This session gets none of your Git tokens.'
+})
 const uiHint = computed(() => UI_OPTIONS.find(u => u.key === form.value.uiMode)?.hint)
 
 const loadingDefaults = ref(true)
@@ -197,6 +229,11 @@ function selectPlaceholder() {
 
 async function submit() {
   error.value = ''
+  if (needsSchedule.value && !form.value.schedule.trim()) {
+    error.value = 'Choose when this routine runs before you save it.'
+    void jump('[data-routine-time], [data-schedule]')
+    return
+  }
   if (unattendedBlocked.value) {
     error.value = `${readiness.value.text}${readyAlternative.value ? ` Your saved ${sourceName(readyAlternative.value)} would work: choose it under the agent’s billing.` : ''}`
     return
@@ -273,7 +310,7 @@ async function submit() {
 
 <template>
   <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || $emit('close')">
-    <div :class="embedded ? 'embed-inner' : 'modal'" class="new-task">
+    <div :class="embedded ? 'embed-inner' : 'modal'" class="new-task" ref="page">
       <h1 class="form-title">What should get done?</h1>
       <div class="kinds" role="group" aria-label="Kind of work">
         <button v-for="k in KINDS" :key="k.key" type="button" class="kind" :class="{ on: kind === k.key }" :aria-pressed="kind === k.key ? 'true' : 'false'"
@@ -285,19 +322,19 @@ async function submit() {
           <div class="task-card">
             <label for="new-task-text">Describe it the way you would to a colleague</label>
             <small v-if="placeholders.length" class="hint" data-new-placeholders>Replace the parts in [brackets]: {{ placeholders.join(', ') }}</small>
-            <textarea id="new-task-text" ref="taskBox" v-model="form.prompt" class="task" data-new-task
+            <p v-if="replaced" class="undo" role="status" data-example-undo>The example replaced your text. <button type="button" @click="undoExample">Undo</button></p>
+            <textarea id="new-task-text" ref="taskBox" v-model="form.prompt" class="task" data-new-task @input="replaced = ''"
               :placeholder="needsPrompt ? 'What should the agent do?' : 'What should the agent do? Leave it empty to start and write in the chat.'"></textarea>
           </div>
         <!-- A picked repository stays in sight when the kind changes: it is still sent. -->
           <div v-show="kind === 'code' || repos.length" class="card sect" data-new-repositories>
           <label>Repositories <span class="dim">— optional, pick one or more</span></label>
           <RepoPicker v-model="repos" @connected="connected = $event" />
-          <GitPatPicker v-model="selectedGitPats" :options="gitPats" />
         </div>
-          <section class="examples" aria-label="Examples">
-            <h2>Or start from an example</h2>
-            <button v-for="[label, text] in examples" :key="label" type="button" data-example @click="useExample(text)"><span>{{ label }}</span><NavIcon name="plus" /></button>
-          </section>
+          <details class="examples" :open="!narrow" data-examples>
+            <summary>Or start from an example</summary>
+            <button v-for="[label, text] in examples" :key="label" type="button" data-example @click="useExample(text)"><span>{{ label }}</span><span class="use" aria-hidden="true">Use</span></button>
+          </details>
         </div>
         <div class="right">
           <fieldset>
@@ -313,8 +350,8 @@ async function submit() {
             </RoutineFields>
           </fieldset>
         <p v-if="unattendedBlocked" class="warn unattended" data-new-unattended-login>{{ readiness.text }}<template v-if="readyAlternative"> Your saved {{ sourceName(readyAlternative) }} would work: choose it under the agent’s billing.</template>
-          <button type="button" class="to-billing" data-open-billing @click="moreOpen = true">Choose agent and billing</button></p>
-          <fieldset data-new-rules>
+          <button type="button" class="to-billing" data-open-billing @click="toBilling">Choose agent and billing</button></p>
+          <fieldset data-new-rules tabindex="-1">
             <legend>{{ needsSchedule ? 'Tell the agent not to' : 'Tell the agent to ask before it' }}</legend>
             <!-- Said, never decided: unticking a rule by itself would undo a choice nobody saw change. -->
             <p v-for="conflict in conflicts" :key="conflict.key" class="conflict" role="status" :data-rule-conflict="conflict.key">Your task asks the agent to “{{ conflict.word }}”, and the rule below tells it not to {{ conflict.act }}. Untick the rule if this routine should.</p>
@@ -362,6 +399,8 @@ async function submit() {
           <small class="hint">{{ uiHint }}</small>
         </div>
         <SystemPromptField v-model="form.systemPrompt" />
+        <GitPatPicker v-model="selectedGitPats" :options="gitPats" />
+        <p v-if="gitAccess" class="hint git-access" data-git-access>{{ gitAccess }}</p>
         <InlineSecret v-if="secretsLoaded" v-model:open="secretOpen"
           :project="selectedProject" :chosen="chosen" :disabled="busy" @created="secretCreated" />
         <SecretGrantsPicker v-model="selectedGrants" v-model:selected="selectedSecrets" :selectable="secrets.map(s => s.id)"
@@ -438,9 +477,16 @@ async function submit() {
       <p v-if="projectNotice" role="status" data-project-notice>{{ projectNotice }}</p>
       <p v-if="error" class="err" role="alert">{{ error }}</p>
 
+          <div class="finish">
+          <div class="summary" role="group" aria-label="What will happen" data-new-summary>
+            <button type="button" data-summary="when" @click="jump(needsSchedule ? '[data-routine-repeat]' : '[data-when=now]')">{{ whenSummary }}</button>
+            <button type="button" data-summary="rules" @click="jump('[data-rule]')">{{ rulesSummary }}</button>
+            <button type="button" data-summary="agent" @click="toBilling">{{ agentSummary }}</button>
+          </div>
           <div class="row">
             <button class="primary" data-submit :disabled="loadingDefaults || busy || secretOpen || secretClash" @click="submit">{{ busy ? (needsSchedule ? 'Saving…' : 'Starting…') : needsSchedule ? 'Save routine' : 'Start task' }}</button>
             <button @click="$emit('close')">Cancel</button>
+          </div>
           </div>
     </div>
   </div>
@@ -461,11 +507,16 @@ async function submit() {
 .columns { display: flex; flex-wrap: wrap; gap: 28px 40px; align-items: flex-start; }
 .left { flex: 3 1 440px; min-width: 0; } .right { flex: 2 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 22px; }
 .task-card { padding: 22px; border-radius: 20px; background: var(--panel-2); }
-.task-card label, legend, .examples h2 { margin: 0 0 12px; padding: 0; color: var(--strong); font: 600 16px/1.4 var(--ui); }
+.task-card label, legend { margin: 0 0 12px; padding: 0; color: var(--strong); font: 600 16px/1.4 var(--ui); }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-.examples { margin-top: 24px; } .examples h2 { margin-bottom: 8px; }
+.examples { margin-top: 24px; }
+.examples > summary { min-height: 44px; color: var(--strong); font: 600 16px/44px var(--ui); cursor: pointer; }
+.use { flex: none; color: var(--accent); font-size: 15px; font-weight: 600; }
+.undo { margin: 0 0 10px; color: var(--muted); font-size: 15px; } .undo button { min-height: 32px; margin-left: 6px; }
+.task-card .hint { margin: 0 0 10px; }
+.git-access { margin: -4px 0 16px; }
 .examples button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px; padding: 8px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--text); font-size: 16px; font-weight: 400; text-align: left; white-space: normal; }
-.examples button:hover { color: var(--accent); background: none; } .examples svg { color: var(--accent); }
+.examples button:hover { color: var(--accent); background: none; }
 .when { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 14px; background: var(--panel-2); }
 .when button { min-height: 44px; border: 0; border-radius: 11px; background: none; color: var(--text); font-size: 16px; font-weight: 600; }
 .when button[aria-pressed='true'] { background: var(--bg); box-shadow: 0 1px 3px var(--shadow-sm); }
@@ -496,7 +547,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 @media (pointer: coarse), (max-width: 760px) {
   .chip, .more > summary { min-height: 44px; }
   .more > summary, .preview summary { min-height: 44px; line-height: 44px; }
-  .to-billing { min-height: 44px; }
+  .to-billing, .summary button, .undo button { min-height: 44px; }
   /* The same for every control of the form, the agent card's choices included. */
   .embed-inner :deep(:is(button, select, input:not([type="checkbox"]):not([type="radio"]))) { min-height: 44px; }
 }
@@ -516,10 +567,19 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .ephemeral-row input[data-ephemeral-name] { width: 180px; max-width: 100%; }
 .ephemeral-save { margin: 0; align-items: center; }
 .ephemeral-save input { margin-top: 0; }
-.row { position: sticky; bottom: 0; display: flex; align-items: center; gap: 10px; padding-block: 8px; background: var(--bg); }
+.finish { position: sticky; z-index: 2; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; margin-top: 18px; padding-block: 8px; border-top: 1px solid var(--border); background: var(--bg); }
+.summary { display: flex; flex-wrap: wrap; gap: 0 6px; }
+.summary button { min-height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--accent); font-size: 14px; font-weight: 600; text-align: left; }
+.summary button:hover { background: var(--soft); }
+.row { flex: 1 1 340px; display: flex; align-items: center; gap: 10px; }
 .row button { min-height: 52px; border-radius: 14px; font-size: 17px; } .row { justify-content: flex-end; } .row .primary { flex: 0 1 420px; }
 .err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
 .warn { margin: 6px 0 0 28px; font-size: 12px; line-height: 1.5; color: var(--warn); }
+/* One row on a phone: two took a sixth of the screen from the text box. */
+@media (max-width: 760px) {
+  .summary { flex: 1 1 100%; flex-wrap: nowrap; justify-content: space-between; gap: 0; }
+  .summary button { min-width: 0; padding-inline: 4px; font-size: 13px; line-height: 1.25; }
+}
 @media (max-width: 760px) {
   .grid3 { grid-template-columns: 1fr; }
 }

@@ -30,7 +30,7 @@ export const EXAMPLES = {
 
 export function rulesFor(kind) {
   return [
-    kind === 'code' ? { key: 'send', label: 'pushes to a repository', act: 'push to a repository' }
+    kind === 'code' ? { key: 'push', label: 'pushes to a repository', act: 'push to a repository' }
       : { key: 'send', label: 'sends or submits something', act: 'send or submit anything' },
     { key: 'spend', label: 'spends money', act: 'spend money' },
     { key: 'delete', label: 'deletes something', act: 'delete anything' }
@@ -60,8 +60,7 @@ const ASKS = {
 const NEGATED = /\b(?:not|never|don['’]t|without|no|nicht|nie|kein\w*)\s+(?:\S+\s+){0,2}$/i
 export function ruleConflicts(task, kind, ticked) {
   return rulesFor(kind).filter(rule => ticked.includes(rule.key)).flatMap(rule => {
-    const words = ASKS[rule.key === 'send' && kind === 'code' ? 'push' : rule.key]
-    const found = [...String(task || '').matchAll(words)].find(match => !NEGATED.test(task.slice(0, match.index)))
+    const found = [...String(task || '').matchAll(ASKS[rule.key])].find(match => !NEGATED.test(task.slice(0, match.index)))
     return found ? [{ key: rule.key, word: found[0], act: rule.act }] : []
   })
 }
