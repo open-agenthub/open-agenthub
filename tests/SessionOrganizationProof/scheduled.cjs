@@ -33,7 +33,7 @@ function resolvedEnv(pod) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
   const page = await context.newPage(); const errors = []; page.on('pageerror', e => errors.push(e.message))
   await page.goto(process.env.PROOF_URL)
-  await page.getByRole('button', { name: /Give an agent a task/ }).first().waitFor()
+  await page.locator('button[data-new-task]').first().waitFor()
   const api = (path, method = 'GET', body, owner = 'proof-owner') => page.evaluate(async ({ path, method, body, owner }) => {
     const r = await fetch('/api/' + path, { method, headers: { 'Content-Type': 'application/json', 'X-Proof-Owner': owner }, body: body ? JSON.stringify(body) : undefined })
     const text = await r.text(); let data; try { data = JSON.parse(text) } catch { data = text }

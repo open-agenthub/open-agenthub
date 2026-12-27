@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import newTask from '../new-task.cjs'
 
 const [branchDll] = process.argv.slice(2)
 if (!branchDll) { console.error('usage: node proof.mjs <branch dll>'); process.exit(2) }
@@ -148,7 +149,7 @@ try {
   await create(undefined, false)
   await create(true, true)
   assert.equal((await call('owner', 'GET', '/api/sessions')).json.find(s => s.id === id).autoApprove, true)
-  await page.getByText('+ Give an agent a task', { exact: true }).first().click()
+  await newTask.openNewTask(page, { details: true })
   const box = page.locator('[data-new-auto-approve]:enabled')
   await box.waitFor()
   assert.equal(await box.isChecked(), false)

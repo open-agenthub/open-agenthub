@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import newTask from '../new-task.cjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const [executablePath, out, mode] = process.argv.slice(2)
@@ -11,7 +12,7 @@ page.setDefaultTimeout(15000)
 const suffix = Date.now().toString(36)
 const project = mode !== 'before' && await (await page.request.post('/api/projects', { data: { name: 'Project ' + suffix } })).json()
 await page.goto('http://127.0.0.1:5173')
-await page.locator('.task-btn').click()
+await newTask.openNewTask(page, { details: true })
 await page.getByLabel('Project', { exact: true }).waitFor()
 const add = page.getByRole('button', { name: '+ New secret', exact: true })
 const before = mode === 'before'
@@ -42,7 +43,7 @@ for (const width of [1440, 390]) {
 if (before) { await browser.close(); process.exit(0) }
 const form = page.locator('.inline-secret')
 const name = form.getByLabel('Name')
-const field = form.locator('input[type=password]')
+const field = form.locator('.value').locator('input:not([type=file]), textarea') // a file's value has several lines
 const save = form.getByRole('button', { name: 'Save secret' })
 const variable = 'TOKEN_' + suffix
 const file = 'key-' + suffix

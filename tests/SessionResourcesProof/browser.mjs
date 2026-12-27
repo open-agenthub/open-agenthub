@@ -5,6 +5,7 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import newTask from '../new-task.cjs'
 
 const [exe, out, adminKubeconfig] = process.argv.slice(2)
 const { chromium } = createRequire(import.meta.url)('playwright-core')
@@ -40,10 +41,10 @@ page.on('pageerror', e => errors.push(String(e)))
 // The Sessions overview, where each row shows the effective request / limit.
 async function overview(expected) {
   await page.goto('http://127.0.0.1:5173/')
-  await page.click('.sessions-head')
+  await page.click('[data-nav="sessions"]')
   await page.waitForSelector('[data-session-resources]', { timeout: 20000 })
   for (let i = 0; i < 20 && !(await page.textContent('[data-session-resources]')).includes(expected); i++) {
-    await sleep(500); await page.click('.sessions-head')
+    await sleep(500); await page.click('[data-nav="sessions"]')
   }
   return page.textContent('[data-session-resources]')
 }
@@ -110,8 +111,7 @@ await page.locator('[data-session-resources-fields]').screenshot({ path: `${out}
 // The new-session dialog at a phone width: four fields, two per row.
 await page.setViewportSize({ width: 390, height: 844 })
 await page.goto('http://127.0.0.1:5173/')
-await page.click('button:has-text("Give an agent a task")')
-await page.waitForSelector('h3:has-text("New session")')
+await newTask.openNewTask(page, { details: true })
 if (!(await page.$('[data-session-resources-fields]'))) await page.click('[data-advanced]')
 await page.waitForSelector('[data-session-resources-fields]', { timeout: 10000 })
 const fields = await page.$('[data-session-resources-fields]')
