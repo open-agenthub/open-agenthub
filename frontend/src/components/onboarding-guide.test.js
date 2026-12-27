@@ -345,9 +345,9 @@ describe('ready-made tasks by job (#700)', () => {
     expect(placeholdersIn('Check [product] at [2–3 shops], then [product].')).toEqual(['[product]', '[2–3 shops]'])
   })
 
-  it('says where tomorrow’s answer is and opens Home', async () => {
+  it('says where tomorrow’s answer is and opens the Inbox', async () => {
     const wrapper = open()
-    expect(wrapper.get('[data-guide-answer]').text()).toContain('What your agents are up to')
+    expect(wrapper.get('[data-guide-answer]').text()).toContain('All sessions')
     await click(wrapper, '[data-guide-answer-home]')
     expect(wrapper.emitted('home')).toBeTruthy()
     const schedule = open()

@@ -74,45 +74,59 @@ describe('SessionsView', () => {
 })
 
 describe('HomeView', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    mocks.api.usageSummary.mockResolvedValue({ costUsd: 12.5, sessionCount: 2, subscriptionTokens: 1500 })
-    mocks.api.usageSessions.mockResolvedValue([
-      { sessionId: 's1', title: 'Fix checkout', costUsd: 9, apiCostUsd: 9, billing: 'api' },
-      { sessionId: 's2', title: 'Sub refactor', costUsd: 4, apiCostUsd: 0, billing: 'subscription' }
-    ])
+  const now = Date.now(), ago = hours => new Date(now - hours * 3_600_000).toISOString()
+  const base = { mode: 'Interactive', agent: 'Claude', accessRole: 'Owner', projectId: 'p1' }
+  const list = [
+    { ...base, id: 'run', title: 'Runs', phase: 'Running', lastActivityAt: ago(0.1) },
+    { ...base, id: 'turn', title: 'Replied', phase: 'Running', questionPending: true, lastActivityAt: ago(1) },
+    { ...base, id: 'done', title: 'Finished', phase: 'Succeeded', lastActivityAt: ago(0.2) },
+    { ...base, id: 'broke', title: 'Broke today', phase: 'Failed', failureReason: 'Clone failed', lastActivityAt: ago(0.3) },
+    { ...base, id: 'old', title: 'Broke long ago', phase: 'Failed', lastActivityAt: ago(24 * 20) },
+    { ...base, id: 'oldDone', title: 'Finished long ago', phase: 'Succeeded', lastActivityAt: ago(24 * 20) }
+  ]
+  const home = (sessions = list, needsYou = { decisions: [], approvals: [] }) => mount(HomeView, { props: { sessions, needsYou, projects: [{ id: 'p1', name: 'Shop' }] } })
+  const ids = (wrapper, key) => wrapper.findAll(`[data-inbox-section="${key}"] [data-home-session]`).map(row => row.attributes('data-home-session'))
+
+  it('puts every session where it belongs: running, my turn, ended', async () => {
+    const wrapper = home()
+    expect(wrapper.get('.headline').text()).toBe('No questions right now')
+    expect(ids(wrapper, 'running')).toEqual(['run'])
+    expect(ids(wrapper, 'yourTurn')).toEqual(['turn'])
+    expect(ids(wrapper, 'finished')).toEqual(['done', 'broke'])
+    expect(wrapper.get('[data-home-session="broke"]').text()).toContain('Clone failed')
+    expect(wrapper.get('[data-home-session="run"]').text()).toContain('Shop')
+    // Running is not proof of work, and the time is somebody's last use.
+    expect(wrapper.text()).not.toMatch(/working|active/i)
+    expect(wrapper.get('[data-home-session="run"]').text()).toContain('Last used 6 min ago')
+    await wrapper.get('[data-home-session="turn"] button').trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['turn']])
   })
 
-  it('lists only API spend under top spend and subscription use as tokens', async () => {
-    const wrapper = mount(HomeView, { props: { sessions } })
-    await flushPromises()
-    const spend = wrapper.get('.spend').text()
-    expect(spend).toContain('Fix checkout')
-    expect(spend).toContain('$9.00')
-    expect(spend).not.toContain('Sub refactor')
-    expect(wrapper.text()).toContain('1.5K subscription tokens')
+  it('counts agents with a question, not failures or finished turns, and does not list them twice', () => {
+    const wrapper = home(list, { decisions: [{ id: 'd', sessionId: 'run', question: 'Which?', options: [], canAnswer: true }], approvals: [] })
+    expect(wrapper.get('.headline').text()).toBe('One agent needs an answer')
+    expect(ids(wrapper, 'running')).toEqual([])
+    expect(home([{ ...base, id: 'x', title: 'X', phase: 'Paused' }]).get('.headline').text()).toBe('No questions right now')
+    expect(home([]).get('.headline').text()).toBe('Give an agent a task')
   })
 
-  it('lists waiting sessions under NEEDS YOU and emits select on reply', async () => {
-    const wrapper = mount(HomeView, { props: { sessions } })
-    await flushPromises()
-    expect(wrapper.text()).toContain('NEEDS YOU')
-    expect(wrapper.find('[data-inbox-item] [data-inbox-open]').text()).toBe('Nightly deps')
-    await wrapper.find('[data-inbox-item] .actions button').trigger('click')
-    expect(wrapper.emitted('select')[0]).toEqual(['s2'])
+  it('folds old failures into one line and deletes them only after naming them', async () => {
+    const wrapper = home()
+    const old = wrapper.get('[data-inbox-old-failures]')
+    expect(old.text()).toContain('One older session has failed.')
+    expect(old.text()).not.toContain('Broke long ago')
+    await old.get('[data-old-failures-remove]').trigger('click')
+    expect(wrapper.emitted('remove-many')).toBeUndefined()
+    expect(old.get('[data-old-failures-confirm]').text()).toContain('Delete “Broke long ago”?')
+    await old.get('[data-old-failures-confirm-yes]').trigger('click')
+    expect(wrapper.emitted('remove-many')).toEqual([[['old']]])
   })
 
-  it('shows the calm state when nothing is waiting', async () => {
-    const wrapper = mount(HomeView, { props: { sessions: sessions.filter(s => !s.questionPending) } })
-    await flushPromises()
-    expect(wrapper.text()).toContain('NOTHING NEEDS YOU')
-  })
-
-  it('survives a missing usage API', async () => {
-    mocks.api.usageSummary.mockRejectedValue(new Error('disabled'))
-    const wrapper = mount(HomeView, { props: { sessions } })
-    await flushPromises()
-    expect(wrapper.text()).toContain('NEEDS YOU')
+  it('caps a list and leads to the same list in All sessions', async () => {
+    const wrapper = home(Array.from({ length: 9 }, (_, i) => ({ ...base, id: `r${i}`, title: `R${i}`, phase: 'Running', lastActivityAt: ago(i) })))
+    expect(ids(wrapper, 'running')).toHaveLength(6)
+    await wrapper.get('[data-inbox-section="running"] .more').trigger('click')
+    expect(wrapper.emitted('sessions')).toEqual([['Running']])
   })
 })
 

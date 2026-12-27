@@ -59,6 +59,6 @@ describe('open question dialog', () => {
     await flushPromises()
     const item = wrapper.get('[data-inbox-item="question:' + asking.id + '"]')
     expect(item.get('[data-inbox-open]').text()).toBe('Asks')
-    expect(item.get('.question').text()).toBe('The agent asks you to choose: Which database should the migration target?')
+    expect(item.get('.question').text()).toBe('Which database should the migration target?')
   })
 })

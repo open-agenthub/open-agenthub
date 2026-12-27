@@ -5,6 +5,30 @@ each one waited for was not visible, a pending tool approval did not appear at a
 session was open (UX council #594, finding 1), and nothing could be answered from where it was
 listed. #613 turns the block into an inbox of items, each answerable in place.
 
+## The Inbox page (#783)
+
+Home became the Inbox. Its cards, headline and badge now cover only what an agent is stuck on:
+decisions, tool approvals and questions open in a CLI. The rest has a place of its own on the page:
+
+- **Your turn**: a turn that ended and waits for a reply.
+- **Running now** and **Finished since yesterday**. A fresh failure is listed with the finished
+  sessions, in the danger colour and with its reason.
+- **Shared with you**: every shared session, whatever its state (#428).
+- **One line at the bottom** for sessions that failed before yesterday. It opens to the list, and
+  deleting names every session first.
+
+*Rejected: counting failures and finished turns on the badge, as before.* "Two agents need an
+answer" would be false for them, and a session that failed weeks ago kept the badge lit for good.
+
+*Rejected: progress, a time left or a result next to a session.* The session list carries none of
+them, so the lines say the state, the project and a time. That time is `lastActivityAt`: when
+somebody last used the session, or when its run ended. It is not agent activity, and a session idle
+at its prompt is "Running" too (#343), so the design's "Working now" became "Running now" with "Last
+used".
+
+API cost and top spend are on Usage & cost only. The rows below describe the items; "Failed
+session" and "Agent waiting for a reply" are the two that moved off the cards.
+
 ## What is listed, and where it comes from
 
 | Item | Source | Answer in place |

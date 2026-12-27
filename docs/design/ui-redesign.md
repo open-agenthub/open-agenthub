@@ -17,7 +17,7 @@ until the owner decides.
 | "14 of 23", "About 3 minutes left" | No agent reports counts or durations. | No estimate, ever. A progress card appears only where the agent keeps its own step list in its transcript, as "4 of 10 steps". Without a list, the activity line stays. |
 | Sidebar line "Downloading, 14 of 23" | The session list knows phase, open question, next run, failure, last activity. | "Running", "Waiting for your answer", "Your turn", "Next run Mon 07:00", "Finished today", "Cannot start". |
 | "12 pages changed, pull request is ready" + *Review* / *Open file* | The list carries no result. | Title, project and finish time, one *Open* action. A stored one-line result is a possible later backend change. |
-| "6 min" next to *Working now* | Creation and last activity are known, the length of a turn is not. | "Active 6 min ago" from last activity. |
+| *Working now* with "6 min" | A session idle at its prompt is "Running" too, and last activity is when a person last used it. | *Running now* with "Last used 6 min ago"; unattended runs say "Started". |
 | Browser bar with address, back, reload | The pane shows the real Chromium window, which has its own. | No second, dead address bar. |
 | "Agent steers" / "Take over" | There is no control lock: person and agent can act at once. | The bar says "You and the agent share this browser". While a turn runs it offers *Stop the agent*, the existing interrupt. |
 | "Undo" after answering | An answer reaches the agent at once. | No undo. |
@@ -37,7 +37,7 @@ until the owner decides.
 | Give an agent a task / New session form | **New task**; every present field stays, behind *Agent, image and tools* |
 | Autonomous mode | New task → *Agent, image and tools* → "Work on its own, without waiting for me" |
 | Home: Needs you | **Inbox**, question cards; keyboard map unchanged |
-| Home: running, sessions, shared with me | Inbox → *Working now*, *Finished since yesterday*; **All sessions**, shared ones marked |
+| Home: running, sessions, shared with me | Inbox → *Running now*, *Finished since yesterday*; **All sessions**, shared ones marked |
 | Home: API cost, top spend; Usage & cost | Usage & cost page, opened from the account menu |
 | Sidebar search, ⌘K | Search field on Inbox and All sessions; ⌘K everywhere; icon on the collapsed rail |
 | Projects: new, reorder, rename, colour, secrets, share, delete | Same menu on the project heading in the sidebar |

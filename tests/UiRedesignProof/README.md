@@ -13,7 +13,10 @@ with the design. Generated images and JSON go to the session's Files, never into
    reports sideways scrolling, targets under 24 px (mouse) or 44 px (touch), font errors and page
    errors.
 
-5. `keys.mjs` checks the sidebar with the keyboard only: tab order, focus rings, Escape, reload.
+5. `inbox.mjs` compares the Inbox at both widths and themes, then answers a question, allows a tool
+   call and deletes the old failures by clicking, and reads the result back from the API. It uses
+   the seeded questions up, so seed again before the next run.
+6. `keys.mjs` checks the sidebar with the keyboard only: tab order, focus rings, Escape, reload.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.

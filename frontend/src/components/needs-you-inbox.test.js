@@ -142,9 +142,24 @@ describe('NeedsYouInbox', () => {
     expect(mocks.api.answerDecision).not.toHaveBeenCalled()
   })
 
-  it('shows the calm state when nothing needs the person', () => {
+  it('takes the keyboard when the first question arrives, but not from someone typing', async () => {
+    const field = document.createElement('input')
+    document.body.append(field)
+    const wrapper = mount(NeedsYouInbox, { props: { sessions, needsYou: { decisions: [], approvals: [] } }, attachTo: document.body })
+    await wrapper.setProps({ sessions: [], needsYou: { decisions: [], approvals: [] } })
+    field.focus()
+    await wrapper.setProps({ needsYou: { decisions: [decision()], approvals: [] } })
+    expect(document.activeElement).toBe(field)
+    await wrapper.setProps({ needsYou: { decisions: [], approvals: [] } })
+    field.blur()
+    await wrapper.setProps({ needsYou: { decisions: [decision()], approvals: [] } })
+    expect(document.activeElement).toBe(wrapper.get('[data-needs-you]').element)
+    wrapper.unmount(); field.remove()
+  })
+
+  it('takes no room when nothing needs the person; the page says so in its headline', () => {
     const wrapper = mount(NeedsYouInbox, { props: { sessions: [], needsYou: { decisions: [], approvals: [] } } })
-    expect(wrapper.text()).toContain('NOTHING NEEDS YOU')
+    expect(wrapper.text()).toBe('')
   })
 })
 
@@ -168,11 +183,9 @@ describe('DecisionBanner', () => {
 describe('HomeView', () => {
   it('hands the polled inbox data to the inbox, not the status helper of the same name', async () => {
     const { default: HomeView } = await import('./HomeView.vue')
-    mocks.api.usageSummary = vi.fn().mockRejectedValue(new Error('off'))
-    mocks.api.usageSessions = vi.fn().mockRejectedValue(new Error('off'))
     const wrapper = mount(HomeView, { props: { sessions, needsYou: { decisions: [decision()], approvals: [] } } })
     await flushPromises()
     expect(wrapper.find('[data-inbox-item="decision:d1"]').exists()).toBe(true)
-    expect(wrapper.find('.headline').text()).toBe('4 things need you.')
+    expect(wrapper.find('.headline').text()).toBe('Two agents need an answer')
   })
 })

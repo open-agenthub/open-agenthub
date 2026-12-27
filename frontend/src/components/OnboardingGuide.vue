@@ -231,9 +231,9 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
         </section>
         <aside class="answer card" aria-labelledby="guide-answer" data-guide-answer>
           <h3 id="guide-answer">Where to find my answer tomorrow</h3>
-          <p>On <strong>Home</strong>: your <GlossaryTerm term="session">session</GlossaryTerm> is listed under “What your agents are up to” with the task’s title — open it to read the answer. If the agent has a question for you, it is at the top under <GlossaryTerm term="needs-you">Needs you</GlossaryTerm>.</p>
-          <p data-guide-answer-search>Can’t see it? Home shows the latest six: choose <strong>All sessions</strong> there, or type the title into <strong>Find a session</strong> in the sidebar.</p>
-          <div class="actions"><button type="button" data-guide-answer-home @click="emit('home')">Open Home</button></div>
+          <p>Your <GlossaryTerm term="session">session</GlossaryTerm> is in the sidebar and under <strong>All sessions</strong>, with the task’s title — open it to read the answer. If the agent has a question for you, it is in your <GlossaryTerm term="needs-you">Inbox</GlossaryTerm>.</p>
+          <p data-guide-answer-search>Can’t see it? Use the search button next to <strong>New task</strong> and type the title. <strong>All sessions</strong> lists every one.</p>
+          <div class="actions"><button type="button" data-guide-answer-home @click="emit('home')">Open Inbox</button></div>
         </aside>
       </template>
 
@@ -312,7 +312,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
           <p class="lead-text" v-if="kind === 'browser'">Start a short demo: an <GlossaryTerm term="agent">agent</GlossaryTerm> opens example.com in its own browser and tells you what it sees. You can watch and click into the browser.</p>
           <template v-else>
             <p class="lead-text">It runs on this AgentHub server with your own AI account — as long as the server runs, it can keep working.</p>
-            <p>Start a demo assistant: it introduces itself and asks you one question. The question appears under <GlossaryTerm term="needs-you"><strong>Needs you</strong></GlossaryTerm> on Home.</p>
+            <p>Start a demo assistant: it introduces itself and asks you one question. The question appears in your <GlossaryTerm term="needs-you"><strong>Inbox</strong></GlossaryTerm>.</p>
           </template>
           <div v-if="runningDemo" class="done-note" :class="runningStatus.tone" role="status" data-guide-demo-running>
             <span>{{ runningStatus.text }}</span>
@@ -354,7 +354,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
       <!-- Assistant · reach it -->
       <template v-else-if="step === 'reach'">
         <h2 id="guide-heading" ref="heading" tabindex="-1">Answer from anywhere</h2>
-        <p class="lead-text">When an agent needs a decision, it asks you under <GlossaryTerm term="needs-you"><strong>Needs you</strong></GlossaryTerm> on Home. You can also answer from your phone.</p>
+        <p class="lead-text">When an agent needs a decision, it asks you in your <GlossaryTerm term="needs-you"><strong>Inbox</strong></GlossaryTerm>. You can also answer from your phone.</p>
         <div class="actions">
           <button v-if="relays.length" type="button" class="primary" data-guide-open-notifications @click="emit('settings', 'notifications')">Connect {{ relays.join(' or ') }}</button>
           <button type="button" :class="{ primary: !relays.length }" data-guide-open-home @click="emit('home')">Open Needs you</button>
@@ -378,9 +378,9 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
         </div>
         <aside class="answer card" aria-labelledby="guide-answer" data-guide-answer>
           <h3 id="guide-answer">Where to find my answer tomorrow</h3>
-          <p>On <strong>Home</strong>: the task is listed under “What your agents are up to” with its title — open it to read the latest run. A question for you is at the top under <GlossaryTerm term="needs-you">Needs you</GlossaryTerm>.</p>
-          <p data-guide-answer-search>Can’t see it? Home shows the latest six: choose <strong>All sessions</strong> there, or type the title into <strong>Find a session</strong> in the sidebar.</p>
-          <div class="actions"><button type="button" data-guide-answer-home @click="emit('home')">Open Home</button></div>
+          <p>Under <strong>Routines</strong>: the task is listed with its title — open it to read the latest run.</p>
+          <p data-guide-answer-search>Can’t see it? Use the search button next to <strong>New task</strong> and type the title. <strong>All sessions</strong> lists every one.</p>
+          <div class="actions"><button type="button" data-guide-answer-home @click="emit('home')">Open Inbox</button></div>
         </aside>
       </template>
 

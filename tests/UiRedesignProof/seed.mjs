@@ -1,6 +1,7 @@
 // Fills the rig with one session per state the shell shows, through the public API; questions come
 // in the way the in-pod tool sends them, with the pod's own callback token.
-// Run: KUBECTL=… KUBECONFIG=… API=<rig>/api.mjs node seed.mjs
+// The two old failures need a date in the past, which no API sets: PSQL writes it to the rig's own database.
+// Run: PSQL=… DB=… KUBECTL=… KUBECONFIG=… API=<rig>/api.mjs node seed.mjs
 import { execFileSync } from 'node:child_process'
 const kubectl = (...args) => execFileSync(process.env.KUBECTL, ['--kubeconfig', process.env.KUBECONFIG, '-n', 'agenthub-sessions', ...args], { encoding: 'utf8' })
 function api(method, path, body) {
@@ -37,16 +38,23 @@ ids.done = create('Rewrite API docs', shop, { mode: 'Autonomous', authMode: 'Api
 ids.failed = create('Weekly stock check', shop, { mode: 'Autonomous', authMode: 'ApiKey', prompt: 'Check the stock.' }).id
 ids.paused = create('Update job listings', office).id
 
-async function ask(id, body) {
+ids.turn = create('Research trade fairs', office).id
+ids.old1 = create('Nightly backup check', shop, { mode: 'Autonomous', authMode: 'ApiKey', prompt: 'Check the backup.' }).id
+ids.old2 = create('Price import', shop, { mode: 'Autonomous', authMode: 'ApiKey', prompt: 'Import prices.' }).id
+
+async function internal(id, path, body) {
   const found = await pod(id)
   const token = found.spec.containers.flatMap(c => c.env || []).find(e => e.name === 'AGENTHUB_CALLBACK_TOKEN')?.value
-  const res = await fetch(`http://127.0.0.1:8080/internal/sessions/${id}/decisions`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Token': token }, body: JSON.stringify(body) })
-  if (!res.ok) throw new Error(`decision: ${res.status} ${await res.text()}`)
+  const res = await fetch(`http://127.0.0.1:8080/internal/sessions/${id}/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Token': token }, body: JSON.stringify(body) })
+  if (!res.ok) throw new Error(`${path}: ${res.status} ${await res.text()}`)
 }
-await ask(ids.asking, { question: 'Two shops show a price with and without a voucher. Which one belongs in the table?', options: ['Without voucher', 'With voucher', 'Both'], context: '38 of 40 products are filled in. The other two wait for this answer.' })
-await ask(ids.asking2, { question: 'May I push the update branch and open a pull request?', options: ['Yes, push it', 'No'], context: '9 packages updated, all tests pass. Nothing gets merged.' })
-for (const [id, phase] of [[ids.done, 'Succeeded'], [ids.failed, 'Failed']]) kubectl('annotate', 'pod', (await pod(id)).metadata.name, `proof/phase=${phase}`, '--overwrite')
+await internal(ids.asking, 'decisions', { question: 'Two shops show a price with and without a voucher. Which one belongs in the table?', options: ['Without voucher', 'With voucher', 'Both'], context: '38 of 40 products are filled in. The other two wait for this answer.' })
+await internal(ids.asking2, 'decisions', { question: 'May I push the update branch and open a pull request?', options: ['Yes, push it', 'No'], context: '9 packages updated, all tests pass. Nothing gets merged.' })
+await internal(ids.code, 'permission', { tool: 'Bash', input: JSON.stringify({ command: 'npm test -- checkout --repeat 10' }) })
+await internal(ids.turn, 'notify', { message: 'I compared the stand prices on five websites.', event: 'question' })
+for (const [id, phase] of [[ids.done, 'Succeeded'], [ids.failed, 'Failed'], [ids.old1, 'Failed'], [ids.old2, 'Failed']]) kubectl('annotate', 'pod', (await pod(id)).metadata.name, `proof/phase=${phase}`, '--overwrite')
 await pod(ids.paused); await sleep(2500)
 api('POST', `/api/sessions/${ids.paused}/pause`)
 await sleep(2500)
+execFileSync(process.env.PSQL, [process.env.DB, '-qc', `UPDATE sessions SET last_activity_at = now() - interval '23 days' WHERE id IN ('${ids.old1}', '${ids.old2}')`])
 console.log(JSON.stringify({ ids, states: api('GET', '/api/sessions').map(s => `${s.title}: ${s.phase}${s.questionPending ? ' (asks)' : ''}`) }, null, 1))

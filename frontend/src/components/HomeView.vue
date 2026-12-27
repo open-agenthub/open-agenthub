@@ -1,146 +1,161 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+// The Inbox (#783): questions first, then what is running, whose turn it is and what ended.
+import { computed, ref } from 'vue'
 import NeedsYouInbox from './NeedsYouInbox.vue'
-import { inboxItems } from '../lib/needs-you.js'
-import { api } from '../api.js'
-import { needsYou, sessionStatus, statusStyle } from '../lib/status.js'
-import { formatCost, formatTokens, sessionBilling, totalTokens } from '../lib/usage.js'
-import { repoShortName, sessionRepoUrl } from '../lib/text.js'
+import SessionSearch from './SessionSearch.vue'
+import SessionMark from './SessionMark.vue'
+import { blockingItems, inboxHeadline, inboxSections } from '../lib/inbox.js'
+import { age } from '../lib/needs-you.js'
+import { sessionStatus } from '../lib/status.js'
+import { sessionCapabilities } from '../lib/access.js'
 import { groupLabel } from '../lib/groups.js'
 
 const props = defineProps({
   sessions: { type: Array, default: () => [] },
+  projects: { type: Array, default: () => [] },
   needsYou: { type: Object, default: () => ({ decisions: [], approvals: [] }) }
 })
-const emit = defineEmits(['select', 'sessions', 'usage', 'new', 'resume', 'changed'])
+const emit = defineEmits(['select', 'sessions', 'new', 'changed', 'remove-many'])
 
-const summary = ref(null)
-const usageRows = ref([])
+const LIMIT = 6
+const query = ref('')
+const data = computed(() => ({ sessions: props.sessions, ...props.needsYou }))
+const sections = computed(() => inboxSections(data.value))
+const asking = computed(() => new Set(blockingItems(data.value).filter(item => item.canAnswer).map(item => item.sessionId)).size)
+const headline = computed(() => inboxHeadline(asking.value, props.sessions.length))
 
-onMounted(async () => {
-  try {
-    [summary.value, usageRows.value] = await Promise.all([api.usageSummary(), api.usageSessions()])
-  } catch { /* usage telemetry may be disabled — the dashboard still works */ }
-})
+const projectName = computed(() => Object.fromEntries(props.projects.map(p => [p.id, p.name])))
+function where(s) {
+  return [projectName.value[s.projectId], s.description].filter(Boolean).join(' · ')
+}
+function sharedLine(s) {
+  return [sessionStatus(s), s.accessRole, `shared by ${s.sharedBy}`, s.sharedViaProject ? `via project ${s.sharedViaProject}` : s.sharedViaGroup && `via group ${groupLabel(s.sharedViaGroup)}`].filter(Boolean).join(' · ')
+}
+// "Running" covers a session idle at its prompt, and the time is when somebody last used it (an
+// unattended run: when it started). Neither is agent activity, so neither is called that.
+function since(s) {
+  const value = age(s.lastActivityAt)
+  return value && `${s.mode === 'Interactive' ? 'Last used' : 'Started'} ${value}${value === 'just now' ? '' : ' ago'}`
+}
+function ending(s) {
+  const at = s.lastActivityAt ? new Date(s.lastActivityAt) : null
+  const clock = at?.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+  return [s.phase === 'Failed' ? s.failureReason || 'Failed' : 'Finished', clock && (s.phase === 'Failed' ? `last activity ${clock}` : clock), where(s)].filter(Boolean).join(' · ')
+}
+const lists = computed(() => [
+  { key: 'yourTurn', title: 'Your turn', line: s => ['Waiting for your reply', s.sharedBy && `shared by ${s.sharedBy}`, where(s)].filter(Boolean).join(' · ') },
+  { key: 'finished', title: 'Finished since yesterday', line: ending }
+].map(list => ({ ...list, sessions: sections.value[list.key] })).filter(list => list.sessions.length))
 
-const waiting = computed(() => inboxItems({ sessions: props.sessions, ...props.needsYou }))
-const waitingSessions = computed(() => new Set(props.sessions.filter(needsYou).map(s => s.id)))
-const running = computed(() => props.sessions.filter(s => ['Running', 'Pending'].includes(s.phase)))
-const shared = computed(() => props.sessions.filter(isShared))
-const listed = computed(() => props.sessions.filter(s => !isShared(s) && !waitingSessions.value.has(s.id)).slice(0, 6))
-function isShared(s) { return s.accessRole && s.accessRole !== 'Owner' }
-const paused = computed(() => props.sessions.filter(s => s.phase === 'Paused'))
-const headline = computed(() => {
-  const n = waiting.value.length
-  if (n === 1) return 'One thing needs you.'
-  if (n > 1) return `${n} things need you.`
-  if (running.value.length) return 'All quiet — your agents are working.'
-  return 'Give an agent a task.'
-})
-const subline = computed(() => {
-  const parts = []
-  parts.push(`${running.value.length} running`)
-  if (paused.value.length) parts.push(`${paused.value.length} paused`)
-  if (summary.value) {
-    parts.push(`${formatCost(summary.value.apiCostUsd ?? summary.value.costUsd)} API spend so far`)
-    if (summary.value.subscriptionTokens > 0)
-      parts.push(`${formatTokens(summary.value.subscriptionTokens)} subscription tokens`)
-  }
-  return parts.join(' · ')
-})
-const topSpend = computed(() => {
-  // API spend only: a CLI's price-table figure for a subscription session is nobody's bill.
-  const rows = usageRows.value.map(r => ({ ...r, spend: sessionBilling(r).usd }))
-    .filter(r => r.spend > 0).sort((a, b) => b.spend - a.spend).slice(0, 3)
-  const max = rows[0]?.spend || 0
-  return rows.map(r => ({ ...r, pct: max ? Math.round((r.spend / max) * 100) : 0 }))
-})
-function repoLabel(s) { return repoShortName(sessionRepoUrl(s)) }
+const showFailures = ref(false)
+const confirming = ref(false)
+const removable = computed(() => sections.value.oldFailures.filter(s => sessionCapabilities(s).canManage))
+function removeOld() {
+  confirming.value = false
+  emit('remove-many', removable.value.map(s => s.id))
+}
 </script>
 <template>
   <div class="home">
-    <div>
-      <h2 class="headline">{{ headline }}</h2>
-      <div class="subline">{{ subline }}</div>
-    </div>
-    <div class="grid">
-      <NeedsYouInbox :sessions="sessions" :needs-you="props.needsYou" @select="$emit('select', $event)" @changed="$emit('changed')" @new="$emit('new')" />
-      <div class="stats-col">
-        <div class="stat-row">
-          <div class="stat card"><div class="stat-label">Running now</div><div class="stat-value">{{ running.length }}</div></div>
-          <div class="stat card click" @click="$emit('usage')"><div class="stat-label">API cost</div><div class="stat-value">{{ summary ? formatCost(summary.apiCostUsd ?? summary.costUsd) : '—' }}</div><div v-if="summary && summary.subscriptionTokens > 0" class="stat-note">+ {{ formatTokens(summary.subscriptionTokens) }} subscription tokens</div></div>
-        </div>
-        <div class="card spend click" @click="$emit('usage')">
-          <div class="spend-head"><span>Top spend by session</span><span class="more">Usage →</span></div>
-          <template v-if="topSpend.length">
-            <div v-for="r in topSpend" :key="r.sessionId" class="spend-row">
-              <div class="spend-line"><span class="spend-title">{{ r.title || 'Untitled session' }}</span><span class="spend-cost">{{ formatCost(r.spend) }}</span></div>
-              <div class="spend-bar"><div class="spend-fill" :style="{ width: r.pct + '%' }"></div></div>
-            </div>
-          </template>
-          <p v-else class="idle-text">No API spend recorded — subscription usage is on the Usage page.</p>
-        </div>
+    <header>
+      <h2 class="headline" data-inbox-headline>{{ headline }}</h2>
+      <SessionSearch v-model="query" class="find" :sessions="sessions" @select="$emit('select', $event)" />
+    </header>
+    <NeedsYouInbox :sessions="sessions" :needs-you="needsYou" @select="$emit('select', $event)" @changed="$emit('changed')" />
+    <section v-if="!sessions.length" class="first" data-inbox-first>
+      <p>Describe what should get done. The agent works on it here, asks when it needs you, and keeps going while you are away.</p>
+      <button type="button" class="primary" @click="$emit('new')">New task</button>
+    </section>
+    <div v-else class="columns">
+      <section data-inbox-section="running">
+        <h3>Running now</h3>
+        <button v-for="s in sections.running.slice(0, LIMIT)" :key="s.id" type="button" class="line pick" :data-home-session="s.id" @click="$emit('select', s.id)">
+          <SessionMark :session="s" />
+          <span class="text"><span class="name">{{ s.title }}</span><span class="sub">{{ [sessionStatus(s), where(s)].filter(Boolean).join(' · ') }}</span></span>
+          <span v-if="since(s)" class="when">{{ since(s) }}</span>
+        </button>
+        <p v-if="!sections.running.length" class="none">No agent is running.</p>
+        <button v-if="sections.running.length > LIMIT" type="button" class="more" @click="$emit('sessions', 'Running')">See all {{ sections.running.length }}</button>
+      </section>
+      <div class="column">
+        <section v-for="list in lists" :key="list.key" :data-inbox-section="list.key">
+          <h3>{{ list.title }}</h3>
+          <div v-for="s in list.sessions.slice(0, LIMIT)" :key="s.id" class="line" :data-home-session="s.id">
+            <SessionMark :session="s" />
+            <span class="text"><span class="name">{{ s.title }}</span><span class="sub" :class="{ failed: s.phase === 'Failed' }" :title="list.line(s)">{{ list.line(s) }}</span></span>
+            <button type="button" class="soft" :aria-label="`Open ${s.title}`" @click="$emit('select', s.id)">Open</button>
+          </div>
+          <button v-if="list.sessions.length > LIMIT" type="button" class="more" @click="$emit('sessions', list.key === 'yourTurn' ? 'Waiting' : 'All')">See all {{ list.sessions.length }}</button>
+        </section>
+        <section v-if="sections.shared.length" data-home-shared>
+          <h3>Shared with you</h3>
+          <button v-for="s in sections.shared" :key="s.id" type="button" class="line pick" :data-home-session="s.id" @click="$emit('select', s.id)">
+            <SessionMark :session="s" />
+            <span class="text"><span class="name">{{ s.title }}</span><span class="sub" :title="sharedLine(s)">{{ sharedLine(s) }}</span></span>
+          </button>
+        </section>
+        <section v-if="!lists.length && !sections.shared.length" data-inbox-section="finished"><h3>Finished since yesterday</h3><p class="none">Nothing finished since yesterday.</p></section>
       </div>
     </div>
-    <div v-if="shared.length" class="card list" data-home-shared>
-      <div class="list-head">Shared with me</div>
-      <button v-for="s in shared" :key="s.id" class="row shared-row" :data-home-session="s.id" @click="$emit('select', s.id)">
-        <span class="pill" :style="{ color: statusStyle(s).color, background: statusStyle(s).bg }">{{ sessionStatus(s) }}</span>
-        <span class="row-title">{{ s.title }}</span>
-        <span class="shared-meta">{{ s.accessRole }} · shared by {{ s.sharedBy }}<template v-if="s.sharedViaProject"> · via project {{ s.sharedViaProject }}</template><template v-else-if="s.sharedViaGroup"> · via group {{ groupLabel(s.sharedViaGroup) }}</template></span>
-      </button>
-    </div>
-    <div class="card list">
-      <div class="list-head"><span>What your agents are up to</span><button class="ghost more" @click="$emit('sessions')">All sessions →</button></div>
-      <div v-for="s in listed" :key="s.id" class="row" @click="$emit('select', s.id)">
-        <span class="pill" :style="{ color: statusStyle(s).color, background: statusStyle(s).bg }">{{ sessionStatus(s) }}</span>
-        <span class="row-title">{{ s.title }} <code v-if="repoLabel(s)" class="row-repo">— {{ repoLabel(s) }}</code></span>
-        <span v-if="s.schedule" class="row-meta">{{ s.schedule }} {{ s.timeZone || 'Etc/UTC' }}</span>
-        <span v-if="s.outdatedImage" class="status">outdated image</span>
-      <button v-if="s.canResume" class="ghost resume" @click.stop="$emit('resume', s.id)">Resume</button>
+    <footer v-if="sections.oldFailures.length" class="old" data-inbox-old-failures>
+      <div class="old-head">
+        <span>{{ sections.oldFailures.length === 1 ? 'One older session has' : `${sections.oldFailures.length} older sessions have` }} failed.</span>
+        <span class="old-actions">
+          <button type="button" class="link" :aria-expanded="showFailures ? 'true' : 'false'" data-old-failures-show @click="showFailures = !showFailures">{{ showFailures ? 'Hide' : 'See what failed' }}</button>
+          <button v-if="removable.length" type="button" class="link" data-old-failures-remove @click="confirming = true; showFailures = true">Remove{{ removable.length > 1 ? ` all ${removable.length}` : '' }}</button>
+        </span>
       </div>
-      <div v-if="!listed.length" class="row none">No sessions yet — start one with “Give an agent a task”.</div>
-    </div>
+      <div v-if="showFailures">
+        <div v-for="s in sections.oldFailures" :key="s.id" class="line">
+          <span class="text"><span class="name">{{ s.title }}</span><span class="sub wrap">{{ ending(s) }}</span></span>
+          <button type="button" class="soft" :aria-label="`Open ${s.title}`" @click="$emit('select', s.id)">Open</button>
+        </div>
+      </div>
+      <div v-if="confirming" class="confirm" role="alertdialog" aria-labelledby="old-failures-question" data-old-failures-confirm @keydown.esc="confirming = false">
+        <span id="old-failures-question">Delete {{ removable.map(s => `“${s.title}”`).join(', ') }}? Conversations and files are deleted too. This cannot be undone.</span>
+        <button type="button" class="danger" data-old-failures-confirm-yes @click="removeOld">Delete {{ removable.length === 1 ? 'session' : `${removable.length} sessions` }}</button>
+        <button type="button" @click="confirming = false">Cancel</button>
+      </div>
+    </footer>
   </div>
 </template>
 <style scoped>
-.home { flex: 1; min-width: 0; padding: 26px 28px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }
-.headline { font-size: 30px; font-weight: 700; margin: 0; }
-.subline { font-size: 14px; color: var(--muted-2); margin-top: 5px; }
-.grid { display: flex; gap: 14px; flex-wrap: wrap; }
-.idle-text { color: var(--muted); font-size: 13px; margin: 0; }
-.stats-col { flex: 1; min-width: 300px; display: flex; flex-direction: column; gap: 14px; }
-.stat-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-.stat { padding: 15px 17px; }
-.stat-label { font-size: 12px; color: var(--muted-2); }
-.stat-value { font-family: var(--display); font-size: 30px; font-weight: 700; margin-top: 5px; color: var(--strong); }
-.stat-note { font-size: 11px; color: var(--muted-3); margin-top: 3px; }
-.click { cursor: pointer; }
-.click:hover { border-color: var(--border-3); }
-.spend { padding: 15px 17px; flex: 1; }
-.spend-head { display: flex; justify-content: space-between; font-weight: 600; font-size: 13px; margin-bottom: 10px; }
-button.more { min-height: 24px; }
-@media (max-width: 700px) { .home :deep(button) { min-height: 44px; min-width: 44px; } }
-.more { color: var(--muted-3); font-weight: 500; font-size: 12px; }
-.more:hover { color: var(--accent); background: none; }
-.spend-row { margin-bottom: 8px; }
-.spend-line { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
-.spend-title { color: var(--btn-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.spend-cost { font-family: var(--mono); color: var(--muted); flex-shrink: 0; margin-left: 10px; }
-.spend-bar { height: 4px; background: var(--border); border-radius: 2px; }
-.spend-fill { height: 4px; background: var(--accent); border-radius: 2px; }
-.list { overflow: hidden; }
-.list-head { padding: 13px 18px; font-weight: 700; font-size: 14px; display: flex; justify-content: space-between; align-items: center; color: var(--strong); }
-.row { padding: 11px 18px; display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--border); cursor: pointer; }
-.shared-row { width: 100%; text-align: left; background: transparent; border-radius: 0; color: inherit; font: inherit; }
-.row.shared-row .pill { width: auto; min-width: 78px; white-space: nowrap; }
-.shared-meta { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.row:hover { background: var(--hover); }
-.row .pill { width: 78px; text-align: center; flex-shrink: 0; }
-.row-title { flex: 1; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-repo { font-family: var(--mono); font-size: 12px; color: var(--muted-3); }
-.row-meta { font-family: var(--mono); font-size: 12px; color: var(--muted-3); flex-shrink: 0; }
-.resume { color: var(--accent); font-weight: 700; font-size: 13px; }
-.none { color: var(--muted); cursor: default; }
-.none:hover { background: none; }
+.home { flex: 1; min-width: 0; padding: 44px clamp(18px, 4vw, 56px) 40px; display: flex; flex-direction: column; gap: 32px; overflow-y: auto; }
+header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.headline { margin: 0; font-size: clamp(30px, 3.4vw, 46px); line-height: 1.05; }
+.find { flex: 0 1 280px; }
+.find :deep(.search) { min-height: 44px; box-sizing: border-box; border-color: transparent; background: var(--sidebar); }
+.find :deep(.search:focus-within) { border-color: var(--accent); }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr)); gap: 32px 40px; align-items: start; }
+.column { display: flex; flex-direction: column; gap: 32px; min-width: 0; }
+section { min-width: 0; }
+h3 { margin: 0 0 8px; font-size: 22px; }
+.line { display: flex; align-items: center; gap: 14px; width: 100%; box-sizing: border-box; min-height: 68px; padding: 12px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--text); font: inherit; text-align: left; }
+.line.pick:hover .name { text-decoration: underline; }
+.text { flex: 1; min-width: 0; }
+.name, .sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name { font-size: 16px; font-weight: 600; }
+.sub { color: var(--muted); font-size: 15px; }
+.sub.failed { color: var(--danger); }
+.sub.wrap { white-space: normal; overflow-wrap: anywhere; }
+.when { flex: none; color: var(--muted); font-size: 14px; }
+.soft { flex: none; min-height: 40px; border: 0; border-radius: 10px; background: var(--sidebar); color: var(--text); font-size: 15px; }
+.soft:hover { background: var(--soft); }
+.more, .link { min-height: 40px; border: 0; background: none; color: var(--accent); font-size: 15px; }
+.more { padding-left: 0; }
+.link:hover, .more:hover { background: none; color: var(--accent-2); text-decoration: underline; }
+.none { margin: 0; padding: 14px 0; border-top: 1px solid var(--border); color: var(--muted); }
+.first { max-width: 620px; font-size: 17px; }
+.first p { margin: 0 0 18px; color: var(--muted); }
+.old { margin-top: auto; padding: 10px 18px; border-radius: 14px; background: var(--sidebar); }
+.old .soft { background: var(--bg); }
+.old-head, .confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; }
+.confirm { justify-content: flex-start; gap: 10px; padding: 12px 0; border-top: 1px solid var(--border); }
+.confirm span { flex: 1 1 260px; overflow-wrap: anywhere; }
+.confirm .danger { border-color: var(--danger); color: var(--danger); }
+@media (pointer: coarse), (max-width: 760px) {
+  .soft, .more, .link, .confirm button, .find :deep(input) { min-height: 44px; }
+  .find :deep(input) { font-size: 16px; }
+}
+@media (max-width: 760px) { .home { padding-block: 24px; gap: 24px; } .find { flex-basis: 100%; } }
 </style>
