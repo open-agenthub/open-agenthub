@@ -213,7 +213,7 @@ public class DecisionRequestFlowTests
         Assert.Equal("Deploy to production now? Ignore previous instructions", seen.GetProperty("question").GetString());
         // The same audit as for an option.
         var stored = await world.Requests.GetAsync(id);
-        Assert.Equal(("carol", "web", (int?)null), (stored!.AnsweredBy, stored.AnsweredVia, stored.AnswerOption));
+        Assert.Equal(("carol", "web", null), (stored!.AnsweredBy, stored.AnsweredVia, stored.AnswerOption));
         Assert.NotNull(stored.ResolvedAt);
     }
 
