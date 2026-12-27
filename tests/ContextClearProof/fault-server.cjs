@@ -36,18 +36,22 @@ function spawn(cmd, args, options) {
       }, 1000);
     }
   }
+  // Installed on the PTY itself, not answered by the proxy: the session agent replaces write with
+  // its own wrapper for the stall watch (#562). A proxied write that looks up target.write would
+  // then call that wrapper, which calls the proxied write again, until the stack overflows.
+  const ptyWrite = child.write.bind(child);
+  child.write = data => {
+    if (!cleared && data === clearCommand) { cleared = true; afterClear(); }
+    else if (cleared && fault === 'drop' && !dropped && typeof data === 'string' && data.startsWith('\x1b[200~')) {
+      dropped = true;
+      log('dropped the first input after the clear: ' + JSON.stringify(data.slice(0, 60)));
+      return;
+    }
+    return ptyWrite(data);
+  };
   return new Proxy(child, {
     get(target, key) {
       if (key === 'onData') return fn => { listeners.push(fn); return target.onData(fn); };
-      if (key === 'write') return data => {
-        if (!cleared && data === clearCommand) { cleared = true; afterClear(); }
-        else if (cleared && fault === 'drop' && !dropped && typeof data === 'string' && data.startsWith('\x1b[200~')) {
-          dropped = true;
-          log('dropped the first input after the clear: ' + JSON.stringify(data.slice(0, 60)));
-          return;
-        }
-        return target.write(data);
-      };
       const value = target[key];
       return typeof value === 'function' ? value.bind(target) : value;
     }
