@@ -58,7 +58,8 @@ focused option, the number keys and `t` mean that option's request. A held key m
 and the selection follows its item when a poll reorders the list. An item answered elsewhere leaves
 nothing selected; after the person's own answer the next one takes over, but ignores the answer keys
 for 600 ms and while an answer is being sent. Otherwise a key pressed as the list changes would
-answer, or allow, something nobody has read. Shortcuts are ignored while typing. The inbox and banner share the control tokens from #667.
+answer, or allow, something nobody has read. On a phone a request's age shares the row with its session,
+so that two requests with a line of their own words each fit above the navigation bar. Shortcuts are ignored while typing. The inbox and banner share the control tokens from #667.
 With a mouse, single-line controls are 26 px high. A coarse pointer gets the full 44 px
 hit area in the layout because extending into the gap risks overlap when options wrap.
 A width breakpoint alone missed tablets and enlarged narrow mouse windows. On touch screens

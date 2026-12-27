@@ -47,6 +47,9 @@ input, select, textarea {
   font-size: 14px;
   font-family: var(--ui);
 }
+/* The browser's own grey is 4:1 on the dark input; a placeholder here often is the only label a
+   person sees. */
+::placeholder { color: var(--muted); opacity: 1; }
 textarea { font-family: var(--mono); font-size: 13px; resize: vertical; min-height: 72px; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
 

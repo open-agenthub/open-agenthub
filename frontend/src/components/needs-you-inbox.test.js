@@ -269,7 +269,25 @@ describe('DecisionAnswer', () => {
     expect(wrapper.emitted('answer')).toBeUndefined()
     await field.trigger('keydown', { key: 'Enter' })
     expect(wrapper.emitted('answer')).toEqual([[{ text: '2 of them' }]])
-    expect(field.attributes('maxlength')).toBe('4000')
+  })
+
+  it('keeps a paste over the limit whole, says so, and does not send it', async () => {
+    const wrapper = answerWith({ question: 'Deploy?' })
+    expect(wrapper.attributes('aria-label')).toBe('Answer: Deploy?')
+    const field = wrapper.get('[data-decision-text]')
+    await field.setValue('x'.repeat(4001))
+    await field.trigger('keydown', { key: 'Enter' })
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('answer')).toBeUndefined()
+    expect(field.element.value).toHaveLength(4001)
+    expect(field.attributes('maxlength')).toBeUndefined()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[role="alert"]').text()).toBe('4,001 of 4,000 characters. Shorten your answer to send it.')
+    // Blanks around it do not count: the backend trims them.
+    await field.setValue(` ${'x'.repeat(4000)}\n`)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('answer')).toEqual([[{ text: 'x'.repeat(4000) }]])
   })
 })
 

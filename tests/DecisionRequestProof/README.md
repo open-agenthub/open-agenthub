@@ -93,10 +93,14 @@ strict gate. `ANSWER_TEXT="…"` makes every script answer with that text instea
 
 - `proof.mjs` (`ANSWER_BY` unset) answers over the API. It checks that the CLI's tool result has
   `freeText`, the question and "The person answered in their own words: …", and no `option`.
-- `relay.mjs` replies in the Slack session thread (`VIA=slack`; a viewer's and a stranger's replies
-  answer nothing) or to the Telegram prompt (`VIA=telegram`).
+- `relay.mjs` replies to the Telegram prompt (`VIA=telegram`), or answers in Slack (`VIA=slack`)
+  through the modal. A plain "show me the logs" in the session thread must reach the terminal and
+  answer nothing. With `SLACK_THREAD=0` on `RelayHost/` (fresh database) the prompt has a thread of
+  its own and is answered by a reply there; a late reply is told so. A viewer's and a stranger's
+  answers are refused either way.
 - `freetext.mjs` answers in its own headless Chromium: `SURFACE=inbox` by keyboard, `SURFACE=session`
-  by touch at 390 px. It measures the controls and takes the screenshots.
+  by touch at 390 px. It measures the controls, on the phone's Home
+  those of two open requests against the navigation bar, and takes the screenshots.
 
 ```sh
 AGENT=claude … ANSWER_BY=browser ANSWERER=alice ANSWER_AFTER=0 ANSWER_TEXT="Only the API" node tests/DecisionRequestProof/proof.mjs &

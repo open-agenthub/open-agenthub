@@ -129,7 +129,7 @@ onBeforeUnmount(() => clearInterval(clock))
           <div class="question" data-inbox-question>{{ item.question }}</div>
           <div v-if="item.context" class="context">{{ item.context }}</div>
           <div v-if="item.deadlineAt" class="deadline">{{ deadlineLabel(item.deadlineAt, now) }}</div>
-          <DecisionAnswer v-if="item.canAnswer" :ref="component => keepAnswer(item.key, component)" :options="item.options"
+          <DecisionAnswer v-if="item.canAnswer" :ref="component => keepAnswer(item.key, component)" :question="item.question" :options="item.options"
             :allow-text="item.allowText" :busy="busy === item.key" shortcuts @focusin="select(index)"
             @answer="body => answerDecision(item, body)" @leave="root?.focus({ preventScroll: true })" />
           <div v-else class="view-only">You can see this request; the owner or a collaborator answers it.</div>
@@ -196,5 +196,17 @@ kbd { font-family: var(--mono); font-size: 10px; opacity: .65; border: 1px solid
 @media (max-width: 560px) {
   .inbox { padding: 12px; }
   .hint { display: none; }
+  .card { padding: 10px 12px; }
+  /* One row on a phone, the title taking what is left: the age on a row of its own cost each request
+     the height of a control, and the second one its buttons. */
+  .meta { flex-wrap: nowrap; }
+  .link.session { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shared { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .age { flex: none; }
+}
+@media (max-width: 700px) {
+  /* HomeView makes every button 44 px high here. The title keeps that as its hit area, but it reaches
+     into the padding and the text around it instead of making its row that high. */
+  .meta { margin-block: -10px; }
 }
 </style>

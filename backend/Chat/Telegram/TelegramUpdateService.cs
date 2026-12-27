@@ -542,7 +542,9 @@ public sealed class TelegramUpdateService : BackgroundService
         try
         {
             var closed = await _decisions.AnswerAsync(linked.Owner, id, answer, TelegramDecisionRelay.Platform, ct);
-            return $"✅ Sent: {closed.Answer}";
+            // A typed reply gets a message of its own, which is read apart from the prompt; a button's toast is
+            // shown on it and has room for the answer only.
+            return answer.Text is null ? $"✅ Sent: {closed.Answer}" : $"✅ Sent: {closed.Answer}\n❓ {closed.Question}";
         }
         catch (DecisionRefusedException refused)
         {

@@ -27,7 +27,8 @@ person answered in their own words: …", and without `option`.
   changed: an agent runtime from before the change sends nothing and gets the new default too, and an
   explicit `false` still means what it did.
 - A typed answer over 4000 characters is refused (`answer_too_long`), not cut. The agent would act on
-  half of what the person wrote.
+  half of what the person wrote. The web field has no `maxlength` for the same reason: a browser cuts a
+  long paste without a word. It keeps the draft, counts it and does not send it.
 - In the web app both surfaces, the inbox and the session banner, use `DecisionAnswer.vue`, so options,
   field, keys and limit cannot drift apart. The number keys keep choosing options; `t` or Tab reaches
   the field and Escape leaves it.
@@ -83,8 +84,8 @@ registering one more observer, without touching the flow.
 Telegram and Slack post a request with its options as buttons (`TelegramDecisionRelay`,
 `SlackDecisionRelay`). Each goes to the same place as a tool approval: the session's conversation
 when it still is the owner's linked chat, otherwise the owner's direct messages. A typed answer is
-a reply to the Telegram message; in Slack it is a reply in the prompt's thread, or the "Answer in your
-own words…" button, which opens a modal.
+a reply to the Telegram message; in Slack it is the "Answer in your own words…" button, which opens a
+modal, or a reply in the prompt's own thread when it has one.
 Every copy is recorded on the request (`relay_prompts`). When the request closes anywhere — an
 answer in the web app, a button in the other relay, the deadline, the agent withdrawing it — each
 copy is edited to say how, and its buttons go.
@@ -107,17 +108,16 @@ copy is edited to say how, and its buttons go.
   second time and point the chat's plain replies at the agent's terminal, where the agent is
   not reading while it waits in its tool call. Signal has no buttons. It posts the request like
   a question with the link to answer in the web app. The n8n webhook receives `decision`.
-- **A plain reply in the Slack session thread answers the open request** (#795). #613 rejected this,
-  because the same message then means an answer or terminal input depending on timing. In use the
-  rejection was worse: Slack has no reply to one message of a thread, so people replied under the
-  prompt, and the text went into the terminal of an agent that was waiting in its tool call and not
-  reading. The prompt now says that a reply answers it, and once it is closed it says what was
-  answered. The reply is an answer only while exactly one request in that thread takes text. With
-  several open, nothing is guessed: the sender is told privately that the message was not sent and to
-  use the button. With `allowText: false` the reply goes to the agent as before. The sender check is the
-  one for buttons (`SlackSenderGate`). Files are not answers and take their usual way.
-- *Still rejected for Telegram: plain messages as answers.* Telegram has a real reply to a message, so
-  a message that is not one stays input for the agent.
+- **Typed answers are bound to one request** (#613, kept in #795). In Telegram that is a reply to the
+  prompt. In Slack it is the button's modal, or a reply in the prompt's own thread when the prompt was
+  posted as a message of its own because the session has no thread. The prompt says which applies. A
+  reply in a prompt's thread concerns that prompt only, whatever else is open: a strict one answers
+  that it takes only its options, a closed one that it was already answered. Neither text reaches the
+  agent.
+- *Rejected: plain replies in the session thread as answers.* Those already go to the agent's
+  terminal; making them mean "answer" while a request is open would make the same message mean
+  two things depending on timing. "Show me the logs" would be recorded as the owner's decision. #795
+  tried it, with a rule for several open requests, and dropped it for that reason.
 
 ### Adding a relay (Teams, #99)
 

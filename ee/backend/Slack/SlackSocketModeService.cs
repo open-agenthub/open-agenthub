@@ -196,8 +196,6 @@ public sealed class SlackSocketModeService : BackgroundService
             return;
         }
 
-        if (ids.Length == 0 && await AnswerFromThreadAsync(ev, thread, threadTs, writer, sender, textReply, ct)) return;
-
         if (_followUps is not null && (ids.Length > 0 || ChatFollowUps.Qualifies(info)))
         {
             if (!ev.TryGetProperty(shared ? "channel_id" : "channel", out var origin) || origin.GetString() != thread.Channel) return;
@@ -480,8 +478,9 @@ public sealed class SlackSocketModeService : BackgroundService
 
     /// <summary>
     /// A reply in the thread under a prompt that stands on its own (the session had no thread when
-    /// it asked, so the prompt went to the owner's direct messages): that thread belongs to nothing
-    /// else, so the reply answers the prompt. False when the thread is not a prompt's.
+    /// it asked, so the prompt was posted as its own message): that thread belongs to nothing else, so
+    /// the reply answers that prompt, whatever else is open. A late one is told so and goes nowhere. False
+    /// when the thread is not a prompt's: a reply in the session's thread is input for the agent.
     /// </summary>
     private async Task<bool> HandlePromptReplyAsync(JsonElement ev, string threadTs, string text, bool files, CancellationToken ct)
     {
@@ -495,33 +494,6 @@ public sealed class SlackSocketModeService : BackgroundService
             await NotifyDecisionAsync(channel, slackUser, threadTs, "Please answer the decision with text and send files separately.", ct);
         else
             await AnswerDecisionAsync(principal, request, new DecisionAnswerBody(null, Unescape(text)), channel, slackUser, threadTs, ct);
-        return true;
-    }
-
-    /// <summary>
-    /// A text reply in the session's thread while a request posted there is open answers it (#795):
-    /// the agent waits in its tool call, so the same text typed into the session would only be read
-    /// after the decision. Slack does not say which message of a thread a reply is meant for, so with
-    /// two open requests nothing is guessed and the sender is asked to use the button. False when no
-    /// request in this thread takes text; the reply then goes to the agent as always.
-    /// </summary>
-    private async Task<bool> AnswerFromThreadAsync(JsonElement ev, SlackThread thread, string threadTs, string principal,
-        string? slackUser, string text, CancellationToken ct)
-    {
-        if (_decisions is null || _decisionRequests is null) return false;
-        if (!ev.TryGetProperty("channel", out var origin) || origin.GetString() != thread.Channel) return false;
-        // Reading the list does not close what is overdue, and an overdue request must not swallow a reply.
-        await _decisions.ExpireDueAsync(ct);
-        var open = (await _decisionRequests.ListBySessionAsync(thread.SessionId, 500, ct))
-            .Where(r => r.Status == DecisionRequest.Pending && r.AllowText
-                && r.Prompts.Any(p => p.Platform == SlackDecisionRelay.Platform && p.Channel == thread.Channel))
-            .ToList();
-        if (open.Count == 0) return false;
-        if (open.Count > 1)
-            await NotifyDecisionAsync(thread.Channel, slackUser, threadTs,
-                $"{open.Count} decisions are open in this thread, so your message was not sent. Use “{SlackDecisionRelay.TextButton}” on the one you mean.", ct);
-        else
-            await AnswerDecisionAsync(principal, open[0], new DecisionAnswerBody(null, Unescape(text)), thread.Channel, slackUser, threadTs, ct);
         return true;
     }
 

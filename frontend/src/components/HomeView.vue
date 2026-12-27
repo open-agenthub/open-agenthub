@@ -120,6 +120,7 @@ function repoLabel(s) { return repoShortName(sessionRepoUrl(s)) }
 .spend { padding: 15px 17px; flex: 1; }
 .spend-head { display: flex; justify-content: space-between; font-weight: 600; font-size: 13px; margin-bottom: 10px; }
 button.more { min-height: 24px; }
+@media (max-width: 560px) { .home { padding: 16px 14px; gap: 14px; } }
 @media (max-width: 700px) { .home :deep(button) { min-height: 44px; min-width: 44px; } }
 .more { color: var(--muted-3); font-weight: 500; font-size: 12px; }
 .more:hover { color: var(--accent); background: none; }

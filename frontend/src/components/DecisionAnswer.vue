@@ -8,20 +8,27 @@
 //
 // `answer` carries what the API takes: {option: <index>} or {text}. `leave` is Escape in the field.
 // `focusText()` is exposed for a list whose own "t" shortcut reaches the selected request.
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 
 const props = defineProps({
   options: { type: Array, default: () => [] },
   allowText: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
+  // Names the group for a screen reader when several requests are listed.
+  question: { type: String, default: '' },
   // Prints the number keys on the options, for a parent that takes them while nothing in here has focus.
   shortcuts: { type: Boolean, default: false }
 })
 const emit = defineEmits(['answer', 'leave'])
 
 // The backend's DecisionRequestService.MaxText, which refuses a longer answer instead of cutting it.
+// Not a maxlength on the field: that cuts a long paste without a word, and the person sends half of it.
 const MAX_TEXT = 4000
 const text = ref('')
+const length = computed(() => text.value.trim().length)
+const tooLong = computed(() => length.value > MAX_TEXT)
+const limitId = useId()
+const count = n => n.toLocaleString('en-US')
 const field = ref(null)
 const root = ref(null)
 let used = null
@@ -40,7 +47,7 @@ watch(() => props.busy, async busy => {
 
 function send() {
   const answer = text.value.trim()
-  if (answer && !props.busy) emit('answer', { text: answer })
+  if (answer && !tooLong.value && !props.busy) emit('answer', { text: answer })
 }
 
 function focusText() { field.value?.focus() }
@@ -74,20 +81,25 @@ defineExpose({ focusText })
 </script>
 
 <template>
-  <div ref="root" class="answer-controls" role="group" aria-label="Answer the agent" @keydown="onKey">
+  <div ref="root" class="answer-controls" :aria-label="question ? `Answer: ${question}` : 'Answer the agent'" role="group" @keydown="onKey">
     <button v-for="(option, n) in options" :key="n" type="button" :class="{ primary: n === 0 }" :disabled="busy"
       :data-decision-option="n" @click.stop="emit('answer', { option: n })"><kbd v-if="shortcuts && n < 9">{{ n + 1 }}</kbd>{{ option }}</button>
     <form v-if="allowText" @submit.prevent="send">
-      <textarea ref="field" v-model="text" rows="1" :maxlength="MAX_TEXT" :disabled="busy" enterkeyhint="send"
+      <textarea ref="field" v-model="text" rows="1" :disabled="busy" :aria-invalid="tooLong || undefined" :aria-describedby="tooLong ? limitId : undefined" enterkeyhint="send"
         :placeholder="options.length ? 'Answer in your own words…' : 'Type your answer…'"
         :aria-label="options.length ? 'Answer in your own words' : 'Your answer'" data-decision-text @keydown="onFieldKey" />
-      <button type="submit" :class="{ primary: !options.length }" :disabled="busy || !text.trim()">Send</button>
+      <button type="submit" :class="{ primary: !options.length }" :disabled="busy || !length || tooLong">Send</button>
     </form>
+    <p v-if="allowText && tooLong" :id="limitId" class="limit" role="alert" data-decision-limit>
+      {{ count(length) }} of {{ count(MAX_TEXT) }} characters. Shorten your answer to send it.
+    </p>
   </div>
 </template>
 
 <style scoped>
 /* Options and Send stay on one line while a longer answer grows the field upwards. */
 .answer-controls { align-items: flex-end; }
+.limit { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--danger); }
+textarea[aria-invalid] { border-color: var(--danger); }
 kbd { font-family: var(--mono); font-size: 10px; opacity: .65; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
 </style>

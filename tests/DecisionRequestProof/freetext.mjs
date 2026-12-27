@@ -31,6 +31,43 @@ const selector = surface === 'inbox' ? `[data-inbox-item="decision:${decision.id
 const browser = await chromium.launch({ args: ['--no-sandbox'] });
 const errors = [];
 
+function contrast(a, b) {
+  const lum = c => c.match(/[\d.]+/g).slice(0, 3).map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// Every control of every request on the phone's Home: how much is above the navigation bar at first, and
+// that each one, brought into view, is what a finger hits in its middle and at its edges.
+async function againstTheBar(page) {
+  const report = await page.evaluate(() => {
+    const bar = document.querySelector('.phone-bar').getBoundingClientRect().top;
+    const cards = [...document.querySelectorAll('[data-inbox-item]')];
+    const first = cards.map(c => Math.round(c.getBoundingClientRect().bottom));
+    const missed = [];
+    const count = cards.map(card => {
+      const controls = [...card.querySelectorAll('.answer-controls button, .answer-controls textarea')];
+      for (const control of controls) {
+        control.scrollIntoView({ block: 'nearest' });
+        const r = control.getBoundingClientRect();
+        if (r.bottom > bar) missed.push(`${control.textContent || control.placeholder} under the bar`);
+        for (const [x, y] of [[.5, .5], [.5, .08], [.5, .92], [.08, .5], [.92, .5]]) {
+          const hit = document.elementFromPoint(r.left + r.width * x, r.top + r.height * y);
+          if (!control.contains(hit)) missed.push(`${control.textContent || control.placeholder} at ${x},${y}: ${hit?.className}`);
+        }
+      }
+      return controls.length;
+    });
+    document.querySelector('.home').scrollTop = 0;
+    return { bar: Math.round(bar), first, count, missed };
+  });
+  check(report.count.length === 2 && report.count.every(n => n === 4) && !report.missed.length,
+    '390: all controls of both requests can be brought clear of the navigation bar and are hit', report.missed.join('; ') || `${report.count.join(' + ')} controls`);
+  check(report.first.every(bottom => bottom <= report.bar), '390: both requests are above the bar without scrolling',
+    `cards end at ${report.first.join(' and ')} px, the bar starts at ${report.bar} px`);
+}
+
 async function open(width, scheme) {
   const phone = width < 600;
   const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 900 }, colorScheme: scheme, hasTouch: phone, isMobile: phone });
@@ -64,6 +101,14 @@ for (const width of [1440, 390]) for (const scheme of ['light', 'dark']) {
     await field.fill(Array.from({ length: 30 }, (_, i) => `line ${i}`).join('\n'));
     const tall = (await field.boundingBox()).height;
     check(tall > 60 && tall < 170, `${width}: a long answer grows the field to a bound and then scrolls`, `${Math.round(tall)} px`);
+    await field.fill('x'.repeat(4001));
+    check(await field.evaluate(n => n.value.length) === 4001 && await card.locator('[data-decision-limit]').isVisible()
+      && await card.locator('button[type="submit"]').isDisabled(), `${width}: a 4001-character paste stays whole, is counted and cannot be sent`,
+      await card.locator('[data-decision-limit]').innerText());
+    await field.fill('');
+    const placeholder = await field.evaluate(n => [getComputedStyle(n, '::placeholder').color, getComputedStyle(n).backgroundColor]);
+    check(contrast(...placeholder) >= 4.5, `${width}: the placeholder is readable`, `${contrast(...placeholder).toFixed(1)}:1`);
+    if (width < 600 && surface === 'inbox') await againstTheBar(page);
     await field.fill('Only the API today, the database on Monday.\nTell me when it is done.');
     await page.screenshot({ path: path.join(out, `${tag}-${surface}-${width}-typed.png`) });
   }

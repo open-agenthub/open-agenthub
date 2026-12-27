@@ -96,6 +96,8 @@ public class DecisionRelayPostgresTests
 
         var closed = (await rig.Requests.GetAsync(request.Id))!;
         Assert.Equal(("Deploy only the API today", null, "telegram"), (closed.Answer, closed.AnswerOption, closed.AnsweredVia));
+        Assert.Contains(rig.Telegram.Calls, c => c.Method == "sendMessage"
+            && c.Text.Contains("Sent: Deploy only the API today\n❓ Deploy release 2.4 now?"));
         Assert.Empty(rig.Pods.Confirmed);
     }
 
@@ -148,63 +150,61 @@ public class DecisionRelayPostgresTests
     }
 
     [PostgreSqlFact]
-    public async Task ASlackThreadReplyAnswersTheOpenRequest_AndOnlyFromSomeoneWhoMay()
-    {
-        await using var rig = await Rig.CreateAsync();
-        await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "vic", ShareRole.Viewer);
-        await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "bob", ShareRole.Collaborator);
-        var request = await rig.AskAsync(Deploy with { AllowText = null });
-        Assert.Contains(SlackDecisionRelay.ReplyHint, Assert.Single(rig.Slack.Posts, p => p.Method == "chat.postMessage").Body);
-
-        await rig.SlackReplyAsync("U_VIC", "yes, go");
-        await rig.SlackReplyAsync("U_MALLORY", "yes, go");
-        Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(request.Id))!.Status);
-
-        await rig.SlackReplyAsync("U_BOB", "Only if load &lt; 50% &amp; Kim agrees");
-        var closed = (await rig.Requests.GetAsync(request.Id))!;
-        Assert.Equal(("Only if load < 50% & Kim agrees", null, "bob", "slack"),
-            (closed.Answer, closed.AnswerOption, closed.AnsweredBy, closed.AnsweredVia));
-        Assert.Contains(rig.Telegram.Calls, c => c.Method == "editMessageText"
-            && c.Text.Contains("Answered in their own words: Only if load < 50% & Kim agrees — by bob via Slack"));
-        Assert.Empty(rig.Pods.Confirmed);
-
-        // Nothing is open any more: the thread talks to the agent again.
-        await rig.SlackReplyAsync("U_BOB", "thanks");
-        Assert.NotEmpty(rig.Pods.Confirmed);
-    }
-
-    [PostgreSqlFact]
-    public async Task ASlackThreadReplyIsNotGuessed_WhenSeveralAreOpen_OrTheAgentWantsAnOption()
+    public async Task AReplyInTheSessionThreadStaysInputForTheAgent_WhateverIsOpen()
     {
         await using var rig = await Rig.CreateAsync();
         var gate = await rig.AskAsync(Deploy with { AllowText = false });
-        Assert.DoesNotContain(rig.Slack.Posts, p => p.Body.Contains($"dec:text:{gate.Id}") || p.Body.Contains(SlackDecisionRelay.ReplyHint));
-        await rig.SlackReplyAsync("U_ALICE", "how is it going?");
-        Assert.Single(rig.Pods.Confirmed);
+        var open = await rig.AskAsync(new("Which region?", ["eu", "us"], null, null, null, null));
+        var posts = rig.Slack.Posts.Where(p => p.Method == "chat.postMessage").ToList();
+        Assert.DoesNotContain(posts, p => p.Body.Contains(SlackDecisionRelay.ReplyHint));
+        Assert.Contains(SlackDecisionRelay.ButtonHint, Assert.Single(posts, p => p.Body.Contains($"dec:text:{open.Id}")).Body);
 
-        var first = await rig.AskAsync(new("Which region?", ["eu", "us"], null, null, null, null));
-        var second = await rig.AskAsync(new("Which size?", ["s", "m"], null, null, null, null));
-        await rig.SlackReplyAsync("U_ALICE", "the bigger one");
-        Assert.Contains("2 decisions are open", Assert.Single(rig.Slack.Ephemerals).Text);
-        foreach (var id in new[] { gate.Id, first.Id, second.Id })
-            Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(id))!.Status);
+        await rig.SlackReplyAsync("U_ALICE", "show me the logs");
         Assert.Single(rig.Pods.Confirmed);
+        foreach (var id in new[] { gate.Id, open.Id })
+            Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(id))!.Status);
+
+        await rig.Decisions.AnswerAsync("alice", open.Id, new DecisionAnswerBody(0, null), "web");
+        await rig.SlackReplyAsync("U_ALICE", "and now?");
+        Assert.Equal(2, rig.Pods.Confirmed.Count);
+        Assert.Empty(rig.Slack.Ephemerals);
     }
 
     [PostgreSqlFact]
-    public async Task AReplyUnderAPromptOfItsOwnAnswersThatPrompt()
+    public async Task AReplyInAPromptsOwnThreadAnswersThatPrompt_AndOnlyFromSomeoneWhoMay()
     {
-        await using var rig = await Rig.CreateAsync();
-        var request = await rig.AskAsync(Deploy);
-        // As when the session has no thread and the prompt went to the owner's direct messages.
-        await rig.Requests.AddPromptAsync(request.Id, new DecisionPrompt("slack", "D0ALICE", "1700000500.000001"));
+        await using var rig = await Rig.CreateAsync(sessionThread: false);
+        await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "vic", ShareRole.Viewer);
+        await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "bob", ShareRole.Collaborator);
+        var gate = await rig.AskAsync(Deploy with { AllowText = false });
+        var region = await rig.AskAsync(new("Which region?", ["eu", "us"], null, null, null, null));
+        var size = await rig.AskAsync(new("Which size?", ["s", "m"], null, null, null, null));
+        var posted = Assert.Single(rig.Slack.Posts, p => p.Method == "chat.postMessage" && p.Body.Contains($"dec:text:{region.Id}"));
+        Assert.Null(posted.Thread);
+        Assert.Contains(SlackDecisionRelay.ReplyHint, posted.Body);
+        async Task<string> Ts(DecisionRequest r) => (await rig.Requests.GetAsync(r.Id))!.Prompts.Single(p => p.Platform == "slack").MessageRef;
+        async Task<DecisionRequest> Now(DecisionRequest r) => (await rig.Requests.GetAsync(r.Id))!;
 
-        await rig.SlackReplyAsync("U_MALLORY", "no", "D0ALICE", "1700000500.000001");
-        Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(request.Id))!.Status);
-        await rig.SlackReplyAsync("U_ALICE", "Tomorrow at nine", "D0ALICE", "1700000500.000001");
-        Assert.Equal(("Tomorrow at nine", "alice"), ((await rig.Requests.GetAsync(request.Id))!.Answer, (await rig.Requests.GetAsync(request.Id))!.AnsweredBy));
-        await rig.SlackReplyAsync("U_ALICE", "or ten", "D0ALICE", "1700000500.000001");
+        foreach (var user in new[] { "U_VIC", "U_MALLORY" }) await rig.SlackReplyAsync(user, "us", threadTs: await Ts(region));
+        Assert.Equal(DecisionRequest.Pending, (await Now(region)).Status);
+
+        // The strict gate says so; the text answers neither it nor the others.
+        await rig.SlackReplyAsync("U_BOB", "maybe later", threadTs: await Ts(gate));
+        Assert.Contains("only the listed options", rig.Slack.Ephemerals[^1].Text);
+        Assert.All(new[] { await Now(gate), await Now(region), await Now(size) }, r => Assert.Equal(DecisionRequest.Pending, r.Status));
+
+        await rig.SlackReplyAsync("U_BOB", "eu, if load &lt; 50% &amp; Kim agrees", threadTs: await Ts(region));
+        var closed = await Now(region);
+        Assert.Equal(("eu, if load < 50% & Kim agrees", null, "bob", "slack"), (closed.Answer, closed.AnswerOption, closed.AnsweredBy, closed.AnsweredVia));
+        Assert.Contains(rig.Telegram.Calls, c => c.Method == "editMessageText"
+            && c.Text.Contains("Answered in their own words: eu, if load < 50% & Kim agrees — by bob via Slack"));
+        Assert.All(new[] { await Now(gate), await Now(size) }, r => Assert.Equal(DecisionRequest.Pending, r.Status));
+
+        // Late: said clearly, changes nothing, and never reaches the agent.
+        await rig.SlackReplyAsync("U_BOB", "make it us", threadTs: await Ts(region));
         Assert.Contains("already answered", rig.Slack.Ephemerals[^1].Text);
+        Assert.Equal(closed.Answer, (await Now(region)).Answer);
+        Assert.Empty(rig.Pods.Confirmed);
     }
 
     [PostgreSqlFact]
@@ -276,7 +276,7 @@ public class DecisionRelayPostgresTests
         public required TelegramUpdateService TelegramService { get; init; }
         public required SlackSocketModeService SlackService { get; init; }
 
-        public static async Task<Rig> CreateAsync()
+        public static async Task<Rig> CreateAsync(bool sessionThread = true)
         {
             var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
             await db.AddSessionAsync("alice", "s1");
@@ -289,7 +289,7 @@ public class DecisionRelayPostgresTests
             await bindings.InitializeAsync();
             var threads = new SlackThreadStore(cfg);
             await threads.InitializeAsync();
-            await threads.UpsertAsync(new SlackThread("s1", "alice", SlackChannel, ThreadTs));
+            if (sessionThread) await threads.UpsertAsync(new SlackThread("s1", "alice", SlackChannel, ThreadTs));
             var permissions = new PermissionStore(cfg);
             await permissions.InitializeAsync();
             var codes = new ChatLinkCodeStore(cfg);

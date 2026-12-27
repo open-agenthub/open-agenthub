@@ -43,7 +43,7 @@ watch(() => props.sessionId, refresh)
   <section v-for="d in open" :key="d.id" class="decision" :class="{ focused: d.id === focused }" :data-decision-banner="d.id">
     <div class="head"><b>The agent asks you to decide:</b> {{ d.question }}<span v-if="d.urgency === 'high'" class="urgent">urgent</span></div>
     <div v-if="d.context" class="context">{{ d.context }}</div>
-    <DecisionAnswer v-if="d.canAnswer" :options="d.options" :allow-text="d.allowText" :busy="busy === d.id"
+    <DecisionAnswer v-if="d.canAnswer" :question="d.question" :options="d.options" :allow-text="d.allowText" :busy="busy === d.id"
       @answer="body => answer(d, body)" />
     <div v-else class="dim">The owner or a collaborator answers this.</div>
     <p v-if="errors[d.id]" class="err" role="alert">{{ errors[d.id] }}</p>

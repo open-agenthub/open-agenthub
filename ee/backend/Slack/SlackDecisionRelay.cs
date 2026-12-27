@@ -13,7 +13,8 @@ namespace AgentHub.Api.Ee.Slack;
 /// <summary>
 /// Posts a decision request (docs/decision-requests.md) into the session's Slack thread, or the
 /// owner's DM, with one button per option and, when typed answers are allowed, a button that
-/// opens a modal for one; a reply in the prompt's thread is a typed answer too.
+/// opens a modal for one. A prompt outside a session thread has a thread of its own, where a reply is
+/// a typed answer too.
 /// <see cref="SlackSocketModeService"/> takes clicks, the modal and replies to
 /// <see cref="DecisionRequestService"/>, the same path as the web app. Once the request is closed
 /// anywhere, the message says how and its buttons go.
@@ -25,7 +26,10 @@ public sealed class SlackDecisionRelay(SlackOptions opts, IEnterpriseLicense lic
     public const string Platform = "slack";
     public const string TextModalCallback = "decision_text";
     public const string TextButton = "Answer in your own words…";
-    public const string ReplyHint = "_Reply in this thread to answer in your own words._";
+    /// <summary>For a prompt with a thread of its own.</summary>
+    public const string ReplyHint = "_Reply to this message in its thread to answer in your own words._";
+    /// <summary>For a prompt in the session's thread, where Slack cannot tell what a reply refers to.</summary>
+    public const string ButtonHint = "_To answer in your own words, use the button. Replies in this thread go to the agent._";
 
     public async Task OpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct = default)
     {
@@ -37,7 +41,7 @@ public sealed class SlackDecisionRelay(SlackOptions opts, IEnterpriseLicense lic
             var channel = await resolver.ForThreadAsync(session.Owner, thread, ct);
             if (thread is null || thread.Owner != session.Owner || thread.Channel != channel) thread = null;
             if (channel is null) return;
-            var ts = await slack.PostBlocksAsync(channel, $"Decision needed: {request.Question}", Blocks(session.Title, request),
+            var ts = await slack.PostBlocksAsync(channel, $"Decision needed: {request.Question}", Blocks(session.Title, request, thread is not null),
                 thread?.ThreadTs, ct);
             if (ts is not null) await requests.AddPromptAsync(request.Id, new DecisionPrompt(Platform, channel, ts), ct);
         }
@@ -60,12 +64,12 @@ public sealed class SlackDecisionRelay(SlackOptions opts, IEnterpriseLicense lic
     public static string ClosedText(DecisionRequest r) =>
         $":grey_question: {Escape(r.Question)}\n{Escape(DecisionRelayText.Closed(r))}";
 
-    public static object[] Blocks(string? title, DecisionRequest r)
+    public static object[] Blocks(string? title, DecisionRequest r, bool inSessionThread)
     {
         var text = $":grey_question: *{(DecisionRelayText.Urgency(r) == "" ? "" : "Urgent — ")}Decision needed* "
             + $"{(string.IsNullOrWhiteSpace(title) ? "" : $"· _{Escape(title)}_")}\n*{Escape(r.Question)}*";
         if (DecisionRelayText.Context(r) is { } context) text += "\n" + Escape(context);
-        if (DecisionRelayText.Hint(r, ReplyHint) is { } hint) text += "\n" + hint;
+        if (DecisionRelayText.Hint(r, inSessionThread ? ButtonHint : ReplyHint) is { } hint) text += "\n" + hint;
         var buttons = r.Options.Select((option, i) => (object)new
         {
             type = "button", text = new { type = "plain_text", text = Label(option) },
