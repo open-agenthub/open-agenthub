@@ -333,11 +333,12 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
 .message-pending .message-label { margin-bottom: 4px; }
 .pending-state { font-weight: 400; }
 .message-pending pre { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.pending-dismiss { position: absolute; top: 6px; right: 6px; padding: 2px 6px; border: 0; background: transparent; color: var(--muted-3); font-size: 11px; }
+.pending-dismiss { position: absolute; top: 4px; right: 4px; min-width: 28px; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--muted-3); font-size: 11px; }
 .pending-dismiss:hover { color: var(--text); }
-.pending-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0; }
-.pending-actions button { padding: 3px 9px; border-radius: 8px; font-size: 11px; }
-.pending-note { color: var(--muted-3); font-size: 11px; }
+.pending-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; }
+.pending-actions button { min-height: 32px; padding: 0 12px; border-radius: 10px; font-size: 14px; }
+@media (pointer: coarse) { .pending-actions button { min-height: 44px; } .message-pending { padding-right: 50px; } .message-pending .pending-dismiss { top: 0; right: 0; min-width: 44px; min-height: 44px; } }
+.pending-note { color: var(--muted); font-size: 14px; }
 .message-time { margin-left: 8px; font-weight: 400; color: var(--muted-3); cursor: default; }
 .message > pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .message-terminal pre { font: 12px/1.6 var(--mono); }

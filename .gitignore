@@ -4,6 +4,7 @@
 backend/bin/
 backend/obj/
 frontend/node_modules
+frontend/**/node_modules
 frontend/dist/
 agent-runtime/session-agent/node_modules
 mcp/agenthub/node_modules
