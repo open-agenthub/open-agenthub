@@ -132,6 +132,9 @@ function install({ home, credentials, authors }, { fsImpl = fs, run = execFileSy
     // token would otherwise stay in them after a switch to "no token for this host".
     fsImpl.rmSync(path.join(home, '.config', 'gh', 'hosts.yml'), { force: true });
     fsImpl.rmSync(path.join(home, '.config', 'glab-cli', 'config.yml'), { force: true });
+    const gt = path.join(home, '.config', 'gitea-cli');
+    fsImpl.rmSync(path.join(gt, 'hosts.yml'), { force: true });
+    fsImpl.rmSync(path.join(gt, 'credentials'), { recursive: true, force: true });
     if (setupCliAuth) run('bash', [setupCliAuth, store], { env: { ...process.env, HOME: home } });
   }
   writeAuthors(home, authors || [], fsImpl);

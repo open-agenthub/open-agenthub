@@ -186,3 +186,63 @@ test('both CLIs follow the first store line per host through a live refresh', t 
     assert.equal(gh['code.example.com'].users['x-access-token'].oauth_token, `gho_${token}`);
   }
 });
+
+test('gt follows successful logins across host changes without leaking tokens or losing preferences', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-gt-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, '.config', 'gitea-cli');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'config.yml'), 'editor: vi\n');
+  // Like gt 2.0, login only sets the default when it is absent. Emit even
+  // the token on stderr to catch accidental forwarding of CLI diagnostics.
+  fs.writeFileSync(path.join(home, 'gt'), `#!/usr/bin/env bash
+set -eu
+cd "$HOME/.config/gitea-cli"
+case "$1 $2" in
+  'auth login')
+    test "$3" = --host && test "$5" = --with-token || exit 1
+    read -r token
+    echo "$token" >&2
+    echo "$4" >> calls
+    test "$token" != rejected-secret || exit 1
+    mkdir -p credentials
+    echo "$token" >> credentials/test
+    echo "$4" >> hosts.yml
+    grep -q '^default_host:' config.yml || echo "default_host: $4" >> config.yml ;;
+  'config set')
+    test "$3" = default_host
+    grep -v '^default_host:' config.yml > next
+    if [ -n "$4" ]; then echo "default_host: $4" >> next; fi
+    mv next config.yml ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  function install(lines) {
+    let output = '';
+    function run(command, args, options) {
+      if (command === 'git') return '';
+      const result = spawnSync(command, args, { ...options, encoding: 'utf8',
+        env: { ...options.env, PATH: `${home}${path.delimiter}${process.env.PATH}` } });
+      output += result.stdout + result.stderr;
+      if (result.status !== 0) throw new Error(`unexpected exit from ${command}: ${result.stderr}`);
+      return result.stdout;
+    }
+    gitIdentity.install({ home, credentials: lines.join('\n') }, { setupCliAuth: scriptPath, run });
+    assert.doesNotMatch(output, /-secret/);
+    assert.equal(configFor(home, 'gitea-cli', 'config.yml').editor, 'vi');
+    return output;
+  }
+  install(['https://forgejo:first-secret@git.example.com:8443', 'https://forgejo:other-secret@git.example.com:8443']);
+  assert.equal(readIfExists(path.join(dir, 'calls')), 'https://git.example.com:8443\n');
+  assert.equal(readIfExists(path.join(dir, 'credentials/test')), 'first-secret\n');
+  install([]);
+  for (const name of ['hosts.yml', 'credentials']) assert.equal(fs.existsSync(path.join(dir, name)), false);
+  const log = install(['https://forgejo:rejected-secret@git.example.com:8443',
+    'https://forgejo:next-secret@git.example.com:9443', 'https://forgejo:last-secret@code.example.com']);
+  assert.match(log, /gt could not authenticate/);
+  assert.equal(configFor(home, 'gitea-cli', 'config.yml').default_host, 'https://git.example.com:9443');
+  install(['https://forgejo:last-secret@code.example.com']);
+  assert.equal(configFor(home, 'gitea-cli', 'config.yml').default_host, 'https://code.example.com');
+  install(['https://forgejo:rejected-secret@code.example.com']);
+  assert.equal(fs.existsSync(path.join(dir, 'credentials')), false);
+});

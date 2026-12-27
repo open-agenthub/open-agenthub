@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Authorize the gh/glab CLIs from the git credential store so agents can push
+# Authorize the gh/glab/gt CLIs from the git credential store so agents can push
 # and open PRs/MRs with the same tokens git uses. Rewrites the CLI config
 # files on every start (tokens are refreshed per session spawn).
 #
-# Several hosts of one kind are fine: both CLIs keep per-host entries (gh in
+# Several hosts of one kind are fine: the CLIs keep per-host entries (gh and gt in
 # hosts.yml, glab under `hosts:` in config.yml) and pick the host from the git
 # remote of the repository they run in. Outside a repository glab falls back to
 # GITLAB_HOST, then the top-level `host:` key, then the public instance — so
@@ -14,7 +14,7 @@
 #
 # One entry per host: a user with a connected provider and a stored PAT for the
 # same host has two store lines for it. A second entry is a duplicate YAML key,
-# and both CLIs would then read the first one anyway — so only the first line of
+# and the CLIs would then read the first one anyway — so only the first line of
 # a host is written, which is also the line git's store helper answers with.
 #
 # The `oauth2` user is shared by GitLab OAuth tokens and PATs, so it cannot tell
@@ -39,6 +39,8 @@ gh_written=0
 glab_written=0
 gh_hosts=' '
 glab_hosts=' '
+gt_hosts=' '
+gt_default=''
 
 while IFS= read -r line; do
   case "$line" in https://*:*@*) ;; *) continue ;; esac
@@ -68,6 +70,17 @@ while IFS= read -r line; do
         printf '            oauth_token: %s\n' "$token"
       } >> "$gh_cfg"
       ;;
+    forgejo)
+      case "$gt_hosts" in *" $host "*) continue ;; esac
+      gt_hosts="$gt_hosts$host "
+      if command -v gt >/dev/null; then
+        if printf '%s\n' "$token" | gt auth login --host "https://$host" --with-token --credential-store file --no-input --yes >/dev/null 2>&1; then
+          gt_default="${gt_default:-https://$host}"
+        else
+          echo '[entrypoint] WARN: gt could not authenticate (requires read:user)' >&2
+        fi
+      fi
+      ;;
     oauth2) # GitLab-style provider
       case "$glab_hosts" in *" $host "*) continue ;; esac
       glab_hosts="$glab_hosts$host "
@@ -90,3 +103,10 @@ while IFS= read -r line; do
       ;;
   esac
 done < "$CRED_FILE"
+
+# gt login keeps the old default even after its credentials are gone. Set only
+# this preference, leaving the user's editor, aliases and other settings intact.
+if [ -n "$gt_default" ]; then
+  gt config set default_host "$gt_default" --no-input >/dev/null 2>&1 ||
+    echo '[entrypoint] WARN: gt could not set the default host' >&2
+fi
