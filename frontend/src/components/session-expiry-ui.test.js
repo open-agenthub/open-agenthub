@@ -75,7 +75,8 @@ describe('auto-delete in the session dialogs', () => {
     await wrapper.get('[data-auto-delete-toggle]').trigger('click')
     expect(wrapper.get('[data-auto-delete-from="lastActivity"]').classes()).toContain('on')
 
-    await wrapper.findAll('[data-mode-option]').find(b => b.text() === 'Scheduled').trigger('click')
+    await wrapper.get('[data-kind="research"]').trigger('click')
+    await wrapper.get('[data-when="routine"]').trigger('click')
     expect(wrapper.get('[data-auto-delete-from="lastActivity"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-auto-delete-from="start"]').classes()).toContain('on')
     await wrapper.get('[data-submit]').trigger('click')

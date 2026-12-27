@@ -58,6 +58,38 @@ until the owner decides.
 
 "New" means new screens over existing data: Inbox, Routines and Connections need no new endpoint.
 
+## New task
+
+- **The kind of work is not stored.** It picks the examples, shows the repositories for *Code* and
+  words the first rule. A picked repository stays visible when the kind changes, because it is sent.
+- **The rules are sentences in the session's instructions**, ticked by default as drawn, so a session
+  started with this page carries them unless the person unticks them. The page calls them "An
+  instruction to the agent, not a lock."
+- **The page shows the exact sentences** under *Adds to the instructions*. For a routine it also
+  points out when the task asks for what a rule forbids ("send it to the team"). It never unticks a
+  rule by itself. The check knows a few English and German verbs and can miss a wording; the rule
+  still applies then.
+- **What will happen stands next to the button**: when, rules, agent and billing, each leading to its
+  setting. On a phone all three are below the screen, and a task could be started without seeing them.
+- **Nothing that is sent may be hidden by the kind.** The Git tokens are chosen under *Agent, image and
+  tools* for every kind, and each kind keeps its own rules: unticking *sends* in Research had allowed
+  *pushes* in Code.
+- **An example replaces the text and offers Undo.** Asking first would cost a click each time.
+- **A routine without a time has no schedule.** The last time is not kept: it was saved although the
+  person had just cleared it.
+- **The rules count against the limit of the instructions**, and for a routine they are fixed once it
+  is saved. The page says both. It says what the agent is asked, not what it will do.
+- **A task needs no title.** Without one it is named by its first words. "Session" for every
+  untitled task made the list unreadable.
+- **Repeat and time are words over the same cron expression.** One the words cannot say keeps its
+  own field, so editing an old schedule never rewrites it. The Routines page uses the same words.
+- **"Work on its own"** is the Autonomous mode and is offered for *Now* only.
+- **Agent, image and tools** opens by itself when the hub refuses the session: the reason is often
+  about a field in there.
+
+Rejected: *guessing the kind from the text.* A wrong guess would switch the examples and the
+repository field while someone is typing.
+
 ## Inbox count
 
 The headline and badge count what blocks an agent: decisions, approvals, open CLI questions. Today
@@ -125,4 +157,5 @@ backend and compared with its screen at 1440 and 390 px, light and dark.
 
 - [ ] Remove `feat/ui-redesign` from the `pull_request` branches in `.github/workflows/test.yml` and `codeql.yml`.
 - [ ] Website documentation for every changed page.
+- [ ] Browser proof scripts that use the old form (`data-mode-option`, *Start session*): use `[data-when]` and `[data-autonomous]`.
 - [ ] Browser proof scripts under `tests/` that click old labels ("+ Give an agent a task") still open the right page, or say which release they belong to.
