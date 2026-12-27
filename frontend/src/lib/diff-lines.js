@@ -6,6 +6,8 @@ export function diffLines(patch) {
   for (const line of String(patch || '').replace(/\n$/, '').split('\n')) {
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
     if (hunk) { before = Number(hunk[1]); after = Number(hunk[2]); inHunk = true; rows.push({ kind: 'hunk', mark: '', number: '', text: line }) }
+    // The card names the file already; a rename or a changed mode is only said here, so it stays.
+    else if (!inHunk && /^(?:diff --git |index |--- |\+\+\+ )/.test(line)) continue
     // Only above the first hunk: inside one, "--- x" is a removed line that starts with "-- x".
     else if (!inHunk || line.startsWith('\\')) rows.push({ kind: 'metadata', mark: '', number: '', text: line })
     else if (line.startsWith('+')) rows.push({ kind: 'addition', mark: '+', number: after++, text: line.slice(1) })

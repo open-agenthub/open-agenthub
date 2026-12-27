@@ -1384,7 +1384,7 @@ function interruptWorkspaceAgent() {
 .messages-empty { padding: 14px 20px; color: var(--muted); font-size: 12px; }
 .msg-body { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .session-input-state { flex: none; min-width: 0; }
-.terminal-stack { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.terminal-stack { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; container: chat / inline-size; }
 .terminal-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); }
 .terminal-tabs { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px; }
 .terminal-tabs > button[data-terminal-tab] { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--text); font-size: 15px; font-weight: 600; }
@@ -1455,8 +1455,15 @@ function interruptWorkspaceAgent() {
 }
 @container session-view (max-width: 720px) {
   .session-bar { padding-inline: 8px; }
-  /* One approval row cannot hold its question and four buttons here: the buttons take a line. */
+}
+/* One approval row cannot hold its question and four buttons in a narrow chat: the buttons take a
+   line of their own. By the chat's width, not the view's: beside a pane the row said "The agent
+   wants to use" with the tool and the command cut off, next to Allow (#783). */
+@container chat (max-width: 760px) {
   .perm.approval { flex-wrap: wrap; }
+  .perm.approval .perm-text { flex: 1 1 calc(100% - 24px); flex-wrap: wrap; }
+  .perm.approval strong { white-space: normal; overflow-wrap: anywhere; }
+  .perm.approval :is(.perm-actions, .confirm-actions) { flex-wrap: wrap; }
 }
 /* Pause, Resume and Share go into the menu here; with them the owner's bar fits a 390 px phone in
    one row. Anything that still does not fit wraps instead of scrolling the page sideways, and the
