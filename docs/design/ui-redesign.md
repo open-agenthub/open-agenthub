@@ -90,6 +90,22 @@ until the owner decides.
 Rejected: *guessing the kind from the text.* A wrong guess would switch the examples and the
 repository field while someone is typing.
 
+## Connections
+
+One row per agent, Git account, tool and chat app: its state, and one button that opens the settings
+pane that already holds it. No new endpoint, and the `/settings/...` addresses keep working.
+
+- **A stored key is not a working key.** The hub knows that a key is stored, not that the provider
+  still accepts it. The row says *API key stored*. The drawn "Signed in" for every row would send
+  someone looking for the fault everywhere but at an expired key.
+- **A state that cannot be loaded is not "Not connected".** The row says that it could not be
+  loaded; otherwise a short outage reads as a lost sign-in, and the person signs in again.
+- **What the hub has switched off says so** and names who can change it, instead of offering a
+  button that leads to an empty pane.
+- **"Stored for you alone and never shown again" is not used.** Agents use the key
+  in their sessions, so the promise goes further than the hub does. The page only says that it does
+  not show a stored key again.
+
 ## Inbox count
 
 The headline and badge count what blocks an agent: decisions, approvals, open CLI questions. Today
