@@ -19,7 +19,13 @@ const emit = defineEmits(['select', 'changed'])
 const answered = ref(new Set())
 const items = computed(() => blockingItems({ sessions: props.sessions, ...props.needsYou })
   .filter(item => !answered.value.has(item.key)))
-const selected = ref(0)
+// The card the keys act on, by key: the list reorders and grows with every poll, and an index then
+// points at another card than the one with the ring.
+const selectedKey = ref('')
+const selectedItem = computed(() => items.value.find(item => item.key === selectedKey.value) || null)
+let movedOn = 0
+const SETTLE_MS = 600
+const said = ref('')
 const texts = ref({})
 const busy = ref('')
 const errors = ref({})
@@ -27,15 +33,29 @@ const now = ref(Date.now())
 const root = ref(null)
 let clock
 
-watch(items, list => { if (selected.value >= list.length) selected.value = Math.max(0, list.length - 1) })
+// A selected card that went away by itself (answered elsewhere) leaves nothing selected: the next key
+// was meant for it, not for whatever took its place.
+watch(items, (list, before) => {
+  if (!before?.length) selectedKey.value = list[0]?.key || ''
+  else if (!list.some(item => item.key === selectedKey.value)) selectedKey.value = ''
+}, { immediate: true })
 
 function done(item) {
+  const at = items.value.findIndex(other => other.key === item.key)
+  const next = items.value[at + 1] || items.value[at - 1]
+  // The button that was pressed goes with its card, and the focus with it.
+  const inside = root.value?.contains(document.activeElement)
+  if (selectedKey.value === item.key) { selectedKey.value = next?.key || ''; movedOn = Date.now() }
   answered.value = new Set([...answered.value, item.key])
+  said.value = `Answer sent to ${item.sessionTitle}.`
   emit('changed')
+  if (inside) nextTick(() => (root.value || document.querySelector('[data-inbox-headline]'))?.focus({ preventScroll: true }))
 }
 
 async function act(item, run) {
+  if (busy.value) return
   busy.value = item.key
+  said.value = ''
   errors.value = { ...errors.value, [item.key]: '' }
   try {
     await run()
@@ -63,14 +83,19 @@ function focusText(item) {
 }
 
 function onKey(event) {
-  // Typing an answer must not trigger the shortcuts.
-  if (event.target?.closest?.('input, textarea')) return
-  const item = items.value[selected.value]
+  // Only while the list itself has the focus, which is when the ring shows. On a button Enter and
+  // Space are the button's own: handled here as well, they opened a session instead of answering.
+  if (event.target !== root.value || event.repeat || busy.value) return
+  const item = selectedItem.value
   const action = inboxKey(event, item)
-  if (!action) return
+  if (!action || (!item && !action.move)) return
   event.preventDefault()
+  // A second press meant for the card just answered must not answer the one that followed.
+  if (!action.move && Date.now() - movedOn < SETTLE_MS) return
   if (action.move) {
-    selected.value = Math.min(items.value.length - 1, Math.max(0, selected.value + action.move))
+    const at = items.value.findIndex(other => other.key === selectedKey.value)
+    selectedKey.value = items.value[at < 0 ? 0 : Math.min(items.value.length - 1, Math.max(0, at + action.move))]?.key || ''
+    movedOn = 0
     nextTick(() => root.value?.querySelector('[data-inbox-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }))
   } else if (action.open) emit('select', item.sessionId)
   else if (action.approval) decideApproval(item, action.approval)
@@ -92,10 +117,11 @@ onBeforeUnmount(() => clearInterval(clock))
 </script>
 
 <template>
+  <p class="said" role="status" data-inbox-said>{{ said }}</p>
   <div v-if="items.length" ref="root" class="inbox" tabindex="0" data-needs-you
     aria-label="Questions from your agents" @keydown="onKey">
-      <article v-for="(item, index) in items" :key="item.key" class="card" :class="[`card-${item.kind}`, { selected: index === selected }]"
-        :data-inbox-item="item.key" :data-inbox-selected="index === selected" @click="selected = index">
+      <article v-for="item in items" :key="item.key" class="card" :class="[`card-${item.kind}`, { selected: item.key === selectedKey }]"
+        :data-inbox-item="item.key" :data-inbox-selected="item.key === selectedKey" @click="selectedKey = item.key">
         <div class="meta">
           <button class="link session" type="button" :data-inbox-open="item.key" :title="`Open ${item.sessionTitle}`" @click.stop="emit('select', item.sessionId)">{{ item.sessionTitle }}</button>
           <span v-if="item.urgency === 'high' && item.kind === 'decision'" class="urgent">urgent</span>
@@ -108,12 +134,12 @@ onBeforeUnmount(() => clearInterval(clock))
           <div v-if="item.context" class="context">{{ item.context }}</div>
           <div v-if="item.deadlineAt" class="deadline">{{ deadlineLabel(item.deadlineAt, now) }}</div>
           <div v-if="item.canAnswer" class="actions answer-controls">
-            <button v-for="(option, n) in item.options" :key="n" type="button" :class="{ primary: n === 0 }" :disabled="busy === item.key"
+            <button v-for="(option, n) in item.options" :key="n" type="button" :class="{ primary: n === 0 }" :disabled="!!busy"
               :data-inbox-option="n" @click.stop="chooseOption(item, n)"><kbd v-if="n < 9">{{ n + 1 }}</kbd>{{ option }}</button>
             <form v-if="item.allowText" class="text" @submit.prevent="sendText(item)">
-              <input v-model="texts[item.key]" :data-inbox-text="item.key" :disabled="busy === item.key"
+              <input v-model="texts[item.key]" :data-inbox-text="item.key" :disabled="!!busy"
                 :placeholder="item.options.length ? 'Or type an answer…' : 'Type your answer…'" aria-label="Your answer" />
-              <button type="submit" :class="{ primary: !item.options.length }" :disabled="busy === item.key || !(texts[item.key] || '').trim()">Send</button>
+              <button type="submit" :class="{ primary: !item.options.length }" :disabled="!!busy || !(texts[item.key] || '').trim()">Send</button>
             </form>
           </div>
           <div v-else class="view-only">You can see this request; the owner or a collaborator answers it.</div>
@@ -123,9 +149,9 @@ onBeforeUnmount(() => clearInterval(clock))
           <div class="question">{{ permissionTitle(item.tool) }}</div>
           <pre v-if="item.summary" class="summary">{{ item.summary }}</pre>
           <div class="actions answer-controls">
-            <button type="button" class="primary" :disabled="busy === item.key" data-inbox-allow @click.stop="decideApproval(item, 'allow')"><kbd>a</kbd>Allow once</button>
-            <button type="button" :disabled="busy === item.key" data-inbox-always @click.stop="decideApproval(item, 'allowAlways')"><kbd>A</kbd>Always allow this tool</button>
-            <button type="button" class="danger" :disabled="busy === item.key" data-inbox-deny @click.stop="decideApproval(item, 'deny')"><kbd>d</kbd>Don’t allow</button>
+            <button type="button" class="primary" :disabled="!!busy" data-inbox-allow @click.stop="decideApproval(item, 'allow')"><kbd>a</kbd>Allow once</button>
+            <button type="button" :disabled="!!busy" data-inbox-always @click.stop="decideApproval(item, 'allowAlways')"><kbd>A</kbd>Always allow this tool</button>
+            <button type="button" class="danger" :disabled="!!busy" data-inbox-deny @click.stop="decideApproval(item, 'deny')"><kbd>d</kbd>Don’t allow</button>
           </div>
         </template>
 
@@ -144,19 +170,20 @@ onBeforeUnmount(() => clearInterval(clock))
 <style scoped>
 .inbox { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 18px; outline: none; }
 .card { --ask-button: var(--text); --on-ask-button: var(--ask); display: flex; flex-direction: column; gap: 12px; min-width: 0; box-sizing: border-box; padding: 24px; border: 0; border-radius: var(--radius-xl); background: var(--ask); color: var(--text); }
-/* The list has the keyboard, the selected card is what its keys act on: the ring marks that card,
-   and only then do the keys show on its buttons. They must not take part in the layout: pressing
-   the mouse ends :focus-visible, and hints that vanished from the row moved the buttons between
-   press and release, so the click was lost. */
-.inbox:focus-visible .card.selected { outline: 3px solid var(--accent); outline-offset: 2px; }
+/* While the list has the focus its keys act on the selected card, so the ring marks that card and the
+   keys show on its buttons: by :focus, since a click on a card gives the list the focus without
+   :focus-visible and the keys then worked unseen. They must not take part in the layout: hints that
+   vanished on a mouse press moved the buttons before the release, and the click was lost. */
+.said { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.inbox:focus .card.selected { outline: 3px solid var(--accent); outline-offset: 2px; }
 kbd { position: absolute; top: -9px; left: 10px; min-width: 18px; box-sizing: border-box; padding: 0 4px; border-radius: 5px; background: var(--accent); color: var(--on-accent); font: 700 11px/18px var(--mono); text-align: center; pointer-events: none; visibility: hidden; }
-.inbox:focus-visible .card.selected kbd { visibility: visible; }
+.inbox:focus .card.selected kbd { visibility: visible; }
 .hint { grid-column: 1 / -1; margin-top: -8px; font-size: 13px; color: var(--muted); visibility: hidden; }
-.inbox:focus-visible .hint { visibility: visible; }
+.inbox:focus .hint { visibility: visible; }
 @media (pointer: coarse) { kbd, .hint { display: none; } }
 .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 14px; }
 .urgent { padding: 0 8px; border-radius: 6px; background: var(--ask-strong); color: var(--on-ask-strong); font-weight: 700; }
-.link.session { min-height: 24px; padding: 0; border: 0; background: none; color: var(--text); font-size: 14px; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+.link.session { min-width: 24px; min-height: 24px; padding: 0; border: 0; background: none; color: var(--text); font-size: 14px; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
 .link.session:hover { text-decoration: underline; }
 .age { margin-left: auto; }
 .question { font-family: var(--display); font-size: 24px; font-weight: 600; line-height: 1.2; letter-spacing: -.01em; overflow-wrap: anywhere; }
@@ -170,6 +197,6 @@ kbd { position: absolute; top: -9px; left: 10px; min-width: 18px; box-sizing: bo
 .actions input { min-height: 46px; padding: 0 14px; font-size: 16px; }
 .err { margin: 0; color: var(--danger); font-size: 14px; }
 /* The session's name opens it, so it is a full target for a finger; the margin keeps the drawn line where it was. */
-@media (pointer: coarse) { .link.session { min-height: 44px; min-width: 44px; margin-block: -10px; } }
+@media (pointer: coarse), (max-width: 760px) { .link.session { min-height: 44px; min-width: 44px; margin-block: -10px; } }
 @media (max-width: 560px) { .card { padding: 18px; } .question { font-size: 21px; } }
 </style>
