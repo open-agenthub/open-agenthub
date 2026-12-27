@@ -1,6 +1,6 @@
 <script setup>
 // The Inbox (#783): questions first, then what is running, whose turn it is and what ended.
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import NeedsYouInbox from './NeedsYouInbox.vue'
 import SessionSearch from './SessionSearch.vue'
 import SessionMark from './SessionMark.vue'
@@ -22,7 +22,7 @@ const query = ref('')
 const data = computed(() => ({ sessions: props.sessions, ...props.needsYou }))
 const sections = computed(() => inboxSections(data.value))
 const asking = computed(() => new Set(blockingItems(data.value).filter(item => item.canAnswer).map(item => item.sessionId)).size)
-const headline = computed(() => inboxHeadline(asking.value, props.sessions.length))
+const headline = computed(() => inboxHeadline(asking.value, props.sessions.length, blockingItems(data.value).filter(item => !item.canAnswer).length))
 
 const projectName = computed(() => Object.fromEntries(props.projects.map(p => [p.id, p.name])))
 function where(s) {
@@ -35,30 +35,58 @@ function sharedLine(s) {
 // unattended run: when it started). Neither is agent activity, so neither is called that.
 function since(s) {
   const value = age(s.lastActivityAt)
-  return value && `${s.mode === 'Interactive' ? 'Last used' : 'Started'} ${value}${value === 'just now' ? '' : ' ago'}`
+  return value && `${s.phase === 'Pending' ? 'Requested' : s.mode === 'Interactive' ? 'Last used' : 'Started'} ${value}${value === 'just now' ? '' : ' ago'}`
 }
+// Which session: titles repeat ("Session"), so whatever is about to be deleted also says where it
+// belongs and when it was last active.
 function ending(s) {
   const at = s.lastActivityAt ? new Date(s.lastActivityAt) : null
   const clock = at?.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
-  return [s.phase === 'Failed' ? s.failureReason || 'Failed' : 'Finished', clock && (s.phase === 'Failed' ? `last activity ${clock}` : clock), where(s)].filter(Boolean).join(' · ')
+  return [s.phase === 'Failed' ? '' : 'Finished', clock && (s.phase === 'Failed' ? `last activity ${clock}` : clock), where(s)].filter(Boolean).join(' · ')
 }
 const lists = computed(() => [
   { key: 'yourTurn', title: 'Your turn', line: s => ['Waiting for your reply', s.sharedBy && `shared by ${s.sharedBy}`, where(s)].filter(Boolean).join(' · ') },
   { key: 'finished', title: 'Finished since yesterday', line: ending }
 ].map(list => ({ ...list, sessions: sections.value[list.key] })).filter(list => list.sessions.length))
 
+// "See all" opens the list where it is: the sessions page has no filter for "since yesterday".
+const expanded = ref(new Set())
+const shown = (key, sessions) => expanded.value.has(key) ? sessions : sessions.slice(0, LIMIT)
+function toggle(key) { const next = new Set(expanded.value); next.has(key) ? next.delete(key) : next.add(key); expanded.value = next }
+const paused = computed(() => props.sessions.filter(s => sessionStatus(s) === 'Paused').length)
+
 const showFailures = ref(false)
-const confirming = ref(false)
 const removable = computed(() => sections.value.oldFailures.filter(s => sessionCapabilities(s).canManage))
+// What the person was shown when they pressed Remove, and the only sessions a confirmation deletes.
+// The live list grows with every poll; reading it on confirm deleted sessions nobody had seen.
+const reviewed = ref(null)
+const footer = ref(null)
+const ids = sessions => sessions.map(s => s.id).sort().join()
+const changed = computed(() => Boolean(reviewed.value) && ids(reviewed.value) !== ids(removable.value))
+const focusIn = selector => nextTick(() => (footer.value?.querySelector(selector) || document.querySelector('[data-inbox-headline]'))?.focus())
+function review() {
+  reviewed.value = removable.value.length ? removable.value.map(s => ({ ...s })) : null
+  // Cancel, not Delete: a second Enter must not confirm.
+  void focusIn(reviewed.value ? '[data-old-failures-cancel]' : '[data-old-failures-show]')
+}
+function cancelRemove() {
+  if (!reviewed.value) return
+  reviewed.value = null
+  void focusIn('[data-old-failures-remove]')
+}
+function toggleFailures() { showFailures.value = !showFailures.value; if (!showFailures.value) reviewed.value = null }
 function removeOld() {
-  confirming.value = false
-  emit('remove-many', removable.value.map(s => s.id))
+  if (!reviewed.value || changed.value) return
+  const chosen = reviewed.value.map(s => s.id)
+  reviewed.value = null
+  emit('remove-many', chosen)
+  document.querySelector('[data-inbox-headline]')?.focus()
 }
 </script>
 <template>
   <div class="home">
     <header>
-      <h2 class="headline" data-inbox-headline>{{ headline }}</h2>
+      <h2 class="headline" tabindex="-1" data-inbox-headline>{{ headline }}</h2>
       <SessionSearch v-model="query" class="find" :sessions="sessions" @select="$emit('select', $event)" />
     </header>
     <NeedsYouInbox :sessions="sessions" :needs-you="needsYou" @select="$emit('select', $event)" @changed="$emit('changed')" />
@@ -68,24 +96,25 @@ function removeOld() {
     </section>
     <div v-else class="columns">
       <section data-inbox-section="running">
-        <h3>Running now</h3>
-        <button v-for="s in sections.running.slice(0, LIMIT)" :key="s.id" type="button" class="line pick" :data-home-session="s.id" @click="$emit('select', s.id)">
+        <h3>Running or starting</h3>
+        <button v-for="s in shown('running', sections.running)" :key="s.id" type="button" class="line pick" :data-home-session="s.id" @click="$emit('select', s.id)">
           <SessionMark :session="s" />
           <span class="text"><span class="name">{{ s.title }}</span><span class="sub">{{ [sessionStatus(s), where(s)].filter(Boolean).join(' · ') }}</span></span>
           <span v-if="since(s)" class="when">{{ since(s) }}</span>
         </button>
-        <p v-if="!sections.running.length" class="none">No agent is running.</p>
-        <button v-if="sections.running.length > LIMIT" type="button" class="more" @click="$emit('sessions', 'Running')">See all {{ sections.running.length }}</button>
+        <p v-if="!sections.running.length" class="none">{{ asking || sections.yourTurn.length ? 'No other session of yours is running or starting.' : 'None of your sessions is running or starting.' }}</p>
+        <button v-if="sections.running.length > LIMIT" type="button" class="more" :aria-expanded="expanded.has('running') ? 'true' : 'false'" data-more="running" @click="toggle('running')">{{ expanded.has('running') ? 'Show fewer' : `See all ${sections.running.length}` }}</button>
+        <button v-if="paused" type="button" class="more" data-inbox-paused @click="$emit('sessions', 'Paused')">{{ paused }} paused</button>
       </section>
       <div class="column">
         <section v-for="list in lists" :key="list.key" :data-inbox-section="list.key">
           <h3>{{ list.title }}</h3>
-          <div v-for="s in list.sessions.slice(0, LIMIT)" :key="s.id" class="line" :data-home-session="s.id">
+          <div v-for="s in shown(list.key, list.sessions)" :key="s.id" class="line" :data-home-session="s.id">
             <SessionMark :session="s" />
-            <span class="text"><span class="name">{{ s.title }}</span><span class="sub" :class="{ failed: s.phase === 'Failed' }" :title="list.line(s)">{{ list.line(s) }}</span></span>
+            <span class="text"><span class="name">{{ s.title }}</span><span v-if="s.phase === 'Failed'" class="sub failed reason" data-failure-reason>{{ s.failureReason || 'Failed' }}</span><span class="sub" :title="list.line(s)">{{ list.line(s) }}</span></span>
             <button type="button" class="soft" :aria-label="`Open ${s.title}`" @click="$emit('select', s.id)">Open</button>
           </div>
-          <button v-if="list.sessions.length > LIMIT" type="button" class="more" @click="$emit('sessions', list.key === 'yourTurn' ? 'Waiting' : 'All')">See all {{ list.sessions.length }}</button>
+          <button v-if="list.sessions.length > LIMIT" type="button" class="more" :aria-expanded="expanded.has(list.key) ? 'true' : 'false'" :data-more="list.key" @click="toggle(list.key)">{{ expanded.has(list.key) ? 'Show fewer' : `See all ${list.sessions.length}` }}</button>
         </section>
         <section v-if="sections.shared.length" data-home-shared>
           <h3>Shared with you</h3>
@@ -97,24 +126,31 @@ function removeOld() {
         <section v-if="!lists.length && !sections.shared.length" data-inbox-section="finished"><h3>Finished since yesterday</h3><p class="none">Nothing finished since yesterday.</p></section>
       </div>
     </div>
-    <footer v-if="sections.oldFailures.length" class="old" data-inbox-old-failures>
+    <footer v-if="sections.oldFailures.length || reviewed" ref="footer" class="old" data-inbox-old-failures @keydown.esc="cancelRemove">
       <div class="old-head">
         <span>{{ sections.oldFailures.length === 1 ? 'One older session has' : `${sections.oldFailures.length} older sessions have` }} failed.</span>
         <span class="old-actions">
-          <button type="button" class="link" :aria-expanded="showFailures ? 'true' : 'false'" data-old-failures-show @click="showFailures = !showFailures">{{ showFailures ? 'Hide' : 'See what failed' }}</button>
-          <button v-if="removable.length" type="button" class="link" data-old-failures-remove @click="confirming = true; showFailures = true">Remove{{ removable.length > 1 ? ` all ${removable.length}` : '' }}</button>
+          <button type="button" class="link" :aria-expanded="showFailures ? 'true' : 'false'" data-old-failures-show @click="toggleFailures">{{ showFailures ? 'Hide' : 'See what failed' }}</button>
+          <button v-if="removable.length" type="button" class="link" data-old-failures-remove :aria-expanded="reviewed ? 'true' : 'false'" @click="review">Remove{{ removable.length > 1 ? ` all ${removable.length}` : '' }}</button>
         </span>
+      </div>
+      <!-- Right under the button that asks, with what it is about: at the end of an opened list it was
+           below the screen. -->
+      <div v-if="reviewed" class="confirm" role="alertdialog" aria-labelledby="old-failures-question" aria-describedby="old-failures-list" data-old-failures-confirm>
+        <strong id="old-failures-question">Delete {{ reviewed.length === 1 ? 'this session' : `these ${reviewed.length} sessions` }}?</strong>
+        <ul id="old-failures-list" tabindex="0" aria-label="Sessions to delete"><li v-for="s in reviewed" :key="s.id" :data-review="s.id"><span class="name">{{ s.title }}</span><span class="sub wrap">{{ [ending(s), `created ${new Date(s.createdAt || s.lastActivityAt).toLocaleDateString()}`].filter(Boolean).join(' · ') }}</span></li></ul>
+        <p v-if="changed" role="alert" class="changed">The list has changed since you opened this. <button type="button" class="link" data-old-failures-again @click="review">Check it again</button></p>
+        <p v-else>Conversations and files are deleted too. This cannot be undone.</p>
+        <div class="confirm-actions">
+          <button type="button" class="danger" :disabled="changed" data-old-failures-confirm-yes @click="removeOld">Delete {{ reviewed.length === 1 ? 'session' : `${reviewed.length} sessions` }}</button>
+          <button type="button" data-old-failures-cancel @click="cancelRemove">Cancel</button>
+        </div>
       </div>
       <div v-if="showFailures">
         <div v-for="s in sections.oldFailures" :key="s.id" class="line">
-          <span class="text"><span class="name">{{ s.title }}</span><span class="sub wrap">{{ ending(s) }}</span></span>
+          <span class="text"><span class="name">{{ s.title }}</span><span class="sub failed reason">{{ s.failureReason || 'Failed' }}</span><span class="sub wrap">{{ ending(s) }}</span></span>
           <button type="button" class="soft" :aria-label="`Open ${s.title}`" @click="$emit('select', s.id)">Open</button>
         </div>
-      </div>
-      <div v-if="confirming" class="confirm" role="alertdialog" aria-labelledby="old-failures-question" data-old-failures-confirm @keydown.esc="confirming = false">
-        <span id="old-failures-question">Delete {{ removable.map(s => `“${s.title}”`).join(', ') }}? Conversations and files are deleted too. This cannot be undone.</span>
-        <button type="button" class="danger" data-old-failures-confirm-yes @click="removeOld">Delete {{ removable.length === 1 ? 'session' : `${removable.length} sessions` }}</button>
-        <button type="button" @click="confirming = false">Cancel</button>
       </div>
     </footer>
   </div>
@@ -138,23 +174,32 @@ h3 { margin: 0 0 8px; font-size: 22px; }
 .sub { color: var(--muted); font-size: 15px; }
 .sub.failed { color: var(--danger); }
 .sub.wrap { white-space: normal; overflow-wrap: anywhere; }
+/* Why it failed is the point of the row, and a tooltip does not exist on a phone. Four lines; the
+   session page has the whole log. */
+.reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: pre-line; overflow-wrap: anywhere; }
+.headline:focus { outline: none; }
 .when { flex: none; color: var(--muted); font-size: 14px; }
 .soft { flex: none; min-height: 40px; border: 0; border-radius: 10px; background: var(--sidebar); color: var(--text); font-size: 15px; }
 .soft:hover { background: var(--soft); }
-.more, .link { min-height: 40px; border: 0; background: none; color: var(--accent); font-size: 15px; }
+.more, .link { min-width: 24px; min-height: 40px; border: 0; background: none; color: var(--accent); font-size: 15px; }
 .more { padding-left: 0; }
+[data-inbox-paused] { color: var(--muted); }
 .link:hover, .more:hover { background: none; color: var(--accent-2); text-decoration: underline; }
 .none { margin: 0; padding: 14px 0; border-top: 1px solid var(--border); color: var(--muted); }
 .first { max-width: 620px; font-size: 17px; }
 .first p { margin: 0 0 18px; color: var(--muted); }
 .old { margin-top: auto; padding: 10px 18px; border-radius: 14px; background: var(--sidebar); }
 .old .soft { background: var(--bg); }
-.old-head, .confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; }
-.confirm { justify-content: flex-start; gap: 10px; padding: 12px 0; border-top: 1px solid var(--border); }
-.confirm span { flex: 1 1 260px; overflow-wrap: anywhere; }
+.old-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; }
+.confirm { padding: 14px 0; border-top: 1px solid var(--border); }
+.confirm ul { max-height: 190px; margin: 8px 0; padding: 0; overflow-y: auto; list-style: none; }
+.confirm li { padding: 6px 0; } .confirm .name { white-space: normal; overflow-wrap: anywhere; }
+.confirm p { margin: 0 0 10px; } .confirm .changed { color: var(--danger); }
+.confirm-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.confirm-actions button { min-height: 40px; }
 .confirm .danger { border-color: var(--danger); color: var(--danger); }
 @media (pointer: coarse), (max-width: 760px) {
-  .soft, .more, .link, .confirm button { min-height: 44px; }
+  .soft, .more, .link, .confirm button { min-width: 44px; min-height: 44px; }
 }
 @media (max-width: 760px) { .home { padding-block: 24px; gap: 24px; } /* The bottom bar has the search there, next to New task. */ .find { display: none; } }
 </style>

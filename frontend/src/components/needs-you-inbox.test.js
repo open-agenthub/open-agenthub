@@ -122,18 +122,87 @@ describe('NeedsYouInbox', () => {
   })
 
   it('is driven by the keyboard: move, choose an option, approve, open', async () => {
+    const clock = vi.spyOn(Date, 'now')
+    const start = Date.now()
     const wrapper = mountInbox()
     const inbox = wrapper.get('[data-needs-you]')
     // The approval is first: allow it with "a".
     await inbox.trigger('keydown', { key: 'a' })
     await flushPromises()
     expect(mocks.api.decidePermission).toHaveBeenCalledWith('s2', 'p1', 'allow')
-    // The decision is selected next: choose its first option with "1".
+    // The decision is selected next, but a second press right away was meant for the approval.
+    await inbox.trigger('keydown', { key: '1' })
+    await flushPromises()
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+    clock.mockReturnValue(start + 5000)
     await inbox.trigger('keydown', { key: '1' })
     await flushPromises()
     expect(mocks.api.answerDecision).toHaveBeenCalledWith('d1', { option: 0 })
+    clock.mockReturnValue(start + 10000)
     await inbox.trigger('keydown', { key: 'o' })
     expect(wrapper.emitted('select')[0]).toEqual(['s3'])
+    clock.mockRestore()
+  })
+
+  const two = () => ({ decisions: [decision(), decision({ id: 'd2', sessionId: 's5', question: 'Second?', createdAt: t(4) })], approvals: [] })
+  it('leaves Enter, Space and the number keys to a focused button (#789 review)', async () => {
+    const wrapper = mountInbox(two())
+    const button = wrapper.get('[data-inbox-item="decision:d2"] [data-inbox-option="1"]')
+    button.element.focus()
+    for (const key of ['Enter', ' ', '1', 'o', 'j']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      button.element.dispatchEvent(event)
+      expect(event.defaultPrevented, key).toBe(false)
+    }
+    await flushPromises()
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+  })
+
+  it('keeps the selected card when a poll puts another before it (#789 review)', async () => {
+    const wrapper = mountInbox(two())
+    const selected = () => wrapper.findAll('[data-inbox-selected="true"]').map(card => card.attributes('data-inbox-item'))
+    expect(selected()).toEqual(['decision:d1'])
+    const later = two()
+    await wrapper.setProps({ needsYou: { ...later, approvals: [approval()] } })
+    expect(wrapper.findAll('[data-inbox-item]')[0].attributes('data-inbox-item')).toBe('approval:p1')
+    expect(selected()).toEqual(['decision:d1'])
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '2' })
+    await flushPromises()
+    expect(mocks.api.answerDecision.mock.calls).toEqual([['d1', { option: 1 }]])
+  })
+
+  it('answers nothing in place of a card that went away by itself', async () => {
+    const wrapper = mountInbox(two())
+    await wrapper.setProps({ needsYou: { decisions: [two().decisions[1]], approvals: [] } })
+    expect(wrapper.find('[data-inbox-selected="true"]').exists()).toBe(false)
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '1' })
+    await flushPromises()
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+  })
+
+  it('ignores a held key and any key while an answer is on its way, and says once it is sent', async () => {
+    let finish
+    mocks.api.answerDecision.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountInbox(two())
+    const list = wrapper.get('[data-needs-you]')
+    await list.trigger('keydown', { key: '1', repeat: true })
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+    await list.trigger('keydown', { key: '1' })
+    await list.trigger('keydown', { key: '1' })
+    expect(mocks.api.answerDecision).toHaveBeenCalledTimes(1)
+    finish({})
+    await flushPromises()
+    expect(wrapper.get('[data-inbox-said]').text()).toBe('Answer sent to Deploy bot.')
+  })
+
+  it('gives the focus back to the list after a button answered', async () => {
+    const wrapper = mountInbox(two())
+    const button = wrapper.get('[data-inbox-item="decision:d1"] [data-inbox-option="0"]')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-needs-you]').element)
   })
 
   it('ignores shortcuts while an answer is being typed', async () => {
