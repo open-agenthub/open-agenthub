@@ -17,8 +17,9 @@ checks that both blocks define the same tokens (a token missing from the light b
 keeps its dark value), and checks text/background token pairs at 4.5:1 in both themes.
 
 The companion panes (Files, Browser, diff) keep their own cooler `--pane-*` family, as before;
-the light theme gives them a light slate counterpart rather than merging them into the warm
-surfaces, so the conversation and its companion still read as two areas.
+each theme gives them values of its own rather than merging them into the page surfaces, so the
+conversation and its companion still read as two areas. The palettes themselves are recorded in
+docs/design/ui-redesign.md.
 
 ## No flash on load
 

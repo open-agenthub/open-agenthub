@@ -103,9 +103,9 @@ export function sessionMark(session) {
 
 /** The one line under a session's name in the sidebar (#783). It says only what the hub knows:
  *  the list carries no progress or result, so none is suggested. */
-export function sessionLine(session, now = new Date()) {
+export function sessionLine(session, now = new Date(), asking = false) {
   if (!session) return ''
-  if (session.questionOpen) return 'Waiting for your answer'
+  if (session.questionOpen || asking) return 'Waiting for your answer'
   if (session.questionPending) return session.accessRole === 'Viewer' ? 'Waiting for an answer' : 'Your turn'
   if (session.phase === 'Scheduled') {
     const next = session.nextRunAt && new Date(session.nextRunAt)

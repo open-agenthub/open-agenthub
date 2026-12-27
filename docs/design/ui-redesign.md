@@ -10,18 +10,18 @@ until the owner decides.
 
 | Drawn | What is true today | What we build |
 |---|---|---|
-| Browser work **as a routine** | A scheduled run has no browser: the pod gets `AGENTHUB_BROWSER_ENABLED=0` and `KubernetesBrowserService` refuses it. | *As a routine* is disabled for *Browser work*, with the reason and "Use Research for pages that need no sign-in". Giving scheduled runs a browser is a backend feature of its own (**decision 1**). |
+| Browser work **as a routine** | A scheduled run has no browser: the pod gets `AGENTHUB_BROWSER_ENABLED=0` and `KubernetesBrowserService` refuses it. | *As a routine* is disabled for *Browser work*, with the reason and "Use Research for pages that need no sign-in". Giving scheduled runs a browser is a backend feature of its own. |
 | "Ask me before the agent sends / spends / deletes" | No policy knows what sending or buying is. Approval works per tool call. | The three checkboxes add plain sentences to the session's instructions (`systemPrompt`), under the heading *Tell the agent to ask before it…* with the note "An instruction to the agent, not a lock." |
 | The same boxes on a routine | A scheduled run has no `decision_request` and nobody answers its approvals. | On a routine the heading reads *Tell the agent not to…* and the sentence says: do not do it, report it in the result. |
 | Shield button "Asks first", tooltip "before sending, buying or deleting" | Auto-approve off: every tool the session has not been allowed is asked. On: nothing is asked. | "Asks first" / "Auto-approve on", the existing toggle with its confirmation and root warning. Tooltip: "Asks before using a tool you have not allowed." |
 | "14 of 23", "About 3 minutes left" | No agent reports counts or durations. | No estimate, ever. A progress card appears only where the agent keeps its own step list in its transcript, as "4 of 10 steps". Without a list, the activity line stays. |
 | Sidebar line "Downloading, 14 of 23" | The session list knows phase, open question, next run, failure, last activity. | "Running", "Waiting for your answer", "Your turn", "Next run Mon 07:00", "Finished today", "Cannot start". |
-| "12 pages changed, pull request is ready" + *Review* / *Open file* | The list carries no result. | Title, project and finish time, one *Open* action. A stored one-line result is a possible later backend change (**decision 3**). |
+| "12 pages changed, pull request is ready" + *Review* / *Open file* | The list carries no result. | Title, project and finish time, one *Open* action. A stored one-line result is a possible later backend change. |
 | "6 min" next to *Working now* | Creation and last activity are known, the length of a turn is not. | "Active 6 min ago" from last activity. |
 | Browser bar with address, back, reload | The pane shows the real Chromium window, which has its own. | No second, dead address bar. |
 | "Agent steers" / "Take over" | There is no control lock: person and agent can act at once. | The bar says "You and the agent share this browser". While a turn runs it offers *Stop the agent*, the existing interrupt. |
 | "Undo" after answering | An answer reaches the agent at once. | No undo. |
-| "Thinking effort: Low / Medium / High" | The model catalog lists efforts, but no API sets one. | The model picker ships without effort. Effort follows as its own change with a proof against each pinned CLI, and only for the CLIs that pass (**decision 2**). |
+| "Thinking effort: Low / Medium / High" | The model catalog lists efforts, but no API sets one. | The model picker ships without effort. Effort follows as its own change with a proof against each pinned CLI, and only for the CLIs that pass. |
 | "Model for the next message" | The switch changes the session, from the next message on; some CLIs need a restart. | "Model from the next message on", with the existing restart notes. |
 | *Create pull request* | No such API. | *Ask for a pull request*: sends a visible message to the agent, which uses the person's git access. Only for a live session with a repository and write access. |
 | "Read along" on the agent terminal | Owners and collaborators can type there. | "Read along" for viewers only. |
@@ -112,9 +112,17 @@ backend and compared with its screen at 1440 and 390 px, light and dark.
 - **New token names throughout.** It would touch every component in phase 1 and conflict with each merge of `main`.
 - **Showing the drawn progress and guard rails as they are.** They would look like guarantees. Someone relying on "asks before it spends money" would learn otherwise from a bill.
 
-## Open decisions
+## Decided
 
-1. Should scheduled runs get a browser and a way to ask? Until then, browser routines are unavailable.
-2. Is effort needed in the first pre-release, or may it follow?
-3. Should sessions store a one-line result for *Finished since yesterday*?
-4. Smaller inbox count, as described above: agreed?
+1. *Browser work as a routine* stays unavailable, with the reason next to it, until scheduled runs
+   can have a browser (a backend issue of its own).
+2. Effort is not in the first pre-release. It follows per CLI, each with its proof.
+3. *Finished since yesterday* shows title, project, finish time and *Open*. No new backend field.
+4. The inbox counts only what blocks an agent. Failed sessions and "Your turn" keep a clear,
+   findable place of their own.
+
+## Before the merge to main
+
+- [ ] Remove `feat/ui-redesign` from the `pull_request` branches in `.github/workflows/test.yml` and `codeql.yml`.
+- [ ] Website documentation for every changed page.
+- [ ] Browser proof scripts under `tests/` that click old labels ("+ Give an agent a task") still open the right page, or say which release they belong to.

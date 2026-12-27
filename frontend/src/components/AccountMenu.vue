@@ -30,6 +30,7 @@ defineEmits(['profile', 'usage', 'guide'])
 .account.compact { flex: none; }
 .account.compact :deep(.menu-btn) { width: 40px; padding: 0; justify-content: center; }
 .avatar { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--avatar); color: var(--text); font-size: 13px; font-weight: 700; }
+.account :deep(.menu-btn:is(:hover, [aria-expanded='true']) .avatar) { background: var(--bg); }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item { min-height: 36px; padding: 6px 12px; border: 0; background: none; color: var(--text); font-size: 14px; font-weight: 500; text-align: left; }
 .item:is(:hover, :focus-visible) { background: var(--panel-2); }

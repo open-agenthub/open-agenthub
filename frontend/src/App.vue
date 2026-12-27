@@ -66,6 +66,9 @@ const needsLogin = !sharedToken && auth.enabled && !auth.isAuthenticated
 function reloadSignedIn() { location.reload() }
 // The inbox's own data, polled with the session list so the Home count and the list agree.
 const needsYouData = ref({ decisions: [], approvals: [] })
+// Sessions with an open decision or approval. The list's own flag cannot tell those from a turn
+// that simply ended, and the sidebar would say "Your turn" under a question.
+provide('sessionsAsking', computed(() => new Set([...(needsYouData.value?.decisions || []), ...(needsYouData.value?.approvals || [])].filter(item => item.canAnswer).map(item => item.sessionId))))
 const inboxCount = computed(() => inboxItems({ sessions: sessions.value, ...needsYouData.value }).length)
 async function refreshNeedsYou() {
   // An older backend has no /api/needs-you; the inbox then shows what the session flags say.
@@ -396,11 +399,11 @@ onBeforeUnmount(() => {
     :style="{ '--side-width': `${sidebarWidth}px` }">
     <aside class="side" id="app-sidebar" data-sidebar @keydown.esc="mobileNavigationOpen && closeNavigation()">
       <div class="brand"><button type="button" class="brand-home" aria-label="Open AgentHub — Inbox" @click="goHome"><BrandMark /><span>Open AgentHub</span></button>
-        <button ref="searchButton" type="button" class="icon-btn" title="Find a session (⌘K)" aria-label="Find a session" :aria-expanded="searchOpen ? 'true' : 'false'" data-search-toggle @click="searchOpen ? closeSearch() : openSearch()"><NavIcon name="search" /></button>
         <button type="button" class="icon-btn side-toggle" data-sidebar-collapse aria-controls="app-sidebar" aria-expanded="true" title="Hide sidebar" aria-label="Hide sidebar" @click="toggleSidebar"><NavIcon name="collapse" /></button></div>
+      <div class="task-row"><button class="primary task-btn" data-new-task @click="openPage('new')"><NavIcon name="plus" />New task</button>
+        <button ref="searchButton" type="button" class="search-btn" title="Find a session (⌘K)" aria-label="Find a session" :aria-expanded="searchOpen ? 'true' : 'false'" data-search-toggle @click="searchOpen ? closeSearch() : openSearch()"><NavIcon name="search" /></button></div>
       <div v-if="searchOpen" class="side-search" data-side-search @keydown.esc.stop="closeSearch" @focusout="onSearchBlur">
         <SessionSearch ref="searchBox" v-model="query" :sessions="sessions" @select="selectSession" /></div>
-      <button class="primary task-btn" data-new-task @click="openPage('new')"><NavIcon name="plus" />New task</button>
       <nav class="nav" aria-label="Main">
         <button v-for="item in NAV" :key="item.key" type="button" class="nav-item" :class="{ on: navOn(item.key) }" :aria-current="navOn(item.key) ? 'page' : null"
           :data-nav="item.key" @click="navigate(item.key)"><span>{{ item.label }}</span><span v-if="item.key === 'inbox' && inboxCount" class="wait-badge" data-nav-needs-you :title="`${inboxCount} item(s) need you`">{{ inboxCount }}</span></button>
@@ -494,7 +497,10 @@ onBeforeUnmount(() => {
 .brand-home:hover { background: none; }
 .brand-home > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--display); font-weight: 600; font-size: 18px; color: var(--strong); }
 .brand .icon-btn { width: 32px; height: 32px; }
-.task-btn { display: flex; align-items: center; justify-content: center; gap: 8px; flex: none; min-height: 46px; margin: 0 0 16px; font-size: 15px; font-weight: 600; white-space: nowrap; }
+.task-row { display: flex; gap: 8px; flex: none; margin-bottom: 16px; }
+.search-btn { flex: none; display: grid; place-items: center; width: 46px; min-height: 46px; padding: 0; border: 0; background: var(--soft); color: var(--text); }
+.search-btn:hover { background: color-mix(in srgb, var(--accent) 18%, var(--soft)); }
+.task-btn { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1; min-height: 46px; font-size: 15px; font-weight: 600; white-space: nowrap; }
 .nav { display: flex; flex-direction: column; flex: none; gap: 2px; margin-bottom: 16px; }
 .nav-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; padding: 0 12px; border: none; background: none; border-radius: 10px; color: var(--text); font-weight: 500; font-size: 15px; text-align: left; }
 .nav-item:hover { color: var(--text); background: color-mix(in srgb, var(--soft) 45%, var(--sidebar)); }
@@ -510,8 +516,8 @@ onBeforeUnmount(() => {
 .scrim, .phone-bar { display: none; }
 .rail { width: 56px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 0 12px; background: var(--sidebar); }
 .rail-item { position: relative; }
-.rail-task, .rail-task:hover { background: var(--accent); color: var(--on-accent); }
-.rail-task:hover { background: var(--accent-2); }
+.rail .rail-task, .rail .rail-task:hover { background: var(--accent); color: var(--on-accent); }
+.rail .rail-task:hover { background: var(--accent-2); }
 .rail-badge { position: absolute; top: -3px; right: -5px; min-width: 18px; padding: 0 5px; font-size: 11px; }
 
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -533,7 +539,7 @@ onBeforeUnmount(() => {
   .shell.side-collapsed .side { display: flex; }
   .side-resize, .side-toggle, .rail { display: none; }
   /* Touch targets on a phone are 44 px (#654). */
-  .side .icon-btn, .task-btn, .nav-item, .phone-nav { min-height: 44px; min-width: 44px; }
+  .side .icon-btn, .brand-home, .task-btn, .nav-item, .phone-nav { min-height: 44px; min-width: 44px; }
   .side-search :deep(.search) { min-height: 44px; box-sizing: border-box; }
   .side-search :deep(.search input) { min-height: 44px; padding-block: 0; font-size: 16px; }
   .shell { flex-direction: column; }

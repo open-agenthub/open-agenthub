@@ -96,6 +96,7 @@ describe('sidebar mark and line (#783)', () => {
     expect(sessionLine({ phase: 'Running', questionOpen: true }, now)).toBe('Waiting for your answer')
     expect(sessionLine({ phase: 'Running', questionPending: true }, now)).toBe('Your turn')
     expect(sessionLine({ phase: 'Running', questionPending: true, accessRole: 'Viewer' }, now)).toBe('Waiting for an answer')
+    expect(sessionLine({ phase: 'Running', questionPending: true }, now, true)).toBe('Waiting for your answer')
     expect(sessionLine({ phase: 'Running' }, now)).toBe('Running')
     expect(sessionLine({ phase: 'Pending' }, now)).toBe('Starting')
     expect(sessionLine({ phase: 'Scheduled' }, now)).toBe('No upcoming run')
