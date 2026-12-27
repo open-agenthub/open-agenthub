@@ -73,13 +73,15 @@ public static class GitWebhookParser
     private static GitWebhookEvent? ParseGitLab(JsonElement root)
     {
         if (!root.TryGetProperty("object_attributes", out var attrs)
-            || attrs.ValueKind != JsonValueKind.Object) return null;
+            || attrs.ValueKind != JsonValueKind.Object
+            || !attrs.TryGetProperty("iid", out var iid) || iid.ValueKind != JsonValueKind.Number
+            || !iid.TryGetInt64(out var number) || number <= 0) return null;
         root.TryGetProperty("project", out var project);
         return new GitWebhookEvent
         {
             Kind = "merge_request",
             Action = NormalizeGitLabAction(Str(attrs, "action")),
-            Number = attrs.TryGetProperty("iid", out var iid) && iid.TryGetInt64(out var n) ? n : 0,
+            Number = number,
             Title = Str(attrs, "title"),
             Description = Str(attrs, "description"),
             SourceBranch = Str(attrs, "source_branch"),
