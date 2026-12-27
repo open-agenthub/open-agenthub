@@ -28,6 +28,7 @@ import { fullMessageTime, shortMessageTime } from '../lib/message-time.js'
 import { terminalAttachmentPaths } from '../lib/attachments.js'
 import { accountLimitLabel, accountOptionLabel, accountShortLabel, accountsFor, authLabel, availableAlternatives, defaultAccountId, isAccountExhausted } from '../lib/agent.js'
 import { conversationState, mergeConversationPage, toTranscriptItems } from '../lib/transcript.js'
+import { agentSteps } from '../lib/work-steps.js'
 import { FLEET_WAITING, fleetLabel, pendingFleetMessages, sentEntry, stillPending, trackable } from '../lib/pending-messages.js'
 import { workspaceSent } from '../lib/session-drafts.js'
 import { permissionTitle } from '../lib/permissions.js'
@@ -211,6 +212,8 @@ const shareOpen = ref(false)
 // the heuristics in lib/transcript.js because terminal output has no roles).
 const conversation = ref(null)
 const transcriptItems = computed(() => toTranscriptItems(conversation.value))
+// A stopped session works through nothing, whatever its list last said.
+const steps = computed(() => isLive.value ? agentSteps(transcriptItems.value) : null)
 // Loaded and nothing in it: the stopped notice must not point at a conversation "above" (#728 review).
 const conversationEmpty = computed(() => conversationVisible.value && conversation.value !== null && !transcriptItems.value.length)
 // What a live session with nothing written yet is doing, or '' once there is something to show
@@ -916,7 +919,7 @@ function interruptWorkspaceAgent() {
         <ConversationTimeline v-if="modern && !isChat" ref="timeline" :key="session.id" :session-id="session.id" :shared-token="sharedToken" :items="transcriptItems" :loading="transcriptBusy" :starting="conversationStarting"
           :error="transcriptError" :source="conversation?.source" :can-quote="canCompose" :inviting="canTask"
           :start-index="conversation?.source === 'native' ? conversation.offset : 0" :has-earlier="conversation?.offset > 0" @load-earlier="loadEarlier" :pending="pendingItems" @retry="loadTranscript" @quote="composer?.quote($event)" @dismiss-pending="dismissPending" @send-pending="sendPendingNow"
-          :decided="decidedPermissions" />
+          :decided="decidedPermissions" :steps="steps" />
         <WorkspaceStream v-if="isChat" v-show="modern" :dictation="modern && !sharedToken ? config.dictationMode : 'off'" :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" @status="statuses.agent = $event" @activity="agentActivity = $event">
           <!-- The session's controls and the Shell drawer's toggle sit in the chat composer's row too
                (#665), as in the terminal session's composer (#579): a row of their own under it cost

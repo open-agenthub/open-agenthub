@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest'
+import { agentSteps, groupWork, workLabel } from './work-steps.js'
+
+const at = (minute, second = 0) => new Date(Date.UTC(2026, 11, 27, 10, minute, second)).toISOString()
+const tool = (name, input = {}, when = null) => ({ role: 'tool', tool: name, text: typeof input === 'string' ? input : JSON.stringify(input), at: when })
+const result = (text = '', when = null) => ({ role: 'result', text, at: when })
+const user = (when = null) => ({ role: 'user', text: 'Go on', at: when })
+
+describe('groupWork', () => {
+  it('folds consecutive calls and results and leaves every message in place', () => {
+    const items = [user(at(0)), tool('Bash', {}, at(1)), result('', at(4)), { role: 'assistant', text: 'Found it', at: at(4) }, tool('Edit', {}, at(5)), result('', at(5, 20))]
+      .map((item, index) => ({ ...item, index }))
+    const rows = groupWork(items)
+    expect(rows.map(row => row.role)).toEqual(['user', 'work', 'assistant', 'work'])
+    expect(rows.map(row => row.index)).toEqual([0, 1, 3, 4])
+    expect(rows[1].label).toBe('Worked for 4 min')
+    expect(rows[3].label).toBe('Worked for 1 min')
+    expect(rows[1].items).toHaveLength(2)
+  })
+})
+
+describe('workLabel', () => {
+  it('counts steps when a time is missing', () => {
+    expect(workLabel([tool('Bash'), result(), tool('Read', {}, at(1)), result()], at(0))).toBe('2 steps')
+    expect(workLabel([tool('Bash')], null)).toBe('1 step')
+  })
+  it('counts steps when the times run backwards', () => {
+    expect(workLabel([tool('Bash', {}, at(5)), result('', at(4))], at(0))).toBe('1 step')
+  })
+  it('does not call the time a person took to answer work', () => {
+    expect(workLabel([tool('AskUserQuestion', {}, at(1)), result('Yes', at(41)), tool('Bash', {}, at(42)), result('', at(43))], at(0))).toBe('Worked for 3 min')
+  })
+  it('names seconds and hours', () => {
+    expect(workLabel([tool('Bash', {}, at(0)), result('', at(0, 40))], at(0))).toBe('Worked for 40 s')
+    expect(workLabel([tool('Bash', {}, at(0)), result('', at(95))], at(0))).toBe('Worked for 1 h 35 min')
+  })
+})
+
+describe('agentSteps', () => {
+  const todos = (...statuses) => ({ todos: statuses.map((status, i) => ({ content: `Step ${i + 1}`, status })) })
+  it('reads the last full list of Claude Code and Codex', () => {
+    expect(agentSteps([user(), tool('TodoWrite', todos('in_progress', 'pending')), tool('TodoWrite', todos('completed', 'in_progress'))]))
+      .toEqual({ done: 1, total: 2, current: 'Step 2' })
+    expect(agentSteps([user(), tool('update_plan', { plan: [{ step: 'Look', status: 'completed' }, { step: 'Fix', status: 'in_progress' }] })]))
+      .toEqual({ done: 1, total: 2, current: 'Fix' })
+  })
+  it('follows tasks created and updated one by one', () => {
+    const made = [user(), tool('TaskCreate'), tool('TaskCreate'), result('Task #1 created successfully: Look'), result('Task #2 created successfully: Fix')]
+    expect(agentSteps(made)).toEqual({ done: 0, total: 2, current: '' })
+    expect(agentSteps([...made, tool('TaskUpdate', { taskId: '1', status: 'completed' }), tool('TaskUpdate', { taskId: '2', status: 'in_progress' })]))
+      .toEqual({ done: 1, total: 2, current: 'Fix' })
+  })
+  it('says nothing about a list it does not know in full', () => {
+    expect(agentSteps([tool('TaskUpdate', { taskId: '4', status: 'completed' }), tool('TaskCreate'), result('Task #9 created successfully: Late')])).toBe(null)
+    expect(agentSteps([tool('TodoWrite', '{"todos":[{"content":"cut o')])).toBe(null)
+  })
+  it('says nothing without a list, once it is done, or when it belongs to an earlier request', () => {
+    expect(agentSteps([user(), tool('Bash'), result('Task #1 created successfully: not a task tool')])).toBe(null)
+    expect(agentSteps([tool('TodoWrite', todos('completed', 'completed'))])).toBe(null)
+    expect(agentSteps([tool('TodoWrite', todos('completed', 'pending')), user()])).toBe(null)
+    expect(agentSteps([tool('TodoWrite', todos('completed', 'pending')), { role: 'boundary' }])).toBe(null)
+  })
+})
