@@ -97,9 +97,13 @@ pane that already holds it. No new endpoint, and the `/settings/...` addresses k
 
 - **A stored key is not a working key.** The hub knows that a key is stored, not that the provider
   still accepts it. The row says *API key stored*. The drawn "Signed in" for every row would send
-  someone looking for the fault everywhere but at an expired key.
+  someone looking for the fault everywhere but at an expired key. A sign-in the hub has seen
+  refused is shown as a fault.
 - **A state that cannot be loaded is not "Not connected".** The row says that it could not be
   loaded; otherwise a short outage reads as a lost sign-in, and the person signs in again.
+- **A token that would be replaced is announced first.** The hub keeps one token per server and
+  label, and this form has no label, so a second token for a server would silently take the place
+  of the first.
 - **What the hub has switched off says so** and names who can change it, instead of offering a
   button that leads to an empty pane.
 - **"Stored for you alone and never shown again" is not used.** Agents use the key
