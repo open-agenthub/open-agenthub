@@ -1,5 +1,5 @@
 <!-- The product mark from the redesign (#783), drawn with the action colour so it follows the theme;
-     the favicon keeps its own dark tile, which has to work on any browser tab. -->
+     public/favicon.svg is the same drawing in white on a blue tile, which has to work on any browser tab. -->
 <template>
   <svg class="brand-mark" width="34" height="26" viewBox="0 0 34 26" fill="currentColor" aria-hidden="true" focusable="false">
     <circle cx="17" cy="5.5" r="4.5" /><path d="M9.5 19c0-5 3-7.5 7.5-7.5s7.5 2.5 7.5 7.5z" />
