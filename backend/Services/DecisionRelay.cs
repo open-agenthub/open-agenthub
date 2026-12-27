@@ -46,14 +46,28 @@ public static class DecisionRelayText
 
     public static string? Hint(DecisionRequest r, string howToType) => r.AllowText ? howToType : null;
 
+    /// <summary>What a relay tells a person whose answer was refused.</summary>
+    public static string Refused(string code) => code switch
+    {
+        "decision_closed" => "This request was already answered, withdrawn or expired.",
+        "decision_not_allowed" or "not_found" => "Your account cannot decide for this session.",
+        "option_required" => "The agent accepts only the listed options here. Please use the buttons.",
+        "answer_too_long" => $"Your answer is too long (at most {DecisionRequestService.MaxText} characters). Nothing was sent.",
+        _ => $"The answer was not accepted ({code})."
+    };
+
     /// <summary>The line a closed request is replaced with, wherever it was posted.</summary>
     public static string Closed(DecisionRequest r) => r.Status switch
     {
-        DecisionRequest.Answered => $"✅ Decided: {r.Answer} — by {r.AnsweredBy} via {Via(r.AnsweredVia)}",
+        DecisionRequest.Answered => $"✅ {(r.AnswerOption is null ? "Answered in their own words" : "Decided")}: {Answer(r)} — by {r.AnsweredBy} via {Via(r.AnsweredVia)}",
         DecisionRequest.Expired => "⏰ Expired: nobody answered before the deadline.",
         DecisionRequest.Cancelled => "↩️ Withdrawn by the agent.",
         _ => ""
     };
+
+    // A typed answer can be as long as a whole message; the edit that closes the prompt has to fit
+    // into one together with the question, or the platform refuses it and the buttons stay.
+    private static string? Answer(DecisionRequest r) => r.Answer is not { Length: > MaxContext } ? r.Answer : r.Answer[..MaxContext] + " …";
 
     private static string Via(string? via) => via switch
     {

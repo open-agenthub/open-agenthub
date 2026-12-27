@@ -592,8 +592,9 @@ asking in the conversation: the owner gets a question with a link to the pre-fil
 value in the web app, and the tool learns only that the secret is there and under which name
 (`docs/session-secrets.md`). `secrets_list` names what the session has.
 
-An agent that needs a person to decide calls `decision_request` with a question, options or free
-text, context, urgency and an optional deadline. The owner or a collaborator of the session answers;
+An agent that needs a person to decide calls `decision_request` with a question, options, context,
+urgency and an optional deadline. An answer in the person's own words is accepted beside the options
+unless the agent sets `allowText: false`. The owner or a collaborator of the session answers;
 the tool returns the answer with who gave it, and a request nobody answered in time stays open for
 `decision_wait` (`docs/decision-requests.md`). `GET /api/decisions` lists the open requests,
 `POST /api/decisions/{id}/answer` answers one, `GET /api/sessions/{id}/decisions` is the audit.
