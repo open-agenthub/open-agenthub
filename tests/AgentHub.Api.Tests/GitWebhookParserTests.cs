@@ -6,6 +6,24 @@ namespace AgentHub.Api.Tests;
 
 public class GitWebhookParserTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("null")]
+    [InlineData("\"12\"")]
+    [InlineData("false")]
+    [InlineData("1.5")]
+    [InlineData("9223372036854775808")]
+    [InlineData("0")]
+    [InlineData("-1")]
+    public void GitLabMergeRequest_IgnoresInvalidIid(string? value)
+    {
+        var root = JsonNode.Parse(WebhookTestPayloads.GitLabMergeRequestOpened)!;
+        var attrs = root["object_attributes"]!.AsObject();
+        if (value is null) attrs.Remove("iid");
+        else attrs["iid"] = JsonNode.Parse(value);
+        Assert.Null(GitWebhookParser.Parse(root.ToJsonString()));
+    }
+
     [Fact]
     public void GitLabMergeRequest_IsParsedAndActionNormalized()
     {
