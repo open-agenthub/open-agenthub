@@ -55,11 +55,14 @@ const later = ref(false)
 const root = ref(null)
 const news = ref('')
 const answerable = computed(() => open.value.some(d => d.canAnswer))
-const asks = computed(() => open.value.length === 1 ? 'The agent asks you to decide' : `${open.value.length} questions for you`)
+// A viewer sees the question but cannot answer it, and is not told to.
+const ASKS_YOU = 'The agent asks you to decide', ASKS_OTHERS = 'Waiting for the owner or a collaborator'
+const whom = d => d.canAnswer ? ASKS_YOU : ASKS_OTHERS
+const asks = computed(() => !answerable.value ? ASKS_OTHERS : open.value.length === 1 ? ASKS_YOU : `${open.value.length} questions for you`)
 watch(open, (now, before = []) => {
   const added = now.filter(d => !before.some(b => b.id === d.id))
   if (!added.length) { if (!now.length) news.value = ''; return }
-  news.value = `The agent asks you to decide: ${added[0].question}`
+  news.value = `${whom(added[0])}: ${added[0].question}`
   later.value = props.writing()
 })
 watch(() => answerable.value && !later.value, value => emit('sheet', value), { immediate: true })
@@ -98,7 +101,7 @@ defineExpose({ setAside })
       <button v-if="answerable && later" type="button" class="review" data-decision-review @click="setAside(false)">
         <b>{{ open.length === 1 ? 'Review question' : `Review ${open.length} questions` }}</b><span class="first">{{ open[0].question }}</span><NavIcon name="up" /></button>
       <section v-for="d in open" :key="d.id" class="decision" :class="{ focused: d.id === focused }" :aria-labelledby="`decision-${d.id}`" :data-decision-banner="d.id">
-        <div :id="`decision-${d.id}`" class="head" role="heading" aria-level="2" tabindex="-1" data-decision-heading><b>The agent asks you to decide:</b> {{ d.question }}<span v-if="d.urgency === 'high'" class="urgent">urgent</span></div>
+        <div :id="`decision-${d.id}`" class="head" role="heading" aria-level="2" tabindex="-1" data-decision-heading><b>{{ whom(d) }}:</b> {{ d.question }}<span v-if="d.urgency === 'high'" class="urgent">urgent</span></div>
         <div v-if="d.context" class="context">{{ d.context }}</div>
         <DecisionAnswer v-if="d.canAnswer" :question="d.question" :options="d.options" :allow-text="d.allowText" :busy="busy === d.id"
           @answer="body => answer(d, body)" />

@@ -80,5 +80,7 @@ describe('question sheet', () => {
     await open([ask('a', { canAnswer: false })])
     expect(last()).toBe(false)
     expect(wrapper.find('[data-decision-later]').exists()).toBe(false)
+    expect(wrapper.get('[data-decision-news]').text()).toBe('Waiting for the owner or a collaborator: Question a?')
+    expect(wrapper.text()).not.toContain('asks you')
   })
 })
