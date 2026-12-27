@@ -7,6 +7,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
 import { age, deadlineLabel, inboxItems, inboxKey } from '../lib/needs-you.js'
 import { permissionTitle } from '../lib/permissions.js'
+import DecisionAnswer from './DecisionAnswer.vue'
 
 const props = defineProps({
   sessions: { type: Array, default: () => [] },
@@ -18,15 +19,36 @@ const emit = defineEmits(['select', 'changed', 'new'])
 const answered = ref(new Set())
 const items = computed(() => inboxItems({ sessions: props.sessions, ...props.needsYou })
   .filter(item => !answered.value.has(item.key)))
-const selected = ref(0)
-const texts = ref({})
+// By key, not by position: a poll can put another request where the selected one was, and the next
+// key press would answer that one.
+const selected = ref('')
+let position = 0
+// An item that takes over the selection by itself ignores the answer keys for a moment: the key on its
+// way was meant for the one before, and "a" would allow a tool call nobody has read.
+const TAKEOVER_MS = 600
+let takenOver = 0
+const answers = new Map()
 const busy = ref('')
 const errors = ref({})
 const now = ref(Date.now())
 const root = ref(null)
 let clock
 
-watch(items, list => { if (selected.value >= list.length) selected.value = Math.max(0, list.length - 1) })
+watch(items, (list, before) => {
+  const index = list.findIndex(item => item.key === selected.value)
+  if (index >= 0) position = index
+  // Answered here, or the list was empty: the next item takes over. One that went by itself was
+  // answered elsewhere, and leaves nothing selected until the person chooses again.
+  else if (!before?.length || answered.value.has(selected.value)) {
+    if (before) takenOver = Date.now()
+    select(Math.max(0, Math.min(position, list.length - 1)))
+  } else selected.value = ''
+}, { immediate: true })
+
+function select(index) {
+  position = index
+  selected.value = items.value[index]?.key || ''
+}
 
 function done(item) {
   answered.value = new Set([...answered.value, item.key])
@@ -49,32 +71,32 @@ async function act(item, run) {
   }
 }
 
-const chooseOption = (item, option) => act(item, () => api.answerDecision(item.id, { option }))
-function sendText(item) {
-  const text = (texts.value[item.key] || '').trim()
-  if (!text) return
-  return act(item, () => api.answerDecision(item.id, { text }))
-}
+const answerDecision = (item, body) => act(item, () => api.answerDecision(item.id, body))
 const decideApproval = (item, decision) => act(item, () => api.decidePermission(item.sessionId, item.id, decision))
 
-function focusText(item) {
-  nextTick(() => root.value?.querySelector(`[data-inbox-text="${item.key}"]`)?.focus())
+function keepAnswer(key, component) {
+  if (component) answers.set(key, component)
+  else answers.delete(key)
 }
 
 function onKey(event) {
-  // Typing an answer must not trigger the shortcuts.
-  if (event.target?.closest?.('input, textarea')) return
-  const item = items.value[selected.value]
+  // Only with the list itself focused. In a field the keys are text, and on a button they would reach
+  // the selected item, which need not be the one the button belongs to.
+  if (event.target !== root.value) return
+  const item = items.value.find(entry => entry.key === selected.value)
   const action = inboxKey(event, item)
-  if (!action) return
+  // A held key may scroll through the list, but not answer one item after another.
+  if (!action || (!action.move && (event.repeat || !item))) return
+  const decides = action.approval || action.option !== undefined
+  if (decides && (busy.value || Date.now() - takenOver < TAKEOVER_MS)) return
   event.preventDefault()
   if (action.move) {
-    selected.value = Math.min(items.value.length - 1, Math.max(0, selected.value + action.move))
+    select(Math.min(items.value.length - 1, Math.max(0, position + (selected.value || action.move < 0 ? action.move : 0))))
     nextTick(() => root.value?.querySelector('[data-inbox-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }))
   } else if (action.open) emit('select', item.sessionId)
   else if (action.approval) decideApproval(item, action.approval)
-  else if (action.option !== undefined) chooseOption(item, action.option)
-  else if (action.text) focusText(item)
+  else if (action.option !== undefined) answerDecision(item, { option: action.option })
+  else if (action.text) answers.get(item.key)?.focusText()
 }
 
 const kindLabel = { decision: 'Decision', approval: 'Approval', question: 'Question', failure: 'Failed', waiting: 'Waiting' }
@@ -93,8 +115,8 @@ onBeforeUnmount(() => clearInterval(clock))
     aria-label="Needs you: requests from your agents" @keydown="onKey">
     <template v-if="items.length">
       <div class="head"><span class="dot"></span>NEEDS YOU <span class="count" data-needs-you-count>{{ items.length }}</span></div>
-      <article v-for="(item, index) in items" :key="item.key" class="card" :class="[`card-${item.kind}`, { selected: index === selected }]"
-        :data-inbox-item="item.key" :data-inbox-selected="index === selected" @click="selected = index">
+      <article v-for="(item, index) in items" :key="item.key" class="card" :class="[`card-${item.kind}`, { selected: item.key === selected }]"
+        :data-inbox-item="item.key" :data-inbox-selected="item.key === selected" @click="select(index)">
         <div class="meta">
           <span class="kind" :class="`kind-${item.kind}`">{{ kindLabel[item.kind] }}</span>
           <span v-if="item.urgency === 'high' && item.kind === 'decision'" class="urgent">urgent</span>
@@ -107,15 +129,9 @@ onBeforeUnmount(() => clearInterval(clock))
           <div class="question" data-inbox-question>{{ item.question }}</div>
           <div v-if="item.context" class="context">{{ item.context }}</div>
           <div v-if="item.deadlineAt" class="deadline">{{ deadlineLabel(item.deadlineAt, now) }}</div>
-          <div v-if="item.canAnswer" class="actions answer-controls">
-            <button v-for="(option, n) in item.options" :key="n" type="button" :class="{ primary: n === 0 }" :disabled="busy === item.key"
-              :data-inbox-option="n" @click.stop="chooseOption(item, n)"><kbd v-if="n < 9">{{ n + 1 }}</kbd>{{ option }}</button>
-            <form v-if="item.allowText" class="text" @submit.prevent="sendText(item)">
-              <input v-model="texts[item.key]" :data-inbox-text="item.key" :disabled="busy === item.key"
-                :placeholder="item.options.length ? 'Or type an answer…' : 'Type your answer…'" aria-label="Your answer" />
-              <button type="submit" :class="{ primary: !item.options.length }" :disabled="busy === item.key || !(texts[item.key] || '').trim()">Send</button>
-            </form>
-          </div>
+          <DecisionAnswer v-if="item.canAnswer" :ref="component => keepAnswer(item.key, component)" :question="item.question" :options="item.options"
+            :allow-text="item.allowText" :busy="busy === item.key" shortcuts @focusin="select(index)"
+            @answer="body => answerDecision(item, body)" @leave="root?.focus({ preventScroll: true })" />
           <div v-else class="view-only">You can see this request; the owner or a collaborator answers it.</div>
         </template>
 
@@ -139,7 +155,7 @@ onBeforeUnmount(() => clearInterval(clock))
         </template>
         <p v-if="errors[item.key]" class="err" role="alert">{{ errors[item.key] }}</p>
       </article>
-      <div class="hint" aria-hidden="true">j/k move · 1–9 choose · t type · a allow · A always · d deny · o open</div>
+      <div class="hint" aria-hidden="true">j/k move · 1–9 choose · t own words · a allow · A always · d deny · o open</div>
     </template>
     <template v-else>
       <div class="head calm"><span class="dot calm"></span>NOTHING NEEDS YOU</div>
@@ -180,5 +196,17 @@ kbd { font-family: var(--mono); font-size: 10px; opacity: .65; border: 1px solid
 @media (max-width: 560px) {
   .inbox { padding: 12px; }
   .hint { display: none; }
+  .card { padding: 10px 12px; }
+  /* One row on a phone, the title taking what is left: the age on a row of its own cost each request
+     the height of a control, and the second one its buttons. */
+  .meta { flex-wrap: nowrap; }
+  .link.session { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shared { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .age { flex: none; }
+}
+@media (max-width: 700px) {
+  /* HomeView makes every button 44 px high here. The title keeps that as its hit area, but it reaches
+     into the padding and the text around it instead of making its row that high. */
+  .meta { margin-block: -10px; }
 }
 </style>

@@ -52,8 +52,14 @@ answering it here in the meantime gets 409 and the item is dropped with a note.
 ## Keyboard and phone
 
 The list takes focus on Home: `j`/`k` (or the arrow keys) move, `1`–`9` choose a decision's
-option, `t` focuses its text field, `a` allows, `A` always allows, `d` denies, `o`/Enter opens the
-session. Shortcuts are ignored while typing. The inbox and banner share the control tokens from #667.
+option, `t` focuses its own-words field (Escape leaves it), `a` allows, `A` always allows, `d`
+denies, `o`/Enter opens the session. The keys act only while the list itself has focus; on a
+focused option, the number keys and `t` mean that option's request. A held key moves but never answers,
+and the selection follows its item when a poll reorders the list. An item answered elsewhere leaves
+nothing selected; after the person's own answer the next one takes over, but ignores the answer keys
+for 600 ms and while an answer is being sent. Otherwise a key pressed as the list changes would
+answer, or allow, something nobody has read. On a phone a request's age shares the row with its session,
+so that two requests with a line of their own words each fit above the navigation bar. Shortcuts are ignored while typing. The inbox and banner share the control tokens from #667.
 With a mouse, single-line controls are 26 px high. A coarse pointer gets the full 44 px
 hit area in the layout because extending into the gap risks overlap when options wrap.
 A width breakpoint alone missed tablets and enlarged narrow mouse windows. On touch screens
