@@ -38,7 +38,10 @@ function mountInbox(data = { decisions: [decision()], approvals: [approval()] })
   return mount(NeedsYouInbox, { props: { sessions, needsYou: data }, attachTo: document.body })
 }
 
-afterEach(() => { document.body.innerHTML = ''; vi.clearAllMocks() })
+// Past the moment in which a request that just took over the selection ignores the answer keys.
+const later = () => { const now = Date.now(); vi.spyOn(Date, 'now').mockReturnValue(now + 1000) }
+
+afterEach(() => { document.body.innerHTML = ''; vi.clearAllMocks(); vi.restoreAllMocks() })
 
 describe('inboxItems', () => {
   it('merges the kinds, skips what a viewer cannot act on, and does not list a session twice', () => {
@@ -130,6 +133,7 @@ describe('NeedsYouInbox', () => {
     await flushPromises()
     expect(mocks.api.decidePermission).toHaveBeenCalledWith('s2', 'p1', 'allow')
     // The decision is selected next: choose its first option with "1".
+    later()
     await inbox.trigger('keydown', { key: '1' })
     await flushPromises()
     expect(mocks.api.answerDecision).toHaveBeenCalledWith('d1', { option: 0 })
@@ -174,6 +178,35 @@ describe('NeedsYouInbox', () => {
     expect(mocks.api.answerDecision).not.toHaveBeenCalled()
     await wrapper.get('[data-needs-you]').trigger('keydown', { key: 'j', repeat: true })
     expect(wrapper.get('[data-inbox-item="decision:d2"]').attributes('data-inbox-selected')).toBe('true')
+  })
+
+  it('selects nothing when the selected request is answered elsewhere, so the next key hits no other', async () => {
+    const wrapper = mountInbox({ decisions: [decision(), decision({ id: 'd2' })], approvals: [] })
+    const inbox = wrapper.get('[data-needs-you]')
+    await wrapper.setProps({ needsYou: { decisions: [decision({ id: 'd2' })], approvals: [approval()] } })
+    for (const key of ['1', 'a', 'o', 't']) await inbox.trigger('keydown', { key })
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+    expect(mocks.api.decidePermission).not.toHaveBeenCalled()
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(wrapper.find('[data-inbox-selected="true"]').exists()).toBe(false)
+    await inbox.trigger('keydown', { key: 'j' })
+    expect(wrapper.find('[data-inbox-selected="true"]').exists()).toBe(true)
+  })
+
+  it('takes no second answer from a double press, while sending or right after', async () => {
+    let finish
+    mocks.api.answerDecision.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountInbox({ decisions: [decision(), decision({ id: 'd2' })], approvals: [] })
+    const inbox = wrapper.get('[data-needs-you]')
+    await inbox.trigger('keydown', { key: '1' })
+    await inbox.trigger('keydown', { key: '1' })
+    finish({})
+    await flushPromises()
+    await inbox.trigger('keydown', { key: '1' })
+    expect(mocks.api.answerDecision.mock.calls.map(([id]) => id)).toEqual(['d1'])
+    later()
+    await inbox.trigger('keydown', { key: '1' })
+    expect(mocks.api.answerDecision.mock.calls.map(([id]) => id)).toEqual(['d1', 'd2'])
   })
 
   it('keeps the selected request when a more urgent one arrives above it', async () => {

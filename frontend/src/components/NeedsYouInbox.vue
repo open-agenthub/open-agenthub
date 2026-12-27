@@ -23,6 +23,10 @@ const items = computed(() => inboxItems({ sessions: props.sessions, ...props.nee
 // key press would answer that one.
 const selected = ref('')
 let position = 0
+// An item that takes over the selection by itself ignores the answer keys for a moment: the key on its
+// way was meant for the one before, and "a" would allow a tool call nobody has read.
+const TAKEOVER_MS = 600
+let takenOver = 0
 const answers = new Map()
 const busy = ref('')
 const errors = ref({})
@@ -30,11 +34,15 @@ const now = ref(Date.now())
 const root = ref(null)
 let clock
 
-watch(items, list => {
+watch(items, (list, before) => {
   const index = list.findIndex(item => item.key === selected.value)
   if (index >= 0) position = index
-  // The selected item is gone: its neighbour takes over.
-  else selected.value = list[Math.min(position, list.length - 1)]?.key || ''
+  // Answered here, or the list was empty: the next item takes over. One that went by itself was
+  // answered elsewhere, and leaves nothing selected until the person chooses again.
+  else if (!before?.length || answered.value.has(selected.value)) {
+    if (before) takenOver = Date.now()
+    select(Math.max(0, Math.min(position, list.length - 1)))
+  } else selected.value = ''
 }, { immediate: true })
 
 function select(index) {
@@ -78,10 +86,12 @@ function onKey(event) {
   const item = items.value.find(entry => entry.key === selected.value)
   const action = inboxKey(event, item)
   // A held key may scroll through the list, but not answer one item after another.
-  if (!action || (event.repeat && !action.move)) return
+  if (!action || (!action.move && (event.repeat || !item))) return
+  const decides = action.approval || action.option !== undefined
+  if (decides && (busy.value || Date.now() - takenOver < TAKEOVER_MS)) return
   event.preventDefault()
   if (action.move) {
-    select(Math.min(items.value.length - 1, Math.max(0, position + action.move)))
+    select(Math.min(items.value.length - 1, Math.max(0, position + (selected.value || action.move < 0 ? action.move : 0))))
     nextTick(() => root.value?.querySelector('[data-inbox-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }))
   } else if (action.open) emit('select', item.sessionId)
   else if (action.approval) decideApproval(item, action.approval)
