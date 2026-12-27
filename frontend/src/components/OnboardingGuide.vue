@@ -357,7 +357,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
         <p class="lead-text">When an agent needs a decision, it asks you in your <GlossaryTerm term="needs-you"><strong>Inbox</strong></GlossaryTerm>. You can also answer from your phone.</p>
         <div class="actions">
           <button v-if="relays.length" type="button" class="primary" data-guide-open-notifications @click="emit('settings', 'notifications')">Connect {{ relays.join(' or ') }}</button>
-          <button type="button" :class="{ primary: !relays.length }" data-guide-open-home @click="emit('home')">Open Needs you</button>
+          <button type="button" :class="{ primary: !relays.length }" data-guide-open-home @click="emit('home')">Open Inbox</button>
         </div>
         <p v-if="relays.length" class="small">A session appears in the chat once it asks you something.</p>
         <p v-else class="small" data-guide-no-relays>Chat apps such as Telegram or Slack are not set up here; your administrator can enable them. Until then, open AgentHub in your phone’s browser.</p>
@@ -380,7 +380,8 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
           <h3 id="guide-answer">Where to find my answer tomorrow</h3>
           <p>Under <strong>Routines</strong>: the task is listed with its title — open it to read the latest run.</p>
           <p data-guide-answer-search>Can’t see it? Use the search button next to <strong>New task</strong> and type the title. <strong>All sessions</strong> lists every one.</p>
-          <div class="actions"><button type="button" data-guide-answer-home @click="emit('home')">Open Inbox</button></div>
+          <!-- The Inbox lists no routines. -->
+          <div class="actions"><button type="button" data-guide-answer-routines @click="emit('home', 'routines')">Open Routines</button></div>
         </aside>
       </template>
 
@@ -413,7 +414,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
       <!-- Every path · projects and teams -->
       <template v-else-if="step === 'team'">
         <h2 id="guide-heading" ref="heading" tabindex="-1">Later: a team of agents</h2>
-        <p class="lead-text">Start with one agent. When you want more: a <GlossaryTerm term="project"><strong>project</strong></GlossaryTerm> bundles related sessions, and its agents can work together as a team — they send each other messages and ask you under Needs you.</p>
+        <p class="lead-text">Start with one agent. When you want more: a <GlossaryTerm term="project"><strong>project</strong></GlossaryTerm> bundles related sessions, and its agents can work together as a team — they send each other messages and ask you in the Inbox.</p>
         <figure class="team card">
           <figcaption><strong>Example: prepare a well-reasoned product decision</strong> <span class="pill muted-pill">example roles</span></figcaption>
           <TeamChart :team="SMALL_TEAM" label="Example team: a lead with a research agent and a reviewer" />

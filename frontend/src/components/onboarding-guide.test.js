@@ -352,7 +352,10 @@ describe('ready-made tasks by job (#700)', () => {
     expect(wrapper.emitted('home')).toBeTruthy()
     const schedule = open()
     await toStep(schedule, 'assistant', 'Make it regular')
-    expect(schedule.find('[data-guide-answer-home]').exists()).toBe(true)
+    // The text sends people to Routines; the Inbox lists none.
+    await click(schedule, '[data-guide-answer-routines]')
+    expect(schedule.emitted('home')).toEqual([['routines']])
+    expect(schedule.find('[data-guide-answer-home]').exists()).toBe(false)
   })
 })
 

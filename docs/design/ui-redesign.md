@@ -206,5 +206,4 @@ backend and compared with its screen at 1440 and 390 px, light and dark.
 
 - [ ] Remove `feat/ui-redesign` from the `pull_request` branches in `.github/workflows/test.yml` and `codeql.yml`.
 - [ ] Website documentation for every changed page.
-- [ ] Browser proof scripts that use the old form (`data-mode-option`, *Start session*): use `[data-when]` and `[data-autonomous]`.
-- [ ] Browser proof scripts under `tests/` that click old labels ("+ Give an agent a task") still open the right page, or say which release they belong to.
+- [x] Browser proof scripts that use the old form or old labels: brought up to date, or listed with the release they belong to in `tests/README.md`.

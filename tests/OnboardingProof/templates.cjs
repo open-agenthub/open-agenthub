@@ -104,7 +104,8 @@ async function measure(page, width) {
   const signIn = page.getByRole('button', { name: 'Sign in' })
   if (await signIn.isVisible().catch(() => false)) await signIn.click()
   const userLink = page.getByRole('link', { name: `Sign in as ${USER_NAME}` })
-  if (await userLink.isVisible({ timeout: 8000 }).catch(() => false)) await userLink.click()
+  // isVisible does not wait, whatever timeout it is given.
+  if (await userLink.waitFor({ timeout: 8000 }).then(() => true, () => false)) await userLink.click()
   await page.waitForSelector('[data-sidebar]', { timeout: 30000 })
   await sleep(1000)
 
@@ -171,9 +172,9 @@ async function measure(page, width) {
   const form = {
     needsLoginBefore, needsLoginAfter,
     note,
-    title: await page.locator('input').first().inputValue().catch(() => ''),
-    mode: (await page.locator('[data-mode-option].on, [data-mode-option][aria-pressed="true"]').first().innerText().catch(() => '')).trim(),
-    schedule: await page.locator('input.mono.short').inputValue(),
+    title: await page.locator('[data-new-title]').inputValue(),
+    mode: (await page.locator('[data-when][aria-pressed="true"]').innerText()).trim(),
+    schedule: `${await page.locator('[data-routine-repeat]').inputValue()} at ${await page.locator('[data-routine-time]').inputValue()}`,
     localHint: await page.locator('[data-new-schedule-local]').innerText(),
     prompt: (await page.locator('textarea.task').inputValue()).slice(0, 60)
   }
@@ -185,11 +186,12 @@ async function measure(page, width) {
   // Starting with a login the run cannot use, or with [placeholders] left, is refused before the request.
   await page.click('[data-submit]'); await sleep(300)
   form.refusedLogin = { alert: (await page.locator('[role="alert"]').innerText().catch(() => '')).trim(), url: new URL(page.url()).pathname }
+  if (!await page.locator('[data-new-more]').evaluate(e => e.open)) await page.click('[data-new-more] > summary')
   await page.click('[data-auth-option="ApiKey"]')
   form.readinessApiKey = (await page.locator('[data-readiness]').innerText().catch(() => '')).trim()
   await page.click('[data-submit]'); await sleep(300)
   form.refusedPlaceholders = { alert: (await page.locator('[role="alert"]').innerText().catch(() => '')).trim(), url: new URL(page.url()).pathname }
-  await page.fill('[data-new-task]', 'Check the price of the 1.7 l kettle at two shops I name in the first run. Compare the same product variant and delivery destination. Do not buy anything.')
+  await page.fill('#new-task-text', 'Check the price of the 1.7 l kettle at two shops I name in the first run. Compare the same product variant and delivery destination. Do not buy anything.')
   await page.locator('[data-new-schedule-local]').scrollIntoViewIfNeeded()
   await shot('new-session-from-template', 'light', 1440)
   await page.click('[data-submit]')
@@ -207,7 +209,7 @@ async function measure(page, width) {
   results.push({ name: 'template-to-scheduled-session', ...form })
   console.log('template → session:', JSON.stringify(form))
 
-  // Cancel from a guide task, then the generic "+ Give an agent a task": empty, Interactive, no bar.
+  // Cancel from a guide task, then the plain "New task": empty, Now, no bar.
   await guide()
   await scrollTo('[data-guide-template="sales"]')
   await page.click('[data-guide-template="sales"] [data-guide-template-weekday]')
@@ -216,11 +218,11 @@ async function measure(page, width) {
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   await page.waitForSelector('[data-onboarding-guide]')
   const handoff = { backInGuide: true }
-  await page.getByRole('button', { name: '+ Give an agent a task' }).click()
+  await page.locator('button[data-new-task]:visible').first().click()
   await page.waitForSelector('[data-submit]'); await sleep(500)
-  handoff.task = await page.locator('[data-new-task]').inputValue().catch(() => '(no task field)')
-  handoff.mode = (await page.locator('[data-mode-option].on').first().innerText()).trim()
-  handoff.title = await page.locator('.embed-inner input').first().inputValue()
+  handoff.task = await page.locator('#new-task-text').inputValue()
+  handoff.mode = (await page.locator('[data-when][aria-pressed="true"]').innerText()).trim()
+  handoff.title = await page.locator('[data-new-title]').inputValue()
   handoff.bar = await page.locator('[data-guide-return]').count()
   results.push({ name: 'handoff-cleared', ...handoff })
   console.log('handoff after cancel:', JSON.stringify(handoff))

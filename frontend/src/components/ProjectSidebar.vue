@@ -109,8 +109,8 @@ async function removeProject(project) {
       <header class="group-head" :data-project-drop="group.id" @dragover.prevent @drop.prevent="dropSession($event, group.id)">
         <button class="group-title" :data-toggle-group="group.id" :aria-expanded="!isCollapsed(group.id)" @click="toggleGroup(group.id)"><span class="chevron">{{ isCollapsed(group.id) ? '▸' : '▾' }}</span><i v-if="group.color" :style="{ background: group.color }"></i><span class="project-name" :title="group.name">{{ group.name }}</span> <small>{{ group.sessions.length }}</small></button>
         <div v-if="group.id !== 'shared' && group.id !== 'ungrouped'" class="group-controls">
-          <button type="button" class="add-session" :data-project-new="group.id" :title="`New session in ${group.name}`"
-            :aria-label="`New session in ${group.name}`" @click="$emit('new', group.id)">+</button>
+          <button type="button" class="add-session" :data-project-new="group.id" :title="`New task in ${group.name}`"
+            :aria-label="`New task in ${group.name}`" @click="$emit('new', group.id)">+</button>
           <SessionMenu placement="sidebar" :label="`More actions for ${group.name}`" :data-project-menu="group.id">
             <template #trigger><span aria-hidden="true">⋯</span></template>
             <button data-menu-closes @click="reorder(group, -1)">Move up</button>

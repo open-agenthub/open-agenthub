@@ -44,15 +44,16 @@ const file = { id: 'f1', name: 'Beratungsgespräch Gründungsservice Halle (04.1
       if (width === 390 && split !== 'default') continue;
       await page.setViewportSize({ width, height: 900 });
       await page.goto(origin + '/s/pane-test');
-      await page.locator('[data-workspace-role="assistant"]').waitFor();
-      await page.locator('[data-open-files]').click();
+      // Attached: an open Files pane is remembered, and in a narrow window it covers the conversation.
+      await page.locator('[data-workspace-role="assistant"]').waitFor({ state: 'attached' });
+      await page.locator('[data-session-bar] [data-view="files"]').click();
       await page.locator('[data-file-preview="markdown"] table').first().waitFor();
       await page.evaluate(() => document.fonts.ready);
       const narrow = !(await page.locator('.split-seam').isVisible());
       if (split !== 'default') { await page.locator('.split-seam').focus(); await page.keyboard.press(split); await page.waitForTimeout(100); }
       // The narrow layout shows one pane at a time; the Files tab is the one that could overflow.
       const result = await page.evaluate(() => {
-        const side = document.querySelector('.terminal-side').getBoundingClientRect();
+        const side = document.querySelector('.chat-side').getBoundingClientRect();
         const seam = document.querySelector('.split-seam')?.getBoundingClientRect();
         const pane = document.querySelector('.companion-side');
         const probes = [];
@@ -67,11 +68,11 @@ const file = { id: 'f1', name: 'Beratungsgespräch Gründungsservice Halle (04.1
         const table = [...document.querySelectorAll('[data-file-preview="markdown"] .md-table')].pop();
         const paneRect = pane.getBoundingClientRect();
         const widest = Math.max(...[...pane.querySelectorAll('*')].map(el => el.getBoundingClientRect().right));
-        const boxes = Object.fromEntries(['.companion-side', '.companion-body', '.files-companion', '.files-pane', '.file-main', '.preview']
+        const boxes = Object.fromEntries(['.companion-side', '.companion-body', '.files-pane', '.file-main', '.preview']
           .map(sel => [sel, Math.round(document.querySelector(sel).getBoundingClientRect().right)]));
         return {
           boxes, probes: probes.length, leaks,
-          terminalBackground: getComputedStyle(document.querySelector('.terminal-side')).backgroundColor,
+          terminalBackground: getComputedStyle(document.querySelector('.chat-side')).backgroundColor,
           paneRight: Math.round(paneRect.right), widestPaneBox: Math.max(...Object.values(boxes)), widestDescendantRight: Math.round(widest),
           paneOverflowX: getComputedStyle(pane).overflowX,
           preview: { client: preview.clientWidth, scroll: preview.scrollWidth },

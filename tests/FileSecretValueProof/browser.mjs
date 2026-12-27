@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import newTask from '../new-task.cjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const [executablePath, out, mode, kubeconfig] = process.argv.slice(2)
@@ -126,7 +127,7 @@ if (branch) {
 // ---- New session → + New secret
 await page.setViewportSize({ width: 1440, height: 900 })
 await page.goto('/')
-await page.locator('.task-btn').click()
+await newTask.openNewTask(page, { details: true })
 const inline = page.locator('.inline-secret')
 await inline.getByRole('button', { name: '+ New secret' }).click()
 await inline.getByLabel('Name').fill('deploy-' + suffix + '.key')

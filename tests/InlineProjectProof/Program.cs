@@ -37,7 +37,7 @@ await app.Services.GetRequiredService<IProjectStore>().InitializeAsync();
 await app.Services.GetRequiredService<ISessionStore>().InitializeAsync();
 app.UseAuthentication(); app.UseAuthorization(); app.MapControllers();
 app.MapGet("/api/config", () => new { authority = "", gitEnabled = false });
-app.MapGet("/api/credentials", () => new {});
+app.MapGet("/api/credentials", () => new { anthropicApiKey = true });
 app.MapGet("/api/credentials/accounts", () => new {});
 app.MapGet("/api/agents/allowed", () => new { agents = new[] { "Claude" } });
 app.MapGet("/api/mcp-servers", () => Array.Empty<object>());

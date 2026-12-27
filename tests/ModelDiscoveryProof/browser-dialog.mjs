@@ -8,6 +8,7 @@
 // playwright-core resolves from NODE_PATH.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import newTask from '../new-task.cjs';
 
 const require = createRequire(process.env.NODE_PATH + '/');
 const { chromium } = require('playwright-core');
@@ -36,7 +37,7 @@ const errors = [];
 page.on('pageerror', e => errors.push(e.message));
 await fetch(`${hub}/__as/alice`, { method: 'POST' });
 await page.goto(app);
-await page.locator('button:visible', { hasText: '+ Give an agent a task' }).first().click();
+await newTask.openNewTask(page, { details: true });
 await page.click('[data-agent-option="Codex"]');
 const card = page.locator('[data-agent-card]');
 const options = () => page.locator('[data-model-choice] [data-model-option]').evaluateAll(els => els.map(e => e.getAttribute('data-model-option')));
@@ -86,7 +87,7 @@ await card.screenshot({ path: `${out}/4-endpoint-unknown.png` });
 const mobile = await context.newPage();
 await mobile.setViewportSize({ width: 390, height: 844 });
 await mobile.goto(app);
-await mobile.locator('button:visible', { hasText: '+ Give an agent a task' }).first().click();
+await newTask.openNewTask(mobile, { details: true });
 await mobile.click('[data-agent-option="Codex"]');
 await mobile.waitForSelector('[data-model-choice] [data-model-option]');
 const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

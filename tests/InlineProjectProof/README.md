@@ -6,7 +6,7 @@ namespace `agenthub-sessions` and ServiceAccount `agenthub-agent` in that rig.
 
 Build `host.csproj`, then run its DLL with `PROOF_KUBECONFIG` set to the rig kubeconfig. It listens
 on port 8080 with the actual project/session controllers, session service and Postgres stores.
-Unrelated credential, catalog and browser providers return empty values; there is no kubelet.
+Unrelated catalog and browser providers return empty values and an API key counts as stored; there is no kubelet.
 Serve `frontend` with Vite on port 5173. Run `CDP_ENDPOINT=<browser CDP> PROOF_URL=<Vite URL>
 node tests/InlineProjectProof/browser.cjs`; `PLAYWRIGHT_PATH` can point to a local playwright-core.
 

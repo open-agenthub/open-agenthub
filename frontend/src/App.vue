@@ -202,7 +202,7 @@ function clearHandoff() {
 }
 
 // The getting-started guide (#692). `guideResume` remembers where the guide was while the person
-// is on a page it sent them to — { kind: 'demo' | 'settings' | 'task' | 'home', path, step } — so
+// is on a page it sent them to — { kind: 'demo' | 'settings' | 'task' | 'routines' | 'home', path, step } — so
 // the bar there leads back. It belongs to that page only: navigating anywhere else drops it.
 const guideState = ref(null)
 const guideResume = ref(null)
@@ -218,7 +218,11 @@ function openGuide() { initialUi.value = null; page.value = 'guide'; activeId.va
 async function updateGuide(state) { guideState.value = state; guideState.value = await saveGuideState(state) }
 function closeGuide() { guideResume.value = null; closePage() }
 function guideSettings(tab) { guideResume.value = { kind: 'settings', ...(guideStep.value || {}) }; openSettings(tab) }
-function guideHome() { guideResume.value = { kind: 'home', ...(guideStep.value || {}) }; goHome() }
+function guideHome(target) {
+  if (target === 'routines') openPage('routines')
+  else goHome()
+  guideResume.value = { kind: target === 'routines' ? 'routines' : 'home', ...(guideStep.value || {}) }
+}
 // `done` names what starting the task completes: a path's first task by default, or a
 // ready-made task from the first screen (#700), which belongs to no path.
 function guideNewSession({ prompt, mode, schedule, scheduleHint, title, path, step, done }) {
@@ -253,6 +257,7 @@ const showGuideBar = computed(() => {
   if (r.kind === 'demo') return onGuideDemo.value || (r.demoKind === 'assistant' && !page.value && !activeId.value)
   if (r.kind === 'settings') return page.value === 'settings'
   if (r.kind === 'task') return page.value === 'new'
+  if (r.kind === 'routines') return page.value === 'routines'
   return !page.value && !activeId.value
 })
 watch([page, activeId], () => { if (guideResume.value && page.value !== 'guide' && !showGuideBar.value) guideResume.value = null }, { flush: 'post' })

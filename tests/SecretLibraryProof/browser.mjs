@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import newTask from '../new-task.cjs'
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const [mode, out] = process.argv.slice(2)
 const before = mode === 'before'
@@ -33,7 +34,7 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto(baseURL + (dialog === 'new' ? '/' : '/s/' + session.id))
     if (dialog === 'new') {
-      await page.locator('.task-btn').click()
+      await newTask.openNewTask(page, { details: true })
       await page.locator('[aria-label="Project"]').selectOption(session.projectId)
     } else {
       await page.locator('.session-bar [data-session-menu-toggle]').last().click()
