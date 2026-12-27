@@ -1,6 +1,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { api } from '../api.js'
+import { connectGitProvider } from '../lib/git-sign-in.js'
 import { docsUrl } from '../lib/docs.js'
 
 const emit = defineEmits(['close'])
@@ -17,12 +18,7 @@ async function load() {
 }
 
 async function connect(p) {
-  try {
-    const { url } = await api.gitConnectUrl(p.id)
-    // Full-page navigation to the provider; it redirects back to /account, which the app
-    // canonicalises to /settings/account.
-    location.href = url
-  } catch (e) { error.value = String(e.message || e) }
+  try { await connectGitProvider(p) } catch (e) { error.value = String(e.message || e) }
 }
 
 async function disconnect(p) {
@@ -44,7 +40,7 @@ onMounted(() => {
     <div :class="embedded ? 'embed-inner' : 'modal'">
       <h3>Account · Git connections</h3>
       <p class="note">
-        Connect a GitHub or GitLab account so sessions can list, clone and push your projects — no personal access token needed. Tokens are stored server-side and never shown.
+        Connect a GitHub, GitLab or Forgejo account so sessions can list, clone and push your projects — no personal access token needed. Tokens are stored server-side and never shown.
         <a :href="docsUrl('git')" target="_blank" rel="noopener">Setting this up ↗</a>
       </p>
 

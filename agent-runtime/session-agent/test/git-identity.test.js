@@ -38,9 +38,9 @@ function fill(env, host) {
   });
 }
 
-test('the chosen token answers for its host and its author signs commits to that host only', () => {
+test('the chosen token answers for its host and its author signs commits to that host only', async () => {
   const { home, env } = freshHome();
-  gitIdentity.install({
+  await gitIdentity.install({
     home,
     credentials: 'https://oauth2:glpat-group@gitlab.example.com\nhttps://x-access-token:ghp_personal@github.com\n',
     authors: [{ host: 'gitlab.example.com', name: 'Platform Bot', email: 'platform-bot@example.com' }]
@@ -59,12 +59,12 @@ test('the chosen token answers for its host and its author signs commits to that
   assert.match(fs.readFileSync(path.join(home, '.config', 'glab-cli', 'config.yml'), 'utf8'), /token: glpat-group/);
 });
 
-test('switching to a token without an author drops the previous identity, and installing twice adds one include', () => {
+test('switching to a token without an author drops the previous identity, and installing twice adds one include', async () => {
   const { home, env } = freshHome();
   const store = 'https://oauth2:glpat-group@gitlab.example.com\n';
-  gitIdentity.install({ home, credentials: store,
+  await gitIdentity.install({ home, credentials: store,
     authors: [{ host: 'gitlab.example.com', name: 'Platform Bot', email: 'platform-bot@example.com' }] }, { setupCliAuth });
-  gitIdentity.install({ home, credentials: 'https://oauth2:glpat-personal@gitlab.example.com\n', authors: [] }, { setupCliAuth });
+  await gitIdentity.install({ home, credentials: 'https://oauth2:glpat-personal@gitlab.example.com\n', authors: [] }, { setupCliAuth });
 
   assert.equal(authorIn(home, env, 'https://gitlab.example.com/platform/app.git'), 'Owner <owner@example.com>');
   assert.match(fill(env, 'gitlab.example.com'), /password=glpat-personal/);
@@ -74,10 +74,10 @@ test('switching to a token without an author drops the previous identity, and in
   assert.doesNotMatch(fs.readFileSync(path.join(home, '.config', 'glab-cli', 'config.yml'), 'utf8'), /glpat-group/);
 });
 
-test('an empty store removes the file and the CLI configs derived from it', () => {
+test('an empty store removes the file and the CLI configs derived from it', async () => {
   const { home, env } = freshHome();
-  gitIdentity.install({ home, credentials: 'https://oauth2:glpat-group@gitlab.example.com\n', authors: [] }, { setupCliAuth });
-  gitIdentity.install({ home, credentials: '', authors: [] }, { setupCliAuth });
+  await gitIdentity.install({ home, credentials: 'https://oauth2:glpat-group@gitlab.example.com\n', authors: [] }, { setupCliAuth });
+  await gitIdentity.install({ home, credentials: '', authors: [] }, { setupCliAuth });
 
   assert.equal(fs.existsSync(path.join(home, '.git-credentials')), false);
   assert.equal(fs.existsSync(path.join(home, '.config', 'glab-cli', 'config.yml')), false);

@@ -1,0 +1,1 @@
+Run `bash tests/GtLoginProof/run.sh` with gt 2.0.0, Node, git, timeout and OpenSSL. Loopback ports 18443, 19443 and 20443 must be free. A separate TLS process lets synchronous regressions show up in the timer.

@@ -29,7 +29,7 @@ ENV OPENCODE_VERSION=${OPENCODE_VERSION}
 # docs/image-os-packages.md.
 ARG OS_PACKAGES_REFRESH
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-      git openssh-client ca-certificates bash curl tar python3 python3-pip python3-venv \
+      git xz-utils openssh-client ca-certificates bash curl tar python3 python3-pip python3-venv \
  && npm install -g opencode-ai@${OPENCODE_VERSION} \
  && pkg=/usr/local/lib/node_modules/opencode-ai \
  && case "$TARGETARCH" in \
@@ -62,6 +62,7 @@ COPY --from=builder /opt/session-agent/node_modules /opt/session-agent/node_modu
 COPY session-agent/package.json /opt/session-agent/package.json
 COPY session-agent/server.js /opt/session-agent/server.js
 COPY common /opt/session-agent/common
+RUN /opt/session-agent/common/install-gt.sh "$TARGETARCH"
 COPY common/git-profile.sh /etc/profile.d/agenthub-git.sh
 COPY files /opt/session-agent/files
 COPY browser /opt/session-agent/browser
