@@ -196,8 +196,23 @@ describe('NeedsYouInbox', () => {
     expect(wrapper.get('[data-inbox-said]').text()).toBe('Answer sent to Deploy bot.')
   })
 
-  it('gives the focus back to the list after a button answered', async () => {
+  // A browser drops the focus of a button that gets disabled; happy-dom keeps it, so that is done here.
+  const browserLike = () => mocks.api.answerDecision.mockImplementationOnce(async () => { await Promise.resolve(); document.activeElement.blur() })
+  it('gives the focus back to the button whose answer was refused', async () => {
     const wrapper = mountInbox(two())
+    await flushPromises() // The list has taken its first focus.
+    const button = wrapper.get('[data-inbox-item="decision:d1"] [data-inbox-option="0"]')
+    mocks.api.answerDecision.mockImplementationOnce(async () => { document.activeElement.blur(); throw new Error('503') })
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(button.element)
+  })
+
+  it('gives the focus back to the list after a button answered', async () => {
+    browserLike()
+    const wrapper = mountInbox(two())
+    await flushPromises() // The list has taken its first focus.
     const button = wrapper.get('[data-inbox-item="decision:d1"] [data-inbox-option="0"]')
     button.element.focus()
     await button.trigger('click')

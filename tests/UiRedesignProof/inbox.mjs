@@ -79,6 +79,8 @@ for (const key of ['Enter', 'Space']) {
   await page.waitForTimeout(300)
   check(sent.length === 1 && sent[0].includes(lastId) && sent[0].includes('"option":1'), `${key} answers the focused card with the focused option: ${sent}`)
   check(new URL(page.url()).pathname === '/', `${key} opens no session`)
+  await page.waitForTimeout(300)
+  check(await page.evaluate(() => document.activeElement.dataset.inboxOption) === '1', `after a refused answer the focus is back on its button (${key})`)
 }
 holdAnswers = false
 // The first press takes the keyboard focus away from the list; nothing may move under the pointer.
@@ -89,6 +91,8 @@ await page.mouse.down()
 check(JSON.stringify(await answer.boundingBox()) === JSON.stringify(before), 'the button stays put between press and release')
 await page.mouse.up()
 await page.getByRole('button', { name: 'Allow once' }).click()
+await page.waitForTimeout(700)
+check(await page.evaluate(() => document.activeElement.hasAttribute('data-needs-you')), 'after an answer the list has the focus')
 await page.waitForFunction(() => document.querySelector('[data-inbox-headline]').textContent.startsWith('One agent'))
 const left = api('/api/needs-you')
 check(left.decisions.length === 1 && left.approvals.length === 0, 'the backend has the answer and the approval')
