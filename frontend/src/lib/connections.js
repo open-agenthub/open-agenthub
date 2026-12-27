@@ -55,7 +55,7 @@ export function agentRows(status, accounts, allowed) {
   })
 }
 
-const kindName = { github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' }
+export const kindName = { github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' }
 
 /** @param {object[]|null} providers Git providers of this hub, null when they could not be loaded */
 export function codeRows(providers, status, gitEnabled) {
@@ -68,9 +68,13 @@ export function codeRows(providers, status, gitEnabled) {
     else rows.push({ ...row, state: 'off', text: 'Not connected', action: 'Connect', signIn: true })
   }
   if (!status) return [...rows, unknown({ id: 'tokens', name: 'Access tokens and SSH key', tab: 'credentials' })]
-  for (const pat of status.gitPats || []) {
-    rows.push({ id: `token-${pat.id}`, name: pat.host, tab: 'credentials', state: 'on', action: 'Manage',
-      text: [`${kindName[pat.kind] || 'Git'} access token stored`, pat.label].filter(Boolean).join(' · ') })
+  const pats = status.gitPats || []
+  for (const pat of pats) {
+    // Two tokens of one server differ only in their label, so the button has to name it.
+    const shared = pats.filter(other => other.host === pat.host).length > 1
+    const label = pat.label || (shared ? 'unlabelled' : '')
+    rows.push({ id: `token-${pat.id}`, name: pat.host, label: [pat.host, label].filter(Boolean).join(', '), tab: 'credentials', state: 'on', action: 'Manage',
+      text: [`${kindName[pat.kind] || 'Git'} access token stored`, label].filter(Boolean).join(' · ') })
   }
   if (status.sshPrivateKey) rows.push({ id: 'ssh', name: 'SSH key', tab: 'credentials', state: 'on', text: 'Key stored', action: 'Manage' })
   return rows

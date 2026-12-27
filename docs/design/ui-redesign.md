@@ -103,7 +103,9 @@ pane that already holds it. No new endpoint, and the `/settings/...` addresses k
   loaded; otherwise a short outage reads as a lost sign-in, and the person signs in again.
 - **A token that would be replaced is announced first.** The hub keeps one token per server and
   label, and this form has no label, so a second token for a server would silently take the place
-  of the first.
+  of the first. While the stored tokens cannot be read, the form does not send at all, and the list
+  is read again right before each write, because another tab may have added one. The hub keeps the
+  type of a token it replaces, so the form shows that type and locks it.
 - **What the hub has switched off says so** and names who can change it, instead of offering a
   button that leads to an empty pane.
 - **"Stored for you alone and never shown again" is not used.** Agents use the key

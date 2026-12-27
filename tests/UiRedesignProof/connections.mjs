@@ -49,7 +49,7 @@ async function measure(page, name, least) {
 }
 const full = {
   '/api/config': { gitEnabled: true, browserEnabled: true, telegramEnabled: true, signalEnabled: true, slackEnabled: false },
-  '/api/credentials': { openAiApiKey: true, sshPrivateKey: true, gitPats: [{ id: '1', kind: 'gitlab', host: 'git.example.com', label: 'work', isDefault: true }] },
+  '/api/credentials': { openAiApiKey: true, sshPrivateKey: true, gitPats: [{ id: '1', kind: 'gitlab', host: 'git.example.com', label: 'work', isDefault: true }, { id: '2', kind: 'forgejo', host: 'plain.example.com', isDefault: true }] },
   '/api/credentials/accounts': { Claude: [{ id: 'a', label: 'Work', isDefault: true }], Cursor: [{ id: 'b', label: 'Old', needsLogin: true }] },
   '/api/git/providers': [{ id: 'gh', type: 'github', displayName: 'GitHub', connected: true, username: 'alice' }, { id: 'gl', type: 'gitlab', displayName: 'GitLab', connected: false }],
   '/api/mcp-servers': [{ id: '1', name: 'search-index', description: 'Looks up products' }],
@@ -59,8 +59,14 @@ try {
   await Promise.all([
     (async () => {
       const page = await open(1440, 'light')
+      // The page reads the list before the write as well; the one after it is meant here.
       const stored = async () => {
-        const wait = page.waitForResponse(r => new URL(r.url()).pathname === '/api/credentials' && r.request().method() === 'GET')
+        let written = false
+        const wait = page.waitForResponse(r => {
+          const path = new URL(r.url()).pathname, method = r.request().method()
+          if (path === '/api/credentials/git-pats' && method === 'POST') written = true
+          return written && path === '/api/credentials' && method === 'GET'
+        })
         await page.click('[data-add-server] [type="submit"]')
         const answer = await wait
         return { pats: (await answer.json()).gitPats.filter(p => p.host === HOST), headers: { authorization: answer.request().headers().authorization } }
@@ -77,9 +83,11 @@ try {
         assert.ok(!(await page.content()).includes('proof-token-one'), 'the token is not in the page any more')
         await page.fill('[data-server-host]', HOST.toUpperCase())
         await page.waitForSelector('[data-server-replaces]')
+        assert.deepEqual(await page.locator('[data-server-kind]').evaluate(e => [e.value, e.disabled]), ['forgejo', true])
         await page.fill('[data-server-token]', 'proof-token-two')
         const second = await stored()
-        assert.deepEqual(second.pats.map(p => p.id), [first.pats[0].id], 'replaced, not added')
+        assert.deepEqual(second.pats.map(p => [p.id, p.kind]), [[first.pats[0].id, 'forgejo']], 'replaced, not added')
+        await page.waitForFunction(() => document.activeElement?.matches('[data-server-host]'))
         await page.fill('[data-server-host]', 'https://git.example.com/path')
         await page.fill('[data-server-token]', 'proof-token-three')
         await page.click('[data-add-server] [type="submit"]')
@@ -100,9 +108,26 @@ try {
     ...[[1440, 'light', 40], [1440, 'dark', 40], [390, 'light', 44], [390, 'dark', 44]].map(async ([width, theme, least]) => {
       const page = await open(width, theme, full)
       await measure(page, `connections-${width}-${theme}`, least)
+      await page.fill('[data-server-host]', 'plain.example.com')
+      await page.waitForSelector('[data-server-replaces]')
+      await page.locator('[data-add-server]').screenshot({ path: `${OUT}/form-replace-${width}-${theme}.png` })
+      if (width === 390) {
+        await page.locator('[data-connections-jumps] button', { hasText: 'Messages' }).click()
+        assert.ok(await page.locator('#connections-messages').evaluate(e => e.getBoundingClientRect().top < innerHeight / 2 && e === document.activeElement), 'the jump shows its group')
+      }
     }),
     (async () => {
       const page = await open(390, 'light', { ...full, '/api/credentials': null, '/api/chat/me': null })
+      let writes = 0
+      page.on('request', r => { if (r.method() === 'POST' && r.url().includes('git-pats')) writes++ })
+      await page.fill('[data-server-host]', HOST)
+      await page.fill('[data-server-token]', 'proof-token')
+      await page.press('[data-server-token]', 'Enter')
+      assert.equal(await page.isDisabled('[data-add-server] [type="submit"]'), true)
+      await page.locator('[data-add-server]').screenshot({ path: `${OUT}/form-unknown-390.png` })
+      await page.click('[data-server-retry]')
+      await page.waitForSelector('[data-server-retry]:has-text("Try again")')
+      assert.deepEqual([writes, await page.inputValue('[data-server-token]')], [0, 'proof-token'], 'nothing sent, input kept')
       assert.equal(await page.locator('[data-connections]').getByText('Not connected', { exact: true }).count(), 1, 'only GitLab, which did answer')
       await measure(page, 'connections-failed-390', 44)
     })()

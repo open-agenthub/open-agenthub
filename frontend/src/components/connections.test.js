@@ -61,6 +61,19 @@ describe('Connections page', () => {
     await row(admin, 'slack').get('button').trigger('click')
     expect(admin.emitted('open')).toEqual([['license']])
   })
+  it('keeps the way to the notification settings when no chat app is set up', async () => {
+    mocks.config.telegramEnabled = false
+    try {
+      const wrapper = await open()
+      await wrapper.get('[data-notification-settings]').trigger('click')
+      expect(wrapper.emitted('open')).toEqual([['notifications']])
+    } finally { mocks.config.telegramEnabled = true }
+  })
+  it('jumps to a group and takes the focus along', async () => {
+    const wrapper = await open()
+    await wrapper.findAll('[data-connections-jumps] button')[3].trigger('click')
+    expect(document.activeElement.textContent).toBe('Messages')
+  })
   it('keeps the other rows when one request fails, and asks again', async () => {
     mocks.api.mcpServers.mockRejectedValueOnce(new Error('down'))
     const wrapper = await open()
@@ -75,12 +88,13 @@ describe('Connections page', () => {
 describe('Another Git server', () => {
   it('stores the token, empties the field and shows the new row', async () => {
     const wrapper = await open()
-    mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: [{ id: '1', kind: 'gitlab', host: 'git.example.com' }] })
+    mocks.api.addGitPat.mockImplementation(async () => { mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: [{ id: '1', kind: 'gitlab', host: 'git.example.com' }] }) })
     await fill(wrapper, ' git.example.com ', ' secret ')
     expect(mocks.api.addGitPat).toHaveBeenCalledWith({ kind: 'gitlab', host: 'git.example.com', token: 'secret' })
     expect(wrapper.get('[data-server-token]').element.value).toBe('')
     expect(row(wrapper, 'token-1').text()).toContain('GitLab access token stored')
     expect(wrapper.get('[data-server-added]').text()).toBe('Token stored for git.example.com. The hub has not tried it yet.')
+    expect(document.activeElement).toBe(wrapper.get('[data-server-host]').element)
   })
   it('says before saving that a stored token will be replaced', async () => {
     mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: [{ id: '1', kind: 'gitlab', host: 'git.example.com' }] })
@@ -97,12 +111,58 @@ describe('Another Git server', () => {
     expect(wrapper.get('[data-server-token]').element.value).toBe('secret')
     expect(document.activeElement).toBe(wrapper.get('[data-server-host]').element)
   })
-  it('does not report a stored token as failed when only the refresh fails', async () => {
+  it('sends nothing while the stored tokens are unknown, and keeps the input over a retry', async () => {
+    mocks.api.getCredentialStatus.mockRejectedValue(new Error('down'))
+    const wrapper = await open()
+    await fill(wrapper, 'git.example.com', 'secret')
+    expect(wrapper.get('[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(mocks.api.addGitPat).not.toHaveBeenCalled()
+    mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: [{ id: '1', kind: 'gitlab', host: 'git.example.com' }] })
+    await wrapper.get('[data-server-retry]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-server-unknown]').exists()).toBe(false)
+    expect(wrapper.get('[data-server-token]').element.value).toBe('secret')
+    expect(document.activeElement).toBe(wrapper.get('[data-server-token]').element)
+    expect(wrapper.get('[type="submit"]').text()).toBe('Replace token')
+  })
+  it('stops when the list cannot be read again right before the write', async () => {
     const wrapper = await open()
     mocks.api.getCredentialStatus.mockRejectedValue(new Error('down'))
     await fill(wrapper, 'git.example.com', 'secret')
+    expect(mocks.api.addGitPat).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-server-host]').element.value).toBe('git.example.com')
+    expect(document.activeElement).toBe(wrapper.get('[data-server-retry]').element)
+  })
+  it('asks once more when a token was stored elsewhere in the meantime', async () => {
+    const wrapper = await open()
+    mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: [{ id: '1', kind: 'gitlab', host: 'git.example.com' }] })
+    await fill(wrapper, 'git.example.com', 'secret')
+    expect(mocks.api.addGitPat).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-server-error]').text()).toContain('in the meantime')
+    await wrapper.get('[data-add-server]').trigger('submit')
+    await flushPromises()
+    expect(mocks.api.addGitPat).toHaveBeenCalledTimes(1)
+  })
+  it('shows and sends the type a replaced token keeps', async () => {
+    mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: [{ id: '1', kind: 'forgejo', host: 'git.example.com' }] })
+    const wrapper = await open()
+    const type = wrapper.get('[data-server-kind]'), host = wrapper.get('[data-server-host]')
+    await type.setValue('github')
+    await host.setValue('git.example.com')
+    expect([type.element.value, type.element.disabled]).toEqual(['forgejo', true])
+    expect(document.getElementById(host.attributes('aria-describedby')).closest('[role="status"]').textContent).toContain('A Forgejo token')
+    await host.setValue('other.example.com')
+    expect([type.element.value, type.element.disabled]).toEqual(['github', false])
+    await fill(wrapper, 'git.example.com', 'secret')
+    expect(mocks.api.addGitPat).toHaveBeenCalledWith({ kind: 'forgejo', host: 'git.example.com', token: 'secret' })
+  })
+  it('does not report a stored token as failed when only the refresh fails, but locks the form', async () => {
+    const wrapper = await open()
+    mocks.api.addGitPat.mockImplementation(async () => { mocks.api.getCredentialStatus.mockRejectedValue(new Error('down')) })
+    await fill(wrapper, 'git.example.com', 'secret')
     expect(wrapper.find('[data-server-error]').exists()).toBe(false)
     expect(wrapper.get('[data-server-added]').text()).toContain('Token stored')
+    expect(wrapper.get('[type="submit"]').attributes('disabled')).toBeDefined()
   })
   it('asks for the missing field instead of sending', async () => {
     const wrapper = await open()

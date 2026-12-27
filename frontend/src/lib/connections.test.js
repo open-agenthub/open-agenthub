@@ -46,6 +46,11 @@ describe('code', () => {
       ['git.example.com', 'on', 'GitLab access token stored · work', 'Manage'],
       ['SSH key', 'on', 'Key stored', 'Manage']])
   })
+  it('tells two tokens of one server apart by name', () => {
+    const rows = codeRows([], { gitPats: [{ id: '1', kind: 'gitlab', host: 'git.example.com' }, { id: '2', kind: 'gitlab', host: 'git.example.com', label: 'work' }] }, false)
+    expect(rows.map(row => row.label)).toEqual(['git.example.com, unlabelled', 'git.example.com, work'])
+    expect(rows[0].text).toBe('GitLab access token stored · unlabelled')
+  })
   it('keeps a failed request apart from an empty answer', () => {
     expect(codeRows(null, null, true).map(row => row.state)).toEqual(['unknown', 'unknown'])
     expect(codeRows([], {}, false)).toEqual([])
