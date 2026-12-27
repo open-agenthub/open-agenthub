@@ -34,3 +34,5 @@ with the design. Generated images and JSON go to the session's Files, never into
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.
+13. `phone.mjs` measures the session view at 390, 360 and 320 px with every view and the warning in the
+    bar, and opens the navigation from the session's name.

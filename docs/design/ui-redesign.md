@@ -112,6 +112,26 @@ pane that already holds it. No new endpoint, and the `/settings/...` addresses k
   in their sessions, so the promise goes further than the hub does. The page only says that it does
   not show a stored key again.
 
+## Phone
+
+The drawing puts the conversation first. What it needs, in this order:
+
+1. **The session's name has a row of its own at the top.** It shared the bottom bar with up to five
+   views, ⚠ and ⋯, and with all of them one letter was left. The council had kept everything in
+   one row to save height; step 2 gives that height back while reading.
+2. **Both bars leave while reading down the conversation** and come back on scrolling up, at the end, and
+   whenever something needs an answer. A bar that holds the focus or an open menu stays. The way
+   back is a button too, because not everyone scrolls.
+3. **With the keyboard open only the composer stays** below the conversation.
+4. **The browser sits above the chat** instead of covering it, with *Take over* and full screen.
+5. **A question is a sheet at the bottom**, over the bars, with the answers at full width.
+6. **New task starts with the text.** The kinds become one row of buttons under it; when, rules and
+   agent are one line each.
+
+Different from the drawing: ☰ instead of "‹", because it opens the navigation over the session and
+does not leave it. The view switch and ⋯ stay in the bottom bar: a phone without them could reach
+neither files nor terminal. No progress bar ("14 of 23"), as on the desktop: the hub does not know it.
+
 ## Inbox count
 
 The headline and badge count what blocks an agent: decisions, approvals, open CLI questions. Today

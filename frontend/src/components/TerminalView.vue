@@ -860,6 +860,16 @@ function interruptWorkspaceAgent() {
 </script>
 <template>
   <div class="term-wrap">
+    <!-- A phone's own row for the session's name (#783). In the bar below it shared one row with five
+         views, ⚠ and ⋯, and with all of them it was down to one letter. -->
+    <header class="phone-head" data-phone-head>
+      <button v-if="!sharedToken" type="button" class="nav-toggle" data-navigation-toggle aria-controls="app-sidebar"
+        :aria-expanded="navigationOpen ? 'true' : 'false'" :aria-label="`${session.title} — sessions and navigation`" title="Sessions and navigation" @click="emit('navigation')">
+        <span class="nav-icon" aria-hidden="true">☰</span><svg v-if="connectionWord" class="nav-conn" :class="connectionTone" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 4-2.4M19 12.9a10 10 0 0 0-2-1.5M12 20h.01" /></svg>
+        <SessionMark v-else :session="session" /><span class="title">{{ session.title }}</span></button>
+      <template v-else><SessionMark :session="session" /><span class="title">{{ session.title }}</span></template>
+    </header>
     <p v-if="runtimeUpdateError" role="alert">{{ runtimeUpdateError }}</p>
     <div v-if="runtimeUpdateConfirmation && capabilities.canManage && !sharedToken" role="alertdialog" aria-label="Confirm runtime update" class="perm">
       <div class="perm-text">
@@ -1085,13 +1095,6 @@ function interruptWorkspaceAgent() {
         :run-as-root="!!session.runAsRoot" :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
     </div>
     <div ref="sessionBar" class="session-bar" role="region" aria-label="Session controls" data-session-bar :data-bar-compact="barCompact ? '' : null">
-      <!-- On a phone the navigation button carries the session's name (council S1): a ☰ of its own
-           and a title next to it did not both fit, and the title was cut to "R…". -->
-      <button v-if="!sharedToken" type="button" class="nav-toggle" data-navigation-toggle aria-controls="app-sidebar"
-        :aria-expanded="navigationOpen ? 'true' : 'false'" :aria-label="`${session.title} — sessions and navigation`" title="Sessions and navigation" @click="emit('navigation')">
-        <span class="nav-icon" aria-hidden="true">☰</span><svg v-if="connectionWord" class="nav-conn" :class="connectionTone" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
-          fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 4-2.4M19 12.9a10 10 0 0 0-2-1.5M12 20h.01" /></svg>
-        <span v-else class="mdot" :style="{ background: statusStyle(session).color }" aria-hidden="true"></span><span class="title">{{ session.title }}</span></button>
       <!-- The session's mark and name, as in the sidebar; the state in words is the mark's neighbour in
            ⋯ and on wide views. -->
       <div class="bar-title" :class="{ link: sharedToken }" data-bar-title>
@@ -1275,7 +1278,8 @@ function interruptWorkspaceAgent() {
 .conn.down { color: var(--danger); }
 /* Healthy or idle takes no room, but stays a live region so a lost connection is announced. */
 .conn.ok, .conn.none { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.nav-toggle { display: none; min-width: 22%; max-width: 50%; flex: 0 1 auto; height: 30px; padding: 0 8px; gap: 7px; align-items: center; justify-content: flex-start; overflow: hidden; border: none; border-radius: 9px; background: none; color: var(--muted); font-size: 16px; }
+.phone-head { display: none; flex: none; align-items: center; gap: 10px; min-height: 48px; padding: 2px 8px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.nav-toggle { display: flex; flex: 1; min-width: 0; min-height: 44px; padding: 0 8px; gap: 10px; align-items: center; border: none; border-radius: 10px; background: none; color: var(--muted); font-size: 16px; }
 .nav-toggle:hover, .nav-toggle[aria-expanded='true'] { background: var(--panel-2); color: var(--text); }
 .nav-icon, .nav-conn { flex: none; }
 .nav-conn.pending { color: var(--warn); }
@@ -1337,7 +1341,6 @@ function interruptWorkspaceAgent() {
 .menu-outdated { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px 0; margin-top: 2px; border-top: 1px solid var(--border-2); }
 .menu-outdated .menu-item { padding-left: 0; }
 .st { font-weight: 700; }
-.mdot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .mono { font-family: var(--mono); }
 .cron { color: var(--sched); font-weight: 600; }
 .expires { color: var(--muted); font-weight: 600; }
@@ -1444,13 +1447,13 @@ function interruptWorkspaceAgent() {
 /* The app's sidebar is hidden on a phone (App.vue, same breakpoint), so the bar brings back the
    way to it and says which session this is. */
 @media (max-width: 760px) {
-  .nav-toggle { display: inline-flex; }
-  .bar-title:not(.link) { display: none; }
+  .phone-head { display: flex; }
+  .bar-title { display: none; }
   /* The icons alone: four words and the title do not share a phone's row. */
   .tab-text { display: none; }
-  /* The ☰ button shows a lost connection in place of its status dot; the live region stays. */
-  .nav-toggle ~ .conn { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .bar-title.link { min-width: 25%; }
+  /* The ☰ button shows a lost connection in place of the session's mark; the live region stays. A
+     share link has no such button and keeps the icon. */
+  .bar-title:not(.link) ~ .conn { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 /* A touch screen has no keyboard of its own for these. */
 @media (pointer: coarse) { .term-keys { display: flex; } }
@@ -1468,14 +1471,12 @@ function interruptWorkspaceAgent() {
   .menu-secrets summary { min-height: var(--composer-hit); line-height: var(--composer-hit); }
   .session-bar { padding-top: 7px; }
   .term-keys { padding-block: 7px; padding-inline: 8px; gap: 4px; }
-  .nav-toggle, .tabs button, .bar-btn, .term-key, .session-bar :deep(.menu-btn), .session-bar :deep(.auto-approve .badge), .term-keys :deep(.auto-approve .badge) {
+  .tabs button, .bar-btn, .term-key, .session-bar :deep(.menu-btn), .session-bar :deep(.auto-approve .badge), .term-keys :deep(.auto-approve .badge) {
     position: relative; height: auto; min-height: var(--composer-target); min-width: var(--composer-hit); box-sizing: border-box; }
-  :is(.nav-toggle, .tabs button, .bar-btn, .term-key)::before,
+  :is(.tabs button, .bar-btn, .term-key)::before,
   .session-bar :deep(.menu-btn::before), .session-bar :deep(.auto-approve .badge::before), .term-keys :deep(.auto-approve .badge::before) {
     content: ''; position: absolute; inset: calc((var(--composer-target) - var(--composer-hit)) / 2 - 1px) -1px; }
   .session-bar :deep(.auto-approve .badge), .term-keys :deep(.auto-approve .badge) { justify-content: center; }
-  /* Its own overflow would clip the reach; the title inside truncates itself. */
-  .nav-toggle { overflow: visible; }
   /* A composer-less Workspace's chips in the bar (#712) take the bar's touch size too. */
   .session-bar > :deep(.model-switch) .chip { position: relative; min-height: var(--composer-target); min-width: var(--composer-hit); box-sizing: border-box; }
   .session-bar > :deep(.model-switch) .chip::before { content: ''; position: absolute; inset: calc((var(--composer-target) - var(--composer-hit)) / 2 - 1px) -1px; }
@@ -1530,13 +1531,8 @@ function interruptWorkspaceAgent() {
   .wide-only { display: none; }
   .menu-item.narrow-only { display: flex; }
   .session-bar { flex-wrap: wrap; row-gap: 6px; column-gap: 0; }
-  /* The title keeps a floor of about a fifth of the row (council S1): below it the name read "R…".
-     Five views of 44 px and ⋯ leave it no more. */
-  .bar-title, .nav-toggle { flex: 1 1 0; min-width: 20%; }
+  .bar-title { flex: 1 1 0; min-width: 20%; }
   .tabs { gap: 0; }
-  /* All the room there is goes to the session's name. */
-  .session-bar .bar-gap { display: none; }
-  .session-bar:has(.problems) :is(.nav-toggle, .bar-title) { min-width: 44px; }
   /* A lock instead of the words: with them the bar took a second row for a Viewer on a phone. */
   .readonly { margin: 0; padding: 0 5px; border: 0; background: none; }
   .readonly-mark { display: block; }
@@ -1548,6 +1544,10 @@ function interruptWorkspaceAgent() {
   .term-wrap .wide-only { display: none; }
   .term-keys :deep(.auto-approve .text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .term-keys :deep(.auto-approve .short) { display: inline; }
+}
+/* Five views, ⚠ and ⋯ are 308 px; the usual padding pushed ⋯ into a second row at 320 px. */
+@container session-view (max-width: 340px) {
+  .session-bar { padding-inline: 4px; }
 }
 /* With the sidebar visible the title costs no space. Keep the action icons in the
    bar even when the terminal tools already need their own row. */
