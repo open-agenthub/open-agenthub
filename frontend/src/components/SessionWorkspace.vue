@@ -26,7 +26,7 @@ const props = defineProps({
 const emit = defineEmits(['view-change', 'stop'])
 const inProject = computed(() => !!props.session.projectId)
 
-const splitPercent = ref(50)
+const wantedPercent = ref(50)
 const browserRunning = computed(() => (props.session?.browser?.phase || 'Stopped') !== 'Stopped')
 // The one pane open beside the chat, or 'chat' for none (#783): the session bar is the only switch.
 // The layout around it never changes shape. It used to be two templates, and opening the first pane
@@ -41,12 +41,15 @@ const browserOpened = ref(browserRunning.value)
 // Keep the window owner mounted when its column collapses; unmounting closes the pop-out.
 const browserPane = ref(null)
 const browserPoppedOut = ref(false)
-function onPopoutChange(value) {
+// Asking for the browser back shows it, whatever is open; a window closed on the way does not take a
+// pane away from the person.
+function onPopoutChange(value, asked) {
   browserPoppedOut.value = value
   if (value) { if (shown('browser')) view.value = 'chat' }
-  else if (browserRunning.value && shown('chat')) view.value = 'browser'
+  else if (browserRunning.value && (asked || shown('chat'))) view.value = 'browser'
 }
 const browserMounted = computed(() => browserRunning.value && browserOpened.value)
+const PANE_NAMES = { browser: 'Browser', files: 'Files', changes: 'Changes', terminal: 'Terminal' }
 let dragging = false
 // No choice yet lets the first presentation introduce Files. A viewer's close must
 // survive both later presentations and the replay of the current one on remount.
@@ -239,23 +242,30 @@ defineExpose({ view, show, popOutBrowser: position => browserPane.value?.popOut(
 // does not report a width the pane cannot have.
 const CHAT_MIN_PX = 480
 const split = ref(null)
-function clamp(value) {
-  const width = split.value?.clientWidth || 0
-  const most = width ? 100 * (width - CHAT_MIN_PX - 12) / width : 75
-  return Math.max(25, Math.min(75, most, value))
-}
-function resizeBy(delta) { splitPercent.value = clamp(splitPercent.value + delta) }
+const splitWidth = ref(0)
+const maxPercent = computed(() => splitWidth.value ? Math.max(25, Math.min(75, 100 * (splitWidth.value - CHAT_MIN_PX - 12) / splitWidth.value)) : 75)
+const clamp = value => Math.max(25, Math.min(maxPercent.value, value))
+// What is on screen, which every step starts from: from a wanted 75 in a window with room for 45 the
+// first presses of the left arrow did nothing. The wish is kept for when the window grows again.
+const splitPercent = computed(() => clamp(wantedPercent.value))
+let splitObserver
+onMounted(() => {
+  splitWidth.value = split.value?.clientWidth || 0
+  if (typeof ResizeObserver !== 'undefined') { splitObserver = new ResizeObserver(() => { splitWidth.value = split.value?.clientWidth || 0 }); splitObserver.observe(split.value) }
+})
+onBeforeUnmount(() => splitObserver?.disconnect())
+function resizeBy(delta) { wantedPercent.value = clamp(splitPercent.value + delta) }
 function onSeparatorKey(event) {
   if (event.key === 'ArrowLeft') { event.preventDefault(); resizeBy(-5) }
   if (event.key === 'ArrowRight') { event.preventDefault(); resizeBy(5) }
-  if (event.key === 'Home') { event.preventDefault(); splitPercent.value = 25 }
-  if (event.key === 'End') { event.preventDefault(); splitPercent.value = 75 }
+  if (event.key === 'Home') { event.preventDefault(); wantedPercent.value = 25 }
+  if (event.key === 'End') { event.preventDefault(); wantedPercent.value = maxPercent.value }
 }
 function onPointerMove(event) {
   if (!dragging) return
   const workspace = event.currentTarget?.document?.querySelector?.('[data-session-split]') || document.querySelector('[data-session-split]')
   const bounds = workspace?.getBoundingClientRect()
-  if (bounds?.width) splitPercent.value = clamp(((event.clientX - bounds.left) / bounds.width) * 100)
+  if (bounds?.width) wantedPercent.value = clamp(((event.clientX - bounds.left) / bounds.width) * 100)
 }
 function stopDragging() {
   dragging = false
@@ -293,7 +303,7 @@ onBeforeUnmount(() => {
   <div class="workspace-shell">
     <div v-if="browserPoppedOut" class="browser-return" role="status">Browser in separate window · <button type="button" @click="browserPane?.bringBack()">Bring back</button></div>
     <div ref="split" data-session-split class="session-split" :data-pane="view" :style="{ '--browser-width': `${splitPercent}%` }">
-      <section v-show="view !== 'chat'" class="companion-side" aria-label="Workspace" data-session-pane @keydown="onPaneKey">
+      <section v-show="view !== 'chat'" class="companion-side" tabindex="-1" :aria-label="PANE_NAMES[view]" data-session-pane @keydown="onPaneKey">
         <div class="companion-body">
           <FilesPane v-if="filesOpened" v-show="view === 'files'" :session-id="session.id" :files="files" :selected-id="selectedId"
             :capabilities="fileCapabilities" :can-write="canWrite && !sharedToken" :shared-token="sharedToken"
@@ -308,7 +318,7 @@ onBeforeUnmount(() => {
           <div v-show="view === 'terminal'" class="terminal-companion"><slot name="terminal" /></div>
         </div>
       </section>
-      <div v-show="view !== 'chat'" class="split-seam" role="separator" tabindex="0" aria-label="Pane width" aria-orientation="vertical" aria-valuemin="25" aria-valuemax="75" :aria-valuenow="Math.round(splitPercent)" @keydown="onSeparatorKey" @pointerdown="startDragging"><span></span></div>
+      <div v-show="view !== 'chat'" class="split-seam" role="separator" tabindex="0" aria-label="Pane width" aria-orientation="vertical" aria-valuemin="25" :aria-valuemax="Math.round(maxPercent)" :aria-valuenow="Math.round(splitPercent)" @keydown="onSeparatorKey" @pointerdown="startDragging"><span></span></div>
       <div class="chat-side" :class="{ beside: view !== 'chat' }"><slot /></div>
     </div>
   </div>
@@ -330,6 +340,10 @@ onBeforeUnmount(() => {
 /* Measured: at 420 px an approval's buttons took a second row and the composer cut the model's name. */
 .chat-side.beside { min-width: 480px; }
 .split-seam { position: relative; flex: 0 0 12px; cursor: col-resize; outline: none; touch-action: none; }
+.companion-side:focus { outline: none; }
+.companion-side:focus-visible .companion-body { box-shadow: 0 0 0 2px var(--accent); }
+/* 12 px drawn between the two, 24 px to hit. */
+.split-seam::before { content: ''; position: absolute; z-index: 2; inset: 0 -6px; }
 .split-seam span { position: absolute; inset: 50% 4px auto; height: 42px; transform: translateY(-50%); border-radius: 6px; background: var(--border); transition: background .15s, box-shadow .15s; }
 .split-seam:hover span, .split-seam:focus-visible span { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent); }
 /* Without room for 480 px of chat and about as much pane, one thing at a time; the bar switches. By

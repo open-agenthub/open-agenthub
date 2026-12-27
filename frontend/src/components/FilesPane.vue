@@ -239,6 +239,8 @@ async function download(file) {
 .clear-done { margin-top: 6px; padding: 2px 8px; border: none; background: none; color: var(--pane-muted); font-size: 11px; }
 .clear-done:hover { color: var(--accent); }
 .file-rail { min-width: 0; overflow-y: auto; }
+
+.file-rail > header strong { white-space: nowrap; }
 .file-rail > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 0 6px 10px; background: var(--panel-2); font-size: 16px; }
 .file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin-bottom: 2px; border-radius: 10px; color: var(--pane-text); }
 .file-row:hover { background: var(--pane-hover); }
@@ -273,8 +275,8 @@ async function download(file) {
 .file-toolbar button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; color: var(--pane-text); background: none; font-size: 15px; font-weight: 600; }
 .file-toolbar button:hover { background: var(--soft); }
 .file-toolbar button[data-files-download] { color: var(--on-accent); background: var(--accent); }
-@media (max-width: 520px) { .files-pane { grid-template-columns: 110px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } }
+@media (max-width: 520px) { .files-pane { grid-template-columns: 146px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } }
 /* The same compact rail when the companion column, not the window, is narrow: at a 25 % split the
    150 px rail otherwise leaves the preview about 100 px. */
-@container (max-width: 520px) { .files-pane { grid-template-columns: 110px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } }
+@container (max-width: 520px) { .files-pane { grid-template-columns: 146px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } }
 </style>

@@ -56,6 +56,17 @@ describe('browser workspace', () => {
     for (let index = 0; index < 30; index += 1) await separator.trigger('keydown', { key: 'ArrowRight' })
     expect(separator.attributes('aria-valuenow')).toBe('75')
   })
+  it('reports and steps from the width the pane really has (#800 review)', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(900)
+    const wrapper = mount(SessionWorkspace, { props: { session: { id: 's1', browser: { phase: 'Running' } }, canWrite: true }, global: { stubs: { BrowserPane: true } } })
+    await flushPromises()
+    const separator = wrapper.get('[role="separator"]')
+    expect(separator.attributes()).toMatchObject({ 'aria-valuenow': '45', 'aria-valuemax': '45' })
+    await separator.trigger('keydown', { key: 'End' })
+    await separator.trigger('keydown', { key: 'ArrowLeft' })
+    expect(separator.attributes('aria-valuenow')).toBe('40')
+    width.mockRestore()
+  })
   // Opening the first pane used to rebuild the chat's side, which closed the live terminal connection.
   it('keeps the chat and the terminal mounted while panes open and close (#783)', async () => {
     const wrapper = mount(SessionWorkspace, { props: { session: { id: 's1', browser: { phase: 'Stopped' } }, canWrite: true },

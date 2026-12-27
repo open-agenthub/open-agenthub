@@ -261,7 +261,39 @@ describe('session bar (#551)', () => {
     await tab.trigger('keydown', { key: 'Escape' })
     await flushPromises()
     expect(wrapper.get('[data-view="chat"]').attributes('aria-pressed')).toBe('true')
-    expect(document.activeElement).toBe(wrapper.get('[data-view="chat"]').element)
+    // Back to the button of the pane, where the keyboard came from.
+    expect(document.activeElement).toBe(wrapper.get('[data-view="terminal"]').element)
+  })
+
+  it('takes the keyboard into a pane opened with it, not the mouse (#800 review)', async () => {
+    wrapper = mountTerminal()
+    await flushPromises()
+    const files = wrapper.get('[data-view="files"]')
+    files.element.focus()
+    await files.trigger('click', { detail: 1 })
+    await flushPromises()
+    expect(document.activeElement).toBe(files.element)
+    await wrapper.get('[data-view="chat"]').trigger('click', { detail: 1 })
+    await files.trigger('click', { detail: 0 })
+    await flushPromises()
+    const pane = wrapper.get('[data-session-pane]')
+    expect(document.activeElement).toBe(pane.element)
+    expect(pane.attributes('aria-label')).toBe('Files')
+    await pane.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(document.activeElement).toBe(files.element)
+  })
+
+  it.each([['terminal', 'terminal', 'agent'], ['chat', 'chat', null]])('leaves no empty pane when a %s session ends with the shell open (#800 review)', async (uiMode, view, tab) => {
+    wrapper = mountTerminal({ session: session({ uiMode }) })
+    await flushPromises()
+    await wrapper.get('[data-view="terminal"]').trigger('click')
+    if (uiMode === 'terminal') await wrapper.get('[data-terminal-tab="shell"]').trigger('click')
+    await wrapper.setProps({ session: session({ uiMode, phase: 'Succeeded' }) })
+    await flushPromises()
+    expect(wrapper.get(`[data-view="${view}"]`).attributes('aria-pressed')).toBe('true')
+    if (tab) expect(wrapper.get(`[data-terminal-tab="${tab}"]`).attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('terminal-pane-stub[kind="shell"]').exists()).toBe(false)
   })
 
   it('opens find from the bar and has no toolbar above the conversation (#712)', async () => {

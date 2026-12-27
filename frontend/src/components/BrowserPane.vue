@@ -28,9 +28,10 @@ function popOut(position) {
   popout = openBrowserPopout(() => ({
     session: { id: props.session.id, title: props.session.title, browser: { ...props.session.browser } },
     canWrite: props.canWrite, sharedToken: props.sharedToken
-  }), () => {
+  }), asked => {
     poppedOut.value = false
-    emit('popout-change', false)
+    // asked: Bring back was pressed, here or in the window. Otherwise the window was just closed.
+    emit('popout-change', false, asked)
     syncConnection()
   }, position)
   if (!popout) { showClipboardNotice('Allow pop-ups to open the browser in another window.'); return }

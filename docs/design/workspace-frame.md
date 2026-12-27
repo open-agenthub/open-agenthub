@@ -426,6 +426,15 @@ of them at a time.
 - **Auto approve** sits in the composer, which stays beside the terminal. On a phone the terminal
   covers the composer, so its key row shows it.
 
+- **The keyboard goes along.** A pane opened with a key takes the focus, because it comes before
+  the bar in the page and Tab led past it. Escape returns to the button that opened it. A mouse
+  click moves no focus. The remote browser and the terminals keep Escape for themselves.
+- **Find shows the chat first** where a pane covers it.
+- **The browser window asked back is shown**, whatever pane is open. A window that is just closed
+  leaves the open pane alone.
+- **The separator reports the width the pane has**, not the one asked for, so every key press moves it.
+- **Without a shell the pane falls back** to the agent's terminal, or to the chat where there is none.
+
 Rejected: *several panes at once.* At 1440 px a third column leaves the chat about 350 px, and the
 bar would need a way to say which of them a press closes.
 

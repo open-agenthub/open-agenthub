@@ -24,7 +24,7 @@ const props = defineProps({ sessionId: String, sharedToken: String, items: { typ
   decided: { type: Array, default: () => [] },
   // The agent's own step list ({ done, total, current }), when it keeps one (#783).
   steps: { type: Object, default: null } })
-defineEmits(['quote', 'retry', 'dismiss-pending', 'send-pending', 'load-earlier'])
+const emit = defineEmits(['find-covered', 'quote', 'retry', 'dismiss-pending', 'send-pending', 'load-earlier'])
 const scroller = ref(null)
 const query = ref('')
 const following = ref(true)
@@ -190,15 +190,17 @@ const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator
 function onWindowKey(event) {
   if (event.key !== 'f' && event.key !== 'F') return
   if (event.altKey || event.shiftKey || !(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return
-  if (!scroller.value?.getClientRects().length) return
-  if (event.target?.closest?.('.xterm, [role="dialog"]')) return
+  if (event.target?.closest?.('.xterm, [role="dialog"], [data-browser-canvas]')) return
   if (findOpen.value && event.target === findInput.value) return
   event.preventDefault()
-  void openFind()
+  // Behind a pane that covers the chat, a field cannot take the focus: the parent shows the chat first.
+  if (onScreen()) void openFind()
+  else emit('find-covered')
 }
 onMounted(() => window.addEventListener('keydown', onWindowKey))
 onBeforeUnmount(() => { window.removeEventListener('keydown', onWindowKey); clearHighlights() })
-defineExpose({ openFind, closeFind, toggleFind, findOpen })
+function onScreen() { return Boolean(scroller.value?.getClientRects().length) }
+defineExpose({ openFind, closeFind, toggleFind, findOpen, onScreen })
 
 watch([() => props.items, () => props.pending, () => props.decided], async () => {
   await nextTick()

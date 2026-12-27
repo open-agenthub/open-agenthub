@@ -7,7 +7,7 @@ import NavIcon from '../NavIcon.vue'
 // conversation where the CLI can and confirms it, or stores the pick for the next restart, and
 // this says which before anything is pressed. Viewers see the model only. A click on a listed model
 // is the pick (#783); only an id typed by hand needs the button, since half an id is no pick.
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../../api.js'
 import { capabilityText, modelOptions } from '../../lib/model-catalog.js'
 import { currentModel, switchErrorText, switchModeNote, validModelId } from '../../lib/model-switch.js'
@@ -71,6 +71,7 @@ function pick(id) { draft.value = id; void apply() }
 async function apply() {
   if (!ready.value) return
   if (mode.value === 'restart' && !await progress.confirm(props.session.id, 'Save')) return
+  const from = root.value?.contains(document.activeElement)
   applying.value = true
   result.value = null
   const model = choice.value
@@ -88,13 +89,21 @@ async function apply() {
     result.value = { tone: 'warn', text: switchErrorText(error?.code, error?.detail), code: error?.code || '' }
   } finally {
     applying.value = false
+    // Disabled while it is applied, the pressed option lost the focus.
+    if (from && open.value) { await nextTick(); if (document.activeElement === document.body) root.value?.querySelector('[data-model-switch-option][aria-pressed="true"], [data-model-switch-input]')?.focus() }
   }
 }
 // On the document: after a switch the button that had focus is disabled, focus falls back to the
 // page, and an Escape handled only inside the picker would leave it open.
 function onKey(event) {
-  if (event.key === 'Escape' && open.value) open.value = false
+  if (event.key !== 'Escape' || !open.value) return
+  const inside = root.value?.contains(document.activeElement) || document.activeElement === document.body
+  open.value = false
+  // The option that had the focus goes with the picker.
+  if (inside) root.value?.querySelector('[data-model-switch-toggle]')?.focus()
 }
+// Tab out of the picker closes it; left open it covered the conversation behind the person's back.
+function onFocusOut(event) { if (open.value && event.relatedTarget && !root.value?.contains(event.relatedTarget)) open.value = false }
 function onOutside(event) {
   if (open.value && root.value && !root.value.contains(event.target)) open.value = false
 }
@@ -107,7 +116,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="view" ref="root" class="model-switch" :class="{ inline: placement === 'inline' }" data-model-switch>
+  <div v-if="view" ref="root" class="model-switch" :class="{ inline: placement === 'inline' }" data-model-switch @focusout="onFocusOut">
     <button v-if="canSwitch" type="button" class="chip" data-model-switch-toggle :aria-expanded="open" aria-haspopup="dialog"
       :aria-label="`Model: ${current || 'CLI default'}`" :title="`${current || 'CLI default'} — ${switchModeNote(mode, session.agent)}`" @click="toggle">
       <span class="value" data-model-current>{{ current || 'CLI default' }}</span><NavIcon name="up" class="chevron" />
