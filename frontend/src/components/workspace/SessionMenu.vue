@@ -44,7 +44,9 @@ function close({ refocus = false } = {}) {
   if (refocus) button.value?.focus()
 }
 function onKeydown(event) {
-  if (event.key === 'Escape') { event.stopPropagation(); close({ refocus: true }); return }
+  // A closed menu leaves Escape to what it sits in: swallowed here, it kept the phone's drawer open
+  // whenever the focus was on one of its ⋯ buttons.
+  if (event.key === 'Escape') { if (!open.value) return; event.stopPropagation(); close({ refocus: true }); return }
   // Tab stays in the open panel (#648), as in the bar's other popovers; it closes with Escape.
   if (event.key === 'Tab' && open.value && panel.value?.contains(event.target)) { trapKeydown(event, panel.value, () => close({ refocus: true })); return }
   if (!open.value || !panel.value?.contains(event.target)) return

@@ -62,6 +62,8 @@ async function phone() {
     let inside = true
     for (let i = 0; i < 60; i++) { await page.keyboard.press('Tab'); const at = await active(page); if (!at.inDrawer && at.label && await page.evaluate(() => document.activeElement !== document.body)) inside = false }
     check(inside, 'sixty tabs never reach the page behind')
+    // From a closed menu's button, which used to swallow the key.
+    await page.locator('.side [data-account-menu] .menu-btn').focus()
     await page.keyboard.press('Escape')
     await page.waitForTimeout(100)
     check((await active(page)).toggle, 'Escape returns the focus to the opener')
