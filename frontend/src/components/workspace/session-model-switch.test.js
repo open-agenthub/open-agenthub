@@ -53,6 +53,19 @@ describe('session model switch', () => {
     wrapper.unmount(); restart.unmount()
   })
 
+  it('switches with one click on a listed model, and not while a turn runs (#783)', async () => {
+    const api = client({ switchSessionModel: vi.fn().mockResolvedValue({ model: 'gpt-6-luna', mode: 'live' }) })
+    const wrapper = await opened({ session, client: api, busy: 'turn_running' })
+    const option = wrapper.get('[data-model-switch-option="gpt-6-luna"]')
+    expect(option.element.disabled).toBe(true)
+    await wrapper.setProps({ busy: '' })
+    await option.trigger('click')
+    await flushPromises()
+    expect(api.switchSessionModel).toHaveBeenCalledTimes(1)
+    expect(option.attributes('aria-pressed')).toBe('true')
+    wrapper.unmount()
+  })
+
   it('reports a refusal in words and keeps the old model', async () => {
     const refusal = Object.assign(new Error('model_refused'), { status: 422, code: 'model_refused', detail: "Model 'mock-b' is unavailable" })
     const api = client({ switchSessionModel: vi.fn().mockRejectedValue(refusal) })
@@ -90,6 +103,25 @@ describe('session model switch', () => {
 })
 
 describe('closing the picker', () => {
+  it('gives the focus back to its button on Escape, also after a pick, and closes when Tab leaves (#800 review)', async () => {
+    const wrapper = await opened({ session, client: client({ switchSessionModel: vi.fn().mockResolvedValue({ model: 'gpt-6-luna', mode: 'live' }) }) })
+    const chip = wrapper.get('[data-model-switch-toggle]'), option = wrapper.get('[data-model-switch-option="gpt-6-luna"]')
+    option.element.focus()
+    await option.trigger('click')
+    await flushPromises()
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(wrapper.find('[data-model-switch-pop]').exists()).toBe(false)
+    expect(document.activeElement).toBe(chip.element)
+    await chip.trigger('click')
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    wrapper.get('[data-model-switch-input]').element.focus()
+    outside.focus()
+    await flushPromises()
+    expect(wrapper.find('[data-model-switch-pop]').exists()).toBe(false)
+    outside.remove(); wrapper.unmount()
+  })
   it('closes on Escape wherever the focus went, and reads the list again on every open', async () => {
     const api = client()
     const wrapper = await opened({ session, client: api })

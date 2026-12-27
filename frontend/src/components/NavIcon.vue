@@ -14,7 +14,15 @@ const PATHS = {
   expand: 'm7 4 5 5-5 5',
   close: 'm4.5 4.5 9 9M13.5 4.5l-9 9',
   up: 'm5 11 4-4 4 4',
-  menu: 'M3 5h12M3 9h12M3 13h12'
+  menu: 'M3 5h12M3 9h12M3 13h12',
+  chat: 'M3 3.5h12v8.500H8.500L5 15v-3H3z',
+  browser: 'M3 3h12v12H3zM3 7h12',
+  files: 'M4 2h6l4 4v10H4zM10 2v4h4',
+  changes: 'M5 3v6M2 6h6M10 13h6M13 3 5 15',
+  terminal: 'm3 5 4 4-4 4M9 13h6',
+  pause: 'M6 4v10M12 4v10',
+  play: 'M6 3.500v11l8-5.500z',
+  share: 'M9 11V2.500M5.500 5.500 9 2l3.500 3.500M5 8H3.500v7.500h11V8H13'
 }
 </script>
 <template>

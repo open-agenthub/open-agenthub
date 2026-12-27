@@ -45,7 +45,40 @@ describe('in-app permission approvals', () => {
     expect(wrapper.text()).toContain('The agent wants to use Bash.')
     expect(wrapper.text()).toContain('Run a shell command.')
     const labels = wrapper.findAll('.perm-actions button').map(b => b.text())
-    expect(labels).toEqual(['Allow', 'Always allow', 'Allow everything', 'Deny'])
+    expect(labels).toEqual(['Allow', 'Deny', 'Always allow', 'Allow everything'])
+  })
+
+  it('tells a viewer that somebody is waited for when the hub knows, and only "Read-only" otherwise (#800 review)', async () => {
+    const wrapper = mountView({ session: session({ accessRole: 'Viewer' }) })
+    await flushPromises()
+    const terminal = wrapper.findComponent({ name: 'TerminalPane' })
+    terminal.vm.$emit('status', 'connected')
+    terminal.vm.$emit('activity', { state: 'working', source: 'hooks' })
+    await flushPromises()
+    expect(wrapper.get('[data-watching]').text()).toBe('Read-only')
+    expect(wrapper.get('[data-workspace-activity]').classes()).not.toContain('said-below')
+    await wrapper.setProps({ session: session({ accessRole: 'Viewer', questionPending: true }) })
+    expect(wrapper.get('[data-watching]').text()).toBe('Read-only · Waiting for the owner or a collaborator')
+    expect(wrapper.get('[data-workspace-activity]').classes()).toContain('said-below')
+    // A finished turn sets the same flag; nobody is waited for then.
+    terminal.vm.$emit('activity', { state: 'idle', source: 'hooks' })
+    await flushPromises()
+    expect(wrapper.get('[data-watching]').text()).toBe('Read-only')
+    wrapper.unmount()
+  })
+
+  it('says once that an approval waits, and marks the chat while a pane may cover it (#783)', async () => {
+    mocks.api.listPermissions.mockResolvedValue([{ id: 'p1', tool: 'Bash', summary: 'npm test' }])
+    const wrapper = mountView()
+    await flushPromises()
+    // Still there for a screen reader: it is the live region.
+    expect(wrapper.get('[data-workspace-activity]').classes()).toContain('said-below')
+    expect(wrapper.find('[data-chat-waiting]').exists()).toBe(false)
+    await wrapper.get('[data-view="terminal"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-chat-waiting]').exists()).toBe(true)
+    expect(wrapper.get('[data-view="chat"]').attributes('aria-label')).toBe('Chat — the agent waits for your approval')
+    wrapper.unmount()
   })
 
   it('turns on auto approve from the prompt and clears the pending requests', async () => {
@@ -76,7 +109,7 @@ describe('in-app permission approvals', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    await wrapper.findAll('.perm-actions button')[1].trigger('click')
+    await wrapper.findAll('.perm-actions button').find(b => b.text() === 'Always allow').trigger('click')
     await flushPromises()
 
     expect(mocks.api.decidePermission).toHaveBeenCalledWith('s1', 'p1', 'allowAlways')
@@ -204,11 +237,11 @@ describe('compact approvals and auto approve (#579)', () => {
     expect(mocks.api.updateSession).toHaveBeenCalledWith('s1', { autoApprove: true })
   })
 
-  it('keeps auto approve in sight in the terminal tab, in the session bar', async () => {
+  it('keeps auto approve in sight beside the terminal and, where that covers the composer, in its key row', async () => {
     const wrapper = mountView({ initialUi: 'terminal', session: session({ autoApprove: true }) })
     await flushPromises()
-    const state = wrapper.get('[data-session-bar] [data-auto-approve-state]')
-    expect(state.attributes('data-on')).toBe('true')
+    for (const place of ['[data-workspace-composer]', '[data-terminal-keys]'])
+      expect(wrapper.get(`${place} [data-auto-approve-state]`).attributes('data-on'), place).toBe('true')
     expect(wrapper.find('[data-session-bar] [data-model-switch]').exists()).toBe(false)
   })
 

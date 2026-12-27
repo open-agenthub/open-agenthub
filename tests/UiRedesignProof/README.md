@@ -9,16 +9,23 @@ with the design. Generated images and JSON go to the session's Files, never into
    pod be finished or failed.
 3. `seed.mjs` creates one session per state through the API and posts the questions with each
    pod's own callback token, as the in-pod tool does.
-4. `shell.mjs` signs in and visits every shell view at 1440 and 390 px in light and dark. It
+4. `panes.mjs` opens every pane of one session at 1440, 1024 and 390 px, measures the bar, and fails when
+   opening a pane closes the live terminal connection. It needs a live agent
+   (`tests/ComposerStopProof/live-agent.sh`).
+5. `shell.mjs` signs in and visits every shell view at 1440 and 390 px in light and dark. It
    reports sideways scrolling, targets under 24 px (mouse) or 44 px (touch), font errors and page
    errors.
 
-5. `inbox.mjs` compares the Inbox at both widths and themes, then answers a question, allows a tool
+6. `inbox.mjs` compares the Inbox at both widths and themes, then answers a question, allows a tool
    call and deletes the old failures by clicking, and reads the result back from the API. It uses
    the seeded questions up, so seed again before the next run.
-6. `keys.mjs` checks the sidebar with the keyboard only: tab order, focus rings, Escape, reload.
-7. `access.mjs` opens rows with Enter and Space, walks the phone drawer's focus and shows a Viewer's
+7. `keys.mjs` checks the sidebar with the keyboard only: tab order, focus rings, Escape, reload.
+8. `access.mjs` opens rows with Enter and Space, walks the phone drawer's focus and shows a Viewer's
    sidebar. The shared list is a stand-in there, because sharing needs a licence.
+9. `session-keys.mjs` walks the session view with real keys: find behind a covering pane, focus into
+   and out of panes, the model picker, the separator, the browser window and a session that ends.
+10. `session-states.mjs` measures a filled queue, an approval on a phone, the browser bar, the mark on
+    Chat and the line a viewer reads. It needs a pending approval.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.

@@ -1,6 +1,8 @@
 <script setup>
 import { useProgressWarnings } from '../lib/progress-warning.js'
 import SessionIcon from './SessionIcon.vue'
+import SessionMark from './SessionMark.vue'
+import NavIcon from './NavIcon.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import TerminalPane from './TerminalPane.vue'
 import SessionWorkspace from './SessionWorkspace.vue'
@@ -18,7 +20,7 @@ import ConvertSessionCard from './ConvertSessionCard.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SessionStartupFailure from './SessionStartupFailure.vue'
 import { useRefusedGitProviders } from '../lib/git-sign-in.js'
-import { canPause, isSessionStopped, questionTooltip, sessionStatus, statusStyle, tabLabel } from '../lib/status.js'
+import { canPause, isSessionStopped, questionTooltip, sessionStatus, statusStyle } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { canConvert, convertedLabel } from '../lib/conversion.js'
 import { config } from '../auth.js'
@@ -28,6 +30,7 @@ import { fullMessageTime, shortMessageTime } from '../lib/message-time.js'
 import { terminalAttachmentPaths } from '../lib/attachments.js'
 import { accountLimitLabel, accountOptionLabel, accountShortLabel, accountsFor, authLabel, availableAlternatives, defaultAccountId, isAccountExhausted } from '../lib/agent.js'
 import { conversationState, mergeConversationPage, toTranscriptItems } from '../lib/transcript.js'
+import { agentSteps } from '../lib/work-steps.js'
 import { FLEET_WAITING, fleetLabel, pendingFleetMessages, sentEntry, stillPending, trackable } from '../lib/pending-messages.js'
 import { workspaceSent } from '../lib/session-drafts.js'
 import { permissionTitle } from '../lib/permissions.js'
@@ -95,18 +98,15 @@ const showConvert = computed(() => !props.sharedToken && capabilities.value.canM
 const converted = computed(() => convertedLabel(props.session))
 // Older 'chat' records use the streaming transport, now rendered only in Workspace.
 const isChat = computed(() => props.session?.uiMode === 'chat')
-const activeTab = ref(isChat.value || (props.initialUi || preferredUi()) === 'workspace' ? 'workspace' : 'agent')
-const modern = computed(() => activeTab.value === 'workspace')
-const workspaceOpened = ref(activeTab.value === 'workspace')
+// The chat is always there; one pane opens beside it (#783). SessionWorkspace owns which.
+const initialView = isChat.value || (props.initialUi || preferredUi()) === 'workspace' ? 'chat' : 'terminal'
+const view = ref(initialView)
+const terminalShown = computed(() => view.value === 'terminal')
+const terminalTab = ref(isChat.value ? 'shell' : 'agent')
 // The Workspace is the one place the saved conversation is shown; a separate Transcript tab
 // duplicated it and was removed (#113). Streaming sessions render their own frames instead.
-const conversationVisible = computed(() => modern.value && !isChat.value)
-const chatDrawer = ref(null)
-const drawerClose = ref(null)
-const drawerOpener = ref(null)
-const terminalOpened = ref(false)
-const drawerKind = ref('agent')
-// Keep menu detection independent of drawer visibility so answering never requires opening it.
+const conversationVisible = computed(() => !isChat.value)
+// Menu detection does not depend on the terminal pane, so answering never requires opening it.
 const cliMenu = ref(null)
 const managesSession = computed(() => capabilities.value.canManage && !props.sharedToken)
 const stateWithheld = computed(() => managesSession.value && progress.withheld.has(props.session.id))
@@ -154,13 +154,24 @@ watch(() => props.session.id, () => { promptSuggestion.value = ''; agentActivity
 // A runtime without turn hooks (source "output") only knows whether the screen changed in the
 // last moments: Stop would vanish during a quiet tool run and flash on an idle redraw, so there it
 // stays while the agent is connected, as before #686. Esc at an idle prompt does nothing.
+const answerBehindPane = computed(() => view.value === 'chat' || workspaceActivity.value.state !== 'waiting' ? ''
+  : workspaceActivity.value.reason === 'approval' ? 'the agent waits for your approval' : 'the agent waits for your answer')
+// The approval row below says it with the tool's name; the activity line would be the same sentence
+// twice. It stays for a screen reader, whose live region it is, and for people without that row.
+const activityRepeated = computed(() => waitsForOthers.value || pendingPermissions.value.length > 0 && workspaceActivity.value.reason === 'approval')
+// Someone who only watches: what they can know about a turn that waits. A new turn clears the hub's
+// flag, so set while the agent works it is a decision or a secret somebody has to give. A tool
+// approval is not told to a viewer at all, and then this says no more than "Read-only".
+const watching = computed(() => !capabilities.value.canWrite)
+const waitsForOthers = computed(() => watching.value && isLive.value
+  && (workspaceActivity.value.state === 'waiting' || (workspaceActivity.value.state === 'working' && Boolean(props.session.questionPending || props.session.questionOpen))))
 const turnRunning = computed(() => canCompose.value &&
   (agentActivity.value.source === 'output' || ['working', 'waiting'].includes(agentActivity.value.state)))
 // The banner over the session (#343): "asking" only while a question is open. The hub's
 // questionPending, set whenever a turn ends, still means "your turn" where the activity line and
 // notice are not shown — the terminal tab and streaming sessions — and says so, not "asking".
 const asking = computed(() => workspaceActivity.value.state === 'waiting' && workspaceActivity.value.reason === 'answer' ? 'question'
-  : props.session.questionPending && (!modern.value || isChat.value) ? 'reply' : '')
+  : props.session.questionPending && isChat.value ? 'reply' : '')
 // The CLI screen the notice shows, its text completed from the open question tool's own input.
 const questionMenu = computed(() => withQuestions(cliMenu.value,
   agentActivity.value.state === 'waiting' && agentActivity.value.reason === 'answer' ? agentActivity.value.questions : undefined))
@@ -203,7 +214,6 @@ const transcriptBusy = ref(false)
 const canTask = computed(() => !replacementPending.value && capabilities.value.canWrite && isLive.value &&
   String(props.session?.mode).toLowerCase() === 'interactive')
 const canCompose = computed(() => canTask.value && statuses.agent === 'connected')
-watch(isChat, chat => { if (chat) activeTab.value = 'workspace' })
 const shellOpened = ref(false)
 const shareOpen = ref(false)
 // The Workspace conversation's page: null until first loaded. `source` is 'native' (role-tagged turns
@@ -211,6 +221,8 @@ const shareOpen = ref(false)
 // the heuristics in lib/transcript.js because terminal output has no roles).
 const conversation = ref(null)
 const transcriptItems = computed(() => toTranscriptItems(conversation.value))
+// A stopped session works through nothing, whatever its list last said.
+const steps = computed(() => isLive.value ? agentSteps(transcriptItems.value) : null)
 // Loaded and nothing in it: the stopped notice must not point at a conversation "above" (#728 review).
 const conversationEmpty = computed(() => conversationVisible.value && conversation.value !== null && !transcriptItems.value.length)
 // What a live session with nothing written yet is doing, or '' once there is something to show
@@ -290,7 +302,8 @@ const providerSwitch = ref(null)
 const statuses = reactive({ agent: 'connecting…', shell: '' })
 // The connection is a dot with its words in the tooltip and the accessible name (#551): as a
 // word it took a slot in the bar that the controls next to it needed.
-const connectionText = computed(() => (modern.value ? statuses.agent : statuses[activeTab.value]) || '')
+const shellActive = computed(() => terminalShown.value && terminalTab.value === 'shell')
+const connectionText = computed(() => (shellActive.value ? statuses.shell : statuses.agent) || '')
 const connectionTone = computed(() => connectionText.value === 'connected' ? 'ok'
   : /^connecting|^reconnecting/.test(connectionText.value) ? 'pending'
   : ['', 'history'].includes(connectionText.value) ? 'none' : 'down')
@@ -298,7 +311,7 @@ const connectionTone = computed(() => connectionText.value === 'connected' ? 'ok
 // a lost or pending one takes space in the bar, as an icon on a phone and with its word elsewhere.
 const connectionWord = computed(() => connectionTone.value === 'pending' ? (/^reconnecting/.test(connectionText.value) ? 'Reconnecting…' : 'Connecting…')
   : connectionTone.value === 'down' ? 'Disconnected' : '')
-const connectionLabel = computed(() => `${activeTab.value === 'shell' && !modern.value ? 'Shell' : 'Agent'}: ${connectionText.value || 'not connected'}`)
+const connectionLabel = computed(() => `${shellActive.value ? 'Shell' : 'Agent'}: ${connectionText.value || 'not connected'}`)
 // What the closed "⋯" menu must still signal, else open messages or an outdated image go unseen.
 const menuAttention = computed(() => [
   showMessages.value && visibleMessages.value.length ? `${visibleMessages.value.length} open message${visibleMessages.value.length === 1 ? '' : 's'}` : '',
@@ -497,15 +510,14 @@ const accountBusy = ref(false)
 const accountNote = ref('')
 // What the Workspace already knows would make the session agent refuse a live model switch (#478).
 // Where the model picker and the auto approve state sit (#579): in the composer's bar when there
-// is a composer, else in the session bar (a viewer, a stopped or autonomous session; #712 removed
-// the conversation's toolbar that held them, and on a phone they are in ⋯),
-// or in the strip above a streaming session's drawer. The terminal views keep auto approve in the
-// session bar: a flag that lets tools run unattended must stay in sight on every tab.
-const composerShown = computed(() => workspaceOpened.value && !isChat.value && !isStopped.value && capabilities.value.canWrite
+// is a composer, else in the session bar (a viewer, a stopped or autonomous session; on a phone in
+// ⋯), or in the strip of a streaming session without one. Where the terminal fills a phone's screen,
+// its key row shows auto approve: a flag that lets tools run unattended must stay in sight.
+const composerShown = computed(() => !isChat.value && !isStopped.value && capabilities.value.canWrite
   && String(props.session.mode).toLowerCase() === 'interactive')
 // The chat stream shows its composer exactly then (WorkspaceStream's canSend).
 const chatComposer = computed(() => isChat.value && ['Running', 'Pending'].includes(props.session?.phase) && !!capabilities.value.canWrite)
-const controlsAt = computed(() => !modern.value ? 'bar' : isChat.value ? 'drawer' : composerShown.value ? 'composer' : 'toolbar')
+const controlsAt = computed(() => isChat.value ? 'drawer' : composerShown.value ? 'composer' : 'toolbar')
 const showModelSwitch = computed(() => !props.sharedToken && !replacementPending.value)
 const canToggleAutoApprove = computed(() => capabilities.value.canManage && !props.sharedToken && isLive.value)
 const showAutoApprove = computed(() => !props.sharedToken && isLive.value && (canToggleAutoApprove.value || autoApprove.value))
@@ -569,11 +581,9 @@ watch(() => props.session?.id, () => {
   loadSent(props.session?.id)
   conversation.value = null
   transcriptError.value = ''
-  drawerOpener.value = null
-  terminalOpened.value = false
   cliMenu.value = null
   shellOpened.value = false
-  drawerKind.value = 'agent'
+  terminalTab.value = isChat.value ? 'shell' : 'agent'
   statuses.agent = 'connecting…'
   switchedTo.value = ''
   pendingAccountId.value = ''
@@ -661,17 +671,84 @@ async function refreshTranscript(force = false) {
   } catch {}
 }
 
-async function selectTab(tab) {
-  if (tab === 'workspace') workspaceOpened.value = true
-  if (tab === 'shell') shellOpened.value = true
-  activeTab.value = tab
-  if (conversationVisible.value && conversation.value === null && !transcriptBusy.value) await loadTranscript()
+// With the keyboard the focus goes along: the panes come before the bar in the page, so Tab from the
+// button that opened one led past it. Escape or Chat then returns to that button.
+let opener = null
+async function pressPane(name, event) {
+  const byKeyboard = event.detail === 0 && name !== 'chat'
+  if (byKeyboard) opener = event.currentTarget.closest('[data-session-menu-panel]') ? '[data-session-menu-toggle]' : `[data-view="${name}"]`
+  await show(name)
+  if (!byKeyboard) return
+  await nextTick()
+  document.querySelector('[data-session-pane]')?.focus({ preventScroll: true })
+}
+// 'agent' and 'shell' are the terminal pane's tabs; everything else is a pane, or the chat.
+async function show(name) {
+  if (name === 'agent' || name === 'shell') { terminalTab.value = name; name = 'terminal' }
+  if (name === 'terminal' && terminalTab.value === 'shell') shellOpened.value = true
+  await workspace.value?.show(name)
+}
+function onViewChange(name) {
+  // Closed from inside with Escape, the pane takes the focus with it; the bar is where to go on.
+  if (name === 'chat' && document.activeElement?.closest?.('[data-session-pane]')) {
+    const back = opener || `[data-view="${view.value}"]`
+    void nextTick(() => ([...sessionBar.value?.querySelectorAll(back) || []].pop() || sessionBar.value?.querySelector('[data-view="chat"]'))?.focus())
+  }
+  if (name === 'chat') opener = null
+  view.value = name
+  if (name === 'terminal' && terminalTab.value === 'shell') shellOpened.value = true
+}
+// Find is in the chat. Where a pane covers it, the field opened unseen and the click seemed dead.
+async function find({ toggle = false } = {}) {
+  if (timeline.value?.onScreen?.() !== false) return toggle ? timeline.value?.toggleFind() : timeline.value?.openFind()
+  await show('chat')
+  await nextTick()
+  await timeline.value?.openFind()
+}
+// The shell goes when the session ends or the role changes. Its tab went too, and the pane was empty
+// over a chat it covered.
+watch(() => isLive.value && capabilities.value.canShell, allowed => {
+  if (allowed || terminalTab.value !== 'shell') return
+  shellOpened.value = false
+  if (!isChat.value) terminalTab.value = 'agent'
+  else if (terminalShown.value) void show('chat')
+})
+// What the bar offers. Changes needs a repository; without one it is in ⋯, because an agent can
+// clone one by itself.
+const hasRepo = computed(() => !!repoLabel.value)
+const panes = computed(() => [
+  { name: 'chat', label: 'Chat' },
+  ...(browserRunning.value ? [{ name: 'browser', label: 'Browser' }] : []),
+  { name: 'files', label: 'Files' },
+  ...(hasRepo.value ? [{ name: 'changes', label: 'Changes' }] : []),
+  ...(!isChat.value || (isLive.value && capabilities.value.canShell) ? [{ name: 'terminal', label: 'Terminal' }] : [])
+])
+// Dragging the Browser button out of the window pops the browser out where it was dropped.
+function endPaneDrag(event, name) {
+  if (name !== 'browser' || (!event.screenX && !event.screenY)) return
+  if (event.clientX <= 0 || event.clientY <= 0 || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)
+    workspace.value?.popOutBrowser({ screenX: event.screenX, screenY: event.screenY })
+}
+// The drawn "Create pull request" (#783): no API opens one, so this asks the agent, in words the
+// person sees in the conversation. The agent works with the person's own git access.
+const canAskForPullRequest = computed(() => hasRepo.value && canCompose.value && !isChat.value && !props.sharedToken)
+const askingForPullRequest = ref(false)
+async function askForPullRequest() {
+  const text = 'Please open a pull request for the changes in this session.'
+  askingForPullRequest.value = true
+  try {
+    await sendWorkspaceMessage(text)
+    onComposerSent(text)
+    notify({ text: 'Asked the agent to open a pull request.', key: 'pull-request' })
+  } catch (error) {
+    notify({ text: error?.message || 'The message could not be sent.', key: 'pull-request' })
+  } finally { askingForPullRequest.value = false }
 }
 
 // The session keeps its id, so this view is not remounted and initialUi is not read again:
 // the surface the person picked on the card is selected here.
 function onConverted(id, surface) {
-  selectTab(surface === 'terminal' ? 'agent' : 'workspace')
+  void show(surface === 'terminal' ? 'agent' : 'chat')
   emit('converted', id, surface)
 }
 
@@ -703,39 +780,6 @@ function cancelCliMenu() {
   // A sign-in prompt outside the TUI (claude/sign-in.sh) does not read Esc; Ctrl+C ends it.
   const keys = cliMenu.value?.cancel === 'interrupt' ? '\x03' : CANCEL_KEYS
   void agentTerminal.value?.sendKeys([keys]).catch(() => {})
-}
-function closeDrawer() {
-  terminalOpened.value = false
-  if (drawerOpener.value?.isConnected) drawerOpener.value.focus({ preventScroll: true })
-  else sessionMenu.value?.focus()
-  drawerOpener.value = null
-}
-function openDrawer(kind, opener) {
-  drawerOpener.value = opener
-  if (kind === 'shell') shellOpened.value = true
-  terminalOpened.value = true
-  drawerKind.value = kind
-}
-function toggleDrawer(kind, opener) {
-  if (terminalOpened.value && drawerKind.value === kind) closeDrawer()
-  else openDrawer(kind, opener)
-}
-// A terminal consumes Tab and Shift+Tab. Give keyboard users a stop on the header before
-// entering it. A touch must not summon the on-screen keyboard.
-async function drawerFromMenu(kind, event) {
-  sessionMenu.value?.close({ refocus: true })
-  toggleDrawer(kind)
-  if (!terminalOpened.value) return
-  if (event.detail === 0) {
-    await nextTick()
-    drawerClose.value?.$el.focus({ preventScroll: true })
-    return
-  }
-  if (window.matchMedia?.('(pointer: coarse)').matches) return
-  await nextTick()
-  await nextTick()
-  const pane = kind === 'agent' ? agentTerminal.value : shellTerminal.value
-  pane?.$el?.querySelector?.('.xterm-helper-textarea')?.focus()
 }
 function sendWorkspaceMessage(text, options) {
   if (!canCompose.value || !agentTerminal.value) {
@@ -797,14 +841,17 @@ const TERMINAL_KEYS = [
   { label: '↑', name: 'Arrow up', bytes: '\x1b[A' },
   { label: '↓', name: 'Arrow down', bytes: '\x1b[B' }
 ]
-const keyTarget = computed(() => activeTab.value === 'shell' ? shellTerminal.value : activeTab.value === 'agent' ? agentTerminal.value : null)
+const keyTarget = computed(() => !terminalShown.value ? null : terminalTab.value === 'shell' ? shellTerminal.value : agentTerminal.value)
 const terminalKeys = computed(() => isLive.value && !props.sharedToken && (
-  (activeTab.value === 'agent' && !isChat.value && capabilities.value.canWrite) || (activeTab.value === 'shell' && capabilities.value.canShell)))
+  terminalShown.value && (terminalTab.value === 'shell' ? capabilities.value.canShell : !isChat.value && capabilities.value.canWrite)))
 function sendTerminalKey(key) { void keyTarget.value?.sendKeys([key.bytes]).catch(error => notify({ text: error?.message || 'The terminal is not connected.', key: 'terminal-key' })) }
-const terminalAttach = computed(() => activeTab.value === 'agent' && !isChat.value && !props.sharedToken && capabilities.value.canWrite && isLive.value)
+const terminalAttach = computed(() => terminalTab.value === 'agent' && !isChat.value && !props.sharedToken && capabilities.value.canWrite && isLive.value)
 function attachToTerminal(fileList) {
   const files = [...(fileList || [])]
   if (files.length) void agentTerminal.value?.attachFiles(files)
+}
+function stopFromBrowser() {
+  Promise.resolve().then(interruptWorkspaceAgent).catch(() => notify({ text: 'Could not stop the agent. Open the terminal to check the connection.', key: 'browser-stop' }))
 }
 function interruptWorkspaceAgent() {
   if (!canCompose.value || !agentTerminal.value) throw new Error('Agent is disconnected')
@@ -812,7 +859,7 @@ function interruptWorkspaceAgent() {
 }
 </script>
 <template>
-  <div class="term-wrap" :class="{ 'modern-workspace': modern }">
+  <div class="term-wrap">
     <p v-if="runtimeUpdateError" role="alert">{{ runtimeUpdateError }}</p>
     <div v-if="runtimeUpdateConfirmation && capabilities.canManage && !sharedToken" role="alertdialog" aria-label="Confirm runtime update" class="perm">
       <div class="perm-text">
@@ -864,8 +911,8 @@ function interruptWorkspaceAgent() {
     </div>
     <!-- The Workspace says the same in its activity line and in the question notice next to the
          composer (#579); the banner stays for the terminal tab and streaming sessions. -->
-    <div v-if="asking && capabilities.canWrite && (!modern || isChat)" class="asking" data-asking>
-      <span class="ask-dot"></span>{{ asking === 'question' ? 'THE AGENT IS ASKING' : 'THE AGENT IS WAITING FOR YOUR REPLY' }} — reply {{ modern || isChat ? 'below' : 'in the terminal below' }}.
+    <div v-if="asking && capabilities.canWrite && isChat" class="asking" data-asking>
+      <span class="ask-dot"></span>{{ asking === 'question' ? 'THE AGENT IS ASKING' : 'THE AGENT IS WAITING FOR YOUR REPLY' }} — reply below.
     </div>
     <div v-if="showMessages && sendOpen" class="messages-panel" data-send-message>
       <div class="messages-head">
@@ -911,36 +958,58 @@ function interruptWorkspaceAgent() {
     </div>
     <SecretRequestBanner v-if="capabilities.canManage && !sharedToken" :session-id="session.id" />
     <DecisionBanner v-if="!sharedToken" :session-id="session.id" />
-    <SessionWorkspace ref="workspace" :session="session" :can-write="capabilities.canWrite" :shared-token="sharedToken">
+    <SessionWorkspace ref="workspace" :session="session" :can-write="capabilities.canWrite" :shared-token="sharedToken"
+      :initial-view="initialView" :working="turnRunning" @view-change="onViewChange" @stop="stopFromBrowser">
+      <template #terminal>
+        <div class="terminal-pane" data-terminal-pane>
+          <div class="terminal-tabs">
+            <button v-if="!isChat" type="button" :aria-pressed="terminalTab === 'agent' ? 'true' : 'false'" data-terminal-tab="agent" @click="show('agent')">Agent</button>
+            <button v-if="isLive && capabilities.canShell" type="button" :aria-pressed="terminalTab === 'shell' ? 'true' : 'false'" data-terminal-tab="shell" @click="show('shell')">Your shell</button>
+            <span class="bar-gap"></span>
+            <!-- Only where it is true: an owner or collaborator types into the agent's terminal. -->
+            <span v-if="!capabilities.canWrite" class="terminal-note" data-terminal-read-along>Read along</span>
+            <!-- The terminal has no composer (#649): a file takes the path a pasted image takes. -->
+            <template v-if="terminalAttach">
+              <input ref="attachInput" class="file-input" type="file" multiple tabindex="-1" aria-hidden="true" data-terminal-attach-input
+                @change="attachToTerminal($event.target.files); $event.target.value = ''">
+              <ComposerIconButton data-terminal-attach aria-label="Attach files" title="Attach files — or paste an image into the terminal"
+                @click="attachInput?.click()" />
+            </template>
+          </div>
+          <TerminalPane v-if="!isChat" ref="agentTerminal" v-show="terminalTab === 'agent'"
+            :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" kind="agent"
+            :active="terminalShown && terminalTab === 'agent'" @status="statuses.agent = $event"
+            @menu="onCliMenu" @suggestion="promptSuggestion = $event" @activity="agentActivity = $event" @persistence="onPersistence" @handover="handoverProblem = $event.failed ? $event : null" />
+          <TerminalPane v-if="isLive && capabilities.canShell && shellOpened" ref="shellTerminal" v-show="terminalTab === 'shell'"
+            :session="session" kind="shell" :active="shellActive" @status="statuses.shell = $event" />
+        </div>
+      </template>
       <div class="terminal-stack">
-        <ConversationTimeline v-if="modern && !isChat" ref="timeline" :key="session.id" :session-id="session.id" :shared-token="sharedToken" :items="transcriptItems" :loading="transcriptBusy" :starting="conversationStarting"
+        <ConversationTimeline v-if="!isChat" ref="timeline" @find-covered="find()" :key="session.id" :session-id="session.id" :shared-token="sharedToken" :items="transcriptItems" :loading="transcriptBusy" :starting="conversationStarting"
           :error="transcriptError" :source="conversation?.source" :can-quote="canCompose" :inviting="canTask"
           :start-index="conversation?.source === 'native' ? conversation.offset : 0" :has-earlier="conversation?.offset > 0" @load-earlier="loadEarlier" :pending="pendingItems" @retry="loadTranscript" @quote="composer?.quote($event)" @dismiss-pending="dismissPending" @send-pending="sendPendingNow"
-          :decided="decidedPermissions" />
-        <WorkspaceStream v-if="isChat" v-show="modern" :dictation="modern && !sharedToken ? config.dictationMode : 'off'" :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" @status="statuses.agent = $event" @activity="agentActivity = $event">
+          :decided="decidedPermissions" :steps="steps" />
+        <WorkspaceStream v-if="isChat" :dictation="!sharedToken ? config.dictationMode : 'off'" :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" @status="statuses.agent = $event" @activity="agentActivity = $event">
           <!-- The session's controls and the Shell drawer's toggle sit in the chat composer's row too
                (#665), as in the terminal session's composer (#579): a row of their own under it cost
                a line of conversation. -->
           <template #activity>
-            <WorkspaceActivity v-if="modern" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
-            <!-- Chat owns its composer. Place the same mounted console above it so only the
-                 scrollback shrinks, even when switching back from the full-height shell. -->
-            <div ref="chatDrawer" class="chat-drawer-slot"></div>
+            <WorkspaceActivity :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
           </template>
           <template v-if="chatComposer" #controls>
-            <SessionModelSwitch v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
-            <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
             <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
               :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
-            <button v-if="isLive && capabilities.canShell" type="button" class="shell-toggle" :aria-expanded="terminalOpened && drawerKind === 'shell'"
-              data-drawer-shell @click="toggleDrawer('shell', $event.currentTarget)">›_ Shell</button>
+          </template>
+          <template v-if="chatComposer" #model>
+            <SessionModelSwitch v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
+            <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceStream>
-        <WorkspaceActivity v-if="modern && !isChat" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
-        <CliSignInNotice v-if="modern && !isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
-          @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="openDrawer('agent', $event)" />
-        <CliMenuNotice v-else-if="modern && !isChat && questionMenu" :menu="questionMenu" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
-          @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @cancel="cancelCliMenu" @open-terminal="openDrawer('agent', $event)" />
+        <WorkspaceActivity v-if="!isChat" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
+        <CliSignInNotice v-if="!isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
+          @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
+        <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
+          @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <!-- Pending approvals sit next to the composer (#579), one compact row each, in the warning
              colour: where the answer is typed, and impossible to miss without a banner over the
              conversation. Decided ones leave a line in the conversation instead. -->
@@ -954,11 +1023,12 @@ function interruptWorkspaceAgent() {
             </div>
             <div class="perm-actions">
               <button class="bar-btn primary" @click="decidePermission(p.id, 'allow')">Allow</button>
+              <!-- The two answers to this request first, then the ones that change what is asked later. -->
+              <button class="bar-btn danger" @click="decidePermission(p.id, 'deny')">Deny</button>
               <button class="bar-btn" title="Allow, and do not ask again for this tool" @click="decidePermission(p.id, 'allowAlways')">Always allow</button>
               <button v-if="capabilities.canManage && !sharedToken" class="bar-btn" data-auto-approve
                       :disabled="autoApproveBusy" :title="autoApproveHint" :aria-expanded="confirmingAllowAll ? 'true' : 'false'"
                       @click="confirmingAllowAll = !confirmingAllowAll">Allow everything</button>
-              <button class="bar-btn danger" @click="decidePermission(p.id, 'deny')">Deny</button>
             </div>
           </div>
           <div v-if="confirmingAllowAll" class="perm approval allow-all-confirm" role="alertdialog" :aria-label="AUTO_APPROVE_QUESTION"
@@ -975,43 +1045,27 @@ function interruptWorkspaceAgent() {
           </div>
         </div>
         <!-- A streaming session has no conversation toolbar; its strip keeps the shell and the controls. -->
-        <div v-if="modern && isChat && !chatComposer && ((isLive && capabilities.canShell) || showModelSwitch || showAutoApprove)" class="drawer-toolbar">
+        <div v-if="isChat && !chatComposer && (showModelSwitch || showAutoApprove)" class="drawer-toolbar">
           <SessionModelSwitch v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
           <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
             :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
-          <button v-if="isLive && capabilities.canShell" type="button" :aria-expanded="terminalOpened && drawerKind === 'shell'" data-drawer-shell @click="toggleDrawer('shell', $event.currentTarget)">›_ Shell</button>
         </div>
-        <Teleport v-if="!isChat || (isLive && capabilities.canShell && shellOpened)" :to="chatDrawer" :disabled="!isChat || !modern">
-          <div class="terminal-host"
-            :class="{ 'terminal-drawer': modern, 'menu-open': modern && questionMenu && drawerKind === 'agent' }" v-show="activeTab === 'agent' || activeTab === 'shell' || (modern && terminalOpened)">
-            <div v-if="modern && terminalOpened" class="drawer-header" @keydown.esc.stop.prevent="closeDrawer">
-              {{ drawerKind === 'agent' ? 'Terminal' : 'Shell' }}
-              <ComposerIconButton ref="drawerClose" data-drawer-close :aria-label="drawerKind === 'agent' ? 'Close terminal' : 'Close shell'"
-                title="Close — Escape" @click="closeDrawer">
-                <path d="M6 6l12 12M18 6L6 18" />
-              </ComposerIconButton>
-            </div>
-            <TerminalPane v-if="!isChat" ref="agentTerminal" v-show="activeTab === 'agent' || (modern && drawerKind === 'agent')"
-              :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" kind="agent"
-              :active="activeTab === 'agent' || (modern && terminalOpened && drawerKind === 'agent')" @status="statuses.agent = $event"
-              @menu="onCliMenu" @suggestion="promptSuggestion = $event" @activity="agentActivity = $event" @persistence="onPersistence" @handover="handoverProblem = $event.failed ? $event : null" />
-            <TerminalPane v-if="isLive && capabilities.canShell && shellOpened" ref="shellTerminal" v-show="activeTab === 'shell' || (modern && drawerKind === 'shell')"
-              :session="session" kind="shell" :active="activeTab === 'shell' || (modern && terminalOpened && drawerKind === 'shell')" @status="statuses.shell = $event" />
-          </div>
-        </Teleport>
-        <WorkspaceComposer v-if="composerShown" v-show="modern"
-          :dictation="modern && !sharedToken ? config.dictationMode : 'off'"
+        <WorkspaceComposer v-if="composerShown"
+          :dictation="!sharedToken ? config.dictationMode : 'off'"
           ref="composer" :session-id="session.id" :enabled="canCompose" :queueable="canTask && !canCompose" :working="turnRunning"
           :suggestion="canCompose && !questionMenu && agentActivity.state !== 'working' ? promptSuggestion : ''" :send="sendWorkspaceMessage" :interrupt="interruptWorkspaceAgent" @sent="onComposerSent" :load-commands="sharedToken ? undefined : loadAgentCommands"
           :attach="sharedToken ? undefined : attachWorkspaceFiles">
           <template #controls>
-            <SessionModelSwitch v-if="controlsAt === 'composer' && showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
-            <SessionAccount v-if="controlsAt === 'composer' && showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
             <AutoApproveToggle v-if="controlsAt === 'composer' && showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
               :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
           </template>
+          <template #model>
+            <SessionModelSwitch v-if="controlsAt === 'composer' && showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
+            <SessionAccount v-if="controlsAt === 'composer' && showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
+          </template>
         </WorkspaceComposer>
+        <p v-if="watching && !isStopped" class="watching" role="status" data-watching>Read-only{{ waitsForOthers ? ' · Waiting for the owner or a collaborator' : '' }}</p>
         <div v-if="isStopped" class="session-input-state" data-session-input-state>
           <SessionStoppedNotice :session="session" :shared-token="sharedToken" :conversation-empty="conversationEmpty" @resume="$emit('resume', $event)" @failure-details="problemsMenu?.open()" />
           <ConvertSessionCard v-if="showConvert" :session="session" @converted="onConverted" />
@@ -1027,10 +1081,8 @@ function interruptWorkspaceAgent() {
       <button v-for="key in TERMINAL_KEYS" :key="key.label" type="button" class="term-key" :aria-label="key.name" :title="key.name"
         :data-terminal-key="key.name" @pointerdown.prevent @click="sendTerminalKey(key)">{{ key.label }}</button>
       <span class="bar-gap"></span>
-      <AutoApproveToggle v-if="controlsAt === 'bar' && showAutoApprove" class="narrow-only-inline" :on="autoApprove" :busy="autoApproveBusy"
+      <AutoApproveToggle v-if="showAutoApprove" class="narrow-only-inline" :on="autoApprove" :busy="autoApproveBusy"
         :run-as-root="!!session.runAsRoot" :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
-      <ComposerIconButton v-if="terminalAttach" class="narrow-only-inline" data-terminal-attach-narrow aria-label="Attach files"
-        title="Attach files — or paste an image into the terminal" @click="attachInput?.click()" />
     </div>
     <div ref="sessionBar" class="session-bar" role="region" aria-label="Session controls" data-session-bar :data-bar-compact="barCompact ? '' : null">
       <!-- On a phone the navigation button carries the session's name (council S1): a ☰ of its own
@@ -1040,29 +1092,21 @@ function interruptWorkspaceAgent() {
         <span class="nav-icon" aria-hidden="true">☰</span><svg v-if="connectionWord" class="nav-conn" :class="connectionTone" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
           fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 4-2.4M19 12.9a10 10 0 0 0-2-1.5M12 20h.01" /></svg>
         <span v-else class="mdot" :style="{ background: statusStyle(session).color }" aria-hidden="true"></span><span class="title">{{ session.title }}</span></button>
-      <!-- The sidebar lists the session's title and state; the bar repeats them where no sidebar is
-           in view (collapsed to its rail, behind a share link) and on a wide view, where there is room
-           to say which session the controls act on. -->
-      <div class="bar-title" :class="{ shown: showTitle || sharedToken, link: sharedToken }" data-bar-title>
-        <span class="mdot" :style="{ background: statusStyle(session).color }" aria-hidden="true"></span>
-        <span class="bar-status" :style="{ color: statusStyle(session).color }" data-bar-status>{{ sessionStatus(session) }}</span><span class="bar-status sep" aria-hidden="true">·</span>
+      <!-- The session's mark and name, as in the sidebar; the state in words is the mark's neighbour in
+           ⋯ and on wide views. -->
+      <div class="bar-title" :class="{ link: sharedToken }" data-bar-title>
+        <SessionMark :session="session" />
         <span class="title" :title="session.title">{{ session.title }}</span>
+        <span class="bar-status" data-bar-status>{{ sessionStatus(session) }}</span>
       </div>
-      <nav class="tabs" aria-label="View">
-        <button :class="{ on: modern }" :aria-pressed="modern ? 'true' : 'false'" data-open-workspace @click="selectTab('workspace')">Workspace</button>
-        <button v-if="!isChat" :class="{ on: activeTab === 'agent' }" :aria-pressed="activeTab === 'agent' ? 'true' : 'false'" data-open-terminal @click="selectTab('agent')">Terminal</button>
-        <button v-if="isLive && capabilities.canShell" :class="{ on: activeTab === 'shell' }" :aria-pressed="activeTab === 'shell' ? 'true' : 'false'" @click="selectTab('shell')">{{ tabLabel('shell') }}</button>
-      </nav>
       <span class="conn" :class="connectionTone" role="status" :aria-label="connectionLabel" :title="connectionLabel" data-connection-status
         :data-state="connectionText || null"><template v-if="connectionWord"><svg class="conn-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
           fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path v-if="connectionTone === 'down'" d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 4-2.4M19 12.9a10 10 0 0 0-2-1.5M12 20h.01" />
           <path v-else d="M12 3a9 9 0 1 0 9 9" /></svg><span class="conn-text">{{ connectionWord }}</span></template></span>
-      <span v-if="!capabilities.canWrite" class="readonly" :aria-label="sharedToken ? 'Shared session, read-only' : null"><span v-if="sharedToken" class="link-cue" aria-hidden="true">↗ </span>Read-only</span>
+      <span v-if="!capabilities.canWrite" class="readonly"  role="img" :aria-label="sharedToken ? 'Shared session, read-only' : 'Read-only'" title="Read-only"><svg class="readonly-mark" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.500 8h9v7h-9zM6.500 8V5.500a2.500 2.500 0 0 1 5 0V8" /></svg><span class="readonly-text"><span v-if="sharedToken" class="link-cue" aria-hidden="true">↗ </span>Read-only</span></span>
       <!-- Who shared it and as what, where there is room (council S4); the menu has it always. -->
       <!-- Gives way with the compact bar too: at 600 px it pushed ⋯ past the right edge of a share link's bar. -->
       <span v-if="sharedToken && (session.accessRole || session.sharedBy) && !barCompact" class="share-attrib wide-only" data-share-attribution>{{ [session.accessRole, session.sharedBy && `shared by ${session.sharedBy}`].filter(Boolean).join(' · ') }}</span>
-      <AutoApproveToggle v-if="controlsAt === 'bar' && showAutoApprove" class="wide-only" :on="autoApprove" :busy="autoApproveBusy"
-        :run-as-root="!!session.runAsRoot" :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
       <!-- A Workspace without a composer (a Viewer, a stopped or autonomous session): the controls that
            sat in the conversation's toolbar until #712. In ⋯ when the bar is compact (barCompact). -->
       <template v-if="controlsAt === 'toolbar' && !barCompact">
@@ -1071,32 +1115,25 @@ function interruptWorkspaceAgent() {
         <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
           :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
       </template>
-      <!-- The terminal has no composer (#649): the person types into the CLI itself. Pasting an image
-           there attaches it; this is the same path for a file picked from disk. -->
-      <template v-if="terminalAttach">
-        <input ref="attachInput" class="file-input" type="file" multiple tabindex="-1" aria-hidden="true" data-terminal-attach-input
-          @change="attachToTerminal($event.target.files); $event.target.value = ''">
-        <ComposerIconButton class="bar-attach wide-only" data-terminal-attach aria-label="Attach files" title="Attach files — or paste an image into the terminal"
-          @click="attachInput?.click()" />
-      </template>
+      <span class="bar-gap"></span>
+      <nav class="tabs" aria-label="View">
+        <button v-for="pane in panes" :key="pane.name" type="button" :class="{ on: view === pane.name }" :aria-pressed="view === pane.name ? 'true' : 'false'"
+          :aria-label="pane.name === 'chat' && answerBehindPane ? `Chat — ${answerBehindPane}` : pane.label" :title="pane.name === 'chat' && answerBehindPane ? answerBehindPane : pane.name === 'terminal' && !isChat && isLive && capabilities.canShell ? 'Terminal — the agent’s, and your own shell' : pane.label" :data-view="pane.name" :draggable="pane.name === 'browser' ? 'true' : undefined"
+          @dragend="endPaneDrag($event, pane.name)" @click="pressPane(pane.name, $event)"><NavIcon :name="pane.name" /><span class="tab-text">{{ pane.label }}</span><span v-if="pane.name === 'chat' && answerBehindPane" class="tab-mark" aria-hidden="true" data-chat-waiting>!</span></button>
+      </nav>
       <span class="bar-gap"></span>
       <!-- Find moved here from the toolbar above the conversation (#712); the row it opens floats over
            the conversation's bottom edge. In ⋯ when the bar is compact: as a 44 px button here it
            wrapped the phone bar for the owner, a Viewer and a share link alike. -->
-      <button v-if="modern && !isChat && !barCompact" type="button" class="bar-btn icon-btn find-toggle" data-find-toggle aria-label="Find in conversation"
+      <button v-if="!isChat && !barCompact" type="button" class="bar-btn icon-btn find-toggle" data-find-toggle aria-label="Find in conversation"
         :title="`Find in conversation (${findShortcut})`" :aria-keyshortcuts="findShortcut === '⌘F' ? 'Meta+F' : 'Control+F'" :aria-expanded="timeline?.findOpen ? 'true' : 'false'"
-        @click="timeline?.toggleFind()"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+        @click="find({ toggle: true })"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
           stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg></button>
-      <!-- Files and Browser in one click on a wide view (#648); the menu has them where the bar is narrow. -->
-      <button type="button" class="bar-btn icon-btn wide-only pane-toggle" data-bar-files :aria-pressed="workspace?.filesShown ? 'true' : 'false'"
-        aria-label="Files" title="Files" @click="workspace?.filesShown ? workspace.closeFiles() : workspace?.openFiles()"><span aria-hidden="true">▤</span><span class="btn-text"> Files</span></button>
-      <button v-if="browserRunning" type="button" class="bar-btn icon-btn wide-only pane-toggle" data-bar-browser :aria-pressed="workspace?.browserShown ? 'true' : 'false'"
-        aria-label="Browser" title="Browser" @click="workspace?.browserShown ? workspace.closeBrowser() : workspace?.openBrowser()"><span aria-hidden="true">◫</span><span class="btn-text"> Browser</span></button>
       <template v-if="capabilities.canManage">
-        <button v-if="canPause(session)" class="bar-btn icon-btn wide-only" aria-label="Pause" title="Pause" @click="$emit('pause', session.id)"><span aria-hidden="true">❚❚</span><span class="btn-text"> Pause</span></button>
-        <button v-if="session.canResume" class="bar-btn icon-btn wide-only" aria-label="Resume" title="Resume" @click="$emit('resume', session.id)"><span aria-hidden="true">▶</span><span class="btn-text"> Resume</span></button>
-        <button class="bar-btn primary icon-btn wide-only" aria-label="Share" title="Share" :aria-expanded="shareOpen ? 'true' : 'false'" data-share-toggle
-          @click="shareOpen = !shareOpen; localOpen = false"><span aria-hidden="true">↗</span><span class="btn-text"> Share</span></button>
+        <button v-if="canPause(session)" class="bar-btn icon-btn wide-only" aria-label="Pause" title="Pause" @click="$emit('pause', session.id)"><NavIcon name="pause" /></button>
+        <button v-if="session.canResume" class="bar-btn icon-btn wide-only" aria-label="Resume" title="Resume" @click="$emit('resume', session.id)"><NavIcon name="play" /></button>
+        <button class="bar-btn icon-btn wide-only" aria-label="Share" title="Share" :aria-expanded="shareOpen ? 'true' : 'false'" data-share-toggle
+          @click="shareOpen = !shareOpen; localOpen = false"><NavIcon name="share" /></button>
       </template>
       <SessionMenu v-if="problemCount" ref="problemsMenu" class="problems" placement="up" data-session-problems @open-change="open => open || secretNote?.disarm()"
         :label="`${problemCount} session problem${problemCount === 1 ? '' : 's'}`">
@@ -1123,7 +1160,7 @@ function interruptWorkspaceAgent() {
         <div v-if="handoverProblem" class="menu-info" data-handover-failed>
           <strong>Context handover delayed</strong>
           The new conversation has not received the handover<template v-if="handoverProblem.next">, but {{ handoverProblem.next }}</template>.
-          <button v-if="!isChat" type="button" class="menu-item" data-menu-closes @click="selectTab('agent')">Check agent terminal</button>
+          <button v-if="!isChat" type="button" class="menu-item" data-menu-closes @click="show('agent')">Check agent terminal</button>
         </div>
       </SessionMenu>
       <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention">
@@ -1150,7 +1187,7 @@ function interruptWorkspaceAgent() {
           <span v-else-if="session.sharedBy" class="menu-meta shared" data-shared-info>shared by {{ session.sharedBy }}</span>
           <!-- What the toolbar's label said (#712): this conversation is recovered from the terminal,
                not the CLI's own record. The usual case needs no line. -->
-          <span v-if="modern && !isChat && conversation?.source && conversation.source !== 'native'" class="menu-meta" data-menu-conversation-source>Conversation from terminal history</span>
+          <span v-if="!isChat && conversation?.source && conversation.source !== 'native'" class="menu-meta" data-menu-conversation-source>Conversation from terminal history</span>
           <!-- Read-only (#684): the grants are changed in Edit session, where each row shows the same. -->
           <details v-if="effectiveSecrets.length" class="menu-secrets" data-session-secrets>
             <summary>Secrets ({{ effectiveSecrets.length }})</summary>
@@ -1158,8 +1195,8 @@ function interruptWorkspaceAgent() {
           </details>
         </div>
         <!-- First when the bar has no room for find's own button (#712). -->
-        <button v-if="modern && !isChat && barCompact" type="button" class="menu-item" data-find-menu
-          @click="sessionMenu.close({ refocus: true }); timeline?.openFind()"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none"
+        <button v-if="!isChat && barCompact" type="button" class="menu-item" data-find-menu
+          @click="sessionMenu.close({ refocus: true }); find()"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>Find in conversation</button>
         <!-- Where the bar is too narrow to hold them, the session's own actions are in here rather
              than pushing the bar onto a second line; CSS displays one of each pair. -->
@@ -1181,16 +1218,8 @@ function interruptWorkspaceAgent() {
         </div>
         <button v-if="capabilities.canManage && !sharedToken" type="button" class="menu-item" data-menu-closes data-provider-switch-open
           @click="providerSwitch?.toggle()">{{ replacementPending ? 'Provider replacement…' : 'Switch provider…' }}</button>
-        <button type="button" class="menu-item narrow-only" data-menu-closes data-open-files @click="workspace?.openFiles()">Files</button>
-        <button v-if="browserRunning" type="button" class="menu-item narrow-only" data-menu-closes data-open-browser @click="workspace?.openBrowser()">Browser</button>
-        <!-- The agent terminal or the shell under the conversation. Their toggles stood in the toolbar
-             above it until #712; the bar's view switch shows either full height, this keeps the split. -->
-        <template v-if="modern">
-          <button v-if="!isChat" type="button" class="menu-item" :class="{ on: terminalOpened && drawerKind === 'agent' }" data-drawer-agent
-            :aria-pressed="terminalOpened && drawerKind === 'agent' ? 'true' : 'false'" @click="drawerFromMenu('agent', $event)">⌘ Terminal below conversation</button>
-          <button v-if="isLive && capabilities.canShell" type="button" class="menu-item" :class="{ on: terminalOpened && drawerKind === 'shell' }" data-drawer-shell
-            :aria-pressed="terminalOpened && drawerKind === 'shell' ? 'true' : 'false'" @click="drawerFromMenu('shell', $event)">›_ Shell below conversation</button>
-        </template>
+        <button v-if="!hasRepo" type="button" class="menu-item" data-menu-closes data-open-changes @click="pressPane('changes', $event)">Changes</button>
+        <button v-if="canAskForPullRequest" type="button" class="menu-item below-wide" data-menu-closes data-menu-pull-request :disabled="askingForPullRequest" @click="askForPullRequest">Ask for a pull request</button>
         <div v-if="controlsAt === 'toolbar' && barCompact && (showModelSwitch || showAutoApprove)" class="menu-controls" data-menu-session-controls>
           <SessionModelSwitch v-if="showModelSwitch" placement="inline" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
           <!-- The account the session runs on, as in the bar; the switch below it exists only for a
@@ -1212,6 +1241,8 @@ function interruptWorkspaceAgent() {
           <button v-if="capabilities.canManage && !sharedToken" type="button" class="menu-item" data-menu-closes :disabled="runtimeUpdating" @click="updateRuntime">Update now</button>
         </div>
       </SessionMenu>
+      <button v-if="canAskForPullRequest" type="button" class="bar-btn primary wide-bar" data-ask-pull-request :disabled="askingForPullRequest"
+        title="Sends the agent a message; it opens the pull request with your git access" @click="askForPullRequest">Ask for a pull request</button>
       <ProviderSwitch v-if="capabilities.canManage && !sharedToken" ref="providerSwitch" :trigger="false" :session="session"
         @updated="emit('runtime-updated')" @pending="providerPending = $event" />
       <div v-if="localOpen" ref="localPop" class="share-pop" role="dialog" aria-label="Continue locally" data-continue-locally-pop
@@ -1228,15 +1259,17 @@ function interruptWorkspaceAgent() {
   </div>
 </template>
 <style scoped>
-.term-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding-bottom: var(--keyboard-inset, 0px); background: var(--term-bg); container-type: inline-size; container-name: session-view; }
+.term-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding-bottom: var(--keyboard-inset, 0px); background: var(--sidebar); container-type: inline-size; container-name: session-view; }
 /* One row at every width (#551): the controls that do not fit go into the "⋯" menu, not onto a
    second line, so the conversation above keeps a fixed bottom edge. The container query (at the
    end of the sheet) sizes the controls by the view's own width, which the sidebar changes
    without the viewport changing. At the bottom since #648; the phone's home indicator gets its
    inset below it. */
-.session-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 12px calc(5px + max(0px, env(safe-area-inset-bottom, 0px) - var(--keyboard-inset, 0px))); border-top: 1px solid var(--border); background: var(--bg); position: relative; flex-wrap: nowrap; min-width: 0; }
+.session-bar { flex: none; display: flex; align-items: center; gap: 2px; padding: 7px 14px calc(7px + max(0px, env(safe-area-inset-bottom, 0px) - var(--keyboard-inset, 0px))); background: var(--sidebar); position: relative; flex-wrap: nowrap; min-width: 0; }
 .session-bar > * { flex-shrink: 0; }
 .bar-gap { flex: 1 1 0; min-width: 0; }
+/* The conversation is a sheet on the sidebar's ground, rounded where the two meet. */
+.term-wrap > :deep(.workspace-shell) { overflow: hidden; border-radius: 0 0 0 20px; background: var(--bg); }
 .conn { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .conn.pending { color: var(--warn); }
 .conn.down { color: var(--danger); }
@@ -1250,8 +1283,7 @@ function interruptWorkspaceAgent() {
 /* The provider switch is only the anchor of its panel here; as a box it took a slot (and a gap) in
    a row that has none to spare on a phone. */
 .session-bar > :deep(.provider-switch.bare) { display: contents; }
-.bar-status { display: none; font-size: 12px; font-weight: 700; white-space: nowrap; }
-.bar-status.sep { color: var(--muted-3); font-weight: 400; }
+.bar-status { display: none; color: var(--muted); font-size: 14px; white-space: nowrap; }
 .share-attrib { color: var(--muted-2); font-size: 12px; white-space: nowrap; }
 .term-keys { display: none; flex: none; align-items: center; gap: 6px; padding: 4px 12px; border-top: 1px solid var(--border); background: var(--bg); overflow-x: auto; }
 /* A key is as wide as its label: with min-width set, a flex item may otherwise shrink under its text
@@ -1262,18 +1294,15 @@ function interruptWorkspaceAgent() {
 /* The composer's icon button, reused for Attach, takes its size from the place it sits in: with a
    pointer the bar's 26 px, like its other buttons and the composer's controls (#665). Its hit
    area is the drawn square: the rounded corners are not hit-tested as part of the button. */
-.session-bar, .term-keys { --composer-target: 26px; }
-:is([data-terminal-attach], [data-terminal-attach-narrow]) { position: relative; }
-:is([data-terminal-attach], [data-terminal-attach-narrow])::before { content: ''; position: absolute; inset: min(-1px, calc((var(--composer-target) - var(--composer-hit)) / 2 - 1px)) -1px; }
+.session-bar { --composer-target: 40px; }
+.term-keys, .terminal-tabs { --composer-target: 40px; --composer-hit: 24px; }
 /* The title gives way first, down to a floor: a zero min-width let the flex row squeeze the
    session name to its first letter. */
-.bar-title { display: none; align-items: center; gap: 7px; min-width: 48px; flex: 0 100 auto; overflow: hidden; }
-.bar-title.shown { display: flex; }
-.title { min-width: 0; font-family: var(--display); font-size: 14px; font-weight: 700; color: var(--strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-title { display: flex; align-items: center; gap: 10px; min-width: 48px; max-width: 34%; flex: 0 100 auto; overflow: hidden; }
+.title { min-width: 0; font-family: var(--display); font-size: 17px; font-weight: 500; color: var(--strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-input { display: none; }
-.pane-toggle[aria-pressed='true'] { background: var(--border-2); color: var(--strong); }
 /* Pointer targets are at least 24 px high (WCAG 2.2 target size, minimum). */
-.tabs button, .bar-btn { min-height: 26px; }
+.tabs button, .bar-btn { min-height: 40px; }
 .menu-item.narrow-only { display: none; }
 /* The model, account and auto approve of a Workspace without a composer, in ⋯ where the bar has no
    room (#712). */
@@ -1297,7 +1326,7 @@ function interruptWorkspaceAgent() {
 .menu-meta { overflow-wrap: anywhere; }
 .menu-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: none; border-radius: 8px; background: none; color: var(--text); font-size: 12px; text-align: left; white-space: nowrap; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--panel-2); }
-.menu-item.on { background: var(--border-2); color: var(--strong); }
+.menu-item.on { background: var(--soft); color: var(--strong); }
 /* A long model name in the bar is cut, not given the row (#712). */
 .session-bar > :deep(.model-switch) .chip { max-width: 220px; }
 .menu-controls > [data-session-account] { display: inline-flex; align-items: center; max-width: 100%; }
@@ -1315,13 +1344,23 @@ function interruptWorkspaceAgent() {
 .expires.soon { color: var(--warn); }
 .shared { color: var(--accent); }
 .converted { color: var(--faint); }
-.tabs { display: flex; gap: 2px; background: var(--panel); border: 1px solid var(--border-2); border-radius: var(--radius); padding: 2px; }
-.tabs button { font-size: 12px; font-weight: 700; padding: 4px 12px; border-radius: 8px; border: none; background: none; color: var(--muted-3); }
-.tabs button:hover { color: var(--text); background: none; }
-.tabs button.on { background: var(--border-2); color: var(--strong); }
-.bar-btn { font-size: 12px; padding: 5px 12px; border-radius: 9px; white-space: nowrap; }
+.tabs { display: flex; gap: 2px; }
+.tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--text); font-size: 15px; font-weight: 600; }
+.tabs button:hover { background: var(--hover); }
+.tabs button.on { background: var(--soft); }
+.bar-btn { padding: 0 14px; border-radius: 10px; font-size: 15px; font-weight: 600; white-space: nowrap; }
+.session-bar .icon-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; padding: 0; border-color: transparent; background: none; color: var(--text); }
+.session-bar .icon-btn:is(:hover, [aria-expanded='true']) { background: var(--soft); }
+.session-bar :deep(.menu-btn) { min-width: 40px; min-height: 40px; border-color: transparent; border-radius: 10px; background: none; }
+.session-bar :deep(.menu-btn):is(:hover, [aria-expanded='true']) { background: var(--soft); }
+/* The words fit from 1100 px on; below that the same action is in ⋯. */
+.wide-bar { display: none; margin-left: 6px; }
+.tabs button { position: relative; }
+.tab-mark { display: none; position: absolute; top: 1px; right: 2px; width: 17px; height: 17px; box-sizing: border-box; border: 2px solid var(--on-ask-strong); border-radius: 50%; background: var(--ask-strong); color: var(--on-ask-strong); font: 800 11px/13px var(--ui); text-align: center; }
+/* The dark ring and the sign carry it: the orange alone is 2:1 on the light bar. */
 .acct-note { color: var(--accent-2); background: var(--info-surface); border-bottom: 1px solid var(--info-line); }
-.readonly { font-size: 12px; }
+.readonly { margin-left: 10px; font-size: 12px; }
+.readonly-mark { display: none; }
 /* The same height as the bar's buttons, so the row lines up and the chip clears 24 px (#654). */
 .session-bar :deep(.auto-approve .badge) { min-height: 26px; box-sizing: border-box; }
 .status { color: var(--muted-3); font: 11px var(--mono); }
@@ -1390,32 +1429,28 @@ function interruptWorkspaceAgent() {
 .msg-expand { margin-left: auto; padding: 0; font-size: 11px; color: var(--accent); }
 .messages-empty { padding: 14px 20px; color: var(--muted); font-size: 12px; }
 .msg-body { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.watching { flex: none; margin: 0; padding: 10px 24px 12px; color: var(--muted); font-size: 15px; }
+.terminal-stack .said-below { position: absolute; padding: 0; border: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .session-input-state { flex: none; min-width: 0; }
-.terminal-stack { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.terminal-host { flex: 1; display: flex; min-width: 0; min-height: 0; }
-.chat-drawer-slot { display: contents; }
-.drawer-header { --composer-target: var(--composer-hit); display: flex; flex: none; align-items: center; justify-content: space-between;
-  padding-inline: 12px 4px; background: var(--panel); color: var(--muted); font-size: 12px; }
-.drawer-header button:focus-visible { outline-offset: -2px; }
-.terminal-host.terminal-drawer { flex-direction: column; flex: 0 0 32%; min-height: 140px; border-block: 1px solid var(--border); }
-/* A CLI fits its dialog into the rows it has, scrolling its list down to the highlighted entry;
-   the drawer grows while one is open so the whole menu is drawn, for the buttons and the person. */
-.terminal-host.terminal-drawer.menu-open { flex-basis: 50%; min-height: 300px; }
-.modern-workspace { background: var(--bg); }
-.drawer-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 6px 16px; border-top: 1px solid var(--border); background: var(--bg); }
-.drawer-toolbar button { border: 0; background: transparent; color: var(--muted-2); font-size: 11px; padding: 5px 8px; }
-.drawer-toolbar button[aria-expanded=true] { color: var(--strong); background: var(--panel-2); }
-.shell-toggle { flex: none; padding: 0 8px; color: var(--muted-2); font-size: 11px; white-space: nowrap; }
-.shell-toggle[aria-expanded=true] { color: var(--strong); background: var(--panel-2); }
+.terminal-stack { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; container: chat / inline-size; }
+.terminal-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); }
+.terminal-tabs { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px; }
+.terminal-tabs > button[data-terminal-tab] { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--text); font-size: 15px; font-weight: 600; }
+.terminal-tabs > button[data-terminal-tab]:hover { background: var(--hover); }
+.terminal-tabs > button[aria-pressed='true'] { background: var(--soft); }
+.terminal-note { padding-inline: 10px; color: var(--muted); font-size: 15px; }
+.drawer-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 6px 16px; background: var(--bg); }
 @media(max-width: 640px) { .perm-actions { flex-wrap: wrap; } }
 /* The app's sidebar is hidden on a phone (App.vue, same breakpoint), so the bar brings back the
    way to it and says which session this is. */
 @media (max-width: 760px) {
   .nav-toggle { display: inline-flex; }
   .bar-title:not(.link) { display: none; }
+  /* The icons alone: four words and the title do not share a phone's row. */
+  .tab-text { display: none; }
   /* The ☰ button shows a lost connection in place of its status dot; the live region stays. */
   .nav-toggle ~ .conn { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .bar-title.link { display: flex; min-width: 25%; }
+  .bar-title.link { min-width: 25%; }
 }
 /* A touch screen has no keyboard of its own for these. */
 @media (pointer: coarse) { .term-keys { display: flex; } }
@@ -1426,15 +1461,16 @@ function interruptWorkspaceAgent() {
    composer above apart. */
 @media (pointer: coarse) {
   .session-bar, .term-keys { --composer-target: 32px; }
+  .terminal-tabs { --composer-target: 44px; --composer-hit: 44px; }
+  .terminal-tabs > button[data-terminal-tab] { min-height: 44px; }
   /* The popover scrolls, so reserve the full hit area inside each row. */
   .menu-item, .problems :deep(.menu-item) { min-height: var(--composer-hit); }
   .menu-secrets summary { min-height: var(--composer-hit); line-height: var(--composer-hit); }
   .session-bar { padding-top: 7px; }
   .term-keys { padding-block: 7px; padding-inline: 8px; gap: 4px; }
-  .nav-toggle, .tabs button, .bar-btn, .term-key, .session-bar :deep(.menu-btn), .session-bar :deep(.auto-approve .badge), .term-keys :deep(.auto-approve .badge),
-  [data-terminal-attach], [data-terminal-attach-narrow] {
+  .nav-toggle, .tabs button, .bar-btn, .term-key, .session-bar :deep(.menu-btn), .session-bar :deep(.auto-approve .badge), .term-keys :deep(.auto-approve .badge) {
     position: relative; height: auto; min-height: var(--composer-target); min-width: var(--composer-hit); box-sizing: border-box; }
-  :is(.nav-toggle, .tabs button, .bar-btn, .term-key, [data-terminal-attach], [data-terminal-attach-narrow])::before,
+  :is(.nav-toggle, .tabs button, .bar-btn, .term-key)::before,
   .session-bar :deep(.menu-btn::before), .session-bar :deep(.auto-approve .badge::before), .term-keys :deep(.auto-approve .badge::before) {
     content: ''; position: absolute; inset: calc((var(--composer-target) - var(--composer-hit)) / 2 - 1px) -1px; }
   .session-bar :deep(.auto-approve .badge), .term-keys :deep(.auto-approve .badge) { justify-content: center; }
@@ -1450,6 +1486,8 @@ function interruptWorkspaceAgent() {
   /* In ⋯ the panel scrolls: the rows reserve the whole touch height, as the menu items do. */
   .menu-controls :deep(:is(.chip, .badge, button, input, select)), .menu-controls > [data-session-account] { min-height: var(--composer-hit); box-sizing: border-box; }
 }
+/* Allow and Deny are the most consequential taps here: full targets, not the bar's reach. */
+@media (pointer: coarse) { .perm .bar-btn { min-height: 44px; } }
 @media (max-width: 760px) and (pointer: coarse), (max-width: 520px) {
   .share-pop :deep(:is(button, input, select)), .share-head .ghost { min-height: 44px; min-width: 44px; }
   .tabs { align-items: stretch; }
@@ -1458,17 +1496,32 @@ function interruptWorkspaceAgent() {
 @container session-view (max-width: 760px) {
   .conn-text { display: none; }
 }
-@container session-view (max-width: 860px) {
-  .btn-text { display: none; }
-  .icon-btn { padding: 5px 10px; }
+@container session-view (max-width: 899px) {
+  /* A pane covers the chat here (SessionWorkspace), so the terminal's key row carries auto approve,
+     mouse or finger, and the Chat button says when an answer is waiting behind the pane. */
+  .term-keys { display: flex; }
+  .term-wrap .narrow-only-inline { display: inline-flex; align-items: center; justify-content: center; }
+  .tab-mark { display: block; }
+  .tab-text { display: none; }
+  .tabs button { min-width: 44px; padding: 0; }
 }
 @container session-view (max-width: 720px) {
-  .session-bar { gap: 6px; padding-inline: 8px; }
-  .readonly { font-size: 11px; }
-  .icon-btn { padding: 5px 9px; }
-  .tabs button { padding: 4px 6px; font-size: 11px; }
-  /* One approval row cannot hold its question and four buttons here: the buttons take a line. */
+  .session-bar { padding-inline: 8px; }
+}
+/* One approval row cannot hold its question and four buttons in a narrow chat: the buttons take a
+   line of their own. By the chat's width, not the view's: beside a pane the row said "The agent
+   wants to use" with the tool and the command cut off, next to Allow (#783). */
+@container chat (max-width: 760px) {
+  .terminal-stack :deep(.workspace-composer) { padding-inline: 12px; }
   .perm.approval { flex-wrap: wrap; }
+  .perm.approval .perm-text { flex: 1 1 calc(100% - 24px); flex-wrap: wrap; }
+  .perm.approval strong { white-space: normal; overflow-wrap: anywhere; }
+  .perm.approval :is(.perm-actions, .confirm-actions) { flex-wrap: wrap; }
+}
+@container chat (max-width: 420px) {
+  /* Four answers in one row on a phone, as before. */
+  .perm.approval .perm-actions { gap: 5px; }
+  .perm.approval .perm-actions .bar-btn { padding-inline: 9px; font-size: 13px; }
 }
 /* Pause, Resume and Share go into the menu here; with them the owner's bar fits a 390 px phone in
    one row. Anything that still does not fit wraps instead of scrolling the page sideways, and the
@@ -1476,14 +1529,18 @@ function interruptWorkspaceAgent() {
 @container session-view (max-width: 520px) {
   .wide-only { display: none; }
   .menu-item.narrow-only { display: flex; }
-  .session-bar { flex-wrap: wrap; row-gap: 6px; gap: 4px; }
-  /* The title keeps a floor of about a fifth of the row (council S1): below it the name read "R…". */
-  .bar-title, .nav-toggle { flex: 1 1 0; min-width: 30%; }
-  .tabs button { padding-inline: 4px; }
-  /* Leave room for the warning without wrapping the controls onto a second row. */
-  .session-bar:has(.problems) .bar-gap { display: none; }
+  .session-bar { flex-wrap: wrap; row-gap: 6px; column-gap: 0; }
+  /* The title keeps a floor of about a fifth of the row (council S1): below it the name read "R…".
+     Five views of 44 px and ⋯ leave it no more. */
+  .bar-title, .nav-toggle { flex: 1 1 0; min-width: 20%; }
+  .tabs { gap: 0; }
+  /* All the room there is goes to the session's name. */
+  .session-bar .bar-gap { display: none; }
   .session-bar:has(.problems) :is(.nav-toggle, .bar-title) { min-width: 44px; }
-  .readonly { padding: 3px 7px; }
+  /* A lock instead of the words: with them the bar took a second row for a Viewer on a phone. */
+  .readonly { margin: 0; padding: 0 5px; border: 0; background: none; }
+  .readonly-mark { display: block; }
+  .readonly-text { display: none; }
   /* Auto approve and Attach move from the bar into the terminal's key row, which keeps the bar in
      one row (council S2). */
   .term-keys { display: flex; }
@@ -1498,12 +1555,13 @@ function interruptWorkspaceAgent() {
   @container session-view (480px <= width <= 520px) {
     .session-bar .bar-btn.wide-only { display: inline-flex; align-items: center; justify-content: center; }
     .menu-item.narrow-only { display: none; }
-    .session-bar:has(.problems) .bar-gap { display: block; }
+    .session-bar .bar-gap { display: block; }
   }
 }
 /* Wide enough to say which session the bar acts on and in what state, sidebar or not (council S1). */
 @container session-view (min-width: 1100px) {
-  .bar-title { display: flex; }
   .bar-status { display: inline; }
+  .wide-bar { display: inline-flex; align-items: center; }
+  .below-wide { display: none; }
 }
 </style>

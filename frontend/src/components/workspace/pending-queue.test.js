@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, onMounted } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { SessionWorkspaceStub } from './session-workspace-stub.js'
 import TerminalView from '../TerminalView.vue'
 import { workspaceDrafts, workspaceSent } from '../../lib/session-drafts.js'
 
@@ -20,7 +21,7 @@ function view() {
   const wrapper = mount(TerminalView, {
     props: { session, initialUi: 'workspace' },
     global: { stubs: {
-      SessionWorkspace: { template: '<div><slot /></div>' }, ShareSessionDialog: true,
+      SessionWorkspace: SessionWorkspaceStub, ShareSessionDialog: true,
       TerminalPane: defineComponent({
         emits: ['status'],
         setup(_props, { emit, expose }) {

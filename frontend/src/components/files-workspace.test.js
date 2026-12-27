@@ -46,7 +46,7 @@ describe('files workspace', () => {
       global: { stubs: { BrowserPane: true, FilePreview: true } }
     })
     await flushPromises()
-    expect(wrapper.get('[data-workspace-tab="files"]').element.parentElement.classList).toContain('active')
+    expect(wrapper.get('[data-session-split]').attributes('data-pane')).toBe('files')
     expect(wrapper.get('[data-file="f1"]').classes()).toContain('active')
   })
 
@@ -57,7 +57,8 @@ describe('files workspace', () => {
     })
     const wrapper = mountPane()
     await flushPromises()
-    await wrapper.get('[data-files-close]').trigger('click')
+    await wrapper.vm.show('chat')
+    await flushPromises()
     await wrapper.setProps({ session: { id: 's2' } })
     await flushPromises()
     expect(wrapper.find('[data-files-pane]').exists()).toBe(true)
@@ -89,7 +90,8 @@ describe('files workspace', () => {
     await flushPromises()
     expect(mocks.complete).toHaveBeenCalledWith('s1', 'f-new')
 
-    await wrapper.get('[data-files-close]').trigger('click')
+    await wrapper.vm.show('chat')
+    await flushPromises()
     await flushPromises()
     expect(wrapper.find('[data-files-pane]').exists()).toBe(false)
     expect(mocks.remove).not.toHaveBeenCalled()
@@ -135,18 +137,20 @@ describe('files workspace', () => {
     expect(mocks.dismiss).toHaveBeenCalledWith('s1', null)
   })
 
-  // Issue #110: with the browser open, closing Files used to leave its tab behind, so the pane
-  // looked closed only until the next click.
-  it('closes Files next to a running browser and leaves the browser open', async () => {
+  it('closes to the chat with a running browser, which stays one click away', async () => {
     const wrapper = mount(SessionWorkspace, {
       props: { session: { id: 's1', browser: { phase: 'Running' } }, canWrite: true },
       slots: { default: '<div data-terminal>terminal</div>' },
       global: { stubs: { BrowserPane: true, FilePreview: true } }
     })
     await flushPromises()
-    await wrapper.get('[data-files-close]').trigger('click')
-    expect(wrapper.find('[data-workspace-tab="files"]').exists()).toBe(false)
-    expect(wrapper.get('[data-workspace-tab="browser"]').element.parentElement.classList).toContain('active')
+    await wrapper.vm.show('chat')
+    await flushPromises()
+    expect(wrapper.find('[data-files-pane]').exists()).toBe(false)
+    expect(wrapper.get('[data-session-split]').attributes('data-pane')).toBe('chat')
+    wrapper.vm.show('browser')
+    await flushPromises()
+    expect(wrapper.get('[data-session-split]').attributes('data-pane')).toBe('browser')
     expect(mocks.dismiss).not.toHaveBeenCalled()
   })
 

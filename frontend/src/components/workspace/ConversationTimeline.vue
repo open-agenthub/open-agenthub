@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { renderMarkdown } from '../../lib/markdown.js'
 import { renderMermaidBlocks } from '../../lib/mermaid.js'
 import { fullMessageTime, isoMessageTime, shortMessageTime } from '../../lib/message-time.js'
+import { groupWork } from '../../lib/work-steps.js'
 import WorkLog from './WorkLog.vue'
 import MessageActions from './MessageActions.vue'
 import ConversationImage from './ConversationImage.vue'
@@ -20,8 +21,10 @@ const props = defineProps({ sessionId: String, sharedToken: String, items: { typ
   hasEarlier: Boolean, startIndex: { type: Number, default: 0 }, pending: { type: Array, default: () => [] },
   // Approvals decided in this view (#579), { key, text, at }: one line each after the conversation,
   // where the full prompt with its buttons stood until it was answered.
-  decided: { type: Array, default: () => [] } })
-defineEmits(['quote', 'retry', 'dismiss-pending', 'send-pending', 'load-earlier'])
+  decided: { type: Array, default: () => [] },
+  // The agent's own step list ({ done, total, current }), when it keeps one (#783).
+  steps: { type: Object, default: null } })
+const emit = defineEmits(['find-covered', 'quote', 'retry', 'dismiss-pending', 'send-pending', 'load-earlier'])
 const scroller = ref(null)
 const query = ref('')
 const following = ref(true)
@@ -32,7 +35,7 @@ function earlier() {
   earlierTop = scroller.value?.scrollTop ?? 0
   following.value = false
 }
-const visible = computed(() => props.items.map((item, index) => ({ ...item, index: props.startIndex + index })))
+const visible = computed(() => groupWork(props.items.map((item, index) => ({ ...item, index: props.startIndex + index }))))
 function onScroll() {
   const el = scroller.value
   following.value = el.scrollHeight - el.scrollTop - el.clientHeight < 48
@@ -151,7 +154,8 @@ function collect({ keep = false } = {}) {
 // conversation's bottom edge is reduced by the find row floating over it.
 function reveal(range, target) {
   const root = scroller.value
-  if (target?.tagName === 'DETAILS') target.open = true
+  // A step sits inside its folded group: both open.
+  for (let el = target; el && el !== root; el = el.parentElement) if (el.tagName === 'DETAILS') el.open = true
   if (typeof range?.getBoundingClientRect !== 'function') { target?.scrollIntoView?.({ block: 'center' }); return }
   const row = root.parentElement?.querySelector('[data-conversation-find]')
   for (let el = range.startContainer.parentElement; el; el = el.parentElement) {
@@ -186,15 +190,17 @@ const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator
 function onWindowKey(event) {
   if (event.key !== 'f' && event.key !== 'F') return
   if (event.altKey || event.shiftKey || !(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return
-  if (!scroller.value?.getClientRects().length) return
-  if (event.target?.closest?.('.xterm, [role="dialog"]')) return
+  if (event.target?.closest?.('.xterm, [role="dialog"], [data-browser-canvas]')) return
   if (findOpen.value && event.target === findInput.value) return
   event.preventDefault()
-  void openFind()
+  // Behind a pane that covers the chat, a field cannot take the focus: the parent shows the chat first.
+  if (onScreen()) void openFind()
+  else emit('find-covered')
 }
 onMounted(() => window.addEventListener('keydown', onWindowKey))
 onBeforeUnmount(() => { window.removeEventListener('keydown', onWindowKey); clearHighlights() })
-defineExpose({ openFind, closeFind, toggleFind, findOpen })
+function onScreen() { return Boolean(scroller.value?.getClientRects().length) }
+defineExpose({ openFind, closeFind, toggleFind, findOpen, onScreen })
 
 watch([() => props.items, () => props.pending, () => props.decided], async () => {
   await nextTick()
@@ -235,9 +241,13 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
           <!-- Something the CLI did on its own, such as a model switch: a line of the record, not a turn. -->
           <p v-else-if="item.role === 'note'" :data-find-index="item.index" :class="{ 'find-current': findOpen && item.index === currentIndex }" class="conversation-note" data-conversation-note>{{ item.text }}<time v-if="item.at" class="message-time"
             :datetime="isoMessageTime(item.at)" :title="fullMessageTime(item.at)">{{ shortMessageTime(item.at) }}</time></p>
-          <WorkLog v-else-if="item.role === 'tool' || item.role === 'result'" :data-find-index="item.index" :class="{ 'find-current': findOpen && item.index === currentIndex }" :label="item.label" :state="item.role === 'result' ? 'output' : ''">
-            <pre>{{ item.text }}</pre>
-          </WorkLog>
+          <!-- What the agent did between two messages is one line (#783); each call opens inside it. -->
+          <details v-else-if="item.role === 'work'" class="work-group" data-work-group>
+            <summary>{{ item.label }}</summary>
+            <WorkLog v-for="step in item.items" :key="step.index" :data-find-index="step.index" :class="{ 'find-current': findOpen && step.index === currentIndex }" :label="step.label" :state="step.role === 'result' ? 'output' : ''">
+              <pre>{{ step.text }}</pre>
+            </WorkLog>
+          </details>
           <article v-else class="message" :class="['message-' + item.role, { 'find-current': findOpen && item.index === currentIndex }]" :data-workspace-role="item.role"
             :data-find-index="item.index">
             <span class="message-label">{{ item.label }}<time v-if="item.at" class="message-time" :datetime="isoMessageTime(item.at)"
@@ -253,6 +263,11 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
         <p v-for="entry in decided" :key="entry.key" class="conversation-note decided" data-decided-approval
           :data-decision="entry.decision">{{ entry.text }}<time v-if="entry.at" class="message-time"
             :datetime="isoMessageTime(entry.at)" :title="fullMessageTime(entry.at)">{{ shortMessageTime(entry.at) }}</time></p>
+        <!-- Only the agent's own list, never an estimate: no list, no card. -->
+        <div v-if="steps" class="step-card" data-agent-steps>
+          <strong>{{ steps.current || 'Working through its list' }}</strong><span class="step-count">{{ steps.done }} of {{ steps.total }} steps</span>
+          <span class="step-bar" aria-hidden="true"><span :style="{ width: `${steps.done / steps.total * 100}%` }"></span></span>
+        </div>
         <ol v-if="pending.length" class="pending" aria-label="Waiting for the agent" data-pending-messages>
           <li v-for="entry in pending" :key="entry.key" class="message message-pending" :class="'pending-' + entry.kind" data-pending-message :data-pending-kind="entry.kind">
             <span class="message-label">{{ entry.label }} <span class="pending-state">· {{ entry.state }}</span><time v-if="entry.at" class="message-time"
@@ -299,9 +314,18 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
 .conversation-boundary::before, .conversation-boundary::after { content: ""; flex: 1; border-top: 1px solid var(--border-2); }
 .conversation-note { margin: 0; color: var(--muted-3); font-size: 12px; text-align: center; overflow-wrap: anywhere; }
 .conversation-note.decided { text-align: left; font-family: var(--mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.message { min-width: 0; font-size: 14px; line-height: 1.7; padding: 10px 0; }
+.message { min-width: 0; font-size: 16px; line-height: 1.5; padding: 4px 0; }
 .message-label { display: block; margin-bottom: 8px; color: var(--muted-3); font-size: 11px; font-weight: 600; }
-.message-user { align-self: flex-end; max-width: 88%; padding: 14px 18px; border: 1px solid var(--border); background: var(--panel-2); border-radius: 16px; }
+.message-user { align-self: flex-end; max-width: 88%; padding: 12px 17px; background: var(--soft); color: var(--text); border-radius: 18px 18px 4px 18px; }
+.work-group > summary { width: fit-content; min-height: 24px; padding: 2px 6px 2px 0; border-radius: 6px; color: var(--muted); font-size: 15px; line-height: 1.6; cursor: pointer; }
+.work-group > summary:hover { color: var(--strong); }
+.work-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.work-group[open] > summary { margin-bottom: 4px; }
+.step-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 12px; padding: 16px; border-radius: 16px; background: var(--panel-2); font-size: 15px; }
+.step-card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--strong); }
+.step-count { font-weight: 600; font-variant-numeric: tabular-nums; }
+.step-bar { grid-column: 1 / -1; height: 8px; border-radius: 4px; background: var(--soft); overflow: hidden; }
+.step-bar > span { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
 .message-fleet { align-self: flex-start; max-width: 88%; padding: 14px 18px; border: 1px solid var(--border); border-left: 3px solid var(--accent); background: var(--panel-2); border-radius: 16px; }
 .pending { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .message-pending { position: relative; align-self: flex-end; max-width: 88%; padding: 10px 34px 10px 16px; border: 1px dashed var(--border-2); border-radius: 16px; color: var(--muted); font-size: 13px; }
@@ -309,11 +333,12 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
 .message-pending .message-label { margin-bottom: 4px; }
 .pending-state { font-weight: 400; }
 .message-pending pre { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.pending-dismiss { position: absolute; top: 6px; right: 6px; padding: 2px 6px; border: 0; background: transparent; color: var(--muted-3); font-size: 11px; }
+.pending-dismiss { position: absolute; top: 4px; right: 4px; min-width: 28px; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--muted-3); font-size: 11px; }
 .pending-dismiss:hover { color: var(--text); }
-.pending-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0; }
-.pending-actions button { padding: 3px 9px; border-radius: 8px; font-size: 11px; }
-.pending-note { color: var(--muted-3); font-size: 11px; }
+.pending-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; }
+.pending-actions button { min-height: 32px; padding: 0 12px; border-radius: 10px; font-size: 14px; }
+@media (pointer: coarse) { .pending-actions button { min-height: 44px; } .message-pending { padding-right: 50px; } .message-pending .pending-dismiss { top: 0; right: 0; min-width: 44px; min-height: 44px; } }
+.pending-note { color: var(--muted); font-size: 14px; }
 .message-time { margin-left: 8px; font-weight: 400; color: var(--muted-3); cursor: default; }
 .message > pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .message-terminal pre { font: 12px/1.6 var(--mono); }
@@ -345,6 +370,7 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
 /* The newest match, and the last lines, can scroll clear of the row. */
 .finding .timeline { padding-bottom: calc(var(--find-reach) + 16px); }
 @media (pointer: coarse) {
+  .work-group > summary { min-height: 44px; line-height: 40px; }
   .finding { --find-reach: 72px; }
   .conversation-find input { height: var(--composer-hit); }
   .find-btn { min-width: calc(var(--composer-hit) - var(--composer-gap)); }
