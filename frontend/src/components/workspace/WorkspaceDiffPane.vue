@@ -1,5 +1,6 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { diffCount, diffLines } from '../../lib/diff-lines.js'
 import { api, getSharedWorkspaceDiff } from '../../api.js'
 const props = defineProps({ sessionId: { type: String, required: true }, sharedToken: { type: String, default: null }, active: { type: Boolean, default: true } })
 const comparison = ref('base'), result = ref(null), error = ref(''), loading = ref(false)
@@ -26,13 +27,9 @@ onMounted(() => { document.addEventListener('visibilitychange', visibilityChange
 watch(() => [props.sessionId, props.sharedToken, props.active, comparison.value], restart)
 onBeforeUnmount(() => { disposed = true; generation++; clearTimeout(timer); document.removeEventListener('visibilitychange', visibilityChanged) })
 const omission = { binary: 'Binary file', large: 'Large file — patch omitted', limit: 'Response limit — patch omitted', symlink: 'Symbolic link — patch omitted', unavailable: 'File changed or could not be read' }
-function lineClass(line) {
-  if (line.startsWith('+++') || line.startsWith('---')) return 'metadata'
-  if (line.startsWith('+')) return 'addition'
-  if (line.startsWith('-')) return 'deletion'
-  if (line.startsWith('@@')) return 'hunk'
-  return ''
-}
+// Parsed once per answer, not per render: a large diff has thousands of lines.
+const repositories = computed(() => (result.value?.repositories || []).map(repo => ({ ...repo,
+  files: (repo.files || []).map(file => { const rows = file.omitted ? [] : diffLines(file.patch); return { ...file, rows, count: file.omitted ? '' : diffCount(rows) } }) })))
 </script>
 <template>
   <section class="diff-pane" data-workspace-diff aria-label="Code changes">
@@ -44,23 +41,36 @@ function lineClass(line) {
     <template v-if="result">
       <p v-if="result.truncated" role="status">Some changes were omitted because the review limit was reached.</p>
       <p v-if="!result.repositories.length">No repositories found in this session.</p>
-      <section v-for="repo in result.repositories" :key="repo.path">
+      <section v-for="repo in repositories" :key="repo.path">
         <h3>{{ repo.path }} <small v-if="repo.base">{{ repo.base.slice(0, 12) }}</small></h3>
         <p v-if="repo.error">Repository could not be read.</p><p v-else-if="!repo.files.length">No changes.</p>
         <details v-for="file in repo.files" :key="file.path" open>
-          <summary>{{ file.path }}</summary><p v-if="file.omitted">{{ omission[file.omitted] || 'Patch omitted' }}</p>
-          <pre v-else aria-label="Unified diff"><code><span v-for="(line, index) in file.patch.split('\n')" :key="index" :class="lineClass(line)">{{ line }}{{ '\n' }}</span></code></pre>
+          <summary><span class="path">{{ file.path }}</span><span v-if="file.count" class="count">{{ file.count }}</span></summary>
+          <p v-if="file.omitted">{{ omission[file.omitted] || 'Patch omitted' }}</p>
+          <pre v-else tabindex="0" :aria-label="`Changes in ${file.path}`"><code><span v-for="(row, index) in file.rows" :key="index" class="row" :class="row.kind"><span class="number" aria-hidden="true">{{ row.number }}</span><span class="mark">{{ row.mark }}</span>{{ row.text }}{{ '\n' }}</span></code></pre>
         </details>
       </section>
     </template>
   </section>
 </template>
 <style scoped>
-.diff-pane { height: 100%; overflow: auto; color: var(--text); background: var(--bg); font-size: 12px; }
-.diff-toolbar { position: sticky; top: 0; padding: 10px; background: var(--panel); display: flex; flex-wrap: wrap; gap: 8px; }
-select { max-width: 100%; color: inherit; background: var(--panel); }
-p, h3 { margin: 10px; overflow-wrap: anywhere; } small { font-weight: normal; color: var(--muted-3); }
-summary { padding: 8px; cursor: pointer; overflow-wrap: anywhere; border-top: 1px solid var(--border); }
-pre { overflow-x: auto; margin: 0; padding: 8px; font: 11px/1.5 var(--mono); tab-size: 4; }
+.diff-pane { height: 100%; box-sizing: border-box; overflow: auto; color: var(--text); background: var(--bg); font-size: 15px; }
+.diff-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 4px 10px; color: var(--muted); }
+.diff-toolbar label { display: flex; align-items: center; gap: 8px; margin: 0; }
+select { width: auto; max-width: 100%; min-height: 40px; }
+p, h3 { margin: 10px 4px; overflow-wrap: anywhere; } h3 { font-size: 15px; } small { font-weight: normal; color: var(--muted); }
+details { margin-bottom: 12px; overflow: hidden; border-radius: 16px; background: var(--panel-2); }
+summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 48px; box-sizing: border-box; padding: 8px 18px; cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 16px; }
+.path { min-width: 0; overflow-wrap: anywhere; font-weight: 600; } .count { color: var(--muted); }
+details > p { margin: 0 18px 14px; }
+pre { overflow-x: auto; margin: 0; padding: 0 0 12px; font: 14px/1.75 var(--mono); tab-size: 4; }
+/* As wide as the longest line, so a coloured row does not end where the pane did before scrolling. */
+code { display: block; width: max-content; min-width: 100%; font: inherit; }
+.row { display: block; padding-right: 18px; }
+.number { display: inline-block; width: 52px; color: var(--muted); text-align: right; user-select: none; }
+.mark { display: inline-block; width: 30px; text-align: center; }
 .addition { color: var(--diff-add-fg); background: var(--diff-add-bg); } .deletion { color: var(--diff-del-fg); background: var(--diff-del-bg); } .hunk { color: var(--diff-hunk); } .metadata { color: var(--diff-meta); }
+@media (pointer: coarse) { select { min-height: 44px; } }
 </style>

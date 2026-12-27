@@ -390,3 +390,37 @@ Rejected:
 `tests/ConversationFindProof` measures the conversation, composer and bar before and after, opens
 find by mouse, touch and Ctrl+F, and hit-tests its controls, for the owner, a Viewer and a share
 link at 1440 and 390 px in both themes.
+
+## One pane beside the chat (#783)
+
+The redesign replaces the Workspace / Terminal / Shell switch, the companion's own tab strip and
+the drawer under the conversation with one switch in the bar: Chat, Browser, Files, Changes,
+Terminal. The chat is always there on a wide window; one pane opens to its left. A phone shows one
+of them at a time.
+
+- **The layout has one shape.** It used to be two templates, with and without a companion. Opening
+  the first pane rebuilt everything in the slot, and the live terminal connection was closed and
+  opened again. Now panes are shown and hidden around content that stays mounted.
+- **Terminal has two tabs, Agent and Your shell.** "Read along" appears for a Viewer only, because
+  an owner or collaborator does type into the agent's terminal. The drawer below the conversation
+  is gone: the pane shows the same two things at once, with more rows for the CLI's own menus.
+- **Changes is in the bar for a session with a repository** and in ⋯ otherwise, since an agent can
+  clone one by itself. It is mounted only while shown, because it polls the pod.
+- **Chat closes what is open, for this viewer.** Files closed this way stays closed when the agent
+  presents its next file, and the browser picture stops streaming. A popped-out browser window stays.
+  Uploads and the browser connection survive a switch from one pane to another.
+- **A browser the agent starts opens only over the plain chat**, never in place of a pane the person
+  is looking at.
+- **"Ask for a pull request" is a message**, visible in the conversation. No API opens one, so the
+  button does not claim to. It needs a live session, a repository and write access. Streaming (chat
+  mode) sessions do not have it yet.
+- **The browser pane's bar claims no lock**: "You and the agent share this browser", with *Stop the
+  agent* while a turn runs.
+- **Auto approve** sits in the composer, which stays beside the terminal. On a phone the terminal
+  covers the composer, so its key row shows it.
+
+Rejected: *several panes at once.* At 1440 px a third column leaves the chat about 350 px, and the
+bar would need a way to say which of them a press closes.
+
+This replaces what #648, #655, #712 and #726 say about the view switch, Files and Browser toggles
+and the drawer.
