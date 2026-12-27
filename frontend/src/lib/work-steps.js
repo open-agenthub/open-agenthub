@@ -54,18 +54,18 @@ function parsed(text) {
   // A long input is cut by the hub (NativeTranscript.MaxToolChars) and is then no JSON any more.
   try { return JSON.parse(text) } catch { return null }
 }
-function fromList(list, title) {
+function fromList(list) {
   if (!Array.isArray(list) || !list.length || list.some(step => typeof step?.status !== 'string')) return null
-  return list.map(step => ({ title: String(step[title] || ''), status: step.status }))
+  return list.map(step => ({ title: String(step.content || ''), status: step.status }))
 }
 
 // The list the agent keeps for itself, or null: { done, total, current }. Read from Claude Code's
-// TodoWrite and TaskCreate/TaskUpdate and Codex's update_plan. A call counts only once its own result
-// confirms it: Claude Code refuses TodoWrite where the tool is switched off, and counting the call
+// TodoWrite and TaskCreate/TaskUpdate. The pinned Codex (0.180.0) offered no plan tool and answered
+// "unsupported call: update_plan", so there is no confirmed answer to read there. A call counts only
+// once its own result confirms it: Claude Code refuses TodoWrite where the tool is switched off, and counting the call
 // showed "1 of 4 steps" for a list that never existed. Only a list that is known in full and was
 // touched since the person last wrote counts: with the first tasks not loaded "2 of 3" would be a
 // wrong number, and a list left over from an earlier request says nothing about this one.
-const CONFIRMED = { TodoWrite: /^Todos have been modified successfully/, update_plan: /^Plan updated/ }
 export function agentSteps(items) {
   let steps, tasks, updates, asked, whole, fresh
   const forget = () => { steps = null; tasks = new Map(); updates = new Map(); asked = null; whole = true; fresh = false }
@@ -75,8 +75,7 @@ export function agentSteps(items) {
     if (item.role === 'boundary') forget()
     else if (item.role === 'user') fresh = false
     else if (item.role === 'tool') {
-      if (item.tool === 'TodoWrite') asked = { tool: item.tool, list: fromList(parsed(text)?.todos, 'content') }
-      else if (item.tool === 'update_plan') asked = { tool: item.tool, list: fromList(parsed(text)?.plan, 'step') }
+      if (item.tool === 'TodoWrite') asked = { list: fromList(parsed(text)?.todos) }
       else if (item.tool === 'TaskUpdate') {
         const input = parsed(text), id = String(input?.taskId ?? '')
         updates.set(id, [...(updates.get(id) || []), input])
@@ -84,7 +83,7 @@ export function agentSteps(items) {
     } else if (item.role === 'result') {
       const made = /^Task #(\d+) created successfully(?:: (.*))?/.exec(text)
       const updated = /^Updated task #(\d+)/.exec(text)
-      if (asked && CONFIRMED[asked.tool].test(text)) { steps = asked.list; asked = null; fresh = true }
+      if (asked && /^Todos have been modified successfully/.test(text)) { steps = asked.list; asked = null; fresh = true }
       else if (made) {
         if (Number(made[1]) !== tasks.size + 1) whole = false
         tasks.set(made[1], { title: made[2] || '', status: 'pending' })

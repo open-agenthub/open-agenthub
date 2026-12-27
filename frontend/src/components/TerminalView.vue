@@ -1061,7 +1061,7 @@ function interruptWorkspaceAgent() {
         :data-state="connectionText || null"><template v-if="connectionWord"><svg class="conn-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
           fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path v-if="connectionTone === 'down'" d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 4-2.4M19 12.9a10 10 0 0 0-2-1.5M12 20h.01" />
           <path v-else d="M12 3a9 9 0 1 0 9 9" /></svg><span class="conn-text">{{ connectionWord }}</span></template></span>
-      <span v-if="!capabilities.canWrite" class="readonly" :aria-label="sharedToken ? 'Shared session, read-only' : null"><span v-if="sharedToken" class="link-cue" aria-hidden="true">↗ </span>Read-only</span>
+      <span v-if="!capabilities.canWrite" class="readonly"  role="img" :aria-label="sharedToken ? 'Shared session, read-only' : 'Read-only'" title="Read-only"><svg class="readonly-mark" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.500 8h9v7h-9zM6.500 8V5.500a2.500 2.500 0 0 1 5 0V8" /></svg><span class="readonly-text"><span v-if="sharedToken" class="link-cue" aria-hidden="true">↗ </span>Read-only</span></span>
       <!-- Who shared it and as what, where there is room (council S4); the menu has it always. -->
       <!-- Gives way with the compact bar too: at 600 px it pushed ⋯ past the right edge of a share link's bar. -->
       <span v-if="sharedToken && (session.accessRole || session.sharedBy) && !barCompact" class="share-attrib wide-only" data-share-attribution>{{ [session.accessRole, session.sharedBy && `shared by ${session.sharedBy}`].filter(Boolean).join(' · ') }}</span>
@@ -1314,7 +1314,8 @@ function interruptWorkspaceAgent() {
 /* The words fit from 1100 px on; below that the same action is in ⋯. */
 .wide-bar { display: none; margin-left: 6px; }
 .acct-note { color: var(--accent-2); background: var(--info-surface); border-bottom: 1px solid var(--info-line); }
-.readonly { font-size: 12px; }
+.readonly { margin-left: 10px; font-size: 12px; }
+.readonly-mark { display: none; }
 /* The same height as the bar's buttons, so the row lines up and the chip clears 24 px (#654). */
 .session-bar :deep(.auto-approve .badge) { min-height: 26px; box-sizing: border-box; }
 .status { color: var(--muted-3); font: 11px var(--mono); }
@@ -1471,14 +1472,18 @@ function interruptWorkspaceAgent() {
 @container session-view (max-width: 520px) {
   .wide-only { display: none; }
   .menu-item.narrow-only { display: flex; }
-  .session-bar { flex-wrap: wrap; row-gap: 6px; gap: 4px; }
-  /* The title keeps a floor of about a fifth of the row (council S1): below it the name read "R…". */
-  .bar-title, .nav-toggle { flex: 1 1 0; min-width: 30%; }
+  .session-bar { flex-wrap: wrap; row-gap: 6px; column-gap: 0; }
+  /* The title keeps a floor of about a fifth of the row (council S1): below it the name read "R…".
+     Five views of 44 px and ⋯ leave it no more. */
+  .bar-title, .nav-toggle { flex: 1 1 0; min-width: 20%; }
   .tabs { gap: 0; }
-  /* Leave room for the warning without wrapping the controls onto a second row. */
-  .session-bar:has(.problems) .bar-gap { display: none; }
+  /* All the room there is goes to the session's name. */
+  .session-bar .bar-gap { display: none; }
   .session-bar:has(.problems) :is(.nav-toggle, .bar-title) { min-width: 44px; }
-  .readonly { padding: 3px 7px; }
+  /* A lock instead of the words: with them the bar took a second row for a Viewer on a phone. */
+  .readonly { margin: 0; padding: 0 5px; border: 0; background: none; }
+  .readonly-mark { display: block; }
+  .readonly-text { display: none; }
   /* Auto approve and Attach move from the bar into the terminal's key row, which keeps the bar in
      one row (council S2). */
   .term-keys { display: flex; }
@@ -1493,7 +1498,7 @@ function interruptWorkspaceAgent() {
   @container session-view (480px <= width <= 520px) {
     .session-bar .bar-btn.wide-only { display: inline-flex; align-items: center; justify-content: center; }
     .menu-item.narrow-only { display: none; }
-    .session-bar:has(.problems) .bar-gap { display: block; }
+    .session-bar .bar-gap { display: block; }
   }
 }
 /* Wide enough to say which session the bar acts on and in what state, sidebar or not (council S1). */

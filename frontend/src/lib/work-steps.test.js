@@ -40,10 +40,8 @@ describe('agentSteps', () => {
   const list = (...statuses) => statuses.map((status, i) => ({ content: `Step ${i + 1}`, status }))
   const saved = 'Todos have been modified successfully. Ensure that you continue to use the todo list'
   const todo = (...statuses) => [tool('TodoWrite', { todos: list(...statuses) }), result(saved)]
-  it('reads the last full list of Claude Code and Codex', () => {
+  it('reads the last full list', () => {
     expect(agentSteps([user(), ...todo('in_progress', 'pending'), ...todo('completed', 'in_progress')])).toEqual({ done: 1, total: 2, current: 'Step 2' })
-    expect(agentSteps([user(), tool('update_plan', { plan: [{ step: 'Look', status: 'completed' }, { step: 'Fix', status: 'in_progress' }] }), result('Plan updated')]))
-      .toEqual({ done: 1, total: 2, current: 'Fix' })
   })
   // The CLI's own answer where the tool is switched off, seen on the rig.
   it('shows nothing for a list the CLI refused', () => {
@@ -51,6 +49,10 @@ describe('agentSteps', () => {
     expect(agentSteps([user(), tool('TodoWrite', { todos: list('completed', 'in_progress') }), refused])).toBe(null)
     expect(agentSteps([user(), tool('TodoWrite', { todos: list('completed', 'in_progress') })])).toBe(null)
     expect(agentSteps([user(), ...todo('in_progress', 'pending'), tool('TodoWrite', { todos: list('completed', 'completed') }), refused])).toEqual({ done: 0, total: 2, current: 'Step 1' })
+  })
+  // What the pinned Codex answers to its old plan tool.
+  it('shows nothing for a plan Codex refused', () => {
+    expect(agentSteps([user(), tool('update_plan', { plan: [{ step: 'Fix', status: 'in_progress' }] }), result('unsupported call: update_plan')])).toBe(null)
   })
   it('follows tasks created and updated one by one, in the order they were confirmed', () => {
     const made = [user(), tool('TaskCreate'), tool('TaskCreate'), result('Task #1 created successfully: Look'), result('Task #2 created successfully: Fix')]
