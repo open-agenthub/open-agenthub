@@ -74,6 +74,43 @@ if (process.env.SHOTS_ONLY !== '1') {
   const { page, card } = await open(surface === 'inbox' ? 1440 : 390, 'light');
   const field = card.locator('[data-decision-text]');
   const status = async () => (await api('alice', `/api/decisions/${decision.id}`)).status;
+  // Nothing but a deliberate key on an option may answer, and a refused answer keeps focus and text.
+  const posts = [];
+  await page.route('**/api/decisions/*/answer', route => { posts.push(route.request().postData()); return route.fulfill({ status: 503, body: '{}' }); });
+  const active = () => page.evaluate(() => document.activeElement?.dataset?.decisionOption ?? document.activeElement?.type ?? document.activeElement?.tagName);
+  const press = (key, repeat) => page.evaluate(([k, r]) => document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown', { key: k, repeat: r, bubbles: true, cancelable: true })), [key, repeat]);
+  await field.fill('a draft');
+  await card.locator('button[type="submit"]').focus();
+  await page.keyboard.press('1');
+  await sleep(300);
+  check(posts.length === 0 && await field.inputValue() === 'a draft', 'a digit on Send answers nothing and keeps the text', posts.join());
+  posts.length = 0;
+  const option = card.locator('[data-decision-option="1"]');
+  await option.focus();
+  await press('1', true);
+  await sleep(300);
+  check(posts.length === 0, 'a held digit on an option answers nothing', posts.join());
+  posts.length = 0;
+  if (surface === 'inbox') {
+    await page.locator('[data-needs-you]').focus();
+    await press('1', true);
+    await sleep(300);
+    check(posts.length === 0, 'a held digit in the list answers nothing', posts.join());
+    posts.length = 0;
+  }
+  for (const [what, control, focus] of [['option', option, '1'], ['Send', card.locator('button[type="submit"]'), 'submit'], ['field', field, 'textarea']]) {
+    await control.focus();
+    await page.keyboard.press('Enter');
+    await card.locator('[role="alert"]').waitFor();
+    await sleep(300);
+    const now = await active();
+    check(posts.length === 1 && now === focus, `after a refused answer (503) the focus is back on the ${what}`, `focus: ${now}, sent: ${posts.length}`);
+    posts.length = 0;
+  }
+  check(await field.inputValue() === 'a draft', 'and the typed text is still there');
+  await page.unroute('**/api/decisions/*/answer');
+  await field.fill('');
   if (surface === 'inbox') {
     await page.locator('[data-needs-you]').focus();
     while (await card.getAttribute('data-inbox-selected') !== 'true') await page.keyboard.press('j');

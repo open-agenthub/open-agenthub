@@ -19,7 +19,10 @@ const emit = defineEmits(['select', 'changed', 'new'])
 const answered = ref(new Set())
 const items = computed(() => inboxItems({ sessions: props.sessions, ...props.needsYou })
   .filter(item => !answered.value.has(item.key)))
-const selected = ref(0)
+// By key, not by position: a poll can put another request where the selected one was, and the next
+// key press would answer that one.
+const selected = ref('')
+let position = 0
 const answers = new Map()
 const busy = ref('')
 const errors = ref({})
@@ -27,7 +30,17 @@ const now = ref(Date.now())
 const root = ref(null)
 let clock
 
-watch(items, list => { if (selected.value >= list.length) selected.value = Math.max(0, list.length - 1) })
+watch(items, list => {
+  const index = list.findIndex(item => item.key === selected.value)
+  if (index >= 0) position = index
+  // The selected item is gone: its neighbour takes over.
+  else selected.value = list[Math.min(position, list.length - 1)]?.key || ''
+}, { immediate: true })
+
+function select(index) {
+  position = index
+  selected.value = items.value[index]?.key || ''
+}
 
 function done(item) {
   answered.value = new Set([...answered.value, item.key])
@@ -59,16 +72,16 @@ function keepAnswer(key, component) {
 }
 
 function onKey(event) {
-  // Typing an answer must not trigger the shortcuts.
-  if (event.target?.closest?.('input, textarea')) return
-  // Enter on a focused button presses that button; as "open" it left the page instead of answering.
-  if (event.key === 'Enter' && event.target?.closest?.('button')) return
-  const item = items.value[selected.value]
+  // Only with the list itself focused. In a field the keys are text, and on a button they would reach
+  // the selected item, which need not be the one the button belongs to.
+  if (event.target !== root.value) return
+  const item = items.value.find(entry => entry.key === selected.value)
   const action = inboxKey(event, item)
-  if (!action) return
+  // A held key may scroll through the list, but not answer one item after another.
+  if (!action || (event.repeat && !action.move)) return
   event.preventDefault()
   if (action.move) {
-    selected.value = Math.min(items.value.length - 1, Math.max(0, selected.value + action.move))
+    select(Math.min(items.value.length - 1, Math.max(0, position + action.move)))
     nextTick(() => root.value?.querySelector('[data-inbox-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }))
   } else if (action.open) emit('select', item.sessionId)
   else if (action.approval) decideApproval(item, action.approval)
@@ -92,8 +105,8 @@ onBeforeUnmount(() => clearInterval(clock))
     aria-label="Needs you: requests from your agents" @keydown="onKey">
     <template v-if="items.length">
       <div class="head"><span class="dot"></span>NEEDS YOU <span class="count" data-needs-you-count>{{ items.length }}</span></div>
-      <article v-for="(item, index) in items" :key="item.key" class="card" :class="[`card-${item.kind}`, { selected: index === selected }]"
-        :data-inbox-item="item.key" :data-inbox-selected="index === selected" @click="selected = index">
+      <article v-for="(item, index) in items" :key="item.key" class="card" :class="[`card-${item.kind}`, { selected: item.key === selected }]"
+        :data-inbox-item="item.key" :data-inbox-selected="item.key === selected" @click="select(index)">
         <div class="meta">
           <span class="kind" :class="`kind-${item.kind}`">{{ kindLabel[item.kind] }}</span>
           <span v-if="item.urgency === 'high' && item.kind === 'decision'" class="urgent">urgent</span>
@@ -107,7 +120,7 @@ onBeforeUnmount(() => clearInterval(clock))
           <div v-if="item.context" class="context">{{ item.context }}</div>
           <div v-if="item.deadlineAt" class="deadline">{{ deadlineLabel(item.deadlineAt, now) }}</div>
           <DecisionAnswer v-if="item.canAnswer" :ref="component => keepAnswer(item.key, component)" :options="item.options"
-            :allow-text="item.allowText" :busy="busy === item.key" shortcuts @focusin="selected = index"
+            :allow-text="item.allowText" :busy="busy === item.key" shortcuts @focusin="select(index)"
             @answer="body => answerDecision(item, body)" @leave="root?.focus({ preventScroll: true })" />
           <div v-else class="view-only">You can see this request; the owner or a collaborator answers it.</div>
         </template>

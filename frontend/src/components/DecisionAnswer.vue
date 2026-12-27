@@ -8,7 +8,7 @@
 //
 // `answer` carries what the API takes: {option: <index>} or {text}. `leave` is Escape in the field.
 // `focusText()` is exposed for a list whose own "t" shortcut reaches the selected request.
-import { ref } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
 const props = defineProps({
   options: { type: Array, default: () => [] },
@@ -23,6 +23,20 @@ const emit = defineEmits(['answer', 'leave'])
 const MAX_TEXT = 4000
 const text = ref('')
 const field = ref(null)
+const root = ref(null)
+let used = null
+
+// Disabling the controls while an answer is on its way drops the focus to the page. When the answer was
+// refused they come back, and the person goes on where they were instead of tabbing there again.
+watch(() => props.busy, async busy => {
+  if (busy) {
+    used = root.value?.contains(document.activeElement) ? document.activeElement : null
+    return
+  }
+  await nextTick()
+  if (used?.isConnected && document.activeElement === document.body) used.focus({ preventScroll: true })
+  used = null
+})
 
 function send() {
   const answer = text.value.trim()
@@ -44,9 +58,10 @@ function onFieldKey(event) {
   }
 }
 
-// With a button in here focused the keys mean this request, whichever one the list has selected.
+// With an option focused the keys mean this request, whichever one the list has selected. Not on Send:
+// a digit there would answer with an option and lose the text just typed. A held key never answers.
 function onKey(event) {
-  if (event.target === field.value || event.metaKey || event.ctrlKey || event.altKey || props.busy) return
+  if (!event.target.closest('[data-decision-option]') || event.repeat || event.metaKey || event.ctrlKey || event.altKey || props.busy) return
   const n = /^[1-9]$/.test(event.key) ? Number(event.key) : 0
   if (n && n <= props.options.length) emit('answer', { option: n - 1 })
   else if (event.key === 't' && props.allowText) focusText()
@@ -59,7 +74,7 @@ defineExpose({ focusText })
 </script>
 
 <template>
-  <div class="answer-controls" role="group" aria-label="Answer the agent" @keydown="onKey">
+  <div ref="root" class="answer-controls" role="group" aria-label="Answer the agent" @keydown="onKey">
     <button v-for="(option, n) in options" :key="n" type="button" :class="{ primary: n === 0 }" :disabled="busy"
       :data-decision-option="n" @click.stop="emit('answer', { option: n })"><kbd v-if="shortcuts && n < 9">{{ n + 1 }}</kbd>{{ option }}</button>
     <form v-if="allowText" @submit.prevent="send">

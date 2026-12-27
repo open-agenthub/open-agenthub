@@ -159,10 +159,31 @@ describe('NeedsYouInbox', () => {
     expect(mocks.api.answerDecision).toHaveBeenCalledWith('d2', { text: 'Only ask me about\ndeploys' })
   })
 
-  it('keeps Enter on a focused button for that button', async () => {
-    const wrapper = mountInbox({ decisions: [decision()], approvals: [] })
+  it('leaves the keys on a focused button to that button', async () => {
+    const wrapper = mountInbox()
     await wrapper.get('[data-decision-option="1"]').trigger('keydown', { key: 'Enter' })
+    // "a" on a decision's option must not allow the tool call selected above it.
+    await wrapper.get('[data-decision-option="1"]').trigger('keydown', { key: 'a' })
     expect(wrapper.emitted('select')).toBeUndefined()
+    expect(mocks.api.decidePermission).not.toHaveBeenCalled()
+  })
+
+  it('never answers with a held key', async () => {
+    const wrapper = mountInbox({ decisions: [decision(), decision({ id: 'd2' })], approvals: [] })
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '1', repeat: true })
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: 'j', repeat: true })
+    expect(wrapper.get('[data-inbox-item="decision:d2"]').attributes('data-inbox-selected')).toBe('true')
+  })
+
+  it('keeps the selected request when a more urgent one arrives above it', async () => {
+    const wrapper = mountInbox({ decisions: [decision()], approvals: [] })
+    await wrapper.setProps({ needsYou: { decisions: [decision(), decision({ id: 'hot', urgency: 'high' })], approvals: [] } })
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '1' })
+    await flushPromises()
+    expect(mocks.api.answerDecision.mock.calls).toEqual([['d1', { option: 0 }]])
+    // The next item takes its place once it is gone.
+    expect(wrapper.get('[data-inbox-item="question:s3"]').attributes('data-inbox-selected')).toBe('true')
   })
 
   it('shows the calm state when nothing needs the person', () => {
@@ -192,6 +213,15 @@ describe('DecisionAnswer', () => {
     // The list around it saw only the key this request has no use for.
     expect(outer.mock.calls.map(([event]) => event.key)).toEqual(['3'])
     document.body.removeEventListener('keydown', outer)
+  })
+
+  it('ignores a held key, and a digit on Send, which would lose the typed text', async () => {
+    const wrapper = answerWith()
+    await wrapper.get('[data-decision-text]').setValue('my answer')
+    await wrapper.get('button[type="submit"]').trigger('keydown', { key: '1' })
+    await wrapper.get('[data-decision-option="0"]').trigger('keydown', { key: '1', repeat: true })
+    expect(wrapper.emitted('answer')).toBeUndefined()
+    expect(wrapper.get('[data-decision-text]').element.value).toBe('my answer')
   })
 
   it('sends with Enter, breaks the line with Shift+Enter, and never sends blank or while composing', async () => {
