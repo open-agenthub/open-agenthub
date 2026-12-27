@@ -1,6 +1,7 @@
 <script setup>
 // The person's own corner of the shell (#783): profile, usage, the guide, signing out and the
 // version. They stood as separate rows in the sidebar, above the sessions a person opens it for.
+import NavIcon from './NavIcon.vue'
 import SessionMenu from './workspace/SessionMenu.vue'
 import { auth, config } from '../api.js'
 import { REPO_URL, versionLabel } from '../lib/docs.js'
@@ -15,7 +16,7 @@ defineEmits(['profile', 'usage', 'guide'])
 </script>
 <template>
   <SessionMenu class="account" :class="{ compact }" placement="up-start" :label="`Account — ${auth.user}`" data-account-menu>
-    <template #trigger><span class="avatar" aria-hidden="true">{{ initials(auth.user) }}</span><span v-if="!compact" class="name">{{ auth.user }}</span></template>
+    <template #trigger><span class="avatar" aria-hidden="true">{{ initials(auth.user) }}</span><span v-if="!compact" class="name">{{ auth.user }}</span><NavIcon v-if="!compact" class="chevron" name="up" /></template>
     <button type="button" class="item" data-menu-closes data-open-profile @click="$emit('profile')">Profile</button>
     <button type="button" class="item" :class="{ on: page === 'usage' }" data-menu-closes data-nav-usage @click="$emit('usage')">Usage &amp; cost</button>
     <button type="button" class="item" :class="{ on: page === 'guide' }" data-menu-closes data-nav-guide @click="$emit('guide')">Getting started</button>
@@ -31,6 +32,7 @@ defineEmits(['profile', 'usage', 'guide'])
 .account.compact :deep(.menu-btn) { width: 40px; padding: 0; justify-content: center; }
 .avatar { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--avatar); color: var(--text); font-size: 13px; font-weight: 700; }
 .account :deep(.menu-btn:is(:hover, [aria-expanded='true']) .avatar) { background: var(--bg); }
+.chevron { width: 14px; margin-left: auto; color: var(--muted); }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item { min-height: 36px; padding: 6px 12px; border: 0; background: none; color: var(--text); font-size: 14px; font-weight: 500; text-align: left; }
 .item:is(:hover, :focus-visible) { background: var(--panel-2); }

@@ -28,9 +28,10 @@ const panelId = `session-menu-${Math.random().toString(36).slice(2, 10)}`
 const focusable = () => focusableIn(panel.value)
 
 async function toggle() {
-  // The sidebar clips overflow. A menu on its last visible row needs to open back into the list.
+  // The sidebar and the session pages clip overflow. A menu on their last visible row needs to open
+  // back into the list.
   if (!open.value && props.placement === 'sidebar') {
-    const bounds = root.value.closest('.side-sessions')?.getBoundingClientRect()
+    const bounds = root.value.closest('.side-sessions, [data-menu-bounds]')?.getBoundingClientRect()
     const trigger = button.value.getBoundingClientRect()
     opensUp.value = bounds && trigger.top - bounds.top > bounds.bottom - trigger.bottom
   }

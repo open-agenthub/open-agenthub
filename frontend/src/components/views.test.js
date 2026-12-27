@@ -25,9 +25,9 @@ describe('SessionsView', () => {
   it('groups sessions by project with shared and ungrouped buckets', () => {
     const wrapper = mount(SessionsView, { props: { sessions, projects } })
     const names = wrapper.findAll('.group-name').map(n => n.text())
-    expect(names).toContain('CHECKOUT REVAMP')
-    expect(names).toContain('SHARED WITH ME')
-    expect(names).toContain('NO PROJECT')
+    expect(names).toContain('Checkout revamp')
+    expect(names).toContain('Shared with me')
+    expect(names).toContain('No project')
   })
 
   it('filters by display status including Waiting', async () => {
@@ -42,19 +42,54 @@ describe('SessionsView', () => {
     const statusChip = wrapper.findAll('.group-by .chip').find(c => c.text() === 'Status')
     await statusChip.trigger('click')
     const names = wrapper.findAll('.group-name').map(n => n.text())
-    expect(names).toContain('RUNNING')
-    expect(names).toContain('WAITING')
-    expect(names).toContain('PAUSED')
+    expect(names).toContain('Running')
+    expect(names).toContain('Waiting')
+    expect(names).toContain('Paused')
   })
 
   it('emits select and duplicate; hides manage actions on shared sessions', async () => {
     const wrapper = mount(SessionsView, { props: { sessions, projects } })
     await wrapper.findAll('.row')[0].trigger('click')
     expect(wrapper.emitted('select')[0]).toEqual(['s1'])
-    await wrapper.find('[title="Duplicate session"]').trigger('click')
+    await wrapper.find('[data-row-duplicate]').trigger('click')
     expect(wrapper.emitted('duplicate')[0]).toEqual(['s1'])
     const sharedRow = wrapper.findAll('.row').find(r => r.text().includes('From a friend'))
     expect(sharedRow.find('.row-actions').exists()).toBe(false)
+  })
+
+  it('opens every row with a real button, a Viewer\'s too, and selects once per click', async () => {
+    const wrapper = mount(SessionsView, { props: { sessions, projects } })
+    const buttons = wrapper.findAll('[data-session-open]')
+    expect(buttons).toHaveLength(sessions.length)
+    expect(buttons.every(b => b.element.tagName === 'BUTTON' && !b.attributes('tabindex'))).toBe(true)
+    await wrapper.get('[data-session-item="s4"] [data-session-open]').trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['s4']])
+  })
+
+  it('keeps the row menu from opening the session', async () => {
+    const wrapper = mount(SessionsView, { props: { sessions, projects } })
+    await wrapper.get('[data-session-item="s1"] [data-row-menu] button').trigger('click')
+    await wrapper.get('[data-session-item="s1"] [data-row-delete]').trigger('click')
+    expect(wrapper.emitted('remove')).toEqual([['s1']])
+    expect(wrapper.emitted('select')).toBeUndefined()
+  })
+
+  it('names an active search and clears it from the list', async () => {
+    const wrapper = mount(SessionsView, { props: { sessions, projects, query: 'docs' } })
+    expect(wrapper.get('[data-query-clear]').text()).toContain('Search: “docs”')
+    await wrapper.get('[data-query-clear]').trigger('click')
+    expect(wrapper.emitted('clear-query')).toHaveLength(1)
+    await wrapper.setProps({ query: '' })
+    expect(wrapper.find('[data-query-clear]').exists()).toBe(false)
+  })
+
+  it('keeps "New routine" once there are routines', async () => {
+    const routine = { id: 'r', title: 'Monday report', phase: 'Scheduled', mode: 'Scheduled', schedule: '0 7 * * 1', timeZone: 'Etc/UTC', nextRunAt: '2026-01-05T07:00:00Z' }
+    const wrapper = mount(SessionsView, { props: { sessions: [...sessions, routine], projects, routines: true } })
+    expect(wrapper.findAll('[data-session-item]')).toHaveLength(1)
+    expect(wrapper.get('.row-repo').text()).toMatch(/^Next run /)
+    await wrapper.get('[data-new-routine]').trigger('click')
+    expect(wrapper.emitted('new')).toHaveLength(1)
   })
 
   it('applies the search query', () => {

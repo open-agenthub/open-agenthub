@@ -31,10 +31,10 @@ async function run(browser, theme, width) {
     await page.waitForTimeout(250)
     const measured = await page.evaluate(min => {
       const small = // A session's title button is its keyboard stop; the pointer target is the whole row.
-        [...document.querySelectorAll('.side button:not([data-session-pick]), .side a, .rail button, [data-phone-bar] button, [data-session-row]')].filter(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+        [...document.querySelectorAll('.side button:not([data-session-pick]), .side a, .rail button, [data-phone-bar] button, [data-session-row], .sessions-page :is(button, select), .connections button')].filter(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
         .map(el => { const r = el.getBoundingClientRect(); return { el: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) } })
         .filter(r => r.w && (r.w < min || r.h < min))
-      return { sideways: document.scrollingElement.scrollWidth - innerWidth, small, fonts: [...document.fonts].filter(f => f.status === 'error').length, family: [...document.fonts].some(f => f.family.includes('Funnel Sans') && f.status === 'loaded') }
+      return { sideways: document.scrollingElement.scrollWidth - innerWidth, small, fonts: [...document.fonts].filter(f => f.status === 'error').length, cut: [...document.querySelectorAll('.sessions-page [data-session-open]')].filter(el => el.scrollWidth > el.clientWidth + 1).length, family: [...document.fonts].some(f => f.family.includes('Funnel Sans') && f.status === 'loaded') }
     }, phone ? 44 : 24)
     await page.screenshot({ path: join(OUT, `${name}-${width}-${theme}.png`) })
     results.push({ view: name, width, theme, ...measured })
@@ -43,6 +43,7 @@ async function run(browser, theme, width) {
     await page.goto(UI + path)
     await page.waitForSelector('[data-session-row]', { state: 'attached' })
     await shot(name)
+    if (name === 'sessions') { await page.locator('[data-session-item] [data-row-menu] button').first().click(); await shot('sessions-menu') }
   }
   // main has none of the new shell controls: only the pages both versions share.
   if (process.env.SIDE === 'before') { await context.close(); return }
@@ -65,7 +66,7 @@ await browser.close()
 writeFileSync(join(OUT, 'results.json'), JSON.stringify(results, null, 1))
 let failed = 0
 for (const r of results) {
-  const problems = r.view === 'errors' ? r.errors : [r.sideways > 0 && `sideways ${r.sideways}`, r.small.length && `small ${JSON.stringify(r.small)}`, r.fonts && 'font errors', !r.family && 'font missing'].filter(Boolean)
+  const problems = r.view === 'errors' ? r.errors : [r.sideways > 0 && `sideways ${r.sideways}`, r.small.length && `small ${JSON.stringify(r.small)}`, r.cut && `${r.cut} names cut off`, r.fonts && 'font errors', !r.family && 'font missing'].filter(Boolean)
   if (problems.length) { failed++; console.log(r.view, r.width, r.theme, problems.join(' | ').slice(0, 500)) }
 }
 console.log(`${results.length} checks, ${failed} with findings`)

@@ -154,8 +154,7 @@ h3 { margin: 0 0 8px; font-size: 22px; }
 .confirm span { flex: 1 1 260px; overflow-wrap: anywhere; }
 .confirm .danger { border-color: var(--danger); color: var(--danger); }
 @media (pointer: coarse), (max-width: 760px) {
-  .soft, .more, .link, .confirm button, .find :deep(input) { min-height: 44px; }
-  .find :deep(input) { font-size: 16px; }
+  .soft, .more, .link, .confirm button { min-height: 44px; }
 }
-@media (max-width: 760px) { .home { padding-block: 24px; gap: 24px; } .find { flex-basis: 100%; } }
+@media (max-width: 760px) { .home { padding-block: 24px; gap: 24px; } /* The bottom bar has the search there, next to New task. */ .find { display: none; } }
 </style>

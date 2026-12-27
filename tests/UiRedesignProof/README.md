@@ -17,6 +17,8 @@ with the design. Generated images and JSON go to the session's Files, never into
    call and deletes the old failures by clicking, and reads the result back from the API. It uses
    the seeded questions up, so seed again before the next run.
 6. `keys.mjs` checks the sidebar with the keyboard only: tab order, focus rings, Escape, reload.
+7. `access.mjs` opens rows with Enter and Space, walks the phone drawer's focus and shows a Viewer's
+   sidebar. The shared list is a stand-in there, because sharing needs a licence.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.

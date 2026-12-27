@@ -27,6 +27,8 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks() })
 
+// The drawer exists on a phone only; happy-dom's window is a desktop's.
+function asPhone() { vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ matches: query.includes('max-width: 760px'), addEventListener() {}, removeEventListener() {} })) }
 async function app(path = '/') {
   history.replaceState({}, '', path)
   const wrapper = mount(App, { global: { stubs }, attachTo: document.body })
@@ -103,15 +105,25 @@ describe('app shell without a top bar (#648)', () => {
   })
 
   it('opens the navigation drawer from the phone bar on pages without a session, and closes it on Escape or navigation (S7)', async () => {
+    asPhone()
     const wrapper = await app()
     const toggle = wrapper.get('[data-phone-bar] [data-navigation-toggle]')
     expect(toggle.text()).toContain('Inbox')
     expect(toggle.attributes('aria-expanded')).toBe('false')
+    toggle.element.focus()
     await toggle.trigger('click')
+    await flushPromises()
     expect(wrapper.get('.shell').classes()).toContain('mobile-navigation-open')
     expect(wrapper.find('[data-navigation-scrim]').exists()).toBe(true)
+    // A dialog over the page: focus inside, the page behind it out of reach, focus back on Escape.
+    expect(wrapper.get('[data-sidebar]').attributes('role')).toBe('dialog')
+    expect(document.activeElement).toBe(wrapper.get('[data-drawer-close-nav]').element)
+    expect(wrapper.get('.main').element.inert).toBe(true)
     await wrapper.get('[data-sidebar]').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
     expect(wrapper.get('.shell').classes()).not.toContain('mobile-navigation-open')
+    expect(wrapper.get('.main').element.inert).toBe(false)
+    expect(document.activeElement).toBe(toggle.element)
     await toggle.trigger('click')
     await wrapper.get('[data-side-account] button[aria-label="Settings"]').trigger('click')
     await flushPromises()
