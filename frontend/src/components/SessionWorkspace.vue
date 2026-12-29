@@ -28,7 +28,7 @@ const inProject = computed(() => !!props.session.projectId)
 
 const wantedPercent = ref(50)
 const browserRunning = computed(() => (props.session?.browser?.phase || 'Stopped') !== 'Stopped')
-// The one pane open beside the chat, or 'chat' for none (#783): the session bar is the only switch.
+// The one pane open beside the chat, the terminal in its place, or 'chat' for none (#783): the session bar is the only switch.
 // The layout around it never changes shape. It used to be two templates, and opening the first pane
 // rebuilt the slot, which closed and reopened the live terminal connection.
 const firstView = () => props.initialView === 'chat' && browserRunning.value ? 'browser' : props.initialView
@@ -349,6 +349,11 @@ onBeforeUnmount(() => {
 .split-seam::before { content: ''; position: absolute; z-index: 2; inset: 0 -6px; }
 .split-seam span { position: absolute; inset: 50% 4px auto; height: 42px; transform: translateY(-50%); border-radius: 6px; background: var(--border); transition: background .15s, box-shadow .15s; }
 .split-seam:hover span, .split-seam:focus-visible span { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 13%, transparent); }
+/* The terminal is the conversation in another form, so it takes the chat's place at every width (#826):
+   beside each other both showed the same turn, each at half the width. */
+.session-split[data-pane='terminal'] .companion-side { flex-basis: 100%; padding: 0; }
+.session-split[data-pane='terminal'] .companion-body { border-radius: 0; }
+.session-split[data-pane='terminal'] :is(.split-seam, .chat-side) { display: none; }
 /* Without room for 480 px of chat and about as much pane, one thing at a time; the bar switches. By
    the session view's width (TerminalView's container): at 1024 px the open sidebar leaves 760. */
 @container session-view (max-width: 899px) {

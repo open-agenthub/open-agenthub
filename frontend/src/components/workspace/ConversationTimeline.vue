@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onShownAgain } from '../../lib/shown-again.js'
 import { renderMarkdown } from '../../lib/markdown.js'
 import { renderMermaidBlocks } from '../../lib/mermaid.js'
 import { fullMessageTime, isoMessageTime, shortMessageTime } from '../../lib/message-time.js'
@@ -38,6 +39,8 @@ function earlier() {
 const visible = computed(() => groupWork(props.items.map((item, index) => ({ ...item, index: props.startIndex + index }))))
 function onScroll() {
   const el = scroller.value
+  // Hidden, every number is 0 and reads as "at the end".
+  if (!el.clientHeight) return
   following.value = el.scrollHeight - el.scrollTop - el.clientHeight < 48
 }
 function latest() {
@@ -197,8 +200,12 @@ function onWindowKey(event) {
   if (onScreen()) void openFind()
   else emit('find-covered')
 }
-onMounted(() => window.addEventListener('keydown', onWindowKey))
-onBeforeUnmount(() => { window.removeEventListener('keydown', onWindowKey); clearHighlights() })
+let stopWatching = () => {}
+onMounted(() => {
+  window.addEventListener('keydown', onWindowKey)
+  stopWatching = onShownAgain(scroller.value, () => { if (following.value) scroller.value.scrollTop = scroller.value.scrollHeight })
+})
+onBeforeUnmount(() => { stopWatching(); window.removeEventListener('keydown', onWindowKey); clearHighlights() })
 function onScreen() { return Boolean(scroller.value?.getClientRects().length) }
 defineExpose({ openFind, closeFind, toggleFind, findOpen, onScreen })
 

@@ -101,7 +101,7 @@ const showConvert = computed(() => !props.sharedToken && capabilities.value.canM
 const converted = computed(() => convertedLabel(props.session))
 // Older 'chat' records use the streaming transport, now rendered only in Workspace.
 const isChat = computed(() => props.session?.uiMode === 'chat')
-// The chat is always there; one pane opens beside it (#783). SessionWorkspace owns which.
+// The chat, with one pane beside it, or the terminal in its place (#783, #826). SessionWorkspace owns which.
 const initialView = isChat.value || (props.initialUi || preferredUi()) === 'workspace' ? 'chat' : 'terminal'
 const view = ref(initialView)
 const terminalShown = computed(() => view.value === 'terminal')
@@ -764,6 +764,8 @@ async function show(name) {
   if (name === 'terminal' && terminalTab.value === 'shell') shellOpened.value = true
   await workspace.value?.show(name)
 }
+// To the button of the open terminal, which stays open: Enter there, or on Chat, goes back to the chat.
+function leaveTerminal() { sessionBar.value?.querySelector('.tabs [data-view="terminal"]')?.focus() }
 function onViewChange(name) {
   // Closed from inside with Escape, the pane takes the focus with it; the bar is where to go on.
   if (name === 'chat' && document.activeElement?.closest?.('[data-session-pane]')) {
@@ -771,6 +773,12 @@ function onViewChange(name) {
     void nextTick(() => ([...sessionBar.value?.querySelectorAll(back) || []].pop() || sessionBar.value?.querySelector('[data-view="chat"]'))?.focus())
   }
   if (name === 'chat') opener = null
+  // The terminal, and any pane on a narrow screen, takes the chat's place: a button in the chat that led
+  // here goes away under the focus. Asked for before the page changes, looked at after.
+  else if (document.activeElement?.closest?.('.chat-side')) {
+    const from = document.activeElement
+    void nextTick(() => { if (!from.getClientRects().length) document.querySelector('[data-session-pane]')?.focus({ preventScroll: true }) })
+  }
   view.value = name
   if (name === 'terminal' && terminalTab.value === 'shell') shellOpened.value = true
 }
@@ -1064,6 +1072,8 @@ function interruptWorkspaceAgent() {
             <button v-if="!isChat" type="button" :aria-pressed="terminalTab === 'agent' ? 'true' : 'false'" data-terminal-tab="agent" @click="show('agent')">Agent</button>
             <button v-if="isLive && capabilities.canShell" type="button" :aria-pressed="terminalTab === 'shell' ? 'true' : 'false'" data-terminal-tab="shell" @click="show('shell')">Your shell</button>
             <span class="bar-gap"></span>
+            <!-- The description of the terminal's field says it to a screen reader. -->
+            <span class="terminal-note leave-hint" aria-hidden="true" data-terminal-leave-hint><kbd>F6</kbd> to leave</span>
             <!-- Only where it is true: an owner or collaborator types into the agent's terminal. -->
             <span v-if="!capabilities.canWrite" class="terminal-note" data-terminal-read-along>Read along</span>
             <!-- The terminal has no composer (#649): a file takes the path a pasted image takes. -->
@@ -1076,10 +1086,10 @@ function interruptWorkspaceAgent() {
           </div>
           <TerminalPane v-if="!isChat" ref="agentTerminal" v-show="terminalTab === 'agent'"
             :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" kind="agent"
-            :active="terminalShown && terminalTab === 'agent'" @status="statuses.agent = $event"
+            :active="terminalShown && terminalTab === 'agent'" @leave="leaveTerminal" @status="statuses.agent = $event"
             @menu="onCliMenu" @suggestion="promptSuggestion = $event" @activity="agentActivity = $event" @persistence="onPersistence" @handover="handoverProblem = $event.failed ? $event : null" />
           <TerminalPane v-if="isLive && capabilities.canShell && shellOpened" ref="shellTerminal" v-show="terminalTab === 'shell'"
-            :session="session" kind="shell" :active="shellActive" @status="statuses.shell = $event" />
+            :session="session" kind="shell" :active="shellActive" @leave="leaveTerminal" @status="statuses.shell = $event" />
         </div>
       </template>
       <div class="terminal-stack" @scroll.capture.passive="onReading">
@@ -1457,6 +1467,10 @@ function interruptWorkspaceAgent() {
 .wide-bar { display: none; margin-left: 6px; }
 .tabs button { position: relative; }
 .tab-mark { display: none; position: absolute; top: 1px; right: 2px; width: 17px; height: 17px; box-sizing: border-box; border: 2px solid var(--on-ask-strong); border-radius: 50%; background: var(--ask-strong); color: var(--on-ask-strong); font: 800 11px/13px var(--ui); text-align: center; }
+/* The terminal has the chat's place at every width (#826), so the mark is needed there on a wide screen too. */
+.term-wrap[data-shown-view='terminal'] .tab-mark { display: block; }
+/* Beside the word, not on it. */
+@container session-view (min-width: 900px) { .tabs .tab-mark { top: -4px; right: -4px; } }
 /* The dark ring and the sign carry it: the orange alone is 2:1 on the light bar. */
 .acct-note { color: var(--accent-2); background: var(--info-surface); border-bottom: 1px solid var(--info-line); }
 .readonly { margin-left: 10px; font-size: 12px; }
@@ -1544,6 +1558,12 @@ function interruptWorkspaceAgent() {
 .terminal-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); }
 .terminal-tabs { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px; }
 .terminal-tabs > button[data-terminal-tab] { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--text); font-size: 15px; font-weight: 600; }
+/* Keeps its place, so that nothing moves when the terminal gets the focus. */
+.leave-hint { visibility: hidden; white-space: nowrap; }
+.leave-hint kbd { font: inherit; font-weight: 600; }
+.terminal-pane:has(.xterm-helper-textarea:focus) .leave-hint { visibility: visible; }
+/* A phone has no such key, and little room. */
+@media (hover: none) and (pointer: coarse) { .leave-hint { display: none; } }
 .terminal-tabs > button[data-terminal-tab]:hover { background: var(--hover); }
 .terminal-tabs > button[aria-pressed='true'] { background: var(--soft); }
 .terminal-note { padding-inline: 10px; color: var(--muted); font-size: 15px; }
