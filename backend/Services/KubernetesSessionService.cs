@@ -1769,6 +1769,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return await CheckpointAndPauseAsync(record, pod, update: true, automatic: true, ct);
     }
 
+    private static bool ArchiveChanged(ArtifactObjectInfo? previous, ArtifactObjectInfo? saved)
+    {
+        if (saved is not { Size: > 0 }) return false;
+        if (previous is null || saved.LastModified > previous.LastModified) return true;
+        // Object storage can report the same second for two different uploads.
+        return !string.IsNullOrEmpty(saved.ETag) && saved.ETag != previous.ETag;
+    }
+
     // Bind the accepted lower bound to this execution. A periodic upload can advance it while the owner reads.
     private static string ArchiveVersion(string key, string? uid, string token, long ticks, string fingerprint)
     {
@@ -1841,8 +1849,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var result = await Complete();
             if (!update) await WaitForPodGoneCoreAsync(id, ct);
             var final = _artifacts.IsConfigured ? await _artifacts.HeadAsync(key, ct) : null;
-            var arrived = final is { Size: > 0 } && (previous is null || final.LastModified > previous.LastModified ||
-                (!string.IsNullOrEmpty(final.ETag) && final.ETag != previous.ETag));
+            var arrived = ArchiveChanged(previous, final);
             return result with
             {
                 SaveWarning = arrived ? null : "The runtime did not confirm a save on shutdown. Recent work may be missing.",
@@ -1891,8 +1898,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 throw new InvalidOperationException("The running session changed during the save.");
             if (automatic && current.QuestionPending) throw new RuntimeUpdateConfirmationRequiredException("The agent has a question waiting for an answer.");
             var saved = await _artifacts.HeadAsync(key, ct);
-            if (saved is not { Size: > 0 } || (previous is not null &&
-                !(saved.LastModified > previous.LastModified || (!string.IsNullOrEmpty(saved.ETag) && saved.ETag != previous.ETag))))
+            if (!ArchiveChanged(previous, saved))
                 throw Refuse("Storage did not confirm a new conversation archive.");
             return await Complete();
         }
@@ -2103,9 +2109,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (rec.WorkspacePersistent) await new SessionProducerCleanup(_k8s, _opts.Namespace).DeleteAsync(id, ct);
         else await TryDeletePodAsync($"session-{id}", ct);
 
-        var older = archive?.LastModified is DateTime saved && saved.AddMinutes(5) < (rec.LastAgentActivityAt ?? rec.LastActivityAt);
+        var saved = archive?.LastModified;
+        var older = saved?.AddMinutes(5) < (rec.LastAgentActivityAt ?? rec.LastActivityAt);
         rec.SaveWarning = older ? "The restored conversation was saved before the last activity." : null;
-        rec.WarningSaveTime = older ? archive?.LastModified : null;
+        rec.WarningSaveTime = older ? saved : null;
         await _store.SetSaveStatusAsync(id, rec.SaveWarning, rec.WarningSaveTime, rec.MaintenanceUntil, ct);
         rec.Status = "Pending";
         rec.FailureReason = null;
