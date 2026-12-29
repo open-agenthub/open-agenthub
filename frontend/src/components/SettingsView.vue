@@ -30,7 +30,7 @@ const personalTabs = computed(() => [
   { key: 'connections', label: 'Connections' },
   { key: 'profile', label: 'Profile' },
   { key: 'interface', label: 'Interface' },
-  { key: 'account', label: 'Connected accounts', show: () => config.gitEnabled },
+  { key: 'account', label: 'Git accounts', show: () => config.gitEnabled },
   { key: 'credentials', label: 'Credentials' },
   { key: 'secrets', label: 'Secrets' },
   { key: 'mcp-connect', label: 'Connect to AgentHub', show: () => config.mcpEnabled || props.isAdmin },

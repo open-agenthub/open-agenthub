@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { computed, nextTick, ref, watch, onBeforeUnmount } from 'vue'
 import { fileIcon, fileSize, saveBlob } from '../lib/files.js'
 import { createAttachmentQueue } from '../lib/attachments.js'
 import { api, getSessionFileContent, getSharedSessionFileContent } from '../api.js'
@@ -24,12 +24,34 @@ const query = ref('')
 const search = ref(null)
 const words = computed(() => query.value.toLowerCase().split(/\s+/).filter(Boolean))
 const shown = computed(() => props.files.filter(file => words.value.every(word => file.name.toLowerCase().includes(word))))
-// Without the word while searching: "2 of 7 files" and Upload do not fit side by side on the narrow list.
+// Without the word while searching: "2 of 7 files" and Upload do not fit side by side on a 150 px list.
 const count = computed(() => words.value.length ? `${shown.value.length} of ${props.files.length}` : `${props.files.length} ${props.files.length === 1 ? 'file' : 'files'}`)
 function clearSearch() { query.value = ''; search.value?.focus() }
 watch(() => props.sessionId, () => { query.value = '' })
 
+// In a narrow pane the list and the preview take turns at the full width (#826); side by side the list
+// had 146 px of a phone. Opening Files shows the list although a file is selected already. A file the
+// agent presents is what the person should look at, so that one opens.
+const reading = ref(false)
+const backButton = ref(null)
+const rail = ref(null)
+watch(() => props.presented && props.selectedId, id => { if (id) reading.value = true }, { immediate: true })
+async function read(file) {
+  emit('select', file.id)
+  reading.value = true
+  // The row just left the screen in a narrow pane, and the focus with it. Side by side it stays.
+  await nextTick()
+  if (backButton.value?.getClientRects().length) backButton.value.focus()
+}
+async function backToList() {
+  reading.value = false
+  await nextTick()
+  rail.value?.querySelector('.file-select.active')?.focus()
+}
+
 const selected = computed(() => props.files.find(file => file.id === props.selectedId) || null)
+// Deleted, dismissed or another session: the next file selected for the wide layout must not open here.
+watch(selected, file => { if (!file) reading.value = false })
 
 // Uploading is the same reserve/upload/complete flow the chat pane uses; the difference
 // is that nothing is attached to a turn afterwards — the file simply joins the session.
@@ -175,11 +197,11 @@ async function download(file) {
 
 <template>
   <section class="files-pane" data-files-pane
-    :class="{ dropping: dragging && canUpload }"
+    :class="{ dropping: dragging && canUpload, reading }"
     @dragover.prevent="dragging = canUpload"
     @dragleave="dragging = false"
     @drop.prevent="drop">
-    <aside class="file-rail">
+    <aside ref="rail" class="file-rail">
       <header>
         <strong role="status" data-files-count>{{ count }}</strong>
         <button v-if="canUpload" type="button" class="upload-btn" data-files-upload
@@ -206,7 +228,7 @@ async function download(file) {
            a click on the download would select the row as well. -->
       <div v-for="file in shown" :key="file.id" class="file-row" :class="{ active: file.id === selectedId }">
         <button type="button" class="file-select" :class="{ active: file.id === selectedId }" :data-file="file.id"
-          :aria-current="file.id === selectedId || undefined" @click="$emit('select', file.id)">
+          :aria-current="file.id === selectedId || undefined" @click="read(file)">
           <span class="file-icon">{{ fileIcon(file) }}</span>
           <span class="file-name"><strong>{{ file.name }}</strong><small>{{ fileSize(file.size) }}</small></span>
         </button>
@@ -235,6 +257,7 @@ async function download(file) {
     </aside>
     <div class="file-main">
       <header class="file-toolbar">
+        <button ref="backButton" type="button" class="to-list" aria-label="All files" data-files-back @click="backToList"><span aria-hidden="true">‹</span></button>
         <span class="toolbar-title">{{ selected?.name || 'Preview' }}</span>
         <span v-if="downloadError" class="download-error" role="alert" data-files-download-error>{{ downloadError }}</span>
         <span class="toolbar-actions">
@@ -302,8 +325,15 @@ async function download(file) {
 .file-toolbar button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; color: var(--pane-text); background: none; font-size: 15px; font-weight: 600; }
 .file-toolbar button:hover { background: var(--soft); }
 .file-toolbar button[data-files-download] { color: var(--on-accent); background: var(--accent); }
-@media (max-width: 520px) { .files-pane { grid-template-columns: 146px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } .file-name strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; } }
-/* The same compact rail when the companion column, not the window, is narrow: at a 25 % split the
-   150 px rail otherwise leaves the preview about 100 px. */
-@container (max-width: 520px) { .files-pane { grid-template-columns: 146px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } .file-name strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; } }
+.file-toolbar .to-list { display: none; }
+/* By the pane's width, not the window's: beside the chat the pane can be this narrow too. */
+@container (max-width: 520px) {
+  .files-pane { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .files-pane:not(.reading) .file-main, .files-pane.reading .file-rail { display: none; }
+  .file-toolbar { justify-content: flex-start; padding-left: 4px; }
+  .file-toolbar .to-list { display: block; flex: none; width: 44px; min-height: 44px; padding: 0; font-size: 26px; line-height: 1; }
+  .toolbar-actions { margin-left: auto; }
+  .file-download, .file-delete { width: 44px; min-height: 44px; margin: 0; padding: 0; font-size: 16px; }
+  .file-name strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+}
 </style>

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import SessionList from './SessionList.vue'
@@ -20,6 +21,12 @@ const yourTurn = { ...base, id: 'p', title: 'Your turn', questionPending: true }
 const idle = { ...base, id: 'i', title: 'Idle' }
 
 describe('open question dialog', () => {
+  it('shows no running dot next to "Waiting for your answer" when the agent asked through the hub (#826)', () => {
+    const wrapper = mount(SessionList, { props: { sessions: [idle] }, global: { provide: { sessionsAsking: ref(new Set(['i'])) } } })
+    expect(wrapper.find('[data-session-line]').text()).toBe('Waiting for your answer')
+    expect(wrapper.find('[data-session-mark]').attributes('data-session-mark')).toBe('ask')
+  })
+
   it('marks the sidebar row with the question as tooltip, apart from a pending reply', () => {
     const wrapper = mount(SessionList, { props: { sessions: [asking, yourTurn, idle] } })
     const marker = wrapper.findAll('[data-session-question]')
@@ -30,14 +37,14 @@ describe('open question dialog', () => {
     expect(wrapper.find('[data-session-row="p"] [data-session-mark]').attributes('data-session-mark')).toBe('ask')
     expect(wrapper.find('[data-session-row="p"] [data-session-line]').text()).toBe('Your turn')
     expect(wrapper.find('[data-session-row="i"] [data-session-mark]').attributes('data-session-mark')).toBe('work')
-    expect(wrapper.find('[data-session-row="i"] [data-session-line]').text()).toBe('Running')
+    expect(wrapper.find('[data-session-row="i"] [data-session-line]').text()).toBe('Running · Codex')
   })
 
   it('drops the marker once the dialog is answered', async () => {
     const wrapper = mount(SessionList, { props: { sessions: [asking] } })
     await wrapper.setProps({ sessions: [{ ...asking, questionOpen: false, questionTitle: null }] })
     expect(wrapper.find('[data-session-question]').exists()).toBe(false)
-    expect(wrapper.find('[data-session-line]').text()).toBe('Running')
+    expect(wrapper.find('[data-session-line]').text()).toBe('Running · Codex')
   })
 
   it('says "Question open" in the session status, with the question as tooltip', () => {

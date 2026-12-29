@@ -35,6 +35,8 @@ with the design. Generated images and JSON go to the session's Files, never into
     bar. With touch gestures it then checks the bars while reading, the open keyboard, the browser above
     the chat and a real open question as a sheet (`ASKING`). It answers nothing.
 14. `files.mjs` uploads seven files into a session and searches them. It leaves the files there.
+15. `bar-toggle.mjs` opens and closes every pane with its own button at 390, 320 and 1440 px, measures that
+    Files and an open file take the phone's whole width, and pictures the session list.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.

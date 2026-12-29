@@ -46,11 +46,17 @@ const file = { id: 'f1', name: 'Beratungsgespräch Gründungsservice Halle (04.1
       await page.goto(origin + '/s/pane-test');
       // Attached: an open Files pane is remembered, and in a narrow window it covers the conversation.
       await page.locator('[data-workspace-role="assistant"]').waitFor({ state: 'attached' });
-      await page.locator('[data-session-bar] [data-view="files"]').click();
+      // Its button would close an open pane (#826).
+      await page.locator('[data-session-bar] [data-view="files"]').waitFor();
+      await page.waitForTimeout(300);
+      if (!await page.locator('[data-files-pane]').isVisible()) await page.locator('[data-session-bar] [data-view="files"]').click();
+      // A restored pane has no file selected, and in a narrow one the preview comes after a tap (#826).
+      const showPreview = async () => { if (await page.locator('.file-rail').isVisible()) await page.locator('[data-file]').first().click(); };
+      await showPreview();
       await page.locator('[data-file-preview="markdown"] table').first().waitFor();
       await page.evaluate(() => document.fonts.ready);
       const narrow = !(await page.locator('.split-seam').isVisible());
-      if (split !== 'default') { await page.locator('.split-seam').focus(); await page.keyboard.press(split); await page.waitForTimeout(100); }
+      if (split !== 'default') { await page.locator('.split-seam').focus(); await page.keyboard.press(split); await page.waitForTimeout(100); await showPreview(); }
       // The narrow layout shows one pane at a time; the Files tab is the one that could overflow.
       const result = await page.evaluate(() => {
         const side = document.querySelector('.chat-side').getBoundingClientRect();
