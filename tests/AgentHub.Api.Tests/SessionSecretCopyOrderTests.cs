@@ -280,6 +280,13 @@ public class SessionSecretCopyOrderTests
     }
 }
 
+public class SessionSecretCopyRepairServiceTests
+{
+    [Fact]
+    public void RunsTwiceAfterAStart_AndThenRegularly() =>
+        Assert.Equal([2, 8, 30, 30, 30], SessionSecretCopyRepairService.Waits(TimeSpan.FromMinutes(2)).Take(5).Select(w => (int)w.TotalMinutes));
+}
+
 public class SessionSecretGrantStorageTests
 {
     private static SessionRecord Record(string? grants) => new()
