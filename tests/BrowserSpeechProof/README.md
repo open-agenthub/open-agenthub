@@ -59,18 +59,23 @@ Use the multilingual exports only.
 
 ```sh
 set -e
-for model in tiny base; do
+for model in tiny base small; do
   mkdir -p "$model/onnx"
   curl -fsSL "$GGML/ggml-$model.bin" -o "$model.bin"
   for file in config.json tokenizer.json tokenizer_config.json generation_config.json preprocessor_config.json onnx/decoder_model_merged_quantized.onnx onnx/encoder_model_quantized.onnx; do
     curl -fsSL "$ONNX-$model/resolve/main/$file" -o "$model/$file"
   done
+  if [ "$model" = small ]; then
+    timeout 1000 node run.mjs js small 1 > jssmall.log
+    timeout 1000 node run.mjs cpp small > cppsmall.log
+    continue
+  fi
   for engine in cpp js; do
     timeout 400 node run.mjs "$engine" "$model" > "$engine$model.log"
   done
 done
 timeout 400 node run.mjs js base 1 > single.log
-python score.py cpptiny.log jstiny.log cppbase.log jsbase.log single.log
+python score.py cpptiny.log jstiny.log cppbase.log jsbase.log single.log jssmall.log cppsmall.log
 ```
 
 Output columns are seconds for 5/10/20 s then German and English WER.
@@ -80,8 +85,15 @@ is in KiB. Keep logs, recordings, packages and weights outside the repository.
 
 For the measured snapshots replace main in the download URLs with
 5359861c739e955e79d9a303bcbc70fb988958b1 (GGML),
-5332fcc35e32a33b86612b9a57a89be7906102b1 (ONNX tiny) and
-64da57285918e20ea79ea5c88eed7197933abaa8 (ONNX base).
+5332fcc35e32a33b86612b9a57a89be7906102b1 (ONNX tiny),
+64da57285918e20ea79ea5c88eed7197933abaa8 (ONNX base) and
+2d67713f236afa48a18992566e7647f6ca848e13 (ONNX small).
 Check data/sel.json for source row pairs in increasing duration bucket order.
 German pairs were phone 80/84, read 26/102 and 120/121.
 English pairs were 70/2, 88/16 and 85/113.
+
+For profiling, compare loaded, first and complete snapshots. Runtime.getHeapUsage
+reports bytes including a separate backingStorageSize field. Values following
+the object are byte lengths of live WebAssembly.Memory buffers observed via
+the page constructor. Weak references may expire and do not see worker-only
+allocations. Use complete VmHWM for the peak, not the sum of snapshots.

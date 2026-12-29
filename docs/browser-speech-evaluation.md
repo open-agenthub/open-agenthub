@@ -33,6 +33,8 @@ No WebGPU adapter from requestAdapter(). All results are WASM.
 | Transformers.js tiny q8 | 2 | 0.75 | 0.89 | 1.31 | 57.6% | 12.2% | 1541 |
 | Transformers.js base q8 | 2 | 1.52 | 1.93 | 2.60 | 22.7% | 7.9% | 2385 |
 | Transformers.js base q8 | 1 | 2.14 | 2.59 | 3.32 | 22.7% | 7.9% | 2387 |
+| whisper.cpp small GGML | 2 | 29.11 | 34.95 | 34.58 | 11.8% | 2.6% | 1758 |
+| Transformers.js small q8 | 1 | 10.36 | 9.85 | 13.52 | 15.1% | 3.2% | 4818 |
 
 | Model | Threads | Cold MB | Reload MB | Cold ms | Reload ms |
 |---|---:|---:|---:|---:|---:|
@@ -41,6 +43,8 @@ No WebGPU adapter from requestAdapter(). All results are WASM.
 | Transformers.js tiny | 2 | 66.13 | 21.60 | 1124 | 430 |
 | Transformers.js base | 2 | 102.19 | 21.60 | 1286 | 524 |
 | Transformers.js base | 1 | 102.19 | 21.60 | 1173 | 552 |
+| whisper.cpp small | 2 | 489.41 | 487.60 | 1096 | 1277 |
+| Transformers.js small | 1 | 274.39 | 21.60 | 1972 | 1070 |
 
 Cold starts at script import and ends at initialized model, excluding inference.
 Reload uses the same profile. Decimal MB of transferred bodies including code,
@@ -52,6 +56,38 @@ reused model files but fetched the 21.60 MB runtime WASM again.
 Memory is the single tab renderer's Linux VmHWM before reload, including
 worker threads and shared mappings, excluding browser and GPU processes.
 It is neither JS heap nor incremental private memory.
+
+### Is small worth it?
+
+Both small models ran to completion. The faster one needed 4.7 GiB peak
+and nearly ten seconds for a ten-second clip. The more accurate one
+downloaded almost half a gigabyte and took over half a minute for that
+bucket. Neither looks suitable for conversational turns. The
+[bundled server](bundled-speech.md) reached 8% German WER at 4.7 s for
+that bucket with small and beam 5. Browser defaults and converted weights
+differ, so this is a comparison of deployment options, not a controlled
+test of beam width. Prefer server small for German accuracy where sending
+audio to the configured endpoint is acceptable.
+
+### Why the renderer grows
+
+In a second single-thread base run, renderer high water rose from 680 MiB
+after model initialization to 1,527 MiB after one short utterance and
+2,376 MiB after all twelve. The observed WASM linear memory grew from
+283 to 847 MiB at first inference and stayed there. At the end the live
+JS heap was 27 MiB and the debugger reported 503 MiB of backing storage.
+These are snapshots with different accounting, not additive peak components.
+They implicate inference buffers alongside the loaded ONNX sessions.
+They cannot attribute every page of peak RSS to a particular tensor or
+separate allocator retention from transient copies.
+
+Test q4 with compatible kernels before assuming a win. Smaller weights
+can reduce transfer but do not proportionally shrink activations, decoder
+state or duplicate buffers. This export pads encoder input to a 30 s
+window (480,000 samples). Shorter chunks can bound decoder work but
+repeat encoding and risk splitting words. Limit concurrency to one,
+release intermediate tensors promptly and terminate idle workers to reclaim
+linear memory. Measure again on devices. Even tiny exceeded 1.5 GiB here.
 
 ## Deployment constraints
 
