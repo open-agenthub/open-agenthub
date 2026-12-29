@@ -18,6 +18,17 @@ const props = defineProps({
   inProject: { type: Boolean, default: false }
 })
 const emit = defineEmits(['select', 'dismiss', 'uploaded', 'deleted'])
+// The list only grows, and an agent that presents files fills it quickly (#826). Every word has to be
+// in the name, in any order, so "report march" finds 2026-march-report.pdf.
+const query = ref('')
+const search = ref(null)
+const words = computed(() => query.value.toLowerCase().split(/\s+/).filter(Boolean))
+const shown = computed(() => props.files.filter(file => words.value.every(word => file.name.toLowerCase().includes(word))))
+// Without the word while searching: "2 of 7 files" and Upload do not fit side by side on the narrow list.
+const count = computed(() => words.value.length ? `${shown.value.length} of ${props.files.length}` : `${props.files.length} ${props.files.length === 1 ? 'file' : 'files'}`)
+function clearSearch() { query.value = ''; search.value?.focus() }
+watch(() => props.sessionId, () => { query.value = '' })
+
 const selected = computed(() => props.files.find(file => file.id === props.selectedId) || null)
 
 // Uploading is the same reserve/upload/complete flow the chat pane uses; the difference
@@ -45,7 +56,10 @@ function makeQueue() {
 }
 
 function addFiles(files) {
-  if (canUpload.value && files?.length) queue.add(files)
+  if (!canUpload.value || !files?.length) return
+  // Once uploaded, a file moves from the upload rows into the list; a search would swallow it there.
+  query.value = ''
+  queue.add(files)
 }
 
 function pick(event) {
@@ -167,9 +181,14 @@ async function download(file) {
     @drop.prevent="drop">
     <aside class="file-rail">
       <header>
-        <strong>{{ files.length }} {{ files.length === 1 ? 'file' : 'files' }}</strong>
+        <strong role="status" data-files-count>{{ count }}</strong>
         <button v-if="canUpload" type="button" class="upload-btn" data-files-upload
           title="Upload files to this session" @click="fileInput?.click()">Upload</button>
+        <div v-if="files.length || query" class="file-search">
+          <input ref="search" v-model="query" type="text" enterkeyhint="search" autocomplete="off" autocapitalize="none" spellcheck="false"
+            aria-label="Search files" placeholder="Search files" data-files-search @keydown.esc="query && ($event.stopPropagation(), clearSearch())" />
+          <button v-if="query" type="button" aria-label="Clear search" data-files-search-clear @click="clearSearch">×</button>
+        </div>
       </header>
       <input v-if="canUpload" ref="fileInput" type="file" multiple class="file-input"
         data-files-input @change="pick" />
@@ -182,9 +201,10 @@ async function download(file) {
         <ChatAttachments :items="uploadItems" :retry="queue.retry" :remove="queue.dismiss" />
         <button type="button" class="clear-done" data-files-clear @click="clearFinished">Clear finished</button>
       </div>
+      <p v-if="files.length && !shown.length" class="empty" data-files-none>No file name contains “{{ query.trim() }}”.</p>
       <!-- Two sibling buttons, not one inside the other: a nested button is invalid markup and
            a click on the download would select the row as well. -->
-      <div v-for="file in files" :key="file.id" class="file-row" :class="{ active: file.id === selectedId }">
+      <div v-for="file in shown" :key="file.id" class="file-row" :class="{ active: file.id === selectedId }">
         <button type="button" class="file-select" :class="{ active: file.id === selectedId }" :data-file="file.id"
           :aria-current="file.id === selectedId || undefined" @click="$emit('select', file.id)">
           <span class="file-icon">{{ fileIcon(file) }}</span>
@@ -241,7 +261,14 @@ async function download(file) {
 .file-rail { min-width: 0; overflow-y: auto; }
 
 .file-rail > header strong { white-space: nowrap; }
-.file-rail > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 0 6px 10px; background: var(--panel-2); font-size: 16px; }
+.file-rail > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 0 6px 10px; background: var(--panel-2); font-size: 16px; }
+.file-search { position: relative; flex: 1 1 100%; margin: 4px 0 2px -10px; }
+.file-search input { width: 100%; min-height: 40px; box-sizing: border-box; padding: 8px 40px 8px 12px; background: var(--input); font-size: 14px; }
+.file-search button { position: absolute; inset: 0 0 0 auto; width: 40px; padding: 0; border: 0; background: none; color: var(--pane-muted); font-size: 18px; }
+.file-search button:hover { color: var(--pane-text); }
+/* Below 16 px iOS zooms the page into the field and leaves it there. */
+@media (pointer: coarse), (max-width: 760px) { .file-search input { min-height: 44px; font-size: 16px; } .file-search button { width: 44px; } }
+.empty { overflow-wrap: anywhere; }
 .file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin-bottom: 2px; border-radius: 10px; color: var(--pane-text); }
 .file-row:hover { background: var(--pane-hover); }
 .file-select { min-width: 0; display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; align-items: center; min-height: 46px; padding: 6px 10px; border: 0; border-radius: 0; color: inherit; background: transparent; text-align: left; }
@@ -275,8 +302,8 @@ async function download(file) {
 .file-toolbar button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; color: var(--pane-text); background: none; font-size: 15px; font-weight: 600; }
 .file-toolbar button:hover { background: var(--soft); }
 .file-toolbar button[data-files-download] { color: var(--on-accent); background: var(--accent); }
-@media (max-width: 520px) { .files-pane { grid-template-columns: 146px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } }
+@media (max-width: 520px) { .files-pane { grid-template-columns: 146px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } .file-name strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; } }
 /* The same compact rail when the companion column, not the window, is narrow: at a 25 % split the
    150 px rail otherwise leaves the preview about 100 px. */
-@container (max-width: 520px) { .files-pane { grid-template-columns: 146px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } }
+@container (max-width: 520px) { .files-pane { grid-template-columns: 146px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } .file-name strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; } }
 </style>

@@ -29,8 +29,16 @@ async function open(width, theme, answers = {}) {
   await page.getByRole('button', { name: 'Sign in' }).click()
   await page.getByRole('link', { name: 'Sign in as alice' }).click()
   await page.waitForSelector('.shell')
+  // The way a person takes: Settings, then the tab. The address of the release candidates still leads there.
   if (phone) await page.locator('[data-phone-bar] [data-navigation-toggle]').click()
-  await page.locator('.side').getByRole('button', { name: 'Connections' }).click()
+  await page.locator('.side [data-open-settings]').click()
+  if (phone) await page.locator('[data-settings-select]').selectOption('connections')
+  else await page.locator('[data-settings-tab="connections"]').click()
+  await page.waitForURL('**/settings/connections')
+  if (!phone) {
+    await page.goto(UI + '/connections')
+    await page.waitForURL('**/settings/connections')
+  }
   await page.waitForSelector('[data-add-server]')
   return page
 }
@@ -39,12 +47,12 @@ async function measure(page, name, least) {
     const box = document.querySelector('[data-connections]')
     const small = [...box.querySelectorAll('button, a, input, select')].filter(e => e.getClientRects().length)
       .map(e => [e.textContent.trim().slice(0, 30) || e.placeholder, Math.round(e.getBoundingClientRect().height)]).filter(([, h]) => h < least)
-    return { small, sideways: Math.max(document.documentElement.scrollWidth - innerWidth, box.scrollWidth - box.clientWidth) }
+    return { small, sideways: Math.max(document.documentElement.scrollWidth - innerWidth, box.parentElement.scrollWidth - box.parentElement.clientWidth) }
   }, least)
   assert.deepEqual(found, { small: [], sideways: 0 }, name)
-  await page.locator('[data-connections]').screenshot({ path: `${OUT}/${name}.png` })
-  await page.evaluate(() => { const box = document.querySelector('[data-connections]'); box.scrollTop = box.scrollHeight })
-  await page.locator('[data-connections]').screenshot({ path: `${OUT}/${name}-end.png` })
+  await page.screenshot({ path: `${OUT}/${name}.png` })
+  await page.evaluate(() => { const box = document.querySelector('[data-connections]').parentElement; box.scrollTop = box.scrollHeight })
+  await page.screenshot({ path: `${OUT}/${name}-end.png` })
   console.log(name, 'nothing under', least, 'px, no sideways scroll')
 }
 const full = {

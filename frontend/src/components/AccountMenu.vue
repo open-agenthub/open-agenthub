@@ -1,6 +1,7 @@
 <script setup>
-// The person's own corner of the shell (#783): profile, usage, the guide, signing out and the
+// The person's own corner of the shell (#783): profile, the guide, signing out and the
 // version. They stood as separate rows in the sidebar, above the sessions a person opens it for.
+// Usage & cost is not here: it is looked up often enough to be a row of the navigation (#826).
 import NavIcon from './NavIcon.vue'
 import SessionMenu from './workspace/SessionMenu.vue'
 import { auth, config } from '../api.js'
@@ -12,13 +13,12 @@ defineProps({
   compact: { type: Boolean, default: false },
   page: { type: String, default: '' }
 })
-defineEmits(['profile', 'usage', 'guide'])
+defineEmits(['profile', 'guide'])
 </script>
 <template>
   <SessionMenu class="account" :class="{ compact }" placement="up-start" :label="`Account — ${auth.user}`" data-account-menu>
-    <template #trigger><span class="avatar" aria-hidden="true">{{ initials(auth.user) }}</span><span v-if="!compact" class="name">{{ auth.user }}<small>Profile, usage &amp; cost</small></span><NavIcon v-if="!compact" class="chevron" name="up" /></template>
+    <template #trigger><span class="avatar" aria-hidden="true">{{ initials(auth.user) }}</span><span v-if="!compact" class="name">{{ auth.user }}<small>Profile and guide</small></span><NavIcon v-if="!compact" class="chevron" name="up" /></template>
     <button type="button" class="item" data-menu-closes data-open-profile @click="$emit('profile')">Profile</button>
-    <button type="button" class="item" :class="{ on: page === 'usage' }" data-menu-closes data-nav-usage @click="$emit('usage')">Usage &amp; cost</button>
     <button type="button" class="item" :class="{ on: page === 'guide' }" data-menu-closes data-nav-guide @click="$emit('guide')">Getting started</button>
     <button v-if="auth.enabled" type="button" class="item" data-menu-closes data-sign-out @click="auth.logout()">Sign out</button>
     <div class="version" data-app-version>Open AgentHub {{ versionLabel(config.version) }} · <a :href="config.repoUrl || REPO_URL" target="_blank" rel="noopener" data-repo-link>GitHub ↗</a></div>
