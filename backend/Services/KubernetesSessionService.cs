@@ -329,9 +329,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private async Task PruneSecretGrantsAsync(string owner, CancellationToken ct)
     {
         var resolver = await SecretAccessResolverAsync(owner, ct);
-        foreach (var session in await _store.ListAsync(owner, ct))
+        foreach (var session in (await _store.ListAsync(owner, ct)).Where(s => !AllGrantsActive(resolver, s)))
         {
-            if (AllGrantsActive(resolver, session)) continue;
             // Read again for the write: only the grant that lost its source goes, not one the owner
             // gave the session a moment ago.
             await ChangeSecretGrantsAsync(owner, session.Id, async record =>
@@ -433,6 +432,28 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private async Task<(SecretCopyOutcome Outcome, WrittenSecretCopies? Copies)> UpdateSecretCopiesAsync(string owner,
         string sessionId, bool onlyIfDelivered, CancellationToken ct)
     {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return await UpdateSecretCopiesOnceAsync(owner, sessionId, onlyIfDelivered, ct); }
+            catch (SessionSecretCopyLockLostException) when (attempt < MaxLockAttempts)
+            {
+                // Somebody else may have written in between. Every write of this pass has been answered,
+                // so a pass under a new lock, from sources read again, puts the copies right.
+                _log.LogWarning("Lost the lock on the secret copies of a session; writing them again");
+            }
+            catch (SessionSecretCopyLockLostException)
+            {
+                _log.LogWarning("Lost the lock on the secret copies of a session repeatedly");
+                return (SecretCopyOutcome.Pending, null);
+            }
+        }
+    }
+
+    private const int MaxLockAttempts = 3;
+
+    private async Task<(SecretCopyOutcome Outcome, WrittenSecretCopies? Copies)> UpdateSecretCopiesOnceAsync(string owner,
+        string sessionId, bool onlyIfDelivered, CancellationToken ct)
+    {
         ISessionSecretCopyLease lease;
         try { lease = await _secretCopyLock.AcquireAsync(sessionId, ct); }
         catch (Exception e) when (IsSecretCopyFailure(e, ct))
@@ -445,12 +466,6 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             // Not cancellable from here on: the API server may still apply a request aborted on this
             // side, and the lock has to cover that.
             try { return await UpdateLockedSecretCopiesAsync(owner, sessionId, onlyIfDelivered, lease); }
-            catch (SessionSecretCopyLockLostException)
-            {
-                // Whoever has the lock now may have written already, so nothing is withdrawn here.
-                _log.LogWarning("Lost the lock on the secret copies of a session while writing them");
-                return (SecretCopyOutcome.Pending, null);
-            }
             catch (Exception e) when (IsSecretCopyFailure(e, CancellationToken.None))
             {
                 // Fails closed (#303): a copy that kept a removed value would hand it to the running
@@ -549,14 +564,73 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// before anybody else may write them.</summary>
     private async Task RemoveSecretCopiesAsync(string sessionId, Func<Task>? then, CancellationToken ct)
     {
-        await using var lease = await _secretCopyLock.AcquireAsync(sessionId, ct);
-        if (!await TryDeleteSecretCopiesAsync(sessionId, lease)) throw new SessionSecretCopiesPendingException(1);
-        if (then is not null) await then();
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await using var lease = await _secretCopyLock.AcquireAsync(sessionId, ct);
+                if (!await TryDeleteSecretCopiesAsync(sessionId, lease)) throw new SessionSecretCopiesPendingException(1);
+                if (then is not null) await then();
+                await lease.EnsureHeldAsync();
+                return;
+            }
+            catch (SessionSecretCopyLockLostException) when (attempt < MaxLockAttempts)
+            {
+                _log.LogWarning("Lost the lock on the secret copies of a session; removing them again");
+            }
+            catch (SessionSecretCopyLockLostException) { throw new SessionSecretCopiesPendingException(1); }
+        }
+    }
+
+    public Task WaitForSecretCopyWritersAsync(IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) =>
+        _secretCopyLock.WaitForHoldersAsync(sessionIds, ct);
+
+    /// <summary>
+    /// Brings the copies of every session that has or should have some up to date, for all owners.
+    /// Returns how many owners and leftovers could not be finished; nothing is left out over one failure.
+    /// </summary>
+    public async Task<int> RepairSecretCopiesAsync(CancellationToken ct)
+    {
+        var labelled = new List<IDictionary<string, string>?>();
+        foreach (var component in new[] { SessionSecretDeliveryFactory.FilesComponent, SessionSecretDeliveryFactory.EnvComponent })
+            labelled.AddRange((await _k8s.CoreV1.ListNamespacedSecretAsync(_opts.Namespace,
+                labelSelector: $"{ComponentLabel}={component}", cancellationToken: ct)).Items.Select(s => s.Metadata.Labels));
+        var copies = labelled.Count;
+        labelled.AddRange((await _k8s.CoreV1.ListNamespacedPodAsync(_opts.Namespace,
+            labelSelector: $"{ComponentLabel}=agent", cancellationToken: ct)).Items.Where(IsLive).Select(p => p.Metadata.Labels));
+        labelled.AddRange((await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
+            labelSelector: $"{ComponentLabel}=cronjob", cancellationToken: ct)).Items.Select(c => c.Metadata.Labels));
+        static string? SessionOf(IDictionary<string, string>? labels) =>
+            labels is not null && labels.TryGetValue(SessionLabel, out var id) ? id : null;
+        var withCopies = labelled.Take(copies).Select(SessionOf).OfType<string>().ToHashSet();
+
+        var owners = new HashSet<string>();
+        var unfinished = 0;
+        foreach (var id in labelled.Select(SessionOf).OfType<string>().Distinct())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (await _store.GetByIdAsync(id, ct) is { } record) { owners.Add(record.Owner); continue; }
+            // Copies are only ever written for a stored session, so this one was deleted.
+            if (!withCopies.Contains(id)) continue;
+            try { await RemoveSecretCopiesAsync(id, then: null, ct); }
+            catch (Exception e) when (e is SessionSecretCopiesPendingException || IsSecretCopyFailure(e, ct)) { unfinished++; }
+        }
+        foreach (var owner in owners)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { await SyncSessionSecretsAsync(owner, ct); }
+            catch (Exception e) when (e is SessionSecretCopiesPendingException or InvalidOperationException || IsSecretCopyFailure(e, ct))
+            {
+                _log.LogWarning("Could not bring the secret copies of an owner up to date ({Failure})", FailureKind(e));
+                unfinished++;
+            }
+        }
+        return unfinished;
     }
 
     private static bool IsSecretCopyFailure(Exception e, CancellationToken caller) =>
         e is k8s.Autorest.HttpOperationException or HttpRequestException or Npgsql.NpgsqlException or TimeoutException
-            or IOException or System.Text.Json.JsonException or SessionSecretCopyLockLostException
+            or IOException or System.Text.Json.JsonException
         || (e is OperationCanceledException && !caller.IsCancellationRequested);
 
     /// <summary>No answer, or a gateway's: the API server may still be working on the request.</summary>

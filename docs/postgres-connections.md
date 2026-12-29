@@ -102,4 +102,6 @@ it.
   ambiguous.
 - **An external pooler (PgBouncer) in the chart.** It would add another component to operate, and
   transaction pooling breaks the session-level advisory locks and `LISTEN` that the backend relies
-  on.
+  on. The same goes for a pooler an operator puts in front: the backend needs session pooling (or a
+  direct connection), and Npgsql's `Multiplexing` has to stay off. The lock around session secret copies
+  ([session-secrets.md](session-secrets.md)) checks that it is still held and refuses to go on otherwise.

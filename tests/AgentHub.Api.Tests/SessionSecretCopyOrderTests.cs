@@ -34,14 +34,14 @@ public class SessionSecretCopyOrderTests
 
     /// <summary>Starts <paramref name="first"/>, holds its write to the copy, starts
     /// <paramref name="second"/> and lets it finish or wait before the held write goes through.</summary>
-    private static async Task HeldAsync(ScheduleClusterRig rig, string delivery, Func<Task> first, Func<Task> second)
+    private static async Task HeldAsync(ScheduleClusterRig rig, string delivery, Func<Task> first, Func<Task> second, int wait = 400)
     {
         TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.HoldNext = (ScheduleClusterRig.CopyName(delivery), arrived, release);
         var late = first();
         await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var meanwhile = second();
-        await Task.WhenAny(meanwhile, Task.Delay(400));
+        await Task.WhenAny(meanwhile, Task.Delay(wait));
         release.SetResult();
         await Task.WhenAll(late, meanwhile).WaitAsync(TimeSpan.FromSeconds(20));
     }
@@ -226,6 +226,50 @@ public class SessionSecretCopyOrderTests
         Assert.Null(await database.Sessions.GetByIdAsync("sid"));
     }
 
+    [PostgreSqlTheory, MemberData(nameof(Deliveries))]
+    public async Task ALostLock_IsFollowedByAnotherPass(string delivery)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var (rig, id) = await InteractiveAsync(delivery, grant: false);
+        await using var _ = rig;
+        await database.Sessions.UpsertAsync(rig.Record);
+        var first = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+        var second = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+
+        await HeldAsync(rig, delivery, () => first.GrantSessionSecretAsync("owner", "sid", id), async () =>
+        {
+            Assert.Equal(1L, await SessionSecretCopyLockTests.TerminateHolderAsync(database, "sid"));
+            // Not blocked any more; it finishes while the first write is still on its way.
+            await second.UpdateSessionAsync("owner", "sid", new UpdateSessionRequest { SecretGrants = [] });
+        }, wait: 5000);
+
+        Assert.Empty(rig.Copy(delivery));
+    }
+
+    [PostgreSqlTheory, MemberData(nameof(Deliveries))]
+    public async Task Repair_CoversEveryOwnerAndLeftovers(string delivery)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var (rig, _) = await InteractiveAsync(delivery, grant: false);
+        await using var __ = rig;
+        await database.Sessions.UpsertAsync(rig.Record);
+        var service = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+
+        // Content that no store, selection or grant gives.
+        rig.SeedCopies("LEFT_OVER");
+        Assert.Equal(0, await service.RepairSecretCopiesAsync(default));
+        Assert.Empty(rig.Copy("env"));
+
+        await database.Sessions.DeleteAsync("sid");
+        rig.DropSecret(ScheduleClusterRig.CopyName(delivery == "env" ? "file" : "env"));
+        Assert.Equal(0, await service.RepairSecretCopiesAsync(default));
+        Assert.False(rig.HasSecret(ScheduleClusterRig.CopyName(delivery)));
+
+        rig.SeedCopies("LEFT_OVER");
+        rig.RefuseCopyDeletes = true;
+        Assert.Equal(1, await service.RepairSecretCopiesAsync(default));
+    }
+
     private sealed class RecordingLog : ILogger<KubernetesSessionService>
     {
         public readonly ConcurrentQueue<string> Lines = new();
@@ -317,17 +361,48 @@ public class SessionSecretCopyLockTests
         await using var database = await PostgresSharingDatabase.CreateAsync();
         var id = Guid.NewGuid().ToString("n");
         await using var held = await Lock(database).AcquireAsync(id);
-        await using (var connection = new NpgsqlConnection(database.Configuration.GetConnectionString("Postgres")))
-        {
-            await connection.OpenAsync();
-            await using var command = new NpgsqlCommand("""
-                SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1
-                  AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(@id, 4)
-                """, connection);
-            command.Parameters.AddWithValue("id", id);
-            Assert.Equal(1L, await command.ExecuteScalarAsync());
-        }
+        Assert.Equal(1L, await TerminateHolderAsync(database, id));
         await Assert.ThrowsAsync<SessionSecretCopyLockLostException>(held.EnsureHeldAsync);
+    }
+
+    [Theory, InlineData("Host=db.example.com", "1"), InlineData("Host=db.example.com;Maximum Pool Size=1", null)]
+    public void APoolOfOne_IsRefused(string connectionString, string? size)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["ConnectionStrings:Postgres"] = connectionString, [PostgresDataSources.MaxPoolSizeKey] = size }).Build();
+        var error = Assert.Throws<InvalidOperationException>(() => new PostgresSessionSecretCopyLock(configuration));
+        Assert.Contains("at least 2", error.Message);
+    }
+
+    [PostgreSqlFact]
+    public async Task TheSmallestPools_StillWork_AndABarrierLeavesNoLock()
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var configuration = new ConfigurationBuilder().AddConfiguration(database.Configuration).AddInMemoryCollection(new Dictionary<string, string?>
+            { [PostgresDataSources.MaxPoolSizeKey] = "2", [PostgresDataSources.LockPoolSizeKey] = "1" }).Build();
+        var (copies, store) = (new PostgresSessionSecretCopyLock(configuration), new PostgresSessionStore(configuration));
+        await using var lifecycle = await new PostgresSessionExpiryLock(configuration).TryAcquireAsync(Guid.NewGuid().ToString("n"));
+        var ids = Enumerable.Range(0, 300).Select(_ => Guid.NewGuid().ToString("n")).ToList();
+        await copies.WaitForHoldersAsync(ids).WaitAsync(TimeSpan.FromSeconds(10));
+        // From another connection, so a lock left on the pooled one would block it.
+        await Lock(database).WaitForHoldersAsync(ids).WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
+        {
+            await using var held = await copies.AcquireAsync(ids[0]);
+            await store.GetByIdAsync("none");
+        })).WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    internal static async Task<long> TerminateHolderAsync(PostgresSharingDatabase database, string id)
+    {
+        await using var connection = new NpgsqlConnection(database.Configuration.GetConnectionString("Postgres"));
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("""
+            SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1
+              AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(@id, 4)
+            """, connection);
+        command.Parameters.AddWithValue("id", id);
+        return (long)(await command.ExecuteScalarAsync())!;
     }
 
     [PostgreSqlFact]

@@ -3,15 +3,17 @@
 // one chosen write until backend B has gone on. README.md says how to bring the rig up.
 // Run: node proof.mjs  (environment: see README.md)
 import { execFileSync, spawn } from 'node:child_process'
+import { randomInt } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import path from 'node:path'
 
-const { BACKEND_DLL, KUBECONFIG_ADMIN, KUBE_TOKEN, PG, WORK } = process.env
+const { BACKEND_DLL, KUBECONFIG_ADMIN, KUBE_TOKEN, KUBE_CA, PG, WORK } = process.env
 const NS = process.env.NS || 'agenthub-sessions'
 const BASE = Number(process.env.BASE_PORT || 18080)
 const KUBECTL = process.env.KUBECTL || 'kubectl'
+const ca = fs.readFileSync(KUBE_CA)
 const SERVER = new URL(process.env.KUBE_SERVER || 'https://127.0.0.1:16443')
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const results = []
@@ -28,7 +30,7 @@ const proxy = http.createServer(async (req, res) => {
     const name = JSON.parse(body.toString()).metadata.name
     if (hold.match(name)) { const h = hold; hold = null; h.arrive(name); await h.released }
   }
-  const up = https.request({ host: SERVER.hostname, port: SERVER.port, method: req.method, path: req.url, headers: req.headers, rejectUnauthorized: false },
+  const up = https.request({ host: SERVER.hostname, port: SERVER.port, method: req.method, path: req.url, headers: req.headers, ca },
     r => { res.writeHead(r.statusCode, r.headers); r.pipe(res) })
   up.on('error', () => res.destroy())
   up.end(body)
@@ -41,26 +43,27 @@ execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days
 const pem = name => fs.readFileSync(path.join(WORK, name), 'utf8')
 
 const backends = []
-function start(name, port, server) {
+function start(name, port, server, extra = {}) {
   const home = path.join(WORK, name)
   fs.mkdirSync(path.join(home, '.kube'), { recursive: true })
   fs.writeFileSync(path.join(home, '.kube/config'), JSON.stringify({ apiVersion: 'v1', kind: 'Config', 'current-context': 't',
-    clusters: [{ name: 't', cluster: { server, 'insecure-skip-tls-verify': true } }],
+    clusters: [{ name: 't', cluster: { server, ...(server.startsWith('https') && { 'certificate-authority': KUBE_CA }) } }],
     users: [{ name: 'backend', user: { token: KUBE_TOKEN } }], contexts: [{ name: 't', context: { cluster: 't', user: 'backend' } }] }), { mode: 0o600 })
-  const log = fs.openSync(path.join(WORK, name + '.log'), 'w')
+  const log = fs.openSync(path.join(WORK, name + '.log'), 'a')
   backends.push(spawn('dotnet', [BACKEND_DLL], { cwd: path.dirname(BACKEND_DLL), stdio: ['ignore', log, log], env: { ...process.env, HOME: home,
     ASPNETCORE_URLS: `http://127.0.0.1:${port}`, ASPNETCORE_ENVIRONMENT: 'Development', ConnectionStrings__Postgres: PG, AgentHub__Namespace: NS,
     AgentHub__CallbackBaseUrl: `http://127.0.0.1:${port}`, Browser__Enabled: 'false', Auth__InsecureDevMode: 'true',
-    DataProtection__CertificatePem: pem('dp.crt'), DataProtection__PrivateKeyPem: pem('dp.key') } }))
+    DataProtection__CertificatePem: pem('dp.crt'), DataProtection__PrivateKeyPem: pem('dp.key'), ...extra } }))
   return `http://127.0.0.1:${port}`
 }
 const A = start('a', BASE, `http://127.0.0.1:${BASE + 9}`), B = start('b', BASE + 1, SERVER.origin)
 process.on('exit', () => backends.forEach(b => b.kill('SIGKILL')))
-for (const url of [A, B]) for (let i = 0; ; i++) {
+async function up(url, child) { for (let i = 0; ; i++) {
   if (await fetch(url + '/healthz').then(r => r.ok, () => false)) break
-  if (i > 200 || backends.some(b => b.exitCode !== null)) throw new Error('backend not up, see ' + WORK)
+  if (i > 200 || child.exitCode !== null) throw new Error('backend not up, see ' + WORK)
   await sleep(200)
-}
+} }
+await Promise.all([up(A, backends[0]), up(B, backends[1])])
 async function api(base, method, route, body, headers = {}) {
   const r = await fetch(base + route, { method, headers: { 'Content-Type': 'application/json', ...headers }, body: body && JSON.stringify(body) })
   const text = await r.text()
@@ -137,7 +140,7 @@ for (const delivery of ['env', 'file']) {
   const e = await store(B, 'LOAD_ENV', 'env', value()), f = await store(B, 'load.txt', 'file', value()), p = await project([e.id, f.id])
   const xs = await Promise.all([1, 2, 3].map(i => session(i % 2 ? A : B, { projectId: p.id })))
   const until = Date.now() + 12000, answers = {}
-  const pick = list => list[Math.floor(Math.random() * list.length)]
+  const pick = list => list[randomInt(list.length)]
   await Promise.all(Array.from({ length: 6 }, async (_, i) => {
     while (Date.now() < until) {
       const base = i % 2 ? A : B
@@ -164,6 +167,29 @@ for (const delivery of ['env', 'file']) {
   check(copy('orphan', 'env') === null, 'cleanup handles either copy')
   await Promise.all(xs.map((x, i) => must(i % 2 ? A : B, 'DELETE', `/api/sessions/${x.id}`)))
   check(xs.every(x => !copy(x.id, 'env') && !copy(x.id, 'file')), 'removal of all sessions')
+}
+// Backend A ends during a write and is started again.
+for (const [i, delivery] of ['env', 'file'].entries()) {
+  const NAME = delivery === 'env' ? 'THE_SECRET' : 'the-secret.txt'
+  const s = await store(B, NAME, delivery, value()), p = await project([]), x = await session(B, { projectId: p.id })
+  const h = holdNext(name => name === copyName(x.id, delivery))
+  const cut = api(A, 'PATCH', `/api/projects/${p.id}`, { secretIds: [s.id] }).catch(() => null)
+  await h.arrived
+  const a = backends[i === 0 ? 0 : backends.length - 1]
+  a.kill('SIGKILL')
+  await cut
+  const from = Date.now()
+  await must(B, 'PATCH', `/api/projects/${p.id}`, { secretIds: [] })
+  console.log(`${delivery}: B finished ${Date.now() - from} ms after A ended`)
+  h.release()
+  await sleep(500)
+  console.log(`${delivery}: before the restart: ${show(copy(x.id, delivery))}`)
+  start('a', BASE, `http://127.0.0.1:${BASE + 9}`, { AgentHub__SecretCopyRepairDelaySeconds: '3' })
+  await up(A, backends.at(-1))
+  const started = Date.now()
+  const right = () => Object.keys(copy(x.id, delivery)?.data ?? { none: 1 }).length === 0
+  while (!right() && Date.now() - started < 10000) await sleep(100)
+  check(right(), `${delivery}: right again after a restart with a delay of 3 s (${Date.now() - started} ms after it was up)`, show(copy(x.id, delivery)))
 }
 const logs = ['a', 'b'].map(name => fs.readFileSync(path.join(WORK, name + '.log'), 'utf8')).join('')
 check(!values.some(v => logs.includes(v)), `none of ${values.length} values in the backend logs`)

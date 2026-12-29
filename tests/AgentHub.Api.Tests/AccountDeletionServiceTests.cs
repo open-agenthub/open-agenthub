@@ -52,6 +52,16 @@ public class AccountDeletionServiceTests
             return Task.CompletedTask;
         }
 
+        public List<string> WaitedFor { get; } = new();
+        public Exception? WaitFailure { get; init; }
+
+        public Task WaitForSecretCopyWritersAsync(IReadOnlyCollection<string> sessionIds, CancellationToken ct = default)
+        {
+            Assert.Empty(SecretOwners);
+            WaitedFor.AddRange(sessionIds);
+            return WaitFailure is null ? Task.CompletedTask : Task.FromException(WaitFailure);
+        }
+
         public Task DeleteUserSecretsAsync(string owner, CancellationToken ct = default)
         {
             SecretOwners.Add(owner);
@@ -91,6 +101,7 @@ public class AccountDeletionServiceTests
         Assert.Equal("alice", purge.PurgeCall?.Owner);
         Assert.Equal(new[] { "s1", "s2" }, purge.PurgeCall?.Sessions);
         Assert.Equal(new[] { "alice" }, sessions.SecretOwners);
+        Assert.Equal(new[] { "s1", "s2" }, sessions.WaitedFor);
 
         // Hashed owner prefix (state/transcripts/artifacts), raw escaped owner prefix
         // (session files) and every purged skill's content.
@@ -111,6 +122,19 @@ public class AccountDeletionServiceTests
         Assert.Equal(new[] { "s2" }, sessions.DeletedSessions);
         Assert.NotNull(purge.PurgeCall);          // rows swept regardless
         Assert.Single(sessions.SecretOwners);     // secrets deleted regardless
+    }
+
+    [Fact]
+    public async Task An_unconfirmed_wait_finishes_the_deletion_and_asks_for_a_repeat()
+    {
+        var sessions = new RecordingSessionService { WaitFailure = new TimeoutException() };
+        var artifacts = new RecordingArtifactStore();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Service(sessions, new FakePurgeStore { SessionIds = ["s1"] }, artifacts).DeleteAccountAsync("alice"));
+
+        Assert.Single(sessions.SecretOwners);
+        Assert.Contains("sessions/alice/", artifacts.DeletedPrefixes);
     }
 
     [Fact]

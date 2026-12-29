@@ -53,15 +53,18 @@ public sealed class PostgresSessionSecretCopyLock : ISessionSecretCopyLock
     {
         var size = new NpgsqlConnectionStringBuilder(
             PostgresDataSources.ConnectionString(configuration, "open-agenthub")).MaxPoolSize;
-        // With a pool of one the holder's own reads would wait for the connection it holds.
-        _database = size < 2 ? PostgresDataSources.Locks(configuration) : PostgresDataSources.Shared(configuration);
+        // The holder reads from the same pool while it keeps its connection. This lock is built with the
+        // session service at startup, so a pool of one stops the start instead of every later write.
+        if (size < 2)
+            throw new InvalidOperationException($"{PostgresDataSources.MaxPoolSizeKey} (or the connection string's Maximum Pool Size) is {size}; at least 2 is required.");
+        _database = PostgresDataSources.Shared(configuration);
         _connections = new SemaphoreSlim(Math.Clamp(size / 2, 1, MaxConnections));
     }
 
     public async Task<ISessionSecretCopyLease> AcquireAsync(string sessionId, CancellationToken ct = default)
     {
         // Key space 4: 0 to 3 are the browser, the lifecycle, the execution fence and the session order.
-        var connection = await RunAsync("SELECT pg_advisory_lock(hashtextextended(@id, 4))", "id", sessionId, ct);
+        var connection = await RunAsync([sessionId], unlockEach: false, ct);
         return new Lease(connection, sessionId, _connections);
     }
 
@@ -70,15 +73,12 @@ public sealed class PostgresSessionSecretCopyLock : ISessionSecretCopyLock
         if (sessionIds.Count == 0) return;
         // One lock at a time, each released before the next is asked for: holding several at once
         // could wait in a circle with another replica doing the same.
-        var connection = await RunAsync("""
-            SELECT pg_advisory_lock(hashtextextended(id, 4)), pg_advisory_unlock(hashtextextended(id, 4))
-            FROM unnest(@ids) AS id
-            """, "ids", sessionIds.ToArray(), ct);
-        try { await connection.DisposeAsync(); }
+        var connection = await RunAsync(sessionIds, unlockEach: true, ct);
+        try { await ReleaseAsync(connection); }
         finally { _connections.Release(); }
     }
 
-    private async Task<NpgsqlConnection> RunAsync(string sql, string parameter, object value, CancellationToken ct)
+    private async Task<NpgsqlConnection> RunAsync(IReadOnlyCollection<string> sessionIds, bool unlockEach, CancellationToken ct)
     {
         if (!await _connections.WaitAsync(WaitLimit, ct))
             throw new TimeoutException("No connection for a session's secret copy lock came free.");
@@ -86,10 +86,23 @@ public sealed class PostgresSessionSecretCopyLock : ISessionSecretCopyLock
         try
         {
             connection = await _database.OpenConnectionAsync(ct);
-            await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = (int)WaitLimit.TotalSeconds };
-            command.Parameters.AddWithValue(parameter, value);
-            await command.ExecuteNonQueryAsync(ct);
+            // Statements of their own, sent together: they run one after the other, which two function
+            // calls in one SELECT do not promise.
+            await using var batch = new NpgsqlBatch(connection) { Timeout = (int)WaitLimit.TotalSeconds };
+            foreach (var id in sessionIds)
+            {
+                Add("SELECT pg_advisory_lock(hashtextextended($1, 4))", id);
+                if (unlockEach) Add("SELECT pg_advisory_unlock(hashtextextended($1, 4))", id);
+            }
+            await batch.ExecuteNonQueryAsync(ct);
             return connection;
+
+            void Add(string sql, string id)
+            {
+                var command = new NpgsqlBatchCommand(sql);
+                command.Parameters.Add(new NpgsqlParameter { Value = id });
+                batch.BatchCommands.Add(command);
+            }
         }
         catch
         {

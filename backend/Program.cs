@@ -353,6 +353,7 @@ builder.Services.AddHostedService<SessionInterruptionRecoveryService>();
 builder.Services.AddSingleton<TranscriptHistoryTrim>();
 builder.Services.AddHostedService<TranscriptHistoryTrimService>();
 builder.Services.AddHostedService<SessionRuntimeImageSweepService>();
+builder.Services.AddHostedService<SessionSecretCopyRepairService>();
 
 // The hub renews every stored Claude login before it expires and hands the new tokens to the
 // running sessions on it (docs/provider-accounts.md, "The hub owns each login", issue #116).

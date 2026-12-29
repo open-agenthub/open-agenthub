@@ -147,7 +147,8 @@ are written before it is released. Deleting a session removes its copies and its
 - **A sync waits for the writers it cannot see.** A first start may be about to create its copies, and
   they are not listed yet. The sync therefore first waits, in one query, until every writer the
   owner's sessions had at that moment is done.
-- **Connections.** At most four of the query pool are spent on the lock. *Rejected: the lock pool.* The
+- **Connections.** At most four of the query pool are spent on the lock; `maxPoolSize` has to be at least 2,
+  and the backend does not start with less. *Rejected: the lock pool.* The
   caller usually holds one of its ten connections already, and ten callers waiting for an eleventh
   would block each other. *Rejected: a third pool*, which would take two replicas and a surge pod
   over a managed database's 100 connections.
@@ -156,8 +157,16 @@ are written before it is released. Deleting a session removes its copies and its
   as after any other failure (#303). *Rejected: relying on the `resourceVersion` alone.* A replace that changes
   nothing keeps it, and a copy that does not exist yet has none. *Rejected: bumping it on purpose*; the restart hint
   compares it with the pod's (#255).
-- **No answer is not a refusal.** When a write ends without an answer, or the lock's connection is lost, the
+- **A lost lock is followed by another pass** under a new one, from sources read again, at most twice.
+- **No answer is not a refusal.** When a write ends without an answer, or the lock keeps getting lost, the
   session counts as pending (503 `secret_copies_pending`), even if the withdrawal worked.
+- **A pass over all sessions after a start.** Two minutes after a backend starts, and again ten minutes after,
+  it brings the copies of every session up to date (`SessionSecretCopyRepairService`). This covers a rolling
+  update, during which replicas of the previous version write without the lock, and a backend that ended in
+  the middle of a write. Nothing has to be done by hand. The delay is `AgentHub:SecretCopyRepairDelaySeconds`; the second pass
+  comes five times as late. *Rejected: an upgrade step in the release notes*, which would be skipped. *Rejected:
+  detecting the last old replica*: the backend has no access to its own namespace's pods.
+- **Deleting an account** waits for running writers after the rows are gone, before the secrets are deleted by label.
 - **Grants have a write of their own** (`TryUpdateSecretGrantsAsync`), conditional on what was read; saving
   the whole session record leaves them alone.
 - Failures are logged by kind and status only.
