@@ -1,5 +1,14 @@
 # Local dictation fallback (#828)
 
+**Recommended order for browser dictation**
+
+1. Try the browser's own speech recognition.
+2. If unavailable or unsuccessful, offer the configured or bundled server
+   when present. Explain where audio goes and get consent before recording.
+3. If neither works or the user declines server processing, offer the local
+   model on opted-in desktops. Keep it disabled on phones unless device
+   testing establishes enough memory for the model alongside the workspace.
+
 **Recommend Transformers.js 3.7.2 with multilingual Whisper base q8,
 single-thread WASM, for an opt-in desktop pilot.** It ran without changing
 hub isolation policy. The 10 s mean was 2.59 s versus 7.18 s for whisper.cpp
@@ -12,7 +21,9 @@ insufficient reason to isolate the whole hub.
 ## What was measured
 
 [Reproduction](../tests/BrowserSpeechProof/README.md) on Linux, Core Ultra 7 265H,
-four CPU quota, headless Chromium 161.0.8219.4. One fresh browser per row,
+four CPU quota, headless Chromium 161.0.8219.4. The recommended configuration
+used one inference thread on this session pod's CPU. These timings do not
+predict typical laptop performance. Other rows specify their thread counts. One fresh browser per row,
 one pass over the twelve #651 clips in the same order. Two per language and
 length. German short clips are telephone speech, the rest read speech.
 English long clips are 18.5 and 18.2 s. The #651 encoder makes mono 48 kHz
@@ -126,7 +137,7 @@ linear memory. Measure again on devices. Even tiny exceeded 1.5 GiB here.
 ## Rollout after #821
 
 1. Offer a hub opt-in for browser mode. Keep configured server modes unchanged.
-   In VoiceInput offer local capture when native recognition is missing or
+   In VoiceInput follow the order above when native recognition is missing or
    fails (network, unsupported language or unavailable service). Stop native
    recognition first. Explain the download and ask for a fresh recording.
    Native audio may already have reached its provider. Only the local retry
