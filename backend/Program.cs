@@ -40,6 +40,7 @@ if (hubAuth.Mode == HubAuthMode.ApiKey)
 }
 builder.Services.AddSingleton(new AgentHub.Api.Auth.ApiKeyFailureLimiter());
 AgentHub.Api.Files.SessionFileLogging.KeepStreamTicketsOutOfLogs(builder.Services);
+builder.Services.AddKubernetesFailureLogging();
 
 // (De)serialize enums as strings – the frontend sends e.g. mode: "Interactive".
 builder.Services.AddControllers().AddJsonOptions(o =>
