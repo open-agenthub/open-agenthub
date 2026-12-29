@@ -6,16 +6,27 @@ const [engine, model, threadsArg = '2'] = process.argv.slice(2)
 const threads = Number(threadsArg)
 const cpp = engine === 'cpp'
 const refs = JSON.parse(readFileSync('clips/refs.json'))
+// Only serve known assets. The scratch directory also contains raw recordings.
+const assets = new Map()
+for (const name of ['main.js', 'transformers.min.js', 'ort-wasm-simd-threaded.jsep.mjs',
+  'ort-wasm-simd-threaded.jsep.wasm', ...Object.values(refs).map(r => r.file)])
+  assets.set('/' + name, name)
+for (const size of ['tiny', 'base', 'small']) {
+  assets.set('/' + size + '.bin', size + '.bin')
+  for (const name of ['config.json', 'generation_config.json', 'tokenizer_config.json',
+    'tokenizer.json', 'preprocessor_config.json', 'onnx/encoder_model_quantized.onnx',
+    'onnx/decoder_model_merged_quantized.onnx'])
+    assets.set('/' + size + '/' + name, size + '/' + name)
+}
 const server = createServer((req, res) => {
   if (threads > 1 || cpp) {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
     res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp')
   }
   res.setHeader('Cache-Control', 'max-age=3600')
-  const file = req.url.slice(1)
-  if (!file) return res.end('<!doctype html>')
-  if (!/^(main\.js|transformers\.min\.js|ort-[\w.-]+\.(wasm|mjs)|(tiny|base)(\.bin|\/(onnx\/)?\w+\.(json|onnx))|clips\/[\w-]+\.webm)$/.test(file))
-    return res.writeHead(404).end()
+  if (req.url === '/') return res.end('<!doctype html>')
+  const file = assets.get(req.url)
+  if (!file) return res.writeHead(404).end()
   res.setHeader('Content-Type', file.endsWith('js') ? 'text/javascript; charset=utf-8' :
     file.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream')
   res.end(readFileSync(file))
@@ -35,8 +46,24 @@ try {
   console.log(browser.version(), engine, model, threads, await page.evaluate(async () => ({
     isolated: crossOriginIsolated, adapter: (await navigator.gpu?.requestAdapter())?.info?.description ?? null
   })))
+  const session = await browser.newBrowserCDPSession()
+  const heap = await page.context().newCDPSession(page)
+  async function memory(stage) {
+    for (const p of (await session.send('SystemInfo.getProcessInfo')).processInfo)
+      if (p.type === 'renderer') console.log(stage, readFileSync('/proc/' + p.id + '/status','utf8').match(/VmHWM:.*/)[0])
+    console.log(stage, await heap.send('Runtime.getHeapUsage'),
+      await page.evaluate(() => window.memories.map(ref => ref.deref()?.buffer.byteLength)))
+  }
   async function load() {
     return page.evaluate(async ({cpp, model, threads}) => {
+      // Weak references avoid retaining discarded inference buffers during profiling.
+      window.memories = []
+      WebAssembly.Memory = class extends WebAssembly.Memory {
+        constructor(options) {
+          super(options)
+          memories.push(new WeakRef(this))
+        }
+      }
       const start = performance.now()
       if (cpp) {
         let segments = [], finish
@@ -76,6 +103,7 @@ try {
     }, {cpp, model, threads})
   }
   console.log('cold', JSON.stringify(await load()))
+  await memory('loaded')
   for (const [key, {file}] of Object.entries(refs)) {
     await page.evaluate(async ({key, file}) => {
       const bytes = await (await fetch('/' + file)).arrayBuffer()
@@ -88,10 +116,9 @@ try {
       }).catch(e => console.error(String(e)))
     }, {key, file})
     console.log(JSON.stringify(await (await page.waitForFunction(() => window.result)).jsonValue()))
+    if (key === 'de-5-0') await memory('first')
   }
-  const session = await browser.newBrowserCDPSession()
-  for (const p of (await session.send('SystemInfo.getProcessInfo')).processInfo)
-    if (p.type === 'renderer') console.log(readFileSync('/proc/' + p.id + '/status','utf8').match(/VmHWM:.*/)[0])
+  await memory('complete')
   await page.reload()
   console.log('cached', JSON.stringify(await load()))
 } finally {
