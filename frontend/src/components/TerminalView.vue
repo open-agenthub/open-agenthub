@@ -37,7 +37,7 @@ import { workspaceSent } from '../lib/session-drafts.js'
 import { permissionTitle } from '../lib/permissions.js'
 import { formatRemaining, isExpiringSoon } from '../lib/expiry.js'
 import { preferredUi } from '../lib/ui-preference.js'
-import SecretRequestBanner from './SecretRequestBanner.vue'
+import SecretRequestCard from './SecretRequestCard.vue'
 import DecisionBanner from './DecisionBanner.vue'
 import SessionAccount from './workspace/SessionAccount.vue'
 import SessionModelSwitch from './workspace/SessionModelSwitch.vue'
@@ -155,7 +155,8 @@ watch(() => props.session.id, () => { promptSuggestion.value = ''; agentActivity
 // A runtime without turn hooks (source "output") only knows whether the screen changed in the
 // last moments: Stop would vanish during a quiet tool run and flash on an idle redraw, so there it
 // stays while the agent is connected, as before #686. Esc at an idle prompt does nothing.
-const answerBehindPane = computed(() => view.value === 'chat' || workspaceActivity.value.state !== 'waiting' ? ''
+const secretsAsked = ref(0)
+const answerBehindPane = computed(() => view.value === 'chat' ? '' : secretsAsked.value ? 'the agent asks for a secret' : workspaceActivity.value.state !== 'waiting' ? ''
   : workspaceActivity.value.reason === 'approval' ? 'the agent waits for your approval' : 'the agent waits for your answer')
 // The approval row below says it with the tool's name; the activity line would be the same sentence
 // twice. It stays for a screen reader, whose live region it is, and for people without that row.
@@ -217,7 +218,7 @@ async function quoteMessage(text) {
   if (phone.value && decisionSheet.value) await decisionBanner.value?.setAside()
   composer.value?.quote(text)
 }
-const barsNeeded = computed(() => !['chat', 'browser'].includes(view.value) || isStopped.value || decisionSheet.value || pendingPermissions.value.length > 0
+const barsNeeded = computed(() => !['chat', 'browser'].includes(view.value) || isStopped.value || decisionSheet.value || pendingPermissions.value.length > 0 || secretsAsked.value > 0
   || Boolean(cliMenu.value) || workspaceActivity.value.state === 'waiting')
 const barsHidden = computed(() => readingOn.value && !barsNeeded.value)
 const BARS = '.phone-head, .session-bar, .message-composer'
@@ -1033,7 +1034,6 @@ function interruptWorkspaceAgent() {
         No open messages. Fleet peers reach this session with agent_send; priority ones go straight into its prompt.
       </div>
     </div>
-    <SecretRequestBanner v-if="capabilities.canManage && !sharedToken" :session-id="session.id" />
     <Teleport :to="sheetPlace" :disabled="!phone || !sheetPlace">
       <DecisionBanner v-if="!sharedToken" ref="decisionBanner" :session-id="session.id" :writing="writingToAgent" @sheet="decisionSheet = $event" @done="leaveQuestions" />
     </Teleport>
@@ -1090,6 +1090,8 @@ function interruptWorkspaceAgent() {
           @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
           @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
+        <!-- Only the owner can answer; the hub lists the request to nobody else. -->
+        <SecretRequestCard v-if="capabilities.canManage && !sharedToken" :session="session" @open="secretsAsked = $event" @done="leaveQuestions(false)" @restarted="emit('runtime-updated')" />
         <!-- Pending approvals sit next to the composer (#579), one compact row each, in the warning
              colour: where the answer is typed, and impossible to miss without a banner over the
              conversation. Decided ones leave a line in the conversation instead. -->
@@ -1551,6 +1553,8 @@ function interruptWorkspaceAgent() {
 /* Half a phone is left while the keyboard is open: the conversation and the composer get it. The
    bars return with the keyboard's own close button; one that holds the focus never goes. */
 @media (max-width: 760px) {
+/* Typing a secret (#827): its card has its own field, and with the message field and the bars the button under it was off the screen. */
+  :global(:root[data-keyboard-open] .term-wrap:has(.secret-requests :focus) :is(.phone-head, .session-bar, .message-composer, .watching)) { display: none; }
   :global(:root[data-keyboard-open] .term-wrap:not([data-shown-view='terminal']):has(.message-composer :focus) :is(.phone-head, .session-bar)) { display: none; }
 }
 /* A touch screen has no keyboard of its own for these. */

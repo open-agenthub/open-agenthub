@@ -280,6 +280,15 @@ non-inheritable grant. Checked against the real backend in API-key mode
   result and from there into the transcript, the one place the whole flow exists to avoid.
 - *Rejected: a value field in the chat relay.* The relays post into channels that outlive the
   session and are read by others; they carry the link, nothing else.
+- **Answered in the conversation (#827).** The session shows the request as a card with its own field
+  directly above the message field, and answers with the same `provide` call as the form in
+  Settings → Secrets. The value lives only in that component's memory until the hub has it: it is not
+  a message, so it never enters the composer, its saved draft, the terminal or the transcript. Only the
+  owner gets the card; the hub lists a request to nobody else and answers others with `404`. The chat
+  relays still post the link to the form. `tests/UiRedesignProof/secret-card.mjs` searches every
+  request, frame, response, log and storage for the value.
+- *Rejected: writing the value into the message field behind a mask.* The composer saves its draft in
+  the browser and sends what it holds to the agent, the two places the value must not reach.
 - *Rejected: growing the project's selection on a grant.* See above; the owner can still add the
   secret to the project afterwards if every session there should have it.
 - In an interactive session a built-in MCP tool goes through the usual tool approval first, so the

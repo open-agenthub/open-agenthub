@@ -37,6 +37,9 @@ with the design. Generated images and JSON go to the session's Files, never into
 14. `files.mjs` uploads seven files into a session and searches them. It leaves the files there.
 15. `bar-toggle.mjs` opens and closes every pane with its own button at 390, 320 and 1440 px, measures that
     Files and an open file take the phone's whole width, and pictures the session list.
+16. `secret-card.mjs` asks for secrets with the pod's own code and answers them in the conversation: a
+    variable by keyboard, a file with Windows line breaks by paste, a stored one, a refusal. It then searches
+    everything the page sent, received and kept for the values, and tries as someone else.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.
