@@ -344,6 +344,7 @@ builder.Services.AddHostedService<AgentHub.Api.Permissions.PermissionSweepServic
 builder.Services.AddSingleton<SessionStorageCleanup>();
 builder.Services.AddSingleton<ClaudeStateCleanup>();
 builder.Services.AddSingleton<ISessionExpiryLock, PostgresSessionExpiryLock>();
+builder.Services.AddSingleton<ISessionSecretCopyLock, PostgresSessionSecretCopyLock>();
 builder.Services.AddHostedService<SessionExpirySweepService>();
 builder.Services.AddSingleton<AgentHub.Api.Persistence.ISessionInterruptionStore, AgentHub.Api.Persistence.PostgresSessionInterruptionStore>();
 builder.Services.AddSingleton(sp => SessionInterruptionOptions.From(sp.GetRequiredService<IConfiguration>()));

@@ -132,7 +132,35 @@ At every spawn the backend writes two secrets for the session from the store and
 - Whenever a secret, a project's selection or a session's selection changes, the copies of every
   affected session that has ever been spawned are rewritten (`SyncSessionSecretsAsync`). A session
   that never ran gets them at its first start.
-  A copy whose session row is gone (a delete that failed half-way) is removed by the same pass.
+  A copy whose session row is gone (a delete that failed half-way) is removed by the same pass,
+  also when only one of the two is left.
+
+### One writer per session
+
+Everything that writes or deletes a session's copies goes through one method, as the holder of a lock
+per session (`ISessionSecretCopyLock`, a Postgres advisory lock in key space 4, so it holds across
+replicas). The store, the selections and the grants are read after the lock is taken, and the copies
+are written before it is released. Deleting a session removes its copies and its row under the same lock.
+
+- **Order.** A caller may hold the lifecycle lock or the execution fence when it asks for this one.
+  A holder of this one asks for neither, and never for a second copy lock.
+- **A sync waits for the writers it cannot see.** A first start may be about to create its copies, and
+  they are not listed yet. The sync therefore first waits, in one query, until every writer the
+  owner's sessions had at that moment is done.
+- **Connections.** At most four of the query pool are spent on the lock. *Rejected: the lock pool.* The
+  caller usually holds one of its ten connections already, and ten callers waiting for an eleventh
+  would block each other. *Rejected: a third pool*, which would take two replicas and a surge pod
+  over a managed database's 100 connections.
+- **Writes also carry the `resourceVersion` that was read**, for a replica of the previous version,
+  which does not take the lock during a rolling update. After five conflicts the copies are withdrawn,
+  as after any other failure (#303). *Rejected: relying on the `resourceVersion` alone.* A replace that changes
+  nothing keeps it, and a copy that does not exist yet has none. *Rejected: bumping it on purpose*; the restart hint
+  compares it with the pod's (#255).
+- **No answer is not a refusal.** When a write ends without an answer, or the lock's connection is lost, the
+  session counts as pending (503 `secret_copies_pending`), even if the withdrawal worked.
+- **Grants have a write of their own** (`TryUpdateSecretGrantsAsync`), conditional on what was read; saving
+  the whole session record leaves them alone.
+- Failures are logged by kind and status only.
 
 *Rejected: mounting the user's store into the pod.* A session that should see one secret could
 then list the others in the mounted directory. *Rejected: one per-session secret for both kinds,*
@@ -145,7 +173,7 @@ values would then sit in PID 1 just the same, with an extra copy step and no liv
 | Where | What happens |
 |---|---|
 | API and listings (`/api/secrets`, `/api/remote/credentials`) | names, delivery, description only |
-| Logs | the backend logs the secret id; never a name or a value |
+| Logs | the backend logs the secret id and, for a failed write, its kind and status; never a name or a value |
 | State archive | only each driver's state directory is archived (docs/state-archive.md); `~/.secrets` is outside every one |
 | Files pane | `upload_file` only accepts files under the workspace or the managed output root after `realpath`, so `~/.secrets` and any symlink into it are refused (`files-paths.test.js`) |
 | Scrollback and transcript uploads | the session agent masks every value in what it uploads (`common/secret-mask.js`): the scrollback buffer itself once per persistence tick — so a value the PTY delivered in two chunks is caught and a reconnecting client is replayed the masked text — and the transcript on its way to the hub and to object storage, the latter through curl's stdin rather than a second copy in the shared `/tmp` |

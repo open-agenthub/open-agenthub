@@ -32,8 +32,11 @@ public sealed class SessionSecretAccessResolver(
     {
         if (grant.SourceSessionId is not { } id || !sessions.TryGetValue(id, out var parent)) return false;
         if (!Effective(parent, new HashSet<string>(path)).Contains(grant.SecretId)) return false;
+        // The parent's own inheritable grant has to be active too; that the parent holds the secret for
+        // another reason (its project, a grant without inheritance) is not enough.
         return SessionSecretGrants.Parse(parent.SecretGrantIdsJson)
-            .Any(g => g.SecretId == grant.SecretId && g.InheritToChildren);
+            .Any(g => g.SecretId == grant.SecretId && g.InheritToChildren
+                && (g.Source != "inherited" || InheritedAllowed(g, [.. path, parent.Id])));
     }
 
     public IReadOnlyList<StoredSessionSecretGrant> ActiveGrants(SessionRecord session)
