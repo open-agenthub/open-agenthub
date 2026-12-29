@@ -2663,8 +2663,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     public async Task ClearQuestionAsync(string owner, string id, CancellationToken ct = default)
     {
-        if (await _store.GetAsync(owner, id, ct) is not null)
-            await _store.SetQuestionPendingAsync(id, false, ct);
+        if (await _store.GetAsync(owner, id, ct) is null) return;
+        // Opening a session counts as having seen its question. A secret request is still open after
+        // that: the agent waits in its call, and without the flag the lists show it as running (#827).
+        if (_secretRequests is not null && (await _secretRequests.ListPendingAsync(owner, id, ct)).Count > 0) return;
+        await _store.SetQuestionPendingAsync(id, false, ct);
     }
 
     public async Task TouchActivityAsync(string owner, string id, CancellationToken ct = default)

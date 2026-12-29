@@ -834,7 +834,7 @@ public sealed class InternalController : ControllerBase
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
         if (await _secretRequests.GetAsync(reqId, ct) is { } r && r.SessionId == rec.Id)
-            await _secretRequests.ResolveAsync(reqId, SecretRequest.Expired, null, ct);
+            await _secretRequests.ResolveAsync(reqId, SecretRequest.Expired, null, null, ct);
         return await SecretRequestAnswerAsync(rec, reqId, ct);
     }
 

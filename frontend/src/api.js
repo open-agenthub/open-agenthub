@@ -245,6 +245,7 @@ export const api = {
   // What agents asked for (docs/session-secrets.md): open requests, and the owner's answer — a
   // stored secret granted to that one session, or a refusal.
   listSecretRequests: (sessionId) => req('GET', sessionId ? `/secret-requests?sessionId=${encodeURIComponent(sessionId)}` : '/secret-requests'),
+  secretRequestHistory: (sessionId) => req('GET', `/secret-requests/history?sessionId=${encodeURIComponent(sessionId)}`),
   getSecretRequest: (id) => req('GET', `/secret-requests/${encodeURIComponent(id)}`),
   // With the secret itself it is stored and granted in one call, and nothing stays stored if the grant is refused (#330).
   provideSecretRequest: (id, secret) => req('POST', `/secret-requests/${encodeURIComponent(id)}/provide`, { secret }),

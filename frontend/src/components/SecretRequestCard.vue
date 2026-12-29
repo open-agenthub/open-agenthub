@@ -3,9 +3,12 @@
 // where it asked (#827). The value goes from the field straight to the call Settings → Secrets uses,
 // which stores and grants in one step. It is not a message: nothing here touches the conversation, the
 // composer's draft or browser storage, and the field is emptied as soon as the hub has the value.
+// People the session is shared with see it too: a collaborator can enter a new value, which goes to
+// the owner's secrets, a viewer only reads that one is waiting. The hub decides (`canAnswer`).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { api } from '../api.js'
 import { MAX_SECRET_BYTES, secretPlace, secretValueBytes } from '../lib/secrets.js'
+import { sessionCapabilities } from '../lib/access.js'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SecretValueField from './SecretValueField.vue'
 
@@ -15,6 +18,9 @@ const props = defineProps({ session: { type: Object, required: true } })
 const emit = defineEmits(['open', 'done', 'restarted'])
 const uid = useId()
 const root = ref(null)
+const owns = computed(() => sessionCapabilities(props.session).canManage)
+// An older hub lists requests to the owner alone and does not send this.
+const canAnswer = request => request.canAnswer ?? owns.value
 const requests = ref([])
 const stored = ref([])
 const values = ref({})
@@ -23,6 +29,8 @@ const busy = ref('')
 const news = ref('')
 // What the last answer gave, or why a request went away while someone was typing.
 const outcome = ref(null)
+// Answered from here, so that their leaving the list is not taken for someone else's doing.
+const answered = new Set()
 let timer
 
 async function refresh() {
@@ -45,23 +53,36 @@ const holdsFocus = () => Boolean(root.value?.contains(document.activeElement))
 const link = request => `/settings/secrets?request=${encodeURIComponent(request.id)}`
 
 watch(requests, async (now, before) => {
-  emit('open', now.length)
+  emit('open', now.filter(canAnswer).length)
   const added = now.filter(r => !before.some(b => b.id === r.id))
   if (added.length) {
-    news.value = `The agent asks for the secret ${added[0].name}`
-    try { stored.value = (await api.listSecrets()) || [] } catch { stored.value = [] }
+    news.value = canAnswer(added[0]) ? `The agent asks for the secret ${added[0].name}` : `The agent waits for the secret ${added[0].name}`
+    // Someone else's store is not this one's: a collaborator's own secrets have no place here.
+    if (owns.value) try { stored.value = (await api.listSecrets()) || [] } catch { stored.value = [] }
   } else if (!now.length) news.value = ''
   for (const gone of before.filter(b => !now.some(r => r.id === b.id))) {
-    if (values.value[gone.id] && busy.value !== gone.id) outcome.value = { closed: true, name: gone.name }
+    if (answered.has(gone.id) || busy.value === gone.id) continue
+    const typed = Boolean(values.value[gone.id])
     forget(gone.id)
+    closedElsewhere(gone, typed)
   }
 })
+// Someone else answered, or the agent stopped waiting: say who, and that a typed value went nowhere.
+async function closedElsewhere(request, typed) {
+  const sessionId = props.session.id
+  if (request.sessionId && request.sessionId !== sessionId) return
+  let end
+  try { end = ((await api.secretRequestHistory(sessionId)) || []).find(r => r.id === request.id) } catch { /* older backend */ }
+  if (sessionId !== props.session.id || (!typed && !end?.answeredBy)) return
+  outcome.value = { closed: true, name: request.name, typed, by: end?.answeredBy, refused: end?.status === 'refused' }
+}
 function forget(id) {
   delete values.value[id]
   delete errors.value[id]
 }
 
 async function finish(id, focused) {
+  answered.add(id)
   requests.value = requests.value.filter(r => r.id !== id)
   await nextTick()
   if (!focused) return
@@ -81,6 +102,7 @@ async function provide(request, existing) {
       id: known?.id, name: request.name, delivery: request.delivery,
       // Null keeps the stored value.
       value: existing ? null : values.value[request.id],
+      // For a collaborator the hub writes who entered it instead.
       description: known?.description || request.purpose || null
     })
     forget(request.id)
@@ -129,8 +151,10 @@ watch(() => props.session.id, () => {
     <!-- Always in the page, so that a request arriving in it is read out. -->
     <p class="news" role="status" data-secret-news>{{ news }}</p>
     <form v-for="request in requests" :key="request.id" class="request" :aria-labelledby="`${uid}-${request.id}`" :data-secret-request="request.id" @submit.prevent="provide(request)">
-      <div :id="`${uid}-${request.id}`" class="head" role="heading" aria-level="2" tabindex="-1" data-secret-request-heading>The agent asks for the secret <code>{{ request.name }}</code></div>
+      <div :id="`${uid}-${request.id}`" class="head" role="heading" aria-level="2" tabindex="-1" data-secret-request-heading>{{ canAnswer(request) ? 'The agent asks for the secret' : 'The agent waits for the secret' }} <code>{{ request.name }}</code></div>
       <p v-if="request.purpose" class="purpose">{{ request.purpose }}</p>
+      <p v-if="!canAnswer(request)" data-secret-request-watching>{{ request.owner || 'The owner' }} or a collaborator can enter it.</p>
+      <template v-else>
       <div v-if="storedFor(request)" class="stored">
         <span>You already have a secret with this name.</span>
         <button type="button" :disabled="!!busy" data-secret-request-stored @click="provide(request, storedFor(request))">Use the stored one</button>
@@ -138,24 +162,26 @@ watch(() => props.session.id, () => {
       <label :for="`${uid}-${request.id}-value`">{{ storedFor(request) ? 'Or a new value, which replaces the stored one wherever it is used' : 'Value' }}</label>
       <SecretValueField :id="`${uid}-${request.id}-value`" v-model="values[request.id]" :delivery="request.delivery" :disabled="busy === request.id"
         :aria-describedby="request.delivery === 'file' ? undefined : `${uid}-${request.id}-hint`" data-secret-request-value />
-      <p :id="`${uid}-${request.id}-hint`" class="hint">Goes to your secrets and to this session as <code>{{ secretPlace(request) }}</code>, not into the conversation. The agent can read it.</p>
+      <p :id="`${uid}-${request.id}-hint`" class="hint">Goes to {{ owns ? 'your secrets' : `${request.owner}’s secrets` }} and to this session as <code>{{ secretPlace(request) }}</code>, not into the conversation. The agent can read it{{ owns ? '' : `, and ${request.owner} sees that you entered it` }}.</p>
       <p v-if="errors[request.id]" class="err" role="alert" data-secret-request-error>{{ errors[request.id] }}</p>
       <div class="actions">
         <button type="submit" class="primary" :disabled="!canSave(request)" data-secret-request-save>{{ busy === request.id ? 'Saving…' : 'Give it to the agent' }}</button>
         <button type="button" :disabled="!!busy" data-secret-request-refuse @click="refuse(request)">Refuse</button>
-        <a :href="link(request)" data-secret-request-add>Open in Settings</a>
+        <a v-if="owns" :href="link(request)" data-secret-request-add>Open in Settings</a>
       </div>
+      </template>
     </form>
     <div v-if="outcome" class="request outcome" role="status" tabindex="-1" data-secret-outcome>
       <div class="told">
-        <span v-if="outcome.unsure">The request for <code>{{ outcome.name }}</code> was closed in the meantime. <a href="/settings/secrets">Settings → Secrets</a> shows whether it was stored.</span>
+        <span v-if="outcome.unsure">The request for <code>{{ outcome.name }}</code> was closed in the meantime. <template v-if="owns"><a href="/settings/secrets">Settings → Secrets</a> shows whether it was stored.</template><template v-else>What you typed was not kept.</template></span>
+        <span v-else-if="outcome.by"><b>{{ outcome.by }}</b> {{ outcome.refused ? 'refused' : 'entered' }} the secret <code>{{ outcome.name }}</code>.{{ outcome.typed ? ' What you typed was not saved.' : '' }}</span>
         <span v-else-if="outcome.closed">The request for <code>{{ outcome.name }}</code> is closed. What you typed was not saved.</span>
         <span v-else-if="outcome.delivery === 'file'"><b>{{ outcome.name }}</b> is stored. The agent finds it as <code>{{ secretPlace(outcome) }}</code> within about a minute.</span>
-        <span v-else-if="outcome.restartRequired"><b>{{ outcome.name }}</b> is stored. The agent gets <code>{{ secretPlace(outcome) }}</code> at its next start.</span>
+        <span v-else-if="outcome.restartRequired"><b>{{ outcome.name }}</b> is stored. The agent gets <code>{{ secretPlace(outcome) }}</code> {{ owns ? 'at its next start' : 'once the owner restarts the session' }}.</span>
         <span v-else><b>{{ outcome.name }}</b> is stored. The agent has it as <code>{{ secretPlace(outcome) }}</code>.</span>
         <button type="button" class="close" aria-label="Close" data-secret-outcome-close @click="dismiss">×</button>
       </div>
-      <SecretRestartNote v-if="outcome.restartRequired" brief :session="restartSession" @restarted="outcome = null; emit('restarted', $event)" />
+      <SecretRestartNote v-if="outcome.restartRequired && owns" brief :session="restartSession" @restarted="outcome = null; emit('restarted', $event)" />
     </div>
   </div>
 </template>

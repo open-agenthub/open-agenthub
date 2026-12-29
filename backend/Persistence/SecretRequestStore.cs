@@ -5,7 +5,7 @@ namespace AgentHub.Api.Persistence;
 
 /// <summary>
 /// An agent's request for a secret it does not have (docs/session-secrets.md): a name, the wanted
-/// delivery and what it is for — never a value, which the owner types in the web app.
+/// delivery and what it is for — never a value, which a person types in the web app.
 /// </summary>
 public sealed record SecretRequest
 {
@@ -21,8 +21,11 @@ public sealed record SecretRequest
     public required string Delivery { get; init; }
     public string? Purpose { get; init; }
     public string Status { get; init; } = Pending;
-    /// <summary>The stored secret the owner answered with; set once provided.</summary>
+    /// <summary>The stored secret it was answered with; set once provided.</summary>
     public string? SecretId { get; init; }
+    /// <summary>Who provided or refused it: the owner or a collaborator (#827). Null for a request
+    /// that expired, and for one answered before this was recorded.</summary>
+    public string? AnsweredBy { get; init; }
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
     public DateTime? ResolvedAt { get; init; }
 }
@@ -35,10 +38,12 @@ public interface ISecretRequestStore
     /// <summary>The owner's open requests, newest first; one session's when <paramref name="sessionId"/> is set.</summary>
     Task<IReadOnlyList<SecretRequest>> ListPendingAsync(string owner, string? sessionId = null, CancellationToken ct = default);
     /// <summary>
-    /// Closes a pending request. False when it was no longer pending: the owner's answer and the
+    /// Closes a pending request. False when it was no longer pending: two people's answers and the
     /// tool giving up can race, and the first one wins on every replica.
     /// </summary>
-    Task<bool> ResolveAsync(string id, string status, string? secretId, CancellationToken ct = default);
+    Task<bool> ResolveAsync(string id, string status, string? secretId, string? answeredBy, CancellationToken ct = default);
+    /// <summary>One session's requests of every state, newest first: who answered what, and when.</summary>
+    Task<IReadOnlyList<SecretRequest>> ListBySessionAsync(string sessionId, CancellationToken ct = default);
     /// <summary>Drops a session's requests with the session.</summary>
     Task DeleteBySessionAsync(string sessionId, CancellationToken ct = default) => Task.CompletedTask;
 }
@@ -68,6 +73,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
             );
             CREATE INDEX IF NOT EXISTS idx_secret_requests_owner ON secret_requests(owner, status);
             CREATE INDEX IF NOT EXISTS idx_secret_requests_session ON secret_requests(session_id);
+            ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS answered_by TEXT;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSecretRequestStore), ddl, ct);
     }
@@ -111,15 +117,26 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         return list;
     }
 
-    public async Task<bool> ResolveAsync(string id, string status, string? secretId, CancellationToken ct = default)
+    public async Task<IReadOnlyList<SecretRequest>> ListBySessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand($"{Select} WHERE session_id = @session ORDER BY created_at DESC LIMIT 100");
+        cmd.Parameters.AddWithValue("session", sessionId);
+        var list = new List<SecretRequest>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) list.Add(Map(reader));
+        return list;
+    }
+
+    public async Task<bool> ResolveAsync(string id, string status, string? secretId, string? answeredBy, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("""
-            UPDATE secret_requests SET status = @status, secret_id = @secret, resolved_at = now()
+            UPDATE secret_requests SET status = @status, secret_id = @secret, answered_by = @by, resolved_at = now()
             WHERE id = @id AND status = 'pending'
             """);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("status", status);
         cmd.Parameters.AddWithValue("secret", (object?)secretId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("by", (object?)answeredBy ?? DBNull.Value);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
@@ -131,7 +148,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
     }
 
     private const string Select =
-        "SELECT id, session_id, owner, name, delivery, purpose, status, secret_id, created_at, resolved_at FROM secret_requests";
+        "SELECT id, session_id, owner, name, delivery, purpose, status, secret_id, created_at, resolved_at, answered_by FROM secret_requests";
 
     private static SecretRequest Map(NpgsqlDataReader r) => new()
     {
@@ -144,7 +161,8 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         Status = r.GetString(6),
         SecretId = r.IsDBNull(7) ? null : r.GetString(7),
         CreatedAt = r.GetDateTime(8),
-        ResolvedAt = r.IsDBNull(9) ? null : r.GetDateTime(9)
+        ResolvedAt = r.IsDBNull(9) ? null : r.GetDateTime(9),
+        AnsweredBy = r.IsDBNull(10) ? null : r.GetString(10)
     };
 }
 
@@ -169,13 +187,17 @@ public sealed class InMemorySecretRequestStore : ISecretRequestStore
             .Where(r => r.Owner == owner && r.Status == SecretRequest.Pending && (sessionId is null || r.SessionId == sessionId))
             .OrderByDescending(r => r.CreatedAt).ToList());
 
-    public Task<bool> ResolveAsync(string id, string status, string? secretId, CancellationToken ct = default)
+    public Task<IReadOnlyList<SecretRequest>> ListBySessionAsync(string sessionId, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<SecretRequest>>(_items.Values.Where(r => r.SessionId == sessionId)
+            .OrderByDescending(r => r.CreatedAt).ToList());
+
+    public Task<bool> ResolveAsync(string id, string status, string? secretId, string? answeredBy, CancellationToken ct = default)
     {
         lock (_items)
         {
             if (!_items.TryGetValue(id, out var current) || current.Status != SecretRequest.Pending)
                 return Task.FromResult(false);
-            _items[id] = current with { Status = status, SecretId = secretId, ResolvedAt = DateTime.UtcNow };
+            _items[id] = current with { Status = status, SecretId = secretId, AnsweredBy = answeredBy, ResolvedAt = DateTime.UtcNow };
             return Task.FromResult(true);
         }
     }

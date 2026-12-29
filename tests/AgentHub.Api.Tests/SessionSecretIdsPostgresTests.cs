@@ -75,7 +75,7 @@ public class SessionSecretIdsPostgresTests
 }
 
 /// <summary>Secret requests live in Postgres because the tool polls through one replica while the
-/// owner answers through another; the first answer has to win on every one of them.</summary>
+/// owner or a collaborator answers through another; the first answer has to win on every one of them.</summary>
 public class SecretRequestStorePostgresTests
 {
     [PostgreSqlFact]
@@ -91,10 +91,11 @@ public class SecretRequestStorePostgresTests
         Assert.Equal(["r1"], (await store.ListPendingAsync("alice", "s1")).Select(r => r.Id));
         Assert.Empty(await store.ListPendingAsync("bob"));
 
-        Assert.True(await store.ResolveAsync("r1", SecretRequest.Provided, "sec1"));
-        Assert.False(await store.ResolveAsync("r1", SecretRequest.Expired, null));
+        Assert.True(await store.ResolveAsync("r1", SecretRequest.Provided, "sec1", "bob"));
+        Assert.False(await store.ResolveAsync("r1", SecretRequest.Expired, null, null));
         var resolved = await store.GetAsync("r1");
-        Assert.Equal((SecretRequest.Provided, "sec1", "deploy"), (resolved!.Status, resolved.SecretId, resolved.Purpose));
+        Assert.Equal((SecretRequest.Provided, "sec1", "deploy", "bob"), (resolved!.Status, resolved.SecretId, resolved.Purpose, resolved.AnsweredBy));
+        Assert.Equal(["r1"], (await store.ListBySessionAsync("s1")).Select(r => r.Id));
         Assert.Equal(["r2"], (await store.ListPendingAsync("alice")).Select(r => r.Id));
 
         await store.DeleteBySessionAsync("s2");

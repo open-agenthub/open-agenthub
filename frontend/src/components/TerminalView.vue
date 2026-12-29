@@ -1091,7 +1091,7 @@ function interruptWorkspaceAgent() {
         <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
           @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <!-- Only the owner can answer; the hub lists the request to nobody else. -->
-        <SecretRequestCard v-if="capabilities.canManage && !sharedToken" :session="session" @open="secretsAsked = $event" @done="leaveQuestions(false)" @restarted="emit('runtime-updated')" />
+        <SecretRequestCard v-if="!sharedToken" :session="session" @open="secretsAsked = $event" @done="leaveQuestions(false)" @restarted="emit('runtime-updated')" />
         <!-- Pending approvals sit next to the composer (#579), one compact row each, in the warning
              colour: where the answer is typed, and impossible to miss without a banner over the
              conversation. Decided ones leave a line in the conversation instead. -->

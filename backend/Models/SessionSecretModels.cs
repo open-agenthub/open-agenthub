@@ -39,7 +39,7 @@ public sealed record SecretRequestBody(string? Name, string? Delivery, string? P
 /// <summary>
 /// The owner answers a request: with a stored secret by <see cref="SecretId"/>, or with
 /// <see cref="Secret"/>, which is stored in the same call so that a refused grant leaves nothing
-/// stored (#330).
+/// stored (#330). From a collaborator only the value in <see cref="Secret"/> counts (#827).
 /// </summary>
 public sealed record ProvideSecretRequestBody(string? SecretId, UpsertSessionSecretRequest? Secret = null);
 

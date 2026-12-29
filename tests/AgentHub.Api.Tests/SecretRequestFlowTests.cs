@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using AgentHub.Api.Controllers;
+using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Models;
 using AgentHub.Api.Notifications;
 using AgentHub.Api.Persistence;
@@ -49,7 +50,8 @@ public class SecretRequestFlowTests
             return controller;
         }
 
-        public SecretRequestsController OwnerApi(string user = Owner) => new(Requests, Sessions, Store)
+        /// <summary>bob is a Collaborator and victor a Viewer of alice's session.</summary>
+        public SecretRequestsController OwnerApi(string user = Owner) => new(Requests, Sessions, Store, access: new Access(Session))
         {
             ControllerContext = new ControllerContext
             {
@@ -290,6 +292,117 @@ public class SecretRequestFlowTests
         Assert.IsType<UnauthorizedResult>(await world.Agent("wrong").GetSecretRequest("s1", id, CancellationToken.None));
     }
 
+    // ------------------------------------------------------------------ shared sessions (#827)
+
+    private static async Task<string> AskAsync(World world, string name = "SENTRY_DSN", string delivery = "env", string? purpose = "error reporting") =>
+        Body(await world.Agent().CreateSecretRequest("s1", new SecretRequestBody(name, delivery, purpose), CancellationToken.None))
+            .GetProperty("id").GetString()!;
+
+    private static ProvideSecretRequestBody Typed(string value, string name = "SENTRY_DSN", string delivery = "env", string? id = null) =>
+        new(null, new UpsertSessionSecretRequest(name, delivery, value, "typed by the caller", id));
+
+    [Fact]
+    public async Task ACollaborator_EntersANewSecret_IntoTheOwnersStore_ForThisSession_AndIsRecorded()
+    {
+        var world = new World();
+        // The owner's own secret of that name stays as it is, and the collaborator is not told of it.
+        world.Sessions.Stored.Add(new("old", "SENTRY_DSN", "env", "mine", DateTime.UtcNow));
+        var id = await AskAsync(world);
+        var seen = Assert.Single(await world.OwnerApi("bob").List("s1", CancellationToken.None));
+        Assert.True(seen.CanAnswer);
+        Assert.Equal(Owner, seen.Owner);
+
+        // Another name or delivery would let the caller set any variable of the session.
+        var grant = Assert.IsType<SessionSecretGrant>(Assert.IsType<OkObjectResult>(
+            (await world.OwnerApi("bob").Provide(id, Typed("bobs-value", "PATH_EXTRA", "file"), CancellationToken.None)).Result).Value);
+
+        Assert.Equal(("SENTRY_DSN", "env"), (grant.Name, grant.Delivery));
+        Assert.Equal(["store", $"grant {grant.SecretId}"], world.Sessions.Calls);
+        Assert.Equal([Owner, Owner], world.Sessions.Owners);
+        Assert.Equal("mine", world.Sessions.Stored.Single(s => s.Id == "old").Description);
+        Assert.Equal("Entered by bob — error reporting", world.Sessions.Stored.Single(s => s.Id == grant.SecretId).Description);
+        Assert.Equal(("s1", Owner), world.Sessions.Cleared.Single());
+        foreach (var person in new[] { Owner, "bob", "victor" })
+        {
+            var history = Assert.IsAssignableFrom<IReadOnlyList<SecretRequestsController.SecretRequestInfo>>(
+                (await world.OwnerApi(person).History("s1", CancellationToken.None)).Value);
+            Assert.Equal(("provided", "bob"), (history.Single().Status, history.Single().AnsweredBy));
+            Assert.DoesNotContain("bobs-value", JsonSerializer.Serialize(history));
+        }
+    }
+
+    [Fact]
+    public async Task ACollaborator_CannotUseOrReplaceASecretTheOwnerStored()
+    {
+        var world = new World();
+        world.Sessions.Stored.Add(new("old", "SENTRY_DSN", "env", null, DateTime.UtcNow));
+        var id = await AskAsync(world);
+
+        foreach (var body in new[] { new ProvideSecretRequestBody("old"), Typed("x", id: "old"), new ProvideSecretRequestBody("old", Typed("x").Secret) })
+            Assert.Equal(403, Assert.IsType<ObjectResult>((await world.OwnerApi("bob").Provide(id, body, CancellationToken.None)).Result).StatusCode);
+        Assert.IsType<BadRequestObjectResult>((await world.OwnerApi("bob").Provide(id, Typed(""), CancellationToken.None)).Result);
+
+        Assert.Empty(world.Sessions.Calls);
+        Assert.Equal(SecretRequest.Pending, (await world.Requests.GetAsync(id))!.Status);
+    }
+
+    [Fact]
+    public async Task AViewer_SeesTheRequest_AndCannotAnswer_AndAStrangerIsToldNothing()
+    {
+        var world = new World();
+        var id = await AskAsync(world);
+
+        Assert.False(Assert.Single(await world.OwnerApi("victor").List("s1", CancellationToken.None)).CanAnswer);
+        Assert.Equal(403, Assert.IsType<ObjectResult>((await world.OwnerApi("victor").Provide(id, Typed("x"), CancellationToken.None)).Result).StatusCode);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await world.OwnerApi("victor").Refuse(id, CancellationToken.None)).StatusCode);
+
+        Assert.Empty(await world.OwnerApi("mallory").List("s1", CancellationToken.None));
+        Assert.IsType<NotFoundResult>((await world.OwnerApi("mallory").Provide(id, Typed("x"), CancellationToken.None)).Result);
+        Assert.IsType<NotFoundResult>(await world.OwnerApi("mallory").Refuse(id, CancellationToken.None));
+        Assert.IsType<NotFoundResult>((await world.OwnerApi("mallory").History("s1", CancellationToken.None)).Result);
+
+        // Settings → Secrets writes to the caller's own store, so it lists only their own sessions.
+        Assert.Empty(await world.OwnerApi("bob").List(null, CancellationToken.None));
+        Assert.IsType<NotFoundResult>((await world.OwnerApi("bob").Get(id, CancellationToken.None)).Result);
+        Assert.Empty(world.Sessions.Calls);
+        Assert.Equal(SecretRequest.Pending, (await world.Requests.GetAsync(id))!.Status);
+    }
+
+    [Fact]
+    public async Task ACollaboratorsValue_IsRemovedAgain_WhenTheOwnerRefusedInThatMoment()
+    {
+        var world = new World();
+        var id = await AskAsync(world);
+        world.Sessions.OnGrant = () => world.Requests.ResolveAsync(id, SecretRequest.Refused, null, Owner);
+
+        Assert.IsType<ConflictObjectResult>((await world.OwnerApi("bob").Provide(id, Typed("late"), CancellationToken.None)).Result);
+
+        Assert.Empty(world.Sessions.Stored);
+        Assert.Equal((SecretRequest.Refused, Owner), ((await world.Requests.GetAsync(id))!.Status, (await world.Requests.GetAsync(id))!.AnsweredBy));
+    }
+
+    [Fact]
+    public async Task ACollaborator_IsNotShownTheOwnersOtherSecretsInAnError()
+    {
+        var world = new World();
+        world.Sessions.GrantError = new SessionSecretConflictException("The session “Payroll” (s7) would receive 2 secrets (ids old, new)");
+        var id = await AskAsync(world);
+
+        var answer = Assert.IsType<BadRequestObjectResult>((await world.OwnerApi("bob").Provide(id, Typed("x"), CancellationToken.None)).Result);
+
+        Assert.DoesNotContain("Payroll", (string)answer.Value!);
+        Assert.Empty(world.Sessions.Stored);
+    }
+
+    [Fact]
+    public async Task ACollaborator_CanRefuse_AndIsRecorded()
+    {
+        var world = new World();
+        var id = await AskAsync(world);
+        Assert.IsType<NoContentResult>(await world.OwnerApi("bob").Refuse(id, CancellationToken.None));
+        Assert.Equal((SecretRequest.Refused, "bob"), ((await world.Requests.GetAsync(id))!.Status, (await world.Requests.GetAsync(id))!.AnsweredBy));
+    }
+
     [Fact]
     public void Grants_AreAddedToWhatTheSelectionGives_EvenBeyondTheProject()
     {
@@ -328,6 +441,18 @@ public class SecretRequestFlowTests
         public Task DeleteAsync(string id, CancellationToken ct = default) => Task.CompletedTask;
     }
 
+    private sealed class Access(SessionRecord session) : ISessionAccessService
+    {
+        public Task<SessionAccessResult?> ResolveUserAsync(string principal, string sessionId, CancellationToken ct = default) =>
+            Task.FromResult(sessionId != session.Id ? null : principal switch
+            {
+                "bob" => new SessionAccessResult(session, SessionAccessLevel.Collaborator, null),
+                "victor" => new SessionAccessResult(session, SessionAccessLevel.Viewer, null),
+                _ => null
+            });
+        public Task<SessionAccessResult?> ResolveTokenAsync(string token, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
     internal sealed class Notifier : INotifier
     {
         public List<(SessionRecord Session, string Event, string Message)> Events { get; } = [];
@@ -347,10 +472,13 @@ public class SecretRequestFlowTests
         public Exception? GrantError { get; set; }
         public List<string> Calls { get; } = [];
         public List<string> Deleted { get; } = [];
+        public List<string> Owners { get; } = [];
+        public Func<Task>? OnGrant { get; set; }
 
         public Task<SessionSecretInfo> UpsertSessionSecretAsync(string owner, UpsertSessionSecretRequest request, CancellationToken ct = default)
         {
             Calls.Add(request.Id is null ? "store" : $"update {request.Id}");
+            Owners.Add(owner);
             var info = new SessionSecretInfo(request.Id ?? $"new{Stored.Count}", request.Name!, request.Delivery ?? "env", request.Description, DateTime.UtcNow);
             Stored.RemoveAll(s => s.Id == info.Id);
             Stored.Add(info);
@@ -367,14 +495,16 @@ public class SecretRequestFlowTests
             => Task.FromResult<IReadOnlyList<SessionSecretInfo>>(Stored);
         public Task<IReadOnlyList<string>> SessionSecretIdsAsync(string owner, SessionRecord session, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<string>>(Held);
-        public Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId, CancellationToken ct = default)
+        public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId, CancellationToken ct = default)
         {
             Calls.Add($"grant {secretId}");
+            Owners.Add(owner);
+            if (OnGrant is not null) await OnGrant();
             if (GrantError is not null) throw GrantError;
             Granted.Add((sessionId, secretId));
             Held.Add(secretId);
             var secret = Stored.Single(s => s.Id == secretId);
-            return Task.FromResult(new SessionSecretGrant(secretId, secret.Name, secret.Delivery, false));
+            return new SessionSecretGrant(secretId, secret.Name, secret.Delivery, false);
         }
         public Task ClearQuestionAsync(string owner, string id, CancellationToken ct = default)
         {

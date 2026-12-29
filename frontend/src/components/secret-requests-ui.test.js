@@ -8,7 +8,7 @@ import SecretsPane from './SecretsPane.vue'
 // asked for, the link opens the pre-filled form, and saving there gives the secret to that session.
 const mocks = vi.hoisted(() => ({
   api: {
-    listSecrets: vi.fn(), upsertSecret: vi.fn(), listSecretRequests: vi.fn(), getSecretRequest: vi.fn(),
+    listSecrets: vi.fn(), upsertSecret: vi.fn(), listSecretRequests: vi.fn(), getSecretRequest: vi.fn(), secretRequestHistory: vi.fn(),
     provideSecretRequest: vi.fn(), refuseSecretRequest: vi.fn(), pauseSession: vi.fn(), resumeSession: vi.fn(), applySessionResources: vi.fn()
   }
 }))
@@ -21,6 +21,7 @@ beforeEach(() => {
   mocks.api.listSecrets.mockResolvedValue([])
   mocks.api.listSecretRequests.mockResolvedValue([request])
   mocks.api.getSecretRequest.mockResolvedValue(request)
+  mocks.api.secretRequestHistory.mockResolvedValue([])
   mocks.api.upsertSecret.mockResolvedValue({ id: 'sec1', name: 'SENTRY_DSN', delivery: 'env' })
   mocks.api.provideSecretRequest.mockResolvedValue({ secretId: 'sec1', name: 'SENTRY_DSN', delivery: 'env', restartRequired: true })
   mocks.api.refuseSecretRequest.mockResolvedValue(null)
@@ -132,6 +133,51 @@ describe('answering in the session (#827)', () => {
     await flushPromises()
     expect(mocks.api.listSecretRequests).toHaveBeenLastCalledWith('s2')
     expect(wrapper.get('[data-secret-request-value]').element.value).toBe('')
+    wrapper.unmount()
+  })
+})
+
+describe('in a shared session (#827)', () => {
+  const shared = accessRole => ({ id: 's1', mode: 'Interactive', phase: 'Running', accessRole })
+  const card = async session => { const w = mount(SecretRequestCard, { attachTo: document.body, props: { session } }); await flushPromises(); return w }
+
+  it('lets a collaborator enter a value, without the owner’s stored secrets, Settings or the restart', async () => {
+    mocks.api.listSecretRequests.mockResolvedValue([{ ...request, owner: 'alice', canAnswer: true }])
+    const wrapper = await card(shared('Collaborator'))
+    expect(mocks.api.listSecrets).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-secret-request-add]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('alice’s secrets')
+    expect(wrapper.text()).toContain('alice sees that you entered it')
+    await wrapper.get('[data-secret-request-value]').setValue('typed')
+    await wrapper.get('[data-secret-request]').trigger('submit')
+    await flushPromises()
+    expect(mocks.api.provideSecretRequest).toHaveBeenCalledWith('r1', expect.objectContaining({ id: undefined, value: 'typed' }))
+    expect(wrapper.get('[data-secret-outcome]').text()).toContain('once the owner restarts the session')
+    expect(wrapper.find('[data-secret-restart]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows a viewer that a secret is waiting and who can enter it, with nothing to press', async () => {
+    mocks.api.listSecretRequests.mockResolvedValue([{ ...request, owner: 'alice', canAnswer: false }])
+    const wrapper = await card(shared('Viewer'))
+    expect(wrapper.text()).toContain('The agent waits for the secret SENTRY_DSN')
+    expect(wrapper.get('[data-secret-request-watching]').text()).toBe('alice or a collaborator can enter it.')
+    expect(wrapper.findAll('input, textarea, button, a')).toHaveLength(0)
+    expect(wrapper.emitted('open').at(-1)).toEqual([0])
+    wrapper.unmount()
+  })
+
+  it('tells the others who answered', async () => {
+    vi.useFakeTimers()
+    const wrapper = await card(shared('Owner'))
+    await wrapper.get('[data-secret-request-value]').setValue('half typed')
+    mocks.api.listSecretRequests.mockResolvedValue([])
+    mocks.api.secretRequestHistory.mockResolvedValue([{ ...request, status: 'provided', answeredBy: 'bob' }])
+    await vi.advanceTimersByTimeAsync(5000)
+    vi.useRealTimers()
+    await flushPromises()
+    expect(mocks.api.secretRequestHistory).toHaveBeenCalledWith('s1')
+    expect(wrapper.get('[data-secret-outcome]').text()).toContain('bob entered the secret SENTRY_DSN. What you typed was not saved.')
     wrapper.unmount()
   })
 })
