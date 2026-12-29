@@ -33,6 +33,8 @@ export function withDialog(menu, lines) {
   let start = at
   while (start > 0 && !RULE.test(rows[start - 1])) start -= 1
   // The question itself is the notice's title. Codex draws the command between it and the choices.
+  // Without the rule above it, the dialog's own start is off the screen.
+  let cut = start === 0
   let end = at
   while (end > start && !rows[end - 1].trim()) end -= 1
   const title = squash(menu.title)
@@ -41,13 +43,13 @@ export function withDialog(menu, lines) {
   if (asked < end) end = asked
   else {
     const question = rows.findLastIndex((line, index) => index >= start && index < at && line.trim() && title.endsWith(squash(unbar(line))))
-    if (question >= 0) start = question + 1
+    if (question >= 0) { start = question + 1; cut = false }
   }
   const body = rows.slice(start, end)
   while (body.length && !body[0].trim()) body.shift()
   while (body.length && !body.at(-1).trim()) body.pop()
   const hidden = rows.slice(at).map(line => Number(HIDDEN.exec(line)?.[1] || 0)).find(Boolean) || 0
-  return body.length ? { ...menu, dialog: { lines: body, hidden } } : menu
+  return body.length ? { ...menu, dialog: { lines: body, hidden, cut: cut || hidden > 0 } } : menu
 }
 
 // The rows between the dashed rules, without what the CLI draws in front of them. Without the upper
@@ -61,58 +63,38 @@ function commandBlock({ lines }) {
   return { rows: lines.slice(from, last).map(inner), whole: rules.length > 1, last }
 }
 
-// Reads `rows` as the text `lines`, broken where the terminal is too narrow. Returns 'same' when every
-// character was seen, 'maybe' when some whitespace was not (a tab, spaces at the end of a row), else ''.
-// Spaces that are visible count: "a  b" and "a b" in quotes are two different commands.
-function readAs(rows, lines, rest = lines[0]) {
-  let line = 0, result = 'same'
+// Whether `rows` are exactly the text `lines`, broken where the terminal is too narrow. Spaces count:
+// "a  b" and "a b" in quotes are two commands. What the screen cannot show as it is (a tab, spaces at the
+// end of a row) is not proven, and then this is false.
+function sameText(rows, lines) {
+  let line = 0
+  let rest = lines[0]
   for (const [index, row] of rows.entries()) {
-    let at = 0, taken = 0
-    while (at < row.length) {
-      if (rest[taken] === '\t' && row[at] === ' ') {
-        while (row[at] === ' ' && at < row.length) at += 1
-        while (rest[taken] === '\t' || rest[taken] === ' ') taken += 1
-        result = 'maybe'
-      } else if (row[at] === rest[taken]) { at += 1; taken += 1 } else return ''
+    if (!rest.startsWith(row)) return false
+    rest = rest.slice(row.length)
+    if (rest) {
+      if (!row) return false
+      continue
     }
-    rest = rest.slice(taken)
-    if (!rest.trim()) {
-      if (rest) result = 'maybe'
-      line += 1
-      if (line === lines.length) return index === rows.length - 1 ? result : ''
-      rest = lines[line]
-    } else if (!row) return ''
-    else if (/^\s/.test(rest) && !/^\s/.test(rows[index + 1] || '')) { rest = rest.trimStart(); result = 'maybe' }
+    line += 1
+    if (line === lines.length) return index === rows.length - 1
+    rest = lines[line]
   }
-  return ''
+  return false
 }
 
 // Whether the relayed call is the one on screen. A subagent can ask at the same time, and a card
-// that showed the other one's command would have the person allow what they never read. The whole
-// command on the screen proves it. Its end alone does not, two commands can end alike: then only
-// if the runtime says that nobody else can be asking (`sole`).
-function onScreen({ detail, sole }, dialog) {
+// that showed the other one's command would have the person allow what they never read. Only the
+// whole command on the screen proves it. Two commands can end alike, and that nobody else was
+// reported to be asking proves nothing: a report can be late or lost.
+function onScreen({ detail }, dialog) {
   if (!detail.trim()) return false
   const lines = detail.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n')
   const block = commandBlock(dialog)
-  if (!block) {
-    // Codex: "  $ command", and nothing after it.
-    const at = dialog.lines.findIndex(line => /^\s*\$ /.test(line))
-    return at >= 0 && readAs(dialog.lines.slice(at).map((line, index) => index ? line.trimStart() : line.replace(/^\s*\$ /, '')), lines) === 'same'
-  }
-  if (block.whole) {
-    const read = readAs(block.rows, lines)
-    return read === 'same' || (read === 'maybe' && sole === true)
-  }
-  if (sole !== true || !block.rows.some(row => row.trim())) return false
-  // The first visible row can be the start of a line or, wrapped, the rest of one.
-  return lines.some((line, index) => {
-    for (let from = 0; from >= 0 && from <= line.length; from = line.indexOf(block.rows[0], from + 1)) {
-      if (readAs(block.rows, lines.slice(index), line.slice(from))) return true
-      if (!block.rows[0]) return false
-    }
-    return false
-  })
+  if (block) return block.whole && !dialog.cut && sameText(block.rows, lines)
+  // Codex: "  $ command", and nothing after it.
+  const at = dialog.lines.findIndex(line => /^\s*\$ /.test(line))
+  return at >= 0 && sameText(dialog.lines.slice(at).map((line, index) => index ? line.trimStart() : line.replace(/^\s*\$ /, '')), lines)
 }
 
 function hookReason(lines) {
@@ -144,7 +126,7 @@ function reasonOf(dialog) {
  * The menu with `approval`: the tool, its description and the whole command when the relayed call
  * is the one on screen, else the dialog's own lines as `excerpt`; and the reason in both cases.
  * @param menu what withDialog returned
- * @param relayed the runtime's approval ({ tool, description, detail, truncated, sole }), if any
+ * @param relayed the runtime's approval ({ tool, description, detail, truncated }), if any
  */
 export function withApproval(menu, relayed) {
   if (!menu?.dialog || menu.header !== undefined) return menu
@@ -157,5 +139,5 @@ export function withApproval(menu, relayed) {
   const hook = dialog.lines.findIndex(line => HOOK.test(unbar(line).trim()))
   const hint = hook < 0 ? -1 : dialog.lines.findIndex((line, index) => index > hook && HOOK_HINT.test(line))
   const excerpt = dialog.lines.filter((line, index) => hint < 0 || index < hook || index > hint).filter(line => !DASHED.test(line)).map(line => line.replace(/^ /, '')).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()
-  return { ...rest, approval: { excerpt, hidden: dialog.hidden, reason: reason?.source === 'cli' ? null : reason } }
+  return { ...rest, approval: { excerpt, hidden: dialog.hidden, cut: dialog.cut, reason: reason?.source === 'cli' ? null : reason } }
 }

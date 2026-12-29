@@ -273,7 +273,7 @@ test('the tool call behind an approval goes out while it waits, bounded and mask
   await post({ event: 'permission', approval: { tool: 'Bash', description: 'List', detail: 'x'.repeat(30_000), other: 1 } });
   frame = frames(socket).at(-1);
   assert.equal(frame.reason, 'approval');
-  assert.deepEqual(Object.keys(frame.approval), ['tool', 'description', 'detail', 'truncated', 'sole']);
+  assert.deepEqual(Object.keys(frame.approval), ['tool', 'description', 'detail', 'truncated']);
   assert.equal(frame.approval.detail.length, 20_000);
 
   // Answered in the terminal: the dialog's call goes, and with the turn's end the hub's too.
@@ -304,18 +304,4 @@ test('a read-only viewer gets no approval details, whenever they join (#835)', a
     assert.equal(frames(socket).at(-1).reason, 'approval');
     assert.doesNotMatch(JSON.stringify(frames(socket)), /BEYOND|req-1/);
   }
-});
-
-// A subagent's dialog can stand on the screen while the main thread's call is the one relayed.
-test('an approval is marked as the only one until a subagent asks (#835)', async () => {
-  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
-  const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/'); subscribe(socket);
-  const ask = () => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'permission', approval: { tool: 'Bash', detail: 'ls', sole: true } }), '127.0.0.1');
-  await turn(h, 'prompt'); await ask();
-  assert.equal(frames(socket).at(-1).approval.sole, true);
-  await turn(h, 'subagent-permission');
-  assert.equal(frames(socket).at(-1).reason, 'approval', "the main thread's turn is unchanged");
-  assert.equal(frames(socket).at(-1).approval.sole, undefined);
-  await turn(h, 'stop'); await turn(h, 'prompt'); await ask();
-  assert.equal(frames(socket).at(-1).approval.sole, undefined, 'a background subagent outlives the turn');
 });

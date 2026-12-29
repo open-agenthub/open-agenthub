@@ -23,6 +23,18 @@ describe('the approval card of a CLI permission dialog (#835)', () => {
     expect(wrapper.get('[data-approval-reason]').text()).not.toContain('Auto-approve')
   })
 
+  it('says when only the end of a request is visible, with every answer still there', () => {
+    const cut = { ...menu, approval: { excerpt: 'echo 60', hidden: 50, cut: true, reason: null } }
+    const wrapper = mount(CliMenuNotice, { props: { menu: cut, canAnswer: true } })
+    expect(wrapper.get('[data-approval-incomplete]').text()).toBe('In the agent terminal, 50 more lines above. Read all of it there (Page Up) before you allow it.')
+    expect(wrapper.findAll('[data-cli-option]').length).toBe(2)
+    expect(wrapper.find('[data-cli-cancel]').exists() && wrapper.find('[data-cli-open-terminal]').exists()).toBe(true)
+    // Somebody who may only watch has nothing to allow.
+    const watched = mount(CliMenuNotice, { props: { menu: cut, canAnswer: false, readonly: true } })
+    expect(watched.find('[data-approval-incomplete]').exists()).toBe(false)
+    expect(watched.get('[data-approval-source]').text()).toBe('In the agent terminal, 50 more lines above:')
+  })
+
   it('takes only text from the activity frame', () => {
     const frame = extra => parseActivityFrame(JSON.stringify({ type: 'agenthub', subtype: 'activity', state: 'waiting', source: 'hooks', reason: 'approval', ...extra }))
     expect(frame({ approval: { tool: 'Bash', description: 1, detail: 'ls', more: true } }).approval).toEqual({ tool: 'Bash', description: '', detail: 'ls' })

@@ -87,6 +87,26 @@ test('an answer whose transfer broke off is not used', async () => {
   await hub.close();
 });
 
+// The poll and the expire call decide as well, so they need a whole answer too.
+test('a broken-off or redirected poll or expire answer decides nothing', async () => {
+  const polled = await Promise.all(['cut', 302].map(async status => {
+    const hub = await serve([[200, { id: 'req-1' }], [status, { decision: 'allow' }], [200, { decision: 'deny' }]]);
+    const result = await run({ AGENTHUB_CALLBACK_URL: hub.url });
+    assert.equal(hub.requests.length, 3);
+    await hub.close();
+    return result.decision;
+  }));
+  assert.deepEqual(polled, ['deny', 'deny']);
+  for (const status of ['cut', 302]) {
+    const hub = await serve([[200, { id: 'req-1' }], [status, { decision: 'allow' }]]);
+    const result = await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PERMISSION_POLL_SECONDS: '0' });
+    assert.equal(hub.requests.at(-1).path, '/permission/req-1/expire');
+    assert.equal(result.decision, 'ask');
+    assert.match(result.reason, /got no answer/);
+    await hub.close();
+  }
+});
+
 test('the person is asked within ten seconds when the hub hangs, whatever limit is set', async () => {
   const server = createServer(() => {});
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

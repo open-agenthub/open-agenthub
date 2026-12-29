@@ -532,11 +532,6 @@ function createCommonServer(options = {}) {
   let activityQuestions = [];
   // The tool call the CLI's permission dialog asks about (#835), while it is open.
   let activityApproval = null;
-  // Whether a subagent of this CLI process has asked for permission. The main thread waits at its own
-  // dialog, so only a subagent's can stand on the screen in its place; from then on the relayed call
-  // is the one on screen only where the screen proves it. For good, because a background
-  // subagent outlives the turn and nothing says when its dialog is answered.
-  let subagentAsked = false;
   // The calls whose approval requests wait at the hub, by request id. The hub does not say here
   // when one is decided, so they go with the turn; the Workspace reads only those still pending.
   let pendingApprovals = [];
@@ -677,7 +672,7 @@ function createCommonServer(options = {}) {
     // Neither goes to somebody who may only watch. The conversation cuts a tool call's raw input, the
     // terminal shows a part of it, and any field sent beside them can hold more than both.
     const approval = !readonly && reason === 'approval' && activityApproval
-      ? { ...maskApproval(activityApproval, text => secretMask.mask(text)), ...(subagentAsked ? {} : { sole: true }) } : null;
+      ? maskApproval(activityApproval, text => secretMask.mask(text)) : null;
     const approvals = !readonly && (state === 'working' || state === 'waiting') ? pendingApprovals.map(entry => maskApproval(entry, text => secretMask.mask(text))) : [];
     // Whether the CLI runs and takes input, apart from what its turn is doing. A hook-driven
     // state stays 'unknown' until the CLI's first hook, which an idle TUI never fires before a
@@ -1532,7 +1527,6 @@ function createCommonServer(options = {}) {
     activityWaitingFor = null;
     activityQuestions = [];
     activityApproval = null;
-    subagentAsked = false;
     pendingApprovals = [];
     closeHubQuestion();
     const command = driver.buildCommand(env, allowResume);
@@ -2203,11 +2197,6 @@ function createCommonServer(options = {}) {
       const approval = normalizeApproval(body.approval);
       if (!approval?.id) return fileError(response, 400, 'invalid_event');
       pendingApprovals = [...pendingApprovals.filter(entry => entry.id !== approval.id), approval].slice(-MAX_PENDING_APPROVALS);
-      publishActivity();
-      return sendJson(response, 200, {});
-    }
-    if (event === 'subagent-permission') {
-      subagentAsked = true;
       publishActivity();
       return sendJson(response, 200, {});
     }

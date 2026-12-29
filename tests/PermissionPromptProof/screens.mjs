@@ -61,4 +61,9 @@ await new Promise(r => setTimeout(r, 1200))
 fs.writeFileSync(path.join(out, 'screen.json'), JSON.stringify(screen(), null, 1))
 console.log(`=== ${scenario} ${cols}x${rows} prompt=${shown} after ${ms} ms\n` + screen().join('\n').trimEnd())
 console.log('--- PermissionRequest', (fs.existsSync(path.join(out, 'hooks.log')) ? fs.readFileSync(path.join(out, 'hooks.log'), 'utf8') : '').split('\n').filter(l => l.includes('"PermissionRequest"')).join('\n'))
+// KEYS: what the prompt does with keys, one entry sent repeatedly: '"\\u001b[5~"'
+if (process.env.KEYS) {
+  for (let i = 0; i < 8; i++) { p.write(JSON.parse(process.env.KEYS)); await new Promise(r => setTimeout(r, 250)) }
+  console.log('--- after the keys\n' + screen().join('\n').trimEnd())
+}
 p.kill(); process.exit(0)

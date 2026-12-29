@@ -41,7 +41,7 @@ function approvalOf(value) {
   const text = entry => typeof entry === 'string' ? entry : ''
   if (!value || !text(value.tool).trim()) return null
   return { ...(text(value.id) ? { id: value.id } : {}), tool: value.tool, description: text(value.description), detail: text(value.detail),
-    ...(value.truncated === true ? { truncated: true } : {}), ...(value.sole === true ? { sole: true } : {}) }
+    ...(value.truncated === true ? { truncated: true } : {}) }
 }
 
 export function parsePersistenceFrame(data) {

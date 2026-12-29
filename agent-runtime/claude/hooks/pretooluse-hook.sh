@@ -24,6 +24,15 @@ field() { # extract a top-level string field from JSON on stdin
   node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{let p={};try{p=JSON.parse(d)}catch{};process.stdout.write((p["'"$1"'"]||"")+"")})'
 }
 
+# One call to the hub: sets status and resp. A transfer that broke off has a status and perhaps a
+# readable body, and a redirect has a body too; neither is an answer, so resp is set for a complete 2xx only.
+hub() { # hub <max seconds> <curl arguments…>
+  local out max="$1"; shift
+  out="$(curl -sS --connect-timeout 2 --max-time "$max" -w '\n%{http_code}' -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" "$@" 2>/dev/null)" || { status=000; resp=; return; }
+  status="${out##*$'\n'}"
+  case "$status" in 2??) resp="${out%$'\n'*}" ;; *) resp= ;; esac
+}
+
 # AskUserQuestion asks the person something; it needs no one's permission (#252). Sent to the
 # hub, it became an approval request ("Allow AskUserQuestion?") the person had to grant before
 # the question itself appeared. "allow" still shows the CLI's question screen (2.1.287).
@@ -69,11 +78,7 @@ case "$retry" in [0-9]) ;; *) retry=10;; esac
 pause=1
 limit=5
 while :; do
-  resp="$(curl -sS --connect-timeout 2 --max-time "$limit" -w '\n%{http_code}' -X POST -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" \
-    -H "Content-Type: application/json" -d "$req" "$AGENTHUB_CALLBACK_URL/permission" 2>/dev/null)"
-  # A transfer that broke off has a status and perhaps a readable body, but is no answer.
-  if [ $? -eq 0 ]; then status="${resp##*$'\n'}"; else status=000; fi
-  resp="${resp%$'\n'*}"
+  hub "$limit" -X POST -H "Content-Type: application/json" -d "$req" "$AGENTHUB_CALLBACK_URL/permission"
   why=
   case "$status" in
     2??) [ -n "$resp" ] && break
@@ -112,14 +117,14 @@ case "$poll" in ''|*[!0-9]*) poll=1740;; esac
 asked=$SECONDS
 while [ $((SECONDS - asked)) -lt "$poll" ]; do
   if [ $((SECONDS - asked)) -lt 60 ]; then sleep 2; else sleep 5; fi
-  dec="$(curl -fsS --connect-timeout 2 --max-time 5 -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" \
-    "$AGENTHUB_CALLBACK_URL/permission/$id" 2>/dev/null | field decision)"
+  hub 5 "$AGENTHUB_CALLBACK_URL/permission/$id"
+  dec="$(printf '%s' "$resp" | field decision)"
   [ -n "$dec" ] && [ "$dec" != "pending" ] && emit "$dec"
 done
 # Gave up: tell the backend so it defuses the chat buttons. It answers with the final
 # decision — if a click won the race against this expire, honor it ("expired" → ask).
-dec="$(curl -fsS --connect-timeout 2 --max-time 5 -X POST -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" \
-  "$AGENTHUB_CALLBACK_URL/permission/$id/expire" 2>/dev/null | field decision)"
+hub 5 -X POST "$AGENTHUB_CALLBACK_URL/permission/$id/expire"
+dec="$(printf '%s' "$resp" | field decision)"
 expired='Open AgentHub got no answer to this request in time. Please decide here.'
 [ -n "$dec" ] && emit "$dec" "$expired"
 emit ask "$expired"

@@ -40,7 +40,7 @@ function onKeydown(event, number) {
           : menu.kind === 'choice' ? 'The agent is showing a menu' : menu.kind === 'confirm' ? 'The agent is waiting for you to submit' : 'The agent is waiting for input' }}</strong>
       <span v-if="menu.header" class="cli-menu-header" data-cli-header>{{ menu.header }}</span>
     </p>
-    <ApprovalDetails v-if="menu.approval" :approval="menu.approval" :auto-approve="autoApprove" />
+    <ApprovalDetails v-if="menu.approval" :approval="menu.approval" :readonly="readonly" :auto-approve="autoApprove" />
     <p v-if="menu.title" class="cli-menu-title" data-cli-title>{{ menu.title }}</p>
     <div v-if="menu.kind === 'question'" class="cli-menu-questions">
       <div v-for="(question, index) in menu.questions" :key="index" class="cli-menu-question" data-cli-question>
@@ -134,6 +134,9 @@ p.cli-menu-header { display: inline-block; margin: 0 0 6px; }
 }
 /* A short phone has no room for two rows of answers under the command and the reason. */
 @media (max-width: 760px) and (max-height: 700px) {
+  .cli-menu.approval { padding-block: 8px; }
+  .cli-menu.approval > .approval-details { min-height: 172px; }
+  .cli-menu.approval .cli-menu-title { margin-bottom: 4px; font-size: 15px; }
   .cli-menu-options.pair { flex-direction: row; }
   .cli-menu-options.pair button { flex: 1; }
 }

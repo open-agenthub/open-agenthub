@@ -257,18 +257,18 @@ the command or the reason. The parts come from two places:
 
 - Tool, description and command come from the PermissionRequest hook, which already reported that a
   dialog opened and now sends the call along (`common/agent-approvals.js`, bounded to 20,000
-  characters). Claude Code 2.1.358 scrolls a long command out of its own dialog: of 60 lines, an
-  80×24 terminal showed the last 14.
+  characters).
 - The reason comes from the screen. No hook payload carries it.
 
-The command is shown only when it is provably the one on the screen. A subagent can ask while the main
-thread waits at its own dialog, and a card with the other one's command would have the person
-allow what they never read. The whole command between the dashed rules proves it, compared row by
-row with every visible space, because `"a  b"` and `"a b"` are two commands. The end of a command does
-not: two can end alike. It counts only while no subagent of the CLI process has asked for
-permission, which its PermissionRequest hook reports (`agent_id`); the main thread asks for one call
-at a time. Otherwise (also for a file edit, a fetch, a pod on an older image, a masked secret) the
-card shows the dialog's own lines, labelled as the terminal's, and how many it hides.
+The command is shown only when it is provably the one on the screen: all of it between the dashed
+rules, equal row by row with every space. A subagent can ask while the main thread waits at its own
+dialog, and a card with the other one's command would have the person allow what they never read.
+Otherwise (a command longer than the terminal, a tab in it, a file edit, a fetch, a pod on an older
+image, a masked secret) the card shows the dialog's own lines, labelled as the terminal's. If the
+start is off the screen it says how many lines are missing and to read all of it in the terminal
+first, where Page Up scrolls the dialog. Rejected: completing a long command from the hook when its
+visible end matches, also when no subagent was reported to be asking. Two commands can end alike,
+and a report can be late or lost; a warning beside a possibly wrong command is not enough.
 
 A request that waits at the hub gets the same details, from the PreToolUse hook to the session
 agent to the owner's page. Rejected: storing the command in the hub's permission request. The chat
@@ -289,7 +289,8 @@ when that failed, which happens while the hub is being updated. It now repeats w
 pass (no connection, a timeout, 408, 429, 5xx) for up to ten seconds in all (`AGENTHUB_PERMISSION_RETRY_SECONDS`), and
 an "ask" says what went wrong. A nonce made once per hook run goes with the request, so its
 repetition is not filed twice. Rejected: the CLI's tool call id, by which a later run could find the
-one-time decision of an earlier one. An answer whose transfer broke off is not used.
+one-time decision of an earlier one. An answer counts only as a complete 2xx transfer, for the
+request, the poll and the expire call alike.
 
 Rejected: repeating for a minute, which would outlast most updates of the hub. The person sees nothing
 meanwhile. Also rejected: answering from the pod's `AGENTHUB_AUTO_APPROVE` while the hub is away. It holds the flag's

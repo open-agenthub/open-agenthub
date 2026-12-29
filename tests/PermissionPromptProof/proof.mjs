@@ -58,8 +58,13 @@ async function run(name, { scenario = name, input = call }) {
     out.card = await card.innerText()
     const command = page.locator('[data-approval-command]')
     if (side === 'branch') {
-      check('whole command', await command.textContent() === input.command)
-      check('description', out.card.includes(input.description))
+      if (name !== 'long') {
+        check('whole command', await command.textContent() === input.command)
+        check('description', out.card.includes(input.description))
+      } else {
+        check('terminal lines only', /In the agent terminal, \d+ more lines above/.test(out.card) && !/"step 1 of/.test(out.card))
+        check('says that it is only the end', /Read all of it there \(Page Up\) before you allow it/.test(out.card))
+      }
       if (scenario === 'hub-away') check('asked within 12 s', out.askedAfterMs < 12000)
       if (scenario === 'hub-away') check('reason: hub away', /Open AgentHub could not be reached/.test(out.card))
       if (scenario === 'project-hook') check('reason: a hook', /A hook in this session's agent settings.*second look/.test(out.card))
@@ -67,7 +72,7 @@ async function run(name, { scenario = name, input = call }) {
     if (side === 'old-pod') {
       check('terminal excerpt', (name === 'long' || /Bash command/.test(out.card)) && out.card.includes(input.command.trim().split('\n').at(-1)))
       check('reason', /Open AgentHub gave the agent no answer/.test(out.card))
-      if (name === 'long') check('says what is missing', /In the agent terminal, \d+ more lines above:/.test(out.card))
+      if (name === 'long') check('says what is missing', /In the agent terminal, \d+ more lines above/.test(out.card))
     }
     out.layout = {}
     for (const [width, height] of [[1440, 900], [390, 844], [390, 667]]) for (const colorScheme of ['dark', 'light']) {
@@ -95,7 +100,20 @@ async function run(name, { scenario = name, input = call }) {
         check(`${width}: target size`, m.buttons.every(b => Math.min(b.w, b.h) >= (width < 760 ? 44 : 24)))
       }
     }
-    if (side === 'branch') { await command.focus(); check('focus is visible', await command.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none')) }
+    if (side === 'branch' && name === 'long') {
+      // The advice on the card has to work: open the terminal, Page Up, and the first line is there.
+      await page.setViewportSize({ width: 1440, height: 900 }); await page.waitForTimeout(500)
+      await page.locator('[data-cli-open-terminal]').click(); await page.waitForTimeout(800)
+      const rows = page.locator('.xterm-rows:visible')
+      await page.locator('.xterm:visible').click()
+      let first = false
+      for (let i = 0; i < 8 && !first; i++) { await page.keyboard.press('PageUp'); await page.waitForTimeout(300); first = /"step 1 of/.test((await rows.innerText()).replace(/\u00a0/g, ' ')) }
+      check('Page Up shows the first line', first)
+      await page.screenshot({ path: path.join(shots, '835-branch-long-page-up.png') })
+      for (let i = 0; i < 8 && !await page.locator('[data-cli-option="1"]').count(); i++) { await page.keyboard.press('PageDown'); await page.waitForTimeout(400) }
+      await page.locator('.tabs button').first().click(); await page.waitForTimeout(500)
+    }
+    if (side === 'branch') { await page.keyboard.press('Tab'); await command.focus(); check('focus is visible', await command.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none')) }
     await page.locator(scenario === 'hub-request' ? '[data-approval] button.primary' : '[data-cli-option="1"]').click()
     const end = Date.now() + 15000
     while (!s.log.toolResults.length && Date.now() < end) await page.waitForTimeout(100)

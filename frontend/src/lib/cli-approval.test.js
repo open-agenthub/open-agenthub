@@ -29,12 +29,12 @@ describe('permission dialogs (#835)', () => {
       reason: { source: 'cli', text: "A variable in this command can't be checked before it runs" } })
   })
 
-  it('completes a command the CLI scrolled out of its dialog', () => {
-    const detail = screens.longCommand
-    expect(read('long80', { tool: 'Bash', description: '', detail, sole: true }).approval.detail).toBe(detail)
-    const { approval } = read('long80')
-    expect(approval.hidden).toBe(50)
+  it('shows the terminal lines, and that some are missing, for a command the CLI scrolled away', () => {
+    const { approval } = read('long80', { tool: 'Bash', description: 'Run', detail: screens.longCommand })
+    expect(approval).toMatchObject({ hidden: 50, cut: true })
     expect(approval.excerpt).toMatch(/^│ echo "step 47/)
+    expect(approval.detail).toBeUndefined()
+    expect(read('agenthub').approval.cut).toBe(false)
   })
 
   it('shows the terminal lines when no call was relayed', () => {
@@ -60,11 +60,16 @@ describe('permission dialogs (#835)', () => {
 
   // Review of #837: the end of a command is no proof, another agent's can end the same way.
   it('does not take a shared end for the same command', () => {
-    for (const detail of [screens.longCommand, screens.longCommand.replace(/^.*\n/, 'echo alternate\n')]) {
-      const { approval } = read('long80', { tool: 'Bash', description: '', detail })
-      expect(approval.detail).toBeUndefined()
-      expect(approval).toMatchObject({ hidden: 50 })
+    // Nor when nobody else is known to ask: a subagent's report can be late or lost.
+    const other = screens.longCommand.replace(/^.*\n/, 'echo alternate\n')
+    for (const relayed of [{ detail: other }, { detail: other, sole: true }, { detail: screens.longCommand, sole: true }]) {
+      const { approval } = read('long80', { tool: 'Bash', description: '', ...relayed })
+      expect(JSON.stringify(approval)).not.toMatch(/alternate|step 1 of/)
+      expect(approval).toMatchObject({ hidden: 50, cut: true })
     }
+    // The row that counts the hidden lines gone too: the missing rule above still tells.
+    const lines = screens.long80.filter(line => !/more lines/.test(line))
+    expect(withApproval(withDialog(detectMenu(lines), lines), { tool: 'Bash', description: '', detail: other, sole: true }).approval).toMatchObject({ cut: true, hidden: 0 })
   })
 
   it('tells commands apart by the spaces on the screen', () => {
@@ -74,11 +79,11 @@ describe('permission dialogs (#835)', () => {
     expect(read('agenthub80', { ...call, detail: call.detail.replace('sed -n ', 'sed -n  '), sole: true }).approval.detail).toBeUndefined()
   })
 
-  it('compares through tabs, repeated spaces, wide characters and bars in the command', () => {
-    const detail = 'node -e "console.log(1)"   --flag="a  b"\n\n\techo tab ünïcode 日本語 │ x'
-    expect(read('odd', { tool: 'Bash', description: '', detail, sole: true }).approval.detail).toBe(detail)
-    // A tab is drawn as spaces, so the screen alone does not prove it.
-    expect(read('odd', { tool: 'Bash', description: '', detail }).approval.detail).toBeUndefined()
+  it('compares through wide characters and bars, and proves nothing by a tab', () => {
+    const detail = 'node -e "console.log(1)"   --flag="a  b"\n\n        echo tab ünïcode 日本語 │ x'
+    expect(read('odd', { tool: 'Bash', description: '', detail }).approval.detail).toBe(detail)
+    expect(read('odd', { tool: 'Bash', description: '', detail: detail.replace('        ', '\t') }).approval.detail).toBeUndefined()
+    expect(read('odd', { tool: 'Bash', description: '', detail: detail + '  ' }).approval.detail).toBeUndefined()
   })
 
   it('shows file and fetch dialogs with their lines', () => {
