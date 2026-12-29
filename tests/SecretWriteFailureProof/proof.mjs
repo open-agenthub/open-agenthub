@@ -98,7 +98,7 @@ await refusing('batch', 'cronjobs', 'true', "object.spec.jobTemplate.spec.templa
   async () => { const prompt = value(); await refused('schedule', [prompt], () => create({ mode: 'Scheduled', schedule: '0 3 * * *', prompt })) })
 
 // What the support bundle would keep of this log.
-const kept = execFileSync('python3', ['-c', `import importlib.util, json, sys
+const kept = execFileSync('python3', ['-B', '-c', `import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location('bundle', sys.argv[1]); bundle = importlib.util.module_from_spec(spec); spec.loader.exec_module(bundle)
 print(json.dumps(bundle.logs_projection(open(sys.argv[2], errors='replace').readlines())))`,
   new URL('../../scripts/support-bundle.py', import.meta.url).pathname, logFile], { encoding: 'utf8' })
