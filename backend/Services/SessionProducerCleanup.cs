@@ -3,7 +3,7 @@ using k8s;
 
 namespace AgentHub.Api.Services;
 
-public sealed class SessionProducerCleanup(Kubernetes cluster, string ns,
+public sealed class SessionProducerCleanup(WorkloadClient cluster, string ns,
     TimeSpan? timeout = null, TimeSpan? pollInterval = null)
 {
     public async Task DeleteAsync(string id, CancellationToken ct)
@@ -12,6 +12,11 @@ public sealed class SessionProducerCleanup(Kubernetes cluster, string ns,
         deadline.CancelAfter(timeout ?? TimeSpan.FromMinutes(2));
         var token = deadline.Token;
         var name = $"session-{id}";
+        if (cluster.Local is { } local)
+        {
+            await local.DeleteAsync(name, null, 10, token);
+            return;
+        }
         try
         {
             // Foreground deletion prevents scheduling successors, but returns before dependents

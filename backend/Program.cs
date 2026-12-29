@@ -31,8 +31,23 @@ catch (AgentHub.Api.Auth.HubAuthConfigurationException e)
     return 1;
 }
 builder.Services.AddSharedDataProtection(builder.Configuration);
+var podman = builder.Configuration["AgentHub:Runtime"] == "Podman";
+switch (builder.Configuration["AgentHub:Runtime"])
+{
+    case null or "Kubernetes": break;
+    case "Podman":
+        foreach (var key in new[] { "Browser:Enabled", "Network:Enabled", "SessionContainers:Enabled",
+            "AgentHub:AllowCustomImage", "AgentHub:AllowRootSessions", "AgentHub:WorkspaceVolumePersistent" })
+            builder.Configuration[key] = "false";
+        builder.Services.AddSingleton<LocalSecrets>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<LocalSecrets>());
+        builder.Services.AddSingleton<PodmanRuntime>();
+        break;
+    default: throw new InvalidOperationException("Unknown AgentHub:Runtime.");
+}
 builder.Services.AddSingleton(hubAuth);
-if (hubAuth.Mode == HubAuthMode.ApiKey)
+if (podman) builder.Services.AddSingleton<IForwardedPeerGuard, LocalCapabilities>();
+else if (hubAuth.Mode == HubAuthMode.ApiKey)
 {
     builder.Services.AddSingleton<KubernetesForwardedPeerGuard>();
     builder.Services.AddSingleton<IForwardedPeerGuard>(sp => sp.GetRequiredService<KubernetesForwardedPeerGuard>());
@@ -62,7 +77,8 @@ builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserLeaseStore, AgentHub.
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserSessionLock, AgentHub.Api.Browser.PostgresBrowserSessionLock>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IAgentPodIdentityResolver, AgentHub.Api.Browser.KubernetesAgentPodIdentityResolver>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserRequestAuthorizer, AgentHub.Api.Browser.BrowserRequestAuthorizer>();
-builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserClusterClient, AgentHub.Api.Browser.KubernetesBrowserClusterClient>();
+if (podman) builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserClusterClient, LocalCapabilities>();
+else builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserClusterClient, AgentHub.Api.Browser.KubernetesBrowserClusterClient>();
 builder.Services.AddHttpClient<AgentHub.Api.Browser.IBrowserRuntimeClient, AgentHub.Api.Browser.BrowserRuntimeClient>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserService, AgentHub.Api.Browser.KubernetesBrowserService>();
 builder.Services.AddHostedService<AgentHub.Api.Browser.BrowserReconcileService>();
@@ -368,7 +384,8 @@ builder.Services.AddHostedService<ClaudeLoginRefreshService>();
 // Runtime network port requests: agents ask for extra ports (agenthub_network MCP),
 // the owner approves via the permission channel, approved ports become NetworkPolicies.
 builder.Services.AddSingleton<AgentHub.Api.Network.IPortGrantStore, AgentHub.Api.Network.PortGrantStore>();
-builder.Services.AddSingleton<AgentHub.Api.Network.INetworkPolicyClient, AgentHub.Api.Network.KubernetesNetworkPolicyClient>();
+if (podman) builder.Services.AddSingleton<AgentHub.Api.Network.INetworkPolicyClient, LocalCapabilities>();
+else builder.Services.AddSingleton<AgentHub.Api.Network.INetworkPolicyClient, AgentHub.Api.Network.KubernetesNetworkPolicyClient>();
 builder.Services.AddSingleton<AgentHub.Api.Network.NetworkPortService>();
 builder.Services.AddSingleton<AgentHub.Api.Network.INetworkSessionCleanup>(sp =>
     sp.GetRequiredService<AgentHub.Api.Network.NetworkPortService>());

@@ -1,3 +1,4 @@
+using AgentHub.Api.Services;
 using System.Net;
 using k8s;
 using k8s.Models;
@@ -6,16 +7,13 @@ namespace AgentHub.Api.Browser;
 
 public sealed class KubernetesAgentPodIdentityResolver : IAgentPodIdentityResolver
 {
-    private readonly Kubernetes _kubernetes;
+    private readonly WorkloadClient _kubernetes;
     private readonly string _namespace;
 
-    public KubernetesAgentPodIdentityResolver(IConfiguration configuration)
+    public KubernetesAgentPodIdentityResolver(IConfiguration configuration, PodmanRuntime? local = null)
     {
         _namespace = configuration["AgentHub:Namespace"] ?? "agenthub-sessions";
-        var clientConfiguration = KubernetesClientConfiguration.IsInCluster()
-            ? KubernetesClientConfiguration.InClusterConfig()
-            : KubernetesClientConfiguration.BuildConfigFromConfigFile();
-        _kubernetes = new Kubernetes(clientConfiguration);
+        _kubernetes = new WorkloadClient(null, local);
     }
 
     public KubernetesAgentPodIdentityResolver(Kubernetes kubernetes, string podNamespace)
