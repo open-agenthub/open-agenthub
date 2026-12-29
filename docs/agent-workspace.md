@@ -251,6 +251,62 @@ common to all five is the screen. Also rejected: pattern-matching the raw byte s
 session agent. A TUI redraws in place, so the stream says that a menu was drawn but not whether it
 is still there; the rendered screen says both, and the browser already has it.
 
+**An approval shows what is asked, and who asks (#835).** The notice for Claude Code's permission
+dialog held the question and the choices only, "Do you want to proceed? Yes / No", without the tool,
+the command or the reason. The parts come from two places:
+
+- Tool, description and command come from the PermissionRequest hook, which already reported that a
+  dialog opened and now sends the call along (`common/agent-approvals.js`, bounded to 20,000
+  characters).
+- The reason comes from the screen. No hook payload carries it.
+
+The command is shown only when it is provably the one on the screen: all of it between the dashed
+rules, each line on a row of its own and equal to it. A subagent can ask while the main thread waits at its own
+dialog, and a card with the other one's command would have the person allow what they never read.
+Otherwise (a command longer or wider than the terminal, a tab in it, a file edit, a fetch, a pod on an older
+image, a masked secret) the card shows the dialog's own lines, labelled as the terminal's. If the
+start is off the screen it says how many lines are missing and to read all of it in the terminal
+first, where Page Up scrolls the dialog. Its choices then leave the screen, and with them the card
+would go: Claude Code's "Waiting for your answer (ctrl+end)" keeps it, with the rows on
+screen, *Page Up* and *Page Down*, *Cancel* and a way back. So it can be read by touch in the card, on a phone
+that shows either the chat or the terminal. Rejected: reading a row that
+ends inside a line as a wrapped one. The CLI wraps without a mark, so a real line break looks the same,
+and it changes what a shell runs. Also rejected: completing a long command from the hook when its
+visible end matches, also when no subagent was reported to be asking. Two commands can end alike,
+and a report can be late or lost; a warning beside a possibly wrong command is not enough.
+
+A request that waits at the hub gets the same details, from the PreToolUse hook to the session
+agent to the owner's page. Rejected: storing the command in the hub's permission request. The chat
+relays post that record, and tool input does not leave through a relay
+([decision-requests.md](decision-requests.md)).
+
+Who sees these details: only people attached to the agent's terminal, because they travel on that
+same WebSocket. A Viewer or a share link opens it read-only and gets the terminal's output and
+scrollback there. The hub marks such a subscription as read-only, and the session agent sends none of these details
+to it: those people see the dialog's lines from the terminal they already have. Rejected: sending
+them short details. The conversation cuts a tool call's raw input at 2,000 characters, and even a
+short field can lie beyond that. Session secrets are masked in what is sent.
+
+**Why the person was asked with auto-approve on (#835).** Claude Code printed "Open AgentHub
+[settings]": our own PreToolUse hook had answered "ask", and `[settings]` is the CLI's label for a
+hook registered in any settings file. The hook asked the hub once, for up to 5 seconds, and fell back to "ask"
+when that failed, which happens while the hub is being updated. It now repeats what can
+pass (no connection, a timeout, 408, 429, 5xx) for up to ten seconds in all (`AGENTHUB_PERMISSION_RETRY_SECONDS`), and
+an "ask" says what went wrong. A nonce made once per hook run goes with the request, so its
+repetition is not filed twice. Rejected: the CLI's tool call id, by which a later run could find the
+one-time decision of an earlier one. An answer counts only as a complete 2xx transfer, for the
+request, the poll and the expire call alike.
+
+Rejected: repeating for a minute, which would outlast most updates of the hub. The person sees nothing
+meanwhile. Also rejected: answering from the pod's `AGENTHUB_AUTO_APPROVE` while the hub is away. It holds the flag's
+value at pod start, and would allow what the owner has switched off since. Also rejected: overruling
+another hook that says "ask". A project's own check is a decision of that project; Claude Code
+lets "ask" win over our "allow", and the card says that a hook asks. It cannot say whose settings
+file the hook is in, because the CLI labels them all alike.
+
+Verified with the pinned CLI in Chromium (`tests/PermissionPromptProof`): with a hub that failed twice,
+the base asked the person after one request, and the branch asked nobody.
+
 **A message written while the session starts is queued (#115).** Send used to stay disabled until
 the agent socket connected, while the person could already type. The composer now accepts a
 message while the session is Pending (starting or resuming) or the socket is not connected yet,

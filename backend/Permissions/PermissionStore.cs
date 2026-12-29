@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using AgentHub.Api.Persistence;
 using Npgsql;
 
@@ -18,6 +20,15 @@ public sealed class PermissionRequest
     public string? Platform { get; set; }
     public string? Channel { get; set; }
     public string? MessageTs { get; set; }
+
+    /// <summary>
+    /// The id of a request: random, or derived from the nonce of the hook run that sends it, so its
+    /// own repetition is recognised. Session, tool and input are part of it: a nonce used again for
+    /// anything else must not reach a decision that was made about this request.
+    /// </summary>
+    public static string IdFor(string sessionId, string? nonce, string tool, string? input) => string.IsNullOrWhiteSpace(nonce)
+        ? Guid.NewGuid().ToString("n")[..12]
+        : Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { sessionId, nonce, tool, input })))[..12];
 }
 
 /// <summary>
@@ -65,16 +76,17 @@ public sealed class PermissionStore
         await SchemaScript.ApplyAsync(_db, nameof(PermissionStore), ddl, ct);
     }
 
-    public async Task CreateAsync(PermissionRequest r, CancellationToken ct = default)
+    /// <summary>Files the request; false when one with its id exists already.</summary>
+    public async Task<bool> CreateAsync(PermissionRequest r, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            "INSERT INTO permission_requests (id, session_id, owner, tool, summary) VALUES (@id,@s,@o,@t,@sum)");
+            "INSERT INTO permission_requests (id, session_id, owner, tool, summary) VALUES (@id,@s,@o,@t,@sum) ON CONFLICT (id) DO NOTHING");
         cmd.Parameters.AddWithValue("id", r.Id);
         cmd.Parameters.AddWithValue("s", r.SessionId);
         cmd.Parameters.AddWithValue("o", r.Owner);
         cmd.Parameters.AddWithValue("t", r.Tool);
         cmd.Parameters.AddWithValue("sum", (object?)r.Summary ?? DBNull.Value);
-        await cmd.ExecuteNonQueryAsync(ct);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
     /// <summary>Records where the chat prompt was posted (platform + conversation + message ref),

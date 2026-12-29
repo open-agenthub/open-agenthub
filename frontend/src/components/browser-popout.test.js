@@ -20,5 +20,10 @@ it('accepts state only from its opener at the same origin', async () => {
   expect(wrapper.findComponent({ name: 'BrowserPane' }).props('sharedToken')).toBe('private-share')
   // The picture has the window to itself (#826); closing the window brings the browser back.
   expect(wrapper.findAll('button')).toHaveLength(0)
+  // Its title is the only place left to say that somebody may only watch.
+  expect(document.title).toBe('Session · Browser')
+  Object.assign(data, { canWrite: false, session: { id: 's1', title: 'Fix checkout' } })
+  await message(opener, location.origin)
+  expect(document.title).toBe('Read-only · Fix checkout · Browser')
   wrapper.unmount()
 })

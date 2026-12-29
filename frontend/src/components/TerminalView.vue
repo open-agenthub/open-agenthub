@@ -12,10 +12,12 @@ import ShareSessionDialog from './ShareSessionDialog.vue'
 import ContinueLocallyDialog from './ContinueLocallyDialog.vue'
 import ConversationTimeline from './workspace/ConversationTimeline.vue'
 import WorkspaceComposer from './workspace/WorkspaceComposer.vue'
+import ApprovalDetails from './workspace/ApprovalDetails.vue'
 import CliMenuNotice from './workspace/CliMenuNotice.vue'
 import CliSignInNotice from './workspace/CliSignInNotice.vue'
 import SessionStoppedNotice from './workspace/SessionStoppedNotice.vue'
 import WorkspaceActivity from './workspace/WorkspaceActivity.vue'
+import { END_KEYS, PAGE_KEYS, withApproval } from '../lib/cli-approval.js'
 import { CANCEL_KEYS, CONFIRM_KEYS, keysForAnswer, keysForOption, keysForStep, withQuestions } from '../lib/cli-menu.js'
 import ConvertSessionCard from './ConvertSessionCard.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
@@ -175,8 +177,11 @@ const turnRunning = computed(() => canCompose.value &&
 const asking = computed(() => workspaceActivity.value.state === 'waiting' && workspaceActivity.value.reason === 'answer' ? 'question'
   : props.session.questionPending && isChat.value ? 'reply' : '')
 // The CLI screen the notice shows, its text completed from the open question tool's own input.
-const questionMenu = computed(() => withQuestions(cliMenu.value,
-  agentActivity.value.state === 'waiting' && agentActivity.value.reason === 'answer' ? agentActivity.value.questions : undefined))
+const questionMenu = computed(() => withApproval(withQuestions(cliMenu.value,
+  agentActivity.value.state === 'waiting' && agentActivity.value.reason === 'answer' ? agentActivity.value.questions : undefined), agentActivity.value.approval))
+// The call behind a request that waits at the hub, whose own record names only the kind of tool:
+// that record is what the chat relays post (#835).
+const requestedCall = id => agentActivity.value.approvals?.find(entry => entry.id === id)
 const agentTerminal = ref(null)
 const composer = ref(null)
 const timeline = ref(null)
@@ -840,6 +845,12 @@ function answerCliMenuText(number, text) {
 function stepCliMenu() {
   if (cliMenu.value?.step) void agentTerminal.value?.sendKeys(keysForStep(cliMenu.value)).catch(() => {})
 }
+function backToAnswers() {
+  void agentTerminal.value?.sendKeys([END_KEYS]).catch(() => {})
+}
+function pageDialog(direction) {
+  void agentTerminal.value?.sendKeys([PAGE_KEYS[direction]]).catch(() => {})
+}
 function confirmCliMenu() {
   void agentTerminal.value?.sendKeys([CONFIRM_KEYS]).catch(() => {})
 }
@@ -1088,19 +1099,20 @@ function interruptWorkspaceAgent() {
         <WorkspaceActivity v-if="!isChat" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
         <CliSignInNotice v-if="!isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
           @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
-        <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
-          @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
-        <!-- Only the owner can answer; the hub lists the request to nobody else. -->
+        <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :auto-approve="autoApprove" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
+          @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @back="backToAnswers" @page="pageDialog" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
+        <!-- Not behind a share link: a link names no person, and the record says who answered. -->
         <SecretRequestCard v-if="!sharedToken" :session="session" @open="secretsAsked = $event" @done="leaveQuestions(false)" @restarted="emit('runtime-updated')" />
         <!-- Pending approvals sit next to the composer (#579), one compact row each, in the warning
              colour: where the answer is typed, and impossible to miss without a banner over the
              conversation. Decided ones leave a line in the conversation instead. -->
         <div v-if="pendingPermissions.length" class="approvals" role="region" aria-label="Approvals waiting" data-approvals>
-          <div v-for="p in pendingPermissions" :key="p.id" class="perm approval" data-approval :data-expanded="expandedPermissions.has(p.id) ? 'true' : null">
+          <div v-for="p in pendingPermissions" :key="p.id" class="perm approval" :class="{ detailed: requestedCall(p.id) }" data-approval :data-expanded="expandedPermissions.has(p.id) || requestedCall(p.id) ? 'true' : null">
             <span class="ask-dot"></span>
             <div class="perm-text">
               <strong>{{ permissionTitle(p.tool) }}</strong>
-              <button v-if="p.summary" type="button" class="perm-summary" data-approval-details :aria-expanded="expandedPermissions.has(p.id) ? 'true' : 'false'"
+              <ApprovalDetails v-if="requestedCall(p.id)" :approval="{ ...requestedCall(p.id), tool: '' }" />
+              <button v-else-if="p.summary" type="button" class="perm-summary" data-approval-details :aria-expanded="expandedPermissions.has(p.id) ? 'true' : 'false'"
                 :title="expandedPermissions.has(p.id) ? 'Show less' : 'Show all'" @click="togglePermissionDetails(p.id)">{{ p.summary }}</button>
             </div>
             <div class="perm-actions">
@@ -1465,6 +1477,14 @@ function interruptWorkspaceAgent() {
 .perm.approval .perm-summary:hover { color: var(--text); }
 .perm.approval[data-expanded] { align-items: flex-start; }
 .perm.approval[data-expanded] .perm-text { flex-direction: column; }
+/* A request with its command: the answers keep their place and the command gives way, also where the
+   list has reached its height. More than one such request scrolls from one to the next. */
+.approvals:has(.detailed) { max-height: 60%; }
+.approvals > * { flex: none; }
+.approvals > .perm.detailed { flex: 0 1 auto; min-height: min(100%, 190px); display: grid; grid-template: minmax(0, 1fr) / auto minmax(0, 1fr) auto; align-items: start; }
+.perm.detailed .ask-dot { margin-top: 5px; }
+.perm.approval.detailed .perm-text { min-height: 0; max-height: 100%; }
+.perm.detailed .approval-details { align-self: stretch; flex: 0 1 auto; margin: 0; }
 .perm.approval[data-expanded] .perm-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .perm.approval .bar-btn { padding: 4px 10px; }
 .allow-all-confirm .perm-summary { cursor: default; white-space: normal; }
@@ -1542,6 +1562,7 @@ function interruptWorkspaceAgent() {
   .approvals { border: 0; border-radius: 20px 20px 0 0; background: var(--ask); }
   .perm.approval { padding: 14px 16px; border: 0; background: none; }
   .perm.approval strong { font-size: 16px; }
+  .perm.approval .perm-actions .bar-btn { min-height: 44px; }
   .perm.approval .perm-summary { min-height: 44px; color: inherit; font-size: 14px; }
   .bar-title { display: none; }
   /* The icons alone: four words and the title do not share a phone's row. */
@@ -1619,6 +1640,9 @@ function interruptWorkspaceAgent() {
   .perm.approval { flex-wrap: wrap; }
   .perm.approval .perm-text { flex: 1 1 calc(100% - 24px); flex-wrap: wrap; }
   .perm.approval strong { white-space: normal; overflow-wrap: anywhere; }
+  .approvals > .perm.detailed { grid-template: minmax(0, 1fr) auto / auto minmax(0, 1fr); }
+  .perm.approval.detailed .perm-text { flex-wrap: nowrap; }
+  .perm.detailed .perm-actions { grid-column: 1 / -1; }
   .perm.approval :is(.perm-actions, .confirm-actions) { flex-wrap: wrap; }
 }
 @container chat (max-width: 420px) {

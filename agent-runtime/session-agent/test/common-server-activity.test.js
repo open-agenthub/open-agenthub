@@ -256,3 +256,52 @@ test('Stop uses the driver override only during a live turn and ignores late cli
   socket.emit('message', JSON.stringify({ type: 'interrupt' }));
   assert.deepEqual(h.terminals[0].writes, ['\x03', '\x1b']);
 });
+
+test('the tool call behind an approval goes out while it waits, bounded and masked (#835)', async () => {
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_SECRET_ENV: 'RIG_TOKEN', RIG_TOKEN: 'sekrit-value-1234' }, { turnHooks: true });
+  const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/'); subscribe(socket);
+  const post = body => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify(body), '127.0.0.1');
+  await post({ event: 'prompt' });
+
+  await post({ event: 'approval', approval: { id: 'req-1', tool: 'Bash', description: 'Deploy', detail: 'deploy sekrit-value-1234' } });
+  let frame = frames(socket).at(-1);
+  assert.equal(frame.state, 'working', 'a request at the hub does not change the turn');
+  assert.equal(frame.approvals.length, 1);
+  assert.equal(frame.approvals[0].id, 'req-1');
+  assert.doesNotMatch(JSON.stringify(frame), /sekrit-value-1234/);
+
+  await post({ event: 'permission', approval: { tool: 'Bash', description: 'List', detail: 'x'.repeat(30_000), other: 1 } });
+  frame = frames(socket).at(-1);
+  assert.equal(frame.reason, 'approval');
+  assert.deepEqual(Object.keys(frame.approval), ['tool', 'description', 'detail', 'truncated']);
+  assert.equal(frame.approval.detail.length, 20_000);
+
+  // Answered in the terminal: the dialog's call goes, and with the turn's end the hub's too.
+  socket.emit('message', JSON.stringify({ type: 'input', data: '\r' }));
+  assert.equal(frames(socket).at(-1).approval, undefined);
+  await post({ event: 'stop' });
+  assert.equal(frames(socket).at(-1).approvals, undefined);
+});
+
+// Review of #837: the conversation cuts the raw input at 2,000 characters, so even short fields can
+// lie beyond what a viewer reads there.
+test('a read-only viewer gets no approval details, whenever they join (#835)', async () => {
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
+  const join = readonly => { const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/');
+    socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', ...(readonly ? { readonly } : {}) })); return socket; };
+  const post = body => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify(body), '127.0.0.1');
+  const { approvalOf } = require('../../common/agent-approvals');
+  const approval = approvalOf({ tool_name: 'Bash', tool_input: { padding: 'x'.repeat(2500), description: 'BEYOND-1', command: 'echo BEYOND-2' } });
+  assert.ok(approval.detail.length < 100);
+  const writer = join(), viewer = join(true);
+  await turn(h, 'prompt');
+  await post({ event: 'approval', approval: { ...approval, id: 'req-1' } });
+  await post({ event: 'permission', approval });
+  const late = join(true);
+  assert.equal(frames(writer).at(-1).approval.detail, 'echo BEYOND-2');
+  assert.equal(frames(writer).at(-1).approvals.length, 1);
+  for (const socket of [viewer, late]) {
+    assert.equal(frames(socket).at(-1).reason, 'approval');
+    assert.doesNotMatch(JSON.stringify(frames(socket)), /BEYOND|req-1/);
+  }
+});

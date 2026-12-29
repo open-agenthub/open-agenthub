@@ -6,7 +6,8 @@ const opener = window.opener
 function receive(event) {
   if (!opener || event.source !== opener || event.origin !== location.origin || event.data?.type !== 'browser-popout-state') return
   state.value = event.data
-  document.title = `${event.data.session.title || 'Session'} · Browser`
+  // The window has no bar of its own to say it (#826). First, because a long name cuts the end off.
+  document.title = `${event.data.canWrite ? '' : 'Read-only · '}${event.data.session.title || 'Session'} · Browser`
 }
 onMounted(() => {
   window.addEventListener('message', receive)
