@@ -172,5 +172,13 @@ unresolved match or an incomplete check still prevents upload.
 The native key is fixed by owner, session, provider and current execution generation. History
 windows limit readable transcript copies independently of that key. When the hub window and
 restored conversation have no common suffix and prefix, guessing the missing turns would
-splice unrelated histories. Preserve the hub object and callback tail, report the gap on the
-persistence channel and keep saving native state separately.
+splice unrelated histories. Keep the hub window followed by a gap boundary in the archived
+history file. The boundary records how many native bytes predate the gap. Only later records
+follow it in the live view and both uploads, because replaying a large older file would push
+all recent messages out of the window immediately. The native CLI resumes the uncut file.
+A failed history write suspends both transcript destinations for that run.
+
+Structured chat records do not represent terminal login screens. Native prompt and stop
+hooks or structured assistant results release a stale screen independently of its wording.
+They retain observed values for snapshot masking. Rewrites have a 120 second budget and
+preserve rollout times because selecting the newest file must survive redaction.

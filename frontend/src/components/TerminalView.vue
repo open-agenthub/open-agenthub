@@ -1115,7 +1115,7 @@ function interruptWorkspaceAgent() {
         </div>
         <div v-if="historyGap" class="menu-info" data-history-gap>
           <strong>Conversation history has a gap</strong>
-          The restored conversation does not overlap the saved history. The hub kept its copy and suspended transcript uploads for this run.
+          The restored conversation does not overlap the saved history. Earlier messages could not be joined. The agent may be missing context.
         </div>
         <div v-if="stateWithheld" class="menu-info" data-state-withheld>
           <strong>State not saved</strong>

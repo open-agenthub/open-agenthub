@@ -276,7 +276,7 @@ function createCommonServer(options = {}) {
     const fd = fs.openSync(file, 'r');
     try {
       const size = fs.fstatSync(fd).size;
-      const want = Math.min(size, max + 1);
+      const want = Math.min(size - (file === transcriptFile && size >= gapOffset ? gapOffset : 0), max + 1);
       const buffer = Buffer.alloc(want);
       let read = 0;
       while (read < want) {
@@ -284,7 +284,7 @@ function createCommonServer(options = {}) {
         if (count <= 0) break;
         read += count;
       }
-      if (size <= max) return { text: buffer.subarray(0, read).toString('utf8'), cut: false };
+      if (want <= max) return { text: buffer.subarray(0, read).toString('utf8'), cut: false };
       const newline = buffer.subarray(0, read).indexOf(10);
       return { text: newline < 0 ? '' : buffer.subarray(newline + 1, read).toString('utf8'), cut: true };
     } finally {
@@ -312,7 +312,16 @@ function createCommonServer(options = {}) {
   let transcriptUploaded = { size: -1, mtimeMs: -1 };
   // False while a resumed session's transcript may still be behind the hub's copy: until
   // catchUpTranscript has settled, the file is neither served to the hub nor uploaded over it.
-  let historyGap = false;
+  let historyGap = false, historyUnavailable = false, gapOffset = 0;
+  if (conversationCleared) {
+    try {
+      const last = JSON.parse(conversationHistory().trimEnd().split('\n').at(-1));
+      if (last.gap === true && Number.isSafeInteger(last.offset) && last.offset >= 0) {
+        historyGap = true;
+        gapOffset = last.offset;
+      }
+    } catch { /* Older history files need no offset. */ }
+  }
   let transcriptCaughtUp = env.AGENTHUB_RESUME !== '1' || !callback;
   // Set while the agent is being stopped on purpose so that its exit starts it again instead
   // of ending the session: `{ text, subtype }`, the line the clients see and the agenthub event
@@ -504,8 +513,8 @@ function createCommonServer(options = {}) {
     for (const socket of activityClients) safeSend(socket, handoverFrame());
   }
 
-  function remember(chunk) {
-    signInPrivacy.feed(chunk);
+  function remember(chunk, structured = false) {
+    signInPrivacy.feed(chunk, structured);
     scrollback += chunk;
     if (scrollback.length > MAX_BUFFER) scrollback = scrollback.slice(-MAX_BUFFER);
   }
@@ -812,8 +821,9 @@ function createCommonServer(options = {}) {
         let history = '';
         try {
           const raw = fs.readFileSync(previous, 'utf8').toString();
-          history = raw.slice(0, raw.lastIndexOf('\n') + 1);
+          history = Buffer.from(raw.slice(0, raw.lastIndexOf('\n') + 1)).subarray(gapOffset).toString();
         } catch {}
+        gapOffset = 0;
         const boundary = JSON.stringify({ type: 'agenthub_conversation', id: require('node:path').basename(found), text: 'Conversation cleared' }) + '\n';
         try { fs.appendFileSync(conversationHistoryFile, history + boundary); } catch (error) {
           console.log('[agent] Conversation history could not be preserved: ' + error.message);
@@ -849,7 +859,7 @@ function createCommonServer(options = {}) {
   function persistTranscript(done) {
     // Both the object and the callback tail belong to the same history. Neither can
     // safely be replaced when the restored conversation ends before the hub window.
-    if (historyGap) return done && done();
+    if (historyUnavailable) return done && done();
     const pending = signInPrivacy.flush();
     if (pending) { void pending.then(() => persistTranscript(done)); return; }
     const file = locateTranscript();
@@ -1045,14 +1055,27 @@ function createCommonServer(options = {}) {
         if (typeof stored !== 'string' || stored.length === 0) return settle('archive is current');
         // The owner's readable history includes previous contexts. Only the last segment
         // belongs in the native file the CLI resumes; restoring history would undo /clear.
+        const hubWindow = stored;
         const boundaryAt = stored.lastIndexOf('{"type":"agenthub_conversation"');
         if (boundaryAt >= 0) stored = stored.slice(stored.indexOf('\n', boundaryAt) + 1);
-        const missing = continuation(local, stored);
+        const visible = gapOffset && restored.length >= gapOffset
+          ? secretMask.mask(restored.subarray(gapOffset).toString('utf8')) : local;
+        const missing = continuation(visible, stored);
         if (missing === null) {
           if (local.includes(stored)) return settle('archive is current');
           historyGap = true;
+          // Replaying the entire older native file would immediately push the hub
+          // window out of bounded storage. Only new records follow the gap marker.
+          const marker = JSON.stringify({ type: 'agenthub_conversation', id: require('node:path').basename(file),
+            text: 'Earlier messages could not be joined', gap: true, offset: restored.length });
+          try {
+            fs.writeFileSync(conversationHistoryFile + '.part', hubWindow.trimEnd() + '\n' + marker + '\n');
+            fs.renameSync(conversationHistoryFile + '.part', conversationHistoryFile);
+            gapOffset = restored.length;
+            conversationCleared = true;
+          } catch { historyUnavailable = true; }
           for (const socket of activityClients) safeSend(socket, persistenceFrame());
-          return settle('no overlap with saved history, preserving the hub copy and suspending transcript uploads');
+          return settle('no overlap with saved history, preserving the hub copy');
         }
         if (missing.length === 0) return settle('archive is current');
         if (repeatsRestored(local, missing)) return settle('hub copy repeats restored turns, kept the archive');
@@ -1428,7 +1451,9 @@ function createCommonServer(options = {}) {
   function deliverChatLine(line) {
     if (chatEventType(line) === 'result' && outstandingRuntimeTurns > 0) outstandingRuntimeTurns -= 1;
     const payload = line + '\n';
-    if (!TRANSIENT_CHAT_EVENTS.has(chatEventType(line))) remember(payload);
+    const type = chatEventType(line);
+    if (!TRANSIENT_CHAT_EVENTS.has(type)) remember(payload, Boolean(type));
+    if (type === 'result' || type === 'assistant') signInPrivacy.turn();
     broadcast(payload);
   }
 
@@ -1951,7 +1976,11 @@ function createCommonServer(options = {}) {
     }
     const file = locateTranscript();
     const segments = [conversationHistoryFile, file].filter(Boolean).map(file => {
-      try { return { file, size: fs.statSync(file).size }; } catch { return { file, size: 0 }; }
+      try {
+        const bytes = fs.statSync(file).size;
+        const skip = file === transcriptFile && bytes >= gapOffset ? gapOffset : 0;
+        return { file, size: bytes - skip, skip };
+      } catch { return { file, size: 0 }; }
     });
     const size = segments.reduce((total, segment) => total + segment.size, 0);
     const send = (next, body) => {
@@ -1979,7 +2008,7 @@ function createCommonServer(options = {}) {
           fd = fs.openSync(segment.file, 'r');
           let offset = Math.max(0, position + read - start);
           while (read < length && offset < segment.size) {
-            const count = fs.readSync(fd, buffer, read, Math.min(length - read, segment.size - offset), offset);
+            const count = fs.readSync(fd, buffer, read, Math.min(length - read, segment.size - offset), segment.skip + offset);
             if (count <= 0) break;
             read += count;
             offset += count;
@@ -2185,6 +2214,7 @@ function createCommonServer(options = {}) {
     const event = body?.event;
     if (!['prompt', 'permission', 'question', 'answered', 'stop', 'idle'].includes(event)) return fileError(response, 400, 'invalid_event');
     stallWatch?.progress();
+    if (event === 'prompt' || event === 'stop') signInPrivacy.turn();
     // A Stop during an update or restart is answered with nothing: the agent is about to go.
     // An interrupted/failed plugin turn is idle to viewers but is not a safe point for fleet
     // continuation. Keep that distinction instead of turning its idle report into a Stop.

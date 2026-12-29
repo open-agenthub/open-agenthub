@@ -21,14 +21,23 @@ function createSignInPrivacy({ Terminal, maxBuffer = 1_000_000 } = {}) {
       secrets.add(JSON.stringify(value).slice(1, -1));
     }
   }
-  function feed(data) {
+  function turn() {
+    // A native hook or structured result is independent of terminal wording. Discard
+    // stale dialog rows before the next write, but retain every observed secret.
+    queued += 1;
+    pending = pending.then(() => {
+      if (active) { active = false; input = ''; terminal.reset(); }
+      queued -= 1;
+    });
+  }
+  function feed(data, structured = false) {
     queued += 1;
     pending = pending.then(() => new Promise(resolve => terminal.write(data, () => {
       const buffer = terminal.buffer.active;
       const rows = Array.from({ length: terminal.rows }, (_, y) => buffer.getLine(buffer.baseY + y)?.translateToString(true) || '');
-      const signIn = detectSignIn(rows);
+      const signIn = !structured && detectSignIn(rows);
       // A discussion of a login command in a long-lived session is not a dialog.
-      const intro = rows.some(row => /^[\s│┃┌◇◆●]*(?:Select login method:|Opening browser to sign in|Starting login process|Follow these steps to sign in|Add credential|Token provider)[. …:│┃]*$/u.test(row));
+      const intro = !structured && rows.some(row => /^[\s│┃┌◇◆]*(?:Select login method:|Opening browser to sign in|Starting login process|Follow these steps to sign in|Add credential|Token provider)[. …:│┃]*$/u.test(row));
       const wasActive = active;
       // TUIs clear and redraw a dialog in separate writes, especially after a resize. A blank
       // intermediate frame is not the end of sign-in: release only at a real CLI prompt.
@@ -156,7 +165,7 @@ function createSignInPrivacy({ Terminal, maxBuffer = 1_000_000 } = {}) {
     for (const value of secrets) if (!found.has(value)) { secrets.delete(value); released += 1; }
     return released;
   }
-  return { feed, personInput, mask, archiveSafe, releaseAbsent, retained: () => secrets.size, flush: () => queued ? pending : null,
+  return { feed, turn, personInput, mask, archiveSafe, releaseAbsent, retained: () => secrets.size, flush: () => queued ? pending : null,
     scrollback: () => mask(exported), active: () => active, observed: () => observed, revision: () => revision,
     resize: (cols, rows) => { pending = pending.then(() => terminal.resize(cols, rows)); },
     dispose: () => { void pending.then(() => terminal.dispose()); } };

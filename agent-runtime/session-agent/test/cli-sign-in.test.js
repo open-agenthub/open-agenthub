@@ -273,3 +273,43 @@ test('prose describing sign-in controls does not suspend state saves', async () 
   }
  } finally { privacy.dispose(); }
 });
+
+test('a native turn ends a stale login screen without forgetting authorization values', async () => {
+ const privacy = createSignInPrivacy();
+ try {
+  privacy.feed('● Add credential\r\n');
+  await privacy.flush();
+  assert.equal(privacy.active(), false);
+  privacy.feed(screens.device.join('\r\n'));
+  await privacy.flush();
+  assert.equal(privacy.active(), true);
+  privacy.turn();
+  privacy.feed('ordinary output');
+  await privacy.flush();
+  assert.equal(privacy.active(), false);
+  assert.equal(privacy.mask('ABCD-12345'), '[sign-in data removed]');
+ } finally { privacy.dispose(); }
+});
+
+test('redacting an older rollout preserves newest-file resume ordering', async t => {
+ const fs = require('node:fs');
+ const { execFile, execFileSync } = require('node:child_process');
+ const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'rollouts-'));
+ const privacy = createSignInPrivacy();
+ t.after(() => { privacy.dispose(); fs.rmSync(dir, { recursive: true, force: true }); });
+ const driver = require('../../codex/driver');
+ fs.mkdirSync(dir + '/.codex');
+ fs.mkdirSync(dir + '/scratch');
+ fs.writeFileSync(dir + '/.codex/old.jsonl', '{"value":"ABCD-12345"}\n');
+ fs.utimesSync(dir + '/.codex/old.jsonl', 100, 100);
+ fs.writeFileSync(dir + '/.codex/current.jsonl', '{"value":"later"}\n');
+ privacy.feed(screens.device.join('\r\n'));
+ privacy.turn();
+ await privacy.flush();
+ const directory = dir + '/scratch', file = directory + '/state.tgz';
+ execFileSync('tar', ['czf', file, '.codex'], { cwd: dir });
+ await require('../../common/private-snapshot').sanitizeSnapshot({ directory, file, driver, privacy, execFile });
+ assert.ok(fs.statSync(directory + '/.codex/old.jsonl').mtimeMs < fs.statSync(directory + '/.codex/current.jsonl').mtimeMs);
+ assert.equal(JSON.parse(fs.readFileSync(directory + '/.codex/old.jsonl')).value, '[sign-in data removed]');
+ assert.equal(execFileSync('gzip', ['-dc', file]).includes('ABCD-12345'), false);
+});
