@@ -1,5 +1,6 @@
 <script setup>
-import { ref, onMounted, watch } from 'vue'
+import { nextTick, ref, onBeforeUnmount, onMounted, watch } from 'vue'
+import { watchResume } from '../lib/reconnect.js'
 import { api, config } from '../api.js'
 import { repoShortName } from '../lib/text.js'
 
@@ -19,27 +20,51 @@ const error = ref('')
 const manualUrl = ref('')
 const manualBranch = ref('')
 let debounce
+// Only the newest answer counts: a slow one belongs to another account or an older search.
+let searches = 0
+let loads = 0
 
-onMounted(async () => {
+async function loadProviders() {
   if (!config.gitEnabled) return
+  const load = ++loads
   try {
-    providers.value = (await api.gitProviders()).filter(p => p.connected)
+    const all = await api.gitProviders()
+    if (load !== loads) return
+    providers.value = all.filter(p => p.connected)
     emit('connected', providers.value.length > 0)
-    if (providers.value.length) { provider.value = providers.value[0].id; search() }
+    // Setting another provider searches by itself (the watcher below).
+    if (!providers.value.some(p => p.id === provider.value)) provider.value = providers.value[0]?.id || ''
   } catch (e) { /* ignore — manual entry still works */ }
-})
+}
+onMounted(loadProviders)
+// An account connected in another tab shows up on the way back. The same provider can now belong to
+// another account or see other repositories, which no watcher notices, so its list is read again too.
+// What was ticked stays: it is the person's choice, and the clone says if it is out of reach.
+onBeforeUnmount(watchResume(async () => {
+  const before = provider.value
+  await loadProviders()
+  if (provider.value && provider.value === before) void search({ quiet: true })
+}))
+onBeforeUnmount(() => { clearTimeout(debounce); searches++; loads++ })
 
-watch([query, provider], () => {
+watch([query, provider], (now, [, before]) => {
   clearTimeout(debounce)
+  searches++
+  if (provider.value !== before) results.value = []
   debounce = setTimeout(search, 250)
 })
 
-async function search() {
+async function search({ quiet = false } = {}) {
   if (!provider.value) return
-  searching.value = true; error.value = ''
-  try { results.value = await api.gitProjects(provider.value, query.value) }
-  catch (e) { error.value = String(e.message || e); results.value = [] }
-  finally { searching.value = false }
+  const id = ++searches
+  // Without the line "Searching…" on every return to the tab, which would push the list down.
+  searching.value = !quiet; error.value = ''
+  try {
+    const found = await api.gitProjects(provider.value, query.value)
+    if (id === searches) results.value = found
+  } catch (e) {
+    if (id === searches) { error.value = String(e.message || e); results.value = [] }
+  } finally { if (id === searches) searching.value = false }
 }
 
 function isSelected(url) { return repos.value.some(r => r.url === url) }
@@ -48,7 +73,14 @@ function toggle(p) {
   if (i >= 0) repos.value.splice(i, 1)
   else repos.value.push({ url: p.url, branch: p.defaultBranch || null, providerId: p.providerId })
 }
-function removeRepo(i) { repos.value.splice(i, 1) }
+const root = ref(null)
+// The button that had the focus is gone; the next one takes it, or the first field.
+async function removeRepo(i) {
+  repos.value.splice(i, 1)
+  await nextTick()
+  const left = root.value?.querySelectorAll('.chip .x') || []
+  ;(left[Math.min(i, left.length - 1)] || root.value?.querySelector('input'))?.focus()
+}
 function addManual() {
   const url = manualUrl.value.trim()
   if (!url || isSelected(url)) { manualUrl.value = ''; return }
@@ -58,12 +90,12 @@ function addManual() {
 </script>
 
 <template>
-  <div class="picker">
+  <div ref="root" class="picker">
     <!-- selected repos -->
     <div v-if="repos.length" class="chips">
       <span v-for="(r, i) in repos" :key="r.url + i" class="chip">
         {{ repoShortName(r.url) }}<span v-if="r.branch" class="br">@{{ r.branch }}</span>
-        <button class="x" @click="removeRepo(i)">✕</button>
+        <button type="button" class="x" :aria-label="`Remove ${repoShortName(r.url)}`" :title="`Remove ${repoShortName(r.url)}`" @click="removeRepo(i)">✕</button>
       </span>
     </div>
 
@@ -85,13 +117,13 @@ function addManual() {
       </label>
     </div>
     <p v-else-if="config.gitEnabled" class="muted">
-      No connected Git account — connect one under Account, or add a repo URL manually below.
+      No connected Git account — connect one under Settings → Connections, or add a repo URL manually below.
     </p>
 
     <!-- manual URL (fallback / SSH / anonymous) -->
     <div class="manual">
-      <input v-model="manualUrl" placeholder="…or paste a clone URL (git@… or https://…)" @keyup.enter="addManual" />
-      <input v-model="manualBranch" class="branch" placeholder="branch" @keyup.enter="addManual" />
+      <input v-model="manualUrl" :placeholder="`${providers.length ? '…or paste' : 'Paste'} a clone URL (git@… or https://…)`" aria-label="Clone URL" @keyup.enter="addManual" />
+      <input v-model="manualBranch" class="branch" placeholder="branch" aria-label="Branch" @keyup.enter="addManual" />
       <button @click="addManual">Add</button>
     </div>
   </div>
@@ -100,14 +132,14 @@ function addManual() {
 <style scoped>
 .picker { display: flex; flex-direction: column; gap: 10px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px; padding: 2px 4px 2px 12px; }
 .chip .br { color: var(--muted); }
-.chip .x { background: none; border: none; color: var(--muted); padding: 0; font-size: 12px; }
+.chip .x { background: none; border: none; color: var(--muted); display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border-radius: 999px; font-size: 12px; }
 .chip .x:hover { color: var(--danger); border: none; }
 .search { display: flex; gap: 8px; }
 .search select { flex: none; width: auto; }
 .results { max-height: 180px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 4px; }
-.result { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-size: 13px; cursor: pointer; border-radius: 6px; }
+.result { display: flex; align-items: center; gap: 8px; min-height: 30px; margin: 0; padding: 4px 8px; font-size: 13px; cursor: pointer; border-radius: 6px; }
 .result:hover { background: var(--panel-2); }
 .result input { width: auto; }
 .result .full { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -116,4 +148,11 @@ function addManual() {
 .manual .branch { flex: none; width: 110px; }
 .muted { color: var(--muted); font-size: 12px; margin: 4px 0; }
 .err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
+@media (pointer: coarse), (max-width: 760px) {
+  .chip { padding-block: 0; }
+  .chip .x { width: 44px; height: 44px; }
+  .result { min-height: 44px; }
+  .results { max-height: 240px; }
+}
+@media (max-width: 760px) { .manual { flex-wrap: wrap; } .manual input:first-child { flex-basis: 100%; } .manual .branch { flex: 1; } }
 </style>
