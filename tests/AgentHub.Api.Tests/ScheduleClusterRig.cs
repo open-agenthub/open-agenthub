@@ -38,6 +38,18 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     private bool _ready;
     /// <summary>Refuses deleting the session's secret copies, on top of any <see cref="Fault"/>.</summary>
     public bool RefuseCopyDeletes;
+    /// <summary>Refuses writes to secrets with an answer that repeats what was submitted, as an API
+    /// server or an admission webhook may.</summary>
+    public bool EchoRefusedWrites;
+    /// <summary>Every write to a copy answers 409, as if somebody else kept writing it.</summary>
+    public bool CopyConflicts;
+    /// <summary>Awaited once, before the next write to this secret is applied: a request on its way
+    /// while others go on.</summary>
+    public (string Secret, TaskCompletionSource Arrived, TaskCompletionSource Release)? HoldNext;
+    /// <summary>The session's row was deleted.</summary>
+    public bool RecordDeleted;
+    /// <summary>The session's own pod is running.</summary>
+    public bool LivePod;
     /// <summary>How many template patches answer 409 while <see cref="ScheduleFault.ReplaceTemplate"/> is set; null = all.</summary>
     public int? FaultsLeft;
     public readonly List<string> Deleted = [];
@@ -45,10 +57,11 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public readonly List<(string Copy, Dictionary<string, string> Data, bool Refused)> CopyWrites = [];
     /// <summary>How many copy writes fail; null = as <see cref="Fault"/> says.</summary>
     public int? CopyFaultsLeft;
-    /// <summary>The session's own pod is running.</summary>
-    public bool LivePod;
     private JsonObject _cron = null!;
+    private bool _cronDeleted;
     private int _version = 1;
+    // Apart from the CronJob's, and well above the version SeedCopies gives.
+    private int _secretVersion = 1000;
     private readonly Dictionary<string, V1Secret> _secrets = new();
     private readonly Dictionary<string, ProjectInfo> _projects = new();
 
@@ -69,10 +82,13 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         .AsArray().Single(c => c!["name"]!.GetValue<string>() == "agent")!["env"]!.AsArray()
         .Single(e => e!["name"]!.GetValue<string>() == name)!["value"]?.GetValue<string>();
     public bool HasSecret(string name) => _secrets.ContainsKey(name);
-    public Dictionary<string, string> FileCopy => _secrets[SessionSecretDeliveryFactory.FilesSecretName("sid")].Data?
+    public Dictionary<string, string> EnvCopy => Copy("env");
+    public Dictionary<string, string> Copy(string delivery) => _secrets[CopyName(delivery)].Data?
         .ToDictionary(d => d.Key, d => Encoding.UTF8.GetString(d.Value)) ?? [];
-    public Dictionary<string, string> EnvCopy => _secrets[SessionSecretDeliveryFactory.EnvSecretName("sid")].Data?
-        .ToDictionary(d => d.Key, d => Encoding.UTF8.GetString(d.Value)) ?? [];
+    public static string CopyName(string delivery) => delivery == "env"
+        ? SessionSecretDeliveryFactory.EnvSecretName("sid") : SessionSecretDeliveryFactory.FilesSecretName("sid");
+    public string? SecretVersion(string name) => _secrets.GetValueOrDefault(name)?.Metadata.ResourceVersion;
+    public void DropSecret(string name) { lock (_secrets) _secrets.Remove(name); }
 
     public static async Task<ScheduleClusterRig> Start(bool suspended = false)
     {
@@ -109,7 +125,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     private void MapCluster(WebApplication app)
     {
         const string cronPath = "/apis/batch/v1/namespaces/{ns}/cronjobs/{name}";
-        app.MapGet(cronPath, () => Results.Text(_cron.ToJsonString(), "application/json"));
+        app.MapGet(cronPath, () => _cronDeleted ? Results.NotFound() : Results.Text(_cron.ToJsonString(), "application/json"));
         app.MapGet("/apis/batch/v1/namespaces/{ns}/cronjobs", () => Results.Text(
             new JsonObject { ["apiVersion"] = "batch/v1", ["kind"] = "CronJobList", ["items"] = new JsonArray(_cron.DeepClone()) }.ToJsonString(), "application/json"));
         app.MapMethods(cronPath, ["PATCH"], async (HttpRequest request) =>
@@ -130,43 +146,74 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
                 OwnerReferences = [new V1OwnerReference { Kind = "CronJob", Name = "session-sid", ApiVersion = "batch/v1", Uid = "u" }] } }] : [] }));
         app.MapDelete("/apis/batch/v1/namespaces/{ns}/jobs/{name}", (string name) => { Deleted.Add("job/" + name); return Results.Json(new V1Status { Code = 200 }); });
         app.MapGet("/api/v1/namespaces/{ns}/pods", () => Results.Json(new V1PodList { ApiVersion = "v1", Kind = "PodList", Items = ActiveRun
-            ? [new V1Pod { Metadata = new() { Name = "run-1-pod" }, Status = new() { Phase = "Pending" } }] : [] }));
+            ? [new V1Pod { Metadata = new() { Name = "run-1-pod" }, Status = new() { Phase = "Pending" } }] : LivePod ? [SessionPod()] : [] }));
         app.MapDelete("/api/v1/namespaces/{ns}/pods/{name}", (string name) =>
         {
             Deleted.Add("pod/" + name); ActiveRun = false;
             return Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod" });
         });
-        app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => LivePod && name == "session-sid"
-            ? Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = name }, Status = new() { Phase = "Running" } }) : Results.NotFound());
+        app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => LivePod && name == "session-sid" ? Results.Json(SessionPod()) : Results.NotFound());
+        app.MapDelete(cronPath, () => { _cronDeleted = true; return Results.Json(new V1Status { Code = 200 }); });
         app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => _secrets.TryGetValue(name, out var s) ? Results.Json(s) : Results.NotFound());
         app.MapGet("/api/v1/namespaces/{ns}/secrets", (string? labelSelector) => Results.Json(new V1SecretList { ApiVersion = "v1", Kind = "SecretList",
-            Items = _secrets.Values.Where(secret => Matches(secret.Metadata.Labels, labelSelector)).ToList() }));
-        app.MapPost("/api/v1/namespaces/{ns}/secrets", (V1Secret secret) => Write(secret, create: true));
-        app.MapPut("/api/v1/namespaces/{ns}/secrets/{name}", (V1Secret secret) => Write(secret, create: false));
+            Items = SecretList().Where(secret => Matches(secret.Metadata.Labels, labelSelector)).ToList() }));
+        app.MapPost("/api/v1/namespaces/{ns}/secrets", async (V1Secret secret) => { await HoldAsync(secret); return Write(secret, create: true); });
+        app.MapPut("/api/v1/namespaces/{ns}/secrets/{name}", async (V1Secret secret) => { await HoldAsync(secret); return Write(secret, create: false); });
         app.MapDelete("/api/v1/namespaces/{ns}/secrets/{name}", (string name) =>
         {
             if (RefuseCopyDeletes && name.StartsWith("session")) return Results.Json(new V1Status { Code = 403, Reason = "Forbidden" }, statusCode: 403);
-            return _secrets.Remove(name) ? Results.Json(new V1Status { Code = 200 }) : Results.Json(new V1Status { Code = 404 }, statusCode: 404);
+            lock (_secrets) return _secrets.Remove(name) ? Results.Json(new V1Status { Code = 200 }) : Results.Json(new V1Status { Code = 404 }, statusCode: 404);
         });
     }
 
     private static bool Matches(IDictionary<string, string>? labels, string? selector) =>
         string.IsNullOrEmpty(selector) || selector.Split(",").Select(term => term.Split("=")).All(kv => labels?.TryGetValue(kv[0], out var value) == true && value == kv[1]);
 
+    private List<V1Secret> SecretList() { lock (_secrets) return _secrets.Values.ToList(); }
+
+    private static V1Pod SessionPod() => new() { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-sid",
+        Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid" } }, Status = new() { Phase = "Running" } };
+
+    private async Task HoldAsync(V1Secret secret)
+    {
+        if (HoldNext is not { } hold || hold.Secret != secret.Metadata.Name) return;
+        HoldNext = null;
+        hold.Arrived.SetResult();
+        await hold.Release.Task;
+    }
+
     private IResult Write(V1Secret secret, bool create)
     {
-        if (secret.Metadata.Name.StartsWith("session"))
+        if (EchoRefusedWrites) return Results.Json(new V1Status { Code = 422, Message = "refused: " + string.Join(", ",
+            (secret.Data ?? new Dictionary<string, byte[]>()).Values.Select(Encoding.UTF8.GetString)) }, statusCode: 422);
+        if (CopyConflicts && secret.Metadata.Name.StartsWith("session")) return Results.Json(new V1Status { Code = 409, Reason = "Conflict" }, statusCode: 409);
+        lock (_secrets)
         {
-            var refused = Fault == ScheduleFault.WriteSecretCopies || CopyFaultsLeft-- > 0;
-            CopyWrites.Add((secret.Metadata.Name, (secret.Data ?? new Dictionary<string, byte[]>()).ToDictionary(d => d.Key, d => Encoding.UTF8.GetString(d.Value)), refused));
-            if (refused) return Fail(ScheduleFault.WriteSecretCopies);
+            if (secret.Metadata.Name.StartsWith("session"))
+            {
+                var refused = Fault == ScheduleFault.WriteSecretCopies || CopyFaultsLeft-- > 0;
+                CopyWrites.Add((secret.Metadata.Name, (secret.Data ?? new Dictionary<string, byte[]>()).ToDictionary(d => d.Key, d => Encoding.UTF8.GetString(d.Value)), refused));
+                if (refused) return Fail(ScheduleFault.WriteSecretCopies);
+            }
+            // As the API server does: a replace needs an existing object, one that names a
+            // resourceVersion applies to that version only, and one that changes nothing keeps it.
+            var current = _secrets.GetValueOrDefault(secret.Metadata.Name);
+            if (create && current is not null) return Results.Json(new V1Status { Code = 409, Reason = "AlreadyExists" }, statusCode: 409);
+            if (!create && current is null) return Results.Json(new V1Status { Code = 404, Reason = "NotFound" }, statusCode: 404);
+            if (!create && secret.Metadata.ResourceVersion is { Length: > 0 } expected && expected != current!.Metadata.ResourceVersion)
+                return Results.Json(new V1Status { Code = 409, Reason = "Conflict" }, statusCode: 409);
+            secret.ApiVersion = "v1"; secret.Kind = "Secret";
+            secret.Metadata.ResourceVersion = current is not null && Same(current, secret)
+                ? current.Metadata.ResourceVersion : Interlocked.Increment(ref _secretVersion).ToString();
+            _secrets[secret.Metadata.Name] = secret;
+            return Results.Json(secret);
         }
-        if (create && _secrets.ContainsKey(secret.Metadata.Name)) return Results.Json(new V1Status { Code = 409 }, statusCode: 409);
-        secret.ApiVersion = "v1"; secret.Kind = "Secret";
-        secret.Metadata.ResourceVersion = (_version++).ToString();
-        _secrets[secret.Metadata.Name] = secret;
-        return Results.Json(secret);
     }
+
+    private static bool Same(V1Secret a, V1Secret b) =>
+        (a.Data?.Count ?? 0) == (b.Data?.Count ?? 0)
+        && (a.Data is null || a.Data.All(d => b.Data!.TryGetValue(d.Key, out var value) && value.SequenceEqual(d.Value)))
+        && (a.Metadata.Labels ?? new Dictionary<string, string>()).OrderBy(l => l.Key).SequenceEqual((b.Metadata.Labels ?? new Dictionary<string, string>()).OrderBy(l => l.Key));
 
     private void Apply(JsonObject op)
     {
@@ -197,12 +244,15 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         }
     }
 
-    internal KubernetesSessionService CreateService(PostgresSharingDatabase? database = null)
+    internal KubernetesSessionService CreateService(PostgresSharingDatabase? database = null,
+        ISessionSecretCopyLock? copyLock = null, ILogger<KubernetesSessionService>? log = null)
     {
         var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch
         {
-            "GetAsync" => Task.FromResult(_ready && args![0] as string == Record.Owner && args[1] as string == Record.Id ? Copy(Record) : null),
-            "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>(_ready ? [Copy(Record)] : []),
+            "GetAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Owner && args[1] as string == Record.Id ? Copy(Record) : null),
+            "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>(_ready && !RecordDeleted ? [Copy(Record)] : []),
+            "DeleteAsync" => Task.FromResult(RecordDeleted = true),
+            "TryUpdateSecretGrantsAsync" => Task.FromResult(UpdateGrants((SecretGrantColumns)args![2]!, (SecretGrantColumns)args[3]!)),
             "UpsertAsync" => Fault == ScheduleFault.StoreRecord ? Task.FromException(new InvalidOperationException("store failed"))
                 : Store((SessionRecord)args![0]!),
             _ => null
@@ -224,17 +274,30 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         {
             ["AgentHub:Namespace"] = "proof", ["AgentHub:SkillLibraryMcp"] = "false"
         }).Build();
-        return new(config, database?.Sessions ?? store, projects, RuntimeProofProxy.Make<IArtifactStore>(), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
+        return new(config, database?.Sessions ?? store, projects, RuntimeProofProxy.Make<IArtifactStore>((method, _) => method.Name == "get_IsConfigured" ? false : null), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
             new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []),
             new AllowAllAgentsProvider(), null!, null!, new InMemoryEphemeralApiMcpStore(), null!,
-            NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration), cluster: _cluster);
+            log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, runtimeUpdateLock: database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration), cluster: _cluster);
     }
 
     private Task Store(SessionRecord record)
     {
-        // A copy, as Postgres would hold it: the service's in-memory edits must not count as stored.
-        Record = Copy(record);
+        // A copy, as Postgres would hold it: the service's in-memory edits must not count as stored,
+        // and the grants of a stored session only change through TryUpdateSecretGrantsAsync.
+        var stored = Copy(record);
+        (stored.SecretGrantIdsJson, stored.SecretCeilingJson) = (Record.SecretGrantIdsJson, Record.SecretCeilingJson);
+        Record = stored;
         return Task.CompletedTask;
+    }
+
+    private bool UpdateGrants(SecretGrantColumns expected, SecretGrantColumns next)
+    {
+        lock (_projects)
+        {
+            if (RecordDeleted || SecretGrantColumns.Of(Record) != expected) return false;
+            (Record.SecretGrantIdsJson, Record.SecretCeilingJson) = (next.Grants, next.Ceiling);
+            return true;
+        }
     }
 
     private static SessionRecord Copy(SessionRecord record) => JsonSerializer.Deserialize<SessionRecord>(JsonSerializer.Serialize(record))!;

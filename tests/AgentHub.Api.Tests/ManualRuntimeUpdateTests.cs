@@ -180,9 +180,10 @@ public class ManualRuntimeUpdateTests
                 rig.CreatedPod = KubernetesJson.Deserialize<V1Pod>(await reader.ReadToEndAsync());
                 return Results.Json(rig.CreatedPod);
             });
-            rig._app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret",
+            rig._app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret", Metadata = new() { Name = name, ResourceVersion = "1" },
                 Data = new Dictionary<string, byte[]> { [agent == AgentKind.Claude ? "anthropic_api_key" : "openai_api_key"] = Encoding.UTF8.GetBytes("proof-key") } }));
             rig._app.MapPost("/api/v1/namespaces/{ns}/secrets", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret" }));
+            rig._app.MapPut("/api/v1/namespaces/{ns}/secrets/{name}", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret" }));
             rig._app.MapDelete("/api/v1/namespaces/{ns}/secrets/{name}", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret" }));
             await rig._app.StartAsync();
             rig.Http = new HttpClient { BaseAddress = new Uri(rig._app.Urls.Single()) };
