@@ -307,7 +307,7 @@ describe('terminal fit/resize stability', () => {
     expect(wrapper.emitted('leave')).toBeUndefined()
     expect(press({ key: 'F6' })).toBe(true)
     expect(wrapper.emitted('leave')).toHaveLength(1)
-    expect(wrapper.text()).toContain('Press F6 to leave the terminal.')
+    expect(wrapper.text()).toContain('Press F6 to go to the session controls.')
     wrapper.unmount()
   })
 })

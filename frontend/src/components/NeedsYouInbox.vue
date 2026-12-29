@@ -8,6 +8,7 @@ import { api } from '../api.js'
 import { age, deadlineLabel, inboxKey } from '../lib/needs-you.js'
 import { blockingItems } from '../lib/inbox.js'
 import { permissionTitle } from '../lib/permissions.js'
+import { vScrollStop } from '../lib/scroll-stop.js'
 import DecisionAnswer from './DecisionAnswer.vue'
 
 const props = defineProps({
@@ -133,7 +134,7 @@ onBeforeUnmount(() => clearInterval(clock))
 
         <template v-if="item.kind === 'decision'">
           <div class="question" data-inbox-question>{{ item.question }}</div>
-          <div v-if="item.context" class="context">{{ item.context }}</div>
+          <div v-if="item.context" v-scroll-stop class="context">{{ item.context }}</div>
           <div v-if="item.deadlineAt" class="deadline">{{ deadlineLabel(item.deadlineAt, now) }}</div>
           <DecisionAnswer v-if="item.canAnswer" :ref="component => keepAnswer(item.key, component)" class="actions" :question="item.question" :options="item.options"
             :allow-text="item.allowText" :busy="!!busy" shortcuts @answer="body => answerDecision(item, body)" @leave="root?.focus({ preventScroll: true })" />
@@ -142,7 +143,7 @@ onBeforeUnmount(() => clearInterval(clock))
 
         <template v-else-if="item.kind === 'approval'">
           <div class="question">{{ permissionTitle(item.tool) }}</div>
-          <pre v-if="item.summary" class="summary">{{ item.summary }}</pre>
+          <pre v-if="item.summary" v-scroll-stop class="summary">{{ item.summary }}</pre>
           <div class="actions answer-controls">
             <button type="button" class="primary" :disabled="!!busy" data-inbox-allow @click.stop="decideApproval(item, 'allow')"><kbd>a</kbd>Allow once</button>
             <button type="button" :disabled="!!busy" data-inbox-always @click.stop="decideApproval(item, 'allowAlways')"><kbd>A</kbd>Always allow this tool</button>
@@ -183,6 +184,8 @@ onBeforeUnmount(() => clearInterval(clock))
 .age { margin-left: auto; }
 .question { font-family: var(--display); font-size: 24px; font-weight: 600; line-height: 1.2; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .context { white-space: pre-wrap; font-size: 16px; max-height: 9.5em; overflow-y: auto; overflow-wrap: anywhere; }
+/* Around the box: it has no padding, so a ring inside ran through the first letters. */
+:is(.context, .summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 .deadline, .view-only { font-size: 14px; }
 .summary { margin: 0; max-height: 8em; overflow-y: auto; padding: 10px 12px; border-radius: 10px; background: var(--bg); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .actions { margin-top: auto; padding-top: 4px; gap: 8px; }

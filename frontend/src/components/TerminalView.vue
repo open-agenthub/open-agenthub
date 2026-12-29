@@ -764,13 +764,14 @@ async function show(name) {
   if (name === 'terminal' && terminalTab.value === 'shell') shellOpened.value = true
   await workspace.value?.show(name)
 }
+// A touch device can have a keyboard too, and nothing says so before it is used. These keys do: an on-screen
+// keyboard has none of them. A touch afterwards means the person is back to that.
+const hardKeys = ref(false)
+const HARD_KEY = /^(Tab|Escape|Arrow\w+|Page\w+|Home|End|F\d+)$/
+const onHardKey = event => { if (event.type === 'pointerdown') hardKeys.value = false; else if (HARD_KEY.test(event.key)) hardKeys.value = true }
+onMounted(() => { for (const type of ['keydown', 'pointerdown']) document.addEventListener(type, onHardKey, true) })
+onBeforeUnmount(() => { for (const type of ['keydown', 'pointerdown']) document.removeEventListener(type, onHardKey, true) })
 // To the button of the open terminal, which stays open: Enter there, or on Chat, goes back to the chat.
-// A touch device can have a keyboard too, and nothing says so before it is used. Tab does: an on-screen
-// keyboard has none. A touch afterwards means the person is back to that.
-const tabbing = ref(false)
-const onTabbing = event => { if (event.type === 'pointerdown') tabbing.value = false; else if (event.key === 'Tab') tabbing.value = true }
-onMounted(() => { for (const type of ['keydown', 'pointerdown']) document.addEventListener(type, onTabbing, true) })
-onBeforeUnmount(() => { for (const type of ['keydown', 'pointerdown']) document.removeEventListener(type, onTabbing, true) })
 function leaveTerminal() { sessionBar.value?.querySelector('.tabs [data-view="terminal"]')?.focus() }
 function onViewChange(name) {
   // Closed from inside with Escape, the pane takes the focus with it; the bar is where to go on.
@@ -1079,7 +1080,7 @@ function interruptWorkspaceAgent() {
             <button v-if="isLive && capabilities.canShell" type="button" :aria-pressed="terminalTab === 'shell' ? 'true' : 'false'" data-terminal-tab="shell" @click="show('shell')">Your shell</button>
             <span class="bar-gap"></span>
             <!-- The description of the terminal's field says it to a screen reader. -->
-            <span class="terminal-note leave-hint" :class="{ tabbing }" aria-hidden="true" data-terminal-leave-hint><kbd>F6</kbd> to leave</span>
+            <span class="terminal-note leave-hint" :class="{ 'hard-keys': hardKeys }" aria-hidden="true" data-terminal-leave-hint><kbd>F6</kbd> to controls</span>
             <!-- Only where it is true: an owner or collaborator types into the agent's terminal. -->
             <span v-if="!capabilities.canWrite" class="terminal-note" data-terminal-read-along>Read along</span>
             <!-- The terminal has no composer (#649): a file takes the path a pasted image takes. -->
@@ -1412,7 +1413,9 @@ function interruptWorkspaceAgent() {
    pointer the bar's 26 px, like its other buttons and the composer's controls (#665). Its hit
    area is the drawn square: the rounded corners are not hit-tested as part of the button. */
 .session-bar { --composer-target: 40px; }
-.term-keys, .terminal-tabs { --composer-target: 40px; --composer-hit: 24px; }
+/* Not the key row's --composer-hit: set here it also beat style.css's 44 px for a finger. */
+.term-keys, .terminal-tabs { --composer-target: 40px; }
+.terminal-tabs { --composer-hit: 24px; }
 /* The title gives way first, down to a floor: a zero min-width let the flex row squeeze the
    session name to its first letter. */
 .bar-title { display: flex; align-items: center; gap: 10px; min-width: 48px; max-width: 34%; flex: 0 100 auto; overflow: hidden; }
@@ -1569,7 +1572,7 @@ function interruptWorkspaceAgent() {
 .leave-hint kbd { font: inherit; font-weight: 600; }
 .terminal-pane:has(.xterm-helper-textarea:focus) .leave-hint { visibility: visible; }
 /* Without a keyboard a phone has no such key, and little room. */
-@media (hover: none) and (pointer: coarse) { .leave-hint:not(.tabbing) { display: none; } }
+@media (hover: none) and (pointer: coarse) { .leave-hint:not(.hard-keys) { display: none; } }
 .terminal-tabs > button[data-terminal-tab]:hover { background: var(--hover); }
 .terminal-tabs > button[aria-pressed='true'] { background: var(--soft); }
 .terminal-note { padding-inline: 10px; color: var(--muted); font-size: 15px; }
@@ -1709,6 +1712,9 @@ function interruptWorkspaceAgent() {
 /* Five views, ⚠ and ⋯ are 308 px; the usual padding pushed ⋯ into a second row at 320 px. */
 @container session-view (max-width: 340px) {
   .session-bar { padding-inline: 4px; }
+  /* Six 44 px targets: with the usual gaps the last one, Auto, was cut off. */
+  .term-keys { padding-inline: 4px; gap: 2px; }
+  .term-key { padding-inline: 2px; }
 }
 /* With the sidebar visible the title costs no space. Keep the action icons in the
    bar even when the terminal tools already need their own row. */

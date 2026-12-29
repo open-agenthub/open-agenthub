@@ -435,7 +435,7 @@ onBeforeUnmount(() => {
   fit = undefined
 })
 </script>
-<template><div class="pane"><div ref="host" class="term" @keydown.capture="onLeaveKey"></div><span :id="leaveHint" hidden>Press F6 to leave the terminal.</span><div v-if="pasteNotice" class="paste-notice" role="status" data-paste-notice>{{ pasteNotice }}</div></div></template>
+<template><div class="pane"><div ref="host" class="term" @keydown.capture="onLeaveKey"></div><span :id="leaveHint" hidden>Press F6 to go to the session controls.</span><div v-if="pasteNotice" class="paste-notice" role="status" data-paste-notice>{{ pasteNotice }}</div></div></template>
 <style scoped>.pane { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); } 
 /* content-box: the fit addon takes this box's computed size for rows and columns, and with the padding in it
    the last row and column were cut. */

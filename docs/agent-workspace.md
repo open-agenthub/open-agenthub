@@ -455,8 +455,8 @@ Closing only hides the pane in this view. The alternatives were rejected for wha
   viewer. Closing for oneself must not reach anyone else.
 - **Escape and Tab inside the terminal** belong to the CLI. **F6** leaves it for the Terminal button in the
   session bar, so that somebody without a pointer is not caught there; the tab row says so while the terminal
-  has the focus, and a screen reader reads it with the field. On a touch device the row says it once Tab was
-  pressed, which an on-screen keyboard does not have, until the next touch. The five pinned CLIs bind nothing to F6 by default;
+  has the focus, and a screen reader reads it with the field. On a touch device the row says it once Tab,
+  Escape, an arrow or another key was pressed that an on-screen keyboard does not have, until the next touch. The five pinned CLIs bind nothing to F6 by default;
   in *Your shell* a program that uses it gets it with a modifier only. *Rejected: Ctrl+Shift+Escape.*
   Windows opens its task manager with it.
 - **Escape inside the remote browser** is not taken. There the keyboard is forwarded to the page,
