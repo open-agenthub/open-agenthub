@@ -273,7 +273,7 @@ test('the tool call behind an approval goes out while it waits, bounded and mask
   await post({ event: 'permission', approval: { tool: 'Bash', description: 'List', detail: 'x'.repeat(30_000), other: 1 } });
   frame = frames(socket).at(-1);
   assert.equal(frame.reason, 'approval');
-  assert.deepEqual(Object.keys(frame.approval), ['tool', 'description', 'detail', 'truncated']);
+  assert.deepEqual(Object.keys(frame.approval), ['tool', 'description', 'detail', 'truncated', 'sole']);
   assert.equal(frame.approval.detail.length, 20_000);
 
   // Answered in the terminal: the dialog's call goes, and with the turn's end the hub's too.
@@ -283,23 +283,39 @@ test('the tool call behind an approval goes out while it waits, bounded and mask
   assert.equal(frames(socket).at(-1).approvals, undefined);
 });
 
-test('a read-only viewer gets no more of an approval than the terminal and conversation show (#835)', async () => {
+// Review of #837: the conversation cuts the raw input at 2,000 characters, so even short fields can
+// lie beyond what a viewer reads there.
+test('a read-only viewer gets no approval details, whenever they join (#835)', async () => {
   const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
-  const writer = new FakeSocket(), viewer = new FakeSocket();
-  h.runtime.webSocketServer.connect(writer, '/'); h.runtime.webSocketServer.connect(viewer, '/');
-  subscribe(writer); viewer.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', readonly: true }));
+  const join = readonly => { const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/');
+    socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', ...(readonly ? { readonly } : {}) })); return socket; };
   const post = body => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify(body), '127.0.0.1');
+  const { approvalOf } = require('../../common/agent-approvals');
+  const approval = approvalOf({ tool_name: 'Bash', tool_input: { padding: 'x'.repeat(2500), description: 'BEYOND-1', command: 'echo BEYOND-2' } });
+  assert.ok(approval.detail.length < 100);
+  const writer = join(), viewer = join(true);
   await turn(h, 'prompt');
-  await post({ event: 'approval', approval: { id: 'req-1', tool: 'Bash', detail: 'ls' } });
+  await post({ event: 'approval', approval: { ...approval, id: 'req-1' } });
+  await post({ event: 'permission', approval });
+  const late = join(true);
+  assert.equal(frames(writer).at(-1).approval.detail, 'echo BEYOND-2');
   assert.equal(frames(writer).at(-1).approvals.length, 1);
-  assert.equal(frames(viewer).at(-1).approvals, undefined);
-  await post({ event: 'permission', approval: { tool: 'Bash', detail: 'x'.repeat(2000) } });
-  assert.equal(frames(viewer).at(-1).approval.detail.length, 2000);
-  await post({ event: 'permission', approval: { tool: 'Bash', detail: 'x'.repeat(2001) } });
-  assert.equal(frames(writer).at(-1).approval.detail.length, 2001);
-  assert.equal(frames(viewer).at(-1).approval, undefined);
-  assert.equal(frames(viewer).at(-1).reason, 'approval');
-  const late = new FakeSocket(); h.runtime.webSocketServer.connect(late, '/');
-  late.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', readonly: true }));
-  assert.equal(frames(late).at(-1).approval, undefined);
+  for (const socket of [viewer, late]) {
+    assert.equal(frames(socket).at(-1).reason, 'approval');
+    assert.doesNotMatch(JSON.stringify(frames(socket)), /BEYOND|req-1/);
+  }
+});
+
+// A subagent's dialog can stand on the screen while the main thread's call is the one relayed.
+test('an approval is marked as the only one until a subagent asks (#835)', async () => {
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
+  const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/'); subscribe(socket);
+  const ask = () => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'permission', approval: { tool: 'Bash', detail: 'ls', sole: true } }), '127.0.0.1');
+  await turn(h, 'prompt'); await ask();
+  assert.equal(frames(socket).at(-1).approval.sole, true);
+  await turn(h, 'subagent-permission');
+  assert.equal(frames(socket).at(-1).reason, 'approval', "the main thread's turn is unchanged");
+  assert.equal(frames(socket).at(-1).approval.sole, undefined);
+  await turn(h, 'stop'); await turn(h, 'prompt'); await ask();
+  assert.equal(frames(socket).at(-1).approval.sole, undefined, 'a background subagent outlives the turn');
 });

@@ -31,8 +31,9 @@ function onKeydown(event, number) {
 }
 </script>
 <template>
-  <section class="cli-menu" :class="{ approval: menu.approval }" role="status" aria-live="polite" data-cli-menu>
-    <p class="cli-menu-head">
+  <section class="cli-menu" :class="{ approval: menu.approval, answerable: canAnswer }" :role="menu.approval ? 'region' : 'status'" :aria-live="menu.approval ? null : 'polite'" :aria-label="menu.approval ? 'Approval' : null" data-cli-menu>
+    <!-- For an approval only this line is announced: a screen reader would read out the whole command. -->
+    <p class="cli-menu-head" :role="menu.approval ? 'status' : null">
       <span class="dot" aria-hidden="true"></span>
       <strong>{{ menu.approval ? 'The agent needs your approval' : menu.kind === 'question' || menu.header !== undefined ? 'The agent is asking'
         : /^Select login method/i.test(menu.title || '') ? 'Sign in to the agent CLI'
@@ -52,7 +53,7 @@ function onKeydown(event, number) {
         </ol>
       </div>
     </div>
-    <div v-if="menu.kind === 'choice' && canAnswer" class="cli-menu-options">
+    <div v-if="menu.kind === 'choice' && canAnswer" class="cli-menu-options" :class="{ pair: menu.approval && menu.options.length === 2 }">
       <template v-for="option in menu.options" :key="option.number">
         <form v-if="option.freeText" class="free-text" :class="{ current: option.selected }" :data-cli-free-text="option.number"
           @submit.prevent="submit(option.number)">
@@ -76,12 +77,12 @@ function onKeydown(event, number) {
     </div>
     <p class="cli-menu-hint">
       <!-- Someone who may not answer (a Viewer, a share link) is not told to (#667 review). -->
-      {{ readonly ? 'Waiting for someone with write access to answer.'
+      <span class="cli-menu-how">{{ readonly ? 'Waiting for someone with write access to answer.'
         : menu.kind === 'confirm' ? 'Submit here or in the agent terminal.'
         : menu.kind === 'question' ? 'Answer it in the agent terminal.'
         : menu.kind !== 'choice' ? 'Type the answer in the agent terminal.'
           : menu.partial ? 'The terminal shows only part of the list; the rest is in the agent terminal.'
-            : menu.step ? `Tick what applies, then ${menu.step.label}.` : 'Choose here or in the agent terminal.' }}
+            : menu.step ? `Tick what applies, then ${menu.step.label}.` : 'Choose here or in the agent terminal.' }}</span>
       <button type="button" class="link" data-cli-open-terminal @click="$emit('open-terminal', $event.currentTarget)">Open terminal</button>
       <button v-if="canAnswer" type="button" class="link" data-cli-cancel @click="$emit('cancel')">Cancel (Esc)</button>
     </p>
@@ -114,9 +115,12 @@ p.cli-menu-header { display: inline-block; margin: 0 0 6px; }
 @media (max-width: 760px) {
   .cli-menu { width: 100%; max-width: none; max-height: 60%; overflow-y: auto; margin: 0 0 8px; padding: 14px 16px; border: 0; border-radius: 20px 20px 0 0; background: var(--ask); color: var(--strong); font-size: 14px; }
   /* What is asked for shrinks before the answers leave the screen. */
-  .cli-menu.approval { display: flex; flex-direction: column; max-height: 75%; }
+  .cli-menu.approval { display: flex; flex-direction: column; max-height: 92%; }
   .cli-menu.approval > * { flex: none; }
-  .cli-menu.approval > .approval-details { flex: 0 1 auto; min-height: 150px; }
+  .cli-menu.approval > .approval-details { flex: 0 1 auto; min-height: 160px; overflow-y: auto; }
+  /* The links say it, and take one line without it. */
+  .cli-menu.approval.answerable .cli-menu-how { display: none; }
+  .cli-menu.approval .cli-menu-hint { margin-top: 2px; }
   .cli-menu-title { color: inherit; font-size: 17px; }
   .cli-menu-header { color: inherit; border-color: currentColor; font-size: 13px; }
   .cli-menu-options { gap: 8px; }
@@ -127,5 +131,10 @@ p.cli-menu-header { display: inline-block; margin: 0 0 6px; }
   .option-description, .cli-menu-hint { color: inherit; font-size: 14px; }
   .cli-menu-options button .option-description { color: var(--muted); }
   .link { min-height: 44px; color: inherit; font-size: 14px; }
+}
+/* A short phone has no room for two rows of answers under the command and the reason. */
+@media (max-width: 760px) and (max-height: 700px) {
+  .cli-menu-options.pair { flex-direction: row; }
+  .cli-menu-options.pair button { flex: 1; }
 }
 </style>

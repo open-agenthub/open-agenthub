@@ -65,13 +65,14 @@ fi
 # would allow what the owner has switched off since. Ten seconds in all, the last request included:
 # the person sees nothing meanwhile, and a prompt they can answer beats a longer silence.
 retry="${AGENTHUB_PERMISSION_RETRY_SECONDS:-10}"
-case "$retry" in ''|*[!0-9]*) retry=10;; esac
+case "$retry" in [0-9]) ;; *) retry=10;; esac
 pause=1
 limit=5
 while :; do
   resp="$(curl -sS --connect-timeout 2 --max-time "$limit" -w '\n%{http_code}' -X POST -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" \
     -H "Content-Type: application/json" -d "$req" "$AGENTHUB_CALLBACK_URL/permission" 2>/dev/null)"
-  status="${resp##*$'\n'}"
+  # A transfer that broke off has a status and perhaps a readable body, but is no answer.
+  if [ $? -eq 0 ]; then status="${resp##*$'\n'}"; else status=000; fi
   resp="${resp%$'\n'*}"
   why=
   case "$status" in
@@ -102,13 +103,15 @@ id="$(printf '%s' "$resp" | field id)"
 [ -z "$id" ] && emit ask 'Open AgentHub sent no usable answer. Please decide here.'
 printf '%s' "$payload" | node "$(dirname -- "$email_module")/report-approval.mjs" "$id" >/dev/null 2>&1
 
-# Poll for the decision on the wall clock (bash $SECONDS counts since script start, so
-# curl/node spawn time is included). Configurable window, default 29 min — a margin
+# Poll for the decision on the wall clock (bash $SECONDS, so curl/node spawn time
+# is included). Configurable window, default 29 min — a margin
 # below the 1900s hook 'timeout' in settings.json, which is the hard cap.
 poll="${AGENTHUB_PERMISSION_POLL_SECONDS:-1740}"
 case "$poll" in ''|*[!0-9]*) poll=1740;; esac
-while [ "$SECONDS" -lt "$poll" ]; do
-  if [ "$SECONDS" -lt 60 ]; then sleep 2; else sleep 5; fi
+# Its own clock: the seconds spent on reaching the hub are not taken from the person's time.
+asked=$SECONDS
+while [ $((SECONDS - asked)) -lt "$poll" ]; do
+  if [ $((SECONDS - asked)) -lt 60 ]; then sleep 2; else sleep 5; fi
   dec="$(curl -fsS --connect-timeout 2 --max-time 5 -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" \
     "$AGENTHUB_CALLBACK_URL/permission/$id" 2>/dev/null | field decision)"
   [ -n "$dec" ] && [ "$dec" != "pending" ] && emit "$dec"

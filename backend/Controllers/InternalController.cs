@@ -483,7 +483,7 @@ public sealed class InternalController : ControllerBase
         return file is null ? Content("", "application/x-ndjson") : File(file, "application/x-ndjson");
     }
 
-    public record PermissionBody(string Tool, string? Input, string? Kind = null, string? Server = null, string? Call = null);
+    public record PermissionBody(string Tool, string? Input, string? Kind = null, string? Server = null, string? Nonce = null);
     public record AgentPolicyBody(string Tool, JsonElement Input);
 
     /// <summary>
@@ -523,7 +523,7 @@ public sealed class InternalController : ControllerBase
 
         var req = new PermissionRequest
         {
-            Id = PermissionRequest.IdFor(id, body.Call),
+            Id = PermissionRequest.IdFor(id, body.Nonce, tool, body.Input),
             SessionId = id, Owner = rec.Owner,
             Tool = tool,
             Summary = accountEmail ? "Sends the signed-in account's email address" : PermissionRequestDescriptor.ForTool(body.Tool)

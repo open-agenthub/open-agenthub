@@ -100,6 +100,11 @@ export async function report(event, env = process.env, fetchImpl = fetch, detail
 /** What the hook prints: a continuation for a Stop that has messages to hand over, else nothing. */
 export async function run(payload, env = process.env, fetchImpl = fetch) {
   if (!isInteractive(env)) return null;
+  // Says nothing about the main thread's turn, but its dialog can stand in front of the main one's.
+  if (payload.hook_event_name === 'PermissionRequest' && payload.agent_id != null) {
+    await report('subagent-permission', env, fetchImpl);
+    return null;
+  }
   const event = eventOf(payload);
   if (!event) return null;
   const text = await report(event, env, fetchImpl, detailsOf(event, payload));

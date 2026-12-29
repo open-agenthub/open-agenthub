@@ -14,7 +14,7 @@ const cache = path.join(process.env.HOME, '.cache/ms-playwright')
 const executablePath = path.join(cache, fs.readdirSync(cache).find(d => d.startsWith('chromium_headless_shell')), 'chrome-headless-shell-linux64/chrome-headless-shell')
 const shots = path.join(H, 'shots'); fs.mkdirSync(shots, { recursive: true })
 const long = { command: Array.from({ length: 60 }, (_, i) => `echo "step ${i + 1} of the release check"`).join('\n'), description: 'Run the release check' }
-const SCENARIOS = { 'hub-away': {}, 'project-hook': {}, 'hub-blip': {}, 'hub-request': {}, 'long': { scenario: 'hub-away', input: long } }
+const SCENARIOS = { 'hub-away': {}, 'project-hook': {}, 'hub-blip': {}, 'hub-request': {}, 'long': { scenario: 'hub-away', input: long }, 'subagent': { input: long } }
 const browser = await chromium.launch({ executablePath, args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 const failures = []
 
@@ -41,6 +41,19 @@ async function run(name, { scenario = name, input = call }) {
       check('auto-approve answered', s.log.toolResults.length && !out.askedPerson)
       return out
     }
+    if (scenario === 'subagent') {
+      // The CLI shows the end of the command only, and it is not provably the relayed one.
+      await card.waitFor({ timeout: 30000 }); await page.waitForTimeout(1000)
+      check('starting the subagent is asked first', /Agent\(Check\)/.test(await card.innerText()))
+      await page.locator('[data-cli-option="1"]').click(); await page.waitForTimeout(800)
+      for (const who of ['subagent', 'main thread after it']) {
+        await card.waitFor({ timeout: 30000 }); await page.waitForTimeout(1500)
+        const text = await card.innerText(); (out.cards ||= []).push(text)
+        check(`${who}: terminal lines only`, /In the agent terminal/.test(text) && text.includes('step 60 of') && !text.includes('"step 1 of'))
+        await page.locator('[data-cli-option="1"]').click(); await page.waitForTimeout(800)
+      }
+      return out
+    }
     await card.waitFor({ timeout: 30000 }); out.askedAfterMs = Date.now() - sent; await page.waitForTimeout(1000)
     out.card = await card.innerText()
     const command = page.locator('[data-approval-command]')
@@ -54,24 +67,31 @@ async function run(name, { scenario = name, input = call }) {
     if (side === 'old-pod') {
       check('terminal excerpt', (name === 'long' || /Bash command/.test(out.card)) && out.card.includes(input.command.trim().split('\n').at(-1)))
       check('reason', /Open AgentHub gave the agent no answer/.test(out.card))
-      if (name === 'long') check('says what is missing', /\d+ more lines are above/.test(out.card))
+      if (name === 'long') check('says what is missing', /In the agent terminal, \d+ more lines above:/.test(out.card))
     }
     out.layout = {}
-    for (const [width, height] of [[1440, 900], [390, 844]]) for (const colorScheme of ['dark', 'light']) {
+    for (const [width, height] of [[1440, 900], [390, 844], [390, 667]]) for (const colorScheme of ['dark', 'light']) {
       await page.setViewportSize({ width, height }); await page.emulateMedia({ colorScheme }); await page.waitForTimeout(500)
-      await page.screenshot({ path: path.join(shots, `835-${side}-${name}-${width}-${colorScheme}.png`) })
+      await page.screenshot({ path: path.join(shots, `835-${side}-${name}-${width}${height === 667 ? 'x667' : ''}-${colorScheme}.png`) })
       if (colorScheme === 'dark') continue
       const m = await card.evaluate(el => {
-        const shown = r => r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth
+        // What a finger or pointer reaches: near all four corners, the button itself is on top. A parent
+        // that cuts or covers it is seen by this, comparing rectangles with the card is not enough.
+        const reached = (b, r) => [[4, 4], [r.width - 4, 4], [4, r.height - 4], [r.width - 4, r.height - 4]].every(([x, y]) => b.contains(document.elementFromPoint(r.left + x, r.top + y)))
         const clip = el.getBoundingClientRect()
-        const buttons = [...el.querySelectorAll('button')].map(b => ({ text: b.innerText.trim().replace(/\s+/g, ' ').slice(0, 20), r: b.getBoundingClientRect() }))
-        return { overflowX: document.documentElement.scrollWidth > innerWidth, cardHeight: Math.round(clip.height),
-          buttons: buttons.map(({ text, r }) => ({ text, w: Math.round(r.width), h: Math.round(r.height), visible: shown(r) && r.bottom <= clip.bottom + 1 && r.top >= clip.top - 1 })) }
+        // Text blocks that run into the next one: a shrunk box lets its content out below.
+        const blocks = [...el.querySelectorAll('.approval-details > *, .cli-menu-title, .perm-actions, .cli-menu-options')].map(b => b.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+        const overlap = blocks.some((r, i) => i && r.top < blocks[i - 1].bottom - 1 && r.left < blocks[i - 1].right - 1 && r.right > blocks[i - 1].left + 1)
+        const buttons = [...el.querySelectorAll('button')].map(b => ({ text: b.innerText.trim().replace(/\s+/g, ' ').slice(0, 20), r: b.getBoundingClientRect(), visible: reached(b, b.getBoundingClientRect()) }))
+        return { overflowX: document.documentElement.scrollWidth > innerWidth, overlap, cardHeight: Math.round(clip.height),
+          buttons: buttons.map(({ text, r, visible }) => ({ text, w: Math.round(r.width), h: Math.round(r.height), visible })) }
       })
-      out.layout[width] = m
+      out.layout[`${width}x${height}`] = m
       if (side !== 'base') {
-        check(`${width}: choices visible without scrolling`, m.buttons.every(b => b.visible))
+        check(`${width}x${height}: choices reachable without scrolling`, m.buttons.every(b => b.visible))
+        check(`${width}x${height}: nothing overlaps`, !m.overlap)
         check(`${width}: no sideways scroll`, !m.overflowX)
+        check(`${width}x${height}: command box usable`, await command.evaluate(b => b.clientHeight >= 40))
         check(`${width}: target size`, m.buttons.every(b => Math.min(b.w, b.h) >= (width < 760 ? 44 : 24)))
       }
     }

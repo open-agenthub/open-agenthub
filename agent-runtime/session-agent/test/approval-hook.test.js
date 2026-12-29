@@ -21,6 +21,8 @@ async function serve(answers) {
       requests.push({ method: request.method, path: request.url, body: body ? JSON.parse(body) : null });
       const [status, answer] = answers[Math.min(requests.length, answers.length) - 1];
       if (!status) return request.socket.destroy();
+      // A whole, readable body, but the transfer breaks off before the length it announced.
+      if (status === 'cut') return response.writeHead(200, { 'Content-Length': 500 }).write(JSON.stringify(answer), () => request.socket.destroy());
       response.writeHead(status, { 'Content-Type': 'application/json' }).end(answer === undefined ? '' : JSON.stringify(answer));
     });
   });
@@ -46,8 +48,13 @@ test('auto-approve still answers after the hub was away for a moment', { concurr
   await Promise.all([[0], [503], [500], [429]].map(([status]) => t.test(`first answer ${status || 'dropped'}`, async () => {
     const hub = await serve([[status], [200, { decision: 'allow' }]]);
     assert.equal((await run({ AGENTHUB_CALLBACK_URL: hub.url })).decision, 'allow');
-    // The same call both times, so the hub files one request.
-    assert.deepEqual(hub.requests.map(request => request.body.call), ['toolu_1', 'toolu_1']);
+    // The same nonce both times, so the hub files one request; another run for the same call has its own.
+    assert.equal(hub.requests.length, 2);
+    await run({ AGENTHUB_CALLBACK_URL: hub.url });
+    const [first, second, third] = hub.requests.map(request => request.body.nonce);
+    assert.match(first, /^[0-9a-f-]{36}$/);
+    assert.equal(second, first);
+    assert.notEqual(third, first);
     await hub.close();
   })));
 });
@@ -73,11 +80,20 @@ test('an ask says why Open AgentHub did not answer', async () => {
 });
 
 // A hub that takes the connection and never answers costs a full timeout per request.
-test('the person is asked within ten seconds when the hub hangs', async () => {
+test('an answer whose transfer broke off is not used', async () => {
+  const hub = await serve([['cut', { decision: 'allow' }], [200, { decision: 'deny' }]]);
+  assert.equal((await run({ AGENTHUB_CALLBACK_URL: hub.url })).decision, 'deny');
+  assert.equal(hub.requests.length, 2);
+  await hub.close();
+});
+
+test('the person is asked within ten seconds when the hub hangs, whatever limit is set', async () => {
   const server = createServer(() => {});
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const started = Date.now();
-  const result = await run({ AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${server.address().port}` });
+  const [result, large] = await Promise.all([{}, { AGENTHUB_PERMISSION_RETRY_SECONDS: '600' }].map(env =>
+    run({ AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${server.address().port}`, ...env })));
+  assert.equal(large.decision, 'ask');
   const seconds = (Date.now() - started) / 1000;
   assert.equal(result.decision, 'ask');
   assert.match(result.reason, /could not be reached/);

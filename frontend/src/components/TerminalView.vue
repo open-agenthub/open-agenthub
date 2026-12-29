@@ -1096,7 +1096,7 @@ function interruptWorkspaceAgent() {
              colour: where the answer is typed, and impossible to miss without a banner over the
              conversation. Decided ones leave a line in the conversation instead. -->
         <div v-if="pendingPermissions.length" class="approvals" role="region" aria-label="Approvals waiting" data-approvals>
-          <div v-for="p in pendingPermissions" :key="p.id" class="perm approval" data-approval :data-expanded="expandedPermissions.has(p.id) || requestedCall(p.id) ? 'true' : null">
+          <div v-for="p in pendingPermissions" :key="p.id" class="perm approval" :class="{ detailed: requestedCall(p.id) }" data-approval :data-expanded="expandedPermissions.has(p.id) || requestedCall(p.id) ? 'true' : null">
             <span class="ask-dot"></span>
             <div class="perm-text">
               <strong>{{ permissionTitle(p.tool) }}</strong>
@@ -1466,7 +1466,14 @@ function interruptWorkspaceAgent() {
 .perm.approval .perm-summary:hover { color: var(--text); }
 .perm.approval[data-expanded] { align-items: flex-start; }
 .perm.approval[data-expanded] .perm-text { flex-direction: column; }
-.perm.approval .approval-details { align-self: stretch; }
+/* A request with its command: the answers keep their place and the command gives way, also where the
+   list has reached its height. More than one such request scrolls from one to the next. */
+.approvals:has(.detailed) { max-height: 60%; }
+.approvals > * { flex: none; }
+.approvals > .perm.detailed { flex: 0 1 auto; min-height: min(100%, 190px); display: grid; grid-template: minmax(0, 1fr) / auto minmax(0, 1fr) auto; align-items: start; }
+.perm.detailed .ask-dot { margin-top: 5px; }
+.perm.approval.detailed .perm-text { min-height: 0; max-height: 100%; }
+.perm.detailed .approval-details { align-self: stretch; flex: 0 1 auto; margin: 0; }
 .perm.approval[data-expanded] .perm-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .perm.approval .bar-btn { padding: 4px 10px; }
 .allow-all-confirm .perm-summary { cursor: default; white-space: normal; }
@@ -1620,6 +1627,9 @@ function interruptWorkspaceAgent() {
   .perm.approval { flex-wrap: wrap; }
   .perm.approval .perm-text { flex: 1 1 calc(100% - 24px); flex-wrap: wrap; }
   .perm.approval strong { white-space: normal; overflow-wrap: anywhere; }
+  .approvals > .perm.detailed { grid-template: minmax(0, 1fr) auto / auto minmax(0, 1fr); }
+  .perm.approval.detailed .perm-text { flex-wrap: nowrap; }
+  .perm.detailed .perm-actions { grid-column: 1 / -1; }
   .perm.approval :is(.perm-actions, .confirm-actions) { flex-wrap: wrap; }
 }
 @container chat (max-width: 420px) {

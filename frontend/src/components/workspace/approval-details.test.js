@@ -15,6 +15,8 @@ describe('the approval card of a CLI permission dialog (#835)', () => {
     expect(wrapper.get('[data-approval-command]').element.textContent).toBe('ls <b>\nls')
     expect(wrapper.get('[data-approval-command]').attributes('tabindex')).toBe('0')
     expect(wrapper.get('[data-approval-reason]').text()).toBe("A hook in this session's agent settings asks for confirmation: “Look first.” Auto-approve does not answer for it.")
+    // Only the heading is announced, not the command.
+    expect(wrapper.get('[role="status"]').text()).toBe('The agent needs your approval')
     await wrapper.get('[data-cli-option="2"]').trigger('click')
     expect(wrapper.emitted('choose')).toEqual([[2]])
     await wrapper.setProps({ autoApprove: false })

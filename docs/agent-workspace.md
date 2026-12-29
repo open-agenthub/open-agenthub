@@ -261,32 +261,35 @@ the command or the reason. The parts come from two places:
   80×24 terminal showed the last 14.
 - The reason comes from the screen. No hook payload carries it.
 
-The command is shown only when it is the one on the screen, compared without whitespace: equal to
-the block between the dashed rules, or ending with what is visible where the start is scrolled
-away. Two agents of a session can ask at once, and a card with the other one's command would have
-the person allow what they never read. Without a match (a file edit, a fetch, a pod on an older
-image, a masked secret) the card shows the dialog's own lines, and how many the terminal hides.
+The command is shown only when it is provably the one on the screen. A subagent can ask while the main
+thread waits at its own dialog, and a card with the other one's command would have the person
+allow what they never read. The whole command between the dashed rules proves it, compared row by
+row with every visible space, because `"a  b"` and `"a b"` are two commands. The end of a command does
+not: two can end alike. It counts only while no subagent of the CLI process has asked for
+permission, which its PermissionRequest hook reports (`agent_id`); the main thread asks for one call
+at a time. Otherwise (also for a file edit, a fetch, a pod on an older image, a masked secret) the
+card shows the dialog's own lines, labelled as the terminal's, and how many it hides.
 
 A request that waits at the hub gets the same details, from the PreToolUse hook to the session
-agent to the viewers. Rejected: storing the command in the hub's permission request. The chat
+agent to the owner's page. Rejected: storing the command in the hub's permission request. The chat
 relays post that record, and tool input does not leave through a relay
 ([decision-requests.md](decision-requests.md)).
 
 Who sees these details: only people attached to the agent's terminal, because they travel on that
 same WebSocket. A Viewer or a share link opens it read-only and gets the terminal's output and
-scrollback there. The hub marks such a subscription as read-only, and the session agent then sends
-no more than those people can read anyway: no requests waiting at the hub, which are the owner's
-to answer, and a dialog's command only up to the 2,000 characters the conversation shows of a tool
-call. For a longer one they get the terminal's lines. A Collaborator and the owner, who can scroll the
-terminal, get up to 20,000 characters. Session secrets are masked in all of it.
+scrollback there. The hub marks such a subscription as read-only, and the session agent sends none of these details
+to it: those people see the dialog's lines from the terminal they already have. Rejected: sending
+them short details. The conversation cuts a tool call's raw input at 2,000 characters, and even a
+short field can lie beyond that. Session secrets are masked in what is sent.
 
 **Why the person was asked with auto-approve on (#835).** Claude Code printed "Open AgentHub
 [settings]": our own PreToolUse hook had answered "ask", and `[settings]` is the CLI's label for a
 hook registered in any settings file. The hook asked the hub once, for up to 5 seconds, and fell back to "ask"
 when that failed, which happens while the hub is being updated. It now repeats what can
 pass (no connection, a timeout, 408, 429, 5xx) for up to ten seconds in all (`AGENTHUB_PERMISSION_RETRY_SECONDS`), and
-an "ask" says what went wrong. The CLI's tool call id goes with the request, so a repeated one is
-not filed twice.
+an "ask" says what went wrong. A nonce made once per hook run goes with the request, so its
+repetition is not filed twice. Rejected: the CLI's tool call id, by which a later run could find the
+one-time decision of an earlier one. An answer whose transfer broke off is not used.
 
 Rejected: repeating for a minute, which would outlast most updates of the hub. The person sees nothing
 meanwhile. Also rejected: answering from the pod's `AGENTHUB_AUTO_APPROVE` while the hub is away. It holds the flag's

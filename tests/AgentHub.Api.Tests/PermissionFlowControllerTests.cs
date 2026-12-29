@@ -89,23 +89,32 @@ public class PermissionFlowControllerTests
         Assert.Equal(id, Assert.Single(pending).Id);
     }
 
-    // #835: the hook repeats a request whose answer it lost. The person must see one approval, and
-    // another session's equal call id must not reach it.
+    // #835: the hook repeats a request whose answer it lost, with the nonce of its run. The person
+    // must see one approval, and nothing else may reach the decision made about it.
     [PostgreSqlFact]
-    public async Task RequestPermission_RepeatedCallKeepsOneRequest()
+    public async Task RequestPermission_OnlyARepetitionKeepsTheRequest()
     {
         await using var database = await PostgresPermissionDatabase.CreateAsync();
         var controller = Internal(database.Store);
-        async Task<string> Ask(string? call) => Json(await controller.RequestPermission("session-1",
-            new InternalController.PermissionBody("Bash", null, Call: call), CancellationToken.None)).GetProperty("id").GetString()!;
+        async Task<string> Ask(string? nonce, string tool = "Bash", string input = "ls") => Json(await controller.RequestPermission("session-1",
+            new InternalController.PermissionBody(tool, input, Nonce: nonce), CancellationToken.None)).GetProperty("id").GetString()!;
 
-        var first = await Ask("toolu_1");
-        Assert.Equal(first, await Ask("toolu_1"));
+        var first = await Ask("run-1");
+        Assert.Equal(first, await Ask("run-1"));
         Assert.Single(await database.Store.GetPendingRequestsAsync("session-1"));
 
-        Assert.NotEqual(first, await Ask("toolu_2"));
-        Assert.NotEqual(await Ask(null), await Ask(null));
-        Assert.NotEqual(PermissionRequest.IdFor("session-1", "toolu_1"), PermissionRequest.IdFor("session-2", "toolu_1"));
+        // Decided while the answer was lost: the repetition of that run still reads its own decision.
+        await database.Store.ResolveAsync(first, "allow", "session-1");
+        Assert.Equal(first, await Ask("run-1"));
+
+        // A one-time "allow" covers no other run, not even of the same call, and no other action.
+        foreach (var id in new[] { await Ask("run-2"), await Ask("run-1", input: "rm -rf build"), await Ask("run-1", tool: "Write"), await Ask(null), await Ask(null) })
+        {
+            Assert.NotEqual(first, id);
+            Assert.Null(await database.Store.GetDecisionAsync(id));
+        }
+        Assert.Equal(5, (await database.Store.GetPendingRequestsAsync("session-1")).Count);
+        Assert.NotEqual(PermissionRequest.IdFor("session-1", "run-1", "Bash", "ls"), PermissionRequest.IdFor("session-2", "run-1", "Bash", "ls"));
     }
 
     [PostgreSqlFact]

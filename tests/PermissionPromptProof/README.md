@@ -21,6 +21,7 @@ Then, with the rootless Chromium library path exported:
 | `project-hook` | allows, but a hook in the project's settings says "ask" | the card says that a hook asks, with its text |
 | `hub-request` | files a request, auto-approve off | the approval row shows the command |
 | `long` | as `hub-away`, 60 command lines | the whole command, though the CLI scrolled most of it away |
+| `subagent` | as `hub-away`; a subagent asks for the 60 lines, then the main thread | the terminal's lines both times: the visible end does not prove whose command it is |
 
 Screenshots land in `$RIG_HOME/shots`, numbers in `$RIG_HOME/result-*.json`. Fixtures in
 `frontend/src/lib/cli-approval-screens.json` are the `screen.json` files of `screens.mjs`, cut above the dialog.

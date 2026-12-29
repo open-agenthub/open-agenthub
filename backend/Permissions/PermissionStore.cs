@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using System.Text;
+using System.Text.Json;
 using AgentHub.Api.Persistence;
 using Npgsql;
 
@@ -22,13 +22,13 @@ public sealed class PermissionRequest
     public string? MessageTs { get; set; }
 
     /// <summary>
-    /// The id of a request: random, or derived from the CLI's own id of the tool call when the hook
-    /// sent one, so a repeated request is recognised. The session is part of it: another
-    /// session's call must never lead to this one's row.
+    /// The id of a request: random, or derived from the nonce of the hook run that sends it, so its
+    /// own repetition is recognised. Session, tool and input are part of it: a nonce used again for
+    /// anything else must not reach a decision that was made about this request.
     /// </summary>
-    public static string IdFor(string sessionId, string? call) => string.IsNullOrWhiteSpace(call)
+    public static string IdFor(string sessionId, string? nonce, string tool, string? input) => string.IsNullOrWhiteSpace(nonce)
         ? Guid.NewGuid().ToString("n")[..12]
-        : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId + "\n" + call)))[..12];
+        : Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new[] { sessionId, nonce, tool, input })))[..12];
 }
 
 /// <summary>

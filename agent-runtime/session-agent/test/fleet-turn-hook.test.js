@@ -46,6 +46,13 @@ test('each Codex event is reported to the session agent under its own name', asy
   assert.equal(calls[0].token, 'tok');
 });
 
+test("a subagent's PermissionRequest is reported without its call", async () => {
+  const { run } = await import('../../common/fleet-turn-hook.mjs');
+  const { calls, fetchImpl } = recorder();
+  await run({ ...thread, agent_id: 'a1', hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'ls' } }, env, fetchImpl);
+  assert.deepEqual(calls.map(call => call.body), [{ event: 'subagent-permission' }]);
+});
+
 // Claude Code 2.1.287 raises PermissionRequest to show an AskUserQuestion screen (#252).
 test('a PermissionRequest for a question is reported as a question, not as a permission', async () => {
   const { run } = await import('../../common/fleet-turn-hook.mjs');

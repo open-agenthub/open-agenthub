@@ -28,12 +28,16 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
       if (!json.stream) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ id: 'm', type: 'message', role: 'assistant', model: 'm', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } })) }
       const results = (json.messages || []).flatMap(m => Array.isArray(m.content) ? m.content : []).filter(b => b.type === 'tool_result')
       if (results.length) log.toolResults = results.map(r => JSON.stringify(r.content))
-      const ask = (json.tools || []).some(t => t.name === 'Bash') && !results.length
+      // subagent: the main thread starts one, it asks for the command, then the main thread asks for it.
+      const sub = JSON.stringify((json.messages || []).find(m => m.role === 'user') || '').includes('SUBTASK')
+      const start = scenario === 'subagent' && !sub && !results.length
+      const ask = (json.tools || []).some(t => t.name === 'Bash') && results.length < (scenario === 'subagent' && !sub ? 2 : 1)
+      const agentTool = (json.tools || []).find(t => ['Agent', 'Task'].includes(t.name))?.name
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const ev = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
       ev('message_start', { message: { id: 'msg_' + crypto.randomUUID(), type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } })
-      ev('content_block_start', { index: 0, content_block: ask ? { type: 'tool_use', id: 'toolu_' + crypto.randomUUID().replaceAll('-', ''), name: 'Bash', input: {} } : { type: 'text', text: '' } })
-      ev('content_block_delta', { index: 0, delta: ask ? { type: 'input_json_delta', partial_json: JSON.stringify(input) } : { type: 'text_delta', text: 'DONE' } })
+      ev('content_block_start', { index: 0, content_block: ask ? { type: 'tool_use', id: 'toolu_' + crypto.randomUUID().replaceAll('-', ''), name: start ? agentTool : 'Bash', input: {} } : { type: 'text', text: '' } })
+      ev('content_block_delta', { index: 0, delta: ask ? { type: 'input_json_delta', partial_json: JSON.stringify(start ? { description: 'Check', prompt: 'SUBTASK', subagent_type: 'general-purpose', run_in_background: false } : input) } : { type: 'text_delta', text: 'DONE' } })
       ev('content_block_stop', { index: 0 })
       ev('message_delta', { delta: { stop_reason: ask ? 'tool_use' : 'end_turn' }, usage: { output_tokens: 1 } })
       ev('message_stop', {}); res.end()
@@ -51,7 +55,7 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
       if (url === '/internal/sessions/s1/permission') {
         log.permission.push(JSON.parse(body))
         // hub-away: the hub is being replaced for the whole time; hub-blip: for two requests.
-        if (scenario === 'hub-away' || (scenario === 'hub-blip' && log.permission.length < 3)) { res.writeHead(503); return res.end() }
+        if (['hub-away', 'subagent'].includes(scenario) || (scenario === 'hub-blip' && log.permission.length < 3)) { res.writeHead(503); return res.end() }
         if (scenario === 'hub-request') { request = { id: 'req1', tool: 'Bash', summary: 'Bash command', decision: null }; return json({ id: 'req1' }) }
         return json({ decision: 'allow' })
       }
