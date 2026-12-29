@@ -101,6 +101,13 @@ describe('permission dialogs (#835)', () => {
     expect(withApproval(withDialog(detectMenu(lines), lines)).approval.excerpt.trim()).toBe('$ touch first.txt')
   })
 
+  it('keeps a dialog that is scrolled up to be read', () => {
+    const lines = [' │ echo "step 37 of the release check"', ' │ echo "step 38 of t Waiting for your answer (ctrl+end) ↓', '']
+    expect(withDialog(detectMenu(lines), lines)).toEqual({ kind: 'scrolled', title: '', options: [] })
+    // Not where the agent merely wrote it.
+    expect(withDialog(null, [...lines, '❯ '])).toBe(null)
+  })
+
   it('leaves other menus and questions alone', () => {
     const picker = ['─'.repeat(80), '  Select model', '❯ 1. One', '  2. Two', 'Enter to confirm · Esc to cancel']
     expect(withDialog(detectMenu(picker), picker)).toEqual(detectMenu(picker))

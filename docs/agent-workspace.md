@@ -266,7 +266,8 @@ dialog, and a card with the other one's command would have the person allow what
 Otherwise (a command longer than the terminal, a tab in it, a file edit, a fetch, a pod on an older
 image, a masked secret) the card shows the dialog's own lines, labelled as the terminal's. If the
 start is off the screen it says how many lines are missing and to read all of it in the terminal
-first, where Page Up scrolls the dialog. Rejected: completing a long command from the hook when its
+first, where Page Up scrolls the dialog. Its choices then leave the screen, and with them the card
+would go: Claude Code's "Waiting for your answer (ctrl+end)" keeps it, with *Cancel* and a way back. Rejected: completing a long command from the hook when its
 visible end matches, also when no subagent was reported to be asking. Two commands can end alike,
 and a report can be late or lost; a warning beside a possibly wrong command is not enough.
 

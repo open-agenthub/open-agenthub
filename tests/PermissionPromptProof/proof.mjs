@@ -110,7 +110,13 @@ async function run(name, { scenario = name, input = call }) {
       for (let i = 0; i < 8 && !first; i++) { await page.keyboard.press('PageUp'); await page.waitForTimeout(300); first = /"step 1 of/.test((await rows.innerText()).replace(/\u00a0/g, ' ')) }
       check('Page Up shows the first line', first)
       await page.screenshot({ path: path.join(shots, '835-branch-long-page-up.png') })
-      for (let i = 0; i < 8 && !await page.locator('[data-cli-option="1"]').count(); i++) { await page.keyboard.press('PageDown'); await page.waitForTimeout(400) }
+      // The card stays: the request can be refused, and one click brings the answers back.
+      check('scrolled: can be refused', await page.locator('[data-cli-cancel]').isVisible())
+      await field.fill('not an answer'); await field.press('Enter'); await page.waitForTimeout(600)
+      check('scrolled: composer keeps the draft', await field.inputValue() === 'not an answer' && await page.locator('[data-cli-cancel]').isVisible())
+      await field.fill('')
+      await page.locator('[data-cli-back]').click()
+      check('answers are back', await page.locator('[data-cli-option="2"]').waitFor({ timeout: 5000 }).then(() => true, () => false))
       await page.locator('.tabs button').first().click(); await page.waitForTimeout(500)
     }
     if (side === 'branch') { await page.keyboard.press('Tab'); await command.focus(); check('focus is visible', await command.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none')) }

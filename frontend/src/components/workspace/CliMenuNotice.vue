@@ -14,7 +14,7 @@ import ApprovalDetails from './ApprovalDetails.vue'
 // false while the agent is not live.
 // autoApprove: whether the session answers approvals itself; the reason says why this one was not.
 defineProps({ menu: Object, autoApprove: Boolean, canAnswer: Boolean, readonly: Boolean })
-const emit = defineEmits(['choose', 'answer', 'step', 'confirm', 'cancel', 'open-terminal'])
+const emit = defineEmits(['choose', 'answer', 'step', 'confirm', 'back', 'cancel', 'open-terminal'])
 const drafts = ref({})
 
 function submit(number) {
@@ -35,7 +35,7 @@ function onKeydown(event, number) {
     <!-- For an approval only this line is announced: a screen reader would read out the whole command. -->
     <p class="cli-menu-head" :role="menu.approval ? 'status' : null">
       <span class="dot" aria-hidden="true"></span>
-      <strong>{{ menu.approval ? 'The agent needs your approval' : menu.kind === 'question' || menu.header !== undefined ? 'The agent is asking'
+      <strong>{{ menu.approval ? 'The agent needs your approval' : menu.kind === 'scrolled' ? 'The agent waits for your answer' : menu.kind === 'question' || menu.header !== undefined ? 'The agent is asking'
         : /^Select login method/i.test(menu.title || '') ? 'Sign in to the agent CLI'
           : menu.kind === 'choice' ? 'The agent is showing a menu' : menu.kind === 'confirm' ? 'The agent is waiting for you to submit' : 'The agent is waiting for input' }}</strong>
       <span v-if="menu.header" class="cli-menu-header" data-cli-header>{{ menu.header }}</span>
@@ -71,6 +71,9 @@ function onKeydown(event, number) {
       <button v-if="menu.step" type="button" class="step primary" :class="{ current: menu.step.selected }" data-cli-step
         @click="$emit('step')">{{ menu.step.label }} →</button>
     </div>
+    <div v-if="menu.kind === 'scrolled' && canAnswer" class="cli-menu-options">
+      <button type="button" class="step primary" data-cli-back @click="$emit('back')">Show the answers</button>
+    </div>
     <div v-if="menu.kind === 'confirm'" class="cli-menu-options" data-cli-confirm>
       <p v-for="(line, index) in menu.details || []" :key="index" class="detail">{{ line }}</p>
       <button v-if="canAnswer" type="button" class="step primary" data-cli-submit @click="$emit('confirm')">Submit answers</button>
@@ -78,6 +81,7 @@ function onKeydown(event, number) {
     <p class="cli-menu-hint">
       <!-- Someone who may not answer (a Viewer, a share link) is not told to (#667 review). -->
       <span class="cli-menu-how">{{ readonly ? 'Waiting for someone with write access to answer.'
+        : menu.kind === 'scrolled' ? 'Its request is scrolled up in the agent terminal.'
         : menu.kind === 'confirm' ? 'Submit here or in the agent terminal.'
         : menu.kind === 'question' ? 'Answer it in the agent terminal.'
         : menu.kind !== 'choice' ? 'Type the answer in the agent terminal.'

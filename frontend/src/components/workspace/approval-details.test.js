@@ -35,6 +35,15 @@ describe('the approval card of a CLI permission dialog (#835)', () => {
     expect(watched.get('[data-approval-source]').text()).toBe('In the agent terminal, 50 more lines above:')
   })
 
+  it('can be refused while the dialog is scrolled up', async () => {
+    const scrolled = { kind: 'scrolled', title: '', options: [] }
+    const wrapper = mount(CliMenuNotice, { props: { menu: scrolled, canAnswer: true } })
+    await wrapper.get('[data-cli-back]').trigger('click')
+    await wrapper.get('[data-cli-cancel]').trigger('click')
+    expect(wrapper.emitted()).toMatchObject({ back: [[]], cancel: [[]] })
+    expect(mount(CliMenuNotice, { props: { menu: scrolled, canAnswer: false, readonly: true } }).find('[data-cli-back]').exists()).toBe(false)
+  })
+
   it('takes only text from the activity frame', () => {
     const frame = extra => parseActivityFrame(JSON.stringify({ type: 'agenthub', subtype: 'activity', state: 'waiting', source: 'hooks', reason: 'approval', ...extra }))
     expect(frame({ approval: { tool: 'Bash', description: 1, detail: 'ls', more: true } }).approval).toEqual({ tool: 'Bash', description: '', detail: 'ls' })

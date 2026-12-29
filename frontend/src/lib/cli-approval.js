@@ -17,14 +17,21 @@ const HOOK_HINT = /settings\.json to update hooks$/
 // Our own PreToolUse hook starts every reason with this (claude/hooks/pretooluse-hook.sh).
 const OWN = /^Open AgentHub\b/
 
+// What Claude Code draws over its last row while a dialog is scrolled up and its choices are off the
+// screen. Esc still cancels the dialog then, and Ctrl+End goes back to the choices.
+const SCROLLED = /Waiting for your answer \(ctrl\+end\) ↓\s*$/
+export const END_KEYS = '\x1b[1;5F'
+
 const squash = text => String(text).replace(/\s+/g, '')
 const unbar = line => line.replace(BAR, '')
 
 /**
  * The detected menu with `dialog`, the lines a permission dialog shows apart from its choices, and
- * how many it scrolled away. Any other menu is returned as it is.
+ * how many it scrolled away. Any other menu is returned as it is. A dialog scrolled up to be read has
+ * no choices on the screen: it is `scrolled`, so that it can still be refused.
  */
 export function withDialog(menu, lines) {
+  if (!menu && SCROLLED.test((lines || []).findLast(line => String(line ?? '').trim()) || '')) return { kind: 'scrolled', title: '', options: [] }
   if (menu?.kind !== 'choice' || !ASKS.test(menu.title || '')) return menu
   const rows = (lines || []).map(line => String(line ?? '').replace(/\s+$/, ''))
   const first = String(menu.options[0].number)

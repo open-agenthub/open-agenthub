@@ -17,7 +17,7 @@ import CliMenuNotice from './workspace/CliMenuNotice.vue'
 import CliSignInNotice from './workspace/CliSignInNotice.vue'
 import SessionStoppedNotice from './workspace/SessionStoppedNotice.vue'
 import WorkspaceActivity from './workspace/WorkspaceActivity.vue'
-import { withApproval } from '../lib/cli-approval.js'
+import { END_KEYS, withApproval } from '../lib/cli-approval.js'
 import { CANCEL_KEYS, CONFIRM_KEYS, keysForAnswer, keysForOption, keysForStep, withQuestions } from '../lib/cli-menu.js'
 import ConvertSessionCard from './ConvertSessionCard.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
@@ -844,6 +844,9 @@ function answerCliMenuText(number, text) {
 function stepCliMenu() {
   if (cliMenu.value?.step) void agentTerminal.value?.sendKeys(keysForStep(cliMenu.value)).catch(() => {})
 }
+function backToAnswers() {
+  void agentTerminal.value?.sendKeys([END_KEYS]).catch(() => {})
+}
 function confirmCliMenu() {
   void agentTerminal.value?.sendKeys([CONFIRM_KEYS]).catch(() => {})
 }
@@ -1094,7 +1097,7 @@ function interruptWorkspaceAgent() {
         <CliSignInNotice v-if="!isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
           @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :auto-approve="autoApprove" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
-          @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
+          @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @back="backToAnswers" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <!-- Pending approvals sit next to the composer (#579), one compact row each, in the warning
              colour: where the answer is typed, and impossible to miss without a banner over the
              conversation. Decided ones leave a line in the conversation instead. -->
