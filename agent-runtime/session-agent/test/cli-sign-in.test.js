@@ -262,3 +262,94 @@ test('native composers end stale sign-in rows but never a newer sign-in dialog',
   }
  } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('prose describing sign-in controls does not suspend state saves', async () => {
+ const privacy = createSignInPrivacy();
+ try {
+  for (const phrase of ['Add credential', 'Token provider', 'Select login method:']) {
+   privacy.feed('Explain the ' + phrase + ' control.\r\n');
+   await privacy.flush();
+   assert.equal(privacy.active(), false);
+  }
+ } finally { privacy.dispose(); }
+});
+
+test('a native turn ends a stale login screen without forgetting authorization values', async () => {
+ const privacy = createSignInPrivacy();
+ try {
+  privacy.feed('● Add credential\r\n');
+  await privacy.flush();
+  assert.equal(privacy.active(), false);
+  privacy.feed('Discuss Waiting for authorization and Enter code: ABCD-12345');
+  await privacy.flush();
+  assert.equal(privacy.active(), true);
+  privacy.turn();
+  privacy.feed('ordinary output');
+  await privacy.flush();
+  assert.equal(privacy.active(), false);
+  assert.equal(privacy.mask('ABCD-12345'), '[sign-in data removed]');
+ } finally { privacy.dispose(); }
+});
+
+test('redacting an older rollout preserves newest-file resume ordering', async t => {
+ const fs = require('node:fs');
+ const { execFile, execFileSync } = require('node:child_process');
+ const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'rollouts-'));
+ const privacy = createSignInPrivacy();
+ t.after(() => { privacy.dispose(); fs.rmSync(dir, { recursive: true, force: true }); });
+ const driver = require('../../codex/driver');
+ fs.mkdirSync(dir + '/.codex');
+ fs.mkdirSync(dir + '/scratch');
+ fs.writeFileSync(dir + '/.codex/old.jsonl', '{"value":"ABCD-12345"}\n');
+ fs.utimesSync(dir + '/.codex/old.jsonl', 100, 100);
+ fs.writeFileSync(dir + '/.codex/current.jsonl', '{"value":"later"}\n');
+ privacy.feed(screens.device.join('\r\n'));
+ privacy.feed('\x1b[2J\x1b[H❯ ');
+ await privacy.flush();
+ const directory = dir + '/scratch', file = directory + '/state.tgz';
+ execFileSync('tar', ['czf', file, '.codex'], { cwd: dir });
+ await require('../../common/private-snapshot').sanitizeSnapshot({ directory, file, driver, privacy, execFile });
+ assert.ok(fs.statSync(directory + '/.codex/old.jsonl').mtimeMs < fs.statSync(directory + '/.codex/current.jsonl').mtimeMs);
+ assert.equal(JSON.parse(fs.readFileSync(directory + '/.codex/old.jsonl')).value, '[sign-in data removed]');
+ assert.equal(execFileSync('gzip', ['-dc', file]).includes('ABCD-12345'), false);
+});
+
+test('late turn completion cannot expose split input during login or an intermediate redraw', async () => {
+ for (const screen of [screens.code, screens.device, screens.authLogin, ['Add credential']]) {
+  const privacy = createSignInPrivacy();
+  try {
+   privacy.feed(screen.join('\r\n'));
+   await privacy.flush();
+   if (screen.length === 1) privacy.personInput('x\r');
+   privacy.feed('\x1b[2J\x1b[H');
+   privacy.turn();
+   await privacy.flush();
+   assert.equal(privacy.active(), true);
+   privacy.personInput('private-');
+   privacy.turn();
+   await privacy.flush();
+   privacy.personInput('example\r');
+   privacy.feed('private-example');
+   privacy.feed('\x1b[2J\x1b[H❯ ');
+   await privacy.flush();
+   assert.equal(privacy.active(), false);
+   assert.equal(privacy.mask('private-example'), '[sign-in data removed]');
+   assert.ok(!privacy.scrollback().includes('private-example'));
+  } finally { privacy.dispose(); }
+ }
+});
+
+test('an accepted native prompt releases a false login after ordinary typing', async () => {
+ const privacy = createSignInPrivacy();
+ try {
+  privacy.feed('Here is the button label:\r\n  Add credential\r\nThat is all.\r\n');
+  await privacy.flush();
+  assert.equal(privacy.active(), true);
+  privacy.personInput('please continue with the next task\r');
+  privacy.turn('prompt');
+  privacy.feed('normal output\r\n'.repeat(60));
+  privacy.turn('stop');
+  await privacy.flush();
+  assert.equal(privacy.active(), false);
+ } finally { privacy.dispose(); }
+});
