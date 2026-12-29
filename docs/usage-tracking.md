@@ -203,3 +203,16 @@ write and $0.30 read per million tokens).
 Replacing reported API cost with this estimate would lose request-specific pricing.
 The Usage page and monthly gate therefore continue to count only the CLI-reported
 cost of API-billed usage. The separate estimate is available through the usage API.
+
+## Recorded periods (#831)
+
+Session activity can move an entire lifetime total between months. Instead, a
+transactional trigger takes differences after the existing retry and counter
+reset logic. The session/time index supports bounded scans per owned session.
+The lifetime row controls account transfers and cascades account purges.
+Session deletion keeps that row and its last title. The model and project
+reflect session settings at recording time, including across model switches.
+We keep instants because a UTC daily rollup cannot recover local midnight.
+Weeks start Monday and split at month boundaries internally so a monthly table
+can use the same snapshot. No backfill guesses dates for legacy totals.
+The separate monthly enforcement ledger retains its existing budget calendar.

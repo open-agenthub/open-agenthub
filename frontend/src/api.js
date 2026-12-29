@@ -280,6 +280,7 @@ export const api = {
   deleteApiToken: (id) => req('DELETE', `/tokens/${id}`),
   // Token/cost usage dashboard (fed by the agents' OpenTelemetry exporter).
   usageSummary: () => req('GET', '/usage/summary'),
+  usagePeriods: params => req('GET', '/usage/periods?' + new URLSearchParams(params)),
   usageSessions: () => req('GET', '/usage/sessions'),
   // Personal monthly API budget (community feature).
   usageLimit: () => req('GET', '/usage/limit'),

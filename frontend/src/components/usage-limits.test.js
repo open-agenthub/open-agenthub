@@ -7,6 +7,7 @@ import AdminLimitsView from './AdminLimitsView.vue'
 const mocks = vi.hoisted(() => ({
   api: {
     usageSummary: vi.fn(),
+    usagePeriods: vi.fn(),
     usageSessions: vi.fn(),
     usageLimit: vi.fn(),
     setUsageLimit: vi.fn(),
@@ -47,6 +48,7 @@ describe('UsageView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.api.usageSummary.mockResolvedValue(summary)
+    mocks.api.usagePeriods.mockResolvedValue(rows)
     mocks.api.usageSessions.mockResolvedValue(rows)
     mocks.api.usageLimit.mockResolvedValue(limitOk)
   })
