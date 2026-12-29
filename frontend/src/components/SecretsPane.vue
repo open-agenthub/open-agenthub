@@ -333,7 +333,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
         <p v-if="draft.asked && editing" class="answering" data-secret-replaces>This is the stored secret. Without a new value it stays as it is; a new value replaces it wherever it is used.
           <button type="button" data-secret-separate @click="choose(draft.asked)">Store a separate secret instead</button></p>
         <ul v-else-if="storedForAsked.length" class="answering stored" aria-label="Stored secrets with this name">
-          <li v-for="secret in storedForAsked" :key="secret.id">Already stored: <span :id="`stored-${secret.id}`">{{ secret.description || 'no description' }}</span>
+          <li v-for="secret in storedForAsked" :key="secret.id">Already stored: <span :id="`stored-${secret.id}`">{{ secret.description || 'no description' }}<template v-if="storedForAsked.length > 1"> ({{ secret.id }})</template></span>
             <button type="button" :aria-describedby="`stored-${secret.id}`" data-secret-use-stored @click="choose(secret)">Use or replace this one</button></li>
         </ul>
         <div class="grid">

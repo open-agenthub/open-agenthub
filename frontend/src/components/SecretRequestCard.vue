@@ -79,7 +79,12 @@ async function showRecord() {
   const target = record.value?.querySelector('summary') || root.value?.querySelector('[data-secret-notices], [data-secret-outcome]')
   target?.focus()
 }
-function closeRecord() { recordShown.value = false; emit('done') }
+function closeRecord() {
+  // It stays below a card or a notice, folded as before.
+  if (record.value) record.value.open = false
+  recordShown.value = false
+  emit('done')
+}
 defineExpose({ showRecord })
 const what = row => row.status === 'provided' ? 'entered' : 'refused'
 function when(row) {

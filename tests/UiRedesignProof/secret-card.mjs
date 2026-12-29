@@ -6,7 +6,7 @@
 // No kubelet runs, so the stored bytes are read from the session's Kubernetes secrets, not from a pod.
 import { createRequire } from 'node:module'
 import { createHash, randomBytes } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { SessionsBackendClient } from '../../agent-runtime/sessions/client.mjs'
 import { requestSecret } from '../../agent-runtime/sessions/secret-request.mjs'
@@ -202,6 +202,60 @@ const nowhere = async (seen, page, text, label) => {
   await context.close()
   check((await ask({ name: `LATE_${run}`, delivery: 'env', waitMinutes: 0.1 })).status === 'not provided', 'an unanswered request ends for the agent')
   void other
+}
+
+// 5. A stored secret given a new value: every revision of the session's copies, as a consumer would see
+// them, is read from a watch. The old value must be in none.
+{
+  const NAME = `swap-${run.toLowerCase()}.txt`
+  const old = JSON.parse(api('alice', 'POST', '/api/secrets', { name: NAME, delivery: 'file', value: `${marker}-one`, description: 'First' }).text)
+  const watch = spawn(KUBECTL, ['--kubeconfig', KUBECONFIG, '-n', 'agenthub-sessions', 'get', 'secret', `sessionsecrets-${ID}`, '-w', '-o', `go-template={{index .data "${NAME}"}}{{"\\n"}}`])
+  let revisions = ''
+  watch.stdout.on('data', d => { revisions += d })
+  const asked = ask({ name: NAME, delivery: 'file' }), { page, context } = await open(1440, 'light')
+  await page.waitForSelector(`${card(NAME)} [data-secret-request-replace]`)
+  await page.locator(`${card(NAME)} [data-secret-request-value]`).fill(`${marker}-two`)
+  await page.locator('[data-secret-request-replace]').selectOption(old.id)
+  await page.locator('[data-secret-request-save]').click()
+  await page.waitForSelector('[data-secret-outcome]')
+  await asked
+  await page.waitForTimeout(1500)
+  watch.kill()
+  const seen = revisions.split('\n').filter(l => l && !l.includes('no value')).map(l => sha(Buffer.from(l, 'base64')))
+  check(seen.length > 0 && seen.every(h => h === sha(`${marker}-two`)), `the session's copy held the new value in ${seen.length} revision(s) and the old one in none`)
+  await page.locator('[data-secret-outcome-close]').click()
+  await context.close()
+}
+
+// 6. The record from the session's menu, and Settings: a new secret first, the entry survives the choice.
+for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark']]) {
+  const { page, context, phone } = await open(width, theme)
+  await page.locator('nav.tabs [data-view="files"]').click()
+  await page.locator('.session-bar [data-session-menu-toggle]').last().click()
+  await page.locator('[data-secret-record]').click()
+  await page.waitForSelector('[data-secret-earlier][open]')
+  check(await page.evaluate(() => document.activeElement?.closest('[data-secret-earlier]') !== null) && await page.locator('[data-secret-earlier] li').first().isVisible(), `${width} ${theme}: the record opens from the menu, in the chat, with the focus`)
+  const m = await measure(page)
+  check(!m.sideways && !m.wide && (!phone || !m.low.length), `${width} ${theme}: nothing cut in it ${JSON.stringify(m)}`)
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: `${OUT}/record-${width}-${theme}.png` })
+  await page.locator('[data-secret-record-close]').click()
+  check(!await page.locator('[data-secret-earlier][open], [data-secret-record-close]').count(), `${width} ${theme}: and closes`)
+  const asked = ask({ name: `swap-${run.toLowerCase()}2.txt`, delivery: 'file', purpose: PURPOSE, waitMinutes: 0.5 })
+  api('alice', 'POST', '/api/secrets', { name: `swap-${run.toLowerCase()}2.txt`, delivery: 'file', value: 'stored', description: 'For the other project' })
+  await page.waitForSelector('[data-secret-request-add]')
+  await page.locator('[data-secret-request-add]').click()
+  await page.waitForSelector('[data-secret-use-stored]')
+  await page.locator('[data-secret-value]').fill('typed')
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: `${OUT}/settings-${width}-${theme}.png` })
+  await page.locator('[data-secret-use-stored]').first().click()
+  const kept = await page.locator('[data-secret-value]').inputValue()
+  await page.locator('[data-secret-separate]').click()
+  check(kept === 'typed' && await page.locator('[data-secret-value]').inputValue() === 'typed', `${width} ${theme}: Settings starts with a new secret and keeps the entry both ways`)
+  await page.locator('[data-secret-request-refuse]').first().click()
+  await asked
+  await context.close()
 }
 for (const s of JSON.parse(api('alice', 'GET', '/api/secrets').text).filter(s => s.name.toUpperCase().includes(run))) api('alice', 'DELETE', `/api/secrets/${s.id}`)
 await browser.close()
