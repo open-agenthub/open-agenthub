@@ -24,10 +24,12 @@ public static class KubernetesSecretWrites
         catch (HttpOperationException e)
         {
             var status = e.Response.StatusCode;
+            // The wrapper copies the status and headers; nothing refers to the message afterwards.
+            using var answer = new HttpResponseMessage(status);
             // Not as the inner exception either: a logger prints those too.
             throw new HttpOperationException($"Writing a Kubernetes secret failed with status {(int)status} ({status}).")
             {
-                Response = new HttpResponseMessageWrapper(new HttpResponseMessage(status), "")
+                Response = new HttpResponseMessageWrapper(answer, "")
             };
         }
     }

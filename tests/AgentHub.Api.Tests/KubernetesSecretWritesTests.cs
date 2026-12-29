@@ -100,8 +100,8 @@ public class KubernetesSecretWritesTests
     public void SecretsAreOnlyWrittenThroughTheSharedMethods()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (!Directory.Exists(Path.Combine(root!.FullName, "backend", "Services"))) root = root.Parent;
-        var direct = new[] { "backend", "ee" }.Select(d => Path.Combine(root.FullName, d)).Where(Directory.Exists)
+        while (!Directory.Exists(Path.Join(root!.FullName, "backend", "Services"))) root = root.Parent;
+        var direct = new[] { "backend", "ee" }.Select(d => Path.Join(root.FullName, d)).Where(Directory.Exists)
             .SelectMany(d => Directory.EnumerateFiles(d, "*.cs", SearchOption.AllDirectories))
             .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
                 && Regex.IsMatch(File.ReadAllText(f), "(Create|Replace|Patch)NamespacedSecret"))
@@ -127,12 +127,12 @@ public class KubernetesSecretWritesTests
             rig.App.MapGet("/wrapped", async () =>
             {
                 try { await rig.RawPodAsync(); }
-                catch (Exception e) { throw new InvalidOperationException("wrapped: " + e.Message, new AggregateException(e)); }
+                catch (HttpOperationException e) { throw new InvalidOperationException("wrapped: " + e.Message, new AggregateException(e)); }
             });
             rig.App.MapGet("/caught", async (ILogger<EchoRig> log) =>
             {
                 try { await rig.RawPodAsync(); }
-                catch (Exception e) { log.LogWarning(e, "caught"); }
+                catch (HttpOperationException e) { log.LogWarning(e, "caught"); }
             });
             rig.App.MapGet("/other", void () => throw new InvalidOperationException("an ordinary error"));
             await rig.App.StartAsync();

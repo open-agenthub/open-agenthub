@@ -150,7 +150,10 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             return Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod" });
         });
         app.MapPost("/api/v1/namespaces/{ns}/pods", async (HttpRequest request) =>
-            Results.Text(await new StreamReader(request.Body).ReadToEndAsync(), "application/json", statusCode: EchoRefusedWrites ? 422 : 201));
+        {
+            using var reader = new StreamReader(request.Body);
+            return Results.Text(await reader.ReadToEndAsync(), "application/json", statusCode: EchoRefusedWrites ? 422 : 201);
+        });
         app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => LivePod && name == "session-sid" ? Results.Json(SessionPod()) : Results.NotFound());
         app.MapDelete(cronPath, () => { _cronDeleted = true; return Results.Json(new V1Status { Code = 200 }); });
         app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => _secrets.TryGetValue(name, out var s) ? Results.Json(s) : Results.NotFound());

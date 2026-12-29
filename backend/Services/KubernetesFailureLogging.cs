@@ -34,8 +34,9 @@ public static class KubernetesFailureLogging
         if (exception is HttpOperationException failure)
             return failure.Response is { } response
                 ? $"{nameof(HttpOperationException)} with status {(int)response.StatusCode}" : nameof(HttpOperationException);
-        var inner = exception is AggregateException several ? several.InnerExceptions
-            : exception.InnerException is { } one ? [one] : (IReadOnlyCollection<Exception>)[];
+        IReadOnlyCollection<Exception> inner = [];
+        if (exception is AggregateException several) inner = several.InnerExceptions;
+        else if (exception.InnerException is { } one) inner = [one];
         return inner.Count == 0 ? exception.GetType().Name
             : $"{exception.GetType().Name} ({string.Join("; ", inner.Select(Describe))})";
     }
