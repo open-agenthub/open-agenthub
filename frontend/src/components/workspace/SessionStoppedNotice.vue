@@ -25,6 +25,7 @@ const canResume = computed(() => !props.sharedToken && sessionCapabilities(props
     <div class="stopped-text">
       <strong>{{ title }}</strong>
       <span v-if="interruption" data-session-interruption>{{ interruption }}</span>
+      <span v-if="session.failureReason && !session.interruption" class="failure-summary">{{ session.failureReason.split('\n')[0] }}</span>
       <button v-if="session.failureReason && !session.interruption" type="button" class="link" data-stopped-failure-details @click="$emit('failure-details')">View startup failure details</button>
       <span v-if="session.mode === 'Scheduled' && session.nextRunAt" data-scheduled-next-run>Next planned run · {{ formatNextRun(session.nextRunAt, session.timeZone) }}. A previous job may delay it.</span>
       <!-- Before the first run there is no conversation that would show it (#724). Only the owner's
@@ -44,6 +45,7 @@ const canResume = computed(() => !props.sharedToken && sessionCapabilities(props
 .stopped-notice { display: flex; flex: none; align-items: center; gap: 10px; padding: 8px 16px; border-top: 1px solid var(--warn); background: var(--panel-2); color: var(--strong); }
 .stopped-icon { color: var(--warn); font-size: 18px; }
 .stopped-text { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.failure-summary { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .stopped-text strong { font-size: 13px; }
 .stopped-text .link { align-self: flex-start; min-height: 24px; padding: 0; border: none; background: none; color: var(--accent); font-size: 12px; text-decoration: underline; }
 .stopped-text .link { margin-left: 0; }

@@ -55,18 +55,27 @@ update endpoint: both resolve the session through the authenticated owner's stor
 The confirmed endpoint `POST /api/sessions/{id}/pause-and-resume-runtime` acquires the same
 maintenance lock as drain, pause, resume, delete and edits. It checks that the session is still
 running and interactive, uses a managed image, and has state storage before pausing. Provider
-availability and usage checks happen before interruption. It invokes the existing manual pause,
-whose SIGTERM path uploads state, waits for the old pod to disappear, checks that a conversation
-archive exists, then invokes the existing resume with the current configured image. The session
-and agent conversation IDs are retained. If the archive is absent, the session remains paused.
-If resume fails after pause, ordinary Resume can retry.
+availability and usage checks happen before interruption. A confirmed update and a manual pause of a running
+session first request an authenticated checkpoint. The confirmation permits interruption
+of a busy turn. Automatic updates still require the idle signal. The hub compares metadata
+on the same owner, provider and execution generation before and after the request and
+requires a nonempty object with a changed ETag or newer modification time, or a newly
+created object. An existence check alone accepted an older archive after a failed upload.
+The hub also rechecks the pod identity and execution before deleting anything.
 
-This explicit choice does not infer idle from silence, bypass drain in the automatic sweep, or
-introduce another upload or launch mechanism. Reusing the manual pause path was chosen over
-forcing admission on an old runtime: the hub cannot prove that old or terminal transports have
-finished a turn. The confirmation accepts the same interruption risk as ordinary manual pause;
-it cannot guarantee that a mid-turn tool completed or that a failed final upload replaced an
-older archive. Waiting for pod disappearance prevents the final upload racing the new download.
+An unverified save leaves the runtime running and releases the drain. An older runtime
+may be unable to save on demand. A separate owner decision accepts the displayed archive
+version, bound to this pod and key. The automatic sweep never makes that decision.
+The request cancellation token applies during admission. Once admitted, a bounded
+independent deadline covers pause, waiting for pod disappearance and resume, because
+the browser can disconnect during replacement. The final termination upload may still
+capture later work. Eviction or node loss can prevent a last checkpoint entirely.
+
+Account selection pushes credentials into a running pod, and provider replacement has
+its own acknowledged checkpoint protocol. Conversion starts from an already stopped
+session. For a completed provider generation the existing archive is still required,
+and a save more than five minutes behind activity produces an advisory warning.
+Warnings are held in the serving backend process and do not authorize any lifecycle action.
 
 ## Verification boundaries
 

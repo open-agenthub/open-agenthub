@@ -110,16 +110,50 @@ public class ManualRuntimeUpdateTests
     }
 
     [Fact]
-    public async Task MissingArchiveLeavesPausedAndDoesNotSpawn()
+    public async Task MissingArchiveLeavesRunningAndDoesNotSpawn()
     {
         await using var rig = await Rig.Start(AgentKind.Codex, "terminal", false, 404);
         rig.ArchiveAvailable = false;
-        var update = rig.Http.PostAsync("/api/sessions/session/pause-and-resume-runtime", null);
+        using var response = await rig.Http.PostAsync("/api/sessions/session/pause-and-resume-runtime", null);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.False(rig.Deleting);
+        Assert.True(rig.Released);
+        Assert.Null(rig.CreatedPod);
+    }
+
+    [Theory]
+    [InlineData("pause", 200)]
+    [InlineData("pause-and-resume-runtime", 503)]
+    [InlineData("pause-and-resume-runtime", 200)]
+    public async Task OldArchiveNeedsExplicitOwnerChoice(string action, int status)
+    {
+        await using var rig = await Rig.Start(AgentKind.Claude, "chat", false, status);
+        rig.Stale = true;
+        var path = "/api/sessions/session/" + action;
+        using var refusal = await rig.Http.PostAsync(path, null);
+        Assert.Equal(HttpStatusCode.Conflict, refusal.StatusCode);
+        Assert.False(rig.Deleting);
+        Assert.True(rig.Released);
+        var warning = await refusal.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("2026-12-16", warning.GetProperty("error").GetString());
+        var version = warning.GetProperty("version").GetString();
+        Assert.Equal(HttpStatusCode.Conflict, (await rig.Http.PostAsync(path + "?acceptSave=wrong", null)).StatusCode);
+        Assert.False(rig.Deleting);
+        var result = rig.Http.PostAsync(path + "?acceptSave=" + version, null);
         await rig.DeleteStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         rig.OldPodGone = true;
-        Assert.Equal(HttpStatusCode.Conflict, (await update).StatusCode);
-        Assert.Equal(SessionStatus.Paused, rig.Record.Status);
-        Assert.Null(rig.CreatedPod);
+        Assert.Equal(HttpStatusCode.OK, (await result).StatusCode);
+    }
+
+    [Fact]
+    public async Task AutomaticUpdateReleasesAnUnchangedArchiveWithoutPausing()
+    {
+        await using var rig = await Rig.Start(AgentKind.Claude, "chat", false, 200);
+        rig.Stale = true;
+        var result = await rig.Http.PostAsync("/api/sessions/session/update-runtime", null);
+        Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+        Assert.False(rig.Deleting);
+        Assert.True(rig.Released);
     }
 
     [Theory]
@@ -142,7 +176,8 @@ public class ManualRuntimeUpdateTests
         public HttpClient Http = null!;
         public SessionRecord Record = null!;
         public RepositoryCheckpoint? Checkpoint;
-        public volatile bool Deleting, OldPodGone;
+        public volatile bool Deleting, OldPodGone, Saved, Released;
+        public bool Stale;
         public bool ArchiveAvailable = true, StorageConfigured = true, ArchiveCheckedAfterDeletion;
         public int DeleteGrace;
         public V1Pod? CreatedPod;
@@ -166,8 +201,12 @@ public class ManualRuntimeUpdateTests
             });
             rig._app.UseAuthorization();
             rig._app.MapControllers();
-            rig._app.MapPost("/agenthub/runtime-drain", () => Results.StatusCode(drainStatus));
-            rig._app.MapDelete("/agenthub/runtime-drain", () => Results.Ok());
+            rig._app.MapPost("/agenthub/runtime-drain", (HttpRequest request) => {
+                var status = request.Headers.ContainsKey("X-Agent-Confirmed-Pause") && drainStatus != 503 ? 200 : drainStatus;
+                if (status == 200 && !rig.Stale) rig.Saved = true;
+                return Results.StatusCode(status);
+            });
+            rig._app.MapDelete("/agenthub/runtime-drain", () => { rig.Released = true; return Results.Ok(); });
             rig._app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", () => rig.OldPodGone
                 ? Results.NotFound() : Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-session", Uid = "old" },
                     Spec = new() { Containers = [new() { Name = "agent", Image = "old" }] }, Status = new() { Phase = "Running", PodIP = "127.0.0.1" } }));
@@ -225,7 +264,7 @@ public class ManualRuntimeUpdateTests
             var uploaded = Record.ExecutionGeneration == 0
                 ? IArtifactStore.StateKey(KubernetesSessionService.OwnerKey(Record.Owner), Record.Id, Record.Agent)
                 : IArtifactStore.ExecutionStateKey(KubernetesSessionService.OwnerKey(Record.Owner), Record.Id, Record.ExecutionGeneration, Record.Agent);
-            return Task.FromResult(ArchiveAvailable && key == uploaded ? new ArtifactObjectInfo(1, "application/gzip") : null);
+            return Task.FromResult(ArchiveAvailable && key == uploaded ? new ArtifactObjectInfo(1, "application/gzip", new DateTime(2026, 12, 16, 0, 0, 0, DateTimeKind.Utc), Saved ? "new" : "old") : null);
         }
         public async ValueTask DisposeAsync() { OldPodGone = true; Http.Dispose(); _cluster.Dispose(); await _app.DisposeAsync(); }
     }

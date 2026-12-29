@@ -1766,7 +1766,49 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     : "This session cannot confirm that it is idle and ready for an automatic update.");
         await EnsureAgentAllowedAsync(record.Agent, ct);
         await EnforceUsageLimitAsync(owner, record.Agent, record.AuthMode, record.Mode, ct);
-        if (_podRequests is null) throw new InvalidOperationException("Runtime updates are not available on this instance.");
+        return await CheckpointAndPauseAsync(record, pod, update: true, automatic: true, ct);
+    }
+
+    // These are advisory notices only. Admission always reads storage under the maintenance lock.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _saveWarnings = new();
+
+    private static string ArchiveVersion(string key, string? uid, ArtifactObjectInfo? info) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{key}|{uid}|{info?.LastModified?.Ticks}|{info?.ETag}|{info?.Size}")));
+
+    private async Task<SessionInfo> CheckpointAndPauseAsync(SessionRecord record, V1Pod pod, bool update,
+        bool automatic, CancellationToken ct, string? accepted = null)
+    {
+        var owner = record.Owner;
+        var id = record.Id;
+        var key = AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), record);
+        var previous = _artifacts.IsConfigured ? await _artifacts.HeadAsync(key, ct) : null;
+        var version = ArchiveVersion(key, pod.Metadata.Uid, previous);
+        InvalidOperationException Refuse(string reason)
+        {
+            var when = previous?.LastModified is DateTime time
+                ? $"Last saved {time.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC. Everything after that will be lost."
+                : "No verified save time is available. You may lose the entire conversation.";
+            _saveWarnings[id] = reason;
+            return automatic ? new InvalidOperationException(reason)
+                : new SaveConfirmationRequiredException($"{reason} {when}", version);
+        }
+        async Task<SessionInfo> Complete()
+        {
+            // The browser may disconnect as soon as the old pod goes away. Finish the
+            // already authorized replacement even if its HTTP response has no reader.
+            ct.ThrowIfCancellationRequested();
+            using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(_opts.PauseGracePeriodSeconds + 180));
+            _saveWarnings.TryRemove(id, out _);
+            return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, finish.Token)
+                : await PauseSessionCoreAsync(owner, id, finish.Token);
+        }
+        if (accepted is not null)
+        {
+            if (version != accepted) throw Refuse("The session or saved state changed. Review the current save.");
+            return await Complete();
+        }
+        if (!_artifacts.IsConfigured || _podRequests is null || string.IsNullOrEmpty(pod.Status.PodIP))
+            throw Refuse("The runtime or state storage is unavailable.");
         var drainUrl = new Uri($"http://{pod.Status.PodIP}:{_opts.AgentPort}/agenthub/runtime-drain");
         HttpRequestMessage Drain(HttpMethod method)
         {
@@ -1777,15 +1819,38 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         try
         {
             using var admitRequest = Drain(HttpMethod.Post);
-            using var admitted = await _podRequests.SendAsync(id, admitRequest, HttpCompletionOption.ResponseContentRead,
-                TimeSpan.FromSeconds(260), ct);
+            if (!automatic) admitRequest.Headers.Add("X-Agent-Confirmed-Pause", "1");
+            HttpResponseMessage admission;
+            try
+            {
+                admission = await _podRequests.SendAsync(id, admitRequest, HttpCompletionOption.ResponseContentRead,
+                    TimeSpan.FromSeconds(260), ct);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            { throw new InvalidOperationException("Saving timed out. The session is still running."); }
+            catch (HttpRequestException) { throw Refuse("The runtime could not be reached to save the conversation."); }
+            using var admitted = admission;
             if (!admitted.IsSuccessStatusCode)
-                throw new RuntimeUpdateConfirmationRequiredException("The agent may still be working, or this runtime cannot confirm that it is idle.");
-            record = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
-            if (record.QuestionPending) throw new RuntimeUpdateConfirmationRequiredException("The agent has a question waiting for an answer, so the hub cannot confirm it is idle.");
-            if (await _artifacts.HeadAsync(AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), record), ct) is null)
-                throw new InvalidOperationException("No saved conversation archive is available yet.");
-            return await PauseAndResumeRuntimeCoreAsync(owner, id, ct);
+            {
+                if (automatic && (int)admitted.StatusCode is 404 or 409)
+                    throw new RuntimeUpdateConfirmationRequiredException("The runtime cannot confirm it is idle.");
+                throw Refuse((int)admitted.StatusCode switch
+                {
+                    404 or 409 => "This runtime cannot save on request right now.",
+                    503 => "The runtime could not safely upload the conversation. Check sign-in and storage.",
+                    _ => $"The runtime refused the save (HTTP {(int)admitted.StatusCode})."
+                });
+            }
+            var current = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
+            if (current.ExecutionGeneration != record.ExecutionGeneration || current.CallbackToken != record.CallbackToken ||
+                (await TryReadPodAsync($"session-{id}", ct))?.Metadata.Uid != pod.Metadata.Uid)
+                throw new InvalidOperationException("The running session changed during the save.");
+            if (automatic && current.QuestionPending) throw new RuntimeUpdateConfirmationRequiredException("The agent has a question waiting for an answer.");
+            var saved = await _artifacts.HeadAsync(key, ct);
+            if (saved is not { Size: > 0 } || (previous is not null &&
+                !(saved.LastModified > previous.LastModified || (!string.IsNullOrEmpty(saved.ETag) && saved.ETag != previous.ETag))))
+                throw Refuse("Storage did not confirm a new conversation archive.");
+            return await Complete();
         }
         finally
         {
@@ -1807,7 +1872,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     }
 
-    public async Task<SessionInfo> PauseAndResumeRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
+    public Task<SessionInfo> PauseAndResumeRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
+        => ConfirmedUpdateAsync(owner, id, null, ct);
+
+    public Task<SessionInfo> AcceptSavedStateAsync(string owner, string id, string version, bool update, CancellationToken ct)
+        => update ? ConfirmedUpdateAsync(owner, id, version, ct) : PauseWithSaveAsync(owner, id, version, ct);
+
+    private async Task<SessionInfo> ConfirmedUpdateAsync(string owner, string id, string? accepted, CancellationToken ct)
     {
         if (_runtimeUpdateLock is null) throw new InvalidOperationException("Runtime update lock is unavailable.");
         await using var held = await _runtimeUpdateLock.TryAcquireAsync(id, ct);
@@ -1824,7 +1895,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (!RuntimeImageOutdated(record, pod)) return (await GetSessionAsync(owner, id, ct))!;
         await EnsureAgentAllowedAsync(record.Agent, ct);
         await EnforceUsageLimitAsync(owner, record.Agent, record.AuthMode, record.Mode, ct);
-        return await PauseAndResumeRuntimeCoreAsync(owner, id, ct);
+        return await CheckpointAndPauseAsync(record, pod, true, false, ct, accepted);
     }
 
     /// <summary>
@@ -1973,8 +2044,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new ArgumentException("Scheduled sessions are not resumed; they run on their schedule.");
         // Refuse before deleting a surviving pod or updating status: a fresh replacement
         // conversation cannot reconstruct the already committed native generation.
-        if (rec.ExecutionGeneration > 0 && (!_artifacts.IsConfigured ||
-            await _artifacts.HeadAsync(AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), rec), ct) is null))
+        var archive = rec.ExecutionGeneration > 0 && _artifacts.IsConfigured
+            ? await _artifacts.HeadAsync(AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), rec), ct) : null;
+        if (rec.ExecutionGeneration > 0 && archive is null)
             throw new InvalidOperationException("The current generation's saved conversation archive is unavailable. Restore it before resuming; the workspace is retained.");
         await RequireExecutionRepositoryCheckpointAsync(rec, ct);
         await EnsureAgentAllowedAsync(rec.Agent, ct);
@@ -1984,6 +2056,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (rec.WorkspacePersistent) await new SessionProducerCleanup(_k8s, _opts.Namespace).DeleteAsync(id, ct);
         else await TryDeletePodAsync($"session-{id}", ct);
 
+        if (archive?.LastModified is DateTime saved && saved.AddMinutes(5) < rec.LastActivityAt)
+            _saveWarnings[id] = $"Resumed from a save made {saved.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC, before the last activity.";
+        else _saveWarnings.TryRemove(id, out _);
         rec.Status = "Pending";
         rec.FailureReason = null;
         rec.QuestionPending = false;
@@ -2062,11 +2137,18 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// its Claude state + scrollback to S3 during the grace period (see server.js).
     /// The session is marked "Paused" and can later be resumed from that saved state.
     /// </summary>
-    public async Task<SessionInfo> PauseSessionAsync(string owner, string id, CancellationToken ct = default)
+    public Task<SessionInfo> PauseSessionAsync(string owner, string id, CancellationToken ct = default)
+        => PauseWithSaveAsync(owner, id, null, ct);
+
+    private async Task<SessionInfo> PauseWithSaveAsync(string owner, string id, string? accepted, CancellationToken ct)
     {
         await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
         if (_runtimeUpdateLock is not null && held is null)
             throw new InvalidOperationException("Session maintenance is already in progress.");
+        var record = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
+        RefusePendingReplacement(record);
+        if (record.Mode != SessionMode.Scheduled && await TryReadPodAsync($"session-{id}", ct) is { Status.Phase: SessionStatus.Running } pod)
+            return await CheckpointAndPauseAsync(record, pod, false, false, ct, accepted);
         return await PauseSessionCoreAsync(owner, id, ct);
     }
 
@@ -3446,6 +3528,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         Repos = ParseRepos(r),
         HasMcp = SessionMcpConfig.HasMcp(r.McpConfigJson, ParseMcpServerIds(r), hasEphemeralMcp),
         McpConfigJson = r.McpConfigJson, McpServerIds = ParseMcpServerIds(r),
+        SaveWarning = _saveWarnings.GetValueOrDefault(r.Id),
         FailureReason = string.IsNullOrEmpty(r.FailureReason) ? null : SessionStartupFailure.Redact(r.FailureReason),
         Phase = phase, PodIp = podIp, CreatedAt = r.CreatedAt, Schedule = r.Schedule,
         TimeZone = r.Mode == SessionMode.Scheduled ? r.TimeZone : null,

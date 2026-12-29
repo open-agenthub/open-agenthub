@@ -10,7 +10,15 @@ function createWarnings() {
   function confirm(id, action) {
     return !withheld.has(id) || dialog.value?.ask(action)
   }
-  return { withheld, dialog, confirm }
+  async function saveBefore(action, request) {
+    try { return await request() }
+    catch (error) {
+      if (error.code !== 'save_confirmation_required' || !error.version) throw error
+      if (await dialog.value?.ask(action, error.message)) return request(error.version)
+      return null
+    }
+  }
+  return { withheld, dialog, confirm, saveBefore }
 }
 
 export function provideProgressWarnings() {

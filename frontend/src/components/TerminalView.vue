@@ -59,25 +59,27 @@ const providerPending = ref(false)
 const replacementPending = computed(() => providerPending.value || props.session.providerSwitchPending === true)
 const runtimeUpdateConfirmation = ref(false)
 async function updateRuntime() {
-  if (!await progress.confirm(props.session.id, 'Update')) return
+  if (runtimeUpdating.value) return
   runtimeUpdating.value = true
   runtimeUpdateError.value = ''
   runtimeUpdateConfirmation.value = false
   try { await api.updateRuntimeImage(props.session.id); emit('runtime-updated') }
   catch (error) {
-    runtimeUpdateError.value = error.message || 'Update deferred'
     runtimeUpdateConfirmation.value = error.code === 'runtime_update_confirmation_required'
+    runtimeUpdateError.value = runtimeUpdateConfirmation.value ? '' : error.message || 'Update deferred'
   }
   finally { runtimeUpdating.value = false }
 }
 async function pauseAndResumeRuntime() {
-  if (!await progress.confirm(props.session.id, 'Restart')) return
+  if (runtimeUpdating.value) return
+  const id = props.session.id
+  runtimeUpdateConfirmation.value = false
   runtimeUpdating.value = true
   runtimeUpdateError.value = ''
   try {
-    await api.pauseAndResumeRuntimeImage(props.session.id)
-    runtimeUpdateConfirmation.value = false
-    emit('runtime-updated')
+    const updated = await progress.saveBefore('Update', version => version
+      ? api.pauseAndResumeRuntimeImage(id, version) : api.pauseAndResumeRuntimeImage(id))
+    if (updated) emit('runtime-updated')
   } catch (error) { runtimeUpdateError.value = error.message || 'Pause and resume failed' }
   finally { runtimeUpdating.value = false }
 }
@@ -813,11 +815,13 @@ function interruptWorkspaceAgent() {
 </script>
 <template>
   <div class="term-wrap" :class="{ 'modern-workspace': modern }">
-    <p v-if="runtimeUpdateError" role="alert">{{ runtimeUpdateError }}</p>
+    <div v-if="runtimeUpdating" class="perm" role="status">Updating runtime… Saving and resuming the conversation.</div>
+    <div v-else-if="session.saveWarning && managesSession && !runtimeUpdateError" class="perm" role="status">{{ session.saveWarning }}</div>
+    <p v-if="runtimeUpdateError && !runtimeUpdateConfirmation" role="alert">{{ runtimeUpdateError }}</p>
     <div v-if="runtimeUpdateConfirmation && capabilities.canManage && !sharedToken" role="alertdialog" aria-label="Confirm runtime update" class="perm">
       <div class="perm-text">
         <strong>Pause and resume on the current runtime image?</strong>
-        <span>The hub cannot tell whether the agent is mid-turn. Pausing may interrupt its work or a pending question. The runtime saves its state before resuming the conversation.</span>
+        <span>The hub cannot tell whether the agent is mid-turn. Pausing may interrupt its work or a pending question. The hub will check for a new save before pausing.</span>
       </div>
       <div class="perm-actions">
         <button class="bar-btn primary" :disabled="runtimeUpdating" @click="pauseAndResumeRuntime">Pause and resume now</button>

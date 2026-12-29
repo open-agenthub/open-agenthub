@@ -145,6 +145,8 @@ public interface ISessionService
     Task<SessionInfo> DuplicateSessionAsync(string owner, string id, DuplicateSessionRequest request, CancellationToken ct = default);
     Task<SessionInfo> UpdateRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
         => throw new NotSupportedException();
+    Task<SessionInfo> AcceptSavedStateAsync(string owner, string id, string version, bool update, CancellationToken ct)
+        => throw new NotSupportedException();
     Task<SessionInfo> PauseAndResumeRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
         => throw new NotSupportedException();
     /// <summary>Restarts a running interactive session (pause, resume) so its pod gets the stored
