@@ -280,7 +280,7 @@ test('a native turn ends a stale login screen without forgetting authorization v
   privacy.feed('● Add credential\r\n');
   await privacy.flush();
   assert.equal(privacy.active(), false);
-  privacy.feed(screens.device.join('\r\n'));
+  privacy.feed('Discuss Waiting for authorization and Enter code: ABCD-12345');
   await privacy.flush();
   assert.equal(privacy.active(), true);
   privacy.turn();
@@ -304,7 +304,7 @@ test('redacting an older rollout preserves newest-file resume ordering', async t
  fs.utimesSync(dir + '/.codex/old.jsonl', 100, 100);
  fs.writeFileSync(dir + '/.codex/current.jsonl', '{"value":"later"}\n');
  privacy.feed(screens.device.join('\r\n'));
- privacy.turn();
+ privacy.feed('\x1b[2J\x1b[H❯ ');
  await privacy.flush();
  const directory = dir + '/scratch', file = directory + '/state.tgz';
  execFileSync('tar', ['czf', file, '.codex'], { cwd: dir });
@@ -312,4 +312,29 @@ test('redacting an older rollout preserves newest-file resume ordering', async t
  assert.ok(fs.statSync(directory + '/.codex/old.jsonl').mtimeMs < fs.statSync(directory + '/.codex/current.jsonl').mtimeMs);
  assert.equal(JSON.parse(fs.readFileSync(directory + '/.codex/old.jsonl')).value, '[sign-in data removed]');
  assert.equal(execFileSync('gzip', ['-dc', file]).includes('ABCD-12345'), false);
+});
+
+test('late turn completion cannot expose split input during login or an intermediate redraw', async () => {
+ for (const screen of [screens.code, screens.device, screens.authLogin, ['Add credential']]) {
+  const privacy = createSignInPrivacy();
+  try {
+   privacy.feed(screen.join('\r\n'));
+   await privacy.flush();
+   if (screen.length === 1) privacy.personInput('x\r');
+   privacy.feed('\x1b[2J\x1b[H');
+   privacy.turn();
+   await privacy.flush();
+   assert.equal(privacy.active(), true);
+   privacy.personInput('private-');
+   privacy.turn();
+   await privacy.flush();
+   privacy.personInput('example\r');
+   privacy.feed('private-example');
+   privacy.feed('\x1b[2J\x1b[H❯ ');
+   await privacy.flush();
+   assert.equal(privacy.active(), false);
+   assert.equal(privacy.mask('private-example'), '[sign-in data removed]');
+   assert.ok(!privacy.scrollback().includes('private-example'));
+  } finally { privacy.dispose(); }
+ }
 });
