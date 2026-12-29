@@ -526,9 +526,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task<V1Secret> WriteSecretCopyAsync(V1Secret copy, V1Secret? read)
     {
-        if (read is null) return await _k8s.CoreV1.CreateNamespacedSecretAsync(copy, _opts.Namespace);
+        if (read is null) return await _k8s.CreateSecretAsync(copy, _opts.Namespace);
         copy.Metadata.ResourceVersion = read.Metadata.ResourceVersion;
-        return await _k8s.CoreV1.ReplaceNamespacedSecretAsync(copy, copy.Metadata.Name, _opts.Namespace);
+        return await _k8s.ReplaceSecretAsync(copy, _opts.Namespace);
     }
 
     private async Task<bool> TryDeleteSecretCopiesAsync(string sessionId, ISessionSecretCopyLease lease)
@@ -797,8 +797,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             };
             try
             {
-                if (existing is null) await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _opts.Namespace, cancellationToken: ct);
-                else await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, name, _opts.Namespace, cancellationToken: ct);
+                if (existing is null) await _k8s.CreateSecretAsync(secret, _opts.Namespace, ct);
+                else await _k8s.ReplaceSecretAsync(secret, _opts.Namespace, ct);
                 return result;
             }
             catch (k8s.Autorest.HttpOperationException e)
@@ -973,12 +973,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         {
             if (set.ResourceVersion is null)
             {
-                written = await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _opts.Namespace, cancellationToken: ct);
+                written = await _k8s.CreateSecretAsync(secret, _opts.Namespace, ct);
             }
             else
             {
                 secret.Metadata.ResourceVersion = set.ResourceVersion;
-                written = await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, name, _opts.Namespace, cancellationToken: ct);
+                written = await _k8s.ReplaceSecretAsync(secret, _opts.Namespace, ct);
             }
         }
         catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict)
@@ -1197,7 +1197,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (desired.Data.Any(pair => !existing.Data.TryGetValue(pair.Key, out var value) || !value.SequenceEqual(pair.Value)))
         {
             desired.Metadata.ResourceVersion = existing.Metadata.ResourceVersion;
-            await _k8s.CoreV1.ReplaceNamespacedSecretAsync(desired, desired.Metadata.Name, _opts.Namespace, cancellationToken: ct);
+            await _k8s.ReplaceSecretAsync(desired, _opts.Namespace, ct);
         }
         else if (repairOnly) return true;
 
@@ -3554,10 +3554,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task<V1Secret> UpsertSecretAsync(V1Secret secret, CancellationToken ct)
     {
-        try { return await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _opts.Namespace, cancellationToken: ct); }
+        try { return await _k8s.CreateSecretAsync(secret, _opts.Namespace, ct); }
         catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict)
         {
-            return await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, secret.Metadata.Name, _opts.Namespace, cancellationToken: ct);
+            return await _k8s.ReplaceSecretAsync(secret, _opts.Namespace, ct);
         }
     }
 

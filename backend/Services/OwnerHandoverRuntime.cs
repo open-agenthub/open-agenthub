@@ -76,8 +76,8 @@ public sealed partial class KubernetesSessionService : IOwnerHandoverRuntime
                         },
                         Type = "Opaque", Data = merge.Data,
                     };
-                    if (existing is null) await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _opts.Namespace, cancellationToken: ct);
-                    else await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, name, _opts.Namespace, cancellationToken: ct);
+                    if (existing is null) await _k8s.CreateSecretAsync(secret, _opts.Namespace, ct);
+                    else await _k8s.ReplaceSecretAsync(secret, _opts.Namespace, ct);
                 }
                 return;
             }

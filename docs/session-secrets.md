@@ -188,6 +188,13 @@ values would then sit in PID 1 just the same, with an extra copy step and no liv
 | Scrollback and transcript uploads | the session agent masks every value in what it uploads (`common/secret-mask.js`): the scrollback buffer itself once per persistence tick — so a value the PTY delivered in two chunks is caught and a reconnecting client is replayed the masked text — and the transcript on its way to the hub and to object storage, the latter through curl's stdin rather than a second copy in the shared `/tmp` |
 | Chat relays | the backend masks the `notify` message with the values in the session's own copies (`SecretMask`), because Codex's and Cursor's turn hooks send the agent's last message |
 
+**Failed Kubernetes calls are logged by kind and status.** Secrets are created and replaced only through
+`KubernetesSecretWrites`, whose errors keep the status that callers decide on and nothing else. For every
+other call, the logger factory (`KubernetesFailureLogging`) does the same to any exception that is or
+contains a Kubernetes API failure, before a log provider sees it; stack traces stay. *Rejected: doing it at each
+catch*, which a new log line can forget. *Rejected: an exception handler in the request pipeline*, which
+does not see background services. Proof: `tests/SecretWriteFailureProof`.
+
 Masking replaces a value, its JSON-escaped form and each line of a multi-line value with
 `[secret:NAME]`. Values shorter than eight characters are not masked: "1234" would be replaced in
 every number and still give the value away by where the gaps are. Verified with the real
