@@ -101,7 +101,7 @@ const showConvert = computed(() => !props.sharedToken && capabilities.value.canM
 const converted = computed(() => convertedLabel(props.session))
 // Older 'chat' records use the streaming transport, now rendered only in Workspace.
 const isChat = computed(() => props.session?.uiMode === 'chat')
-// The chat is always there; one pane opens beside it (#783). SessionWorkspace owns which.
+// The chat, with one pane beside it, or the terminal in its place (#783, #826). SessionWorkspace owns which.
 const initialView = isChat.value || (props.initialUi || preferredUi()) === 'workspace' ? 'chat' : 'terminal'
 const view = ref(initialView)
 const terminalShown = computed(() => view.value === 'terminal')
@@ -762,6 +762,12 @@ function onViewChange(name) {
     void nextTick(() => ([...sessionBar.value?.querySelectorAll(back) || []].pop() || sessionBar.value?.querySelector('[data-view="chat"]'))?.focus())
   }
   if (name === 'chat') opener = null
+  // The terminal, and any pane on a narrow screen, takes the chat's place: a button in the chat that led
+  // here goes away under the focus. Asked for before the page changes, looked at after.
+  else if (document.activeElement?.closest?.('.chat-side')) {
+    const from = document.activeElement
+    void nextTick(() => { if (!from.getClientRects().length) document.querySelector('[data-session-pane]')?.focus({ preventScroll: true }) })
+  }
   view.value = name
   if (name === 'terminal' && terminalTab.value === 'shell') shellOpened.value = true
 }
@@ -1446,6 +1452,8 @@ function interruptWorkspaceAgent() {
 .wide-bar { display: none; margin-left: 6px; }
 .tabs button { position: relative; }
 .tab-mark { display: none; position: absolute; top: 1px; right: 2px; width: 17px; height: 17px; box-sizing: border-box; border: 2px solid var(--on-ask-strong); border-radius: 50%; background: var(--ask-strong); color: var(--on-ask-strong); font: 800 11px/13px var(--ui); text-align: center; }
+/* The terminal has the chat's place at every width (#826), so the mark is needed there on a wide screen too. */
+.term-wrap[data-shown-view='terminal'] .tab-mark { display: block; }
 /* The dark ring and the sign carry it: the orange alone is 2:1 on the light bar. */
 .acct-note { color: var(--accent-2); background: var(--info-surface); border-bottom: 1px solid var(--info-line); }
 .readonly { margin-left: 10px; font-size: 12px; }

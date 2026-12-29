@@ -425,4 +425,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template><div class="pane"><div ref="host" class="term"></div><div v-if="pasteNotice" class="paste-notice" role="status" data-paste-notice>{{ pasteNotice }}</div></div></template>
-<style scoped>.pane { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); } .term { flex: 1; min-height: 0; padding: 10px 12px; overflow: hidden; } .paste-notice { position: absolute; top: 10px; right: 16px; max-width: min(420px, calc(100% - 32px)); padding: 8px 12px; background: var(--bg); color: var(--text); border: 1px solid var(--border-2); border-radius: var(--radius); font-size: 13px; }</style>
+<style scoped>.pane { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); } 
+/* content-box: the fit addon takes this box's computed size for rows and columns, and with the padding in it
+   the last row and column were cut. */
+.term { box-sizing: content-box; flex: 1; min-height: 0; padding: 10px 12px; overflow: hidden; } .paste-notice { position: absolute; top: 10px; right: 16px; max-width: min(420px, calc(100% - 32px)); padding: 8px 12px; background: var(--bg); color: var(--text); border: 1px solid var(--border-2); border-radius: var(--radius); font-size: 13px; }</style>

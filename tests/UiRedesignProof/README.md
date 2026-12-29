@@ -39,6 +39,8 @@ with the design. Generated images and JSON go to the session's Files, never into
     Files and an open file take the phone's whole width, and pictures the session list.
 16. `files-phone.mjs` refuses a download from the list, measures every button of the Files pane, holds a
     download of a long name in the preview, and goes back from a presented file the search does not match.
+17. `terminal-view.mjs` opens the terminal in the chat's place with a live agent: its area, the size of the agent's
+    PTY, the mark on Chat, the draft, the reading position and the focus.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.
