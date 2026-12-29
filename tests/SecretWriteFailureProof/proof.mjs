@@ -12,15 +12,15 @@ const results = []
 const check = (ok, what, detail = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${!ok && detail ? ' (' + detail + ')' : ''}`) }
 const kubectl = (args, input) => execFileSync(KUBECTL, ['--kubeconfig', KUBECONFIG_ADMIN, '-n', NS, ...args], { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
 
-const home = path.join(WORK, 'home'), logFile = path.join(WORK, 'backend.log')
+const home = path.join(WORK, 'home')
 fs.mkdirSync(path.join(home, '.kube'), { recursive: true })
 fs.writeFileSync(path.join(home, '.kube/config'), JSON.stringify({ apiVersion: 'v1', kind: 'Config', 'current-context': 't',
   clusters: [{ name: 't', cluster: { server: SERVER, 'certificate-authority': KUBE_CA } }],
   users: [{ name: 'b', user: { token: KUBE_TOKEN } }], contexts: [{ name: 't', context: { cluster: 't', user: 'b' } }] }), { mode: 0o600 })
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=proof',
   '-keyout', path.join(WORK, 'dp.key'), '-out', path.join(WORK, 'dp.crt')], { stdio: 'ignore' })
-const pem = name => fs.readFileSync(path.join(WORK, name), 'utf8'), log = fs.openSync(logFile, 'w')
-const backend = spawn('dotnet', [BACKEND_DLL], { cwd: path.dirname(BACKEND_DLL), stdio: ['ignore', log, log], env: { ...process.env, HOME: home,
+const pem = name => fs.readFileSync(path.join(WORK, name), 'utf8')
+const backend = spawn('dotnet', [BACKEND_DLL], { cwd: path.dirname(BACKEND_DLL), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: home,
   ASPNETCORE_URLS: URL_, ASPNETCORE_ENVIRONMENT: 'Production', ConnectionStrings__Postgres: PG, AgentHub__Namespace: NS, AgentHub__CallbackBaseUrl: URL_,
   Browser__Enabled: 'false', Auth__InsecureDevMode: 'true', DataProtection__CertificatePem: pem('dp.crt'), DataProtection__PrivateKeyPem: pem('dp.key'),
   // Never contacted here; with it a pod's environment carries presigned upload urls.
@@ -28,8 +28,10 @@ const backend = spawn('dotnet', [BACKEND_DLL], { cwd: path.dirname(BACKEND_DLL),
   SessionContainers__Enabled: 'true', SessionContainers__HubId: 'agenthub', SessionContainers__NamespacePrefix: NS + '-',
   SessionContainers__ClusterRoleName: 'agenthub-session-containers' } })
 process.on('exit', () => backend.kill('SIGKILL'))
+let log = ''
+for (const stream of [backend.stdout, backend.stderr]) stream.setEncoding('utf8').on('data', text => { log += text })
 for (let i = 0; !await fetch(URL_ + '/healthz').then(r => r.ok, () => false); i++) {
-  if (i > 200 || backend.exitCode !== null) throw new Error('backend not up, see ' + logFile)
+  if (i > 200 || backend.exitCode !== null) throw new Error('backend not up: ' + log.slice(-2000))
   await sleep(200)
 }
 const api = async (method, route, body, headers = {}) => {
@@ -72,10 +74,10 @@ async function refusing(group, resource, condition, echo, probe, run, ns = NS) {
   }
 }
 async function refused(name, sent, write) {
-  const before = fs.readFileSync(logFile, 'utf8').length
+  const before = log.length
   const answer = await write()
   await sleep(300)
-  const lines = fs.readFileSync(logFile, 'utf8').slice(before), found = text => sent.flatMap(forms).some(v => text.includes(v))
+  const lines = log.slice(before), found = text => sent.flatMap(forms).some(v => text.includes(v))
   check(answer.status >= 400, `${name}: refused`, `${answer.status} ${answer.text.slice(0, 200)}`)
   check(!found(answer.text), `${name}: answer (${answer.status})`)
   check(!found(lines), `${name}: log`)
@@ -132,13 +134,13 @@ await refusing('', 'pods', 'true', podEcho, podProbe, async () => {
   check(answer.status === 400 && answer.text.includes('the cluster refused the container'), 'helper container: refused and explained', answer.status + ' ' + answer.text.slice(0, 200))
   check(clean(answer.text, [secret]), 'helper container: answer')
 }, helperNs)
-check(clean(fs.readFileSync(logFile, 'utf8').replace(/refused: /g, ''), [...values.slice(1), token]), 'the whole log')
+check(clean(log.replace(/refused: /g, ''), [...values.slice(1), token]), 'the whole log')
 
 // What the support bundle would keep of this log.
 const kept = execFileSync('python3', ['-B', '-c', `import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location('bundle', sys.argv[1]); bundle = importlib.util.module_from_spec(spec); spec.loader.exec_module(bundle)
-print(json.dumps(bundle.logs_projection(open(sys.argv[2], errors='replace').readlines())))`,
-  new URL('../../scripts/support-bundle.py', import.meta.url).pathname, logFile], { encoding: 'utf8' })
+print(json.dumps(bundle.logs_projection(sys.stdin.readlines())))`,
+  new URL('../../scripts/support-bundle.py', import.meta.url).pathname], { input: log, encoding: 'utf8' })
 check(!values.flatMap(forms).some(v => kept.includes(v)), `support bundle keeps ${JSON.parse(kept).length} lines of this log, none with a value`)
 console.log(`${results.filter(Boolean).length}/${results.length} passed`)
 process.exit(results.every(Boolean) ? 0 : 1)
