@@ -116,7 +116,7 @@ async function saveLimit() {
           <option value="month">Month</option><option value="week">Week</option><option value="day">Day</option>
         </select>
       </label>
-      <span class="muted" v-if="range !== 'all'">{{ zone }} · All time includes usage from before period tracking.</span>
+      <span class="muted" v-if="range !== 'all'">Times in {{ zone }} · All time includes usage from before period tracking.</span>
     </div>
     <p role="alert" v-if="error" class="err">{{ error }}</p>
     <p v-else-if="loading" role="status" class="muted">Loading…</p>
@@ -145,29 +145,6 @@ async function saveLimit() {
       </div>
       <UsageTrends v-if="records.length" :records="records" :dates="dates" :unit="unit" />
       <p v-else-if="range !== 'all'" class="muted">No usage recorded in this range.</p>
-      <div class="card budget" data-usage-limit>
-        <div class="budget-head">
-          <span>Monthly API budget</span>
-          <span class="budget-month">{{ formatCost(limit?.monthApiCostUsd) }} spent this month</span>
-        </div>
-        <template v-if="limit?.effectiveLimitUsd">
-          <div class="bar budget-bar" :class="{ full: limit.blocked }">
-            <div class="seg" :style="{ width: budgetPct + '%', background: limit.blocked ? 'var(--danger)' : 'var(--accent)' }"></div>
-          </div>
-          <div class="budget-meta">
-            <span>{{ formatCost(limit.monthApiCostUsd) }} of {{ formatCost(limit.effectiveLimitUsd) }}<template v-if="adminLimited"> · set by your admin ({{ limit.source }})</template></span>
-            <span v-if="limit.blocked" class="blocked">New API-billed sessions are blocked — subscription sessions still work.</span>
-          </div>
-        </template>
-        <p v-else class="muted nolimit">No budget set — API-billed sessions are unlimited.</p>
-        <div class="budget-edit">
-          <label>My limit (USD/month)</label>
-          <input v-model="limitInput" :placeholder="limit?.personalLimitUsd != null ? String(limit.personalLimitUsd) : 'none'" inputmode="decimal" />
-          <button class="sm" data-save-limit :disabled="savingLimit" @click="saveLimit">{{ savingLimit ? 'Saving…' : 'Save' }}</button>
-          <span class="hint">Empty = remove my limit. Applies to API-key usage only.</span>
-        </div>
-        <p v-if="limitError" class="err">{{ limitError }}</p>
-      </div>
       <div v-if="summaryTotal > 0" class="card blend">
         <div class="blend-head">Token mix</div>
         <div class="bar">
@@ -194,6 +171,29 @@ async function saveLimit() {
           </span>
         </div>
         <p v-if="!sorted.length && range === 'all'" class="muted pad">No usage recorded yet. Claude sessions need <code>telemetry.enabled</code> on the server.</p>
+      </div>
+      <div class="card budget" data-usage-limit>
+        <div class="budget-head">
+          <span>Monthly API budget</span>
+          <span class="budget-month">{{ formatCost(limit?.monthApiCostUsd) }} spent this month</span>
+        </div>
+        <template v-if="limit?.effectiveLimitUsd">
+          <div class="bar budget-bar" :class="{ full: limit.blocked }">
+            <div class="seg" :style="{ width: budgetPct + '%', background: limit.blocked ? 'var(--danger)' : 'var(--accent)' }"></div>
+          </div>
+          <div class="budget-meta">
+            <span>{{ formatCost(limit.monthApiCostUsd) }} of {{ formatCost(limit.effectiveLimitUsd) }}<template v-if="adminLimited"> · set by your admin ({{ limit.source }})</template></span>
+            <span v-if="limit.blocked" class="blocked">New API-billed sessions are blocked — subscription sessions still work.</span>
+          </div>
+        </template>
+        <p v-else class="muted nolimit">No budget set — API-billed sessions are unlimited.</p>
+        <div class="budget-edit">
+          <label>My limit (USD/month)</label>
+          <input v-model="limitInput" :placeholder="limit?.personalLimitUsd != null ? String(limit.personalLimitUsd) : 'none'" inputmode="decimal" />
+          <button class="sm" data-save-limit :disabled="savingLimit" @click="saveLimit">{{ savingLimit ? 'Saving…' : 'Save' }}</button>
+          <span class="hint">Empty = remove my limit. Applies to API-key usage only.</span>
+        </div>
+        <p v-if="limitError" class="err">{{ limitError }}</p>
       </div>
     </template>
   </div>

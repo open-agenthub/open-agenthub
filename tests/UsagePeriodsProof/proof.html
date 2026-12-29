@@ -1,7 +1,6 @@
 <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="app"></div>
 <script type="module">
 import { createApp } from 'vue'
-import Home from '/src/components/HomeView.vue'
 import Usage from '/src/components/UsageView.vue'
 import { api } from '/src/api.js'
 import '/src/fonts.js'
@@ -10,15 +9,17 @@ import '/src/style.css'
 const params = new URLSearchParams(location.search)
 document.documentElement.dataset.theme = params.get('theme') || 'light'
 const row = await (await fetch('/row.json')).json()
-if (params.has('before')) row.title = null
 api.usageSummary = async () => ({ ...row, apiSessionCount: 1 })
 api.usageSessions = async () => [row]
 const periods = await (await fetch("/periods.json")).json()
-api.usagePeriods = async ({unit}) => periods.map(r => ({ ...r, bucket: unit === "month" ? r.month : unit === "week" ? "2026-03-30" : r.bucket }))
+api.usagePeriods = async ({unit,zone,start,end}) => {
+  window.periodQuery = {zone,start,end}
+  return periods.filter(r => start <= r.bucket && r.bucket <= end).map(r => ({ ...r, bucket: unit === "month" ? r.month : unit === "week" ? "2026-03-30" : r.bucket }))
+}
 api.usageLimit = async () => null
 const RealDate = Date
-window.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [2026,3,3])) } }
-createApp(params.has('usage') ? Usage : Home).mount('#app')
+window.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : ['2026-03-31T22:00:00Z'])) } }
+createApp(Usage).mount('#app')
 </script>
 <style>
 #app,.usage-page {width:100%;height:auto;overflow:visible}

@@ -37,6 +37,14 @@ function point(event) {
       <button type="button" @click="table = !table">{{ table ? 'Show charts' : 'Show as table' }}</button>
     </div>
     <template v-if="!table">
+      <label class="readout" aria-live="polite">
+        <strong>Selected {{ unit }} · {{ unit === 'week' ? 'Week of ' : '' }}{{ label(active.id, unit) }}</strong>
+        <span><i class="apiTokens"></i>API {{ number(active.apiTokens) }} · {{ money.format(cost(active)) }}</span>
+        <span><i class="subscriptionTokens"></i>Subscription {{ number(active.subscriptionTokens) }}</span>
+        <span><i class="otherTokens"></i>Other {{ number(active.otherTokens) }}</span>
+        <input v-if="periods.length > 1" type="range" min="0" :max="periods.length-1" v-model.number="selected"
+          :aria-label="'Selected ' + unit" :aria-valuetext="label(active.id,unit)">
+      </label>
       <div class="charts">
         <div v-for="(chart,i) in charts" :key="chart.title">
           <div class="line">{{ chart.title }} <b>{{ chart.format(maximum[i]) }} peak</b></div>
@@ -53,14 +61,6 @@ function point(event) {
           <div v-else class="labels"><span v-for="r in periods" :key="r.id">{{ label(r.id,unit) }}</span></div>
         </div>
       </div>
-      <label class="readout" aria-live="polite">
-        <strong>{{ unit === 'week' ? 'Week of ' : '' }}{{ label(active.id, unit) }}</strong>
-        <span><i class="apiTokens"></i>API {{ number(active.apiTokens) }} · {{ money.format(cost(active)) }}</span>
-        <span><i class="subscriptionTokens"></i>Subscription {{ number(active.subscriptionTokens) }}</span>
-        <span><i class="otherTokens"></i>Other {{ number(active.otherTokens) }}</span>
-        <input v-if="periods.length > 1" type="range" min="0" :max="periods.length-1" v-model.number="selected"
-          aria-label="Inspect period" :aria-valuetext="label(active.id,unit)">
-      </label>
       <p class="muted">Subscription tokens count against plan limits. No exact subscription cost is available.</p>
     </template>
     <div class="line">
@@ -80,7 +80,7 @@ function point(event) {
         </tr>
       </tbody>
     </table>
-    <div v-for="kind in table && unit !== 'month' ? [unit,'month'] : ['month']" :key="kind" class="scroll">
+    <div v-for="kind in table && unit !== 'month' ? [unit,'month'] : ['month']" :key="kind" class="scroll" :class="{ compact: !table }">
       <table>
         <caption>{{ kind === 'month' ? 'Month by month' : kind === 'week' ? 'Week starting Monday' : 'Daily usage' }}</caption>
         <thead><tr><th>Period</th><th>API cost</th><th>API tokens</th><th>Subscription tokens</th><th>Other tokens</th><th>Total tokens</th></tr></thead>
@@ -115,6 +115,9 @@ function point(event) {
 .otherTokens { background:var(--muted-2); }
 i { display:inline-block; width:12px; height:12px; margin-right:4px; }
 input { flex:1; min-width:120px; accent-color:var(--accent); }
+.line select { width:auto; max-width:100%; }
+.readout { padding-bottom:12px; border-bottom:1px solid var(--border-2); }
+.readout input { width:auto; }
 .rank { height:4px; margin-top:4px; }
 table { width:100%; border-collapse:collapse; }
 caption,th:first-child { text-align:left; overflow-wrap:anywhere; }
@@ -126,10 +129,11 @@ th,td { text-align:right; padding:8px 4px; border-bottom:1px solid var(--border-
 :focus-visible { outline:2px solid var(--accent); }
 @media(max-width:700px) {
   .charts { grid-template-columns:1fr; }
-  .scroll thead { position:absolute; clip-path:inset(50%); width:1px; overflow:hidden; }
-  .scroll tr { display:grid; }
-  .scroll td { display:flex; justify-content:space-between; }
-  .scroll td::before { content:attr(data-label); color:var(--muted-2); }
+  .scroll:not(.compact) thead { position:absolute; clip-path:inset(50%); width:1px; overflow:hidden; }
+  .scroll:not(.compact) tr { display:grid; }
+  .scroll:not(.compact) td { display:flex; justify-content:space-between; }
+  .scroll:not(.compact) td::before { content:attr(data-label); color:var(--muted-2); }
+  .compact :is(td,th):nth-child(n+3):nth-child(-n+5) { display:none; }
   .scroll th { color:var(--accent); }
   button,select,input { min-height:44px; }
 }
