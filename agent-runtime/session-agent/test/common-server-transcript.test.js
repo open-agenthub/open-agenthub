@@ -233,6 +233,7 @@ test('a refreshed value that is not an http(s) url is not taken', async () => {
 // hub's copy is at most 30 seconds old (#146).
 function resumeHarness(restored, stored, options = {}) {
   return createHarness({
+    AGENTHUB_TRANSCRIPT_PUT_URL: options.put || '',
     AGENTHUB_CALLBACK_TOKEN: 'correct-token',
     AGENTHUB_RESUME: '1',
     AGENTHUB_CALLBACK_URL: 'https://hub.invalid/internal/sessions/s1'
@@ -410,4 +411,15 @@ test('a switch to a transcript nobody writes waits and keeps the growing file (#
   const switched = await requestHttp(restart, 'GET', '/agenthub/transcript?from=0', auth);
   assert.ok(switched.body.indexOf('after convert') < switched.body.indexOf('Conversation cleared'));
   assert.ok(switched.body.indexOf('Conversation cleared') < switched.body.indexOf('fresh'));
+});
+
+test('a gap before the hub window protects both stored copies on exit', async () => {
+  const put = 'https://example.com/transcript';
+  const harness = resumeHarness(turns(1, 10), '{"type":"agenthub_history_trimmed"}\n' + turns(30, 50), { put });
+  await tick(); await tick();
+  harness.terminals[0].emitExit({ exitCode: 0 });
+  await tick(); await tick();
+  assert.ok(harness.requests.some(r => r.url.endsWith('/transcript')));
+  assert.ok(!harness.requests.some(r => r.url.endsWith('/transcript') && r.options.method === 'PUT'));
+  assert.ok(!harness.commands.some(c => c.args.includes(put)));
 });

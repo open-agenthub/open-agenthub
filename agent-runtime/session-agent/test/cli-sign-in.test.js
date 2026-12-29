@@ -262,3 +262,14 @@ test('native composers end stale sign-in rows but never a newer sign-in dialog',
   }
  } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('prose describing sign-in controls does not suspend state saves', async () => {
+ const privacy = createSignInPrivacy();
+ try {
+  for (const phrase of ['Add credential', 'Token provider', 'Select login method:']) {
+   privacy.feed('Explain the ' + phrase + ' control.\r\n');
+   await privacy.flush();
+   assert.equal(privacy.active(), false);
+  }
+ } finally { privacy.dispose(); }
+});

@@ -312,6 +312,7 @@ function createCommonServer(options = {}) {
   let transcriptUploaded = { size: -1, mtimeMs: -1 };
   // False while a resumed session's transcript may still be behind the hub's copy: until
   // catchUpTranscript has settled, the file is neither served to the hub nor uploaded over it.
+  let historyGap = false;
   let transcriptCaughtUp = env.AGENTHUB_RESUME !== '1' || !callback;
   // Set while the agent is being stopped on purpose so that its exit starts it again instead
   // of ending the session: `{ text, subtype }`, the line the clients see and the agenthub event
@@ -598,7 +599,7 @@ function createCommonServer(options = {}) {
   }
   let stateWithheld = false;
   function persistenceFrame() {
-    return JSON.stringify({ type: 'agenthub', subtype: 'persistence', withheld: stateWithheld });
+    return JSON.stringify({ type: 'agenthub', subtype: 'persistence', withheld: stateWithheld, ...(historyGap ? { historyGap: true } : {}) });
   }
   function setStateWithheld(value) {
     if (stateWithheld === value) return;
@@ -698,7 +699,7 @@ function createCommonServer(options = {}) {
     const archive = signature => {
       const pending = signInPrivacy.flush();
       if (pending) { void pending.then(() => archive(signature)); return; }
-      if (!signInPrivacy.archiveSafe(require('node:path').join(home, driver.stateDir), fs, stateExcludes(driver))) {
+      if (signInPrivacy.active()) {
         setStateWithheld(true);
         return done && done(new Error('sign-in state withheld'));
       }
@@ -742,7 +743,12 @@ function createCommonServer(options = {}) {
             finish(error);
           });
         };
-        upload();
+        if (!signInPrivacy.retained()) return upload();
+        require('./private-snapshot').sanitizeSnapshot({ directory, file, driver, privacy: signInPrivacy, execFile })
+          .then(upload, () => {
+            setStateWithheld(true);
+            finish(new Error('sign-in snapshot could not be sanitized'));
+          });
       });
     };
     if (final) return archive(null);
@@ -841,6 +847,9 @@ function createCommonServer(options = {}) {
   // tail to the hub's Postgres copy. Skipped while the file has not changed — most 30-second
   // ticks of an idle session would otherwise re-upload megabytes for nothing.
   function persistTranscript(done) {
+    // Both the object and the callback tail belong to the same history. Neither can
+    // safely be replaced when the restored conversation ends before the hub window.
+    if (historyGap) return done && done();
     const pending = signInPrivacy.flush();
     if (pending) { void pending.then(() => persistTranscript(done)); return; }
     const file = locateTranscript();
@@ -1039,7 +1048,12 @@ function createCommonServer(options = {}) {
         const boundaryAt = stored.lastIndexOf('{"type":"agenthub_conversation"');
         if (boundaryAt >= 0) stored = stored.slice(stored.indexOf('\n', boundaryAt) + 1);
         const missing = continuation(local, stored);
-        if (missing === null) return settle(local.includes(stored) ? 'archive is current' : 'hub copy is a different history, kept the archive');
+        if (missing === null) {
+          if (local.includes(stored)) return settle('archive is current');
+          historyGap = true;
+          for (const socket of activityClients) safeSend(socket, persistenceFrame());
+          return settle('no overlap with saved history, preserving the hub copy and suspending transcript uploads');
+        }
         if (missing.length === 0) return settle('archive is current');
         if (repeatsRestored(local, missing)) return settle('hub copy repeats restored turns, kept the archive');
         const extended = Buffer.concat([restored, Buffer.from(missing, 'utf8')]);
