@@ -70,7 +70,7 @@ const alice = await visit('alice', 1440), bob = await visit('bob', 1440, 'dark')
 for (const who of [alice, bob, carol]) { await who.page.waitForSelector('[data-secret-request]'); await who.page.waitForTimeout(600) }
 check(waiting('alice') === true && await mark(alice.page) === 'Your turn', `alice has the session open and it still waits: "${await mark(alice.page)}"`)
 check(await bob.page.locator('[data-secret-request-value]').count() === 1 && !await bob.page.locator('[data-secret-request-stored], [data-secret-request-add]').count(), 'bob has the field, and no offer of a stored secret or Settings')
-check((await carol.page.locator('[data-secret-request]').textContent()).includes('alice or a collaborator can enter it') && !await carol.page.locator('[data-secret-card] :is(input, textarea, button, a)').count(), 'carol reads who can enter it and has nothing to press')
+check((await carol.page.locator('[data-secret-request]').textContent()).includes('alice or a collaborator can enter it') && !await carol.page.locator('[data-secret-request] :is(input, textarea, button, a)').count(), 'carol reads who can enter it and has nothing to press')
 for (const [who, name] of [[alice, 'owner'], [bob, 'collaborator'], [carol, 'viewer']]) { check(await fits(who.page), `${name}: nothing is cut`); await who.shot(name) }
 for (const [user, name] of [['bob', 'collaborator'], ['carol', 'viewer']]) for (const [width, theme] of [[390, 'light'], [390, 'dark'], [320, 'light']]) {
   const small = await visit(user, width, theme)
@@ -80,7 +80,8 @@ for (const [user, name] of [['bob', 'collaborator'], ['carol', 'viewer']]) for (
 }
 
 // 3. bob enters it while alice is typing one herself.
-await alice.page.locator('[data-secret-request-value]').fill('half typed')
+await alice.page.locator('[data-secret-request-value]').focus()
+await alice.page.keyboard.type('half typed')
 await bob.page.locator('[data-secret-request-value]').focus()
 await bob.page.keyboard.type(`${marker}-bobs`)
 await bob.page.keyboard.press('Enter')
@@ -92,10 +93,14 @@ const secrets = api('alice', 'GET', '/api/secrets').json.filter(s => s.name === 
 check(secrets.length === 2 && stored(mine.id) === sha(`${marker}-owners`) && secrets.find(s => s.id === mine.id).description === 'for something else', 'alice’s own secret of that name is unchanged')
 check(theirs?.description === `Entered by bob — ${PURPOSE}` && stored(theirs.id) === sha(`${marker}-bobs`), `bob’s is a second one in alice’s store: "${theirs?.description}"`)
 check(!api('bob', 'GET', '/api/secrets').text.includes(NAME), 'and not in bob’s')
-for (const who of [alice, carol]) {
-  await who.page.waitForSelector('[data-secret-outcome]')
-  check((await who.page.locator('[data-secret-outcome]').textContent()).includes(`bob entered the secret ${NAME}`), `${who.user} is told that bob entered it`)
+for (const [who, where] of [[alice, '[data-secret-outcome]'], [carol, '[data-secret-notice]']]) {
+  // An earlier run's answers may be listed too.
+  await who.page.waitForSelector(`${where}:has(code:text-is("${NAME}"))`)
+  check((await who.page.locator(where).first().textContent()).includes(`bob entered the secret ${NAME}`) && (await who.page.locator('[data-secret-news]').textContent()) === `bob entered the secret ${NAME}`, `${who.user} is told that bob entered it, in the page and by the live region`)
 }
+check(await alice.page.evaluate(() => document.activeElement?.hasAttribute('data-secret-outcome')), 'alice’s field went away under the cursor; the focus is on the result')
+await alice.page.keyboard.press('Tab')
+check(await alice.page.evaluate(() => document.activeElement?.hasAttribute('data-secret-outcome-close')), 'and Tab goes on from there')
 check((await alice.page.locator('[data-secret-outcome]').textContent()).includes('What you typed was not saved'), 'and alice that her own entry was not saved')
 check(!await bob.page.locator('[data-secret-restart]').count(), 'bob is not offered the restart, which is alice’s')
 for (const [who, name] of [[alice, 'owner'], [bob, 'collaborator'], [carol, 'viewer']]) await who.shot(`${name}-after`)
@@ -118,8 +123,53 @@ const second = ask({ name: `NO_${run}`, delivery: 'env' })
 await bob.page.waitForSelector(`[data-secret-request]:has(code:text-is("NO_${run}"))`)
 await bob.page.locator('[data-secret-request-refuse]').click()
 check((await second).status === 'not provided' && open('alice').text === '[]', 'bob’s refusal reaches the agent as "not provided"')
-await alice.page.waitForFunction(name => document.querySelector('[data-secret-outcome]')?.textContent.includes(`refused the secret ${name}`), `NO_${run}`)
+await alice.page.waitForFunction(name => document.querySelector('[data-secret-notices]')?.textContent.includes(`refused the secret ${name}`), `NO_${run}`)
 check(true, 'alice is told that bob refused it')
+{
+  const later = await visit('alice', 390)
+  await later.page.waitForSelector('[data-secret-notices]')
+  check((await later.page.locator('[data-secret-notices]').textContent()).includes(`refused the secret NO_${run}`), 'and so is she on a phone that was not there when it happened')
+  await later.shot('owner-later'); await later.context.close()
+}
+
+// 6. At the same moment, against the hub: two answers, a refusal, and a caller whose connection breaks.
+const signIn = async user => {
+  const verifier = randomBytes(32).toString('base64url'), back = `${UI}/callback`
+  const at = await fetch(`http://127.0.0.1:8090/authorize?user=${user}&redirect_uri=${encodeURIComponent(back)}&code_challenge=${createHash('sha256').update(verifier).digest('base64url')}&state=s&nonce=n`, { redirect: 'manual' })
+  const code = new URL(at.headers.get('location')).searchParams.get('code')
+  return (await (await fetch('http://127.0.0.1:8090/token', { method: 'POST', body: new URLSearchParams({ code, redirect_uri: back, code_verifier: verifier }) })).json()).access_token
+}
+const tokens = { alice: await signIn('alice'), bob: await signIn('bob') }
+const post = (user, path, body, signal) => fetch(`http://127.0.0.1:8080${path}`, { method: 'POST', signal, headers: { Authorization: `Bearer ${tokens[user]}`, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }).then(r => r.status, () => 'gone')
+const copy = name => { const value = kube('get', 'secret', `sessionenv-${ID}`).data?.[name]; return value && sha(Buffer.from(value, 'base64')) }
+const recordOf = id => api('alice', 'GET', `/api/secret-requests/history?sessionId=${ID}`).json.find(r => r.id === id)
+const tally = {}
+for (let round = 0; round < 12; round++) {
+  const name = `RACE${round}_${run}`, kind = ['two answers', 'answer and refusal', 'broken connection'][round % 3]
+  const asked = ask({ name, delivery: 'env' })
+  let row
+  while (!(row = open('alice').json.find(r => r.name === name))) await new Promise(resolve => setTimeout(resolve, 200))
+  const mineIs = user => ({ secret: { name, delivery: 'env', value: `${marker}-${round}-${user}` } }), provide = `/api/secret-requests/${row.id}/provide`
+  let statuses
+  if (kind === 'two answers') statuses = await Promise.all([post('bob', provide, mineIs('bob')), post('alice', provide, mineIs('alice'))])
+  else if (kind === 'answer and refusal') statuses = await Promise.all([post('bob', provide, mineIs('bob')), new Promise(resolve => setTimeout(resolve, round * 3)).then(() => post('alice', `/api/secret-requests/${row.id}/refuse`))])
+  else {
+    const gone = new AbortController()
+    setTimeout(() => gone.abort(), round - 2)
+    statuses = [await post('bob', provide, mineIs('bob'), gone.signal)]
+    await new Promise(resolve => setTimeout(resolve, 2500))
+    if (recordOf(row.id).status === 'pending') statuses.push(await post('alice', `/api/secret-requests/${row.id}/refuse`))
+  }
+  const answer = await asked, end = recordOf(row.id), held = copy(name), kept = api('alice', 'GET', '/api/secrets').json.filter(s => s.name === name)
+  const consistent = end.status === 'provided'
+    ? answer.status === 'provided' && kept.length === 1 && held === sha(`${marker}-${round}-${end.answeredBy}`) && stored(kept[0].id) === held && Boolean(kept[0].description?.startsWith('Entered by bob')) === (end.answeredBy === 'bob')
+    : end.status === 'refused' && answer.status === 'not provided' && kept.length === 0 && !held
+  const winners = statuses.filter(s => s === 200 || s === 204).length
+  check(consistent && (kind === 'broken connection' || winners === 1), `${kind}: ${end.status} by ${end.answeredBy}; copy, store, record and the agent agree ${JSON.stringify(statuses)}`)
+  tally[`${kind}: ${end.status}`] = (tally[`${kind}: ${end.status}`] || 0) + 1
+}
+console.log('     ', JSON.stringify(tally))
+check(waiting('alice') === false, 'and the session does not wait any more')
 const third = ask({ name: `LAST_${run}`, delivery: 'env', waitMinutes: 0.3 })
 await new Promise(resolve => setTimeout(resolve, 1500))
 const last = open('alice').json[0].id

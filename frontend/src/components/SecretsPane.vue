@@ -125,7 +125,8 @@ async function loadRequests() {
 function openFor(base) {
   const delivery = base.delivery === 'file' ? 'file' : 'env'
   const known = secrets.value.filter(s => s.name === String(base.name || '') && s.delivery === delivery)
-  open(known.length === 1 ? { ...known[0], description: base.description || known[0].description } : base)
+  // Its own description stays: that is where a secret somebody else entered says so (#827).
+  open(known.length === 1 ? known[0] : base)
 }
 
 function answer(request) {
@@ -326,6 +327,9 @@ watch(() => props.prefill, prefill => { if (prefill) open(prefill) })
       <div v-if="draft" class="form" data-secret-form>
         <p v-if="answering" class="answering" data-secret-answering>For “{{ answering.sessionTitle || answering.sessionId }}”,
           which asked for it<template v-if="answering.purpose">: {{ answering.purpose }}</template>. Saving gives it to that session only.</p>
+        <p v-if="answering && editing" class="answering" data-secret-replaces>Already stored: {{ draft.description || 'no description' }}. Without a new value the session
+          gets it as it is; a new value replaces it wherever it is used.
+          <button type="button" data-secret-separate @click="open({ name: answering.name, delivery: answering.delivery, description: answering.purpose })">Store a separate secret instead</button></p>
         <div class="grid">
           <div class="field">
             <label for="secret-name">Name</label>

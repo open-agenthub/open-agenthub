@@ -50,7 +50,7 @@ async function open(width, theme, user = 'alice', height) {
 }
 const card = name => `[data-secret-request]:has(code:text-is("${name}"))`
 const measure = page => page.evaluate(() => {
-  const box = document.querySelector('[data-secret-card]'), inside = [...box.querySelectorAll('button, input, textarea, a')].filter(e => e.getClientRects().length)
+  const box = document.querySelector('[data-secret-card]'), inside = [...box.querySelectorAll('button, input, textarea, select, summary, a')].filter(e => e.getClientRects().length)
   return { sideways: document.scrollingElement.scrollWidth > innerWidth, wide: inside.filter(e => e.getBoundingClientRect().right > innerWidth).length,
     low: inside.filter(e => e.getBoundingClientRect().height < 43.5).map(e => e.textContent.trim() || e.tagName), font: Math.min(...[...box.querySelectorAll('input:not([type=file]), textarea')].map(e => parseFloat(getComputedStyle(e).fontSize))) }
 })
@@ -80,6 +80,49 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [
     await page.screenshot({ path: `${OUT}/keyboard-${width}-${theme}.png` })
   }
   await context.close()
+}
+
+// 1b. The states that need the most room, with the keyboard up: the buttons stay in sight and in reach
+// while the rest scrolls. Hit-tested at the corners, since a button can be cut on either axis.
+const reached = (page, selector) => page.locator(selector).first().evaluate(e => {
+  const r = e.getBoundingClientRect()
+  return [[.5, .5], [.08, .15], [.92, .15], [.08, .85], [.92, .85]].every(([x, y]) => { const hit = document.elementFromPoint(r.left + r.width * x, r.top + r.height * y); return hit === e || e.contains(hit) })
+})
+{
+  const LONG = `${PURPOSE} `.repeat(6).trim(), STORED = `KEPT_${run}`, KEY = `keys-${run.toLowerCase()}.pem`
+  for (const description of ['For the nightly export', 'Entered by bob — for the price table, with write access to everything in the shared warehouse account'])
+    api('alice', 'POST', '/api/secrets', { name: STORED, delivery: 'env', value: `${marker}-${description.length}`, description })
+  for (const [state, name, delivery] of [['stored', STORED, 'env'], ['file', KEY, 'file'], ['error', KEY, 'file']]) {
+    const asked = ask({ name, delivery, purpose: LONG })
+    for (const [width, theme] of [[390, 'light'], [390, 'dark'], [320, 'light']]) {
+      const { page, context } = await open(width, theme), field = `${card(name)} [data-secret-request-value]`
+      await page.waitForSelector(state === 'stored' ? `${card(name)} [data-secret-request-replace]` : field)
+      const m = await measure(page)
+      check(!m.sideways && !m.wide && !m.low.length && m.font >= 16, `${state} ${width} ${theme}: nothing cut, touch sizes ${JSON.stringify(m)}`)
+      await page.setViewportSize({ width, height: 480 })
+      await page.locator(field).tap()
+      await page.evaluate(() => document.documentElement.setAttribute('data-keyboard-open', ''))
+      await page.locator(field).fill(delivery === 'file' ? 'a line\n'.repeat(12) : 'not sent')
+      if (state === 'error') {
+        await page.route('**/provide', route => route.fulfill({ status: 502, body: 'bad gateway' }))
+        await page.locator(`${card(name)} [data-secret-request-save]`).tap()
+        await page.waitForSelector('[data-secret-request-error]')
+        check(await page.locator(field).inputValue() !== '' && await reached(page, '[data-secret-request-error]'), `${state} ${width} ${theme}: the reason is in sight and the entry kept`)
+      }
+      await page.locator(field).focus()
+      await page.waitForTimeout(300)
+      for (const [what, selector] of [['field', '[data-secret-request-value]'], ['send button', '[data-secret-request-save]'], ['refuse button', '[data-secret-request-refuse]']])
+        check(what === 'field' ? await page.locator(field).evaluate(e => { const r = e.getBoundingClientRect(), hit = document.elementFromPoint(r.left + 20, r.top + 20); return hit === e }) : await reached(page, `${card(name)} ${selector}`), `${state} ${width} ${theme}: ${what} in reach with the keyboard open`)
+      await page.screenshot({ path: `${OUT}/${state}-keyboard-${width}-${theme}.png` })
+      // Scrolled to the top, where the long purpose is.
+      await page.locator('[data-secret-card]').evaluate(e => { e.scrollTop = 0 })
+      check(await reached(page, `${card(name)} [data-secret-request-save]`), `${state} ${width} ${theme}: also when scrolled to the top`)
+      await context.close()
+    }
+    const row = JSON.parse(api('alice', 'GET', `/api/secret-requests?sessionId=${ID}`).text).find(r => r.name === name)
+    api('alice', 'POST', `/api/secret-requests/${row.id}/refuse`)
+    await asked
+  }
 }
 
 // 2. A variable, answered with the keyboard alone.

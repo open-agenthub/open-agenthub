@@ -259,6 +259,24 @@ and removed again if the grant is refused. An existing one is granted first and 
 the new name or value, so a refusal changes nothing that other sessions receive. Answering with
 `secretId` alone, for a secret stored before, still works.
 
+**A request is claimed before anything is written (#827).** The value used to be stored and delivered
+first and the request closed last. In between somebody could refuse it, or the agent give up, while the
+value was already in the session; a connection that broke there left it delivered with the request open.
+Now `SecretRequestAnswers` first moves the request from `pending` to `providing`, in one `UPDATE` that
+holds across replicas. Of several answers, refusals and an expiry exactly one gets it.
+- While an answer is being delivered, another one or a refusal gets `409 request_busy`, afterwards
+  `409 request_closed` with who answered. Both are shown; the page keeps what was typed while it is busy.
+  Everywhere else the request still counts as open.
+- The writes do not end with the caller's connection. They have a limit of their own (60 s).
+- If one fails, what the answer wrote is taken back: a new secret is deleted, a grant and a widened ceiling
+  are withdrawn, the session's copies are rewritten. Only then is the request open again. What to take back is
+  written with the claim, so another replica can do it for a hub that died: `SecretRequestRecoveryService`
+  takes over claims older than three minutes.
+- An agent that gives up waits up to 20 s for an answer in progress. After that the answer no longer stands
+  and is taken back. A stored secret that was given a new value on the way keeps it, and the page says so.
+- *Rejected: a transaction around it.* The value goes into Kubernetes secrets, which no database
+  transaction can undo.
+
 **Who can widen a ceiling.** Only this call does, and only for the requesting session, with a
 non-inheritable grant. Checked against the real backend in API-key mode
 (`tests/SecretRequestProof/repro.mjs`, 20 checks):
@@ -278,6 +296,11 @@ non-inheritable grant. Checked against the real backend in API-key mode
 
 - *Rejected: the backend handing the value to the tool.* It would put the value into the MCP
   result and from there into the transcript, the one place the whole flow exists to avoid.
+- **A stored secret is replaced only by a choice that names it (#827).** The card lists the secrets stored under
+  the requested name with their description and date. A typed value becomes a new secret unless the owner
+  picks one of them under "Save the new value as". *Rejected: replacing the only namesake.* The list
+  can arrive after the owner has started typing, the name can belong to something else, and the new value
+  would have gone to every session that uses it. Settings, which opens the stored one, says what it would replace.
 - *Rejected: a value field in the chat relay.* The relays post into channels that outlive the
   session and are read by others; they carry the link, nothing else.
 - **Answered in the conversation (#827).** The session shows the request as a card with its own field
@@ -303,12 +326,14 @@ non-inheritable grant. Checked against the real backend in API-key mode
     "Entered by bob" in the owner's Settings, also after the session and its requests are deleted.
   - **The owner is told in the web app**, in the session and next to the secret, not by a chat message.
     *Rejected: a message.* The request was announced already, and nothing is left for the owner to do.
-  - **If two answer at once, the first wins.** A collaborator's late value is deleted from the owner's
-    store again; the owner's own stays, as before.
+    Answers by others, refusals too, stand below the card with who and when until this person closes them,
+    also when they came while the page was closed. The browser keeps only the time up to which they were seen.
+  - **If two answer at once, the first wins,** and the other one's value is never written.
   - `tests/UiRedesignProof/secret-shared.mjs` proves it with three signed-in people.
 - **The session keeps saying "Your turn" while a request is open.** Opening a session clears its waiting
   mark, because a question counts as seen then. A request does not: the agent stays in its call, and the
-  lists showed it as running.
+  lists showed it as running. A new turn, an answer and an expiry follow the same rule, and an open decision
+  counts too (`SessionQuestionFlag`).
 - *Rejected: writing the value into the message field behind a mask.* The composer saves its draft in
   the browser and sends what it holds to the agent, the two places the value must not reach.
 - *Rejected: growing the project's selection on a grant.* See above; the owner can still add the

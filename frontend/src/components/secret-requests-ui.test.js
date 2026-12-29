@@ -327,6 +327,20 @@ describe('answering in Settings → Secrets', () => {
     expect(mocks.api.provideSecretRequest).toHaveBeenCalledWith('r1', expect.objectContaining({ id: 'old', name: 'SENTRY_DSN', value: null }))
   })
 
+  it('says what a new value would replace, keeps its description, and offers a separate secret', async () => {
+    mocks.api.listSecrets.mockResolvedValue([{ id: 'old', name: 'SENTRY_DSN', delivery: 'env', description: 'Entered by bob' }])
+    const wrapper = mount(SecretsPane)
+    await flushPromises()
+    await wrapper.get('[data-secret-request-answer]').trigger('click')
+    expect(wrapper.get('[data-secret-replaces]').text()).toContain('Already stored: Entered by bob.')
+    expect(wrapper.get('[data-secret-description]').element.value).toBe('Entered by bob')
+    await wrapper.get('[data-secret-separate]').trigger('click')
+    await wrapper.get('[data-secret-value]').setValue('mine')
+    await wrapper.get('[data-secret-save]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.provideSecretRequest).toHaveBeenCalledWith('r1', expect.objectContaining({ id: undefined, value: 'mine', description: 'error reporting' }))
+  })
+
   it('says so when the link points at a request that is already closed', async () => {
     window.history.replaceState(null, '', '/settings/secrets?request=r9')
     mocks.api.listSecretRequests.mockResolvedValue([])
