@@ -221,6 +221,23 @@ describe('session bar (#551)', () => {
     }
   })
 
+  it('closes the open pane with its own button, every pane alike (#826)', async () => {
+    wrapper = mountTerminal({ session: session({ repos: [{ url: 'https://example.com/acme/billing.git' }], browser: { phase: 'Running' } }) })
+    await flushPromises()
+    const open = () => wrapper.get('nav.tabs button[aria-pressed="true"]').attributes('data-view')
+    // A running browser is open already.
+    await wrapper.get('nav.tabs [data-view="chat"]').trigger('click')
+    for (const name of ['browser', 'files', 'changes', 'terminal']) {
+      const button = wrapper.get(`nav.tabs [data-view="${name}"]`)
+      await button.trigger('click'); await flushPromises()
+      expect(open()).toBe(name)
+      await button.trigger('click'); await flushPromises()
+      expect(open()).toBe('chat')
+    }
+    await wrapper.get('nav.tabs [data-view="chat"]').trigger('click'); await flushPromises()
+    expect(open()).toBe('chat')
+  })
+
   it('opens the shell on demand in the terminal pane and keeps it', async () => {
     wrapper = mountTerminal()
     await flushPromises()

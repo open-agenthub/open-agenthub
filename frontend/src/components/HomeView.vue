@@ -6,7 +6,7 @@ import SessionSearch from './SessionSearch.vue'
 import SessionMark from './SessionMark.vue'
 import { blockingItems, inboxHeadline, inboxSections } from '../lib/inbox.js'
 import { age } from '../lib/needs-you.js'
-import { sessionStatus } from '../lib/status.js'
+import { sessionStatus, statusWithAgent } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { groupLabel } from '../lib/groups.js'
 
@@ -29,7 +29,7 @@ function where(s) {
   return [projectName.value[s.projectId], s.description].filter(Boolean).join(' · ')
 }
 function sharedLine(s) {
-  return [sessionStatus(s), s.accessRole, `shared by ${s.sharedBy}`, s.sharedViaProject ? `via project ${s.sharedViaProject}` : s.sharedViaGroup && `via group ${groupLabel(s.sharedViaGroup)}`].filter(Boolean).join(' · ')
+  return [statusWithAgent(s), s.accessRole, `shared by ${s.sharedBy}`, s.sharedViaProject ? `via project ${s.sharedViaProject}` : s.sharedViaGroup && `via group ${groupLabel(s.sharedViaGroup)}`].filter(Boolean).join(' · ')
 }
 // "Running" covers a session idle at its prompt, and the time is when somebody last used it (an
 // unattended run: when it started). Neither is agent activity, so neither is called that.
@@ -99,7 +99,7 @@ function removeOld() {
         <h3>Running or starting</h3>
         <button v-for="s in shown('running', sections.running)" :key="s.id" type="button" class="line pick" :data-home-session="s.id" @click="$emit('select', s.id)">
           <SessionMark :session="s" />
-          <span class="text"><span class="name">{{ s.title }}</span><span class="sub">{{ [sessionStatus(s), where(s)].filter(Boolean).join(' · ') }}</span></span>
+          <span class="text"><span class="name">{{ s.title }}</span><span class="sub">{{ [statusWithAgent(s), where(s)].filter(Boolean).join(' · ') }}</span></span>
           <span v-if="since(s)" class="when">{{ since(s) }}</span>
         </button>
         <p v-if="!sections.running.length" class="none">{{ asking || sections.yourTurn.length ? 'No other session of yours is running or starting.' : 'None of your sessions is running or starting.' }}</p>

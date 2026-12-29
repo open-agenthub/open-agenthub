@@ -1,6 +1,6 @@
 <script setup>
-// The person's own corner of the shell (#783): profile, usage, the guide, signing out and the
-// version. They stood as separate rows in the sidebar, above the sessions a person opens it for.
+// The person's own corner of the shell (#783): profile, signing out and the version. They stood as separate rows in the sidebar, above the sessions a person opens it for.
+// Getting started and Usage & cost are rows of the navigation: the owner missed both here (#826).
 import NavIcon from './NavIcon.vue'
 import SessionMenu from './workspace/SessionMenu.vue'
 import { auth, config } from '../api.js'
@@ -9,17 +9,14 @@ import { initials } from '../lib/text.js'
 
 defineProps({
   // On the collapsed rail only the initials fit.
-  compact: { type: Boolean, default: false },
-  page: { type: String, default: '' }
+  compact: { type: Boolean, default: false }
 })
-defineEmits(['profile', 'usage', 'guide'])
+defineEmits(['profile'])
 </script>
 <template>
   <SessionMenu class="account" :class="{ compact }" placement="up-start" :label="`Account — ${auth.user}`" data-account-menu>
-    <template #trigger><span class="avatar" aria-hidden="true">{{ initials(auth.user) }}</span><span v-if="!compact" class="name">{{ auth.user }}<small>Profile, usage &amp; cost</small></span><NavIcon v-if="!compact" class="chevron" name="up" /></template>
+    <template #trigger><span class="avatar" aria-hidden="true">{{ initials(auth.user) }}</span><span v-if="!compact" class="name">{{ auth.user }}<small>Your account</small></span><NavIcon v-if="!compact" class="chevron" name="up" /></template>
     <button type="button" class="item" data-menu-closes data-open-profile @click="$emit('profile')">Profile</button>
-    <button type="button" class="item" :class="{ on: page === 'usage' }" data-menu-closes data-nav-usage @click="$emit('usage')">Usage &amp; cost</button>
-    <button type="button" class="item" :class="{ on: page === 'guide' }" data-menu-closes data-nav-guide @click="$emit('guide')">Getting started</button>
     <button v-if="auth.enabled" type="button" class="item" data-menu-closes data-sign-out @click="auth.logout()">Sign out</button>
     <div class="version" data-app-version>Open AgentHub {{ versionLabel(config.version) }} · <a :href="config.repoUrl || REPO_URL" target="_blank" rel="noopener" data-repo-link>GitHub ↗</a></div>
   </SessionMenu>
@@ -37,7 +34,6 @@ defineEmits(['profile', 'usage', 'guide'])
 .name small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }
 .item { min-height: 36px; padding: 6px 12px; border: 0; background: none; color: var(--text); font-size: 14px; font-weight: 500; text-align: left; }
 .item:is(:hover, :focus-visible) { background: var(--panel-2); }
-.item.on { background: var(--soft); }
 .version { padding: 8px 12px 6px; margin-top: 4px; border-top: 1px solid var(--border); color: var(--faint); font-size: 12px; white-space: nowrap; }
 .version a { display: inline-block; padding-block: 5px; }
 @media (pointer: coarse), (max-width: 760px) { .item, .version a { min-height: 44px; } .version a { display: inline-flex; align-items: center; } }

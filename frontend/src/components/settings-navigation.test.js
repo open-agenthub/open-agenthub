@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../api.js', () => ({ api: mocks.api, auth: mocks.auth, config: mocks.config }))
 
 const stubs = {
+  ConnectionsView: { emits: ['open'], template: '<button data-pane="connections" @click="$emit(\'open\', \'mcp\')" />' },
   AccountDialog: { template: '<div data-pane="account" />' },
   CredentialsDialog: { template: '<div data-pane="credentials" />' },
   SettingsDialog: { props: ['section'], template: '<div :data-pane="section" />' },
@@ -43,6 +44,26 @@ describe('settings tab navigation', () => {
     await wrapper.get('[data-settings-tab="skills"]').trigger('click')
     expect(wrapper.emitted('navigate')).toEqual([['skills']])
     expect(paneOf(wrapper)).toBe('skills')
+  })
+
+  it('opens a pane from Connections under its own address (#826)', async () => {
+    const wrapper = mountView({ initialTab: 'connections' })
+    await wrapper.get('[data-pane="connections"]').trigger('click')
+    expect(paneOf(wrapper)).toBe('mcp')
+    expect(wrapper.emitted('navigate')).toEqual([['mcp']])
+  })
+
+  it('offers the same pages in the phone picker, the admin ones to admins only', async () => {
+    const wrapper = mountView({ initialTab: 'mcp' })
+    const options = () => wrapper.findAll('[data-settings-select] option').map(o => o.element.value)
+    const tabs = () => wrapper.findAll('[data-settings-tab]').map(b => b.attributes('data-settings-tab'))
+    expect(options()).toEqual(tabs())
+    expect(wrapper.get('[data-settings-select]').element.value).toBe('mcp')
+    await wrapper.get('[data-settings-select]').setValue('skills')
+    expect([paneOf(wrapper), wrapper.emitted('navigate').at(-1)]).toEqual(['skills', ['skills']])
+    await wrapper.setProps({ isAdmin: true })
+    expect(options()).toContain('users')
+    expect(options()).toEqual(tabs())
   })
 
   it('falls back to the default tab for an admin tab without admin rights, silently', () => {
