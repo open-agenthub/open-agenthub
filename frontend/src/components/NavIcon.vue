@@ -8,6 +8,7 @@ const PATHS = {
   inbox: 'M2.5 10.5 4.5 3.5h9l2 7v4h-13zM2.5 10.5h4l1 2h3l1-2h4',
   sessions: 'M3 4.5h12M3 9h12M3 13.5h8',
   routines: 'M9 5v4l2.5 2M15.5 9a6.5 6.5 0 1 1-2-4.7M15.5 2.5v3h-3',
+  guide: 'M9 15.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13M7 7.200a2 2 0 1 1 2.900 1.800c-.6.3-.9.7-.9 1.200M9 12.600v.01',
   usage: 'M3 15.5h12M4.5 12.5V9M9 12.5V3M13.5 12.5V6',
   settings: 'M2 5.5h7.5M13.5 5.5H16M2 12.5h2.5M8.5 12.5H16M11.5 7.3a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6M6.5 14.3a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6',
   collapse: 'M11 4 6 9l5 5',
@@ -22,7 +23,8 @@ const PATHS = {
   terminal: 'm3 5 4 4-4 4M9 13h6',
   pause: 'M6 4v10M12 4v10',
   play: 'M6 3.500v11l8-5.500z',
-  share: 'M9 11V2.500M5.500 5.500 9 2l3.500 3.500M5 8H3.500v7.500h11V8H13'
+  // The arrow the sidebar's rows use. One leaving a box upwards read as "upload" (#826).
+  share: 'M4.5 13.5 13 5M6.500 5H13v6.500'
 }
 </script>
 <template>
