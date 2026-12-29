@@ -82,6 +82,19 @@ public class ApplySessionResourcesTests
         Assert.Equal("8Gi", rig.Record.MemoryLimit);
     }
 
+    [Theory, MemberData(nameof(SessionStartupFailureTests.Quoted), MemberType = typeof(SessionStartupFailureTests))]
+    public async Task ARefusalIsAnsweredInFixedWords(string answer)
+    {
+        await using var rig = await Rig.Start();
+        rig.DryRunRefusal = (HttpStatusCode.UnprocessableEntity, answer);
+        await rig.Http.PatchAsJsonAsync("/api/sessions/session", new { memoryLimit = "8Gi" });
+        var refused = await rig.Http.PostAsync("/api/sessions/session/apply-resources", null);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        var text = await refused.Content.ReadAsStringAsync();
+        Assert.Contains("keeps running unchanged", text);
+        Assert.DoesNotContain("synthetic", text);
+    }
+
     [Fact]
     public async Task QuotaRefusalSaysTheRunningPodStillCounts()
     {

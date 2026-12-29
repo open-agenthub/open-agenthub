@@ -74,7 +74,7 @@ public sealed class PostgresSessionInterruptionStore(IConfiguration configuratio
                 DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc),
                 reader.IsDBNull(4) ? null : DateTime.SpecifyKind(reader.GetDateTime(4), DateTimeKind.Utc),
                 reader.IsDBNull(5) ? null : DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc),
-                reader.IsDBNull(6) ? null : reader.GetString(6));
+                reader.IsDBNull(6) ? null : AgentHub.Api.Services.SessionStartupFailure.Stored(reader.GetString(6)));
             result[row.SessionId] = row;
         }
         return result;

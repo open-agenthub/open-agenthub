@@ -126,12 +126,81 @@ public class SessionStartupFailureTests
         Assert.Contains("Free resources", failure.Message);
     }
 
+    // What a policy could quote from the pod: the task, the callback token and an upload url, as
+    // JSON pairs, bare, and without a Status document around them.
+    private const string Task = "synthetic-task-text", Token = "0123456789abcdefsyntheticcallback", Upload = "https://s3.example.com/state?X-Amz-Signature=syntheticsignature";
+    public static TheoryData<string> Quoted => new()
+    {
+        $$"""{"kind":"Status","message":"denied: [{"name":"AGENTHUB_PROMPT","value":"{{Task}}"},{"name":"AGENTHUB_CALLBACK_TOKEN","value":"{{Token}}"},{"name":"URL","value":"{{Upload}}"}]","code":422}""",
+        $"{Token} {Task} {Upload}",
+        $"exceeded quota: x, requested: limits.cpu=2 {Task} {Token} {Upload}",
+        $"maximum memory usage per Container is {Token}, {Task} {Upload}",
+        $"violates PodSecurity \"restricted:latest\": runAsNonRoot != true ({Task} {Token} {Upload})",
+        $"admission webhook \"{Token}\" denied the request: {Task} {Upload}",
+    };
+
+    private static void AssertFixedText(string? text)
+    {
+        foreach (var part in new[] { Task, Token, Upload, "syntheticsignature", "s3.example.com" }) Assert.DoesNotContain(part, text);
+    }
+
+    [Theory, MemberData(nameof(Quoted))]
+    public void RefusalsAreDescribedInFixedWords(string answer)
+    {
+        AssertFixedText(KubernetesRefusal.Describe(answer, 422));
+        var stored = SessionStartupFailure.Admission(answer, 422).Message;
+        AssertFixedText(stored);
+        // Today's wording is final: reading it back changes nothing.
+        Assert.Equal(stored, SessionStartupFailure.Stored(stored));
+        AssertFixedText(SessionStartupFailure.Stored($"Scheduling: {answer}"));
+        AssertFixedText(SessionStartupFailure.Stored($"Quota: {answer}. Free resources or ask an administrator to increase the quota."));
+        AssertFixedText(SessionStartupFailure.Stored($"Operation returned an invalid status code 'Forbidden', response body {answer}"));
+    }
+
+    [Theory]
+    [InlineData("exceeded quota: sessions, requested: limits.memory=8Gi, used: limits.memory=4Gi", "resource quota exceeded (limits.memory) (HTTP 403). Free resources or ask an administrator to increase the quota.")]
+    [InlineData("is forbidden: maximum cpu usage per Container is 2, but limit is 4", "maximum cpu usage per Container is 2 in this namespace (HTTP 403). Choose values within it or ask an administrator.")]
+    [InlineData("violates PodSecurity \"restricted:latest\": allowPrivilegeEscalation != false, runAsNonRoot != true", "the namespace's pod security level does not allow it (allowPrivilegeEscalation, runAsNonRoot) (HTTP 403).")]
+    public void RefusalsKeepWhatTheOwnerCanActOn(string answer, string expected) =>
+        Assert.Equal(expected, KubernetesRefusal.Describe(answer, 403));
+
+    [Theory]
+    [InlineData("Scheduling: 0/3 nodes are available: 3 Insufficient cpu. Check available cluster capacity and scheduling constraints.")]
+    [InlineData("clone: Could not clone repository https://git.example.com/a/b.git (branch default)")]
+    [InlineData(null)]
+    public void OtherStoredReasonsStayAsTheyAre(string? reason) => Assert.Equal(reason, SessionStartupFailure.Stored(reason));
+
+    [PostgreSqlFact]
+    public async Task EarlierReasonsAreReadInTodaysWording()
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        await database.Sessions.UpsertAsync(new AgentHub.Api.Persistence.SessionRecord { Id = "old", Owner = "alice", CallbackToken = "t" });
+        await using (var connection = new Npgsql.NpgsqlConnection(database.Configuration["ConnectionStrings:Postgres"]))
+        {
+            // Past the store, which would already redact it, as an earlier version left it.
+            await connection.OpenAsync();
+            await using var command = new Npgsql.NpgsqlCommand("UPDATE sessions SET failure_reason = @r WHERE id = 'old'", connection);
+            command.Parameters.AddWithValue("r", $"Scheduling: denied: {Task} {Token} {Upload}");
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+        foreach (var reason in new[] { (await database.Sessions.GetAsync("alice", "old"))!.FailureReason,
+                     (await database.Sessions.ListAsync("alice")).Single().FailureReason, (await database.Sessions.GetByIdAsync("old"))!.FailureReason })
+        {
+            Assert.StartsWith("The cluster refused the session's pod: ", reason);
+            AssertFixedText(reason);
+        }
+    }
+
     [Theory]
     [InlineData("null")]
     [InlineData("[]")]
     [InlineData("plain unknown refusal")]
-    public void AdmissionPassesThroughUnknownResponseShapes(string response)
-        => Assert.Contains(response, SessionStartupFailure.Admission(response).Message);
+    public void AdmissionDoesNotRepeatUnknownAnswers(string answer)
+    {
+        var message = SessionStartupFailure.Admission(answer, 403).Message;
+        Assert.DoesNotContain(answer, message);
+        Assert.Contains("HTTP 403", message);
+    }
 
     [PostgreSqlFact]
     public async Task FailureReasonSurvivesPersistenceAndTargetedUpdates()

@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using System.Text.Json;
 using AgentHub.Api.Models;
 using k8s.Models;
 
@@ -32,36 +31,34 @@ public sealed record SessionStartupFailure(string Step, string Message, bool Ter
         }
         var unscheduled = status.Conditions?.FirstOrDefault(c => c.Type == "PodScheduled" && c.Status == "False");
         if (unscheduled is not null)
-            return Failure("scheduling", $"Scheduling: {unscheduled.Message ?? unscheduled.Reason}. Check available cluster capacity and scheduling constraints.", false);
+            return Failure("scheduling", $"Scheduling: {unscheduled.Message ?? unscheduled.Reason}. {SchedulerAdvice}", false);
         if (status.Phase == "Failed")
             return Failure("agent start", $"Session failed: {status.Message ?? status.Reason ?? "The pod failed without a diagnostic."}", true);
         return null;
     }
 
-    public static SessionStartupFailure Admission(string message)
-    {
-        // API admission refusals arrive as a Status JSON document, not a human message.
-        // Exposing the whole response obscures the remedy and copies irrelevant fields.
-        try
-        {
-            using var status = JsonDocument.Parse(message);
-            if (status.RootElement.ValueKind == JsonValueKind.Object &&
-                status.RootElement.TryGetProperty("message", out var detail) && detail.ValueKind == JsonValueKind.String)
-                message = detail.GetString()!;
-        }
-        catch (JsonException)
-        {
-            return AdmissionText(message);
-        }
-        return AdmissionText(message);
-    }
+    private const string SchedulerAdvice = "Check available cluster capacity and scheduling constraints.";
 
-    private static SessionStartupFailure AdmissionText(string message)
+    /// <summary>The cluster refused to create the session's pod.</summary>
+    public static SessionStartupFailure Admission(string? answer, int? status = null)
+        => new(KubernetesRefusal.IsQuota(answer) ? "quota" : "scheduling",
+            $"The cluster refused the session's pod: {KubernetesRefusal.Describe(answer, status)}", true);
+
+    /// <summary>
+    /// A stored reason as it may be shown. Earlier versions stored a refusal with the API server's
+    /// own text behind "Quota: " or "Scheduling: ", and a failed restart with the client's error text;
+    /// those become today's wording. The scheduler's own verdict on a pod, which ends with our
+    /// advice, and every other reason stay as they are.
+    /// </summary>
+    public static string? Stored(string? reason)
     {
-        var quota = message.Contains("quota", StringComparison.OrdinalIgnoreCase);
-        return Failure(quota ? "quota" : "scheduling", quota
-            ? $"Quota: {message}. Free resources or ask an administrator to increase the quota."
-            : $"Scheduling: {message}", true);
+        if (string.IsNullOrEmpty(reason)) return reason;
+        if (reason.StartsWith("Quota: ", StringComparison.Ordinal)
+            || (reason.StartsWith("Scheduling: ", StringComparison.Ordinal) && !reason.EndsWith(SchedulerAdvice, StringComparison.Ordinal)))
+            return Admission(reason).Message;
+        const string client = "Operation returned an invalid status code";
+        var at = reason.IndexOf(client, StringComparison.Ordinal);
+        return at < 0 ? reason : reason[..at] + "The cluster refused the request: " + KubernetesRefusal.Describe(reason[at..]);
     }
 
     private static SessionStartupFailure Failure(string step, string message, bool terminal)

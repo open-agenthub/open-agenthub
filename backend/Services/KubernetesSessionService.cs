@@ -1904,38 +1904,22 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         try { await _k8s.CoreV1.CreateNamespacedPodAsync(probe, _opts.Namespace, dryRun: "All", cancellationToken: ct); }
         catch (k8s.Autorest.HttpOperationException ex) when ((int)ex.Response.StatusCode is 400 or 403 or 422)
         {
-            var message = KubernetesStatusMessage(ex);
+            var answer = ex.Response.Content;
             // A webhook that cannot run in a dry run fails every one; that says nothing about the
             // resources, and refusing on it would make the restart impossible on such a cluster.
-            if (message.Contains("does not support dry run", StringComparison.OrdinalIgnoreCase))
+            if (KubernetesRefusal.IsUnsupportedDryRun(answer))
             {
                 _log.LogInformation("Session {Id}: resource admission dry run unsupported by a webhook; restarting unchecked", record.Id);
                 return;
             }
             // The running pod still counts against the quota during the dry run, so a quota
             // refusal may be one the restart itself would not hit.
-            var quota = message.Contains("exceeded quota", StringComparison.OrdinalIgnoreCase)
+            var quota = KubernetesRefusal.IsQuota(answer)
                 ? " The running pod still counts against the namespace quota in this check; if the new values fit once it is gone, pause the session and resume it."
                 : "";
             throw new InvalidOperationException(
-                $"The cluster would not start this session with the new resources, so it keeps running unchanged: {message}.{quota}");
+                $"The cluster would not start this session with the new resources, so it keeps running unchanged: {KubernetesRefusal.Describe(ex)}{quota}");
         }
-    }
-
-    private static string KubernetesStatusMessage(k8s.Autorest.HttpOperationException ex)
-    {
-        var content = ex.Response.Content;
-        if (string.IsNullOrWhiteSpace(content)) return ex.Message;
-        try
-        {
-            using var status = JsonDocument.Parse(content);
-            if (status.RootElement.ValueKind == JsonValueKind.Object
-                && status.RootElement.TryGetProperty("message", out var detail) && detail.ValueKind == JsonValueKind.String)
-                return detail.GetString()!;
-            return content;
-        }
-        // Not a Status document (a proxy in front of the API server, say): its text is the message.
-        catch (JsonException) { return content; }
     }
 
     public async Task WaitForPodGoneAsync(string owner, string id, CancellationToken ct = default)
@@ -2791,7 +2775,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             }
             catch (k8s.Autorest.HttpOperationException ex) when ((int)ex.Response.StatusCode is 400 or 403 or 422)
             {
-                rec.FailureReason = SessionStartupFailure.Admission(ex.Response.Content ?? ex.Message).Message;
+                rec.FailureReason = SessionStartupFailure.Admission(ex.Response.Content, (int)ex.Response.StatusCode).Message;
                 rec.Status = SessionStatus.Failed;
                 await _store.SetFailureReasonAsync(rec.Id, rec.FailureReason, true, ct);
             }

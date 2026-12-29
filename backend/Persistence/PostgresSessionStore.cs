@@ -631,7 +631,7 @@ public sealed class PostgresSessionStore : ISessionStore
         GitPatIdsJson = r.IsDBNull(36) ? null : r.GetString(36),
         ResolvedCredentialId = r.IsDBNull(37) ? null : r.GetString(37),
         AccountFailover = r.IsDBNull(38) ? null : r.GetString(38),
-        FailureReason = r.IsDBNull(39) ? null : r.GetString(39),
+        FailureReason = r.IsDBNull(39) ? null : AgentHub.Api.Services.SessionStartupFailure.Stored(r.GetString(39)),
         SecretIdsJson = r.IsDBNull(40) ? null : r.GetString(40),
         AutoUpdateRuntimeImages = r.IsDBNull(41) ? null : r.GetBoolean(41),
         SecretGrantIdsJson = r.IsDBNull(42) ? null : r.GetString(42),

@@ -193,7 +193,16 @@ values would then sit in PID 1 just the same, with an extra copy step and no liv
 other call, the logger factory (`KubernetesFailureLogging`) does the same to any exception that is or
 contains a Kubernetes API failure, before a log provider sees it; stack traces stay. *Rejected: doing it at each
 catch*, which a new log line can forget. *Rejected: an exception handler in the request pipeline*, which
-does not see background services. Proof: `tests/SecretWriteFailureProof`.
+does not see background services.
+
+**A refused pod is explained in fixed words** (`KubernetesRefusal`): a session's start, the check before new
+resources apply, a helper container and a restart after an interruption. The answer decides the category
+(quota, LimitRange, pod security, webhook, policy, invalid specification); only resource and field names on a
+list and the LimitRange's value are taken from it. Reasons stored by earlier versions are read in the same
+wording. *Rejected: passing the message on with known patterns removed*, because a message can quote any part
+of the pod in any form. The cost is that a policy's own explanation is found at the policy, not in the web app.
+
+Proof for both: `tests/SecretWriteFailureProof`.
 
 Masking replaces a value, its JSON-escaped form and each line of a multi-line value with
 `[secret:NAME]`. Values shorter than eight characters are not masked: "1234" would be replaced in

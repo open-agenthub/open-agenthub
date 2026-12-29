@@ -22,7 +22,11 @@ execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days
 const pem = name => fs.readFileSync(path.join(WORK, name), 'utf8'), log = fs.openSync(logFile, 'w')
 const backend = spawn('dotnet', [BACKEND_DLL], { cwd: path.dirname(BACKEND_DLL), stdio: ['ignore', log, log], env: { ...process.env, HOME: home,
   ASPNETCORE_URLS: URL_, ASPNETCORE_ENVIRONMENT: 'Production', ConnectionStrings__Postgres: PG, AgentHub__Namespace: NS, AgentHub__CallbackBaseUrl: URL_,
-  Browser__Enabled: 'false', Auth__InsecureDevMode: 'true', DataProtection__CertificatePem: pem('dp.crt'), DataProtection__PrivateKeyPem: pem('dp.key') } })
+  Browser__Enabled: 'false', Auth__InsecureDevMode: 'true', DataProtection__CertificatePem: pem('dp.crt'), DataProtection__PrivateKeyPem: pem('dp.key'),
+  // Never contacted here; with it a pod's environment carries presigned upload urls.
+  S3__ServiceUrl: 'http://127.0.0.1:1', S3__Bucket: 'proof', S3__AccessKey: 'proof', S3__SecretKey: 'proof-secret',
+  SessionContainers__Enabled: 'true', SessionContainers__HubId: 'agenthub', SessionContainers__NamespacePrefix: NS + '-',
+  SessionContainers__ClusterRoleName: 'agenthub-session-containers' } })
 process.on('exit', () => backend.kill('SIGKILL'))
 for (let i = 0; !await fetch(URL_ + '/healthz').then(r => r.ok, () => false); i++) {
   if (i > 200 || backend.exitCode !== null) throw new Error('backend not up, see ' + logFile)
@@ -46,17 +50,17 @@ const session = await setup('POST', '/api/sessions', { mode: 'Interactive', agen
 const token = JSON.parse(kubectl(['get', 'pod', `session-${session.id}`, '-o', 'json'])).spec.containers[0].env.find(e => e.name === 'AGENTHUB_CALLBACK_TOKEN').value
 
 /** Refuses creating and replacing `resource` where `condition` holds, with a message made of `echo`. */
-async function refusing(group, resource, condition, echo, probe, run) {
+async function refusing(group, resource, condition, echo, probe, run, ns = NS) {
   kubectl(['apply', '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'List', items: [
     { apiVersion: 'admissionregistration.k8s.io/v1', kind: 'ValidatingAdmissionPolicy', metadata: { name: 'echo' }, spec: { failurePolicy: 'Fail',
       matchConstraints: { resourceRules: [{ apiGroups: [group], apiVersions: ['v1'], resources: [resource], operations: ['CREATE', 'UPDATE'] }] },
-      matchConditions: [{ name: 'which', expression: `object.metadata.namespace == '${NS}' && ${condition}` }],
-      validations: [{ expression: 'false', messageExpression: `'refused: ' + ${echo}` }] } },
+      matchConditions: [{ name: 'which', expression: `object.metadata.namespace == '${ns}' && ${condition}` }],
+      validations: [{ expression: 'false', messageExpression: `'refused: ' + ${echo}`, reason: 'Forbidden' }] } },
     { apiVersion: 'admissionregistration.k8s.io/v1', kind: 'ValidatingAdmissionPolicyBinding', metadata: { name: 'echo' }, spec: { policyName: 'echo', validationActions: ['Deny'] } }] }))
   try {
     for (let i = 0; ; i++) {
       let answer = ''
-      try { kubectl(['create', '--dry-run=server', '-f', '-'], JSON.stringify(probe)) } catch (e) { answer = String(e.stderr) }
+      try { kubectl(['-n', ns, 'create', '--dry-run=server', '-f', '-'], JSON.stringify(probe)) } catch (e) { answer = String(e.stderr) }
       if (answer.includes('refused: ')) break
       if (i > 40) throw new Error('the policy did not take effect: ' + answer)
       await sleep(250)
@@ -96,6 +100,39 @@ await refusing('', 'secrets', "object.metadata.name.startsWith('gitcreds-')", se
 await refusing('batch', 'cronjobs', 'true', "object.spec.jobTemplate.spec.template.spec.containers[0].env.map(e, has(e.value) ? e.value : '').join(',')",
   { apiVersion: 'batch/v1', kind: 'CronJob', metadata: { name: 'probe' }, spec: { schedule: '0 3 * * *', jobTemplate: { spec: { template: { spec: { restartPolicy: 'Never', containers: [{ name: 'a', image: 'x', env: [{ name: 'A', value: 'b' }] }] } } } } } },
   async () => { const prompt = value(); await refused('schedule', [prompt], () => create({ mode: 'Scheduled', schedule: '0 3 * * *', prompt })) })
+
+// Refusals of pods, which are explained to the person or agent that asked. The policy quotes the
+// whole environment: the task, the callback token and the upload urls.
+const podEcho = "object.spec.containers[0].env.map(e, '\"' + e.name + '\":\"' + (has(e.value) ? e.value : '') + '\"').join(',')"
+const podProbe = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'probe' }, spec: { containers: [{ name: 'a', image: 'x', env: [{ name: 'A', value: 'b' }],
+  securityContext: { allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 1000, capabilities: { drop: ['ALL'] }, seccompProfile: { type: 'RuntimeDefault' } } }] } }
+const podValues = id => JSON.parse(kubectl(['get', 'pod', `session-${id}`, '-o', 'json'])).spec.containers[0].env
+  .filter(e => /CALLBACK_TOKEN|URL|PROMPT/.test(e.name) && (e.value || '').length > 20 && !(e.value.startsWith('http') && !e.value.includes('?'))).map(e => e.value)
+check(podValues(session.id).some(v => v.includes('X-Amz-Signature')) && podValues(session.id).includes(token), 'the pod carries upload urls and the callback token')
+kubectl(['patch', 'pod', `session-${session.id}`, '--subresource=status', '--type=merge', '-p', JSON.stringify({ status: { phase: 'Running', podIP: '127.0.0.9' } })])
+await setup('PATCH', `/api/sessions/${session.id}`, { memoryLimit: '3Gi' })
+const clean = (text, sent) => !sent.flatMap(v => [v, ...forms(v)]).some(v => text.includes(v)) && !text.includes('X-Amz-') && !text.includes('refused: ')
+await refusing('', 'pods', 'true', podEcho, podProbe, async () => {
+  const prompt = value(), started = await create({ mode: 'Autonomous', prompt })
+  const id = JSON.parse(started.text).id
+  const one = await api('GET', `/api/sessions/${id}`), all = await api('GET', '/api/sessions')
+  const reason = JSON.parse(one.text).failureReason || ''
+  check(started.status === 200 && reason.startsWith("The cluster refused the session's pod: "), 'session pod: refused and explained', started.status + ' ' + reason)
+  // The owner's own task is a field of the session; what counts is the explanation.
+  check(clean(reason, [prompt]) && JSON.parse(all.text).every(s => clean(s.failureReason || '', [prompt, token])), 'session pod: reason in the session and the list')
+  const applied = await api('POST', `/api/sessions/${session.id}/apply-resources`)
+  check(applied.status === 409 && applied.text.includes('keeps running unchanged'), 'resource check: refused and explained', applied.status + ' ' + applied.text.slice(0, 200))
+  check(clean(applied.text, [token, ...podValues(session.id)]), 'resource check: answer')
+})
+const helperNs = `${NS}-${session.id}`, helper = (name, env) => api('POST', `/internal/sessions/${session.id}/containers`, { name, image: 'docker.io/library/x:1', env }, { 'X-Agent-Token': token })
+const first = await helper('first', { A: 'b' })
+check(first.status === 200, 'helper container: runs without the policy', first.status + ' ' + first.text.slice(0, 200))
+await refusing('', 'pods', 'true', podEcho, podProbe, async () => {
+  const secret = value(), answer = await helper('second', { PASSWORD: secret })
+  check(answer.status === 400 && answer.text.includes('the cluster refused the container'), 'helper container: refused and explained', answer.status + ' ' + answer.text.slice(0, 200))
+  check(clean(answer.text, [secret]), 'helper container: answer')
+}, helperNs)
+check(clean(fs.readFileSync(logFile, 'utf8').replace(/refused: /g, ''), [...values.slice(1), token]), 'the whole log')
 
 // What the support bundle would keep of this log.
 const kept = execFileSync('python3', ['-B', '-c', `import importlib.util, json, sys

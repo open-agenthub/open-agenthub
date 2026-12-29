@@ -151,7 +151,7 @@ The chart creates neither in the session namespace; an operator may. Both apply 
 rule above, and the API server enforces them, not the backend:
 
 - **LimitRange** `max` per container below a session's limit: the pod is refused. At create or
-  resume the session ends as Failed with the API server's message (docs/session-startup-failures.md);
+  resume the session ends as Failed with the kind of refusal (docs/session-startup-failures.md);
   through apply-resources the dry run refuses it first and the session keeps running. Keep
   `agent.cpuLimitCeiling`/`agent.memoryLimitCeiling` at or below the LimitRange's `max`, or owners
   are offered values the cluster refuses. A LimitRange `default` does not change the agent container,
