@@ -68,7 +68,7 @@ public class TerminalProxyActivityTests
         Assert.Equal("terminal ready", Encoding.UTF8.GetString(buffer, 0, ready.Count));
         if (subscribed)
         {
-            Assert.Equal("{\"type\":\"subscribe\",\"channel\":\"activity\"}", await received.Reader.ReadAsync(timeout.Token));
+            Assert.Equal("{\"type\":\"subscribe\",\"channel\":\"activity\",\"readonly\":true}", await received.Reader.ReadAsync(timeout.Token));
             var snapshot = await browser.ReceiveAsync(buffer, timeout.Token);
             Assert.Equal("activity snapshot", Encoding.UTF8.GetString(buffer, 0, snapshot.Count));
         }

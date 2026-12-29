@@ -282,3 +282,24 @@ test('the tool call behind an approval goes out while it waits, bounded and mask
   await post({ event: 'stop' });
   assert.equal(frames(socket).at(-1).approvals, undefined);
 });
+
+test('a read-only viewer gets no more of an approval than the terminal and conversation show (#835)', async () => {
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
+  const writer = new FakeSocket(), viewer = new FakeSocket();
+  h.runtime.webSocketServer.connect(writer, '/'); h.runtime.webSocketServer.connect(viewer, '/');
+  subscribe(writer); viewer.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', readonly: true }));
+  const post = body => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify(body), '127.0.0.1');
+  await turn(h, 'prompt');
+  await post({ event: 'approval', approval: { id: 'req-1', tool: 'Bash', detail: 'ls' } });
+  assert.equal(frames(writer).at(-1).approvals.length, 1);
+  assert.equal(frames(viewer).at(-1).approvals, undefined);
+  await post({ event: 'permission', approval: { tool: 'Bash', detail: 'x'.repeat(2000) } });
+  assert.equal(frames(viewer).at(-1).approval.detail.length, 2000);
+  await post({ event: 'permission', approval: { tool: 'Bash', detail: 'x'.repeat(2001) } });
+  assert.equal(frames(writer).at(-1).approval.detail.length, 2001);
+  assert.equal(frames(viewer).at(-1).approval, undefined);
+  assert.equal(frames(viewer).at(-1).reason, 'approval');
+  const late = new FakeSocket(); h.runtime.webSocketServer.connect(late, '/');
+  late.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', readonly: true }));
+  assert.equal(frames(late).at(-1).approval, undefined);
+});

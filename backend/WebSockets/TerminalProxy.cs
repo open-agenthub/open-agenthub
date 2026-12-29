@@ -130,7 +130,7 @@ public static class TerminalProxy
             // Subscribe on behalf of viewers without opening a browser-to-agent input channel.
             // The query opt-in keeps older terminals from rendering metadata as terminal output.
             if (!canWrite && upstreamPath == "/" && ctx.Request.Query["activity"] == "1")
-                await upstream.SendAsync(Encoding.UTF8.GetBytes("{\"type\":\"subscribe\",\"channel\":\"activity\"}"),
+                await upstream.SendAsync(Encoding.UTF8.GetBytes("{\"type\":\"subscribe\",\"channel\":\"activity\",\"readonly\":true}"),
                     WebSocketMessageType.Text, true, ctx.RequestAborted);
         }
         catch (Exception ex)

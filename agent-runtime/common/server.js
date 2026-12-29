@@ -76,6 +76,9 @@ const MAX_MOD_ACK_BYTES = 16 * 1024;
 const MAX_TURN_REPORT_BYTES = 256 * 1024;
 // Approvals waiting at once: parallel subagents each hold one, and every frame carries them all.
 const MAX_PENDING_APPROVALS = 8;
+// What the conversation shows of a tool call (NativeTranscript.MaxToolChars). A read-only viewer gets
+// no longer command than that: the terminal may show less, and they cannot scroll it.
+const READONLY_APPROVAL_CHARS = 2_000;
 // How long a restarted TUI gets to draw its prompt box before a message held back during the
 // restart is typed into it. Text written earlier lands in a terminal nothing reads yet.
 const RESTART_INPUT_DELAY_MS = 3_000;
@@ -521,6 +524,8 @@ function createCommonServer(options = {}) {
   // Activity is opt-in so older terminal viewers keep receiving only PTY bytes. Control frames
   // are never remembered: replaying an old working state would leave a finished turn spinning.
   const activityClients = new Set();
+  // Those the hub subscribed for somebody who may only watch (TerminalProxy).
+  const readonlyClients = new WeakSet();
   let activityTimer = null;
   // What a waiting turn waits for: 'approval' (a permission dialog) or 'answer' (a question), or
   // null while it works.
@@ -653,7 +658,7 @@ function createCommonServer(options = {}) {
     broadcast(line);
     try { term.write('\x03'); } catch {}
   }
-  function activityFrame() {
+  function activityFrame(readonly = false) {
     let state = 'idle';
     const source = nextTurn ? 'hooks' : 'output';
     if (!activityIdleOverride && nextTurn?.state === 'busy' && !activityWaitingFor && driver.failedTurnEnded) {
@@ -667,8 +672,9 @@ function createCommonServer(options = {}) {
     }
     if (state === 'waiting') reason = activityWaitingFor;
     const questions = reason === 'answer' && activityQuestions.length ? maskQuestions(activityQuestions, text => secretMask.mask(text)) : null;
-    const approval = reason === 'approval' && activityApproval ? maskApproval(activityApproval, text => secretMask.mask(text)) : null;
-    const approvals = state === 'working' || state === 'waiting' ? pendingApprovals.map(entry => maskApproval(entry, text => secretMask.mask(text))) : [];
+    const approval = reason === 'approval' && activityApproval && (!readonly || activityApproval.detail.length <= READONLY_APPROVAL_CHARS) ? maskApproval(activityApproval, text => secretMask.mask(text)) : null;
+    // Requests at the hub are the owner's to answer; a viewer is not told of them.
+    const approvals = !readonly && (state === 'working' || state === 'waiting') ? pendingApprovals.map(entry => maskApproval(entry, text => secretMask.mask(text))) : [];
     // Whether the CLI runs and takes input, apart from what its turn is doing. A hook-driven
     // state stays 'unknown' until the CLI's first hook, which an idle TUI never fires before a
     // person types; the Workspace waited for that and showed "Session starting" over a CLI that
@@ -691,7 +697,8 @@ function createCommonServer(options = {}) {
     const frame = activityFrame();
     if (frame === activityLastFrame) return;
     activityLastFrame = frame;
-    for (const socket of activityClients) safeSend(socket, frame);
+    const watched = activityFrame(true);
+    for (const socket of activityClients) safeSend(socket, readonlyClients.has(socket) ? watched : frame);
   }
 
   function broadcast(data) {
@@ -1657,11 +1664,12 @@ function createCommonServer(options = {}) {
       try { message = JSON.parse(raw.toString()); } catch { return; }
       if (message.type === 'subscribe' && message.channel === 'activity') {
         activityClients.add(socket);
+        if (message.readonly === true) readonlyClients.add(socket);
         if (activityTimer === null) {
           activityTimer = setIntervalImpl(publishActivity, 500);
           activityTimer?.unref?.();
         }
-        safeSend(socket, activityFrame());
+        safeSend(socket, activityFrame(readonlyClients.has(socket)));
         safeSend(socket, persistenceFrame());
         if (handoverProblem) safeSend(socket, handoverFrame());
         return;

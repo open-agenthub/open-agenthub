@@ -272,6 +272,14 @@ agent to the viewers. Rejected: storing the command in the hub's permission requ
 relays post that record, and tool input does not leave through a relay
 ([decision-requests.md](decision-requests.md)).
 
+Who sees these details: only people attached to the agent's terminal, because they travel on that
+same WebSocket. A Viewer or a share link opens it read-only and gets the terminal's output and
+scrollback there. The hub marks such a subscription as read-only, and the session agent then sends
+no more than those people can read anyway: no requests waiting at the hub, which are the owner's
+to answer, and a dialog's command only up to the 2,000 characters the conversation shows of a tool
+call. For a longer one they get the terminal's lines. A Collaborator and the owner, who can scroll the
+terminal, get up to 20,000 characters. Session secrets are masked in all of it.
+
 **Why the person was asked with auto-approve on (#835).** Claude Code printed "Open AgentHub
 [settings]": our own PreToolUse hook had answered "ask", and `[settings]` is the CLI's label for a
 hook registered in any settings file. The hook asked the hub once, for up to 5 seconds, and fell back to "ask"
