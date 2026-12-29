@@ -12,6 +12,8 @@ with the design. Generated images and JSON go to the session's Files, never into
 4. `panes.mjs` opens every pane of one session at 1440, 1024 and 390 px, measures the bar, and fails when
    opening a pane closes the live terminal connection. It needs a live agent
    (`tests/ComposerStopProof/live-agent.sh`).
+    `terminal-view.mjs` opens the terminal in the chat's place with a live agent: its area, the size of the agent's
+    PTY, the mark on Chat, the draft, the reading position and the focus.
 5. `shell.mjs` signs in and visits every shell view at 1440 and 390 px in light and dark. It
    reports sideways scrolling, targets under 24 px (mouse) or 44 px (touch), font errors and page
    errors.

@@ -3,6 +3,7 @@ import ComposerIconButton from './ComposerIconButton.vue'
 import ComposerSendButton from './ComposerSendButton.vue'
 import ComposerStopButton from './ComposerStopButton.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onShownAgain } from '../../lib/shown-again.js'
 import { api, getSharedTranscript, sharedTerminalUrl, terminalUrl } from '../../api.js'
 import { limitHandshake } from '../../lib/handshake.js'
 import { reconnectDelay, watchResume } from '../../lib/reconnect.js'
@@ -109,9 +110,11 @@ function feed(data) {
 // arriving in one frame cannot be mistaken for the reader having scrolled away.
 const STICK_THRESHOLD_PX = 48
 let stickToBottom = true
+let stopShownWatch
 function onScroll() {
   const el = scroller.value
-  if (!el) return
+  // Hidden, every number is 0 and reads as "at the end".
+  if (!el?.clientHeight) return
   stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_THRESHOLD_PX
   following.value = stickToBottom
 }
@@ -303,6 +306,7 @@ function clip(value) {
 
 onMounted(() => {
   stopResumeWatch = watchResume(onResume)
+  stopShownWatch = onShownAgain(scroller.value, () => { if (stickToBottom) scroller.value.scrollTop = scroller.value.scrollHeight })
   if (isLive.value) connect()
   else transcript()
 })
@@ -322,6 +326,7 @@ onBeforeUnmount(() => {
   sessionDrafts.set(props.session.id, text.value)
   disposed = true
   stopResumeWatch?.()
+  stopShownWatch?.()
   closeSocket()
   void attachmentQueue.cancelAll()
 })
