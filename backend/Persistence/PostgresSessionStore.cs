@@ -294,6 +294,7 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'Etc/UTC';
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
+        await StoredFailureReasons.RewriteSessionsAsync(_db, ct);
     }
 
     public async Task UpsertAsync(SessionRecord r, CancellationToken ct = default)

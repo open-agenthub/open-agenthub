@@ -199,7 +199,7 @@ does not see background services.
 resources apply, a helper container and a restart after an interruption. The answer decides the category
 (quota, LimitRange, pod security, webhook, policy, invalid specification); only resource and field names on a
 list and the LimitRange's value are taken from it. Reasons stored by earlier versions are read in the same
-wording. *Rejected: passing the message on with known patterns removed*, because a message can quote any part
+wording and rewritten at the next start (`StoredFailureReasons`). *Rejected: passing the message on with known patterns removed*, because a message can quote any part
 of the pod in any form. The cost is that a policy's own explanation is found at the policy, not in the web app.
 
 Proof for both: `tests/SecretWriteFailureProof`.

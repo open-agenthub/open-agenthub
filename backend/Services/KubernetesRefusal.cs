@@ -20,7 +20,28 @@ public static partial class KubernetesRefusal
         ["allowPrivilegeEscalation", "capabilities", "runAsNonRoot", "runAsUser", "seccompProfile", "privileged", "hostPath", "host namespaces", "hostPort"];
 
     public static bool IsQuota(string? answer) => Mentions(answer, "quota");
-    public static bool IsUnsupportedDryRun(string? answer) => Mentions(answer, "does not support dry run");
+
+    /// <summary>
+    /// The API server's own statement that a webhook cannot run in a dry run: 400 BadRequest with
+    /// exactly this message. A webhook's or policy's refusal has other words in front, so text it
+    /// quotes from the pod cannot pass for this.
+    /// </summary>
+    public static bool IsUnsupportedDryRun(HttpOperationException refusal)
+    {
+        if (refusal.Response is not { StatusCode: System.Net.HttpStatusCode.BadRequest, Content: { Length: > 0 } content }) return false;
+        try
+        {
+            var status = k8s.KubernetesJson.Deserialize<k8s.Models.V1Status>(content);
+            return status is { Reason: "BadRequest" } && UnsupportedDryRun().IsMatch(status.Message ?? "");
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    [GeneratedRegex(@"\Aadmission webhook ""[A-Za-z0-9.-]{1,253}"" does not support dry run\z")]
+    private static partial Regex UnsupportedDryRun();
 
     public static string Describe(HttpOperationException refusal) =>
         Describe(refusal.Response?.Content, refusal.Response is { } response ? (int)response.StatusCode : null);

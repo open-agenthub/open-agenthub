@@ -1907,7 +1907,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var answer = ex.Response.Content;
             // A webhook that cannot run in a dry run fails every one; that says nothing about the
             // resources, and refusing on it would make the restart impossible on such a cluster.
-            if (KubernetesRefusal.IsUnsupportedDryRun(answer))
+            if (KubernetesRefusal.IsUnsupportedDryRun(ex))
             {
                 _log.LogInformation("Session {Id}: resource admission dry run unsupported by a webhook; restarting unchecked", record.Id);
                 return;

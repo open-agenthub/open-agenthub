@@ -165,29 +165,73 @@ public class SessionStartupFailureTests
         Assert.Equal(expected, KubernetesRefusal.Describe(answer, 403));
 
     [Theory]
-    [InlineData("Scheduling: 0/3 nodes are available: 3 Insufficient cpu. Check available cluster capacity and scheduling constraints.")]
+    [InlineData("No node for the session yet: 0/3 nodes are available: 3 Insufficient cpu. Check available cluster capacity and scheduling constraints.")]
     [InlineData("clone: Could not clone repository https://git.example.com/a/b.git (branch default)")]
     [InlineData(null)]
     public void OtherStoredReasonsStayAsTheyAre(string? reason) => Assert.Equal(reason, SessionStartupFailure.Stored(reason));
 
     [PostgreSqlFact]
-    public async Task EarlierReasonsAreReadInTodaysWording()
+    public async Task EarlierReasonsAreReadAndRewrittenInTodaysWording()
     {
         await using var database = await PostgresSharingDatabase.CreateAsync();
-        await database.Sessions.UpsertAsync(new AgentHub.Api.Persistence.SessionRecord { Id = "old", Owner = "alice", CallbackToken = "t" });
-        await using (var connection = new Npgsql.NpgsqlConnection(database.Configuration["ConnectionStrings:Postgres"]))
+        var interruptions = new AgentHub.Api.Persistence.PostgresSessionInterruptionStore(database.Configuration);
+        await interruptions.InitializeAsync();
+        const string kept = "clone: Could not clone repository https://git.example.com/a/b.git (branch default)";
+        var rows = new Dictionary<string, string>
         {
-            // Past the store, which would already redact it, as an earlier version left it.
-            await connection.OpenAsync();
-            await using var command = new Npgsql.NpgsqlCommand("UPDATE sessions SET failure_reason = @r WHERE id = 'old'", connection);
-            command.Parameters.AddWithValue("r", $"Scheduling: denied: {Task} {Token} {Upload}");
-            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+            ["scheduling"] = $"Scheduling: denied: {Task} {Token} {Upload}",
+            // An answer can end the way the scheduler's verdict did.
+            ["suffix"] = $"Scheduling: {Task} {Token} {Upload}. Check available cluster capacity and scheduling constraints.",
+            ["scheduler"] = "Scheduling: 0/3 nodes are available: 3 Insufficient cpu. Check available cluster capacity and scheduling constraints.",
+            ["quota"] = $"Quota: exceeded quota: x {Task} {Token}. Free resources or ask an administrator to increase the quota.",
+            ["client"] = $"Operation returned an invalid status code 'Forbidden', response body {Task} {Token} {Upload}",
+            ["kept"] = kept
+        };
+        await using var connection = new Npgsql.NpgsqlConnection(database.Configuration["ConnectionStrings:Postgres"]);
+        await connection.OpenAsync();
+        // Past the stores, as an earlier version left them.
+        foreach (var (id, reason) in rows)
+        {
+            await database.Sessions.UpsertAsync(new AgentHub.Api.Persistence.SessionRecord { Id = id, Owner = "alice", CallbackToken = id });
+            await using var insert = new Npgsql.NpgsqlCommand("""
+                UPDATE sessions SET failure_reason = @r WHERE id = @id;
+                INSERT INTO session_interruptions (session_id, state, interrupted_at, reason) VALUES (@id, 'restarting', now(), @r)
+                """, connection);
+            insert.Parameters.AddWithValue("id", id); insert.Parameters.AddWithValue("r", reason);
+            await insert.ExecuteNonQueryAsync();
         }
-        foreach (var reason in new[] { (await database.Sessions.GetAsync("alice", "old"))!.FailureReason,
-                     (await database.Sessions.ListAsync("alice")).Single().FailureReason, (await database.Sessions.GetByIdAsync("old"))!.FailureReason })
+        async Task CheckAsync()
         {
-            Assert.StartsWith("The cluster refused the session's pod: ", reason);
-            AssertFixedText(reason);
+            var listed = (await database.Sessions.ListAsync("alice")).ToDictionary(s => s.Id, s => s.FailureReason);
+            var interrupted = await interruptions.GetManyAsync(rows.Keys);
+            foreach (var id in rows.Keys)
+                foreach (var reason in new[] { listed[id], (await database.Sessions.GetAsync("alice", id))!.FailureReason, interrupted[id].Reason })
+                {
+                    if (id == "kept") { Assert.Equal(kept, reason); continue; }
+                    Assert.StartsWith("The cluster refused an earlier start of this session: ", reason);
+                    AssertFixedText(reason);
+                }
+        }
+        async Task<string> StoredAsync()
+        {
+            await using var read = new Npgsql.NpgsqlCommand("""
+                SELECT string_agg(r, '|') FROM (SELECT failure_reason AS r FROM sessions UNION ALL SELECT reason FROM session_interruptions) AS all_reasons
+                """, connection);
+            return (string)(await read.ExecuteScalarAsync())!;
+        }
+
+        await CheckAsync();
+        Assert.Contains(Token, await StoredAsync());
+        // A start, although the schema script is unchanged; then another one that finds nothing to do.
+        for (var start = 0; start < 2; start++)
+        {
+            await database.Sessions.InitializeAsync();
+            await interruptions.InitializeAsync();
+            var stored = await StoredAsync();
+            AssertFixedText(stored);
+            Assert.DoesNotContain("Scheduling: ", stored);
+            Assert.Equal(2, stored.Split(kept).Length - 1);
+            await CheckAsync();
         }
     }
 

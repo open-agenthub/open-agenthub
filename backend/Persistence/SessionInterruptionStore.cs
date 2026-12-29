@@ -53,6 +53,7 @@ public sealed class PostgresSessionInterruptionStore(IConfiguration configuratio
             );
             CREATE INDEX IF NOT EXISTS idx_sessions_running ON sessions(status) WHERE status = 'Running';
             """, ct);
+        await StoredFailureReasons.RewriteInterruptionsAsync(_db, ct);
     }
 
     private const string Columns = "session_id, state, attempts, interrupted_at, last_attempt_at, next_attempt_at, reason";

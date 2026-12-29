@@ -31,34 +31,35 @@ public sealed record SessionStartupFailure(string Step, string Message, bool Ter
         }
         var unscheduled = status.Conditions?.FirstOrDefault(c => c.Type == "PodScheduled" && c.Status == "False");
         if (unscheduled is not null)
-            return Failure("scheduling", $"Scheduling: {unscheduled.Message ?? unscheduled.Reason}. {SchedulerAdvice}", false);
+            return Failure("scheduling", $"No node for the session yet: {unscheduled.Message ?? unscheduled.Reason}. Check available cluster capacity and scheduling constraints.", false);
         if (status.Phase == "Failed")
             return Failure("agent start", $"Session failed: {status.Message ?? status.Reason ?? "The pod failed without a diagnostic."}", true);
         return null;
     }
-
-    private const string SchedulerAdvice = "Check available cluster capacity and scheduling constraints.";
 
     /// <summary>The cluster refused to create the session's pod.</summary>
     public static SessionStartupFailure Admission(string? answer, int? status = null)
         => new(KubernetesRefusal.IsQuota(answer) ? "quota" : "scheduling",
             $"The cluster refused the session's pod: {KubernetesRefusal.Describe(answer, status)}", true);
 
+    private const string LegacyQuota = "Quota: ", LegacyScheduling = "Scheduling: ", ClientError = "Operation returned an invalid status code";
+
+    /// <summary>LIKE patterns of the reasons <see cref="Stored"/> rewrites.</summary>
+    internal static readonly string[] LegacyPatterns = [LegacyQuota + "%", LegacyScheduling + "%", $"%{ClientError}%"];
+
     /// <summary>
-    /// A stored reason as it may be shown. Earlier versions stored a refusal with the API server's
-    /// own text behind "Quota: " or "Scheduling: ", and a failed restart with the client's error text;
-    /// those become today's wording. The scheduler's own verdict on a pod, which ends with our
-    /// advice, and every other reason stay as they are.
+    /// A stored reason as it may be shown. Earlier versions put the API server's own text behind
+    /// "Quota: " or "Scheduling: " and stored the client's error text after a failed restart. The
+    /// scheduler's verdict on a pod used the same start, and nothing in a stored text says reliably
+    /// which one it was, so all of them get today's wording; a pod that still waits reports its
+    /// current reason again. Nothing written today starts or reads like these.
     /// </summary>
     public static string? Stored(string? reason)
     {
         if (string.IsNullOrEmpty(reason)) return reason;
-        if (reason.StartsWith("Quota: ", StringComparison.Ordinal)
-            || (reason.StartsWith("Scheduling: ", StringComparison.Ordinal) && !reason.EndsWith(SchedulerAdvice, StringComparison.Ordinal)))
-            return Admission(reason).Message;
-        const string client = "Operation returned an invalid status code";
-        var at = reason.IndexOf(client, StringComparison.Ordinal);
-        return at < 0 ? reason : reason[..at] + "The cluster refused the request: " + KubernetesRefusal.Describe(reason[at..]);
+        var legacy = reason.StartsWith(LegacyQuota, StringComparison.Ordinal) || reason.StartsWith(LegacyScheduling, StringComparison.Ordinal)
+            || reason.Contains(ClientError, StringComparison.Ordinal);
+        return legacy ? "The cluster refused an earlier start of this session: " + KubernetesRefusal.Describe(reason) : reason;
     }
 
     private static SessionStartupFailure Failure(string step, string message, bool terminal)
