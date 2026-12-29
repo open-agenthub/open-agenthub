@@ -34,7 +34,7 @@ until the owner decides.
 
 | Capability today | New place |
 |---|---|
-| Give an agent a task / New session form | **New task**; every present field stays, under *Development* or *More options* |
+| Give an agent a task / New session form | **New task**; every present field stays, under *Developer settings* or *More options* |
 | Autonomous mode | New task → *More options* → "Work on its own, without waiting for me" |
 | Home: Needs you | **Inbox**, question cards; keyboard map unchanged |
 | Home: running, sessions, shared with me | Inbox → *Running now*, *Finished since yesterday*; **All sessions**, shared ones marked |
@@ -62,8 +62,8 @@ until the owner decides.
 ## New task
 
 - **It asks what every task needs first**: the text, a few examples under it, the session's name and
-  project, the agent with its billing and model, when it runs and the rules. *Development* comes after
-  that, with repositories, Git access and the commit trailer (#826). On a desktop the
+  project, the agent with its billing and model, when it runs and the rules. The MCP servers and the
+  *Developer settings* come after that (#826, #857). On a desktop the
   agent and *When* stand side by side under the name and project; beside the text, *When* pushed the
   agent below the screen.
 - **There is no kind of work.** The page first asked for *Browser work*, *Code* or *Research*. The hub
@@ -93,7 +93,7 @@ until the owner decides.
   setting. On a phone all three are below the screen, and a task could be started without seeing them.
 - **One list of rules for every task**: sends, pushes, spends, deletes. With a list per kind, *pushes*
   was missing outside *Code*, although every session gets the Git tokens. They are chosen under
-  *Development*, which is always there, because they are sent with every task.
+  *Developer settings*, which every task has, because they are sent with every task.
 - **An example replaces the text and offers Undo.** Asking first would cost a click each time.
 - **A routine without a time has no schedule.** The last time is not kept: it was saved although the
   person had just cleared it.
@@ -108,16 +108,21 @@ until the owner decides.
   it is (`lib/error-field.js`). *More options* used to open for every reason, also when the field was elsewhere.
 - **The system prompt is folded under the text (#857).** Both tell the agent what to do. It opens by itself when
   it holds something, so rules that apply are never hidden.
-- **MCP servers have a section of their own above Development (#857)**, the same one in *Edit session*. They were
+- **MCP servers have a section of their own above the developer settings (#857)**, the same one in *Edit session*. They were
   folded away in the developer settings, but tools and data matter to people who never touch a repository.
-- **Secrets are in the developer settings; image, CPU, memory and root are under *More options* (#857).** Few
-  people change the container. *Start* waits for a half-entered secret, and says so with a way to it, because the
+- **One section *Developer settings* holds secrets, repositories and Git access, for unattended tasks also the
+  allowed tools and commands (#857).** Repositories first stood in the open under *Development*, with the
+  developer settings below it: two names for the same thing, the second box nearly empty. The closed section says
+  how many repositories and secrets are chosen, and a connected Git provider opens it.
+- **Image, CPU, memory and root are under *More options* (#857).** Few people change the container.
+- **The bar names the hub's part and the agent's part**: "Auto approve · 4 ask-first rules". It used to say "Asks
+  before 4 things" beside a ticked *Auto approve*, but the rules are instructions and stop nothing. *Start* waits for a half-entered secret, and says so with a way to it, because the
   section can be closed over it.
 - **The "?" at Project is a button, not a title tooltip (#857).** A title shows neither on touch nor on keyboard
   focus. It uses the guide's glossary, so the word is explained the same way in both places.
 
-Rejected: *showing Development only when the text looks like code.* A wrong guess would move the
-repository field while someone is typing.
+Rejected: *showing repositories only when the text looks like code.* A wrong guess would move the
+field while someone is typing.
 
 ## Connections
 
