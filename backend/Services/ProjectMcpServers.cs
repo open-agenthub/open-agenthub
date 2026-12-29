@@ -14,6 +14,8 @@ public sealed partial class KubernetesSessionService
     // A selection belongs to one project; the limit only keeps a request from growing without end.
     private const int MaxProjectMcpServers = 100;
 
+    private const string EmptyMcpConfig = """{"mcpServers":{}}""";
+
     // Another request holds a session's lifecycle lock for the length of one change, rarely longer.
     private static readonly TimeSpan RoutineLockWait = TimeSpan.FromMilliseconds(300);
     private const int RoutineLockAttempts = 10;
@@ -158,6 +160,6 @@ public sealed partial class KubernetesSessionService
     private async Task WriteRoutineMcpAsync(string owner, SessionRecord rec, V1PodSpec template, CancellationToken ct)
     {
         if (!MountsMcp(template)) return; // Shown as a problem of the session instead.
-        await CreateMcpSecretAsync(owner, rec.Id, await BuildEffectiveMcpConfigAsync(owner, rec, ct) ?? """{"mcpServers":{}}""", ct);
+        await CreateMcpSecretAsync(owner, rec.Id, await BuildEffectiveMcpConfigAsync(owner, rec, ct) ?? EmptyMcpConfig, ct);
     }
 }

@@ -2713,6 +2713,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // entries that are no longer accessible (revoked share, lapsed license)
         // silently drop out. Own entries always survive.
         var effectiveMcp = await BuildEffectiveMcpConfigAsync(owner, rec, ct);
+        // A routine's template is made once and decides whether its runs mount the configuration at all. With no place
+        // for it now, servers its project gets later would never reach it.
+        if (rec.Mode == SessionMode.Scheduled) effectiveMcp ??= EmptyMcpConfig;
         req = req with { McpConfigJson = effectiveMcp };
         // A session stored before the bounds existed (or before an operator moved them) keeps its
         // record; its pod asks for the nearest value inside them. Rewriting the record would
