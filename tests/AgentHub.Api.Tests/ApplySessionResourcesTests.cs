@@ -82,6 +82,19 @@ public class ApplySessionResourcesTests
         Assert.Equal("8Gi", rig.Record.MemoryLimit);
     }
 
+    [Theory, MemberData(nameof(SessionStartupFailureTests.Quoted), MemberType = typeof(SessionStartupFailureTests))]
+    public async Task ARefusalIsAnsweredInFixedWords(string answer)
+    {
+        await using var rig = await Rig.Start();
+        rig.DryRunRefusal = (HttpStatusCode.UnprocessableEntity, answer);
+        await rig.Http.PatchAsJsonAsync("/api/sessions/session", new { memoryLimit = "8Gi" });
+        var refused = await rig.Http.PostAsync("/api/sessions/session/apply-resources", null);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        var text = await refused.Content.ReadAsStringAsync();
+        Assert.Contains("keeps running unchanged", text);
+        Assert.DoesNotContain("synthetic", text);
+    }
+
     [Fact]
     public async Task QuotaRefusalSaysTheRunningPodStillCounts()
     {
@@ -92,6 +105,20 @@ public class ApplySessionResourcesTests
         var refused = await rig.Http.PostAsync("/api/sessions/session/apply-resources", null);
         Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
         Assert.Contains("still counts against the namespace quota", await refused.Content.ReadAsStringAsync());
+        Assert.False(rig.Deleting);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "admission webhook \"policy.example.com\" does not support dry run")]
+    [InlineData(HttpStatusCode.BadRequest, "admission webhook \"policy.example.com\" denied the request: does not support dry run")]
+    [InlineData(HttpStatusCode.BadRequest, "denied: admission webhook \"policy.example.com\" does not support dry run")]
+    [InlineData(HttpStatusCode.BadRequest, "admission webhook \"policy.example.com\" does not support dry run\nand refuses it")]
+    public async Task ARefusalThatMentionsDryRunsStillCounts(HttpStatusCode status, string message)
+    {
+        await using var rig = await Rig.Start();
+        rig.DryRunRefusal = (status, message);
+        await rig.Http.PatchAsJsonAsync("/api/sessions/session", new { cpuLimit = "4" });
+        Assert.Equal(HttpStatusCode.Conflict, (await rig.Http.PostAsync("/api/sessions/session/apply-resources", null)).StatusCode);
         Assert.False(rig.Deleting);
     }
 
@@ -210,7 +237,7 @@ public class ApplySessionResourcesTests
                 {
                     lock (rig.DryRuns) rig.DryRuns.Add(pod);
                     if (rig.DryRunRefusal is { } refusal)
-                        return Results.Json(new { kind = "Status", apiVersion = "v1", status = "Failure", message = refusal.Message },
+                        return Results.Json(new { kind = "Status", apiVersion = "v1", status = "Failure", reason = refusal.Status.ToString(), message = refusal.Message },
                             statusCode: (int)refusal.Status);
                     return Results.Json(pod, statusCode: 201);
                 }

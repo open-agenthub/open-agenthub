@@ -70,8 +70,8 @@ public sealed class SessionContainerService : ISessionContainerCleanup
         catch (HttpOperationException error) when (error.Response.StatusCode == System.Net.HttpStatusCode.Forbidden)
         {
             // What remains forbidden after the retries is admission — PSA or the quota — refusing
-            // the pod. Its message names the field, which is what the agent needs to fix the request.
-            throw new ContainerRequestException($"the cluster refused the container: {ApiMessage(error)}");
+            // the pod. The description names the field or resource, which is what the agent needs.
+            throw new ContainerRequestException($"the cluster refused the container: {KubernetesRefusal.Describe(error)}");
         }
         if (service is not null) await RetryForbiddenAsync(async () => { await _cluster.CreateServiceAsync(service, ct); return true; }, ct);
 
@@ -198,21 +198,6 @@ public sealed class SessionContainerService : ISessionContainerCleanup
     // those only delays the answer.
     private static bool IsRbacDenial(HttpOperationException error) =>
         (error.Response.Content ?? "").Contains("cannot ", StringComparison.Ordinal);
-
-    private static string ApiMessage(HttpOperationException error)
-    {
-        try
-        {
-            var status = System.Text.Json.JsonSerializer.Deserialize<V1Status>(error.Response.Content ?? "",
-                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            return string.IsNullOrWhiteSpace(status?.Message) ? "forbidden" : status.Message;
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            // Not a Status body (a proxy in front of the API server, say): the code is all there is.
-            return "forbidden";
-        }
-    }
 
     /// <summary>
     /// Read on every start rather than cached: the agent pod picks up a changed bundle at its
