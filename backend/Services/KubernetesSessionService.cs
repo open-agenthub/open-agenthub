@@ -1769,8 +1769,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return await CheckpointAndPauseAsync(record, pod, update: true, automatic: true, ct);
     }
 
-    private static string ArchiveVersion(string key, string? uid, ArtifactObjectInfo? info) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{key}|{uid}|{info?.LastModified?.Ticks}|{info?.ETag}|{info?.Size}")));
+    // Bind the accepted lower bound to this execution. A periodic upload can advance it while the owner reads.
+    private static string ArchiveVersion(string key, string? uid, string token, long ticks, string fingerprint)
+    {
+        var digest = HMACSHA256.HashData(Encoding.UTF8.GetBytes(token),
+            Encoding.UTF8.GetBytes($"{key}|{uid}|{ticks}|{fingerprint}"));
+        return $"{ticks}.{fingerprint}.{Convert.ToHexString(digest)}";
+    }
 
     private async Task<SessionInfo> CheckpointAndPauseAsync(SessionRecord record, V1Pod pod, bool update,
         bool automatic, CancellationToken ct, string? accepted = null)
@@ -1811,14 +1816,16 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var id = record.Id;
         var key = AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), record);
         var previous = _artifacts.IsConfigured ? await _artifacts.HeadAsync(key, ct) : null;
-        var version = ArchiveVersion(key, pod.Metadata.Uid, previous);
-        InvalidOperationException Refuse(string reason)
+        string Version(long ticks, string fingerprint) => ArchiveVersion(key, pod.Metadata.Uid, record.CallbackToken, ticks, fingerprint);
+        var version = Version(previous?.LastModified?.Ticks ?? 0,
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{previous?.ETag}|{previous?.Size}"))));
+        InvalidOperationException Refuse(string reason, bool legacy = false)
         {
             var when = previous?.LastModified is DateTime time
-                ? $"Last saved {time.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC. Everything after that will be lost."
+                ? $"Last confirmed save: {time.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC. Work after that {(legacy ? "may" : "will probably")} be lost."
                 : "No verified save time is available. You may lose the entire conversation.";
             return automatic ? new InvalidOperationException(reason)
-                : new SaveConfirmationRequiredException(reason, when, version, previous?.LastModified);
+                : new SaveConfirmationRequiredException(reason, when, version, previous?.LastModified, legacy);
         }
         async Task<SessionInfo> Complete()
         {
@@ -1827,8 +1834,20 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
         if (accepted is not null)
         {
-            if (version != accepted) throw Refuse("The session or saved state changed. Review the current save.");
-            return await Complete();
+            var newer = accepted.Split('.') is [var timestamp, var fingerprint, _] &&
+                long.TryParse(timestamp, out var ticks) && accepted == Version(ticks, fingerprint) &&
+                previous is { Size: > 0 } && previous.LastModified?.Ticks > ticks;
+            if (version != accepted && !newer) throw Refuse("The session or saved state changed. Review the current save.");
+            var result = await Complete();
+            if (!update) await WaitForPodGoneCoreAsync(id, ct);
+            var final = _artifacts.IsConfigured ? await _artifacts.HeadAsync(key, ct) : null;
+            var arrived = final is { Size: > 0 } && (previous is null || final.LastModified > previous.LastModified ||
+                (!string.IsNullOrEmpty(final.ETag) && final.ETag != previous.ETag));
+            return result with
+            {
+                SaveWarning = arrived ? null : "The runtime did not confirm a save on shutdown. Recent work may be missing.",
+                WarningSaveTime = arrived ? null : final?.LastModified
+            };
         }
         if (!_artifacts.IsConfigured) throw Refuse("This hub has no storage for conversations.");
         if (_podRequests is null || string.IsNullOrEmpty(pod.Status.PodIP))
@@ -1858,9 +1877,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 if (automatic && (int)admitted.StatusCode is 404 or 409)
                     throw new RuntimeUpdateConfirmationRequiredException("The runtime cannot confirm it is idle.");
+                if ((int)admitted.StatusCode is 404 or 409)
+                    throw Refuse("This session's runtime cannot confirm a save before restarting. It normally saves when it stops.", legacy: true);
                 throw Refuse((int)admitted.StatusCode switch
                 {
-                    404 or 409 => "This runtime cannot save on request right now.",
                     503 => "The runtime could not safely upload the conversation. Check sign-in and storage.",
                     _ => $"The runtime refused the save (HTTP {(int)admitted.StatusCode})."
                 });
@@ -2071,7 +2091,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new ArgumentException("Scheduled sessions are not resumed; they run on their schedule.");
         // Refuse before deleting a surviving pod or updating status: a fresh replacement
         // conversation cannot reconstruct the already committed native generation.
-        var archive = rec.ExecutionGeneration > 0 && _artifacts.IsConfigured
+        var archive = _artifacts.IsConfigured
             ? await _artifacts.HeadAsync(AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), rec), ct) : null;
         if (rec.ExecutionGeneration > 0 && archive is null)
             throw new InvalidOperationException("The current generation's saved conversation archive is unavailable. Restore it before resuming; the workspace is retained.");
@@ -2083,7 +2103,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (rec.WorkspacePersistent) await new SessionProducerCleanup(_k8s, _opts.Namespace).DeleteAsync(id, ct);
         else await TryDeletePodAsync($"session-{id}", ct);
 
-        var older = archive?.LastModified is DateTime saved && saved.AddMinutes(5) < rec.LastActivityAt;
+        var older = archive?.LastModified is DateTime saved && saved.AddMinutes(5) < (rec.LastAgentActivityAt ?? rec.LastActivityAt);
         rec.SaveWarning = older ? "The restored conversation was saved before the last activity." : null;
         rec.WarningSaveTime = older ? archive?.LastModified : null;
         await _store.SetSaveStatusAsync(id, rec.SaveWarning, rec.WarningSaveTime, rec.MaintenanceUntil, ct);

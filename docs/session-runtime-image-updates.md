@@ -65,7 +65,9 @@ The hub also rechecks the pod identity and execution before deleting anything.
 
 An unverified save leaves the runtime running and releases the drain. An older runtime
 may be unable to save on demand. A separate owner decision accepts the displayed archive
-version, bound to this pod and key. The automatic sweep never makes that decision.
+version or a later save from the same execution and pod. Requiring an exact match
+would invalidate the choice on every periodic upload. After shutdown the hub checks
+again because a legacy runtime can still save when it stops. The automatic sweep never makes that decision.
 After owner and policy admission, a bounded independent deadline covers the save, pause, waiting for pod disappearance and resume, because
 the browser can disconnect during replacement. The final termination upload may still
 capture later work. Eviction or node loss can prevent a last checkpoint entirely.
@@ -73,7 +75,10 @@ capture later work. Eviction or node loss can prevent a last checkpoint entirely
 Account selection pushes credentials into a running pod, and provider replacement has
 its own acknowledged checkpoint protocol. Conversion starts from an already stopped
 session. For a completed provider generation the existing archive is still required,
-and a save more than five minutes behind activity produces an advisory warning.
+and every generation checks for a save more than five minutes behind agent activity.
+Viewer activity and phase transitions would give misleading ages. Authenticated turn
+events and changed transcripts record work separately from the expiry clock. Older
+rows use the existing activity time until the next turn.
 Session rows hold a separate warning, save timestamp and maintenance deadline so another
 replica sees the same progress. Expiry prevents a backend crash leaving permanent progress.
 Resource and secret restarts use the same check after their admission probe. Remote pause

@@ -21,14 +21,17 @@ function createWarnings() {
     return !withheld.has(id) || dialog.value?.ask(action)
   }
   async function saveBefore(action, request) {
-    try { return await request() }
-    catch (error) {
-      if (error.code !== 'save_confirmation_required' || !error.version) throw error
-      const when = saveTime(error.saved)
-      const detail = when && error.reason
-        ? `${error.reason} Last saved ${when}. Everything after that will be lost.` : error.message
-      if (await dialog.value?.ask(action, detail)) return request(error.version)
-      return null
+    let version
+    while (true) {
+      try { return await (version ? request(version) : request()) }
+      catch (error) {
+        if (error.code !== 'save_confirmation_required' || !error.version) throw error
+        const when = saveTime(error.saved)
+        const detail = when && error.reason
+          ? `${error.reason} Last confirmed save: ${when}. Work after that ${error.legacy ? 'may' : 'will probably'} be lost.` : error.message
+        if (!await dialog.value?.ask(action, detail)) return null
+        version = error.version
+      }
     }
   }
   return { withheld, dialog, confirm, saveBefore }

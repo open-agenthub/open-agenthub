@@ -202,7 +202,7 @@ public sealed class SessionsController : ControllerBase
             return Ok(await _svc.PauseAndResumeRuntimeImageAsync(Owner, id, ct));
         }
         catch (SaveConfirmationRequiredException e)
-        { return Conflict(new { code = "save_confirmation_required", error = e.Message, version = e.Version, saved = e.Saved, reason = e.Reason }); }
+        { return Conflict(new { code = "save_confirmation_required", error = e.Message, version = e.Version, saved = e.Saved, reason = e.Reason, legacy = e.Legacy }); }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (SessionLimitExceededException e) { return StatusCode(StatusCodes.Status429TooManyRequests, e.Message); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
@@ -225,7 +225,7 @@ public sealed class SessionsController : ControllerBase
             return Ok(await _svc.ApplyResourcesAsync(Owner, id, ct));
         }
         catch (SaveConfirmationRequiredException e)
-        { return Conflict(new { code = "save_confirmation_required", error = e.Message, version = e.Version, saved = e.Saved, reason = e.Reason }); }
+        { return Conflict(new { code = "save_confirmation_required", error = e.Message, version = e.Version, saved = e.Saved, reason = e.Reason, legacy = e.Legacy }); }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (SessionLimitExceededException e) { return StatusCode(StatusCodes.Status429TooManyRequests, e.Message); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
@@ -279,7 +279,7 @@ public sealed class SessionsController : ControllerBase
             return Ok(await _svc.PauseSessionAsync(Owner, id, ct));
         }
         catch (SaveConfirmationRequiredException e)
-        { return Conflict(new { code = "save_confirmation_required", error = e.Message, version = e.Version, saved = e.Saved, reason = e.Reason }); }
+        { return Conflict(new { code = "save_confirmation_required", error = e.Message, version = e.Version, saved = e.Saved, reason = e.Reason, legacy = e.Legacy }); }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
