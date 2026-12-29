@@ -40,48 +40,66 @@ async function create(page, action) {
 await Promise.all([
   (async () => {
     const page = await open(1440, 'light')
-    await page.screenshot({ path: `${OUT}/new-1440-light.png` })
-    assert.equal(await page.locator('[data-when="routine"]').isDisabled(), true)
+    await page.screenshot({ path: `${OUT}/new-1440-light.png`, fullPage: true })
     await page.fill('.new-task textarea', 'Compare kettle prices at example.com. Keep it short.')
     await page.uncheck('[data-rule="spend"]')
+    // To Connections and back: a second tab, still signed in, and the draft is where it was.
+    const [tab] = await Promise.all([page.context().waitForEvent('page'), page.click('[data-open-connections]')])
+    await tab.waitForSelector('[data-connections]')
+    assert.equal(new URL(tab.url()).pathname, '/settings/connections')
+    const again = page.waitForResponse(r => new URL(r.url()).pathname === '/api/credentials')
+    await tab.close()
+    // Headless Chromium keeps every tab "visible", so the event of coming back is sent by hand.
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await again
+    assert.match(await page.inputValue('.new-task textarea'), /^Compare kettle/)
+    await page.fill('[data-new-title]', 'Kettle prices')
+    await page.fill('[data-new-repositories] .manual input', 'https://git.example.com/shop/prices.git')
+    await page.fill('[data-new-repositories] .branch', 'main')
+    await page.click('[data-new-repositories] .manual button')
     const task = await create(page, () => page.click('[data-submit]'))
-    assert.equal(task.stored.title, 'Compare kettle prices at example.com')
+    assert.equal(task.stored.title, 'Kettle prices')
+    assert.deepEqual(task.stored.repos.map(r => [r.url, r.branch]), [['https://git.example.com/shop/prices.git', 'main']])
     assert.equal(task.stored.mode, 'Interactive')
-    assert.equal(task.stored.systemPrompt, 'Before you send or submit anything or delete anything, stop and ask the person first, and wait for the answer.')
+    assert.equal(task.stored.systemPrompt, 'Before you send or submit anything, push to a repository or delete anything, stop and ask the person first, and wait for the answer.')
     await task.remove()
     console.log('task stored as entered')
   })(),
   (async () => {
     const page = await open(1440, 'dark')
-    await page.click('[data-kind="research"]')
     await page.click('[data-when="routine"]')
     await page.selectOption('[data-routine-repeat]', '1 * *')
     await page.fill('[data-routine-time]', '07:30')
     await page.fill('.new-task textarea', 'Write the monthly report and send it to the team.')
     await page.locator('[data-rule-conflict="send"]').waitFor()
     await page.screenshot({ path: `${OUT}/routine-hint-1440-dark.png` })
-    await page.click('[data-new-more] > summary')
+    await page.locator('[data-routine-browser]').waitFor()
     await page.click('[data-auth-option="ApiKey"]')
     await page.waitForFunction(() => /Next run: \w/.test(document.querySelector('[data-next-run]')?.textContent))
-    await page.screenshot({ path: `${OUT}/routine-1440-dark.png` })
+    await page.screenshot({ path: `${OUT}/routine-1440-dark.png`, fullPage: true })
     const preview = await page.locator('[data-rules-preview] p').innerText()
     const routine = await create(page, () => page.click('[data-submit]'))
     assert.equal(routine.stored.mode, 'Scheduled')
     assert.equal(routine.stored.schedule, '30 7 1 * *')
     assert.equal(routine.stored.systemPrompt, preview)
-    assert.match(routine.stored.systemPrompt, /^Nobody can answer you during this run\. Do not send or submit anything, spend money or delete anything\./)
+    assert.match(routine.stored.systemPrompt, /^Nobody can answer you during this run\. Do not send or submit anything, push to a repository, spend money or delete anything\./)
     await page.goto(`${UI}/routines`)
     await page.getByText('First of the month, 07:30').first().waitFor()
     await page.screenshot({ path: `${OUT}/routines-1440-dark.png` })
     await routine.remove()
     console.log('routine stored as said in words')
   })(),
-  ...[[390, 'light'], [1024, 'light']].map(async ([width, theme]) => {
+  ...[[390, 'light'], [390, 'dark'], [1024, 'light'], [1440, 'dark']].map(async ([width, theme]) => {
     const page = await open(width, theme)
     const problems = await page.evaluate(min => [document.scrollingElement.scrollWidth > innerWidth && 'scrolls sideways',
       document.querySelector('[data-submit]').getBoundingClientRect().bottom > innerHeight && 'start button out of view',
-      ...[...document.querySelectorAll('.new-task :is(button, select, summary, textarea)')].filter(el => el.checkVisibility() && el.getBoundingClientRect().height < min).map(el => `low: ${el.textContent.trim().slice(0, 30)}`)].filter(Boolean), width === 390 ? 44 : 24)
-    await page.screenshot({ path: `${OUT}/new-${width}-${theme}.png` })
+      ...[...document.querySelectorAll('.new-task :is(button, select, summary, textarea, input:not([type=checkbox]), a[href])')].filter(el => el.checkVisibility() && el.getBoundingClientRect().height < min).map(el => `low: ${el.textContent.trim().slice(0, 30)}`)].filter(Boolean), width === 390 ? 44 : 24)
+    // The page scrolls inside the shell, so it is shown part by part.
+    const steps = await page.evaluate(() => { let e = document.querySelector('.new-task'); while (e.scrollHeight <= e.clientHeight + 1 || getComputedStyle(e).overflowY === 'visible') e = e.parentElement; e.dataset.scroller = ''; return Math.ceil(e.scrollHeight / (e.clientHeight - 80)) })
+    for (let i = 0; i < steps; i++) {
+      await page.evaluate(i => { const e = document.querySelector('[data-scroller]'); e.scrollTop = i * (e.clientHeight - 80) }, i)
+      await page.screenshot({ path: `${OUT}/new-${width}-${theme}-${i}.png` })
+    }
     assert.deepEqual(problems, [], `${width}`)
     console.log(width, 'ok')
   })

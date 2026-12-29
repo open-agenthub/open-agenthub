@@ -1,5 +1,6 @@
 <script setup>
-import { ref, onMounted, watch } from 'vue'
+import { ref, onBeforeUnmount, onMounted, watch } from 'vue'
+import { watchResume } from '../lib/reconnect.js'
 import { api, config } from '../api.js'
 import { repoShortName } from '../lib/text.js'
 
@@ -20,14 +21,18 @@ const manualUrl = ref('')
 const manualBranch = ref('')
 let debounce
 
-onMounted(async () => {
+async function loadProviders() {
   if (!config.gitEnabled) return
   try {
     providers.value = (await api.gitProviders()).filter(p => p.connected)
     emit('connected', providers.value.length > 0)
-    if (providers.value.length) { provider.value = providers.value[0].id; search() }
+    // Setting another provider searches by itself (the watcher below).
+    if (!providers.value.some(p => p.id === provider.value)) provider.value = providers.value[0]?.id || ''
   } catch (e) { /* ignore — manual entry still works */ }
-})
+}
+onMounted(loadProviders)
+// An account connected in another tab shows up on the way back.
+onBeforeUnmount(watchResume(() => { void loadProviders() }))
 
 watch([query, provider], () => {
   clearTimeout(debounce)
@@ -85,7 +90,7 @@ function addManual() {
       </label>
     </div>
     <p v-else-if="config.gitEnabled" class="muted">
-      No connected Git account — connect one under Account, or add a repo URL manually below.
+      No connected Git account — connect one under Settings → Connections, or add a repo URL manually below.
     </p>
 
     <!-- manual URL (fallback / SSH / anonymous) -->

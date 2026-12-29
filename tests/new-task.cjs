@@ -11,7 +11,7 @@ async function openNewTask(page, { details = false } = {}) {
   if (details) await openDetails(page)
 }
 
-/** Agent, billing, secrets, container and the other settings are folded under the form. */
+/** Instructions, secrets, auto-approve and auto-delete are folded under the form. */
 async function openDetails(page) {
   const more = page.locator('[data-new-more]')
   if (!await more.evaluate(e => e.open)) await more.locator('> summary').click()

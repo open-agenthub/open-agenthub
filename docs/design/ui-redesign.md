@@ -10,7 +10,7 @@ until the owner decides.
 
 | Drawn | What is true today | What we build |
 |---|---|---|
-| Browser work **as a routine** | A scheduled run has no browser: the pod gets `AGENTHUB_BROWSER_ENABLED=0` and `KubernetesBrowserService` refuses it. | *As a routine* is disabled for *Browser work*, with the reason and "Use Research for pages that need no sign-in". Giving scheduled runs a browser is a backend feature of its own. |
+| Browser work **as a routine** | A scheduled run has no browser: the pod gets `AGENTHUB_BROWSER_ENABLED=0` and `KubernetesBrowserService` refuses it. | *As a routine* says "A routine has no browser. It can read pages that need no sign-in, but it cannot click, type or sign in.", and the examples that need one are not offered. Giving scheduled runs a browser is a backend feature of its own. |
 | "Ask me before the agent sends / spends / deletes" | No policy knows what sending or buying is. Approval works per tool call. | The three checkboxes add plain sentences to the session's instructions (`systemPrompt`), under the heading *Tell the agent to ask before it…* with the note "An instruction to the agent, not a lock." |
 | The same boxes on a routine | A scheduled run has no `decision_request` and nobody answers its approvals. | On a routine the heading reads *Tell the agent not to…* and the sentence says: do not do it, report it in the result. |
 | Shield button "Asks first", tooltip "before sending, buying or deleting" | Auto-approve off: every tool the session has not been allowed is asked. On: nothing is asked. | "Asks first" / "Auto-approve on", the existing toggle with its confirmation and root warning. Tooltip: "Asks before using a tool you have not allowed." |
@@ -34,8 +34,8 @@ until the owner decides.
 
 | Capability today | New place |
 |---|---|
-| Give an agent a task / New session form | **New task**; every present field stays, behind *Agent, image and tools* |
-| Autonomous mode | New task → *Agent, image and tools* → "Work on its own, without waiting for me" |
+| Give an agent a task / New session form | **New task**; every present field stays, under *Development* or *More options* |
+| Autonomous mode | New task → *More options* → "Work on its own, without waiting for me" |
 | Home: Needs you | **Inbox**, question cards; keyboard map unchanged |
 | Home: running, sessions, shared with me | Inbox → *Running now*, *Finished since yesterday*; **All sessions**, shared ones marked |
 | Home: API cost, top spend; Usage & cost | Usage & cost page, opened from the account menu |
@@ -60,8 +60,16 @@ until the owner decides.
 
 ## New task
 
-- **The kind of work is not stored.** It picks the examples, shows the repositories for *Code* and
-  words the first rule. A picked repository stays visible when the kind changes, because it is sent.
+- **It asks what every task needs first**: the text, a few examples under it, the session's name and
+  project, the agent with its billing and model, when it runs and the rules. *Development* comes after
+  that, with repositories, Git access, the commit trailer, container and tools (#826).
+- **There is no kind of work.** The page first asked for *Browser work*, *Code* or *Research*. The hub
+  never stored it, it only picked examples and showed the repositories, and the owner did not want to
+  sort a task before describing it. What the cards said about the browser is now said where it matters:
+  at the text when the hub has none, at *When* for a routine.
+- **The link to Settings → Connections opens a second tab**, because the half-written task lives in
+  this one. On the way back the page reads logins, accounts and tokens again and keeps the choices
+  already made.
 - **The rules are sentences in the session's instructions**, ticked by default as drawn, so a session
   started with this page carries them unless the person unticks them. The page calls them "An
   instruction to the agent, not a lock."
@@ -71,9 +79,9 @@ until the owner decides.
   still applies then.
 - **What will happen stands next to the button**: when, rules, agent and billing, each leading to its
   setting. On a phone all three are below the screen, and a task could be started without seeing them.
-- **Nothing that is sent may be hidden by the kind.** The Git tokens are chosen under *Agent, image and
-  tools* for every kind, and each kind keeps its own rules: unticking *sends* in Research had allowed
-  *pushes* in Code.
+- **One list of rules for every task**: sends, pushes, spends, deletes. With a list per kind, *pushes*
+  was missing outside *Code*, although every session gets the Git tokens. They are chosen under
+  *Development*, which is always there, because they are sent with every task.
 - **An example replaces the text and offers Undo.** Asking first would cost a click each time.
 - **A routine without a time has no schedule.** The last time is not kept: it was saved although the
   person had just cleared it.
@@ -84,10 +92,10 @@ until the owner decides.
 - **Repeat and time are words over the same cron expression.** One the words cannot say keeps its
   own field, so editing an old schedule never rewrites it. The Routines page uses the same words.
 - **"Work on its own"** is the Autonomous mode and is offered for *Now* only.
-- **Agent, image and tools** opens by itself when the hub refuses the session: the reason is often
+- **More options** opens by itself when the hub refuses the session: the reason is often
   about a field in there.
 
-Rejected: *guessing the kind from the text.* A wrong guess would switch the examples and the
+Rejected: *showing Development only when the text looks like code.* A wrong guess would move the
 repository field while someone is typing.
 
 ## Connections
@@ -131,8 +139,7 @@ The drawing puts the conversation first. What it needs, in this order:
    A question that arrives while someone writes does not open: the sheet would take their field and
    the letters typed next. It is read out and waits as *Review question*. After an answer the focus
    goes to the next question or back to the composer, and the draft is kept.
-6. **New task starts with the text.** The kinds become one row of buttons under it, and what their
-   cards said becomes a line below, with the reason why one is not available. When, rules and agent
+6. **New task starts with the text**, on a phone as on a desktop. When, rules and agent
    stay next to *Start task*, as links to their settings.
 
 Different from the drawing: ☰ instead of "‹", because it opens the navigation over the session and

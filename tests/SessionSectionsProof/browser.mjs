@@ -63,7 +63,6 @@ for (const dialog of ['new', 'edit']) {
   await toggle.focus()
   await page.keyboard.press('Enter')
   assert.ok(await folded.isVisible())
-  if (dialog === 'new') await page.locator('[data-kind="code"]').click()
   await toggle.evaluate(el => el.scrollIntoView({ block: 'start' }))
   await page.waitForTimeout(300)
   await page.screenshot({ path: out + '/' + dialog + '-expanded.png' })
