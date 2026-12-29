@@ -25,7 +25,7 @@ await page.locator('.brand-home').focus()
 const stops = [await focused()]
 for (let i = 0; i < 10; i++) { await page.keyboard.press('Tab'); stops.push(await focused()) }
 console.log(stops.map(s => s.name).join(' > '))
-check(stops.slice(0, 8).map(s => s.name.replace(/\s*\d+$/, '').trim()).join('|') === 'Open AgentHub — Inbox|Hide sidebar|New task|Find a session|Inbox|All sessions|Routines|Usage & cost', 'sidebar tab order')
+check(stops.slice(0, 8).map(s => s.name.replace(/\s*\d+$/, '').trim()).join('|') === 'Open AgentHub — Inbox|Hide sidebar|New task|Find a session|Getting started|Inbox|All sessions|Routines', 'sidebar tab order')
 check(stops.every(s => s.ring), 'every stop shows a focus ring')
 const all = await page.locator('[data-session-row]').count()
 await page.keyboard.press('Control+k'); await page.keyboard.type('up')
