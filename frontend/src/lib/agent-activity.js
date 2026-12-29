@@ -11,6 +11,8 @@ export function parseActivityFrame(data) {
           ...(typeof frame.ready === 'boolean' ? { ready: frame.ready } : {}),
           ...(['approval', 'answer'].includes(frame.reason) ? { reason: frame.reason } : {}),
           ...(frame.reason === 'answer' && Array.isArray(frame.questions) ? { questions: questionsOf(frame.questions) } : {}),
+          ...(frame.reason === 'approval' && approvalOf(frame.approval) ? { approval: approvalOf(frame.approval) } : {}),
+          ...(Array.isArray(frame.approvals) ? { approvals: frame.approvals.slice(0, 8).map(approvalOf).filter(entry => entry?.id) } : {}),
           ...(stalledOf(frame.stalled) ? { stalled: stalledOf(frame.stalled) } : {}) }
       : null
   } catch { return null }
@@ -32,6 +34,14 @@ function questionsOf(list) {
     options: (Array.isArray(entry.options) ? entry.options : []).slice(0, 16).filter(option => text(option?.label).trim())
       .map(option => ({ label: text(option.label), description: text(option.description) }))
   }))
+}
+
+// The tool call an approval is about, as the runtime relays it from the tool's input (#835).
+function approvalOf(value) {
+  const text = entry => typeof entry === 'string' ? entry : ''
+  if (!value || !text(value.tool).trim()) return null
+  return { ...(text(value.id) ? { id: value.id } : {}), tool: value.tool, description: text(value.description), detail: text(value.detail),
+    ...(value.truncated === true ? { truncated: true } : {}) }
 }
 
 export function parsePersistenceFrame(data) {

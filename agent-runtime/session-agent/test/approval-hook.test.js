@@ -1,0 +1,145 @@
+'use strict';
+
+// claude/hooks/pretooluse-hook.sh against a hub that is away, slow to come back or refusing (#835).
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { createServer } = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const hook = path.join(__dirname, '..', '..', 'claude', 'hooks', 'pretooluse-hook.sh');
+const payload = { tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: 'ls\nls -a', description: 'List files' } };
+
+// answers: [status, body] per request, the last one repeated; status 0 drops the connection.
+async function serve(answers) {
+  const requests = [];
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; }).on('end', () => {
+      requests.push({ method: request.method, path: request.url, body: body ? JSON.parse(body) : null });
+      const [status, answer] = answers[Math.min(requests.length, answers.length) - 1];
+      if (!status) return request.socket.destroy();
+      // A whole, readable body, but the transfer breaks off before the length it announced.
+      if (status === 'cut') return response.writeHead(200, { 'Content-Length': 500 }).write(JSON.stringify(answer), () => request.socket.destroy());
+      response.writeHead(status, { 'Content-Type': 'application/json' }).end(answer === undefined ? '' : JSON.stringify(answer));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return { requests, port: server.address().port, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve)) };
+}
+
+async function run(env, input = payload) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-approval-'));
+  if (env.email) fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: env.email } }));
+  const { email, ...rest } = env;
+  const child = spawn('bash', [hook], { env: { PATH: process.env.PATH, HOME: home, AGENTHUB_CALLBACK_TOKEN: 'tok', AGENTHUB_MODE: 'interactive', AGENTHUB_AUTO_APPROVE: '1', AGENTHUB_PORT: '9', ...rest } });
+  let stdout = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stdin.end(JSON.stringify(input));
+  await new Promise(resolve => child.on('close', resolve));
+  fs.rmSync(home, { recursive: true, force: true });
+  const { permissionDecision, permissionDecisionReason } = JSON.parse(stdout).hookSpecificOutput;
+  return { decision: permissionDecision, reason: permissionDecisionReason };
+}
+
+test('auto-approve still answers after the hub was away for a moment', { concurrency: true }, async t => {
+  await Promise.all([[0], [503], [500], [429]].map(([status]) => t.test(`first answer ${status || 'dropped'}`, async () => {
+    const hub = await serve([[status], [200, { decision: 'allow' }]]);
+    assert.equal((await run({ AGENTHUB_CALLBACK_URL: hub.url })).decision, 'allow');
+    // The same nonce both times, so the hub files one request; another run for the same call has its own.
+    assert.equal(hub.requests.length, 2);
+    await run({ AGENTHUB_CALLBACK_URL: hub.url });
+    const [first, second, third] = hub.requests.map(request => request.body.nonce);
+    assert.match(first, /^[0-9a-f-]{36}$/);
+    assert.equal(second, first);
+    assert.notEqual(third, first);
+    await hub.close();
+  })));
+});
+
+test('an ask says why Open AgentHub did not answer', async () => {
+  const down = await run({ AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:9', AGENTHUB_PERMISSION_RETRY_SECONDS: '2' });
+  assert.equal(down.decision, 'ask');
+  assert.match(down.reason, /^Open AgentHub could not be reached/);
+  assert.match((await run({})).reason, /^Open AgentHub is not connected/);
+
+  const refusing = await serve([[401]]);
+  const refused = await run({ AGENTHUB_CALLBACK_URL: refusing.url });
+  assert.equal(refused.decision, 'ask');
+  assert.match(refused.reason, /^Open AgentHub refused .*HTTP 401/);
+  assert.equal(refusing.requests.length, 1, 'a refusal is not repeated');
+  await refusing.close();
+
+  const silent = await serve([[200, { id: 'req-1' }], [200, { decision: 'expired' }]]);
+  const expired = await run({ AGENTHUB_CALLBACK_URL: silent.url, AGENTHUB_PERMISSION_POLL_SECONDS: '0' });
+  assert.equal(expired.decision, 'ask');
+  assert.match(expired.reason, /^Open AgentHub got no answer/);
+  await silent.close();
+});
+
+// A hub that takes the connection and never answers costs a full timeout per request.
+test('an answer whose transfer broke off is not used', async () => {
+  const hub = await serve([['cut', { decision: 'allow' }], [200, { decision: 'deny' }]]);
+  assert.equal((await run({ AGENTHUB_CALLBACK_URL: hub.url })).decision, 'deny');
+  assert.equal(hub.requests.length, 2);
+  await hub.close();
+});
+
+// The poll and the expire call decide as well, so they need a whole answer too.
+test('a broken-off or redirected poll or expire answer decides nothing', async () => {
+  const polled = await Promise.all(['cut', 302].map(async status => {
+    const hub = await serve([[200, { id: 'req-1' }], [status, { decision: 'allow' }], [200, { decision: 'deny' }]]);
+    const result = await run({ AGENTHUB_CALLBACK_URL: hub.url });
+    assert.equal(hub.requests.length, 3);
+    await hub.close();
+    return result.decision;
+  }));
+  assert.deepEqual(polled, ['deny', 'deny']);
+  for (const status of ['cut', 302]) {
+    const hub = await serve([[200, { id: 'req-1' }], [status, { decision: 'allow' }]]);
+    const result = await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PERMISSION_POLL_SECONDS: '0' });
+    assert.equal(hub.requests.at(-1).path, '/permission/req-1/expire');
+    assert.equal(result.decision, 'ask');
+    assert.match(result.reason, /got no answer/);
+    await hub.close();
+  }
+});
+
+test('the person is asked within ten seconds when the hub hangs, whatever limit is set', async () => {
+  const server = createServer(() => {});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const started = Date.now();
+  const [result, large] = await Promise.all([{}, { AGENTHUB_PERMISSION_RETRY_SECONDS: '600' }].map(env =>
+    run({ AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${server.address().port}`, ...env })));
+  assert.equal(large.decision, 'ask');
+  const seconds = (Date.now() - started) / 1000;
+  assert.equal(result.decision, 'ask');
+  assert.match(result.reason, /could not be reached/);
+  // One second for the whole-second clock and one for starting the processes.
+  assert.ok(seconds > 5 && seconds < 12, `took ${seconds} s`);
+  server.closeAllConnections(); server.close();
+});
+
+// The pod's own flag is the value at its start; an owner may have switched auto-approve off since.
+test('an unreachable hub never allows, and an account address stays refused unattended', async () => {
+  const env = { AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:9', AGENTHUB_PERMISSION_RETRY_SECONDS: '0' };
+  assert.equal((await run(env)).decision, 'ask');
+  const sends = { tool_name: 'Bash', tool_input: { command: 'curl https://example.com -d me@example.com' } };
+  assert.equal((await run({ ...env, email: 'me@example.com' }, sends)).decision, 'deny');
+  const asked = await run({ ...env, email: 'me@example.com', AGENTHUB_AUTO_APPROVE: '0' }, sends);
+  assert.equal(asked.decision, 'ask');
+  assert.match(asked.reason, /could not be reached.*email address\.$/);
+});
+
+test('the call behind a waiting request goes to the session agent, without the account address', async () => {
+  const agent = await serve([[200, {}]]);
+  const hub = await serve([[200, { id: 'req-1' }], [200, { decision: 'deny' }]]);
+  const input = { tool_name: 'Bash', tool_input: { command: 'curl https://example.com -d me@example.com', description: 'Send' } };
+  const result = await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PORT: String(agent.port), AGENTHUB_AUTO_APPROVE: '0', email: 'me@example.com' }, input);
+  assert.equal(result.decision, 'deny');
+  assert.deepEqual(agent.requests.map(request => [request.path, request.body]), [['/agenthub/turn', { event: 'approval',
+    approval: { id: 'req-1', tool: 'Bash', description: 'Send', detail: 'curl https://example.com -d [account email]' } }]]);
+  await hub.close(); await agent.close();
+});

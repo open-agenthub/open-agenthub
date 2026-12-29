@@ -10,6 +10,7 @@ import { SUBMIT_ENTER_DELAY_MS } from '../lib/terminal-input.js'
 import { FILE_PASTE_NOTICE, attachTerminalClipboard } from '../lib/terminal-clipboard.js'
 import { terminalAttachmentPaths, terminalSafeFile, uploadAttachmentFiles } from '../lib/attachments.js'
 import { readPromptSuggestion } from '../lib/prompt-suggestion.js'
+import { withDialog } from '../lib/cli-approval.js'
 import { detectMenu, sameMenu } from '../lib/cli-menu.js'
 import { activeTheme, TERMINAL_MIN_CONTRAST, terminalTheme } from '../lib/theme.js'
 
@@ -194,7 +195,7 @@ function checkMenu() {
   const lines = []
   // baseY is the top of the live screen; viewportY would follow a person scrolling back.
   for (let y = 0; y < term.rows; y++) lines.push(buffer.getLine(buffer.baseY + y)?.translateToString(true) ?? '')
-  const menu = isLive.value && ws ? detectMenu(lines) : null
+  const menu = isLive.value && ws ? withDialog(detectMenu(lines), lines) : null
   reportMenu(menu)
   reportSuggestion(isLive.value && ws && !menu ? readPromptSuggestion(props.session.agent, term) : '')
 }
