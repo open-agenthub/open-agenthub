@@ -37,9 +37,11 @@ public sealed record SecretRequest
     public DateTime? ClaimedAt { get; init; }
     /// <summary>The agent stopped waiting while an answer was being delivered.</summary>
     public bool GaveUp { get; init; }
-    public bool Open => Status is Pending or Providing;
+    /// <summary>Nobody waits for it any more, but the late answer is still being taken out of the session.</summary>
+    public bool CleanupPending => Status == Providing && GaveUp;
+    public bool Open => Status is Pending or Providing && !CleanupPending;
     /// <summary>The state as people and the agent see it.</summary>
-    public string PublicStatus => Status == Providing ? Pending : Status;
+    public string PublicStatus => CleanupPending ? Expired : Status == Providing ? Pending : Status;
 }
 
 /// <summary>Written with the claim, before anything else, so that another replica can take back
@@ -149,7 +151,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
     public async Task<IReadOnlyList<SecretRequest>> ListPendingAsync(string owner, string? sessionId = null, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand($"""
-            {Select} WHERE owner = @owner AND status IN ('pending', 'providing') AND (@session::text IS NULL OR session_id = @session)
+            {Select} WHERE owner = @owner AND (status = 'pending' OR status = 'providing' AND NOT gave_up) AND (@session::text IS NULL OR session_id = @session)
             ORDER BY created_at DESC LIMIT 100
             """);
         cmd.Parameters.AddWithValue("owner", owner);

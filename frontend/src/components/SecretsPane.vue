@@ -5,7 +5,7 @@ import { useProgressWarnings } from '../lib/progress-warning.js'
 // delivery and description, and a stored value is never sent back to fill a field.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
-import { DELIVERIES, MAX_SECRET_BYTES, deliveryLabel, secretValueBytes, provenanceLabel, secretPlace, secretUsage, sessionHref, requestConflict } from '../lib/secrets.js'
+import { DELIVERIES, MAX_SECRET_BYTES, deliveryLabel, secretValueBytes, provenanceLabel, secretPlace, secretUsage, sessionHref, deliveryError, requestConflict } from '../lib/secrets.js'
 import SecretRestartNote from './SecretRestartNote.vue'
 import ProjectSecretsDialog from './ProjectSecretsDialog.vue'
 import SecretValueField from './SecretValueField.vue'
@@ -97,14 +97,16 @@ async function load() {
   finally { loaded.value = true }
 }
 
-function open(base = {}) {
+// `asked`: what an agent wants, kept while the owner chooses between a new and a stored secret.
+function open(base = {}, { asked = null, value = '' } = {}) {
   error.value = ''
   draft.value = {
     name: base.name || '',
     delivery: base.delivery === 'file' ? 'file' : 'env',
     description: base.description || '',
-    value: '',
-    existing: base.id || null
+    value,
+    existing: base.id || null,
+    asked
   }
   nextTick(() => valueField.value?.focus?.())
 }
@@ -119,15 +121,14 @@ async function loadRequests() {
   try { requests.value = (await api.listSecretRequests()) || [] } catch { /* older backend */ }
 }
 
-// A request for a name that is already stored opens that entry, so its value can be kept or
-// replaced. With two stored under that name and delivery, there is no telling which one the
-// agent means, so a new one is offered and the owner sees both namesakes listed under the form.
-function openFor(base) {
-  const delivery = base.delivery === 'file' ? 'file' : 'env'
-  const known = secrets.value.filter(s => s.name === String(base.name || '') && s.delivery === delivery)
-  // Its own description stays: that is where a secret somebody else entered says so (#827).
-  open(known.length === 1 ? known[0] : base)
-}
+// A request always starts as a new secret, also when one is stored under its name: that one can belong
+// to something else, and a value typed into it would replace it wherever it is used (#827). The stored
+// ones are offered by name, and what was typed survives the choice either way.
+const openFor = base => open(base, { asked: base })
+const storedForAsked = computed(() => !draft.value?.asked ? [] : secrets.value.filter(s =>
+  s.name === String(draft.value.asked.name || '') && s.delivery === (draft.value.asked.delivery === 'file' ? 'file' : 'env')))
+// A stored one keeps its description: that is where a secret somebody else entered says so.
+const choose = base => open(base, { asked: draft.value.asked, value: draft.value.value })
 
 function answer(request) {
   granted.value = null
@@ -196,7 +197,9 @@ async function save() {
     await Promise.all([load(), loadRequests(), afterChange()])
     emit('saved', saved)
   } catch (e) {
-    error.value = requestConflict(e) || String(e.message || e)
+    error.value = deliveryError(e) || String(e.message || e)
+    // The hub may have stored the new value although the answer did not stand.
+    if (answering.value && e.body?.replaced) await load()
   } finally {
     busy.value = false
   }
@@ -245,7 +248,7 @@ onMounted(async () => {
     openFor(props.prefill)
   }
 })
-watch(() => props.prefill, prefill => { if (prefill) open(prefill) })
+watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
 </script>
 
 <template>
@@ -327,9 +330,12 @@ watch(() => props.prefill, prefill => { if (prefill) open(prefill) })
       <div v-if="draft" class="form" data-secret-form>
         <p v-if="answering" class="answering" data-secret-answering>For “{{ answering.sessionTitle || answering.sessionId }}”,
           which asked for it<template v-if="answering.purpose">: {{ answering.purpose }}</template>. Saving gives it to that session only.</p>
-        <p v-if="answering && editing" class="answering" data-secret-replaces>Already stored: {{ draft.description || 'no description' }}. Without a new value the session
-          gets it as it is; a new value replaces it wherever it is used.
-          <button type="button" data-secret-separate @click="open({ name: answering.name, delivery: answering.delivery, description: answering.purpose })">Store a separate secret instead</button></p>
+        <p v-if="draft.asked && editing" class="answering" data-secret-replaces>This is the stored secret. Without a new value it stays as it is; a new value replaces it wherever it is used.
+          <button type="button" data-secret-separate @click="choose(draft.asked)">Store a separate secret instead</button></p>
+        <ul v-else-if="storedForAsked.length" class="answering stored" aria-label="Stored secrets with this name">
+          <li v-for="secret in storedForAsked" :key="secret.id">Already stored: <span :id="`stored-${secret.id}`">{{ secret.description || 'no description' }}</span>
+            <button type="button" :aria-describedby="`stored-${secret.id}`" data-secret-use-stored @click="choose(secret)">Use or replace this one</button></li>
+        </ul>
         <div class="grid">
           <div class="field">
             <label for="secret-name">Name</label>
@@ -356,7 +362,7 @@ watch(() => props.prefill, prefill => { if (prefill) open(prefill) })
           <code>ANTHROPIC_*</code>) are refused. File names may not start with a dot. Up to 16 KiB each.
           A running session gets a changed file within about a minute, a changed variable at its next start;
           a renamed secret keeps its id, so every project and session that has it keeps it under the new name.</small>
-        <p v-if="namesakes.length" class="namesake" data-secret-namesake>Also stored as <code>{{ secretPlace(draft) }}</code>:
+        <p v-if="namesakes.length && !storedForAsked.length" class="namesake" data-secret-namesake>Also stored as <code>{{ secretPlace(draft) }}</code>:
           {{ namesakes.map(s => s.description ? `${s.description} (${s.id})` : s.id).join(", ") }}. That is fine as long as no
           session receives both; the session and project dialogs refuse a choice that would.</p>
         <p v-if="error" class="err" role="alert" data-secret-error>{{ error }}</p>
@@ -404,6 +410,7 @@ small { display: block; margin: 0 0 10px; color: var(--muted-3); font-size: 11px
 .requests { margin-bottom: 14px; border-color: var(--warn); }
 .requests h4 { margin: 0 0 10px; font-size: 13px; }
 .answering { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.stored { padding: 0; list-style: none; } .stored li + li { margin-top: 6px; } .stored button { margin-left: 6px; }
 .granted { margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--ok); border-radius: 10px; font-size: 13px; color: var(--text); }
 .granted code { font-family: var(--mono); font-size: 12px; }
 .restart { margin-left: 8px; padding: 3px 10px; font-size: 12px; }

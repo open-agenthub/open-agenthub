@@ -196,8 +196,8 @@ public class SecretRequestFlowTests
             new UpsertSessionSecretRequest("X_TOKEN", "env", "new-value", null, "old")), CancellationToken.None);
 
         Assert.IsType<BadRequestObjectResult>(result.Result);
-        // Granted first, so the refusal comes before the new value is written anywhere.
-        Assert.Equal(["grant old", "withdraw old"], world.Sessions.Calls);
+        // Asked first, so the refusal comes before the new value is written anywhere.
+        Assert.Equal(["check old", "withdraw old"], world.Sessions.Calls);
         Assert.Empty(world.Sessions.Deleted);
     }
 
@@ -216,7 +216,7 @@ public class SecretRequestFlowTests
         Assert.IsType<OkObjectResult>((await world.OwnerApi().Provide(known, new ProvideSecretRequestBody(null,
             new UpsertSessionSecretRequest("X_TOKEN", "env", "x2", null, "old")), CancellationToken.None)).Result);
 
-        Assert.Equal(["store", $"grant {world.Sessions.Granted[0].Secret}", "grant old", "update old"], world.Sessions.Calls);
+        Assert.Equal(["store", $"grant {world.Sessions.Granted[0].Secret}", "check old", "update old", "grant old"], world.Sessions.Calls);
         Assert.Equal(SecretRequest.Provided, (await world.Requests.GetAsync(fresh))!.Status);
         Assert.Equal(SecretRequest.Provided, (await world.Requests.GetAsync(known))!.Status);
         Assert.Empty(world.Sessions.Deleted);
@@ -434,7 +434,7 @@ public class SecretRequestFlowTests
         var id = await AskAsync(world);
         world.Sessions.OnGrant = _ => throw new HttpRequestException("reset");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => world.OwnerApi("bob").Provide(id, Typed("bobs"), CancellationToken.None));
+        Assert.Equal(("secret_not_delivered", "done"), NotDelivered(await world.OwnerApi("bob").Provide(id, Typed("bobs"), CancellationToken.None)));
 
         Assert.Empty(world.Sessions.Stored);
         Assert.Empty(world.Sessions.Held);
@@ -451,7 +451,7 @@ public class SecretRequestFlowTests
         var id = await AskAsync(world);
         world.Sessions.OnGrant = _ => throw new HttpRequestException("reset");
         world.Sessions.WithdrawError = new HttpRequestException("still down");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => world.OwnerApi("bob").Provide(id, Typed("bobs"), CancellationToken.None));
+        Assert.Equal(("secret_not_delivered", "pending"), NotDelivered(await world.OwnerApi("bob").Provide(id, Typed("bobs"), CancellationToken.None)));
 
         // The value is still in the session: refusing it now would be a lie.
         Assert.Equal("request_busy", Error(await world.OwnerApi().Refuse(id, CancellationToken.None)));
@@ -462,6 +462,38 @@ public class SecretRequestFlowTests
         Assert.Empty(world.Sessions.Stored);
         Assert.Empty(world.Sessions.Held);
         Assert.IsType<NoContentResult>(await world.OwnerApi().Refuse(id, CancellationToken.None));
+    }
+
+    private static (string?, string?) NotDelivered(ActionResult<SessionSecretGrant> answer)
+    {
+        var result = Assert.IsType<ObjectResult>(answer.Result);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
+        var body = JsonSerializer.SerializeToElement(result.Value);
+        return (body.GetProperty("error").GetString(), body.GetProperty("cleanup").GetString());
+    }
+
+    [Fact]
+    public async Task AnExpiredRequest_WhoseLateAnswerCannotBeTakenBackYet_IsClosedForPeople_AndSaysSo()
+    {
+        var world = new World();
+        var id = await AskAsync(world);
+        world.Sessions.WithdrawError = new HttpRequestException("down");
+        world.Sessions.OnGrant = async _ => await Answers(world).ExpireAsync((await world.Requests.GetAsync(id))!, TimeSpan.Zero, CancellationToken.None);
+
+        var late = Assert.IsType<ConflictObjectResult>((await world.OwnerApi("bob").Provide(id, Typed("late"), CancellationToken.None)).Result);
+        var body = JsonSerializer.SerializeToElement(late.Value);
+        Assert.Equal(("request_closed", "expired", "pending"), (body.GetProperty("error").GetString(), body.GetProperty("status").GetString(), body.GetProperty("cleanup").GetString()));
+        Assert.Empty(await world.OwnerApi().List("s1", CancellationToken.None));
+        var row = Assert.Single((await world.OwnerApi().History("s1", CancellationToken.None)).Value!);
+        Assert.Equal((SecretRequest.Expired, true, false, null), (row.Status, row.CleanupPending, row.CanAnswer, row.AnsweredBy));
+
+        // The agent asks again: the value it can still read is about to go, so it is not "provided".
+        Assert.Equal("expired", Body(await world.Agent().CreateSecretRequest("s1", new SecretRequestBody(row.Name, "env", null), CancellationToken.None)).GetProperty("status").GetString());
+
+        world.Sessions.WithdrawError = null;
+        Assert.Equal(1, await Answers(world).RecoverAsync(DateTime.UtcNow.AddSeconds(1), CancellationToken.None));
+        row = Assert.Single((await world.OwnerApi().History("s1", CancellationToken.None)).Value!);
+        Assert.Equal((SecretRequest.Expired, false), (row.Status, row.CleanupPending));
     }
 
     [Fact]
@@ -597,6 +629,11 @@ public class SecretRequestFlowTests
             Stored.RemoveAll(s => s.Id == info.Id);
             Stored.Add(info);
             return Task.FromResult(info);
+        }
+        public Task EnsureSecretGrantFitsAsync(string owner, string sessionId, string secretId, UpsertSessionSecretRequest? change, CancellationToken ct = default)
+        {
+            Calls.Add($"check {secretId}");
+            return GrantError is null ? Task.CompletedTask : Task.FromException(GrantError);
         }
         public Exception? WithdrawError { get; set; }
         public Task WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, bool ceiling, CancellationToken ct = default)

@@ -158,6 +158,14 @@ watch(() => props.session.id, () => { promptSuggestion.value = ''; agentActivity
 // last moments: Stop would vanish during a quiet tool run and flash on an idle redraw, so there it
 // stays while the agent is connected, as before #686. Esc at an idle prompt does nothing.
 const secretsAsked = ref(0)
+const secretsPast = ref(0)
+const secretCard = ref(null)
+async function openSecretRecord() {
+  sessionMenu.value?.close({ refocus: true })
+  await show('chat')
+  await nextTick()
+  await secretCard.value?.showRecord()
+}
 const answerBehindPane = computed(() => view.value === 'chat' ? '' : secretsAsked.value ? 'the agent asks for a secret' : workspaceActivity.value.state !== 'waiting' ? ''
   : workspaceActivity.value.reason === 'approval' ? 'the agent waits for your approval' : 'the agent waits for your answer')
 // The approval row below says it with the tool's name; the activity line would be the same sentence
@@ -1102,7 +1110,7 @@ function interruptWorkspaceAgent() {
         <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :auto-approve="autoApprove" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
           @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @back="backToAnswers" @page="pageDialog" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <!-- Not behind a share link: a link names no person, and the record says who answered. -->
-        <SecretRequestCard v-if="!sharedToken" :session="session" @open="secretsAsked = $event" @done="leaveQuestions(false)" @restarted="emit('runtime-updated')" />
+        <SecretRequestCard v-if="!sharedToken" ref="secretCard" :session="session" @open="secretsAsked = $event" @past="secretsPast = $event" @done="leaveQuestions(false)" @restarted="emit('runtime-updated')" />
         <!-- Pending approvals sit next to the composer (#579), one compact row each, in the warning
              colour: where the answer is typed, and impossible to miss without a banner over the
              conversation. Decided ones leave a line in the conversation instead. -->
@@ -1307,6 +1315,7 @@ function interruptWorkspaceAgent() {
         <button v-if="capabilities.canManage && !sharedToken" type="button" class="menu-item" data-menu-closes data-provider-switch-open
           @click="providerSwitch?.toggle()">{{ replacementPending ? 'Provider replacement…' : 'Switch provider…' }}</button>
         <button v-if="!hasRepo" type="button" class="menu-item" data-menu-closes data-open-changes @click="pressPane('changes', $event)">Changes</button>
+        <button v-if="secretsPast && !sharedToken" type="button" class="menu-item" data-secret-record @click="openSecretRecord">Secret requests ({{ secretsPast }})</button>
         <button v-if="canAskForPullRequest" type="button" class="menu-item below-wide" data-menu-closes data-menu-pull-request :disabled="askingForPullRequest" @click="askForPullRequest">Ask for a pull request</button>
         <div v-if="controlsAt === 'toolbar' && barCompact && (showModelSwitch || showAutoApprove)" class="menu-controls" data-menu-session-controls>
           <SessionModelSwitch v-if="showModelSwitch" placement="inline" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />

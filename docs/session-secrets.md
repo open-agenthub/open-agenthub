@@ -255,8 +255,11 @@ stays open for another try.
 **Storing and granting are one call.** The form used to store the value through `/api/secrets` and
 then answer with its id, so a refused grant left a stored secret nobody had been given. Now
 `POST /api/secret-requests/{id}/provide` takes the secret itself. A new secret is stored, granted,
-and removed again if the grant is refused. An existing one is granted first and only then given
-the new name or value, so a refusal changes nothing that other sessions receive. Answering with
+and removed again if the grant is refused. For an existing one the hub first
+checks, without writing, that the session can take it with its new name and value, so a refusal changes
+nothing that other sessions receive. Then the value is stored, and the grant comes last. The grant writes the
+session's copies, so they hold only the value the answer is about, and the answer counts as delivered only once
+they were written; `SecretRequestDeliveryTests` watches every such write. Answering with
 `secretId` alone, for a secret stored before, still works.
 
 **A request is claimed before anything is written (#827).** The value used to be stored and delivered
@@ -274,6 +277,10 @@ holds across replicas. Of several answers, refusals and an expiry exactly one ge
   takes over claims older than three minutes.
 - An agent that gives up waits up to 20 s for an answer in progress. After that the answer no longer stands
   and is taken back. A stored secret that was given a new value on the way keeps it, and the page says so.
+- The page does not claim that such an entry never arrived: a file can be read before it is taken back. The hub
+  answers with what it knows, `cleanup` (`none`, `done`, `pending`) and `replaced`, also in the `503
+  secret_not_delivered` of a failed write. While a late entry is still in the session, the record shows the request as
+  expired with `cleanupPending`, and the agent asking again gets no "provided" for it.
 - *Rejected: a transaction around it.* The value goes into Kubernetes secrets, which no database
   transaction can undo.
 
@@ -300,7 +307,8 @@ non-inheritable grant. Checked against the real backend in API-key mode
   the requested name with their description and date. A typed value becomes a new secret unless the owner
   picks one of them under "Save the new value as". *Rejected: replacing the only namesake.* The list
   can arrive after the owner has started typing, the name can belong to something else, and the new value
-  would have gone to every session that uses it. Settings, which opens the stored one, says what it would replace.
+  would have gone to every session that uses it. Settings starts with a new
+  secret too, offers the stored ones by their description, and keeps what was typed when the owner changes over.
 - *Rejected: a value field in the chat relay.* The relays post into channels that outlive the
   session and are read by others; they carry the link, nothing else.
 - **Answered in the conversation (#827).** The session shows the request as a card with its own field
@@ -328,6 +336,7 @@ non-inheritable grant. Checked against the real backend in API-key mode
     *Rejected: a message.* The request was announced already, and nothing is left for the owner to do.
     Answers by others, refusals too, stand below the card with who and when until this person closes them,
     also when they came while the page was closed. The browser keeps only the time up to which they were seen.
+    The whole record stays in the session's ⋯ menu under "Secret requests".
   - **If two answer at once, the first wins,** and the other one's value is never written.
   - `tests/UiRedesignProof/secret-shared.mjs` proves it with three signed-in people.
 - **The session keeps saying "Your turn" while a request is open.** Opening a session clears its waiting

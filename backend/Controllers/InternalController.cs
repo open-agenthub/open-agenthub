@@ -791,8 +791,9 @@ public sealed class InternalController : ControllerBase
 
         var open = await _secretRequests.ListPendingAsync(rec.Owner, rec.Id, ct);
         // An answer in progress is already in the session but may still be taken back, so it is
-        // looked for before what the session holds.
-        if (open.FirstOrDefault(r => r.Status == SecretRequest.Providing && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) is { } arriving)
+        // looked for before what the session holds. In every request, not the open ones: a late answer
+        // still being taken back is closed for people, and the session can hold its value until then.
+        if ((await _secretRequests.ListBySessionAsync(rec.Id, ct)).FirstOrDefault(r => r.Status == SecretRequest.Providing && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) is { } arriving)
             return Ok(new { id = arriving.Id, status = arriving.PublicStatus });
 
         var held = await _svc.SessionSecretIdsAsync(rec.Owner, rec, ct);
@@ -855,7 +856,7 @@ public sealed class InternalController : ControllerBase
         if (request is null || request.SessionId != rec.Id) return NotFound();
         if (request.Status != SecretRequest.Provided || request.SecretId is null)
             // Given up on: the answer being delivered is taken back, so it never was one.
-            return Ok(new { id = request.Id, status = request.GaveUp ? SecretRequest.Expired : request.PublicStatus });
+            return Ok(new { id = request.Id, status = request.PublicStatus });
         var secret = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).FirstOrDefault(s => s.Id == request.SecretId);
         return secret is null
             ? Ok(new { id = request.Id, status = SecretRequest.Refused })

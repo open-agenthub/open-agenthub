@@ -29,7 +29,8 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
 
     /// <summary><c>CanAnswer</c>: the caller may enter a value or refuse; a viewer only reads.</summary>
     public sealed record SecretRequestInfo(string Id, string SessionId, string? SessionTitle, string Name, string Delivery,
-        string? Purpose, string Status, DateTime CreatedAt, string Owner, bool CanAnswer, string? AnsweredBy, DateTime? ResolvedAt);
+        string? Purpose, string Status, DateTime CreatedAt, string Owner, bool CanAnswer, string? AnsweredBy, DateTime? ResolvedAt,
+        bool CleanupPending = false);
 
     // The title from the stored record rather than the session service, whose lookup also asks
     // the API server for the pod — once per request in a list. Who is answering is told only once
@@ -37,7 +38,7 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
     private async Task<SecretRequestInfo> InfoAsync(SecretRequest r, SessionAccessLevel level, CancellationToken ct, SessionRecord? session = null) =>
         new(r.Id, r.SessionId, (session ?? await records.GetAsync(r.Owner, r.SessionId, ct))?.Title, r.Name, r.Delivery,
             r.Purpose, r.PublicStatus, r.CreatedAt, r.Owner,
-            level >= SessionAccessLevel.Collaborator && r.Open, r.Open ? null : r.AnsweredBy, r.ResolvedAt);
+            level >= SessionAccessLevel.Collaborator && r.Open, r.Open || r.CleanupPending ? null : r.AnsweredBy, r.ResolvedAt, r.CleanupPending);
 
     // The request's own owner comes first, so that owners do not depend on the sharing lookup.
     private async Task<SessionAccessLevel> LevelAsync(string owner, string sessionId, CancellationToken ct) =>
@@ -121,18 +122,24 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
             // The conflict's own sentence names secret ids and other sessions of the owner.
             SecretRequestAnswers.Result.Refused => BadRequest(outcome.Error is SessionSecretConflictException && !byOwner
                 ? $"The session cannot receive another secret as {request.Name}. Its owner can sort this out." : outcome.Error!.Message),
-            _ => await NotOpenAsync(id, ct, outcome.Replaced)
+            // Said apart from other errors: what the person typed may have been stored or delivered.
+            SecretRequestAnswers.Result.Failed => StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { error = "secret_not_delivered", replaced = outcome.Replaced, cleanup = Text(outcome.Cleanup) }),
+            _ => await NotOpenAsync(id, ct, outcome)
         };
     }
+
+    private static string Text(SecretRequestAnswers.Cleanup cleanup) => cleanup.ToString().ToLowerInvariant();
 
     private SecretRequestAnswers Answers => new(requests, sessions, records, log);
 
     // "request_busy": somebody's answer is being delivered. It can still fail and open the request
     // again, so the page keeps what was typed.
-    private async Task<ConflictObjectResult> NotOpenAsync(string id, CancellationToken ct, bool replaced = false)
+    private async Task<ConflictObjectResult> NotOpenAsync(string id, CancellationToken ct, SecretRequestAnswers.Outcome? answer = null)
     {
         var now = await requests.GetAsync(id, ct);
-        return Conflict(new { error = now?.Open == true ? "request_busy" : "request_closed", status = now?.PublicStatus, answeredBy = now?.AnsweredBy, replaced });
+        return Conflict(new { error = now?.Open == true ? "request_busy" : "request_closed", status = now?.PublicStatus,
+            answeredBy = now?.CleanupPending == true ? null : now?.AnsweredBy, replaced = answer?.Replaced ?? false, cleanup = Text(answer?.Cleanup ?? default) });
     }
 
     // What the owner finds next to the secret in Settings → Secrets, also after the session and its

@@ -17,10 +17,14 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
     public static readonly TimeSpan UndoLimit = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan Abandoned = TimeSpan.FromMinutes(3);
 
-    public enum Result { Provided, Closed, NotFound, Refused }
+    public enum Result { Provided, Closed, NotFound, Refused, Failed }
+    /// <summary>What became of the grant and the new secret of an answer that did not stand.
+    /// <c>None</c>: it had written neither. <c>Pending</c>: the session can still have the value, and the sweep goes on.</summary>
+    public enum Cleanup { None, Done, Pending }
     /// <summary><c>Error</c> is the hub's reason for <see cref="Result.Refused"/>; <c>Replaced</c>:
-    /// the stored secret keeps the new value although the answer did not stand.</summary>
-    public sealed record Outcome(Result Result, SessionSecretGrant? Grant = null, Exception? Error = null, bool Replaced = false);
+    /// the stored secret has, or may have, the new value although the answer did not stand.</summary>
+    public sealed record Outcome(Result Result, SessionSecretGrant? Grant = null, Exception? Error = null, bool Replaced = false,
+        Cleanup Cleanup = Cleanup.None);
 
     /// <param name="existingId">A stored secret of the owner; null stores <paramref name="secret"/> as a new one.</param>
     public async Task<Outcome> ProvideAsync(SecretRequest request, string principal, string? existingId, UpsertSessionSecretRequest? secret,
@@ -42,33 +46,36 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
         {
             try
             {
-                // A new secret has to exist before it can be granted. A stored one is granted first
-                // and only then given its new value, so that a refused grant leaves it as it was.
+                // The grant comes last and writes the session's copies: they get only the value this
+                // answer is about, and it counts as delivered only once they have it. Whether a stored
+                // secret can be granted is asked before it changes, so that a refusal leaves it as it was.
                 if (existingId is null)
                     await sessions.UpsertSessionSecretAsync(request.Owner, secret! with { Id = null, NewId = id }, limit.Token);
-                grant = await sessions.GrantSessionSecretAsync(request.Owner, request.SessionId, id, limit.Token);
-                if (existingId is not null && secret is not null)
+                else if (secret is not null)
                 {
-                    await sessions.UpsertSessionSecretAsync(request.Owner, secret with { Id = id }, limit.Token);
-                    replaced = true;
+                    var change = secret with { Id = id, NewId = null };
+                    await sessions.EnsureSecretGrantFitsAsync(request.Owner, request.SessionId, id, change, limit.Token);
+                    // Set before the write: when that fails, nobody knows whether it was stored.
+                    replaced = secret.Value is not null;
+                    try { await sessions.UpsertSessionSecretAsync(request.Owner, change, limit.Token); }
+                    catch (ArgumentException) { replaced = false; throw; }
                 }
+                grant = await sessions.GrantSessionSecretAsync(request.Owner, request.SessionId, id, limit.Token);
             }
             catch (Exception e)
             {
-                await TakeBackAsync(request, claim, id, undo);
-                return e switch
-                {
-                    KeyNotFoundException => new(Result.NotFound),
-                    ArgumentException => new(Result.Refused, Error: e),
-                    _ => throw new InvalidOperationException("The secret could not be delivered; nothing was kept.", e)
-                };
+                var cleanup = await TakeBackAsync(request, claim, id, undo);
+                // The type only: an API server's message can repeat what it was sent.
+                if (e is not (KeyNotFoundException or ArgumentException))
+                    log?.LogWarning("An answer to a secret request of session {Id} could not be delivered ({Error})", request.SessionId, e.GetType().Name);
+                return new(e switch { KeyNotFoundException => Result.NotFound, ArgumentException => Result.Refused, _ => Result.Failed },
+                    Error: e, Replaced: replaced, Cleanup: cleanup);
             }
         }
         // If this one fails nobody knows whether it was written: the sweep finds the claim if not.
         if (!await requests.CompleteAsync(request.Id, claim, CancellationToken.None))
         {
-            await TakeBackAsync(request, claim, id, undo);
-            return new(Result.Closed, Replaced: replaced);
+            return new(Result.Closed, Replaced: replaced, Cleanup: await TakeBackAsync(request, claim, id, undo));
         }
         await sessions.ClearQuestionAsync(request.Owner, request.SessionId, CancellationToken.None);
         return new(Result.Provided, grant);
@@ -99,7 +106,7 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
 
     // Reopens the request only once nothing of the answer is left. Until then it stays claimed,
     // nobody can refuse a value that is still in the session, and the sweep tries again.
-    private async Task TakeBackAsync(SecretRequest request, string claim, string secretId, SecretAnswerUndo undo)
+    private async Task<Cleanup> TakeBackAsync(SecretRequest request, string claim, string secretId, SecretAnswerUndo undo)
     {
         using var limit = new CancellationTokenSource(UndoLimit);
         try
@@ -108,12 +115,14 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
             if (undo.Delete) await sessions.DeleteSessionSecretAsync(request.Owner, secretId, limit.Token);
             await requests.ReleaseAsync(request.Id, claim, limit.Token);
             await sessions.ClearQuestionAsync(request.Owner, request.SessionId, limit.Token);
+            return undo.Grant || undo.Delete ? Cleanup.Done : Cleanup.None;
         }
         catch (Exception e)
         {
             // The type only: an API server's message can repeat what it was sent.
             log?.LogWarning("An answer to a secret request of session {Id} could not be taken back yet ({Error}); it is tried again",
                 request.SessionId, e.GetType().Name);
+            return Cleanup.Pending;
         }
     }
 }
