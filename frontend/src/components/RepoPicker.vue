@@ -95,8 +95,8 @@ function addManual() {
 
     <!-- manual URL (fallback / SSH / anonymous) -->
     <div class="manual">
-      <input v-model="manualUrl" placeholder="…or paste a clone URL (git@… or https://…)" @keyup.enter="addManual" />
-      <input v-model="manualBranch" class="branch" placeholder="branch" @keyup.enter="addManual" />
+      <input v-model="manualUrl" :placeholder="`${providers.length ? '…or paste' : 'Paste'} a clone URL (git@… or https://…)`" aria-label="Clone URL" @keyup.enter="addManual" />
+      <input v-model="manualBranch" class="branch" placeholder="branch" aria-label="Branch" @keyup.enter="addManual" />
       <button @click="addManual">Add</button>
     </div>
   </div>
@@ -121,4 +121,5 @@ function addManual() {
 .manual .branch { flex: none; width: 110px; }
 .muted { color: var(--muted); font-size: 12px; margin: 4px 0; }
 .err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
+@media (max-width: 760px) { .manual { flex-wrap: wrap; } .manual input:first-child { flex-basis: 100%; } .manual .branch { flex: 1; } }
 </style>

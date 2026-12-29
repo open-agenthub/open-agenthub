@@ -364,7 +364,7 @@ async function submit() {
           <small class="hint">No project secrets are selected initially. You can configure them in Projects.</small>
         </div>
           </div>
-          <h2 class="part">Agent</h2>
+          <h2 class="part">Agent, billing and model</h2>
         <AgentDecisionCard v-model:agent="form.agent" v-model:auth-mode="form.authMode"
           v-model:open-claw-api-key-source="form.openClawApiKeySource" v-model:credential-id="form.credentialId"
           v-model:model-endpoint-url="form.modelEndpointUrl" v-model:model-name="form.modelName"

@@ -8,14 +8,15 @@ const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM || import.meta.ur
 const { UI, OUT } = process.env
 mkdirSync(OUT, { recursive: true })
 const browser = await chromium.launch()
-async function open(width, theme) {
+async function open(width, theme, answers = {}) {
   const phone = width === 390
   const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 900 }, ignoreHTTPSErrors: true, hasTouch: phone, isMobile: phone, colorScheme: theme, reducedMotion: 'reduce' })
   await context.addInitScript(value => localStorage.setItem('agenthub.theme', value), theme)
   const page = await context.newPage()
   page.setDefaultTimeout(8000)
   // The rig runs without a browser runtime; the page only needs to know that there is one.
-  await page.route('**/api/config', async route => { const answer = await route.fetch(); await route.fulfill({ response: answer, json: { ...await answer.json(), browserEnabled: true } }) })
+  await page.route('**/api/config', async route => { const answer = await route.fetch(); await route.fulfill({ response: answer, json: { ...await answer.json(), browserEnabled: true, ...'/api/git/providers' in answers && { gitEnabled: true } } }) })
+  for (const [path, json] of Object.entries(answers)) await page.route(url => url.pathname === path, route => route.fulfill({ json }))
   await page.goto(UI)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await page.getByRole('link', { name: 'Sign in as alice' }).click()
@@ -89,6 +90,23 @@ await Promise.all([
     await routine.remove()
     console.log('routine stored as said in words')
   })(),
+  // Connected accounts and several tokens, which the rig has not: answered here, read only.
+  ...[[1440, 'light'], [390, 'dark']].map(async ([width, theme]) => {
+    const page = await open(width, theme, {
+      '/api/git/providers': [{ id: 'gl', type: 'gitlab', displayName: 'GitLab', connected: true, username: 'alice' }],
+      '/api/git/projects': ['shop/prices', 'shop/checkout', 'office/reports'].map(name => ({ fullName: name, url: `https://git.example.com/${name}.git`, defaultBranch: 'main', providerId: 'gl' })),
+      '/api/credentials': { claudeSubscription: true, gitPats: [['a', 'git.example.com', 'work', true], ['b', 'git.example.com', 'private', false], ['c', 'code.example.com', '', true]].map(([id, host, label, isDefault]) => ({ id, kind: 'gitlab', host, label, isDefault })) }
+    })
+    await page.locator('[data-example]', { hasText: 'Fix a failing test' }).click()
+    await page.click('[data-example-repository] button')
+    await page.locator('[data-new-repositories] .result input').first().check()
+    await page.locator('[data-example-repository]').waitFor({ state: 'detached' })
+    assert.match(await page.innerText('[data-git-access]'), /git\.example\.com, code\.example\.com/)
+    await page.locator('[data-new-development]').evaluate(e => e.scrollIntoView())
+    assert.equal(await page.evaluate(() => document.scrollingElement.scrollWidth - innerWidth), 0)
+    await page.screenshot({ path: `${OUT}/development-${width}-${theme}.png` })
+    console.log(width, 'an example leads to its repository')
+  }),
   ...[[390, 'light'], [390, 'dark'], [1024, 'light'], [1440, 'dark']].map(async ([width, theme]) => {
     const page = await open(width, theme)
     const problems = await page.evaluate(min => [document.scrollingElement.scrollWidth > innerWidth && 'scrolls sideways',
