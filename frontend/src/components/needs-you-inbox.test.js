@@ -169,6 +169,18 @@ describe('NeedsYouInbox', () => {
     expect(mocks.api.answerDecision.mock.calls).toEqual([['d2', { option: 1 }]])
   })
 
+  it('selects the card whose text has the focus, not one passed on the way there', async () => {
+    const list = two()
+    list.decisions[1].context = 'Long. '.repeat(400)
+    const wrapper = mountInbox(list)
+    await wrapper.get('[data-inbox-item="decision:d1"] [data-decision-option="0"]').trigger('focusin')
+    await wrapper.get('[data-inbox-item="decision:d2"] .context').trigger('focusin')
+    expect(wrapper.get('[data-inbox-selected="true"]').attributes('data-inbox-item')).toBe('decision:d2')
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '1' })
+    await flushPromises()
+    expect(mocks.api.answerDecision.mock.calls).toEqual([['d2', { option: 0 }]])
+  })
+
   it('goes to the own words with "t" and back to the list, on the same card, with Escape (#795)', async () => {
     const wrapper = mountInbox(two())
     await flushPromises()

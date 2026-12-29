@@ -101,6 +101,9 @@ It is where a relay's link (`/s/<id>?decision=<id>`) lands; the linked request i
   handler that also saw keys from the buttons opened a session when somebody pressed Enter on an
   answer. The selection is kept by the request's key, because every poll can reorder the list. A
   selected card that disappears by itself leaves nothing selected: the next key was meant for it.
+- **Whatever in a card has the focus selects that card**, a long text to scroll included. When only the
+  answers did, tabbing on into the next card's text left the card before it selected, and a number key back
+  on the list answered that one.
 - **A key within 600 ms of an answer does nothing.** A double press would otherwise answer the card
   that moved up.
 - **Removing old failures deletes only what was on screen.** Pressing *Remove* takes a copy of the

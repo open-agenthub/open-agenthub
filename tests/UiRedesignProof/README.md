@@ -13,7 +13,7 @@ with the design. Generated images and JSON go to the session's Files, never into
    opening a pane closes the live terminal connection. It needs a live agent
    (`tests/ComposerStopProof/live-agent.sh`).
     `terminal-view.mjs` opens the terminal in the chat's place with a live agent: its area, the size of the agent's
-    PTY, the mark on Chat, the draft, the reading position and the focus.
+    PTY, the mark on Chat, the draft, the reading position, the focus, *Your shell* and the keys that stay the program's.
 5. `shell.mjs` signs in and visits every shell view at 1440 and 390 px in light and dark. It
    reports sideways scrolling, targets under 24 px (mouse) or 44 px (touch), font errors and page
    errors.
@@ -21,6 +21,7 @@ with the design. Generated images and JSON go to the session's Files, never into
 6. `inbox.mjs` compares the Inbox at both widths and themes, then answers a question, allows a tool
    call and deletes the old failures by clicking, and reads the result back from the API. It uses
    the seeded questions up, so seed again before the next run.
+   `inbox-keys.mjs` reads long questions to their end by keyboard; it brings its own list and answers nothing.
 7. `keys.mjs` checks the sidebar with the keyboard only: tab order, focus rings, Escape, reload.
 8. `access.mjs` opens rows with Enter and Space, walks the phone drawer's focus and shows a Viewer's
    sidebar. The shared list is a stand-in there, because sharing needs a licence.
