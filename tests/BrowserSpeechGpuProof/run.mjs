@@ -27,6 +27,7 @@ if (models.startsWith('auto:')) {
   await page.check('input[value=auto]')
   await page.selectOption('#auto-model', models.slice(5))
 } else {
+  await page.evaluate(() => { document.getElementById('more').open = true })
   for (const id of await page.locator('#models input:checked').evaluateAll(l => l.map(i => i.id))) await page.uncheck('#' + id)
   for (const key of models.split(',')) await page.check('#pick-' + key)
 }
@@ -40,7 +41,16 @@ if (o.crash) {
   await (await context.browser().newBrowserCDPSession()).send('Browser.crashGpuProcess').catch(() => {})
   console.log('GPU process killed during:', await page.textContent('#status'))
 }
+const started = Date.now()
+let shown = ''
+const ticker = setInterval(async () => {
+  const now = await page.textContent('#status').catch(() => shown)
+  if (now.replace(/\d+(\.\d+)? [MG]B of/, '') === shown.replace(/\d+(\.\d+)? [MG]B of/, '')) return
+  shown = now
+  console.error(((Date.now() - started) / 1000).toFixed(0) + ' s', now)
+}, 1000)
 await page.waitForFunction(() => /^(Finished|Stopped)/.test(document.getElementById('status').textContent), null, { timeout: 0, polling: 500 })
+clearInterval(ticker)
 console.log(await page.inputValue('#text'))
 console.log('hosts contacted:', [...hosts].join(', ') || 'none')
 if (o.shot) await page.screenshot({ path: o.shot, fullPage: true })

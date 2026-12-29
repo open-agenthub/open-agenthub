@@ -66,13 +66,13 @@ async function inspect() {
       `half-float (shader-f16) ${state.f16 ? 'yes' : 'no'}`
     lines.push('Graphics card: ' + state.gpu, 'Limits: ' + state.limits)
   }
-  state.machine = `${navigator.hardwareConcurrency} processor threads, ` +
+  state.machine = `${navigator.hardwareConcurrency} processor thread(s), ` +
     `memory ${navigator.deviceMemory ? navigator.deviceMemory + ' GB or more as reported by the browser (rounded, capped)' : 'not reported'}`
   lines.push('Computer: ' + state.machine)
   if (/Android|iPhone|iPad/i.test(navigator.userAgent)) lines.push('This looks like a phone or tablet. The test is meant for computers; the page may be closed by the system when memory runs out.')
   box.replaceChildren(...lines.map(l => element('p', l)))
   box.append(state.problem
-    ? element('p', state.problem + ' Only the processor models can run.', 'bad')
+    ? element('p', state.problem + (a ? '' : ' Only the processor models can run.'), 'bad')
     : element('p', 'WebGPU is available. Whether a model really runs is only known after trying it.', 'good'))
 }
 const mib = bytes => Math.round(bytes / 2 ** 20) + ' MiB'
@@ -95,7 +95,11 @@ function obstacle(candidate) {
 const currentMode = () => document.querySelector('input[name=mode]:checked').value
 const byKey = key => candidates.find(c => c.key === key)
 function chosen() {
-  if (currentMode() === 'auto') return [byKey($('auto-model').value), byKey('base-cpu')]
+  if (currentMode() === 'auto') {
+    const large = byKey($('auto-model').value)
+    // Do not announce or fetch a large model that is already known not to run here.
+    return obstacle(large) ? [byKey('base-cpu')] : [large, byKey('base-cpu')]
+  }
   return candidates.filter(c => $('pick-' + c.key).checked)
 }
 function renderChoices() {
@@ -110,9 +114,11 @@ function renderChoices() {
     box.disabled = Boolean(problem)
     const text = element('span')
     text.append(element('strong', name(c)), ` ${megabytes(c.bytes)}, ${c.note}`)
-    if (problem) text.append(element('span', ' – ' + problem, 'bad'))
+    // The reason for a missing adapter is already shown above, once.
+    if (problem) text.append(element('span', ' – ' + (problem === state.problem ? 'needs a graphics card with WebGPU' : problem), 'bad'))
     row.append(box, text)
-    $('models').append(row)
+    if (c.selected || c.device === 'wasm' || f16Alternative) $('more').before(row)
+    else $('more').append(row)
     box.onchange = renderDownload
     if (c.device === 'webgpu' && c.repo !== 'base') {
       const option = element('option', `${name(c)}, ${megabytes(c.bytes)}`)

@@ -10,11 +10,13 @@
 :root { color-scheme: light dark; --line: #8886; --soft: #8881; --accent: #2563eb; --bad: #b91c1c; --good: #15803d }
 @media (prefers-color-scheme: dark) { :root { --accent: #60a5fa; --bad: #f87171; --good: #4ade80 } }
 * { box-sizing: border-box }
+[hidden] { display: none !important }
 body { font: 16px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 0 auto; padding: 1.5rem 1rem 4rem }
 h1 { font-size: 1.6rem; margin: 0 0 .5rem } h2 { font-size: 1.15rem; margin: 2rem 0 .5rem }
 .box { background: var(--soft); border: 1px solid var(--line); border-radius: .5rem; padding: .75rem 1rem }
-button, select { font: inherit; min-height: 2.75rem; padding: .4rem 1rem; border-radius: .4rem; border: 1px solid var(--line) }
+button, select { font: inherit; max-width: 100%; min-height: 2.75rem; padding: .4rem 1rem; border-radius: .4rem; border: 1px solid var(--line) }
 button.primary { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 600 }
+summary { padding: .5rem 0; cursor: pointer }
 button:disabled { opacity: .5 }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
 label.row { display: flex; gap: .6rem; padding: .35rem 0; align-items: baseline }
@@ -39,7 +41,7 @@ The only network traffic is downloading the model files from the model host, hug
 <label class="row"><input type="radio" name="mode" value="compare" checked><span><strong>Compare models.</strong> Runs every ticked model, one after the other.</span></label>
 <label class="row"><input type="radio" name="mode" value="auto"><span><strong>Automatic.</strong> Tries the larger model on the graphics card and switches to the small one on the processor if that does not work. Shows which one it took and why.</span></label>
 <div id="auto-options" class="actions" hidden><label for="auto-model">Larger model to try</label><select id="auto-model"></select></div>
-<div id="models" class="box"></div>
+<div id="models" class="box"><details id="more"><summary>More variants</summary></details></div>
 <p id="download"></p>
 <div class="actions">
   <button id="run" class="primary" disabled>Run test</button>
