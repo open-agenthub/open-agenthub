@@ -5,7 +5,8 @@ const { models, sizes, clips } = data
 const candidates = models.candidates.map(c => ({ ...c, bytes: sizes[c.key] }))
 // Options for the automated proof only, for example #clips=de-5-0,en-5-0&passes=1
 const options = new URLSearchParams(location.hash.slice(1))
-const clipKeys = options.get('clips')?.split(',') ?? Object.keys(clips)
+const wanted = options.get('clips')?.split(',')
+const clipKeys = Object.keys(clips).filter(key => !wanted || wanted.includes(key))
 const passes = Number(options.get('passes') ?? 2)
 
 const state = { adapter: null, problem: '', runs: [], voice: [], path: '', busy: false }
@@ -253,7 +254,7 @@ async function runClip(model, key) {
 }
 
 async function measure(candidate, warmUp) {
-  const run = { candidate, clips: {}, ok: false }
+  const run = { candidate, clips: new Map(), ok: false }
   state.runs.push(run)
   try {
     const cachedBefore = await isCached(candidate)
@@ -278,7 +279,8 @@ async function measure(candidate, warmUp) {
       for (const key of clipKeys) {
         show(`${name(candidate)}: clip ${key}, pass ${pass + 1} of ${passes}`, step++ / clipKeys.length / passes)
         const { text, ms } = await runClip(model, key)
-        const clip = run.clips[key] ??= { text, ms: [], wer: wordErrorRate(clips[key].ref, text) }
+        const clip = run.clips.get(key) ?? { text, ms: [], wer: wordErrorRate(clips[key].ref, text) }
+        run.clips.set(key, clip)
         clip.ms.push(ms)
         if (clip.text !== text) clip.changed = text
         run.memory = { ...model.memory }
@@ -344,7 +346,7 @@ $('forget').onclick = async () => {
 
 // ---- showing results ---------------------------------------------------------------------
 function summary(run) {
-  const of = (lang, length) => Object.entries(run.clips).filter(([k]) => k.startsWith(lang) && (!length || k.split('-')[1] === length)).map(([, c]) => c)
+  const of = (lang, length) => [...run.clips].filter(([k]) => k.startsWith(lang) && (!length || k.split('-')[1] === length)).map(([, c]) => c)
   const time = (length, pass) => {
     const values = of('', length).map(c => c.ms[pass]).filter(v => v !== undefined)
     return values.length ? seconds(mean(values)) : '–'
@@ -376,7 +378,7 @@ function renderText() {
     out.push('', '== ' + run.candidate.key)
     summary(run).forEach((value, i) => out.push(`${HEAD[i]}: ${value}`))
     if (run.memory?.gpuLargest) out.push(`Largest graphics buffer: ${mib(run.memory.gpuLargest)}`)
-    for (const [key, c] of Object.entries(run.clips))
+    for (const [key, c] of [...run.clips])
       out.push(`${key} | ${c.ms.map(seconds).join(' / ')} s | ${percent(c.wer)} | ${c.text}` + (c.changed ? ` | second pass differed: ${c.changed}` : ''))
   }
   for (const v of state.voice)

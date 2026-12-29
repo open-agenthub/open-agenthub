@@ -177,7 +177,7 @@ runtime requested while loading on a software adapter, without inference, which 
 
 | Model | Encoder / decoder | Download MB | GPU buffers MiB | Largest buffer MiB | WASM MiB |
 |---|---|---:|---:|---:|---:|
-| base | q4f16 | 86 | 230 | 51 | 383 |
+| base | q4f16 | 85 | 230 | 51 | 383 |
 | small | q4f16 | 203 | 417 | 76 | 703 |
 | medium | q4f16 | 521 | 795 | 101 | 1147 |
 | large-v3-turbo | q4f16 | 566 | 793 | 127 | 983 |
