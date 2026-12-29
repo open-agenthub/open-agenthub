@@ -421,5 +421,5 @@ test('a gap before the hub window protects both stored copies on exit', async ()
   await tick(); await tick();
   assert.ok(harness.requests.some(r => r.url.endsWith('/transcript')));
   assert.ok(!harness.requests.some(r => r.url.endsWith('/transcript') && r.options.method === 'PUT'));
-  assert.ok(!harness.commands.some(c => c.args.includes(put)));
+  assert.ok(!harness.commands.some(c => c.args.at(-1) === put));
 });

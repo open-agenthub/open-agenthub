@@ -110,13 +110,15 @@ const drawerKind = ref('agent')
 const cliMenu = ref(null)
 const managesSession = computed(() => capabilities.value.canManage && !props.sharedToken)
 const stateWithheld = computed(() => managesSession.value && progress.withheld.has(props.session.id))
-function onPersistence({ withheld }) {
+const historyGap = ref(false)
+function onPersistence({ withheld, historyGap: gap }) {
+  historyGap.value = managesSession.value && gap === true
   if (!managesSession.value) return
   if (withheld) progress.withheld.add(props.session.id)
   else progress.withheld.delete(props.session.id)
 }
 const handoverProblem = ref(null)
-watch(() => props.session.id, () => { handoverProblem.value = null; providerPending.value = false })
+watch(() => props.session.id, () => { historyGap.value = false; handoverProblem.value = null; providerPending.value = false })
 // #684: what used to stand as lines above the conversation — the startup failure, a secret change
 // waiting for a restart, a refused git sign-in — is listed here instead, each with its action, so
 // the conversation keeps that height for as long as the state lasts.
@@ -124,7 +126,7 @@ const gitSignIn = useRefusedGitProviders(() => props.session, () => managesSessi
 const secretProblems = computed(() => !managesSession.value ? 0
   : (props.session.secretsWithdrawn ? 1 : 0) + (props.session.scheduleSecretsOutdated || props.session.secretsPendingRestart ? 1 : 0))
 const startupFailure = computed(() => props.session.failureReason || '')
-const problemCount = computed(() => [startupFailure.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
+const problemCount = computed(() => [startupFailure.value, historyGap.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
   + secretProblems.value + gitSignIn.refused.value.length)
 const problemsMenu = ref(null)
 const secretNote = ref(null)
@@ -1110,6 +1112,10 @@ function interruptWorkspaceAgent() {
           <span>{{ p.displayName }} no longer accepts your stored sign-in, so git and the CLI fail against it. The running session picks up a new sign-in without a restart.</span>
           <button type="button" class="menu-item" data-git-sign-in-button @click="gitSignIn.signIn(p)">Sign in to {{ p.displayName }} again</button>
           <small v-if="gitSignIn.error.value" class="problem-error" role="alert">{{ gitSignIn.error.value }}</small>
+        </div>
+        <div v-if="historyGap" class="menu-info" data-history-gap>
+          <strong>Conversation history has a gap</strong>
+          The restored conversation does not overlap the saved history. The hub kept its copy and suspended transcript uploads for this run.
         </div>
         <div v-if="stateWithheld" class="menu-info" data-state-withheld>
           <strong>State not saved</strong>
