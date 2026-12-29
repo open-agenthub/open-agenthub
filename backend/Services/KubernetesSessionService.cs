@@ -268,8 +268,16 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return new(records, projects, stored.Select(s => s.Id).ToList());
     }
 
+    private async Task<Dictionary<string, V1Secret>> ListSecretCopiesAsync(string owner, string component, CancellationToken ct) =>
+        (await _k8s.CoreV1.ListNamespacedSecretAsync(_opts.Namespace,
+            labelSelector: $"{OwnerLabel}={Sanitize(owner)},{ComponentLabel}={component}", cancellationToken: ct))
+        .Items.ToDictionary(copy => copy.Metadata.Name);
+
     public async Task SyncSessionSecretsAsync(string owner, CancellationToken ct = default)
     {
+        // Read before the store and the selections, see WriteSessionSecretsAsync.
+        var copies = await ListSecretCopiesAsync(owner, SessionSecretDeliveryFactory.FilesComponent, ct);
+        var envCopies = await ListSecretCopiesAsync(owner, SessionSecretDeliveryFactory.EnvComponent, ct);
         var resolver = await SecretAccessResolverAsync(owner, ct);
         // Prune even sessions that never spawned. Otherwise a later regrant on the parent could
         // resurrect a revoked child grant before that child has written its first secret copy.
@@ -285,10 +293,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // with a live pod and scheduled sessions are added as well: a copy withdrawn below must come
         // back with a later sync, not only at the next spawn, which a running pod or a scheduled
         // run never goes through.
-        var copies = await _k8s.CoreV1.ListNamespacedSecretAsync(_opts.Namespace,
-            labelSelector: $"{OwnerLabel}={Sanitize(owner)},{ComponentLabel}={SessionSecretDeliveryFactory.FilesComponent}",
-            cancellationToken: ct);
-        var sessionIds = copies.Items
+        var sessionIds = copies.Values
             .Select(copy => copy.Metadata.Labels is { } labels && labels.TryGetValue(SessionLabel, out var id) ? id : null)
             .OfType<string>()
             .Concat((await _store.ListAsync(owner, ct)).Where(r => r.Mode == SessionMode.Scheduled).Select(r => r.Id))
@@ -306,7 +311,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 try
                 {
-                    await WriteSessionSecretsAsync(owner, rec, store, ct, resolver);
+                    await WriteSessionSecretsAsync(owner, rec, ct, new SecretCopySources(
+                        copies.GetValueOrDefault(SessionSecretDeliveryFactory.FilesSecretName(rec.Id)),
+                        envCopies.GetValueOrDefault(SessionSecretDeliveryFactory.EnvSecretName(rec.Id)), rec, store, resolver));
                 }
                 catch (Exception e) when (e is k8s.Autorest.HttpOperationException or HttpRequestException)
                 {
@@ -389,18 +396,67 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// the names of the variables, which the pod spec references, with the resourceVersion the
     /// variable copy has now. Called at every spawn and on every change: the kubelet then carries a
     /// file change into the running pod by itself.
+    ///
+    /// Several of these can run at once, on any replica. The copies are therefore read first and what goes into
+    /// them after that, and they are only written if nobody else wrote them in between; otherwise everything
+    /// is read again. The copies so follow the current store and selections, whichever pass finishes last.
     /// </summary>
+    /// <param name="read">What the caller has read already, in that order; for the first try.</param>
     private async Task<(IReadOnlyList<string> EnvNames, string? EnvVersion)> WriteSessionSecretsAsync(string owner,
-        SessionRecord rec, IDictionary<string, byte[]>? store, CancellationToken ct, SessionSecretAccessResolver? resolver = null)
+        SessionRecord rec, CancellationToken ct, SecretCopySources? read = null)
     {
-        var ids = (resolver ?? await SecretAccessResolverAsync(owner, ct)).Effective(rec);
-        var delivery = SessionSecretDeliveryFactory.Build(rec.Id, _opts.Namespace,
-            new Dictionary<string, string> { [OwnerLabel] = Sanitize(owner), [SessionLabel] = rec.Id }, store, ids);
-        if (delivery.Withheld > 0)
-            _log.LogWarning("Withheld {Count} secrets from session {Id}: they would land in the same place", delivery.Withheld, rec.Id);
-        await UpsertSecretAsync(delivery.Files, ct);
-        var env = await UpsertSecretAsync(delivery.Env, ct);
-        return (delivery.EnvNames, env.Metadata?.ResourceVersion);
+        for (var attempt = 1; ; attempt++)
+        {
+            var sources = attempt == 1 && read is not null ? read : await ReadSecretCopySourcesAsync(owner, rec, ct);
+            var delivery = BuildSecretDelivery(owner, sources);
+            if (delivery.Withheld > 0)
+                _log.LogWarning("Withheld {Count} secrets from session {Id}: they would land in the same place", delivery.Withheld, rec.Id);
+            try
+            {
+                await WriteIfUnchangedAsync(delivery.Files, sources.Files, ct);
+                var env = await WriteIfUnchangedAsync(delivery.Env, sources.Env, ct);
+                // Absent before and absent now look the same, also when somebody wrote and removed the copies in between.
+                if ((sources.Files is null || sources.Env is null)
+                    && !SameData(delivery, BuildSecretDelivery(owner, await ReadSecretCopySourcesAsync(owner, rec, ct)))
+                    && attempt < MaxStoreWriteAttempts) continue;
+                return (delivery.EnvNames, env.Metadata?.ResourceVersion);
+            }
+            catch (k8s.Autorest.HttpOperationException e) when (attempt < MaxStoreWriteAttempts
+                && e.Response.StatusCode is System.Net.HttpStatusCode.Conflict or System.Net.HttpStatusCode.NotFound)
+            {
+                await Task.Delay(Random.Shared.Next(5, 20 * attempt), ct);
+            }
+        }
+    }
+
+    private sealed record SecretCopySources(V1Secret? Files, V1Secret? Env, SessionRecord Record,
+        IDictionary<string, byte[]>? Store, SessionSecretAccessResolver Resolver);
+
+    // The copies first: whoever changes one of the others afterwards also writes the copies afterwards.
+    private async Task<SecretCopySources> ReadSecretCopySourcesAsync(string owner, SessionRecord rec, CancellationToken ct)
+    {
+        var files = await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.FilesSecretName(rec.Id), ct);
+        var env = await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.EnvSecretName(rec.Id), ct);
+        return new(files, env, await _store.GetAsync(owner, rec.Id, ct) ?? rec,
+            (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data, await SecretAccessResolverAsync(owner, ct));
+    }
+
+    private SessionSecretDeliveryFactory.Delivery BuildSecretDelivery(string owner, SecretCopySources sources) =>
+        SessionSecretDeliveryFactory.Build(sources.Record.Id, _opts.Namespace,
+            new Dictionary<string, string> { [OwnerLabel] = Sanitize(owner), [SessionLabel] = sources.Record.Id }, sources.Store,
+            sources.Resolver.Effective(sources.Record));
+
+    private static bool SameData(SessionSecretDeliveryFactory.Delivery a, SessionSecretDeliveryFactory.Delivery b) =>
+        Same(a.Files.Data, b.Files.Data) && Same(a.Env.Data, b.Env.Data);
+
+    private static bool Same(IDictionary<string, byte[]>? a, IDictionary<string, byte[]>? b) => (a?.Count ?? 0) == (b?.Count ?? 0)
+        && (a is null || a.All(pair => b!.TryGetValue(pair.Key, out var value) && value.AsSpan().SequenceEqual(pair.Value)));
+
+    private async Task<V1Secret> WriteIfUnchangedAsync(V1Secret secret, V1Secret? read, CancellationToken ct)
+    {
+        if (read is null) return await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _opts.Namespace, cancellationToken: ct);
+        secret.Metadata.ResourceVersion = read.Metadata.ResourceVersion;
+        return await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, secret.Metadata.Name, _opts.Namespace, cancellationToken: ct);
     }
 
     /// <summary>
@@ -516,8 +572,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         if (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.FilesSecretName(rec.Id), ct) is null
             && await TryReadPodAsync($"session-{rec.Id}", ct) is null) return;
-        await WriteSessionSecretsAsync(owner, rec,
-            (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data, ct);
+        await WriteSessionSecretsAsync(owner, rec, ct);
     }
 
     private async Task<IReadOnlyList<StoredSessionSecretGrant>> ValidateSecretGrantsAsync(string owner,
@@ -1989,8 +2044,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // From here the record names the destination. A failure leaves the schedule suspended and
         // annotated: no run starts with a mixed template, the session reports ScheduleMoveUnfinished,
         // and a retry finishes the move.
-        var (envNames, _) = await WriteSessionSecretsAsync(owner, rec,
-            (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data, ct);
+        var (envNames, _) = await WriteSessionSecretsAsync(owner, rec, ct);
         cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync(name, _opts.Namespace, cancellationToken: ct);
         var (container, env) = ScheduledTemplateSecrets.Replace(cron.Spec.JobTemplate.Spec.Template.Spec, id, envNames);
         var operations = new List<object> {
@@ -2503,8 +2557,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             ct);
         if (!preparation.ShouldSpawn) return;
 
-        var (envNames, envVersion) = await WriteSessionSecretsAsync(owner, rec,
-            (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data, ct);
+        var (envNames, envVersion) = await WriteSessionSecretsAsync(owner, rec, ct);
         context = context with { HasGitCredentials = preparation.HasGitCredentials,
             HasSessionSecrets = true, SecretEnvNames = envNames };
         context = context with { Workspace = _workspaceVolumes is null ? null : await _workspaceVolumes.EnsureAsync(rec, ct) };

@@ -132,6 +132,10 @@ At every spawn the backend writes two secrets for the session from the store and
 - Whenever a secret, a project's selection or a session's selection changes, the copies of every
   affected session that has ever been spawned are rewritten (`SyncSessionSecretsAsync`). A session
   that never ran gets them at its first start.
+- Several such passes can run at once, on any replica. Each reads the copies before the store and the
+  selections, and writes a copy only with the `resourceVersion` it read; if somebody else wrote it
+  meanwhile, it reads everything again. So the copies follow the current store, whichever pass finishes
+  last (`SessionSecretSyncOrderTests`). *Rejected: a lock per owner.* A hub that lost it could still have a write on its way.
   A copy whose session row is gone (a delete that failed half-way) is removed by the same pass.
 
 *Rejected: mounting the user's store into the pod.* A session that should see one secret could

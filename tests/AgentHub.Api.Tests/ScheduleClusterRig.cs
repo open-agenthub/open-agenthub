@@ -45,6 +45,9 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public readonly List<(string Copy, Dictionary<string, string> Data, bool Refused)> CopyWrites = [];
     /// <summary>How many copy writes fail; null = as <see cref="Fault"/> says.</summary>
     public int? CopyFaultsLeft;
+    /// <summary>Awaited once, before the API server applies the next write to this copy: a writer whose
+    /// request is on its way while others go on.</summary>
+    public (string Copy, TaskCompletionSource Arrived, TaskCompletionSource Release)? HoldNext;
     /// <summary>The session's own pod is running.</summary>
     public bool LivePod;
     private JsonObject _cron = null!;
@@ -141,8 +144,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => _secrets.TryGetValue(name, out var s) ? Results.Json(s) : Results.NotFound());
         app.MapGet("/api/v1/namespaces/{ns}/secrets", (string? labelSelector) => Results.Json(new V1SecretList { ApiVersion = "v1", Kind = "SecretList",
             Items = _secrets.Values.Where(secret => Matches(secret.Metadata.Labels, labelSelector)).ToList() }));
-        app.MapPost("/api/v1/namespaces/{ns}/secrets", (V1Secret secret) => Write(secret, create: true));
-        app.MapPut("/api/v1/namespaces/{ns}/secrets/{name}", (V1Secret secret) => Write(secret, create: false));
+        app.MapPost("/api/v1/namespaces/{ns}/secrets", async (V1Secret secret) => { await HoldAsync(secret); return Write(secret, create: true); });
+        app.MapPut("/api/v1/namespaces/{ns}/secrets/{name}", async (V1Secret secret) => { await HoldAsync(secret); return Write(secret, create: false); });
         app.MapDelete("/api/v1/namespaces/{ns}/secrets/{name}", (string name) =>
         {
             if (RefuseCopyDeletes && name.StartsWith("session")) return Results.Json(new V1Status { Code = 403, Reason = "Forbidden" }, statusCode: 403);
@@ -153,8 +156,22 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     private static bool Matches(IDictionary<string, string>? labels, string? selector) =>
         string.IsNullOrEmpty(selector) || selector.Split(",").Select(term => term.Split("=")).All(kv => labels?.TryGetValue(kv[0], out var value) == true && value == kv[1]);
 
+    private async Task HoldAsync(V1Secret secret)
+    {
+        if (HoldNext is not { } hold || hold.Copy != secret.Metadata.Name) return;
+        HoldNext = null;
+        hold.Arrived.SetResult();
+        await hold.Release.Task;
+    }
+
     private IResult Write(V1Secret secret, bool create)
     {
+        // As the API server does: a replace that names a resourceVersion applies to that one only.
+        if (!create && secret.Metadata.ResourceVersion is { Length: > 0 } expected)
+        {
+            if (!_secrets.TryGetValue(secret.Metadata.Name, out var current)) return Results.Json(new V1Status { Code = 404 }, statusCode: 404);
+            if (current.Metadata.ResourceVersion != expected) return Results.Json(new V1Status { Code = 409, Reason = "Conflict" }, statusCode: 409);
+        }
         if (secret.Metadata.Name.StartsWith("session"))
         {
             var refused = Fault == ScheduleFault.WriteSecretCopies || CopyFaultsLeft-- > 0;
@@ -252,6 +269,12 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             Metadata = new() { Name = SessionSecretDeliveryFactory.EnvSecretName("sid"), ResourceVersion = "1",
                 Labels = new Dictionary<string, string>(labels) { ["agenthub.dev/component"] = SessionSecretDeliveryFactory.EnvComponent } },
             Data = envNames.ToDictionary(n => n, _ => Encoding.UTF8.GetBytes("seeded")) };
+    }
+
+    public void DropCopies()
+    {
+        _secrets.Remove(SessionSecretDeliveryFactory.FilesSecretName("sid"));
+        _secrets.Remove(SessionSecretDeliveryFactory.EnvSecretName("sid"));
     }
 
     public void Annotate(string key, string value) =>
