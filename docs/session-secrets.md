@@ -188,6 +188,22 @@ values would then sit in PID 1 just the same, with an extra copy step and no liv
 | Scrollback and transcript uploads | the session agent masks every value in what it uploads (`common/secret-mask.js`): the scrollback buffer itself once per persistence tick — so a value the PTY delivered in two chunks is caught and a reconnecting client is replayed the masked text — and the transcript on its way to the hub and to object storage, the latter through curl's stdin rather than a second copy in the shared `/tmp` |
 | Chat relays | the backend masks the `notify` message with the values in the session's own copies (`SecretMask`), because Codex's and Cursor's turn hooks send the agent's last message |
 
+**Failed Kubernetes calls are logged by kind and status.** Secrets are created and replaced only through
+`KubernetesSecretWrites`, whose errors keep the status that callers decide on and nothing else. For every
+other call, the logger factory (`KubernetesFailureLogging`) does the same to any exception that is or
+contains a Kubernetes API failure, before a log provider sees it; stack traces stay. *Rejected: doing it at each
+catch*, which a new log line can forget. *Rejected: an exception handler in the request pipeline*, which
+does not see background services.
+
+**A refused pod is explained in fixed words** (`KubernetesRefusal`): a session's start, the check before new
+resources apply, a helper container and a restart after an interruption. The answer decides the category
+(quota, LimitRange, pod security, webhook, policy, invalid specification); only resource and field names on a
+list and the LimitRange's value are taken from it. Reasons stored by earlier versions are read in the same
+wording and rewritten at the next start (`StoredFailureReasons`). *Rejected: passing the message on with known patterns removed*, because a message can quote any part
+of the pod in any form. The cost is that a policy's own explanation is found at the policy, not in the web app.
+
+Proof for both: `tests/SecretWriteFailureProof`.
+
 Masking replaces a value, its JSON-escaped form and each line of a multi-line value with
 `[secret:NAME]`. Values shorter than eight characters are not masked: "1234" would be replaced in
 every number and still give the value away by where the gaps are. Verified with the real

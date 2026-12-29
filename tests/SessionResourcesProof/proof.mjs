@@ -120,7 +120,7 @@ for (let i = 0; i < 40; i++) {
 }
 await api('PATCH', `/sessions/${id}`, { memoryLimit: '10Gi' })
 const quota = await api('POST', `/sessions/${id}/apply-resources`)
-check(quota.status === 409 && quota.text.includes('exceeded quota') && quota.text.includes('still counts against the namespace quota'),
+check(quota.status === 409 && quota.text.includes('resource quota exceeded') && quota.text.includes('still counts against the namespace quota'),
   'a quota refusal names the quota and the running pod counting against it', quota.text.slice(0, 220))
 check(pod(id).metadata.uid === p.metadata.uid, 'the session keeps running')
 await api('POST', `/sessions/${id}/pause`)

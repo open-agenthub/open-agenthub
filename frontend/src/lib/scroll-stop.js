@@ -7,14 +7,20 @@ const update = el => {
   else if (el !== document.activeElement) el.removeAttribute('tabindex')
 }
 const observers = new WeakMap()
+// Once the reader has left, a stop that is no longer needed goes; nothing else may render for a long time.
+const left = event => update(event.currentTarget)
 export const vScrollStop = {
   mounted(el) {
     update(el)
+    el.addEventListener('blur', left)
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => update(el))
     observer.observe(el)
     observers.set(el, observer)
   },
   updated: update,
-  beforeUnmount(el) { observers.get(el)?.disconnect() }
+  beforeUnmount(el) {
+    el.removeEventListener('blur', left)
+    observers.get(el)?.disconnect()
+  }
 }
