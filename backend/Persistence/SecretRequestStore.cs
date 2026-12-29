@@ -10,6 +10,9 @@ namespace AgentHub.Api.Persistence;
 public sealed record SecretRequest
 {
     public const string Pending = "pending";
+    /// <summary>Somebody's answer is being stored and delivered; nobody else can answer, refuse or
+    /// expire the request meanwhile. Shown outside as pending.</summary>
+    public const string Providing = "providing";
     public const string Provided = "provided";
     public const string Refused = "refused";
     public const string Expired = "expired";
@@ -28,6 +31,27 @@ public sealed record SecretRequest
     public string? AnsweredBy { get; init; }
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
     public DateTime? ResolvedAt { get; init; }
+    /// <summary>What to take back if the answer in progress does not stand: see <see cref="SecretAnswerUndo"/>.</summary>
+    public string? Undo { get; init; }
+    public string? Claim { get; init; }
+    public DateTime? ClaimedAt { get; init; }
+    /// <summary>The agent stopped waiting while an answer was being delivered.</summary>
+    public bool GaveUp { get; init; }
+    public bool Open => Status is Pending or Providing;
+    /// <summary>The state as people and the agent see it.</summary>
+    public string PublicStatus => Status == Providing ? Pending : Status;
+}
+
+/// <summary>Written with the claim, before anything else, so that another replica can take back
+/// what a hub that died in the middle had written.</summary>
+public sealed record SecretAnswerUndo(bool Delete, bool Grant, bool Ceiling)
+{
+    public string Text => $"{(Delete ? "delete " : "")}{(Grant ? "grant " : "")}{(Ceiling ? "ceiling" : "")}".Trim();
+    public static SecretAnswerUndo Parse(string? text)
+    {
+        var parts = (text ?? "").Split(' ');
+        return new(parts.Contains("delete"), parts.Contains("grant"), parts.Contains("ceiling"));
+    }
 }
 
 public interface ISecretRequestStore
@@ -42,6 +66,20 @@ public interface ISecretRequestStore
     /// tool giving up can race, and the first one wins on every replica.
     /// </summary>
     Task<bool> ResolveAsync(string id, string status, string? secretId, string? answeredBy, CancellationToken ct = default);
+    /// <summary>Takes a pending request for one answer, before that answer writes anything. False
+    /// when it was not pending: of several answers, refusals and an expiry exactly one gets it.</summary>
+    Task<bool> ClaimAsync(string id, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default);
+    /// <summary>The claimed answer is delivered. False when it does not stand: the agent gave up,
+    /// or the claim was taken over as abandoned; the caller then takes back what it wrote.</summary>
+    Task<bool> CompleteAsync(string id, string claim, CancellationToken ct = default);
+    /// <summary>The claimed answer was taken back: the request is open again, or expired when the
+    /// agent has given up.</summary>
+    Task ReleaseAsync(string id, string claim, CancellationToken ct = default);
+    /// <summary>The agent stops waiting while an answer is being delivered. True when that answer
+    /// can no longer stand.</summary>
+    Task<bool> GiveUpAsync(string id, CancellationToken ct = default);
+    /// <summary>Takes over the claims made before <paramref name="before"/>, whose hub is gone.</summary>
+    Task<IReadOnlyList<SecretRequest>> TakeOverAsync(string claim, DateTime before, CancellationToken ct = default);
     /// <summary>One session's requests of every state, newest first: who answered what, and when.</summary>
     Task<IReadOnlyList<SecretRequest>> ListBySessionAsync(string sessionId, CancellationToken ct = default);
     /// <summary>Drops a session's requests with the session.</summary>
@@ -74,6 +112,11 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
             CREATE INDEX IF NOT EXISTS idx_secret_requests_owner ON secret_requests(owner, status);
             CREATE INDEX IF NOT EXISTS idx_secret_requests_session ON secret_requests(session_id);
             ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS answered_by TEXT;
+            ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS claim TEXT;
+            ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
+            ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS undo TEXT;
+            ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS gave_up BOOLEAN NOT NULL DEFAULT false;
+            CREATE INDEX IF NOT EXISTS idx_secret_requests_claimed ON secret_requests(claimed_at) WHERE status = 'providing';
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSecretRequestStore), ddl, ct);
     }
@@ -106,7 +149,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
     public async Task<IReadOnlyList<SecretRequest>> ListPendingAsync(string owner, string? sessionId = null, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand($"""
-            {Select} WHERE owner = @owner AND status = 'pending' AND (@session::text IS NULL OR session_id = @session)
+            {Select} WHERE owner = @owner AND status IN ('pending', 'providing') AND (@session::text IS NULL OR session_id = @session)
             ORDER BY created_at DESC LIMIT 100
             """);
         cmd.Parameters.AddWithValue("owner", owner);
@@ -140,6 +183,66 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
+    public async Task<bool> ClaimAsync(string id, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE secret_requests SET status = 'providing', claim = @claim, claimed_at = now(), answered_by = @by,
+                secret_id = @secret, undo = @undo, gave_up = false
+            WHERE id = @id AND status = 'pending'
+            """);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("claim", claim);
+        cmd.Parameters.AddWithValue("by", answeredBy);
+        cmd.Parameters.AddWithValue("secret", secretId);
+        cmd.Parameters.AddWithValue("undo", undo.Text);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    public async Task<bool> CompleteAsync(string id, string claim, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE secret_requests SET status = 'provided', resolved_at = now(), claim = NULL, claimed_at = NULL, undo = NULL
+            WHERE id = @id AND status = 'providing' AND claim = @claim AND NOT gave_up
+            """);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("claim", claim);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    public async Task ReleaseAsync(string id, string claim, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE secret_requests SET status = CASE WHEN gave_up THEN 'expired' ELSE 'pending' END,
+                resolved_at = CASE WHEN gave_up THEN now() END,
+                secret_id = NULL, answered_by = NULL, claim = NULL, claimed_at = NULL, undo = NULL
+            WHERE id = @id AND status = 'providing' AND claim = @claim
+            """);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("claim", claim);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<bool> GiveUpAsync(string id, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE secret_requests SET gave_up = true WHERE id = @id AND status = 'providing'");
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    public async Task<IReadOnlyList<SecretRequest>> TakeOverAsync(string claim, DateTime before, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand($"""
+            UPDATE secret_requests SET claim = @claim, claimed_at = now()
+            WHERE status = 'providing' AND claimed_at < @before RETURNING {Columns}
+            """);
+        cmd.Parameters.AddWithValue("claim", claim);
+        cmd.Parameters.AddWithValue("before", before);
+        var list = new List<SecretRequest>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) list.Add(Map(reader));
+        return list;
+    }
+
     public async Task DeleteBySessionAsync(string sessionId, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("DELETE FROM secret_requests WHERE session_id = @session");
@@ -147,8 +250,9 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    private const string Select =
-        "SELECT id, session_id, owner, name, delivery, purpose, status, secret_id, created_at, resolved_at, answered_by FROM secret_requests";
+    private const string Columns =
+        "id, session_id, owner, name, delivery, purpose, status, secret_id, created_at, resolved_at, answered_by, undo, claim, claimed_at, gave_up";
+    private const string Select = $"SELECT {Columns} FROM secret_requests";
 
     private static SecretRequest Map(NpgsqlDataReader r) => new()
     {
@@ -162,7 +266,11 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         SecretId = r.IsDBNull(7) ? null : r.GetString(7),
         CreatedAt = r.GetDateTime(8),
         ResolvedAt = r.IsDBNull(9) ? null : r.GetDateTime(9),
-        AnsweredBy = r.IsDBNull(10) ? null : r.GetString(10)
+        AnsweredBy = r.IsDBNull(10) ? null : r.GetString(10),
+        Undo = r.IsDBNull(11) ? null : r.GetString(11),
+        Claim = r.IsDBNull(12) ? null : r.GetString(12),
+        ClaimedAt = r.IsDBNull(13) ? null : r.GetDateTime(13),
+        GaveUp = r.GetBoolean(14)
     };
 }
 
@@ -184,22 +292,58 @@ public sealed class InMemorySecretRequestStore : ISecretRequestStore
 
     public Task<IReadOnlyList<SecretRequest>> ListPendingAsync(string owner, string? sessionId = null, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<SecretRequest>>(_items.Values
-            .Where(r => r.Owner == owner && r.Status == SecretRequest.Pending && (sessionId is null || r.SessionId == sessionId))
+            .Where(r => r.Owner == owner && r.Open && (sessionId is null || r.SessionId == sessionId))
             .OrderByDescending(r => r.CreatedAt).ToList());
 
     public Task<IReadOnlyList<SecretRequest>> ListBySessionAsync(string sessionId, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<SecretRequest>>(_items.Values.Where(r => r.SessionId == sessionId)
             .OrderByDescending(r => r.CreatedAt).ToList());
 
-    public Task<bool> ResolveAsync(string id, string status, string? secretId, string? answeredBy, CancellationToken ct = default)
+    private bool Change(string id, Func<SecretRequest, bool> when, Func<SecretRequest, SecretRequest> to)
     {
         lock (_items)
         {
-            if (!_items.TryGetValue(id, out var current) || current.Status != SecretRequest.Pending)
-                return Task.FromResult(false);
-            _items[id] = current with { Status = status, SecretId = secretId, AnsweredBy = answeredBy, ResolvedAt = DateTime.UtcNow };
-            return Task.FromResult(true);
+            if (!_items.TryGetValue(id, out var current) || !when(current)) return false;
+            _items[id] = to(current);
+            return true;
         }
+    }
+    private static bool Held(SecretRequest r, string claim) => r.Status == SecretRequest.Providing && r.Claim == claim;
+
+    public Task<bool> ResolveAsync(string id, string status, string? secretId, string? answeredBy, CancellationToken ct = default) =>
+        Task.FromResult(Change(id, r => r.Status == SecretRequest.Pending,
+            r => r with { Status = status, SecretId = secretId, AnsweredBy = answeredBy, ResolvedAt = DateTime.UtcNow }));
+
+    public Task<bool> ClaimAsync(string id, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default) =>
+        Task.FromResult(Change(id, r => r.Status == SecretRequest.Pending, r => r with
+        {
+            Status = SecretRequest.Providing, Claim = claim, ClaimedAt = DateTime.UtcNow, AnsweredBy = answeredBy,
+            SecretId = secretId, Undo = undo.Text, GaveUp = false
+        }));
+
+    public Task<bool> CompleteAsync(string id, string claim, CancellationToken ct = default) =>
+        Task.FromResult(Change(id, r => Held(r, claim) && !r.GaveUp,
+            r => r with { Status = SecretRequest.Provided, ResolvedAt = DateTime.UtcNow, Claim = null, ClaimedAt = null, Undo = null }));
+
+    public Task ReleaseAsync(string id, string claim, CancellationToken ct = default)
+    {
+        Change(id, r => Held(r, claim), r => r with
+        {
+            Status = r.GaveUp ? SecretRequest.Expired : SecretRequest.Pending, ResolvedAt = r.GaveUp ? DateTime.UtcNow : null,
+            SecretId = null, AnsweredBy = null, Claim = null, ClaimedAt = null, Undo = null
+        });
+        return Task.CompletedTask;
+    }
+
+    public Task<bool> GiveUpAsync(string id, CancellationToken ct = default) =>
+        Task.FromResult(Change(id, r => r.Status == SecretRequest.Providing, r => r with { GaveUp = true }));
+
+    public Task<IReadOnlyList<SecretRequest>> TakeOverAsync(string claim, DateTime before, CancellationToken ct = default)
+    {
+        var taken = _items.Values.Where(r => r.Status == SecretRequest.Providing && r.ClaimedAt < before).Select(r => r.Id).ToList()
+            .Where(id => Change(id, r => r.Status == SecretRequest.Providing && r.ClaimedAt < before,
+                r => r with { Claim = claim, ClaimedAt = DateTime.UtcNow })).Select(id => _items[id]).ToList();
+        return Task.FromResult<IReadOnlyList<SecretRequest>>(taken);
     }
 
     public Task DeleteBySessionAsync(string sessionId, CancellationToken ct = default)

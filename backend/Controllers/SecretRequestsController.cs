@@ -32,11 +32,12 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
         string? Purpose, string Status, DateTime CreatedAt, string Owner, bool CanAnswer, string? AnsweredBy, DateTime? ResolvedAt);
 
     // The title from the stored record rather than the session service, whose lookup also asks
-    // the API server for the pod — once per request in a list.
-    private async Task<SecretRequestInfo> InfoAsync(SecretRequest r, SessionAccessLevel level, CancellationToken ct) =>
-        new(r.Id, r.SessionId, (await records.GetAsync(r.Owner, r.SessionId, ct))?.Title, r.Name, r.Delivery,
-            r.Purpose, r.Status, r.CreatedAt, r.Owner,
-            level >= SessionAccessLevel.Collaborator && r.Status == SecretRequest.Pending, r.AnsweredBy, r.ResolvedAt);
+    // the API server for the pod — once per request in a list. Who is answering is told only once
+    // the answer stands.
+    private async Task<SecretRequestInfo> InfoAsync(SecretRequest r, SessionAccessLevel level, CancellationToken ct, SessionRecord? session = null) =>
+        new(r.Id, r.SessionId, (session ?? await records.GetAsync(r.Owner, r.SessionId, ct))?.Title, r.Name, r.Delivery,
+            r.Purpose, r.PublicStatus, r.CreatedAt, r.Owner,
+            level >= SessionAccessLevel.Collaborator && r.Open, r.Open ? null : r.AnsweredBy, r.ResolvedAt);
 
     // The request's own owner comes first, so that owners do not depend on the sharing lookup.
     private async Task<SessionAccessLevel> LevelAsync(string owner, string sessionId, CancellationToken ct) =>
@@ -71,7 +72,7 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
         var level = await LevelAsync(session.Owner, sessionId, ct);
         if (level == SessionAccessLevel.None) return NotFound();
         var list = new List<SecretRequestInfo>();
-        foreach (var request in await requests.ListBySessionAsync(sessionId, ct)) list.Add(await InfoAsync(request, level, ct));
+        foreach (var request in await requests.ListBySessionAsync(sessionId, ct)) list.Add(await InfoAsync(request, level, ct, session));
         return list;
     }
 
@@ -83,7 +84,8 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
     /// Answers the request: grants a secret to the requesting session and closes the request, also
     /// for a session created by a restricted token or by another session (#330). With
     /// <c>secret</c> the value is stored in the same call. 400 when the hub refuses the grant, and
-    /// then nothing the call stored stays stored; 409 when the request was closed in the meantime.
+    /// then nothing the call stored stays stored; 409 when somebody else was first, before this
+    /// call has written anything.
     /// A collaborator's value becomes a new secret in the session owner's store (#827).
     /// </summary>
     [HttpPost("{id}/provide")]
@@ -94,7 +96,7 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
         // Somebody who cannot see the session is told nothing about the request either.
         if (level == SessionAccessLevel.None) return NotFound();
         if (level < SessionAccessLevel.Collaborator) return StatusCode(StatusCodes.Status403Forbidden, new { error = "secret_not_allowed" });
-        if (request.Status != SecretRequest.Pending) return Conflict(new { error = "request_closed", status = request.Status });
+        if (request.Status != SecretRequest.Pending) return await NotOpenAsync(id, ct);
         var owner = request.Owner;
         var byOwner = owner == Principal;
         if (!byOwner)
@@ -109,47 +111,28 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
                 body.Secret.Value, EnteredBy(Principal, request.Purpose)));
         }
         var existingId = (body.Secret?.Id ?? body.SecretId)?.Trim();
-        if (body.Secret is null && string.IsNullOrWhiteSpace(existingId)) return BadRequest("secretId or secret is required.");
-        SessionSecretGrant grant;
-        string? created = null;
-        try
+        if (string.IsNullOrEmpty(existingId)) existingId = null;
+        if (body.Secret is null && existingId is null) return BadRequest("secretId or secret is required.");
+        var outcome = await Answers.ProvideAsync(request, Principal, existingId, body.Secret, ct);
+        return outcome.Result switch
         {
-            // Store and grant used to be two calls from the page, and a refused grant left the
-            // typed value stored with nothing pointing at it. A stored secret is granted first and
-            // only then given the new value; a new one has to exist before it can be granted, so it
-            // is removed again if the grant is refused.
-            // A stored secret whose new name or value the store then refuses keeps the grant, the
-            // same as answering with it unchanged, and the request stays open for another try.
-            if (!string.IsNullOrWhiteSpace(existingId))
-            {
-                grant = await sessions.GrantSessionSecretAsync(owner, request.SessionId, existingId, ct);
-                if (body.Secret is { } update) await sessions.UpsertSessionSecretAsync(owner, update with { Id = existingId }, ct);
-            }
-            else
-            {
-                created = (await sessions.UpsertSessionSecretAsync(owner, body.Secret!, ct)).Id;
-                grant = await sessions.GrantSessionSecretAsync(owner, request.SessionId, created, ct);
-            }
-        }
-        catch (Exception e) when (e is KeyNotFoundException or ArgumentException)
-        {
-            if (created is not null) await RemoveAsync(owner, created);
-            if (e is KeyNotFoundException) return NotFound();
+            SecretRequestAnswers.Result.Provided => Ok(outcome.Grant),
+            SecretRequestAnswers.Result.NotFound => NotFound(),
             // The conflict's own sentence names secret ids and other sessions of the owner.
-            return BadRequest(e is SessionSecretConflictException && !byOwner
-                ? $"The session cannot receive another secret as {request.Name}. Its owner can sort this out." : e.Message);
-        }
-        // The grant stands even when the tool gave up a moment ago: the owner meant to give the
-        // session this secret, and the next request for it is then answered at once.
-        // A collaborator's does not: the owner may have refused it in that moment, and it would
-        // stay behind in a store the collaborator cannot see.
-        if (!await requests.ResolveAsync(id, SecretRequest.Provided, grant.SecretId, Principal, ct))
-        {
-            if (!byOwner) await RemoveAsync(owner, grant.SecretId);
-            return Conflict(new { error = "request_closed" });
-        }
-        await ClearQuestionIfAnsweredAsync(request, ct);
-        return Ok(grant);
+            SecretRequestAnswers.Result.Refused => BadRequest(outcome.Error is SessionSecretConflictException && !byOwner
+                ? $"The session cannot receive another secret as {request.Name}. Its owner can sort this out." : outcome.Error!.Message),
+            _ => await NotOpenAsync(id, ct, outcome.Replaced)
+        };
+    }
+
+    private SecretRequestAnswers Answers => new(requests, sessions, records, log);
+
+    // "request_busy": somebody's answer is being delivered. It can still fail and open the request
+    // again, so the page keeps what was typed.
+    private async Task<ConflictObjectResult> NotOpenAsync(string id, CancellationToken ct, bool replaced = false)
+    {
+        var now = await requests.GetAsync(id, ct);
+        return Conflict(new { error = now?.Open == true ? "request_busy" : "request_closed", status = now?.PublicStatus, answeredBy = now?.AnsweredBy, replaced });
     }
 
     // What the owner finds next to the secret in Settings → Secrets, also after the session and its
@@ -160,18 +143,6 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
         return text.Length > SessionSecretStore.MaxDescriptionLength ? text[..SessionSecretStore.MaxDescriptionLength] : text;
     }
 
-    // The delete's strict sync can report some session's copy as unwritable (#303); the value is
-    // out of the store by then, which is what this is for.
-    private async Task RemoveAsync(string owner, string secretId)
-    {
-        try { await sessions.DeleteSessionSecretAsync(owner, secretId, CancellationToken.None); }
-        catch (SessionSecretCopiesPendingException e)
-        {
-            // Nothing from the request goes into the line; the caller sees why it was not taken.
-            log?.LogWarning("Removed a secret that was not taken, but {Sessions} session copies could not be rewritten", e.Sessions);
-        }
-    }
-
     [HttpPost("{id}/refuse")]
     public async Task<IActionResult> Refuse(string id, CancellationToken ct)
     {
@@ -180,15 +151,11 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
         if (level == SessionAccessLevel.None) return NotFound();
         if (level < SessionAccessLevel.Collaborator) return StatusCode(StatusCodes.Status403Forbidden, new { error = "secret_not_allowed" });
         if (await requests.ResolveAsync(id, SecretRequest.Refused, null, Principal, ct))
-            await ClearQuestionIfAnsweredAsync(request, ct);
-        return NoContent();
-    }
-
-    // The session was flagged as waiting when it asked; once nothing it asked for is open, the
-    // flag is the agent's own business again.
-    private async Task ClearQuestionIfAnsweredAsync(SecretRequest request, CancellationToken ct)
-    {
-        if ((await requests.ListPendingAsync(request.Owner, request.SessionId, ct)).Count == 0)
+        {
             await sessions.ClearQuestionAsync(request.Owner, request.SessionId, ct);
+            return NoContent();
+        }
+        // Said, not passed over: the person would believe that the agent did not get the value.
+        return (await requests.GetAsync(id, ct))?.Status == SecretRequest.Refused ? NoContent() : await NotOpenAsync(id, ct);
     }
 }

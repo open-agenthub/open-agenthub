@@ -122,9 +122,68 @@ public class SecretRequestStorePostgresTests
         await service.ClearQuestionAsync("alice", "s1");
         Assert.True((await database.Sessions.GetAsync("alice", "s1"))!.QuestionPending);
 
-        await store.ResolveAsync("r1", SecretRequest.Provided, "sec1", "bob");
-        await service.ClearQuestionAsync("alice", "s1");
+        // A new turn and the agent giving up go the same way, over its own callbacks.
+        var agent = new AgentHub.Api.Controllers.InternalController(database.Sessions, [], service, null!, [], [], null!, null!, secretRequests: store)
+        {
+            ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+        };
+        agent.Request.Headers["X-Agent-Token"] = "c";
+        await agent.TurnStarted("s1", default);
+        Assert.True((await database.Sessions.GetAsync("alice", "s1"))!.QuestionPending);
+        await store.CreateAsync(new SecretRequest { Id = "r2", SessionId = "s1", Owner = "alice", Name = "B_TOKEN", Delivery = "env" });
+        await agent.ExpireSecretRequest("s1", "r1", default);
+        Assert.True((await database.Sessions.GetAsync("alice", "s1"))!.QuestionPending);
+        await Task.WhenAll(agent.TurnStarted("s1", default), agent.ExpireSecretRequest("s1", "r2", default));
         Assert.False((await database.Sessions.GetAsync("alice", "s1"))!.QuestionPending);
+
+        // A turn that starts while the agent asks: whichever comes first, it ends as waiting.
+        for (var i = 0; i < 30; i++)
+        {
+            var id = $"n{i}";
+            await Task.WhenAll(
+                Task.Run(async () =>
+                {
+                    await store.CreateAsync(new SecretRequest { Id = id, SessionId = "s1", Owner = "alice", Name = "A_TOKEN", Delivery = "env" });
+                    await database.Sessions.SetQuestionPendingAsync("s1", true);
+                }),
+                Task.Run(() => service.ClearQuestionAsync("alice", "s1")), Task.Run(() => service.ClearQuestionAsync("alice", "s1")));
+            Assert.True((await database.Sessions.GetAsync("alice", "s1"))!.QuestionPending);
+            await store.ResolveAsync(id, SecretRequest.Refused, null, "alice");
+        }
+    }
+
+    // The claim is one UPDATE, so it holds across replicas, which share nothing but the database.
+    [PostgreSqlFact]
+    public async Task AClaim_IsGivenOnce_AndOnlyItsHolderEndsIt()
+    {
+        await using var database = await PostgresPurgeDatabase.CreateAsync();
+        ISecretRequestStore one = new PostgresSecretRequestStore(database.Config), two = new PostgresSecretRequestStore(database.Config);
+        await one.InitializeAsync();
+        var undo = new SecretAnswerUndo(true, true, false);
+        for (var i = 0; i < 30; i++)
+        {
+            var id = $"r{i}";
+            await one.CreateAsync(new SecretRequest { Id = id, SessionId = "s1", Owner = "alice", Name = "A", Delivery = "env" });
+            var won = await Task.WhenAll(
+                one.ClaimAsync(id, "c1", "bob", "sec1", undo), two.ClaimAsync(id, "c2", "alice", "sec2", undo),
+                one.ResolveAsync(id, SecretRequest.Refused, null, "alice"), two.ResolveAsync(id, SecretRequest.Expired, null, null));
+            Assert.Single(won, w => w);
+        }
+
+        await one.CreateAsync(new SecretRequest { Id = "x", SessionId = "s2", Owner = "alice", Name = "A", Delivery = "env" });
+        Assert.True(await one.ClaimAsync("x", "c1", "bob", "sec1", undo));
+        Assert.Equal(["x"], (await two.ListPendingAsync("alice", "s2")).Select(r => r.Id));
+        Assert.False(await two.ResolveAsync("x", SecretRequest.Refused, null, "alice"));
+        Assert.False(await two.CompleteAsync("x", "c2"));
+        Assert.DoesNotContain(await two.TakeOverAsync("sweep", DateTime.UtcNow.AddMinutes(-3)), r => r.Id == "x");
+        var taken = (await two.TakeOverAsync("sweep", DateTime.UtcNow.AddMinutes(1))).Single(r => r.Id == "x");
+        Assert.Equal(("sec1", undo), (taken.SecretId, SecretAnswerUndo.Parse(taken.Undo)));
+        // The first holder comes back late: its answer does not stand any more.
+        Assert.False(await one.CompleteAsync("x", "c1"));
+        Assert.True(await one.GiveUpAsync("x"));
+        await two.ReleaseAsync("x", "sweep");
+        var ended = (await one.GetAsync("x"))!;
+        Assert.Equal((SecretRequest.Expired, null, null, null), (ended.Status, ended.SecretId, ended.AnsweredBy, ended.Claim));
     }
 
     [PostgreSqlFact]

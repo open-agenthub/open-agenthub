@@ -21,7 +21,9 @@ beforeEach(() => {
   mocks.api.listSecrets.mockResolvedValue([])
   mocks.api.listSecretRequests.mockResolvedValue([request])
   mocks.api.getSecretRequest.mockResolvedValue(request)
-  mocks.api.secretRequestHistory.mockResolvedValue([])
+  // The record holds the open ones too, and is what the card reads.
+  mocks.api.secretRequestHistory.mockImplementation(id => mocks.api.listSecretRequests(id))
+  localStorage.clear()
   mocks.api.upsertSecret.mockResolvedValue({ id: 'sec1', name: 'SENTRY_DSN', delivery: 'env' })
   mocks.api.provideSecretRequest.mockResolvedValue({ secretId: 'sec1', name: 'SENTRY_DSN', delivery: 'env', restartRequired: true })
   mocks.api.refuseSecretRequest.mockResolvedValue(null)
@@ -91,7 +93,49 @@ describe('answering in the session (#827)', () => {
     wrapper.unmount()
   })
 
-  it('gives a stored secret without its value, or replaces its value', async () => {
+  it('replaces a stored secret only by a choice that names it, also when the list comes late', async () => {
+    let arrive
+    mocks.api.listSecrets.mockReturnValue(new Promise(resolve => { arrive = resolve }))
+    const wrapper = await card()
+    await wrapper.get('[data-secret-request-value]').setValue(VALUE)
+    arrive([{ id: 'a', name: 'SENTRY_DSN', delivery: 'env', description: 'Entered by bob' }, { id: 'b', name: 'SENTRY_DSN', delivery: 'env', description: 'mine' }])
+    await flushPromises()
+    expect(wrapper.findAll('[data-secret-request-source]').map(e => e.text())).toEqual(['Stored: Entered by bob', 'Stored: mine'])
+    // Typed before the list was there, sent after: still a new secret.
+    mocks.api.provideSecretRequest.mockRejectedValueOnce(Object.assign(new Error('x'), { status: 502 }))
+    await wrapper.get('[data-secret-request]').trigger('submit')
+    await flushPromises()
+    expect(mocks.api.provideSecretRequest).toHaveBeenLastCalledWith('r1', expect.objectContaining({ id: undefined, value: VALUE }))
+    await wrapper.get('[data-secret-request-replace]').setValue('b')
+    await wrapper.get('[data-secret-request]').trigger('submit')
+    await flushPromises()
+    expect(mocks.api.provideSecretRequest).toHaveBeenLastCalledWith('r1', expect.objectContaining({ id: 'b', value: VALUE, description: 'mine' }))
+    wrapper.unmount()
+  })
+
+  it('describes each field with its own name, purpose, place and size, a file too', async () => {
+    mocks.api.listSecretRequests.mockResolvedValue([request, { ...request, id: 'r2', name: 'deploy.key', delivery: 'file', purpose: 'for the build server' }])
+    const wrapper = await card()
+    const described = wrapper.findAll('[data-secret-request-value]').map(f => f.attributes('aria-describedby').split(' ').map(id => document.getElementById(id).textContent).join(' | '))
+    expect(described[0]).toContain('SENTRY_DSN · 1 of 2 | error reporting | Goes to your secrets')
+    expect(described[1]).toContain('deploy.key · 2 of 2 | for the build server | Goes to your secrets')
+    expect(described[1]).toContain('~/.secrets/deploy.key')
+    expect(described[1]).toContain('16')
+    wrapper.unmount()
+  })
+
+  it('keeps the entry while somebody else’s is being delivered', async () => {
+    mocks.api.provideSecretRequest.mockRejectedValue(Object.assign(new Error('request_busy'), { status: 409, body: { error: 'request_busy', status: 'pending', answeredBy: 'bob' } }))
+    const wrapper = await card()
+    await wrapper.get('[data-secret-request-value]').setValue(VALUE)
+    await wrapper.get('[data-secret-request]').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('[data-secret-request-error]').text()).toBe('bob is entering it right now. Your entry is still here.')
+    expect(wrapper.get('[data-secret-request-value]').element.value).toBe(VALUE)
+    wrapper.unmount()
+  })
+
+  it('gives a stored secret without its value', async () => {
     mocks.api.listSecrets.mockResolvedValue([{ id: 'old', name: 'SENTRY_DSN', delivery: 'env', description: 'mine' }])
     const wrapper = await card()
     await wrapper.get('[data-secret-request-stored]').trigger('click')
@@ -171,14 +215,50 @@ describe('in a shared session (#827)', () => {
     vi.useFakeTimers()
     const wrapper = await card(shared('Owner'))
     await wrapper.get('[data-secret-request-value]').setValue('half typed')
-    mocks.api.listSecretRequests.mockResolvedValue([])
+    wrapper.get('[data-secret-request-value]').element.focus()
     mocks.api.secretRequestHistory.mockResolvedValue([{ ...request, status: 'provided', answeredBy: 'bob' }])
     await vi.advanceTimersByTimeAsync(5000)
     vi.useRealTimers()
     await flushPromises()
     expect(mocks.api.secretRequestHistory).toHaveBeenCalledWith('s1')
     expect(wrapper.get('[data-secret-outcome]').text()).toContain('bob entered the secret SENTRY_DSN. What you typed was not saved.')
+    // The field went away under the focus; it is not left on the page.
+    expect(document.activeElement).toBe(wrapper.get('[data-secret-outcome]').element)
+    expect(wrapper.get('[data-secret-news]').text()).toBe('bob entered the secret SENTRY_DSN')
     wrapper.unmount()
+  })
+
+  it('leaves a focus elsewhere alone when somebody else answers', async () => {
+    vi.useFakeTimers()
+    const other = document.body.appendChild(document.createElement('textarea'))
+    const wrapper = await card(shared('Owner'))
+    other.focus()
+    mocks.api.secretRequestHistory.mockResolvedValue([{ ...request, status: 'refused', answeredBy: 'bob', resolvedAt: new Date().toISOString() }])
+    await vi.advanceTimersByTimeAsync(5000)
+    vi.useRealTimers()
+    await flushPromises()
+    expect(document.activeElement).toBe(other)
+    expect(wrapper.get('[data-secret-notice]').text()).toContain('bob refused the secret SENTRY_DSN')
+    wrapper.unmount(); other.remove()
+  })
+
+  it('tells on opening what others answered meanwhile, refusals too, until it is closed', async () => {
+    const ago = hours => new Date(Date.now() - hours * 3600e3).toISOString()
+    mocks.api.secretRequestHistory.mockResolvedValue([
+      { ...request, id: 'a', name: 'A', status: 'provided', answeredBy: 'bob', resolvedAt: ago(1) },
+      { ...request, id: 'b', name: 'B', status: 'refused', answeredBy: 'carol', resolvedAt: ago(2) },
+      { ...request, id: 'c', name: 'C', status: 'provided', answeredBy: 'bob', resolvedAt: ago(48) },
+      { ...request, id: 'd', name: 'D', status: 'expired', answeredBy: null, resolvedAt: ago(3) }])
+    const first = await card(shared('Owner'))
+    expect(first.findAll('[data-secret-notice]').map(e => e.text().split(' ·')[0])).toEqual(['bob entered the secret A', 'carol refused the secret B'])
+    expect(first.get('[data-secret-earlier]').text()).toContain('C: entered by bob')
+    expect(first.get('[data-secret-earlier]').text()).toContain('D: nobody answered in time')
+    await first.get('[data-secret-notices-close]').trigger('click')
+    expect(first.find('[data-secret-notices]').exists()).toBe(false)
+    first.unmount()
+    const again = await card(shared('Owner'))
+    expect(again.find('[data-secret-notices]').exists()).toBe(false)
+    again.unmount()
   })
 })
 

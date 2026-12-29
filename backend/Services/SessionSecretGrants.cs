@@ -57,4 +57,21 @@ public static class SessionSecretGrants
         }
         return changed;
     }
+
+    /// <summary>Undoes <see cref="AnswerRequest"/>. Only a "requested" grant: one the owner gave in
+    /// the session's settings meanwhile is a decision of its own.</summary>
+    public static bool WithdrawAnswer(SessionRecord session, string secretId, bool ceiling)
+    {
+        var grants = Parse(session.SecretGrantIdsJson);
+        var kept = grants.Where(g => g.SecretId != secretId || g.Source != "requested").ToList();
+        var changed = kept.Count != grants.Count;
+        if (changed) session.SecretGrantIdsJson = Serialize(kept);
+        if (ceiling && kept.All(g => g.SecretId != secretId)
+            && SessionSecretSelection.Parse(session.SecretCeilingJson) is { } limit && limit.Contains(secretId))
+        {
+            session.SecretCeilingJson = SessionSecretSelection.Serialize([.. limit.Where(id => id != secretId)]);
+            changed = true;
+        }
+        return changed;
+    }
 }

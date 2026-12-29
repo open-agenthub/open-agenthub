@@ -65,7 +65,7 @@ describe('session menu keyboard (B1)', () => {
     await openMenu(w)
     const panel = w.get('[data-session-menu-panel]')
     expect(document.activeElement).toBe(panel.element)
-    expect(panel.attributes('aria-label')).toBe('Session details and actions')
+    expect(panel.attributes('aria-label')).toBe('Session actions')
     await key(panel, 'Tab')
     expect(document.activeElement).toBe(panel.element)
     await key(panel, 'Escape')

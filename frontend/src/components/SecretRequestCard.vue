@@ -7,7 +7,8 @@
 // the owner's secrets, a viewer only reads that one is waiting. The hub decides (`canAnswer`).
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { api } from '../api.js'
-import { MAX_SECRET_BYTES, secretPlace, secretValueBytes } from '../lib/secrets.js'
+import { auth } from '../auth.js'
+import { MAX_SECRET_BYTES, requestConflict, secretPlace, secretValueBytes } from '../lib/secrets.js'
 import { sessionCapabilities } from '../lib/access.js'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SecretValueField from './SecretValueField.vue'
@@ -22,62 +23,114 @@ const owns = computed(() => sessionCapabilities(props.session).canManage)
 // An older hub lists requests to the owner alone and does not send this.
 const canAnswer = request => request.canAnswer ?? owns.value
 const requests = ref([])
+// Answered or expired, newest first.
+const past = ref([])
 const stored = ref([])
 const values = ref({})
+// request id -> id of the stored secret its new value replaces. Never set by the page itself.
+const replaces = ref({})
 const errors = ref({})
 const busy = ref('')
 const news = ref('')
 // What the last answer gave, or why a request went away while someone was typing.
 const outcome = ref(null)
+// Told by `outcome` already.
+const told = ref(new Set())
 // Answered from here, so that their leaving the list is not taken for someone else's doing.
 const answered = new Set()
 let timer
 
+// One read for both: an answer given between two reads, or while the page was closed, is in the
+// record even if its request was never seen here.
 async function refresh() {
   const id = props.session.id
-  try {
-    const listed = (await api.listSecretRequests(id)) || []
-    // The person switched sessions while this was on its way.
-    if (id === props.session.id) requests.value = listed
-  } catch { /* older backend, or a failed poll: keep what is shown, a value may be half typed */ }
+  let rows
+  try { rows = (await api.secretRequestHistory(id)) || [] } catch (e) {
+    // An older hub keeps no record. A failed poll keeps what is shown: a value may be half typed.
+    if (e.status !== 404 && e.status !== 405) return
+    try { rows = (await api.listSecretRequests(id)) || [] } catch { return }
+  }
+  // The person switched sessions while this was on its way.
+  if (id !== props.session.id) return
+  past.value = rows.filter(r => r.status !== 'pending')
+  requests.value = rows.filter(r => r.status === 'pending')
 }
 
-// A secret already stored under this name can be given without typing it again. With two of them
-// there is no telling which one the agent means; Settings → Secrets shows both.
-const storedFor = request => {
-  const known = stored.value.filter(s => s.name === request.name && s.delivery === request.delivery)
-  return known.length === 1 ? known[0] : null
+// Answers by others that this person has not closed yet. Only a time is kept in the browser.
+const SEEN = `agenthub.secretAnswers.${auth.user}`
+const readSeen = () => { try { return JSON.parse(localStorage.getItem(SEEN)) || {} } catch { return {} } }
+const seenUntil = ref(0)
+const loadSeen = () => { seenUntil.value = readSeen()[props.session.id] || Date.now() - 24 * 60 * 60 * 1000 }
+const at = row => Date.parse(row.resolvedAt) || 0
+const isMine = row => row.answeredBy === auth.user
+const notices = computed(() => past.value.filter(r => r.answeredBy && !isMine(r) && at(r) > seenUntil.value && !told.value.has(r.id)).slice(0, 3))
+const earlier = computed(() => past.value.filter(r => !notices.value.includes(r) && !told.value.has(r.id)).slice(0, 20))
+const what = row => row.status === 'provided' ? 'entered' : 'refused'
+function when(row) {
+  const date = new Date(at(row)), today = date.toDateString() === new Date().toDateString()
+  return at(row) ? date.toLocaleString([], today ? { hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
 }
+function closeNotices() {
+  seenUntil.value = Math.max(seenUntil.value, ...notices.value.map(at))
+  try {
+    const all = Object.entries({ ...readSeen(), [props.session.id]: seenUntil.value }).sort((a, b) => b[1] - a[1]).slice(0, 50)
+    localStorage.setItem(SEEN, JSON.stringify(Object.fromEntries(all)))
+  } catch { /* Storage can be disabled; then it is closed for this visit. */ }
+  emit('done')
+}
+
+// Secrets already stored under this name can be given without typing them again. Each is shown with
+// where it comes from: the name alone can belong to something else, or to a collaborator's entry.
+const storedFor = request => stored.value.filter(s => s.name === request.name && s.delivery === request.delivery)
+const describe = secret => `${secret.description || 'No description'}${secret.updatedAt ? ` · changed ${new Date(secret.updatedAt).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })}` : ''}`
 const canSave = request => !busy.value && Boolean(values.value[request.id]) && secretValueBytes(values.value[request.id]) <= MAX_SECRET_BYTES
 const holdsFocus = () => Boolean(root.value?.contains(document.activeElement))
 const link = request => `/settings/secrets?request=${encodeURIComponent(request.id)}`
 
+// Runs before the page is changed, so the focus is still where the person left it.
 watch(requests, async (now, before) => {
   emit('open', now.filter(canAnswer).length)
+  const gone = before.filter(b => !now.some(r => r.id === b.id) && !answered.has(b.id) && busy.value !== b.id)
+  const focused = gone.some(g => root.value?.querySelector(`[data-secret-request="${g.id}"]`)?.contains(document.activeElement))
+  for (const request of gone) closedElsewhere(request)
   const added = now.filter(r => !before.some(b => b.id === r.id))
-  if (added.length) {
-    news.value = canAnswer(added[0]) ? `The agent asks for the secret ${added[0].name}` : `The agent waits for the secret ${added[0].name}`
-    // Someone else's store is not this one's: a collaborator's own secrets have no place here.
-    if (owns.value) try { stored.value = (await api.listSecrets()) || [] } catch { stored.value = [] }
+  if (added.length) news.value = canAnswer(added[0]) ? `The agent asks for the secret ${added[0].name}` : `The agent waits for the secret ${added[0].name}`
+  else if (gone.length) {
+    const row = past.value.find(r => r.id === gone[0].id)
+    news.value = row?.answeredBy ? `${isMine(row) ? 'You' : row.answeredBy} ${what(row)} the secret ${row.name}` : `The agent no longer waits for the secret ${gone[0].name}`
   } else if (!now.length) news.value = ''
-  for (const gone of before.filter(b => !now.some(r => r.id === b.id))) {
-    if (answered.has(gone.id) || busy.value === gone.id) continue
-    const typed = Boolean(values.value[gone.id])
-    forget(gone.id)
-    closedElsewhere(gone, typed)
-  }
+  // Someone else's store is not this one's: a collaborator's own secrets have no place here.
+  if (added.length && owns.value) void loadStored()
+  if (!focused) return
+  await nextTick()
+  // Moved only if it was lost with the field: the person may be somewhere else by now.
+  if (!document.activeElement || document.activeElement === document.body) focusNext()
 })
-// Someone else answered, or the agent stopped waiting: say who, and that a typed value went nowhere.
-async function closedElsewhere(request, typed) {
-  const sessionId = props.session.id
-  if (request.sessionId && request.sessionId !== sessionId) return
-  let end
-  try { end = ((await api.secretRequestHistory(sessionId)) || []).find(r => r.id === request.id) } catch { /* older backend */ }
-  if (sessionId !== props.session.id || (!typed && !end?.answeredBy)) return
-  outcome.value = { closed: true, name: request.name, typed, by: end?.answeredBy, refused: end?.status === 'refused' }
+async function loadStored() {
+  const id = props.session.id
+  let list = []
+  try { list = (await api.listSecrets()) || [] } catch { /* a new value can still be entered */ }
+  if (id === props.session.id) stored.value = list
+}
+function focusNext() {
+  const next = root.value?.querySelector('[data-secret-outcome], [data-secret-notices], [data-secret-request-heading]')
+  if (next) next.focus({ preventScroll: true })
+  else emit('done')
+}
+// Someone else answered, or the agent stopped waiting: a typed value went nowhere.
+function closedElsewhere(request) {
+  const typed = Boolean(values.value[request.id]), row = past.value.find(r => r.id === request.id)
+  forget(request.id)
+  if (request.sessionId && request.sessionId !== props.session.id || !typed) return
+  tell(request, row)
+}
+function tell(request, row, more = {}) {
+  told.value = new Set([...told.value, request.id])
+  outcome.value = { closed: true, name: request.name, by: row?.answeredBy, mine: Boolean(row && isMine(row)), refused: row?.status === 'refused', ...more }
 }
 function forget(id) {
   delete values.value[id]
+  delete replaces.value[id]
   delete errors.value[id]
 }
 
@@ -85,15 +138,15 @@ async function finish(id, focused) {
   answered.add(id)
   requests.value = requests.value.filter(r => r.id !== id)
   await nextTick()
-  if (!focused) return
-  const next = root.value?.querySelector('[data-secret-outcome], [data-secret-request-heading]')
-  if (next) next.focus({ preventScroll: true })
-  else emit('done')
+  if (focused) focusNext()
 }
 
 async function provide(request, existing) {
   if (busy.value || (!existing && !canSave(request))) return
-  const sessionId = props.session.id, focused = holdsFocus(), known = existing || storedFor(request)
+  // Only what the person chose from the list they see. Looking the name up here would replace a
+  // secret that came up while they were typing.
+  const known = existing || storedFor(request).find(s => s.id === replaces.value[request.id])
+  const sessionId = props.session.id, focused = holdsFocus()
   busy.value = request.id
   errors.value[request.id] = ''
   outcome.value = null
@@ -103,19 +156,24 @@ async function provide(request, existing) {
       // Null keeps the stored value.
       value: existing ? null : values.value[request.id],
       // For a collaborator the hub writes who entered it instead.
-      description: known?.description || request.purpose || null
+      description: known ? known.description || null : request.purpose || null
     })
     forget(request.id)
     if (sessionId !== props.session.id) return
     outcome.value = grant
+    news.value = `The secret ${grant.name} is stored`
     await finish(request.id, focused)
   } catch (e) {
-    if (e.status === 409) {
+    const conflict = requestConflict(e)
+    if (conflict && e.body?.error === 'request_closed') {
       forget(request.id)
       if (sessionId !== props.session.id) return
-      outcome.value = { closed: true, unsure: true, name: request.name }
+      tell(request, e.body, { replaced: Boolean(e.body.replaced) })
+      news.value = conflict
       await finish(request.id, focused)
-    } else errors.value[request.id] = e.status ? String(e.message || e) : 'Could not reach the hub. Your entry is still here; try again.'
+    } else errors.value[request.id] = conflict ? `${conflict} Your entry is still here.`
+      : !e.status ? 'Could not reach the hub. Your entry is still here; try again.'
+      : e.status >= 500 ? 'The hub could not deliver it. Your entry is still here; try again.' : String(e.message || e)
   } finally { busy.value = '' }
 }
 
@@ -126,8 +184,9 @@ async function refuse(request) {
   try {
     await api.refuseSecretRequest(request.id)
     forget(request.id)
+    news.value = `You refused the secret ${request.name}`
     await finish(request.id, focused)
-  } catch (e) { errors.value[request.id] = String(e.message || e) }
+  } catch (e) { errors.value[request.id] = requestConflict(e) || String(e.message || e) }
   finally { busy.value = '' }
 }
 function dismiss() { outcome.value = null; emit('done') }
@@ -135,47 +194,59 @@ function dismiss() { outcome.value = null; emit('done') }
 const restartSession = computed(() => ({ ...props.session, secretsPendingRestart: true, secretsWithdrawn: false, scheduleSecretsOutdated: false }))
 
 onMounted(() => {
+  loadSeen()
   refresh()
   // The same cadence as the approvals next to it: the agent waits in its call while this is open.
   timer = setInterval(refresh, 5000)
 })
 onBeforeUnmount(() => clearInterval(timer))
 watch(() => props.session.id, () => {
-  values.value = {}; errors.value = {}; outcome.value = null; requests.value = []
+  values.value = {}; replaces.value = {}; errors.value = {}; outcome.value = null; requests.value = []; past.value = []; stored.value = []
+  loadSeen()
   refresh()
 })
 </script>
 
 <template>
-  <div ref="root" class="secret-requests" :class="{ none: !requests.length && !outcome }" data-secret-card>
-    <!-- Always in the page, so that a request arriving in it is read out. -->
+  <div ref="root" class="secret-requests" :class="{ none: !requests.length && !outcome && !notices.length }" data-secret-card>
+    <!-- Always in the page, so that a request or a result arriving in it is read out. -->
     <p class="news" role="status" data-secret-news>{{ news }}</p>
-    <form v-for="request in requests" :key="request.id" class="request" :aria-labelledby="`${uid}-${request.id}`" :data-secret-request="request.id" @submit.prevent="provide(request)">
-      <div :id="`${uid}-${request.id}`" class="head" role="heading" aria-level="2" tabindex="-1" data-secret-request-heading>{{ canAnswer(request) ? 'The agent asks for the secret' : 'The agent waits for the secret' }} <code>{{ request.name }}</code></div>
-      <p v-if="request.purpose" class="purpose">{{ request.purpose }}</p>
+    <form v-for="(request, index) in requests" :key="request.id" class="request" :aria-labelledby="`${uid}-${request.id}`" :data-secret-request="request.id" @submit.prevent="provide(request)">
+      <div :id="`${uid}-${request.id}`" class="head" role="heading" aria-level="2" tabindex="-1" data-secret-request-heading>{{ canAnswer(request) ? 'The agent asks for the secret' : 'The agent waits for the secret' }} <code>{{ request.name }}</code><span v-if="requests.length > 1" class="count"> · {{ index + 1 }} of {{ requests.length }}</span></div>
+      <p v-if="request.purpose" :id="`${uid}-${request.id}-purpose`" class="purpose">{{ request.purpose }}</p>
       <p v-if="!canAnswer(request)" data-secret-request-watching>{{ request.owner || 'The owner' }} or a collaborator can enter it.</p>
       <template v-else>
-      <div v-if="storedFor(request)" class="stored">
-        <span>You already have a secret with this name.</span>
-        <button type="button" :disabled="!!busy" data-secret-request-stored @click="provide(request, storedFor(request))">Use the stored one</button>
-      </div>
-      <label :for="`${uid}-${request.id}-value`">{{ storedFor(request) ? 'Or a new value, which replaces the stored one wherever it is used' : 'Value' }}</label>
+      <ul v-if="storedFor(request).length" class="stored" aria-label="Stored secrets with this name">
+        <li v-for="secret in storedFor(request)" :key="secret.id"><span :id="`${uid}-${request.id}-${secret.id}`" data-secret-request-source>Stored: {{ describe(secret) }}</span>
+          <button type="button" :disabled="!!busy" :aria-describedby="`${uid}-${request.id}-${secret.id}`" data-secret-request-stored @click="provide(request, secret)">Use the stored one</button></li>
+      </ul>
+      <label :for="`${uid}-${request.id}-value`">{{ storedFor(request).length ? 'Or a new value' : 'Value' }}</label>
       <SecretValueField :id="`${uid}-${request.id}-value`" v-model="values[request.id]" :delivery="request.delivery" :disabled="busy === request.id"
-        :aria-describedby="request.delivery === 'file' ? undefined : `${uid}-${request.id}-hint`" data-secret-request-value />
+        :aria-describedby="`${uid}-${request.id}${request.purpose ? ` ${uid}-${request.id}-purpose` : ''} ${uid}-${request.id}-hint`" data-secret-request-value />
+      <template v-if="storedFor(request).length">
+        <label :for="`${uid}-${request.id}-as`">Save the new value as</label>
+        <select :id="`${uid}-${request.id}-as`" v-model="replaces[request.id]" :disabled="!!busy" data-secret-request-replace>
+          <option :value="undefined">A new secret, for this session</option>
+          <option v-for="secret in storedFor(request)" :key="secret.id" :value="secret.id">Replace everywhere: {{ describe(secret) }}</option>
+        </select>
+      </template>
       <p :id="`${uid}-${request.id}-hint`" class="hint">Goes to {{ owns ? 'your secrets' : `${request.owner}’s secrets` }} and to this session as <code>{{ secretPlace(request) }}</code>, not into the conversation. The agent can read it{{ owns ? '' : `, and ${request.owner} sees that you entered it` }}.</p>
+      <!-- Stays at the lower edge while the rest scrolls: a file field and a phone's keyboard leave
+           no room for both. -->
+      <div class="foot">
       <p v-if="errors[request.id]" class="err" role="alert" data-secret-request-error>{{ errors[request.id] }}</p>
       <div class="actions">
-        <button type="submit" class="primary" :disabled="!canSave(request)" data-secret-request-save>{{ busy === request.id ? 'Saving…' : 'Give it to the agent' }}</button>
-        <button type="button" :disabled="!!busy" data-secret-request-refuse @click="refuse(request)">Refuse</button>
+        <button type="submit" class="primary" :disabled="!canSave(request)" :aria-describedby="`${uid}-${request.id}`" data-secret-request-save>{{ busy === request.id ? 'Saving…' : 'Give it to the agent' }}</button>
+        <button type="button" :disabled="!!busy" :aria-describedby="`${uid}-${request.id}`" data-secret-request-refuse @click="refuse(request)">Refuse</button>
         <a v-if="owns" :href="link(request)" data-secret-request-add>Open in Settings</a>
+      </div>
       </div>
       </template>
     </form>
-    <div v-if="outcome" class="request outcome" role="status" tabindex="-1" data-secret-outcome>
+    <div v-if="outcome" class="request outcome" role="group" aria-label="Result" tabindex="-1" data-secret-outcome>
       <div class="told">
-        <span v-if="outcome.unsure">The request for <code>{{ outcome.name }}</code> was closed in the meantime. <template v-if="owns"><a href="/settings/secrets">Settings → Secrets</a> shows whether it was stored.</template><template v-else>What you typed was not kept.</template></span>
-        <span v-else-if="outcome.by"><b>{{ outcome.by }}</b> {{ outcome.refused ? 'refused' : 'entered' }} the secret <code>{{ outcome.name }}</code>.{{ outcome.typed ? ' What you typed was not saved.' : '' }}</span>
-        <span v-else-if="outcome.closed">The request for <code>{{ outcome.name }}</code> is closed. What you typed was not saved.</span>
+        <span v-if="outcome.by"><b>{{ outcome.mine ? 'You' : outcome.by }}</b> {{ outcome.refused ? 'refused' : 'entered' }} the secret <code>{{ outcome.name }}</code>.<template v-if="!outcome.mine || outcome.refused">{{ outcome.replaced ? ' The agent did not get your entry, but the stored secret has its new value.' : ' What you typed was not saved.' }}</template></span>
+        <span v-else-if="outcome.closed">The agent stopped waiting for <code>{{ outcome.name }}</code>. {{ outcome.replaced ? 'It did not get your entry, but the stored secret has its new value.' : 'What you typed was not saved.' }}</span>
         <span v-else-if="outcome.delivery === 'file'"><b>{{ outcome.name }}</b> is stored. The agent finds it as <code>{{ secretPlace(outcome) }}</code> within about a minute.</span>
         <span v-else-if="outcome.restartRequired"><b>{{ outcome.name }}</b> is stored. The agent gets <code>{{ secretPlace(outcome) }}</code> {{ owns ? 'at its next start' : 'once the owner restarts the session' }}.</span>
         <span v-else><b>{{ outcome.name }}</b> is stored. The agent has it as <code>{{ secretPlace(outcome) }}</code>.</span>
@@ -183,11 +254,21 @@ watch(() => props.session.id, () => {
       </div>
       <SecretRestartNote v-if="outcome.restartRequired && owns" brief :session="restartSession" @restarted="outcome = null; emit('restarted', $event)" />
     </div>
+    <div v-if="notices.length" class="request outcome" role="group" aria-label="Answered by others" tabindex="-1" data-secret-notices>
+      <div class="told">
+        <ul><li v-for="row in notices" :key="row.id" data-secret-notice><b>{{ row.answeredBy }}</b> {{ what(row) }} the secret <code>{{ row.name }}</code> <span class="when">· {{ when(row) }}</span></li></ul>
+        <button type="button" class="close" aria-label="Close" data-secret-notices-close @click="closeNotices">×</button>
+      </div>
+    </div>
+    <details v-if="earlier.length && (requests.length || outcome || notices.length)" class="earlier" data-secret-earlier>
+      <summary>Earlier secret requests ({{ earlier.length }})</summary>
+      <ul><li v-for="row in earlier" :key="row.id"><code>{{ row.name }}</code>: {{ row.answeredBy ? `${what(row)} by ${isMine(row) ? 'you' : row.answeredBy}` : 'nobody answered in time' }} <span class="when">· {{ when(row) }}</span></li></ul>
+    </details>
   </div>
 </template>
 
 <style scoped>
-.secret-requests { flex: none; box-sizing: border-box; width: 100%; max-width: 904px; max-height: 60%; margin: 0 auto; padding: 6px 32px 0; overflow-y: auto; }
+.secret-requests { flex: none; box-sizing: border-box; width: 100%; max-width: 904px; max-height: 60%; margin: 0 auto; padding: 6px 32px 0; overflow-y: auto; scroll-padding-bottom: 72px; }
 .secret-requests.none { display: contents; }
 .news { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 .request { display: flex; flex-direction: column; gap: 8px; margin: 0 0 6px; padding: 14px 16px; border-radius: 16px; background: var(--ask); color: var(--strong); font-size: 14px; }
@@ -198,13 +279,20 @@ code { font-family: var(--mono); font-size: .92em; overflow-wrap: anywhere; }
 p { margin: 0; }
 /* The agent writes it, at any length. */
 .purpose { max-height: 6em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.stored { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+ul { margin: 0; padding: 0; list-style: none; }
+.stored li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; overflow-wrap: anywhere; }
+.stored li + li { margin-top: 6px; }
+.request select { width: 100%; min-height: 36px; background: var(--input); color: var(--text); text-overflow: ellipsis; }
+.count, .when { font-weight: 400; }
+.foot { position: sticky; z-index: 1; bottom: 0; display: flex; flex-direction: column; gap: 6px; margin-block: -4px -14px; padding-block: 4px 14px; border-radius: 0 0 16px 16px; background: var(--ask); }
+.told li { overflow-wrap: anywhere; }
+.earlier { margin: 0 0 6px; padding-inline: 16px; color: var(--muted); font-size: 13px; } .earlier summary { min-height: 28px; line-height: 28px; cursor: pointer; }
 label { margin: 0; color: inherit; font-size: 14px; font-weight: 600; }
 .request :deep(:is(input, textarea)) { background: var(--input); color: var(--text); }
 .request :deep(textarea) { height: 110px; min-height: 66px; }
 .request :deep(.meta:not(.over)) { color: inherit; }
 .hint { font-size: 13px; }
-.err { color: var(--danger); overflow-wrap: anywhere; }
+.err { max-height: 4.5em; overflow-y: auto; color: var(--danger); overflow-wrap: anywhere; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .request button { min-height: 36px; border-color: var(--strong); background: none; color: inherit; }
 .request button.primary { background: var(--strong); color: var(--bg); }
@@ -219,12 +307,13 @@ label { margin: 0; color: inherit; font-size: 14px; font-weight: 600; }
   .secret-requests { padding-inline: 10px; }
   /* The message field makes room (TerminalView), so that the button below the value is on screen. */
   :global(:root[data-keyboard-open] .secret-requests:focus-within) { max-height: 100%; }
+  :global(:root[data-keyboard-open] .secret-requests .request textarea) { height: 66px; }
 }
 @media (pointer: coarse), (max-width: 760px) {
   .request button, .request :deep(button), .actions a { min-height: 44px; }
   .actions button { padding-inline: 11px; }
   .actions { gap: 6px; }
-  .request .close { width: 44px; }
+  .request .close { width: 44px; } .request select { min-height: 44px; font-size: 16px; } .earlier summary { min-height: 44px; line-height: 44px; }
   .actions a { display: inline-flex; align-items: center; box-sizing: border-box; }
   /* Below 16 px iOS zooms the page into the field and leaves it there. */
   .request :deep(:is(input, textarea)) { min-height: 44px; font-size: 16px; }

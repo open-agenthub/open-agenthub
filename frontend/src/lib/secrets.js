@@ -22,6 +22,15 @@ export function formatSecretSize(bytes) {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`
 }
 
+/** Why the hub took no answer to a secret request: somebody else was first (docs/session-secrets.md). */
+export function requestConflict(error) {
+  if (error?.status !== 409) return ''
+  const { error: code, answeredBy, status } = error.body || {}, who = answeredBy || 'Somebody else'
+  if (code === 'request_busy') return `${who} is entering it right now.`
+  if (code !== 'request_closed') return ''
+  return status === 'provided' ? `${who} has already entered it.` : status === 'refused' ? `${who} has refused it.` : 'The agent is no longer waiting for it.'
+}
+
 export function deliveryLabel(delivery) {
   return delivery === 'file' ? 'file' : 'env'
 }

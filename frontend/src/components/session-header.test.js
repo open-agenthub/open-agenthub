@@ -365,7 +365,7 @@ describe('session bar (#551)', () => {
     wrapper = mountTerminal()
     await flushPromises()
     const toggle = wrapper.get('[data-session-menu-toggle]')
-    expect(toggle.attributes('aria-label')).toBe('Session details and actions — 1 open message')
+    expect(toggle.attributes('aria-label')).toBe('Session actions — 1 open message')
     expect(wrapper.find('[data-session-menu-attention]').exists()).toBe(true)
   })
 

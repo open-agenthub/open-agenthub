@@ -5,7 +5,7 @@ import { useProgressWarnings } from '../lib/progress-warning.js'
 // delivery and description, and a stored value is never sent back to fill a field.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
-import { DELIVERIES, MAX_SECRET_BYTES, deliveryLabel, secretValueBytes, provenanceLabel, secretPlace, secretUsage, sessionHref } from '../lib/secrets.js'
+import { DELIVERIES, MAX_SECRET_BYTES, deliveryLabel, secretValueBytes, provenanceLabel, secretPlace, secretUsage, sessionHref, requestConflict } from '../lib/secrets.js'
 import SecretRestartNote from './SecretRestartNote.vue'
 import ProjectSecretsDialog from './ProjectSecretsDialog.vue'
 import SecretValueField from './SecretValueField.vue'
@@ -135,7 +135,7 @@ function answer(request) {
 }
 
 async function refuse(request) {
-  try { await api.refuseSecretRequest(request.id) } catch (e) { loadError.value = String(e.message || e) }
+  try { await api.refuseSecretRequest(request.id) } catch (e) { loadError.value = requestConflict(e) || String(e.message || e) }
   if (answering.value?.id === request.id) close()
   await loadRequests()
 }
@@ -195,7 +195,7 @@ async function save() {
     await Promise.all([load(), loadRequests(), afterChange()])
     emit('saved', saved)
   } catch (e) {
-    error.value = String(e.message || e)
+    error.value = requestConflict(e) || String(e.message || e)
   } finally {
     busy.value = false
   }

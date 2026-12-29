@@ -336,6 +336,7 @@ builder.Services.AddSingleton<AgentHub.Api.Permissions.IPermissionPromptEditor>(
 builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier, AgentHub.Api.Chat.Signal.SignalNotifier>();
 builder.Services.AddHostedService<AgentHub.Api.Chat.Signal.SignalReceiveService>();
 
+builder.Services.AddHostedService<SecretRequestRecoveryService>();
 // Safety net: expires pending permission prompts whose hook never called /expire.
 builder.Services.AddHostedService<AgentHub.Api.Permissions.PermissionSweepService>();
 

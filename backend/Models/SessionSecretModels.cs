@@ -24,7 +24,13 @@ public sealed record SessionSecretInfo(string Id, string Name, string Delivery, 
 /// again. The id identifies a secret, not the name: two may share a name (#253).
 /// </summary>
 public sealed record UpsertSessionSecretRequest(string? Name, string? Delivery, string? Value, string? Description,
-    string? Id = null);
+    string? Id = null)
+{
+    /// <summary>The id a new secret gets, chosen by the hub before it writes, so that an answer
+    /// that stops half-way can be found and removed (#827). Never read from a request body.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? NewId { get; init; }
+}
 
 /// <summary>
 /// What answering a secret request gave the session: the secret, under the name the session sees

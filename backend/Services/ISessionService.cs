@@ -81,6 +81,11 @@ public interface ISessionService
     /// </summary>
     Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
         CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>Takes such a grant back when the answer did not stand (#827), and rewrites the
+    /// session's copies without it. <paramref name="ceiling"/>: the answer had also widened the
+    /// ceiling. Idempotent, and strict: it throws while a copy may still hold the value.</summary>
+    Task WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, bool ceiling,
+        CancellationToken ct = default) => throw new NotSupportedException();
 
     /// <summary>
     /// Stores a login a session pod uploaded, into the account it belongs to — the one the session

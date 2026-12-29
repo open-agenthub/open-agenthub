@@ -478,6 +478,21 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return new SessionSecretGrant(entry.Id, entry.Name, entry.Delivery, restart);
     }
 
+    public async Task WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, bool ceiling,
+        CancellationToken ct = default)
+    {
+        if (await _store.GetAsync(owner, sessionId, ct) is not { } rec) return;
+        if (SessionSecretGrants.WithdrawAnswer(rec, secretId, ceiling)) await _store.UpsertAsync(rec, ct);
+        // Also when the record had no grant any more: an earlier try can have stopped between the two.
+        try { await RefreshSessionSecretsAsync(owner, rec, ct); }
+        catch (Exception e) when (e is k8s.Autorest.HttpOperationException or HttpRequestException)
+        {
+            // Without copies rather than with this value, as when a secret is deleted (#303).
+            if (!await TryWithdrawSessionSecretsAsync(rec.Id, ct)) throw;
+        }
+        _log.LogInformation("Withdrew an answered secret from session {Id}", rec.Id);
+    }
+
     /// <summary>Rewrites the copies of one session that has been spawned before; a session that
     /// never ran gets them at its first start.</summary>
     private async Task RefreshSessionSecretsAsync(string owner, SessionRecord rec, CancellationToken ct)
@@ -2664,10 +2679,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public async Task ClearQuestionAsync(string owner, string id, CancellationToken ct = default)
     {
         if (await _store.GetAsync(owner, id, ct) is null) return;
-        // Opening a session counts as having seen its question. A secret request is still open after
-        // that: the agent waits in its call, and without the flag the lists show it as running (#827).
-        if (_secretRequests is not null && (await _secretRequests.ListPendingAsync(owner, id, ct)).Count > 0) return;
-        await _store.SetQuestionPendingAsync(id, false, ct);
+        await SessionQuestionFlag.ClearAsync(_store, _secretRequests, _decisionRequests, owner, id, ct);
     }
 
     public async Task TouchActivityAsync(string owner, string id, CancellationToken ct = default)
