@@ -180,5 +180,5 @@ A failed history write suspends both transcript destinations for that run.
 
 Structured chat records do not represent terminal login screens. Native prompt and stop
 hooks or structured assistant results release a stale screen independently of its wording.
-They retain observed values for snapshot masking. Rewrites have a 120 second budget and
+A late stop cannot dismiss an input dialog or release typed values. Only an accepted native prompt or a visible composer clears that guard. Observed values remain subject to snapshot masking. Rewrites have a 120 second budget and
 preserve rollout times because selecting the newest file must survive redaction.

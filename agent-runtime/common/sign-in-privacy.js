@@ -22,14 +22,16 @@ function createSignInPrivacy({ Terminal, maxBuffer = 1_000_000 } = {}) {
       secrets.add(JSON.stringify(value).slice(1, -1));
     }
   }
-  function turn() {
+  function turn(event) {
     // A native hook or structured result is independent of terminal wording. Discard
     // stale dialog rows before the next write, but retain every observed secret.
     queued += 1;
     pending = pending.then(() => {
       // A late Stop can belong to a turn that preceded /login. Keep protecting
       // the dialog even across blank redraws until the actual composer returns.
-      if (active && !awaitingInput) { active = false; input = ''; terminal.reset(); }
+      if (active && (!awaitingInput || event === 'prompt')) {
+        active = false; awaitingInput = false; input = ''; terminal.reset();
+      }
       queued -= 1;
     });
   }

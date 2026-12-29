@@ -338,3 +338,18 @@ test('late turn completion cannot expose split input during login or an intermed
   } finally { privacy.dispose(); }
  }
 });
+
+test('an accepted native prompt releases a false login after ordinary typing', async () => {
+ const privacy = createSignInPrivacy();
+ try {
+  privacy.feed('Here is the button label:\r\n  Add credential\r\nThat is all.\r\n');
+  await privacy.flush();
+  assert.equal(privacy.active(), true);
+  privacy.personInput('please continue with the next task\r');
+  privacy.turn('prompt');
+  privacy.feed('normal output\r\n'.repeat(60));
+  privacy.turn('stop');
+  await privacy.flush();
+  assert.equal(privacy.active(), false);
+ } finally { privacy.dispose(); }
+});

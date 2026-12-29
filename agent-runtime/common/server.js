@@ -1453,7 +1453,7 @@ function createCommonServer(options = {}) {
     const payload = line + '\n';
     const type = chatEventType(line);
     if (!TRANSIENT_CHAT_EVENTS.has(type)) remember(payload, Boolean(type));
-    if (type === 'result' || type === 'assistant') signInPrivacy.turn();
+    if (type === 'result' || type === 'assistant') signInPrivacy.turn(type);
     broadcast(payload);
   }
 
@@ -2214,7 +2214,7 @@ function createCommonServer(options = {}) {
     const event = body?.event;
     if (!['prompt', 'permission', 'question', 'answered', 'stop', 'idle'].includes(event)) return fileError(response, 400, 'invalid_event');
     stallWatch?.progress();
-    if (event === 'prompt' || event === 'stop') signInPrivacy.turn();
+    if (event === 'prompt' || event === 'stop') signInPrivacy.turn(event);
     // A Stop during an update or restart is answered with nothing: the agent is about to go.
     // An interrupted/failed plugin turn is idle to viewers but is not a safe point for fleet
     // continuation. Keep that distinction instead of turning its idle report into a Stop.
