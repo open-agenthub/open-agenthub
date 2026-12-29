@@ -32,7 +32,7 @@ function popOut(position) {
     canWrite: props.canWrite, sharedToken: props.sharedToken
   }), asked => {
     poppedOut.value = false
-    // asked: Bring back was pressed, here or in the window. Otherwise the window was just closed.
+    // asked: Bring back was pressed. Otherwise the window was just closed.
     emit('popout-change', false, asked)
     syncConnection()
   }, position)
@@ -266,8 +266,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section data-browser-pane class="browser-pane" :class="`is-${phase.toLowerCase()}`" :aria-label="statusLabel">
-    <div class="browser-strip">
+  <section data-browser-pane class="browser-pane" :class="[`is-${phase.toLowerCase()}`, { standalone }]" :aria-label="statusLabel">
+    <div v-if="!standalone" class="browser-strip">
       <!-- Nobody holds the browser alone: there is no lock, so the bar does not claim one (#783). -->
       <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared with the agent' : 'The agent’s browser' }}</span></span>
       <span v-if="clipboardNotice" class="browser-state is-notice" role="status">{{ clipboardNotice }}</span>
@@ -277,6 +277,7 @@ onBeforeUnmount(() => {
       <button v-if="!standalone && !poppedOut" type="button" class="cover" data-browser-cover @click="emit('cover', !covers)">{{ covers ? 'Show chat' : 'Full screen' }}</button>
       <button v-if="!standalone && !poppedOut" type="button" class="pop-out" @click="popOut()">Pop out</button>
     </div>
+    <span v-if="standalone && clipboardNotice" class="browser-notice" role="status">{{ clipboardNotice }}</span>
     <div v-show="!poppedOut" ref="host" class="browser-canvas" data-browser-canvas @keydown.capture="keypad"></div>
     <BrowserDialog v-if="canWrite && !poppedOut && phase === 'Running' && connectionState === 'connected'"
       :key="session.id" :session-id="session.id" :shared-token="sharedToken" />
@@ -318,6 +319,9 @@ onBeforeUnmount(() => {
 .browser-state.is-notice { font-weight: 600; }
 .browser-canvas { flex: 1; min-height: 0; overflow: hidden; border-radius: 13px; background: var(--pane-canvas); }
 .browser-canvas :deep(canvas) { outline: none; }
+.browser-pane.standalone { --strip: 0px; border: 0; border-radius: 0; background: var(--pane-canvas); }
+.standalone :is(.browser-canvas, .browser-overlay) { border-radius: 0; }
+.browser-notice { position: absolute; z-index: 1; top: 12px; left: 50%; max-width: calc(100% - 24px); box-sizing: border-box; transform: translateX(-50%); padding: 8px 14px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600; pointer-events: none; }
 .browser-overlay { position: absolute; inset: var(--strip, 48px) 0 0; border-radius: 13px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; color: var(--pane-text); background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 34%), var(--pane-canvas); }
 .browser-overlay strong { font: 600 13px var(--ui); }
 .browser-overlay small { max-width: 330px; color: var(--pane-muted); font: 11px/1.55 var(--ui); }

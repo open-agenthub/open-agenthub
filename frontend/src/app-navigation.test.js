@@ -113,7 +113,7 @@ describe('application navigation', () => {
     await flushPromises()
 
     await wrapper.get('button[title="Settings"]').trigger('click')
-    expect(location.pathname).toBe('/settings/credentials')
+    expect(location.pathname).toBe('/settings/connections')
 
     await wrapper.get('[data-go-skills]').trigger('click')
     expect(location.pathname).toBe('/settings/skills')
@@ -143,7 +143,7 @@ describe('application navigation', () => {
     expect(wrapper.get('.terminal-id').text()).toBe('s1')
 
     await wrapper.get('button[title="Settings"]').trigger('click')
-    expect(location.pathname).toBe('/settings/credentials')
+    expect(location.pathname).toBe('/settings/connections')
     expect(wrapper.find('.terminal-id').exists()).toBe(false)
 
     await wrapper.get('[data-close-settings]').trigger('click')
