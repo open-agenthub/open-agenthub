@@ -245,10 +245,10 @@ answers as well. Every session an agent spawns has a ceiling, and a secret typed
 request is new, so it was never inside one: the answer came back `403`, the value stayed stored,
 the session got nothing, and the request stayed open. The page did not say so either, because the
 error was shown inside the form that saving had just closed. Now an answer adds the secret to the
-ceiling of the requesting session, and to nothing else. Only the signed-in owner can answer
+ceiling of the requesting session, and to nothing else. Only a signed-in person can answer
 (`/api/secret-requests` is not reachable with a personal API token or a session's callback
-token), so this is the same person who could have created the session with the secret in the first
-place. A session spawned from it later still gets at most what it holds. A refused answer (a name
+token): the owner, who could have created the session with the secret in the first place, or a
+collaborator, who can add nothing but the value they type (#827). A session spawned from it later still gets at most what it holds. A refused answer (a name
 clash, a scheduled session) leaves the form open with the error and the typed value, and the request
 stays open for another try.
 
@@ -283,10 +283,32 @@ non-inheritable grant. Checked against the real backend in API-key mode
 - **Answered in the conversation (#827).** The session shows the request as a card with its own field
   directly above the message field, and answers with the same `provide` call as the form in
   Settings → Secrets. The value lives only in that component's memory until the hub has it: it is not
-  a message, so it never enters the composer, its saved draft, the terminal or the transcript. Only the
-  owner gets the card; the hub lists a request to nobody else and answers others with `404`. The chat
+  a message, so it never enters the composer, its saved draft, the terminal or the transcript. The chat
   relays still post the link to the form. `tests/UiRedesignProof/secret-card.mjs` searches every
   request, frame, response, log and storage for the value.
+- **In a shared session (#827).** Everyone the session is shared with by name sees the request.
+  - **A collaborator can enter the value or refuse.** They can already type to the agent, and could give
+    it the value there, where it would stay in the transcript.
+  - **A viewer sees the name, the purpose and who can enter it**, without a field. An answer sent past the
+    page gets `403`. Someone without access gets `404`, a list gets nothing. Holders of a link see nothing:
+    a link names no person, and the record below has to.
+  - **The value goes to the session owner's store**, granted to this session only, like the owner's own
+    answer. The session reads its secrets from there, and the owner can rename, reuse or delete it.
+    *Rejected: the collaborator's store.* The session would depend on somebody who can lose access to it.
+  - **It is always a new secret.** An id is refused with `403`: it would hand the session a secret the
+    owner stored for something else, or replace a value other sessions use. Name and delivery come from the
+    request, not from the caller. A name conflict is told without the ids and titles the owner would read.
+  - **Who answered is recorded**, never the value: `secret_requests.answered_by`, readable by everyone who
+    can see the session under `GET /api/secret-requests/history?sessionId=`. The secret's description says
+    "Entered by bob" in the owner's Settings, also after the session and its requests are deleted.
+  - **The owner is told in the web app**, in the session and next to the secret, not by a chat message.
+    *Rejected: a message.* The request was announced already, and nothing is left for the owner to do.
+  - **If two answer at once, the first wins.** A collaborator's late value is deleted from the owner's
+    store again; the owner's own stays, as before.
+  - `tests/UiRedesignProof/secret-shared.mjs` proves it with three signed-in people.
+- **The session keeps saying "Your turn" while a request is open.** Opening a session clears its waiting
+  mark, because a question counts as seen then. A request does not: the agent stays in its call, and the
+  lists showed it as running.
 - *Rejected: writing the value into the message field behind a mask.* The composer saves its draft in
   the browser and sends what it holds to the agent, the two places the value must not reach.
 - *Rejected: growing the project's selection on a grant.* See above; the owner can still add the

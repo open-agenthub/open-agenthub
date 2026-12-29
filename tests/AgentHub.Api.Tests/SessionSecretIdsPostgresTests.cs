@@ -102,6 +102,31 @@ public class SecretRequestStorePostgresTests
         Assert.Null(await store.GetAsync("r2"));
     }
 
+    // Opening the session is "seen" for a question. The agent still waits for the secret (#827).
+    [PostgreSqlFact]
+    public async Task OpeningTheSession_KeepsItWaiting_WhileARequestIsOpen()
+    {
+        await using var database = await PostgresPurgeDatabase.CreateAsync();
+        var store = new PostgresSecretRequestStore(database.Config);
+        await store.InitializeAsync();
+        await database.Sessions.UpsertAsync(new SessionRecord
+        {
+            Id = "s1", Owner = "alice", Title = "t", Mode = SessionMode.Interactive, AgentSessionId = "a", CallbackToken = "c"
+        });
+        await database.Sessions.SetQuestionPendingAsync("s1", true);
+        await store.CreateAsync(new SecretRequest { Id = "r1", SessionId = "s1", Owner = "alice", Name = "A_TOKEN", Delivery = "env" });
+        var service = new AgentHub.Api.Services.KubernetesSessionService(database.Config, database.Sessions, null!, null!, null!, null!, null!,
+            null!, null!, null!, null!, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<AgentHub.Api.Services.KubernetesSessionService>.Instance,
+            cluster: new k8s.Kubernetes(new k8s.KubernetesClientConfiguration { Host = "http://127.0.0.1:1" }), secretRequests: store);
+
+        await service.ClearQuestionAsync("alice", "s1");
+        Assert.True((await database.Sessions.GetAsync("alice", "s1"))!.QuestionPending);
+
+        await store.ResolveAsync("r1", SecretRequest.Provided, "sec1", "bob");
+        await service.ClearQuestionAsync("alice", "s1");
+        Assert.False((await database.Sessions.GetAsync("alice", "s1"))!.QuestionPending);
+    }
+
     [PostgreSqlFact]
     public async Task GrantsAndCeiling_SurviveARoundTrip_BehindTheOtherSecretColumns()
     {

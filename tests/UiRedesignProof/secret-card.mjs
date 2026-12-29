@@ -139,7 +139,8 @@ const nowhere = async (seen, page, text, label) => {
   await phone.context.close()
 }
 
-// 4. A stored secret is offered; someone else can neither see nor answer the request.
+// 4. A stored secret is offered; someone without access can neither see nor answer the request. Shared
+// sessions are secret-shared.mjs.
 {
   const other = JSON.parse(api('alice', 'POST', '/api/secrets', { name: `HAVE_${run}`, delivery: 'env', value: `${marker}-have` }).text)
   const asked = ask({ name: `HAVE_${run}`, delivery: 'env', purpose: 'To send the report.' })
@@ -156,16 +157,7 @@ const nowhere = async (seen, page, text, label) => {
   await page.screenshot({ path: `${OUT}/given-390-light.png` })
   check((await asked).status === 'provided', 'the stored one is given without typing it')
   await context.close()
-  // A viewer: the page is the real one, the role is edited into the session list; sharing needs a licence.
-  const waiting = ask({ name: `VIEW_${run}`, delivery: 'env', waitMinutes: 0.4 })
-  const viewer = await browser.newContext({ viewport: { width: 1440, height: 900 }, ignoreHTTPSErrors: true })
-  const v = await viewer.newPage()
-  await v.route(url => url.pathname === '/api/sessions', async route => { const a = await route.fetch(); await route.fulfill({ response: a, json: (await a.json()).map(s => s.id === ID ? { ...s, accessRole: 'Viewer', sharedBy: 'bob' } : s) }) })
-  await v.goto(UI); await v.getByRole('button', { name: 'Sign in' }).click(); await v.getByRole('link', { name: 'Sign in as alice' }).click()
-  await v.waitForSelector('.shell'); await v.goto(`${UI}/s/${ID}`); await v.waitForSelector('nav.tabs [data-view="chat"]'); await v.waitForTimeout(1500)
-  check(!await v.locator('[data-secret-card]').count(), 'a viewer has no card')
-  check((await waiting).status === 'not provided', 'an unanswered request ends for the agent')
-  await viewer.close()
+  check((await ask({ name: `LATE_${run}`, delivery: 'env', waitMinutes: 0.1 })).status === 'not provided', 'an unanswered request ends for the agent')
   void other
 }
 for (const s of JSON.parse(api('alice', 'GET', '/api/secrets').text).filter(s => s.name.toUpperCase().includes(run))) api('alice', 'DELETE', `/api/secrets/${s.id}`)
