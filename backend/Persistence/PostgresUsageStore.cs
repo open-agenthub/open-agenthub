@@ -90,7 +90,7 @@ public sealed record UsagePeriod(DateOnly Bucket, DateOnly Month, string Session
     string? Billing, string? Agent, string? Model, string? Project, bool CostReported, long PeakMemoryBytes,
     long InputTokens, long OutputTokens, long CacheReadTokens, long CacheCreationTokens,
     long ReasoningTokens, long Turns, double ApiCostUsd, double EstimatedCostUsd, double CpuSeconds,
-    long RxBytes, long TxBytes);
+    long RxBytes, long TxBytes, string? Source);
 
 public interface IUsageStore
 {
@@ -224,7 +224,7 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
             CREATE TABLE IF NOT EXISTS usage_events (
                 session_id text NOT NULL REFERENCES session_usage(session_id) ON DELETE CASCADE,
                 recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-                billing text, agent text, model text, project_id text, reported boolean,
+                billing text, source text, agent text, model text, project_id text, reported boolean,
                 peak_memory_bytes bigint,
                 input_tokens bigint NOT NULL,
                 output_tokens bigint NOT NULL,
@@ -243,22 +243,33 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
             -- The locked lifetime counters already incorporate retries and execution resets.
             CREATE OR REPLACE FUNCTION record_usage_change() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
-                IF ROW(NEW.input_tokens, NEW.output_tokens, NEW.cache_read_tokens, NEW.cache_creation_tokens, NEW.reasoning_tokens, NEW.turns, NEW.api_cost_usd, NEW.estimated_cost_usd, NEW.cpu_seconds, NEW.rx_bytes, NEW.tx_bytes)
-                   IS DISTINCT FROM ROW(coalesce(OLD.input_tokens, 0), coalesce(OLD.output_tokens, 0), coalesce(OLD.cache_read_tokens, 0), coalesce(OLD.cache_creation_tokens, 0), coalesce(OLD.reasoning_tokens, 0), coalesce(OLD.turns, 0), coalesce(OLD.api_cost_usd, 0), coalesce(OLD.estimated_cost_usd, 0), coalesce(OLD.cpu_seconds, 0), coalesce(OLD.rx_bytes, 0), coalesce(OLD.tx_bytes, 0)) THEN
-                    INSERT INTO usage_events (session_id, billing, agent, model, project_id, reported,
-                        peak_memory_bytes, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, turns, api_cost_usd, estimated_cost_usd, cpu_seconds, rx_bytes, tx_bytes)
-                    SELECT NEW.session_id, NEW.billing, s.agent, s.model_name, s.project_id, NEW.cost_reported,
-                        NEW.memory_bytes, NEW.input_tokens - coalesce(OLD.input_tokens, 0),
-                NEW.output_tokens - coalesce(OLD.output_tokens, 0),
-                NEW.cache_read_tokens - coalesce(OLD.cache_read_tokens, 0),
-                NEW.cache_creation_tokens - coalesce(OLD.cache_creation_tokens, 0),
-                NEW.reasoning_tokens - coalesce(OLD.reasoning_tokens, 0),
-                NEW.turns - coalesce(OLD.turns, 0),
-                NEW.api_cost_usd - coalesce(OLD.api_cost_usd, 0),
-                NEW.estimated_cost_usd - coalesce(OLD.estimated_cost_usd, 0),
-                NEW.cpu_seconds - coalesce(OLD.cpu_seconds, 0),
-                NEW.rx_bytes - coalesce(OLD.rx_bytes, 0),
-                NEW.tx_bytes - coalesce(OLD.tx_bytes, 0)
+                IF NEW.input_tokens <> coalesce(OLD.input_tokens, 0)
+                   OR NEW.output_tokens <> coalesce(OLD.output_tokens, 0)
+                   OR NEW.cache_read_tokens <> coalesce(OLD.cache_read_tokens, 0)
+                   OR NEW.cache_creation_tokens <> coalesce(OLD.cache_creation_tokens, 0)
+                   OR NEW.reasoning_tokens <> coalesce(OLD.reasoning_tokens, 0)
+                   OR NEW.turns <> coalesce(OLD.turns, 0)
+                   OR NEW.api_cost_usd <> coalesce(OLD.api_cost_usd, 0)
+                   OR NEW.estimated_cost_usd <> coalesce(OLD.estimated_cost_usd, 0)
+                   OR NEW.cpu_seconds <> coalesce(OLD.cpu_seconds, 0)
+                   OR NEW.rx_bytes <> coalesce(OLD.rx_bytes, 0)
+                   OR NEW.tx_bytes <> coalesce(OLD.tx_bytes, 0) THEN
+                    INSERT INTO usage_events (session_id, billing, source, agent, model, project_id, reported,
+                        peak_memory_bytes, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                        reasoning_tokens, turns, api_cost_usd, estimated_cost_usd, cpu_seconds, rx_bytes, tx_bytes)
+                    SELECT NEW.session_id, NEW.billing, NEW.usage_source, s.agent, s.model_name, s.project_id, NEW.cost_reported,
+                        NEW.memory_bytes,
+                        NEW.input_tokens - coalesce(OLD.input_tokens, 0),
+                        NEW.output_tokens - coalesce(OLD.output_tokens, 0),
+                        NEW.cache_read_tokens - coalesce(OLD.cache_read_tokens, 0),
+                        NEW.cache_creation_tokens - coalesce(OLD.cache_creation_tokens, 0),
+                        NEW.reasoning_tokens - coalesce(OLD.reasoning_tokens, 0),
+                        NEW.turns - coalesce(OLD.turns, 0),
+                        NEW.api_cost_usd - coalesce(OLD.api_cost_usd, 0),
+                        NEW.estimated_cost_usd - coalesce(OLD.estimated_cost_usd, 0),
+                        NEW.cpu_seconds - coalesce(OLD.cpu_seconds, 0),
+                        NEW.rx_bytes - coalesce(OLD.rx_bytes, 0),
+                        NEW.tx_bytes - coalesce(OLD.tx_bytes, 0)
                     FROM (VALUES (1)) seed(n) LEFT JOIN sessions s ON s.id=NEW.session_id AND s.owner=NEW.owner;
                 END IF;
                 RETURN NEW;
@@ -537,7 +548,7 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
                 sum(e.estimated_cost_usd)::double precision,
                 sum(e.cpu_seconds)::double precision,
                 sum(e.rx_bytes)::bigint,
-                sum(e.tx_bytes)::bigint
+                sum(e.tx_bytes)::bigint, max(e.source)
             FROM session_usage u JOIN usage_events e USING (session_id)
             LEFT JOIN sessions s ON s.id=u.session_id AND s.owner=u.owner
             LEFT JOIN projects p ON p.id=e.project_id AND p.owner=u.owner
@@ -557,7 +568,7 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
             rows.Add(new(r.GetFieldValue<DateOnly>(0), r.GetFieldValue<DateOnly>(1), r.GetString(2),
                 Read(3), Read(4), Read(5), Read(6), Read(7), r.GetBoolean(8), r.GetInt64(9),
                 r.GetInt64(10), r.GetInt64(11), r.GetInt64(12), r.GetInt64(13), r.GetInt64(14), r.GetInt64(15),
-                r.GetDouble(16), r.GetDouble(17), r.GetDouble(18), r.GetInt64(19), r.GetInt64(20)));
+                r.GetDouble(16), r.GetDouble(17), r.GetDouble(18), r.GetInt64(19), r.GetInt64(20), Read(21)));
         return rows;
     }
 
