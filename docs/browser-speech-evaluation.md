@@ -1,0 +1,114 @@
+# Local dictation fallback (#828)
+
+**Recommend Transformers.js 3.7.2 with multilingual Whisper base q8,
+single-thread WASM, for an opt-in desktop pilot.** It ran without changing
+hub isolation policy. The 10 s mean was 2.59 s versus 7.18 s for whisper.cpp
+base, with German WER 22.7% versus 20.1%. The price is about 2.33 GiB peak
+renderer RSS. Keep it off by default pending memory testing. Prefer the
+existing configured service on constrained devices. Tiny loses too much
+German accuracy. Two threads saved under a second per bucket for base,
+insufficient reason to isolate the whole hub.
+
+## What was measured
+
+[Reproduction](../tests/BrowserSpeechProof/README.md) on Linux, Core Ultra 7 265H,
+four CPU quota, headless Chromium 161.0.8219.4. One fresh browser per row,
+one pass over the twelve #651 clips in the same order. Two per language and
+length. German short clips are telephone speech, the rest read speech.
+English long clips are 18.5 and 18.2 s. The #651 encoder makes mono 48 kHz
+WebM/Opus at 32 kb/s. VoiceInput requests 64 kb/s today. This preserves
+the benchmark inputs but does not measure live microphone capture.
+
+Time starts with WebM bytes in memory, includes browser decode to mono
+16 kHz and ends at final text, including first inference costs in the first
+bucket. Default decoding with explicit de/en, no translation. Mean of four
+times per bucket and six normalized clip WERs per language (lower is better).
+Short sentences weigh as much as long ones. Treat differences as directional.
+No WebGPU adapter from requestAdapter(). All results are WASM.
+
+| Multilingual model | Threads | 5 s | 10 s | 20 s | DE WER | EN WER | Peak MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| whisper.cpp tiny GGML | 2 | 3.75 | 3.09 | 4.24 | 39.3% | 7.9% | 530 |
+| whisper.cpp base GGML | 2 | 6.60 | 7.18 | 9.92 | 20.1% | 6.6% | 738 |
+| Transformers.js tiny q8 | 2 | 0.75 | 0.89 | 1.31 | 57.6% | 12.2% | 1541 |
+| Transformers.js base q8 | 2 | 1.52 | 1.93 | 2.60 | 22.7% | 7.9% | 2385 |
+| Transformers.js base q8 | 1 | 2.14 | 2.59 | 3.32 | 22.7% | 7.9% | 2387 |
+
+| Model | Threads | Cold MB | Reload MB | Cold ms | Reload ms |
+|---|---:|---:|---:|---:|---:|
+| whisper.cpp tiny | 2 | 79.50 | 77.69 | 248 | 198 |
+| whisper.cpp base | 2 | 149.76 | 147.95 | 363 | 357 |
+| Transformers.js tiny | 2 | 66.13 | 21.60 | 1124 | 430 |
+| Transformers.js base | 2 | 102.19 | 21.60 | 1286 | 524 |
+| Transformers.js base | 1 | 102.19 | 21.60 | 1173 | 552 |
+
+Cold starts at script import and ends at initialized model, excluding inference.
+Reload uses the same profile. Decimal MB of transferred bodies including code,
+tokenizer and weights, excluding headers, cached reads and test audio.
+Loopback, no compression or throttling. Real first use also needs network time
+(e.g. 100 MB takes about 40 s at 20 Mbit/s before overhead).
+The HTTP cache alone fetched the entire GGML file again. Transformers.js
+reused model files but fetched the 21.60 MB runtime WASM again.
+Memory is the single tab renderer's Linux VmHWM before reload, including
+worker threads and shared mappings, excluding browser and GPU processes.
+It is neither JS heap nor incremental private memory.
+
+## Deployment constraints
+
+- The stock whisper.cpp example runs a background pthread even for a single
+  inference thread. Both threaded builds need SharedArrayBuffer and a secure,
+  cross-origin isolated context. A separate single-thread cpp port would need
+  its own evaluation. See [isolation requirements](https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated).
+- Neither frontend/nginx.conf nor the chart's ingress template supplies
+  isolation. For threaded deployment serve the top document with
+  `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`, propagate COEP to workers
+  and nested documents and verify crossOriginIsolated. Cover SPA fallback
+  and /assets/ separately because nginx locations with add_header override
+  inheritance. Preserve headers through ingress and check direct /api routes.
+- BrowserPane uses a WebSocket and canvas. FilePreview frames blob PDFs
+  (including converted office documents), and HTML downloads separately.
+  No external frame dependency was evident in these paths. Cross-origin
+  frames without compatible isolation can be blocked, other external resources
+  need CORS or suitable CORP, and popup login can lose its opener. Test PDF,
+  artifact previews, browser and sign-in before any global change. This was
+  a source review, not an isolated hub deployment.
+- Bundle pinned worker and runtime files under versioned same-origin assets.
+  Mirror verified weights via frontend, backend or operator storage with
+  explicit immutable URLs and correct application/wasm MIME. Disable remote
+  model resolution and set local WASM paths. Permit external hosting only by
+  operator opt-in with CORS and a precise connect-src allowlist. For local
+  assets allow self in connect-src and worker-src, self and
+  'wasm-unsafe-eval' in script-src. Check generated blob workers before
+  enabling threads. Avoid broad unsafe-eval. Cache all large files explicitly
+  by revision, handle eviction and offer removal.
+- whisper.cpp and GGML weights declare MIT. Transformers.js declares
+  Apache-2.0, ONNX Runtime Web MIT. Original Whisper weights are MIT,
+  both tested ONNX model cards declare Apache-2.0. Retain upstream notices
+  and check conversion and tokenizer terms before redistribution.
+
+## Rollout after #821
+
+1. Offer a hub opt-in for browser mode. Keep configured server modes unchanged.
+   In VoiceInput offer local capture when native recognition is missing or
+   fails (network, unsupported language or unavailable service). Stop native
+   recognition first. Explain the download and ask for a fresh recording.
+   Native audio may already have reached its provider. Only the local retry
+   keeps audio on device. Respect microphone denial, policy and cancellation.
+2. Run one lazy worker per active composer, decode a supported recorder format,
+   pass the language and return editable draft text. Support cancellation,
+   timeout and idle teardown. On failure keep typing available and never
+   silently upload. Probe the adapter and validate a compatible model before
+   any future WebGPU acceleration. Keep WASM available on adapter failure.
+3. For #833 reuse the worker across turns. Require explicit conversation
+   activation, pause capture during playback, submit one final utterance
+   per turn and resume only after playback. Stop cancels capture, inference
+   and playback. Confirm uncertain transcripts before automatic submission.
+
+Phones were **not measured**. The [runtime support matrix](https://onnxruntime.ai/docs/get-started/with-javascript/web.html)
+lists WASM for Android Chrome and iOS Safari, WebGPU on Android Chrome
+but no iOS Safari WebGPU backend. Feature-test rather than inferring runtime
+support from the browser API. The [WASM32 address ceiling](https://onnxruntime.ai/docs/tutorials/web/large-models.html)
+of 4 GiB is no guarantee of available tab memory. Device and OS pressure can
+kill the tab well below that. Test real capture (including MP4 on iOS),
+repeated turns, heat and memory pressure before enabling on phones.
