@@ -85,7 +85,7 @@ describe('permission dialogs (#835)', () => {
     expect(approval.detail).toBeUndefined()
     expect(approval).toMatchObject({ cut: false, hidden: 0 })
     expect(approval.excerpt).toContain("cat CONTRIBUTING.md | sed -n\n '/release/,$p' | head -80\ncat apps")
-    expect(read('agenthub', { ...call, detail: call.detail.replace('\n', '\r\n') }).approval.detail).toBeUndefined()
+    expect(read('agenthub', { ...call, detail: call.detail.replaceAll('\n', '\r\n') }).approval.detail).toBeUndefined()
   })
 
   it('tells commands apart by the spaces on the screen', () => {
