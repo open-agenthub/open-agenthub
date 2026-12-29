@@ -3,7 +3,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import App from './App.vue'
 import AdminView from './components/AdminView.vue'
-import { resetToasts } from './lib/toasts.js'
+import { resetToasts, toasts } from './lib/toasts.js'
 
 const mocks = vi.hoisted(() => ({
   api: {
@@ -51,6 +51,27 @@ describe('license checkout return', () => {
     // reload does not activate it a second time.
     expect(location.pathname).toBe('/settings/users')
     expect(location.search).toBe('')
+    expect(toasts).toMatchObject([{ kind: 'ok', sticky: false }])
+
+    // The reload itself: what the address holds by now, in a new page.
+    wrapper.unmount()
+    const reloaded = mount(App, { global: { stubs: appStubs } })
+    await flushPromises()
+    expect(mocks.api.activateLicense).toHaveBeenCalledTimes(1)
+    expect(reloaded.get('.settings-tab').text()).toBe('users')
+    reloaded.unmount()
+  })
+
+  it('takes the token out of the address before the hub has answered', async () => {
+    mocks.api.activateLicense.mockReturnValue(new Promise(() => {}))
+    history.replaceState({}, '', '/license/activate?license=tok-123')
+    const entries = history.length
+    const wrapper = mount(App, { global: { stubs: appStubs } })
+    await flushPromises()
+    expect(location.pathname + location.search).toBe('/settings/users')
+    // Replaced, not added: Back must not lead to the token.
+    expect(history.length).toBe(entries)
+    wrapper.unmount()
   })
 
   it('shows a pending banner when payment is still settling', async () => {
@@ -60,6 +81,7 @@ describe('license checkout return', () => {
 
     expect(mocks.api.activateLicense).not.toHaveBeenCalled()
     expect(wrapper.get('[data-toast-kind="warn"]').text()).toContain('email')
+    expect(toasts).toMatchObject([{ kind: 'warn', sticky: true }])
     expect(wrapper.get('.settings-tab').text()).toBe('users')
     expect(location.pathname).toBe('/settings/users')
   })
@@ -71,6 +93,8 @@ describe('license checkout return', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-toast-kind="error"]').text()).toContain('bad token')
+    expect(toasts).toMatchObject([{ kind: 'error', sticky: true }])
+    expect(location.pathname + location.search).toBe('/settings/users')
   })
 })
 
