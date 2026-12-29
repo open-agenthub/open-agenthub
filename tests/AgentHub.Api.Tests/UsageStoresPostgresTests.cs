@@ -1,3 +1,9 @@
+using System.Net.Http.Json;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using AgentHub.Api.Controllers;
 using AgentHub.Api.Ee.Identity;
 using AgentHub.Api.Ee.Usage;
 using AgentHub.Api.Licensing;
@@ -19,6 +25,65 @@ namespace AgentHub.Api.Tests;
 /// </summary>
 public class UsageStoresPostgresTests
 {
+    [PostgreSqlFact]
+    public async Task RecordedPeriodsFollowLocalMidnightAcrossSessionUpdates()
+    {
+        await using var db = await PostgresUsageDatabase.CreateAsync();
+        await db.AddSessionAsync("s", "alice", AgentAuthMode.ApiKey);
+        await db.ExecuteAsync("UPDATE sessions SET title='Report', model_name='small'");
+        await db.Usage.AddDeltaAsync(new SessionUsageDelta { SessionId = "s", CostUsd = 2, InputTokens = 100 });
+        await db.ExecuteAsync("UPDATE usage_events SET recorded_at='2026-03-31 21:59Z'; UPDATE sessions SET model_name='large'");
+        await db.Usage.AddDeltaAsync(new SessionUsageDelta { SessionId = "s", CostUsd = 3, InputTokens = 200 });
+        await db.ExecuteAsync("UPDATE usage_events SET recorded_at='2026-03-31 22:00Z' WHERE model='large'");
+        await db.Sessions.DeleteAsync("s");
+        var march = new DateOnly(2026, 3, 1);
+        var april = march.AddMonths(1);
+        const string zone = "Europe/Berlin";
+        var row = Assert.Single(await db.Usage.PeriodsAsync("alice", march, april.AddDays(-1), zone, "month", default));
+        Assert.Equal(march, row.Bucket);
+        Assert.Equal("Deleted session · Report", row.Title);
+        Assert.Equal("small", row.Model);
+        Assert.Equal(100, row.InputTokens);
+        Assert.Equal(2, row.ApiCostUsd);
+        Assert.Empty(await db.Usage.PeriodsAsync("bob", march, april, zone, "day", default));
+        var weeks = await db.Usage.PeriodsAsync("alice", march, april, zone, "week", default);
+        Assert.Equal(2, weeks.Count);
+        Assert.All(weeks, r => Assert.Equal(new DateOnly(2026, 3, 30), r.Bucket));
+        Assert.Equal(april, weeks[1].Month);
+        Assert.Equal(3, (await db.Usage.SummaryAsync("alice", DateTime.Parse("2026-03-31T22:00Z").ToUniversalTime(), null)).CostUsd);
+        await db.AddSessionAsync("sub", "alice", AgentAuthMode.Subscription);
+        await db.Usage.AddReportedUsageAsync("sub", "alice", "codex", UsageBilling.Subscription,
+            new(120, 10, 0, 0, 0, 2, 8));
+        await db.ExecuteAsync("UPDATE usage_events SET recorded_at='2026-03-31 22:01Z' WHERE session_id='sub'");
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddControllers().AddApplicationPart(typeof(UsageController).Assembly);
+        builder.Services.AddSingleton<IUsageStore>(db.Usage);
+        builder.Services.AddSingleton(db.Users);
+        builder.Services.AddSingleton(new UsageLimitService(db.Usage, db.Users, []));
+        builder.Services.AddAuthentication();
+        await using var app = builder.Build();
+        app.Use(async (context, next) =>
+        {
+            context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("preferred_username", "alice")], "test"));
+            await next();
+        });
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        const string url = "/api/usage/periods?start=2026-03-01&end=2026-04-01&zone=Europe/Berlin&unit=";
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.GetAsync(url + "hour")).StatusCode);
+        var days = await client.GetFromJsonAsync<UsagePeriod[]>(url + "day&owner=bob");
+        Assert.Equal(3, days!.Length);
+        var sub = Assert.Single(days, r => r.Billing == UsageBilling.Subscription);
+        Assert.Equal(0, sub.ApiCostUsd);
+        Assert.Equal(april, sub.Bucket);
+        if (Environment.GetEnvironmentVariable("PERIOD_PROOF_FILE") is { } path)
+            await File.WriteAllTextAsync(path, System.Text.Json.JsonSerializer.Serialize(days, System.Text.Json.JsonSerializerOptions.Web));
+    }
+
     [PostgreSqlFact]
     public async Task DeletePreservesLastTitleAndSpend()
     {
@@ -457,6 +522,7 @@ internal sealed class PostgresUsageDatabase : IAsyncDisposable
         try
         {
             await sessions.InitializeAsync(); // usage joins the sessions table
+            await new PostgresProjectStore(configuration).InitializeAsync();
             await usage.InitializeAsync();
             await groups.InitializeAsync();
             await limits.InitializeAsync();
