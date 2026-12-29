@@ -22,9 +22,11 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
   page.setDefaultTimeout(9000)
   page.on('pageerror', error => check(false, `${say} page error ${error}`))
   let closed = 0, sent = null
+  // The keys that reach the CLI. The terminal's own reports of focus gained and lost are none.
+  const frames = []
   page.on('websocket', socket => { if (!socket.url().includes('/terminal')) return
     socket.on('close', () => closed++)
-    socket.on('framesent', f => { try { const m = JSON.parse(f.payload); if (m.type === 'resize') sent = m } catch { /* input */ } }) })
+    socket.on('framesent', f => { try { const m = JSON.parse(f.payload); if (m.type === 'resize') sent = m; else if (m.type === 'input' && !/^\x1b\[[IO]$/.test(m.data)) frames.push(m.data) } catch { /* input */ } }) })
   await page.goto(UI)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await page.getByRole('link', { name: 'Sign in as alice' }).click()
@@ -87,6 +89,26 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
     await page.keyboard.press('Escape')
     await page.waitForTimeout(300)
     check(await at() === 'terminal' && (await look()).chat > 0, `${say} Escape there leads back to the button and the chat`)
+    // From inside the console, where Tab and Escape are the CLI's.
+    const hint = page.locator('[data-terminal-leave-hint]'), field = page.locator('.terminal-companion .xterm-helper-textarea').first()
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(300)
+    check(!await hint.isVisible(), `${say} no hint while the console has no focus`)
+    for (let i = 0; i < 12 && !await field.evaluate(e => e === document.activeElement); i++) await page.keyboard.press('Tab')
+    check(await field.evaluate(e => e === document.activeElement) && await hint.isVisible(), `${say} Tab reaches the console, and the way out shows`)
+    check(await field.evaluate(e => document.getElementById(e.getAttribute('aria-describedby'))?.textContent) === 'Press F6 to leave the terminal.', `${say} and is the description of its field`)
+    await page.screenshot({ path: `${OUT}/leave-${width}-${theme}.png` })
+    const typed = frames.length
+    await page.keyboard.press('Tab')
+    await page.waitForTimeout(150)
+    check(await field.evaluate(e => e === document.activeElement) && frames.length > typed, `${say} Tab stays the CLI's`)
+    const before = frames.length
+    await page.keyboard.press('F6')
+    await page.waitForTimeout(300)
+    check(await at() === 'terminal' && (await look()).chat === 0 && frames.length === before && !await hint.isVisible(), `${say} F6 leads to the button, the terminal stays open, and the CLI gets nothing ${JSON.stringify(frames.slice(before))}`)
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(300)
+    check((await look()).chat > 0, `${say} Enter there leads to the chat`)
   }
 
   // A menu of the CLI: the button in the chat that opens the terminal goes away with the chat.
@@ -120,6 +142,7 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
     await button('chat').click()
     await page.waitForTimeout(500)
     const now = await reading()
+    await page.screenshot({ path: `${OUT}/newest-${width}-${theme}.png` })
     check(now.over > then.over && now.below < 48, `${say} new messages came in behind the terminal, and the newest is in view ${JSON.stringify([then, now])}`)
   }
   check(!closed, `${say} the terminal's connection stayed open`)

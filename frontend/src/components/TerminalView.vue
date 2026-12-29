@@ -755,6 +755,8 @@ async function show(name) {
   if (name === 'terminal' && terminalTab.value === 'shell') shellOpened.value = true
   await workspace.value?.show(name)
 }
+// To the button of the open terminal, which stays open: Enter there, or on Chat, goes back to the chat.
+function leaveTerminal() { sessionBar.value?.querySelector('.tabs [data-view="terminal"]')?.focus() }
 function onViewChange(name) {
   // Closed from inside with Escape, the pane takes the focus with it; the bar is where to go on.
   if (name === 'chat' && document.activeElement?.closest?.('[data-session-pane]')) {
@@ -1062,6 +1064,8 @@ function interruptWorkspaceAgent() {
             <button v-if="!isChat" type="button" :aria-pressed="terminalTab === 'agent' ? 'true' : 'false'" data-terminal-tab="agent" @click="show('agent')">Agent</button>
             <button v-if="isLive && capabilities.canShell" type="button" :aria-pressed="terminalTab === 'shell' ? 'true' : 'false'" data-terminal-tab="shell" @click="show('shell')">Your shell</button>
             <span class="bar-gap"></span>
+            <!-- The description of the terminal's field says it to a screen reader. -->
+            <span class="terminal-note leave-hint" aria-hidden="true" data-terminal-leave-hint><kbd>F6</kbd> to leave</span>
             <!-- Only where it is true: an owner or collaborator types into the agent's terminal. -->
             <span v-if="!capabilities.canWrite" class="terminal-note" data-terminal-read-along>Read along</span>
             <!-- The terminal has no composer (#649): a file takes the path a pasted image takes. -->
@@ -1074,10 +1078,10 @@ function interruptWorkspaceAgent() {
           </div>
           <TerminalPane v-if="!isChat" ref="agentTerminal" v-show="terminalTab === 'agent'"
             :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" kind="agent"
-            :active="terminalShown && terminalTab === 'agent'" @status="statuses.agent = $event"
+            :active="terminalShown && terminalTab === 'agent'" @leave="leaveTerminal" @status="statuses.agent = $event"
             @menu="onCliMenu" @suggestion="promptSuggestion = $event" @activity="agentActivity = $event" @persistence="onPersistence" @handover="handoverProblem = $event.failed ? $event : null" />
           <TerminalPane v-if="isLive && capabilities.canShell && shellOpened" ref="shellTerminal" v-show="terminalTab === 'shell'"
-            :session="session" kind="shell" :active="shellActive" @status="statuses.shell = $event" />
+            :session="session" kind="shell" :active="shellActive" @leave="leaveTerminal" @status="statuses.shell = $event" />
         </div>
       </template>
       <div class="terminal-stack" @scroll.capture.passive="onReading">
@@ -1543,6 +1547,12 @@ function interruptWorkspaceAgent() {
 .terminal-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); }
 .terminal-tabs { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px; }
 .terminal-tabs > button[data-terminal-tab] { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--text); font-size: 15px; font-weight: 600; }
+/* Keeps its place, so that nothing moves when the terminal gets the focus. */
+.leave-hint { visibility: hidden; white-space: nowrap; }
+.leave-hint kbd { font: inherit; font-weight: 600; }
+.terminal-pane:has(.xterm-helper-textarea:focus) .leave-hint { visibility: visible; }
+/* A phone has no such key, and little room. */
+@media (hover: none) and (pointer: coarse) { .leave-hint { display: none; } }
 .terminal-tabs > button[data-terminal-tab]:hover { background: var(--hover); }
 .terminal-tabs > button[aria-pressed='true'] { background: var(--soft); }
 .terminal-note { padding-inline: 10px; color: var(--muted); font-size: 15px; }
