@@ -60,6 +60,7 @@ SCHEMA_NAMES = frozenset((
     'PostgresSessionWorkspaceStore',
     'PostgresUsageStore',
     'PostgresWebhookTriggerStore',
+    'RemovedAnswerSecrets',
     'SessionShareStore',
     'SingleUserOwnerStore',
     'SkillEmbeddingStore',
