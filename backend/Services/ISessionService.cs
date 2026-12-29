@@ -95,8 +95,12 @@ public interface ISessionService
     Task<bool> WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, string answer,
         CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>Removes the secret an answer had stored from the store, unless a session or a project was given it
-    /// meanwhile. Leaves the sessions' copies to <see cref="SyncSessionSecretsAsync"/>.</summary>
-    Task RemoveUnusedSecretAsync(string owner, string secretId) => DeleteSessionSecretAsync(owner, secretId);
+    /// meanwhile; false then. Leaves the sessions' copies to <see cref="SyncSessionSecretsAsync"/>.</summary>
+    async Task<bool> RemoveUnusedSecretAsync(string owner, string secretId)
+    {
+        await DeleteSessionSecretAsync(owner, secretId);
+        return true;
+    }
 
     /// <summary>
     /// Stores a login a session pod uploaded, into the account it belongs to — the one the session

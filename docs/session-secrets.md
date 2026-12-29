@@ -340,6 +340,11 @@ holds across replicas. Of several answers, refusals and an expiry exactly one ge
 - An answer's undo never removes a grant without its name: those from before this was recorded, inherited ones, and
   those the owner gave. Saving the session's secrets makes every grant in the list the owner's own. A new
   secret that a session, a project or another answer uses by then stays stored.
+- Saving a project's or session's selection waits for the removal of such a secret and is refused if it is
+  gone, as if it had been removed before; a selection saved first keeps it. The removal leaves the id in
+  `removed_answer_secrets` for a day, because a save has checked its ids before it gets here. *Rejected: one lock from
+  that check to the save.* An edit already holds a connection for the session's lifecycle lock, and waiting for a
+  second one could block all of them.
 - An agent that gives up waits up to 20 s for an answer in progress. After that the answer no longer stands
   and is taken back. A stored secret that was given a new value on the way keeps it, and the page says so.
 - The page does not claim that such an entry never arrived: a file can be read before it is taken back. The hub
