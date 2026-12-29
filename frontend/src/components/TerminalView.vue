@@ -1454,6 +1454,8 @@ function interruptWorkspaceAgent() {
 .tab-mark { display: none; position: absolute; top: 1px; right: 2px; width: 17px; height: 17px; box-sizing: border-box; border: 2px solid var(--on-ask-strong); border-radius: 50%; background: var(--ask-strong); color: var(--on-ask-strong); font: 800 11px/13px var(--ui); text-align: center; }
 /* The terminal has the chat's place at every width (#826), so the mark is needed there on a wide screen too. */
 .term-wrap[data-shown-view='terminal'] .tab-mark { display: block; }
+/* Beside the word, not on it. */
+@container session-view (min-width: 900px) { .tabs .tab-mark { top: -4px; right: -4px; } }
 /* The dark ring and the sign carry it: the orange alone is 2:1 on the light bar. */
 .acct-note { color: var(--accent-2); background: var(--info-surface); border-bottom: 1px solid var(--info-line); }
 .readonly { margin-left: 10px; font-size: 12px; }
