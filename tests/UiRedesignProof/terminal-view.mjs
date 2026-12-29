@@ -97,7 +97,7 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
     check(!await hint.isVisible(), `${say} no hint while the console has no focus`)
     for (let i = 0; i < 12 && !await field.evaluate(e => e === document.activeElement); i++) await page.keyboard.press('Tab')
     check(await field.evaluate(e => e === document.activeElement) && await hint.isVisible(), `${say} Tab reaches the console, and the way out shows`)
-    check(await field.evaluate(e => document.getElementById(e.getAttribute('aria-describedby'))?.textContent) === 'Press F6 to leave the terminal.', `${say} and is the description of its field`)
+    check(await field.evaluate(e => document.getElementById(e.getAttribute('aria-describedby'))?.textContent) === 'Press F6 to go to the session controls.', `${say} and is the description of its field`)
     await page.screenshot({ path: `${OUT}/leave-${width}-${theme}.png` })
     const typed = frames.length
     await page.keyboard.press('Tab')
@@ -144,6 +144,31 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
     await page.locator('.terminal-companion .xterm-screen').tap()
     await page.waitForTimeout(200)
     check(await field.evaluate(e => e === document.activeElement) && !await hint.isVisible(), `${say} touching the console shows no key hint`)
+    await page.keyboard.press('a')
+    await page.waitForTimeout(100)
+    check(!await hint.isVisible(), `${say} nor does a letter, which an on-screen keyboard has as well`)
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('End')
+    await page.waitForTimeout(100)
+    check(await hint.isVisible(), `${say} the End key does`)
+    await page.locator('.terminal-companion .xterm-screen').tap()
+    await page.waitForTimeout(200)
+    check(!await hint.isVisible(), `${say} and the next touch takes it back`)
+    // The row of keys under the terminal: each is a finger's target, up to the edges, and none reaches into the next.
+    for (const w of [390, 320]) {
+      await page.setViewportSize({ width: w, height: 844 })
+      await page.waitForTimeout(400)
+      const row = await page.locator('.term-keys').evaluate(e => ({ over: e.scrollWidth - e.clientWidth, keys: [...e.querySelectorAll('button')].filter(b => b.getClientRects().length).map(b => {
+        const r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+        const hits = (px, py) => { const t = document.elementFromPoint(px, py); return t === b || b.contains(t) }
+        const reach = (dx, dy) => { let n = 0; while (n < 60 && hits(x + dx * (n + 1), y + dy * (n + 1))) n++; return n }
+        return { key: b.textContent.trim().slice(-6), wide: reach(-1, 0) + reach(1, 0) + 1, high: reach(0, -1) + reach(0, 1) + 1,
+          corners: [[-21, -21], [21, -21], [-21, 21], [21, 21]].every(([dx, dy]) => hits(x + dx, y + dy)) } }) }))
+      check(row.over <= 0 && row.keys.length === 6 && row.keys.every(k => k.wide >= 44 && k.high >= 44 && k.corners), `${w} ${theme}: every key of the row is 44 px, corners too ${JSON.stringify(row)}`)
+      await page.locator('.term-keys').screenshot({ path: `${OUT}/keys-${w}-${theme}.png` })
+    }
+    await page.setViewportSize({ width, height: 844 })
+    await page.waitForTimeout(400)
     await button('terminal').focus()
     for (let i = 0; i < 14 && !await field.evaluate(e => e === document.activeElement); i++) await page.keyboard.press('Tab')
     const bar = await page.locator('.terminal-tabs').evaluate(e => ({ over: e.scrollWidth - e.clientWidth, sideways: document.scrollingElement.scrollWidth > innerWidth }))
@@ -181,7 +206,9 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
       await page.locator('[data-workspace-composer] button[type="submit"], [data-workspace-composer] [data-composer-send]').first().click()
       await page.waitForTimeout(600)
     }
-    // A fresh agent's conversation first has to be longer than the screen.
+    // A fresh agent's conversation first has to be longer than the screen; its first prompt can also replace
+    // what an earlier agent of the session had left.
+    await ask(); await page.waitForTimeout(14000)
     for (let i = 0; i < 5; i++) { await ask(); if ((await reading()).over > 0) break; await page.waitForTimeout(14000) }
     await page.locator('.conversation-scroll').evaluate(e => { e.scrollTop = e.scrollHeight })
     await page.waitForTimeout(200)

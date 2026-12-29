@@ -104,6 +104,8 @@ It is where a relay's link (`/s/<id>?decision=<id>`) lands; the linked request i
 - **Whatever in a card has the focus selects that card**, a long text to scroll included. When only the
   answers did, tabbing on into the next card's text left the card before it selected, and a number key back
   on the list answered that one.
+- **A text longer than its box is a tab stop, a shorter one is not** (`v-scroll-stop`). Safari does not make
+  such a box focusable by itself. *Rejected: a stop on every text*, one more per question that does nothing.
 - **A key within 600 ms of an answer does nothing.** A double press would otherwise answer the card
   that moved up.
 - **Removing old failures deletes only what was on screen.** Pressing *Remove* takes a copy of the

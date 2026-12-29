@@ -1,11 +1,12 @@
 // The Inbox by keyboard alone, with more than one screen of questions: a context longer than its box is
 // read to its last line and the selected card stays the selected one; so is a long command of an approval.
 // The list is this script's own, put in place of /api/needs-you, so nothing in the rig is answered.
+// ENGINE=firefox or webkit runs it there.
 // Run: UI=… OUT=… API=<rig>/api.mjs PLAYWRIGHT_FROM=… node inbox-keys.mjs   (after seed.mjs)
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM || import.meta.url)('playwright')
+const playwright = createRequire(process.env.PLAYWRIGHT_FROM || import.meta.url)('playwright')
 const { UI, OUT, API } = process.env
 mkdirSync(OUT, { recursive: true })
 let failed = 0
@@ -17,7 +18,7 @@ const decision = (n, context) => ({ id: `d${n}`, sessionId: sessions[n].id, sess
 const list = { decisions: [decision(0, 'Short.'), decision(1, lines(80, 'A line of the context.')), decision(2, lines(80, 'Another line.'))],
   approvals: [{ id: 'a1', sessionId: sessions[3].id, sessionTitle: sessions[3].title, tool: 'Bash', summary: lines(80, 'echo a line of the command'), createdAt, canAnswer: true }] }
 
-const browser = await chromium.launch()
+const browser = await playwright[process.env.ENGINE || 'chromium'].launch()
 for (const [width, height] of [[1440, 900], [1024, 700], [390, 844]]) {
   const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, reducedMotion: 'reduce' })
   const page = await context.newPage()
@@ -42,19 +43,22 @@ for (const [width, height] of [[1440, 900], [1024, 700], [390, 844]]) {
     await page.locator('[data-needs-you]').evaluate(e => e.focus({ preventScroll: true }))
     for (let i = 0; i < cards.length && await chosen() !== key; i++) { await page.keyboard.press('j'); await page.waitForTimeout(60) }
     check(await chosen() === key, `${width} j selects ${key}`)
-    if (!await box.count()) continue
-    const over = await box.evaluate(e => e.scrollHeight - e.clientHeight)
-    if (over <= 1) continue
+    const over = await box.evaluate(e => e.scrollHeight - e.clientHeight), stop = await box.getAttribute('tabindex')
+    if (key === 'decision:d0') { check(over <= 1 && stop === null, `${width} ${key}: a text that fits is no tab stop`); continue }
+    check(over > 1 && stop === '0', `${width} ${key}: the long text overflows (${over}px) and is a tab stop`)
     const tall = await box.evaluate(e => e.clientHeight / innerHeight)
     check(tall <= .55, `${width} ${key}: the text ends within half a screen (${tall.toFixed(2)}), ${over}px more to scroll`)
     for (let i = 0; i < 60 && !await box.evaluate(e => e === document.activeElement); i++) await page.keyboard.press('Tab')
     check(await box.evaluate(e => e === document.activeElement), `${width} ${key}: Tab reaches the text`)
+    const ring = await box.evaluate(e => { const s = getComputedStyle(e); return [s.outlineStyle, s.outlineWidth] })
+    check(ring[0] === 'solid' && parseFloat(ring[1]) >= 2, `${width} ${key}: with a ring ${ring}`)
     const was = await chosen()
-    for (let i = 0; i < 40 && await box.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight > 1); i++) { await page.keyboard.press(i % 2 ? 'ArrowDown' : 'PageDown'); await page.waitForTimeout(40) }
+    // At the end of the box the same keys move the page on.
+    for (let i = 0; i < 60 && await box.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight > 1 || e.getBoundingClientRect().bottom > innerHeight); i++) { await page.keyboard.press(i % 2 ? 'ArrowDown' : 'PageDown'); await page.waitForTimeout(40) }
     const end = await box.evaluate(e => { const r = e.getBoundingClientRect(); return { left: Math.round(e.scrollHeight - e.scrollTop - e.clientHeight), bottom: Math.round(r.bottom), of: innerHeight } })
     check(end.left <= 1 && end.bottom <= end.of, `${width} ${key}: the arrow and page keys reach its last line, on screen ${JSON.stringify(end)}`)
     check(await chosen() === was && was === key, `${width} ${key}: it is still the selected card (${await chosen()})`)
-    if (key === cards.at(-1).key || width === 1440) await page.screenshot({ path: `${OUT}/inbox-keys-${width}-${key.replace(/\W/g, '-')}.png` })
+    if (key === cards.at(-1).key || width === 1440) await page.screenshot({ path: `${OUT}/inbox-keys-${process.env.ENGINE || 'chromium'}-${width}-${key.replace(/\W/g, '-')}.png` })
   }
   check(!sent.length, `${width} none of these keys answered anything ${sent}`)
   await context.close()
