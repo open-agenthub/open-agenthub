@@ -229,8 +229,9 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
         if (_completions is not null) await _completions.ResetAsync(id, false, ct);
         // A reply can start another turn without reattaching the terminal. The old question
-        // would otherwise keep overriding live activity until the next socket connection.
-        await _store.SetQuestionPendingAsync(id, false, ct);
+        // would otherwise keep overriding live activity until the next socket connection. What
+        // the agent still waits for, a secret or a decision, stays (SessionQuestionFlag).
+        await _svc.ClearQuestionAsync(rec.Owner, id, ct);
         return NoContent();
     }
 
@@ -788,17 +789,23 @@ public sealed class InternalController : ControllerBase
         if (SessionSecretStore.NameError(name, delivery) is { } nameError) return BadRequest(new { error = nameError });
         var purpose = CleanPurpose(body.Purpose);
 
+        var open = await _secretRequests.ListPendingAsync(rec.Owner, rec.Id, ct);
+        // An answer in progress is already in the session but may still be taken back, so it is
+        // looked for before what the session holds. In every request, not the open ones: a late answer
+        // still being taken back is closed for people, and the session can hold its value until then.
+        if ((await _secretRequests.ListBySessionAsync(rec.Id, ct)).FirstOrDefault(r => r.Status == SecretRequest.Providing && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) is { } arriving)
+            return Ok(new { id = arriving.Id, status = arriving.PublicStatus });
+
         var held = await _svc.SessionSecretIdsAsync(rec.Owner, rec, ct);
         var existing = (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
             .FirstOrDefault(s => held.Contains(s.Id) && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
         if (existing is not null)
             return Ok(new { status = SecretRequest.Provided, name = existing.Name, delivery = existing.Delivery });
 
-        var open = await _secretRequests.ListPendingAsync(rec.Owner, rec.Id, ct);
         // Asking again for the same name waits on the request already open instead of posting a
         // second question for it.
         if (open.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) is { } same)
-            return Ok(new { id = same.Id, status = same.Status });
+            return Ok(new { id = same.Id, status = same.PublicStatus });
         if (open.Count >= MaxOpenSecretRequests)
             return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "too many open secret requests" });
 
@@ -827,6 +834,9 @@ public sealed class InternalController : ControllerBase
         return await SecretRequestAnswerAsync(rec, reqId, ct);
     }
 
+    // An answer usually takes well under a second to deliver; the tool's own call waits five minutes.
+    private static readonly TimeSpan ExpiryPatience = TimeSpan.FromSeconds(20);
+
     /// <summary>The tool gave up waiting. Returns the final state, which is "provided" when the
     /// owner's answer won the race against the expiry.</summary>
     [HttpPost("secret-requests/{reqId}/expire")]
@@ -836,7 +846,7 @@ public sealed class InternalController : ControllerBase
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
         if (await _secretRequests.GetAsync(reqId, ct) is { } r && r.SessionId == rec.Id)
-            await _secretRequests.ResolveAsync(reqId, SecretRequest.Expired, null, ct);
+            await new SecretRequestAnswers(_secretRequests, _svc, _store).ExpireAsync(r, ExpiryPatience, ct);
         return await SecretRequestAnswerAsync(rec, reqId, ct);
     }
 
@@ -845,7 +855,8 @@ public sealed class InternalController : ControllerBase
         var request = await _secretRequests!.GetAsync(reqId, ct);
         if (request is null || request.SessionId != rec.Id) return NotFound();
         if (request.Status != SecretRequest.Provided || request.SecretId is null)
-            return Ok(new { id = request.Id, status = request.Status });
+            // Given up on: the answer being delivered is taken back, so it never was one.
+            return Ok(new { id = request.Id, status = request.PublicStatus });
         var secret = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).FirstOrDefault(s => s.Id == request.SecretId);
         return secret is null
             ? Ok(new { id = request.Id, status = SecretRequest.Refused })

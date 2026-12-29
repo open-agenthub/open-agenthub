@@ -73,13 +73,24 @@ public interface ISessionService
     Task<IReadOnlyList<string>> SessionSecretIdsAsync(string owner, Persistence.SessionRecord session,
         CancellationToken ct = default)
         => ResolveSessionSecretIdsAsync(owner, session.ProjectId, SessionSecretSelection.Parse(session.SecretIdsJson), ct);
+    /// <summary>Whether <see cref="GrantSessionSecretAsync"/> would accept this secret, with the same
+    /// exceptions. Writes nothing.</summary>
+    /// <param name="change">What the secret is about to become, checked together with the grant.</param>
+    Task EnsureSecretGrantFitsAsync(string owner, string sessionId, string secretId, UpsertSessionSecretRequest? change,
+        CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>
     /// Gives a session a stored secret in answer to its own request, and delivers it at once where
     /// that is possible. The session's ceiling, if it has one, grows by this secret: the owner
     /// answered for this session alone. Throws <see cref="KeyNotFoundException"/> (no such
     /// session) or <see cref="ArgumentException"/> (no such secret, a name clash, a scheduled session).
+    /// Returns once the session's copies hold the secret as it is stored now; throws when they could not be written.
     /// </summary>
     Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
+        CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>Takes such a grant back when the answer did not stand (#827), and rewrites the
+    /// session's copies without it. <paramref name="ceiling"/>: the answer had also widened the
+    /// ceiling. Idempotent, and strict: it throws while a copy may still hold the value.</summary>
+    Task WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, bool ceiling,
         CancellationToken ct = default) => throw new NotSupportedException();
 
     /// <summary>

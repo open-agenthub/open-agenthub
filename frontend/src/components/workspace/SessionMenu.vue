@@ -7,7 +7,7 @@ import { focusableIn, trapKeydown } from '../../lib/focus-trap.js'
 
 const emit = defineEmits(['open-change'])
 const props = defineProps({
-  label: { type: String, default: 'Session details and actions' },
+  label: { type: String, default: 'Session actions' },
   // Shown as a dot on the button: something in the menu wants attention (open messages, an
   // outdated image) and would otherwise be invisible behind a closed menu.
   attention: { type: String, default: '' },

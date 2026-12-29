@@ -276,9 +276,7 @@ public sealed class DecisionRequestService(
     // is open — no decision, no secret — the flag is the agent's own business again.
     private async Task ClearQuestionIfAnsweredAsync(string sessionId, string owner, CancellationToken ct)
     {
-        if ((await store.ListBySessionAsync(sessionId, 500, ct)).Any(r => r.Status == DecisionRequest.Pending)) return;
-        if (secretRequests is not null && (await secretRequests.ListPendingAsync(owner, sessionId, ct)).Count > 0) return;
-        await sessions.SetQuestionPendingAsync(sessionId, false, ct);
+        await SessionQuestionFlag.ClearAsync(sessions, secretRequests, store, owner, sessionId, ct);
     }
 
     private async Task PublishAsync(string sessionId, CancellationToken ct)

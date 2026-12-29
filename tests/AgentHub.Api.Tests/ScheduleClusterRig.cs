@@ -41,6 +41,12 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     /// <summary>How many template patches answer 409 while <see cref="ScheduleFault.ReplaceTemplate"/> is set; null = all.</summary>
     public int? FaultsLeft;
     public readonly List<string> Deleted = [];
+    /// <summary>Every attempt to write a session's copy, refused ones too: what a consumer could have read.</summary>
+    public readonly List<(string Copy, Dictionary<string, string> Data, bool Refused)> CopyWrites = [];
+    /// <summary>How many copy writes fail; null = as <see cref="Fault"/> says.</summary>
+    public int? CopyFaultsLeft;
+    /// <summary>The session's own pod is running.</summary>
+    public bool LivePod;
     private JsonObject _cron = null!;
     private int _version = 1;
     private readonly Dictionary<string, V1Secret> _secrets = new();
@@ -63,6 +69,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         .AsArray().Single(c => c!["name"]!.GetValue<string>() == "agent")!["env"]!.AsArray()
         .Single(e => e!["name"]!.GetValue<string>() == name)!["value"]?.GetValue<string>();
     public bool HasSecret(string name) => _secrets.ContainsKey(name);
+    public Dictionary<string, string> FileCopy => _secrets[SessionSecretDeliveryFactory.FilesSecretName("sid")].Data?
+        .ToDictionary(d => d.Key, d => Encoding.UTF8.GetString(d.Value)) ?? [];
     public Dictionary<string, string> EnvCopy => _secrets[SessionSecretDeliveryFactory.EnvSecretName("sid")].Data?
         .ToDictionary(d => d.Key, d => Encoding.UTF8.GetString(d.Value)) ?? [];
 
@@ -128,7 +136,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             Deleted.Add("pod/" + name); ActiveRun = false;
             return Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod" });
         });
-        app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", () => Results.NotFound());
+        app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => LivePod && name == "session-sid"
+            ? Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = name }, Status = new() { Phase = "Running" } }) : Results.NotFound());
         app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => _secrets.TryGetValue(name, out var s) ? Results.Json(s) : Results.NotFound());
         app.MapGet("/api/v1/namespaces/{ns}/secrets", (string? labelSelector) => Results.Json(new V1SecretList { ApiVersion = "v1", Kind = "SecretList",
             Items = _secrets.Values.Where(secret => Matches(secret.Metadata.Labels, labelSelector)).ToList() }));
@@ -146,7 +155,12 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
 
     private IResult Write(V1Secret secret, bool create)
     {
-        if (Fault == ScheduleFault.WriteSecretCopies && secret.Metadata.Name.StartsWith("session")) return Fail(ScheduleFault.WriteSecretCopies);
+        if (secret.Metadata.Name.StartsWith("session"))
+        {
+            var refused = Fault == ScheduleFault.WriteSecretCopies || CopyFaultsLeft-- > 0;
+            CopyWrites.Add((secret.Metadata.Name, (secret.Data ?? new Dictionary<string, byte[]>()).ToDictionary(d => d.Key, d => Encoding.UTF8.GetString(d.Value)), refused));
+            if (refused) return Fail(ScheduleFault.WriteSecretCopies);
+        }
         if (create && _secrets.ContainsKey(secret.Metadata.Name)) return Results.Json(new V1Status { Code = 409 }, statusCode: 409);
         secret.ApiVersion = "v1"; secret.Kind = "Secret";
         secret.Metadata.ResourceVersion = (_version++).ToString();

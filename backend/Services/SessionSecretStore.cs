@@ -140,13 +140,15 @@ public static class SessionSecretStore
         {
             if (value is null) throw new ArgumentException("A new secret needs a value.");
             if (entries.Count >= MaxEntries) throw new ArgumentException($"At most {MaxEntries} secrets can be stored.");
-            entry = new Entry(Guid.NewGuid().ToString("N")[..16], name, delivery!, description, now);
+            entry = new Entry(request.NewId ?? NewId(), name, delivery!, description, now);
             entries.Add(entry);
         }
         if (value is not null) data[ValueKey(entry.Id)] = value;
         WriteIndex(data, entries);
         return entry;
     }
+
+    public static string NewId() => Guid.NewGuid().ToString("N")[..16];
 
     /// <summary>Removes a secret; false when no entry had that id. Idempotent either way.</summary>
     public static bool Remove(IDictionary<string, byte[]> data, string id)

@@ -30,7 +30,7 @@ async function responseError(res) {
   // 503 too: a secret delete whose session copies are not all cleared answers
   // `secret_copies_pending` (#303), and the settings page keys its retry on that code.
   if (res.status === 409 || res.status === 503) {
-    try { const body = JSON.parse(text); err.code = body.code; err.message = body.error || err.message } catch {}
+    try { const body = JSON.parse(text); err.body = body; err.code = body.code; err.message = body.error || err.message } catch {}
   }
   if (res.status === 402) err.code = codeFromBody(text) || 'license_required'
   return err
@@ -245,6 +245,7 @@ export const api = {
   // What agents asked for (docs/session-secrets.md): open requests, and the owner's answer — a
   // stored secret granted to that one session, or a refusal.
   listSecretRequests: (sessionId) => req('GET', sessionId ? `/secret-requests?sessionId=${encodeURIComponent(sessionId)}` : '/secret-requests'),
+  secretRequestHistory: (sessionId) => req('GET', `/secret-requests/history?sessionId=${encodeURIComponent(sessionId)}`),
   getSecretRequest: (id) => req('GET', `/secret-requests/${encodeURIComponent(id)}`),
   // With the secret itself it is stored and granted in one call, and nothing stays stored if the grant is refused (#330).
   provideSecretRequest: (id, secret) => req('POST', `/secret-requests/${encodeURIComponent(id)}/provide`, { secret }),

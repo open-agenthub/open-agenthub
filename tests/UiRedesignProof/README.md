@@ -41,6 +41,12 @@ with the design. Generated images and JSON go to the session's Files, never into
     Files and an open file take the phone's whole width, and pictures the session list.
 16. `files-phone.mjs` refuses a download from the list, measures every button of the Files pane, holds a
     download of a long name in the preview, and goes back from a presented file the search does not match.
+17. `secret-card.mjs` asks for secrets with the pod's own code and answers them in the conversation: a
+    variable by keyboard, a file with Windows line breaks by paste, a stored one, a refusal. The states that need the most room are hit-tested at 390×480 with the keyboard mark. It then searches
+    everything the page sent, received and kept for the values, and tries as someone else.
+18. `secret-shared.mjs` answers a request in a shared session: a collaborator enters it, a viewer and the owner
+    watch. Then two answers, an answer and a refusal, and a broken connection meet at the hub at once, and the
+    session's copy, the owner's store, the record and the agent have to agree. It needs a hub whose licence includes sharing.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.

@@ -449,21 +449,37 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return (await SecretAccessResolverAsync(owner, ct)).Effective(session);
     }
 
-    public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
-        CancellationToken ct = default)
+    public async Task EnsureSecretGrantFitsAsync(string owner, string sessionId, string secretId, UpsertSessionSecretRequest? change,
+        CancellationToken ct = default) => await CheckSecretGrantAsync(owner, sessionId, secretId, change, ct);
+
+    // The record is returned as the grant would store it; nothing is written here.
+    private async Task<(SessionRecord Record, SessionSecretStore.Entry Entry, bool Added)> CheckSecretGrantAsync(string owner,
+        string sessionId, string secretId, UpsertSessionSecretRequest? change, CancellationToken ct)
     {
         var rec = await _store.GetAsync(owner, sessionId, ct) ?? throw new KeyNotFoundException($"Session {sessionId} not found.");
         if (rec.Mode == SessionMode.Scheduled)
             throw new ArgumentException("Recreate a scheduled session to change its secrets.");
-        var store = (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data;
-        var entry = SessionSecretStore.Read(store).FirstOrDefault(e => e.Id == secretId)
+        var data = new Dictionary<string, byte[]>((await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data ?? new Dictionary<string, byte[]>());
+        if (change is not null) SessionSecretStore.Upsert(data, change, DateTime.UtcNow);
+        var stored = SessionSecretStore.Read(data);
+        var entry = stored.FirstOrDefault(e => e.Id == secretId)
             ?? throw new ArgumentException($"No stored secret with id '{secretId}'.");
         // Only the owner's answer reaches this; the ceiling grows by this one secret, see AnswerRequest.
-        if (SessionSecretGrants.AnswerRequest(rec, secretId))
+        var added = SessionSecretGrants.AnswerRequest(rec, secretId);
+        if (added || change is not null)
         {
-            await EnsureNoSecretConflictAsync(owner, rec, ct);
-            await _store.UpsertAsync(rec, ct);
+            var (sessions, projects) = await SecretSelectionsAsync(owner, ct);
+            sessions[rec.Id] = rec;
+            SessionSecretConflicts.EnsureNone(stored, sessions, projects, onlySessions: [rec.Id], onlyProjects: [], selfSessionId: rec.Id);
         }
+        return (rec, entry, added);
+    }
+
+    public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
+        CancellationToken ct = default)
+    {
+        var (rec, entry, added) = await CheckSecretGrantAsync(owner, sessionId, secretId, null, ct);
+        if (added) await _store.UpsertAsync(rec, ct);
         await RefreshSessionSecretsAsync(owner, rec, ct);
         // The stored id, not the one from the request body, which a caller could fill with log lines.
         _log.LogInformation("Granted secret {SecretId} to session {Id}", entry.Id, rec.Id);
@@ -478,11 +494,28 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return new SessionSecretGrant(entry.Id, entry.Name, entry.Delivery, restart);
     }
 
+    public async Task WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, bool ceiling,
+        CancellationToken ct = default)
+    {
+        if (await _store.GetAsync(owner, sessionId, ct) is not { } rec) return;
+        if (SessionSecretGrants.WithdrawAnswer(rec, secretId, ceiling)) await _store.UpsertAsync(rec, ct);
+        // Also when the record had no grant any more: an earlier try can have stopped between the two.
+        try { await RefreshSessionSecretsAsync(owner, rec, ct); }
+        catch (Exception e) when (e is k8s.Autorest.HttpOperationException or HttpRequestException)
+        {
+            // Without copies rather than with this value, as when a secret is deleted (#303).
+            if (!await TryWithdrawSessionSecretsAsync(rec.Id, ct)) throw;
+        }
+        _log.LogInformation("Withdrew an answered secret from session {Id}", rec.Id);
+    }
+
     /// <summary>Rewrites the copies of one session that has been spawned before; a session that
-    /// never ran gets them at its first start.</summary>
+    /// never ran gets them at its first start. Without copies but with a pod, a failed rewrite had
+    /// withdrawn them (#303): they are written, or the caller would report a delivery to nobody.</summary>
     private async Task RefreshSessionSecretsAsync(string owner, SessionRecord rec, CancellationToken ct)
     {
-        if (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.FilesSecretName(rec.Id), ct) is null) return;
+        if (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.FilesSecretName(rec.Id), ct) is null
+            && await TryReadPodAsync($"session-{rec.Id}", ct) is null) return;
         await WriteSessionSecretsAsync(owner, rec,
             (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data, ct);
     }
@@ -2663,8 +2696,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     public async Task ClearQuestionAsync(string owner, string id, CancellationToken ct = default)
     {
-        if (await _store.GetAsync(owner, id, ct) is not null)
-            await _store.SetQuestionPendingAsync(id, false, ct);
+        if (await _store.GetAsync(owner, id, ct) is null) return;
+        await SessionQuestionFlag.ClearAsync(_store, _secretRequests, _decisionRequests, owner, id, ct);
     }
 
     public async Task TouchActivityAsync(string owner, string id, CancellationToken ct = default)

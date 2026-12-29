@@ -125,7 +125,7 @@ describe('Settings → Secrets', () => {
     expect(wrapper.find('[data-secret-delete-pending]').exists()).toBe(false)
   })
 
-  it('opens a prefilled form for an agent request, the existing entry when the name is stored', async () => {
+  it('opens a prefilled form for an agent request, and the existing entry only when it is chosen', async () => {
     const fresh = mount(SecretsPane, { props: { prefill: { name: 'SENTRY_DSN', delivery: 'env', description: 'error reporting' } } })
     await flushPromises()
     expect(fresh.get('[data-secret-name]').element.value).toBe('SENTRY_DSN')
@@ -134,6 +134,8 @@ describe('Settings → Secrets', () => {
 
     const known = mount(SecretsPane, { props: { prefill: { name: 'DEPLOY_TOKEN', delivery: 'env', description: 'for the release' } } })
     await flushPromises()
+    expect(known.get('[data-secret-save]').attributes('disabled')).toBeDefined()
+    await known.get('[data-secret-use-stored]').trigger('click')
     await known.get('[data-secret-save]').trigger('click')
     await flushPromises()
     expect(mocks.api.upsertSecret).toHaveBeenCalledWith(expect.objectContaining({ id: 's1', name: 'DEPLOY_TOKEN', value: null }))
@@ -144,7 +146,7 @@ describe('Settings → Secrets', () => {
     const wrapper = mount(SecretsPane, { props: { prefill: { name: 'DEPLOY_TOKEN', delivery: 'env' } } })
     await flushPromises()
     expect(wrapper.get('[data-secret-save]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('[data-secret-namesake]').text()).toContain('CI deploy (s1), staging (s9)')
+    expect(wrapper.findAll('[data-secret-use-stored]').map(b => b.element.parentElement.textContent)).toEqual([expect.stringContaining('CI deploy'), expect.stringContaining('staging')])
   })
 })
 

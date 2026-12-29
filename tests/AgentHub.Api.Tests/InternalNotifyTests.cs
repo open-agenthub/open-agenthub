@@ -255,6 +255,7 @@ public class InternalNotifyTests
                 Id = "s1", Owner = "alice", Title = "Interactive task", Agent = agent,
                 Mode = SessionMode.Interactive, AgentSessionId = "agent-s1", CallbackToken = "token-s1"
             });
+            Sessions.Clear = id => Store.SetQuestionPendingAsync(id, false);
         }
 
         public RecordingStore Store { get; }
@@ -295,7 +296,9 @@ public class InternalNotifyTests
         public Task<SessionInfo> UpdateSessionAsync(string owner, string id, UpdateSessionRequest req, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<SessionInfo>> ListSessionsAsync(string owner, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<SessionInfo?> GetSessionAsync(string owner, string id, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task ClearQuestionAsync(string owner, string id, CancellationToken ct = default) => throw new NotSupportedException();
+        // The real one asks for open requests first (SessionQuestionFlag); there are none here.
+        public Func<string, Task>? Clear { get; set; }
+        public Task ClearQuestionAsync(string owner, string id, CancellationToken ct = default) => Clear!(id);
         public Task<string?> GetTranscriptAsync(string owner, string id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<string?> MintArtifactUploadUrlAsync(string sessionId, string token, string name, CancellationToken ct = default) => throw new NotSupportedException();
         public Task DeleteSessionAsync(string owner, string id, CancellationToken ct = default) => throw new NotSupportedException();

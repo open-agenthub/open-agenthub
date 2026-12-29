@@ -1,7 +1,7 @@
 // #330 end to end in real Chromium: a session spawned by another one through the real in-pod
 // agenthub_sessions MCP (session_create), its pod run by pod.mjs with the pinned Claude Code, and
 // the owner answering the agent's secret_request in the web app the way the issue describes —
-// the banner in the session, "Add it…", the pre-filled form, Save.
+// the card in the session, "Open in Settings", the pre-filled form, Save.
 //
 // Expected with the fix: the agent's tool call returns "provided", the agent reads the file and
 // sees the value, the conversation the hub serves and the Workspace show it masked, and after a
@@ -78,7 +78,7 @@ await page.screenshot({ path: path.join(out, '1-session-banner.png') })
 await page.click('[data-secret-request-add]')
 await page.waitForSelector('[data-secret-answering]', { timeout: 20000 })
 check(await page.inputValue('[data-secret-name]') === FILE && await page.inputValue('[data-secret-delivery]') === 'file',
-  'Add it… opens the form pre-filled with the name and delivery')
+  'Open in Settings opens the form pre-filled with the name and delivery')
 // ANSWER_AFTER_MS: how long the owner takes. Past 120 s the CLI has moved the call to the background.
 await sleep(Number(process.env.ANSWER_AFTER_MS || 0))
 await page.fill('[data-secret-value]', VALUE)
