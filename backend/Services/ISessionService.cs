@@ -85,12 +85,13 @@ public interface ISessionService
     /// session) or <see cref="ArgumentException"/> (no such secret, a name clash, a scheduled session).
     /// Returns once the session's copies hold the secret as it is stored now; throws when they could not be written.
     /// </summary>
+    /// <param name="answer">Names the answer for <see cref="WithdrawAnsweredSecretAsync"/>; stored with the grant, in the same write.</param>
     Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
-        CancellationToken ct = default) => throw new NotSupportedException();
-    /// <summary>Takes such a grant back when the answer did not stand (#827), and rewrites the
-    /// session's copies without it. <paramref name="ceiling"/>: the answer had also widened the
-    /// ceiling. Idempotent, and strict: it throws while a copy may still hold the value.</summary>
-    Task WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, bool ceiling,
+        string? answer = null, CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>Takes back what that answer added when it did not stand (#827), the ceiling included, and brings
+    /// the session's copies up to date. False when there was nothing of it. Idempotent, and strict: it
+    /// throws while a copy may still hold the value.</summary>
+    Task<bool> WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, string answer,
         CancellationToken ct = default) => throw new NotSupportedException();
 
     /// <summary>

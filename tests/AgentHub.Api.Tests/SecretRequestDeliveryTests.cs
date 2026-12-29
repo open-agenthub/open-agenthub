@@ -182,4 +182,162 @@ public class SecretRequestDeliveryTests
         Assert.Empty(SessionSecretGrants.Parse(c.Rig.Record.SecretGrantIdsJson));
         Assert.Empty(c.Copy);
     }
+
+    private static T Around<T>(T inner, string method, Func<Task> before) where T : class =>
+        RuntimeProofProxy.Make<T>((called, args) =>
+        {
+            if (called.Name != method) return called.Invoke(inner, args);
+            // The proxy has to return the method's own task type.
+            before().GetAwaiter().GetResult();
+            return called.Invoke(inner, args);
+        });
+
+    private static SecretRequestAnswers Answers(Case c, ISecretRequestStore? requests = null, ISessionService? sessions = null) =>
+        new(requests ?? c.Requests, sessions ?? c.Rig.Service,
+            RuntimeProofProxy.Make<ISessionStore>((method, _) => method.Name == "GetAsync" ? Task.FromResult<SessionRecord?>(c.Rig.Record) : null));
+
+    private static Task<SecretRequestAnswers.Outcome> GiveAsync(Case c, SecretRequestAnswers answers) => Task.Run(() =>
+        answers.ProvideAsync(c.Request, "owner", c.SecretId, null, CancellationToken.None));
+
+    private static Task<int> RecoverAsync(Case c) => Answers(c).RecoverAsync(DateTime.UtcNow.AddSeconds(1), CancellationToken.None);
+
+    private static async Task NothingIsLeftAsync(Case c)
+    {
+        Assert.Empty(SessionSecretGrants.Parse(c.Rig.Record.SecretGrantIdsJson));
+        Assert.Equal([], SessionSecretSelection.Parse(c.Rig.Record.SecretCeilingJson) ?? []);
+        await c.Rig.Service.SyncSessionSecretsAsync("owner");
+        Assert.Empty(c.Copy);
+        var request = (await c.Requests.GetAsync("r1"))!;
+        Assert.Equal((SecretRequest.Pending, null), (request.Status, request.Claim));
+    }
+
+    // The session had the secret when the answer began; the owner took it away before the answer granted it.
+    [Theory]
+    [InlineData("file", false), InlineData("env", false), InlineData("file", true), InlineData("env", true)]
+    public async Task AGrantRevokedWhileTheAnswerIsOnItsWay_IsNotLeftBehindByIt(string delivery, bool expires)
+    {
+        await using var c = await StartAsync(delivery);
+        c.Rig.Record.SecretGrantIdsJson = SessionSecretGrants.Serialize([new(c.SecretId, false, "granted")]);
+        var requests = Around<ISecretRequestStore>(c.Requests, "ClaimAsync", () =>
+        {
+            c.Rig.Record.SecretGrantIdsJson = null;
+            if (!expires) c.Rig.Fault = ScheduleFault.WriteSecretCopies;
+            return Task.CompletedTask;
+        });
+        if (expires) requests = Around(requests, "CompleteAsync", () => c.Requests.GiveUpAsync("r1"));
+
+        var outcome = await GiveAsync(c, Answers(c, requests));
+
+        Assert.Equal((expires ? SecretRequestAnswers.Result.Closed : SecretRequestAnswers.Result.Failed, SecretRequestAnswers.Cleanup.Done), (outcome.Result, outcome.Cleanup));
+        c.Rig.Fault = null;
+        Assert.Empty(SessionSecretGrants.Parse(c.Rig.Record.SecretGrantIdsJson));
+        await c.Rig.Service.SyncSessionSecretsAsync("owner");
+        Assert.Empty(c.Copy);
+        Assert.Equal(expires ? SecretRequest.Expired : SecretRequest.Pending, (await c.Requests.GetAsync("r1"))!.Status);
+    }
+
+    [Fact]
+    public async Task AGrantTheOwnerGaveBefore_StaysWhenTheAnswerDoesNotStand()
+    {
+        await using var c = await StartAsync("file");
+        var given = c.Rig.Record.SecretGrantIdsJson = SessionSecretGrants.Serialize([new(c.SecretId, true, "granted")]);
+
+        await GiveAsync(c, Answers(c, Around<ISecretRequestStore>(c.Requests, "CompleteAsync", () => c.Requests.GiveUpAsync("r1"))));
+
+        Assert.Equal(given, c.Rig.Record.SecretGrantIdsJson);
+        Assert.Equal(Before, c.Copy["THE_SECRET"]);
+    }
+
+    // A write that takes longer than every limit: the claim is taken over while it is still on its way.
+    [Theory]
+    [InlineData("file"), InlineData("env")]
+    public async Task ACopyHeldUpBeyondTheTakeover_LeavesNothingBehind(string delivery)
+    {
+        await using var c = await StartAsync(delivery);
+        c.Rig.Record.SecretCeilingJson = SessionSecretSelection.Serialize([]);
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        c.Rig.HoldNext = (ScheduleClusterRig.CopyName(delivery), arrived, release);
+        var answer = GiveAsync(c, Answers(c));
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        var recovery = Task.Run(() => RecoverAsync(c));
+        // The new holder has taken the grant out and waits for the copies.
+        for (var i = 0; i < 400 && SessionSecretGrants.Parse(c.Rig.Record.SecretGrantIdsJson).Count > 0; i++) await Task.Delay(25);
+        Assert.Empty(SessionSecretGrants.Parse(c.Rig.Record.SecretGrantIdsJson));
+        Assert.Equal(SecretRequest.Providing, (await c.Requests.GetAsync("r1"))!.Status);
+        release.SetResult();
+
+        Assert.Equal(1, await recovery.WaitAsync(TimeSpan.FromSeconds(20)));
+        var outcome = await answer.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal((SecretRequestAnswers.Result.Closed, SecretRequestAnswers.Cleanup.Done), (outcome.Result, outcome.Cleanup));
+        await NothingIsLeftAsync(c);
+    }
+
+    // Slower still: the takeover has cleaned up and reopened the request before the grant is written.
+    [Theory]
+    [InlineData("file"), InlineData("env")]
+    public async Task AGrantWrittenAfterTheTakeoverHasFinished_IsTakenBackByTheOneWhoWroteIt(string delivery)
+    {
+        await using var c = await StartAsync(delivery);
+        c.Rig.Record.SecretCeilingJson = SessionSecretSelection.Serialize([]);
+        var sessions = Around<ISessionService>(c.Rig.Service, "GrantSessionSecretAsync", async () => Assert.Equal(1, await RecoverAsync(c)));
+
+        var outcome = await GiveAsync(c, Answers(c, sessions: sessions));
+
+        Assert.Equal((SecretRequestAnswers.Result.Closed, SecretRequestAnswers.Cleanup.Done), (outcome.Result, outcome.Cleanup));
+        await NothingIsLeftAsync(c);
+    }
+
+    // The late one's own part goes, and nothing else: neither the other answer's grant nor its claim.
+    [Theory]
+    [InlineData("file", true), InlineData("env", true), InlineData("file", false), InlineData("env", false)]
+    public async Task ALateRollback_LeavesTheNextAnswerAlone(string delivery, bool finished)
+    {
+        await using var c = await StartAsync(delivery);
+        c.Rig.Record.SecretCeilingJson = SessionSecretSelection.Serialize([]);
+        SecretRequestAnswers.Outcome? next = null;
+        TaskCompletionSource granted = new(TaskCreationOptions.RunContinuationsAsynchronously), go = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<SecretRequestAnswers.Outcome>? second = null;
+        var late = Around<ISecretRequestStore>(c.Requests, "CompleteAsync", async () =>
+        {
+            Assert.Equal(1, await RecoverAsync(c));
+            second = GiveAsync(c, Answers(c, Around<ISecretRequestStore>(c.Requests, "CompleteAsync", () => { granted.SetResult(); return go.Task; })));
+            await granted.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            if (!finished) return;
+            go.SetResult();
+            next = await second;
+        });
+
+        Assert.Equal(SecretRequestAnswers.Result.Closed, (await GiveAsync(c, Answers(c, late))).Result);
+        if (!finished)
+        {
+            Assert.Equal(SecretRequest.Providing, (await c.Requests.GetAsync("r1"))!.Status);
+            go.SetResult();
+            next = await second!;
+        }
+
+        Assert.Equal(SecretRequestAnswers.Result.Provided, next!.Result);
+        Assert.Equal([c.SecretId], SessionSecretGrants.Ids(c.Rig.Record.SecretGrantIdsJson));
+        Assert.Equal([c.SecretId], SessionSecretSelection.Parse(c.Rig.Record.SecretCeilingJson)!);
+        Assert.Equal(Before, c.Copy["THE_SECRET"]);
+        Assert.Equal(SecretRequest.Provided, (await c.Requests.GetAsync("r1"))!.Status);
+    }
+
+    [Fact]
+    public void AGrantTwoAnswersNeed_GoesWithTheLastOfThem()
+    {
+        var session = new SessionRecord { Id = "s", Owner = "owner", Title = "t", CallbackToken = "x", SecretCeilingJson = "[]" };
+        Assert.True(SessionSecretGrants.AnswerRequest(session, "k", "one"));
+        Assert.True(SessionSecretGrants.AnswerRequest(session, "k", "two"));
+        Assert.False(SessionSecretGrants.AnswerRequest(session, "k", "two"));
+
+        Assert.True(SessionSecretGrants.WithdrawAnswer(session, "k", "one"));
+        Assert.False(SessionSecretGrants.WithdrawAnswer(session, "k", "one"));
+        Assert.Equal(["k"], SessionSecretGrants.Ids(session.SecretGrantIdsJson));
+        Assert.Equal(["k"], SessionSecretSelection.Parse(session.SecretCeilingJson)!);
+
+        Assert.True(SessionSecretGrants.WithdrawAnswer(session, "k", "two"));
+        Assert.Empty(SessionSecretGrants.Ids(session.SecretGrantIdsJson));
+        Assert.Empty(SessionSecretSelection.Parse(session.SecretCeilingJson)!);
+    }
 }

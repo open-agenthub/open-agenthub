@@ -11,8 +11,11 @@ namespace AgentHub.Api.Services;
 /// </summary>
 public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionService sessions, ISessionStore records, ILogger? log = null)
 {
-    /// <summary>Longer than a slow API server needs, and well inside <see cref="Abandoned"/>, so
-    /// that a claim is never taken over while its holder still writes.</summary>
+    /// <summary>After this an answer starts no further step. It is no limit on how long one takes: a write to the
+    /// session's copies that was sent is waited for, since giving up on it would not stop it. So a very slow
+    /// holder can still be at work when its claim is taken over after <see cref="Abandoned"/>. Nothing relies on
+    /// the times: an answer takes back only what carries its own name, and only the holder of the claim
+    /// closes or reopens the request.</summary>
     public static readonly TimeSpan WriteLimit = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan UndoLimit = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan Abandoned = TimeSpan.FromMinutes(3);
@@ -31,13 +34,11 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
     public async Task<Outcome> ProvideAsync(SecretRequest request, string principal, string? existingId, UpsertSessionSecretRequest? secret,
         CancellationToken ct)
     {
-        if (await records.GetAsync(request.Owner, request.SessionId, ct) is not { } session) return new(Result.NotFound);
+        if (await records.GetAsync(request.Owner, request.SessionId, ct) is null) return new(Result.NotFound);
         var id = existingId ?? SessionSecretStore.NewId();
-        var undo = new SecretAnswerUndo(existingId is null,
-            // An inherited one can have lost its source; the answer then puts its own in its place.
-            SessionSecretGrants.Parse(session.SecretGrantIdsJson).All(g => g.SecretId != id || g.Source == "inherited"),
-            SessionSecretSelection.Parse(session.SecretCeilingJson) is { } ceiling && !ceiling.Contains(id));
         var claim = Guid.NewGuid().ToString("N");
+        // Not from what the session has now: that can change before the grant is written.
+        var undo = new SecretAnswerUndo(existingId is null, claim);
         ct.ThrowIfCancellationRequested();
         // From here on the caller's connection has no say: a closed tab must not leave a value
         // delivered with the request still open.
@@ -62,7 +63,7 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
                     try { await sessions.UpsertSessionSecretAsync(request.Owner, change, limit.Token); }
                     catch (ArgumentException) { replaced = false; throw; }
                 }
-                grant = await sessions.GrantSessionSecretAsync(request.Owner, request.SessionId, id, limit.Token);
+                grant = await sessions.GrantSessionSecretAsync(request.Owner, request.SessionId, id, undo.Answer, limit.Token);
             }
             // Whatever went wrong, the answer is taken back. Without memory for that, the sweep does it.
             catch (Exception e) when (e is not OutOfMemoryException)
@@ -109,16 +110,19 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
 
     // Reopens the request only once nothing of the answer is left. Until then it stays claimed,
     // nobody can refuse a value that is still in the session, and the sweep tries again.
+    // Whoever lost the claim runs this too: its grant may have been written after the new holder had
+    // looked. Rejected: leaving it alone then, as nobody else would find it. It cannot touch another answer.
     private async Task<Cleanup> TakeBackAsync(SecretRequest request, string claim, string secretId, SecretAnswerUndo undo)
     {
         using var limit = new CancellationTokenSource(UndoLimit);
         try
         {
-            if (undo.Grant) await sessions.WithdrawAnsweredSecretAsync(request.Owner, request.SessionId, secretId, undo.Ceiling, limit.Token);
+            var withdrew = await sessions.WithdrawAnsweredSecretAsync(request.Owner, request.SessionId, secretId, undo.Answer, limit.Token);
             if (undo.Delete) await sessions.DeleteSessionSecretAsync(request.Owner, secretId, limit.Token);
-            await requests.ReleaseAsync(request.Id, claim, limit.Token);
+            var released = await requests.ReleaseAsync(request.Id, claim, limit.Token);
             await sessions.ClearQuestionAsync(request.Owner, request.SessionId, limit.Token);
-            return undo.Grant || undo.Delete ? Cleanup.Done : Cleanup.None;
+            // Without the claim, the new holder may have taken it back before.
+            return withdrew || undo.Delete || !released ? Cleanup.Done : Cleanup.None;
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {

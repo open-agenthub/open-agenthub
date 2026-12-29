@@ -653,12 +653,11 @@ public class SecretRequestFlowTests
             return GrantError is null ? Task.CompletedTask : Task.FromException(GrantError);
         }
         public Exception? WithdrawError { get; set; }
-        public Task WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, bool ceiling, CancellationToken ct = default)
+        public Task<bool> WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, string answer, CancellationToken ct = default)
         {
             Calls.Add($"withdraw {secretId}");
             if (WithdrawError is not null) throw WithdrawError;
-            Held.Remove(secretId);
-            return Task.CompletedTask;
+            return Task.FromResult(Held.Remove(secretId));
         }
         public Task DeleteSessionSecretAsync(string owner, string id, CancellationToken ct = default)
         {
@@ -671,7 +670,7 @@ public class SecretRequestFlowTests
             => Task.FromResult<IReadOnlyList<SessionSecretInfo>>(Stored);
         public Task<IReadOnlyList<string>> SessionSecretIdsAsync(string owner, SessionRecord session, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<string>>(Held);
-        public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId, CancellationToken ct = default)
+        public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId, string? answer = null, CancellationToken ct = default)
         {
             Calls.Add($"grant {secretId}");
             Owners.Add(owner);

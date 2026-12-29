@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 namespace AgentHub.Api.Models;
 
 /// <summary>How a stored secret reaches a session (docs/session-secrets.md).</summary>
@@ -53,6 +54,16 @@ public sealed record ProvideSecretRequestBody(string? SecretId, UpsertSessionSec
 public sealed record SessionSecretAccess(string SecretId, bool InheritToChildren = false);
 
 /// <summary>Persisted provenance is assigned by the service, never trusted from a request.</summary>
-public sealed record StoredSessionSecretGrant(string SecretId, bool InheritToChildren, string Source, string? SourceSessionId = null);
+public sealed record StoredSessionSecretGrant(string SecretId, bool InheritToChildren, string Source, string? SourceSessionId = null)
+{
+    /// <summary>The answers to secret requests this "requested" grant exists for, separated by spaces. Each takes
+    /// back its own entry only; without entries left the grant goes. Null for any other grant, and for one from
+    /// before this was recorded. Internal: not part of what the API returns.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Answers { get; init; }
+    /// <summary>One of <see cref="Answers"/> added the secret to the session's ceiling.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WidenedCeiling { get; init; }
+}
 
 public sealed record SessionSecretProvenance(string Id, string Name, string Delivery, string Provenance, bool InheritToChildren);

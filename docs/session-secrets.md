@@ -307,11 +307,18 @@ holds across replicas. Of several answers, refusals and an expiry exactly one ge
 - While an answer is being delivered, another one or a refusal gets `409 request_busy`, afterwards
   `409 request_closed` with who answered. Both are shown; the page keeps what was typed while it is busy.
   Everywhere else the request still counts as open.
-- The writes do not end with the caller's connection. They have a limit of their own (60 s).
+- The writes do not end with the caller's connection. They have a limit of their own (60 s), after which no
+  further step begins. A write to the session's copies that was already sent is waited for, however long it takes.
 - If one fails, what the answer wrote is taken back: a new secret is deleted, a grant and a widened ceiling
-  are withdrawn, the session's copies are rewritten. Only then is the request open again. What to take back is
+  are withdrawn, the session's copies are rewritten. Only then is the request open again. The answer's name is
   written with the claim, so another replica can do it for a hub that died: `SecretRequestRecoveryService`
   takes over claims older than three minutes.
+- The grant carries the names of the answers it exists for, stored in the same write. An answer takes back only
+  its own name, and the grant goes with the last one; a grant the owner gave is never touched. *Rejected: noting with
+  the claim whether the session already had the secret.* That can change before the grant is written.
+- Three minutes do not prove that the hub is gone; it may only be slow. Two can then be at work on one request. Only the
+  one with the claim completes or reopens it. The other still takes back what carries its own answer's name, because
+  its grant may have been written after the new holder had looked.
 - An agent that gives up waits up to 20 s for an answer in progress. After that the answer no longer stands
   and is taken back. A stored secret that was given a new value on the way keeps it, and the page says so.
 - The page does not claim that such an entry never arrived: a file can be read before it is taken back. The hub
