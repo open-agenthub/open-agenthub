@@ -222,6 +222,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await SyncSessionSecretsAsync(owner, ct);
     }
 
+    // Not cancellable: the caller keeps answers that would use the secret out until this is done, and a
+    // request aborted on this side may still be applied.
+    public async Task RemoveUnusedSecretAsync(string owner, string secretId)
+    {
+        var (sessions, projects) = await SecretSelectionsAsync(owner, CancellationToken.None);
+        if (projects.Values.Any(p => p.SecretIds.Contains(secretId)) || sessions.Values.Any(s =>
+                SessionSecretSelection.Parse(s.SecretIdsJson)?.Contains(secretId) == true || SessionSecretGrants.Ids(s.SecretGrantIdsJson).Contains(secretId)))
+            return;
+        if (await ReadSecretOrNullAsync(UserSecretsName(owner), CancellationToken.None) is null) return;
+        if (await ChangeUserSecretsAsync(owner, data => SessionSecretStore.Remove(data, secretId), CancellationToken.None))
+            _log.LogInformation("Removed the secret of an answer that did not stand");
+    }
+
     public async Task<IReadOnlyList<string>> ResolveSessionSecretIdsAsync(string owner, string? projectId,
         IReadOnlyList<string>? requested, CancellationToken ct = default)
     {
@@ -351,14 +364,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// record as stored, or null when the session is gone.</summary>
     /// <param name="change">Returns whether it changed the record's grants or ceiling.</param>
     private async Task<SessionRecord?> ChangeSecretGrantsAsync(string owner, string id,
-        Func<SessionRecord, Task<bool>> change, CancellationToken ct)
+        Func<SessionRecord, Task<bool>> change, CancellationToken ct, SecretAnswerClaim? claim = null)
     {
         for (var attempt = 1; attempt <= MaxStoreWriteAttempts; attempt++)
         {
             if (await _store.GetAsync(owner, id, ct) is not { } record) return null;
             var expected = SecretGrantColumns.Of(record);
             if (!await change(record)) return record;
-            if (await _store.TryUpdateSecretGrantsAsync(owner, id, expected, SecretGrantColumns.Of(record), ct)) return record;
+            if (await _store.TryUpdateSecretGrantsAsync(owner, id, expected, SecretGrantColumns.Of(record), claim, ct)) return record;
             await Task.Delay(Random.Shared.Next(5, 20 * attempt), ct);
         }
         throw new InvalidOperationException("The session's secret grants keep changing. Try again.");
@@ -731,15 +744,15 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
-        string? answer = null, CancellationToken ct = default)
+        SecretAnswerClaim? answer = null, CancellationToken ct = default)
     {
         var (_, entry) = await CheckSecretGrantAsync(owner, sessionId, secretId, null, ct);
         var rec = await ChangeSecretGrantsAsync(owner, sessionId, async record =>
         {
-            if (!await AddAnswerAsync(owner, record, secretId, answer, ct)) return false;
+            if (!await AddAnswerAsync(owner, record, secretId, answer?.Claim, ct)) return false;
             await EnsureNoSecretConflictAsync(owner, record, ct);
             return true;
-        }, ct) ?? throw new KeyNotFoundException($"Session {sessionId} not found.");
+        }, ct, answer) ?? throw new KeyNotFoundException($"Session {sessionId} not found.");
         var (outcome, _) = await UpdateSecretCopiesAsync(owner, rec.Id, onlyIfDelivered: true, ct);
         if (outcome is SecretCopyOutcome.Gone) throw new KeyNotFoundException($"Session {sessionId} not found.");
         if (outcome is SecretCopyOutcome.Withdrawn or SecretCopyOutcome.Pending) throw SecretCopiesNotWritten();
@@ -780,9 +793,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new CredentialScopeException(CredentialScopeException.SecretNotAllowed);
         var stored = await ListSessionSecretsAsync(owner, ct);
         SessionSecretSelection.NormalizeProject(requested.Select(g => g.SecretId), stored.Select(s => s.Id).ToList());
-        // A requested one stays tied to its answers: one of them can still turn out not to stand.
+        // From here on the owner has given it, also if it began as an answer: without the answer's name nothing
+        // takes it back when that answer turns out not to stand.
         return requested.DistinctBy(g => g.SecretId).Select(g => previous.FirstOrDefault(p => p.SecretId == g.SecretId) is { Source: "requested" } kept
-            ? kept with { InheritToChildren = g.InheritToChildren } : new StoredSessionSecretGrant(g.SecretId, g.InheritToChildren, "granted")).ToList();
+            ? kept with { InheritToChildren = g.InheritToChildren, Answers = null, WidenedCeiling = false } : new StoredSessionSecretGrant(g.SecretId, g.InheritToChildren, "granted")).ToList();
     }
 
     private async Task<IReadOnlyList<string>> ProjectSecretIdsAsync(string owner, string? projectId, CancellationToken ct)

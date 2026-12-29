@@ -317,8 +317,13 @@ holds across replicas. Of several answers, refusals and an expiry exactly one ge
   its own name, and the grant goes with the last one; a grant the owner gave is never touched. *Rejected: noting with
   the claim whether the session already had the secret.* That can change before the grant is written.
 - Three minutes do not prove that the hub is gone; it may only be slow. Two can then be at work on one request. Only the
-  one with the claim completes or reopens it. The other still takes back what carries its own answer's name, because
-  its grant may have been written after the new holder had looked.
+  one with the claim completes or reopens it.
+- The grant is written in one database transaction that first locks the request's row and checks the claim. A takeover
+  either comes first, and nothing is granted, or waits and finds the grant. *Rejected: leaving it to the slow
+  one to take its grant back.* When that fails too, no request is left that would remind anybody of the grant.
+- An answer's undo never removes a grant without its name: those from before this was recorded, inherited ones, and
+  those the owner gave. Saving the session's secrets makes every grant in the list the owner's own. A new
+  secret that a session, a project or another answer uses by then stays stored.
 - An agent that gives up waits up to 20 s for an answer in progress. After that the answer no longer stands
   and is taken back. A stored secret that was given a new value on the way keeps it, and the page says so.
 - The page does not claim that such an entry never arrived: a file can be read before it is taken back. The hub

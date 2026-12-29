@@ -670,7 +670,7 @@ public class SecretRequestFlowTests
             => Task.FromResult<IReadOnlyList<SessionSecretInfo>>(Stored);
         public Task<IReadOnlyList<string>> SessionSecretIdsAsync(string owner, SessionRecord session, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<string>>(Held);
-        public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId, string? answer = null, CancellationToken ct = default)
+        public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId, SecretAnswerClaim? answer = null, CancellationToken ct = default)
         {
             Calls.Add($"grant {secretId}");
             Owners.Add(owner);

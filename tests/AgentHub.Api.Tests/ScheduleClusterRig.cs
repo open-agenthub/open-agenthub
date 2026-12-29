@@ -50,6 +50,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public bool RecordDeleted;
     /// <summary>The session's own pod is running.</summary>
     public bool LivePod;
+    /// <summary>Whether an answer's claim still stands; Postgres asks the request's row.</summary>
+    public Func<SecretAnswerClaim, bool>? ClaimHeld;
     /// <summary>How many template patches answer 409 while <see cref="ScheduleFault.ReplaceTemplate"/> is set; null = all.</summary>
     public int? FaultsLeft;
     public readonly List<string> Deleted = [];
@@ -252,7 +254,9 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             "GetAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Owner && args[1] as string == Record.Id ? Copy(Record) : null),
             "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>(_ready && !RecordDeleted ? [Copy(Record)] : []),
             "DeleteAsync" => Task.FromResult(RecordDeleted = true),
-            "TryUpdateSecretGrantsAsync" => Task.FromResult(UpdateGrants((SecretGrantColumns)args![2]!, (SecretGrantColumns)args[3]!)),
+            "TryUpdateSecretGrantsAsync" => args![4] is SecretAnswerClaim claim && ClaimHeld?.Invoke(claim) == false
+                ? Task.FromException<bool>(new SecretAnswerClaimLostException())
+                : Task.FromResult(UpdateGrants((SecretGrantColumns)args[2]!, (SecretGrantColumns)args[3]!)),
             "UpsertAsync" => Fault == ScheduleFault.StoreRecord ? Task.FromException(new InvalidOperationException("store failed"))
                 : Store((SessionRecord)args![0]!),
             _ => null

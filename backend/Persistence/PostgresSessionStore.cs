@@ -186,9 +186,13 @@ public interface ISessionStore
     /// session: a full Upsert leaves both alone, since its record may have been read earlier. The
     /// default is for test doubles.
     /// </summary>
+    /// <param name="claim">The answer that adds the grant. Its claim is checked in the same transaction, so a
+    /// takeover either comes first and nothing is written, or finds the grant. Throws
+    /// <see cref="SecretAnswerClaimLostException"/> when the claim no longer stands.</param>
     async Task<bool> TryUpdateSecretGrantsAsync(string owner, string id, SecretGrantColumns expected, SecretGrantColumns next,
-        CancellationToken ct = default)
+        SecretAnswerClaim? claim = null, CancellationToken ct = default)
     {
+        if (claim is not null) throw new NotSupportedException();
         if (await GetAsync(owner, id, ct) is not { } current || SecretGrantColumns.Of(current) != expected) return false;
         current.SecretGrantIdsJson = next.Grants;
         current.SecretCeilingJson = next.Ceiling;
@@ -500,20 +504,36 @@ public sealed class PostgresSessionStore : ISessionStore
     }
 
     public async Task<bool> TryUpdateSecretGrantsAsync(string owner, string id, SecretGrantColumns expected, SecretGrantColumns next,
-        CancellationToken ct = default)
+        SecretAnswerClaim? claim = null, CancellationToken ct = default)
     {
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        if (claim is not null)
+        {
+            // Locked until the commit: whoever takes the claim over waits for it and then reads the grant.
+            await using var held = new NpgsqlCommand("""
+                SELECT 1 FROM secret_requests
+                WHERE id = @request AND session_id = @id AND status = 'providing' AND claim = @claim AND NOT gave_up FOR UPDATE
+                """, connection, transaction);
+            held.Parameters.AddWithValue("request", claim.RequestId);
+            held.Parameters.AddWithValue("id", id);
+            held.Parameters.AddWithValue("claim", claim.Claim);
+            if (await held.ExecuteScalarAsync(ct) is null) throw new SecretAnswerClaimLostException();
+        }
         // An UPDATE, never an insert: the session has to exist.
-        await using var cmd = _db.CreateCommand("""
+        await using var cmd = new NpgsqlCommand("""
             UPDATE sessions SET secret_grant_ids = @grants, secret_ceiling = @ceiling, updated_at = now()
             WHERE id = @id AND owner = @owner
               AND secret_grant_ids IS NOT DISTINCT FROM @expectedGrants AND secret_ceiling IS NOT DISTINCT FROM @expectedCeiling
-            """);
+            """, connection, transaction);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
         foreach (var (name, value) in new[] { ("grants", next.Grants), ("ceiling", next.Ceiling),
                      ("expectedGrants", expected.Grants), ("expectedCeiling", expected.Ceiling) })
             cmd.Parameters.AddWithValue(name, NpgsqlTypes.NpgsqlDbType.Text, (object?)value ?? DBNull.Value);
-        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+        var changed = await cmd.ExecuteNonQueryAsync(ct) == 1;
+        await transaction.CommitAsync(ct);
+        return changed;
     }
 
     public async Task DeleteAsync(string id, CancellationToken ct = default)
