@@ -723,7 +723,7 @@ public sealed class InternalController : ControllerBase
                 && !parentGrants.Any(g => g.SecretId == s && g.InheritToChildren)))
             return BadRequest("The requested secret is not selected for the child project.");
         var inheritedGrants = parentGrants.Where(g => g.InheritToChildren && requestedSecrets.Contains(g.SecretId))
-            .Select(g => g with { Source = "inherited", SourceSessionId = rec.Id }).ToList();
+            .Select(g => new StoredSessionSecretGrant(g.SecretId, g.InheritToChildren, "inherited", rec.Id)).ToList();
         forced = forced with
         {
             SecretIds = requestedSecrets.Where(s => projectSecrets is null || projectSecrets.Contains(s)).ToList(),

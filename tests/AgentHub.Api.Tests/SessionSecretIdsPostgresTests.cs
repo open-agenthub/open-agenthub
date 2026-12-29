@@ -159,7 +159,7 @@ public class SecretRequestStorePostgresTests
         await using var database = await PostgresPurgeDatabase.CreateAsync();
         ISecretRequestStore one = new PostgresSecretRequestStore(database.Config), two = new PostgresSecretRequestStore(database.Config);
         await one.InitializeAsync();
-        var undo = new SecretAnswerUndo(true, true, false);
+        var undo = new SecretAnswerUndo(true, "first");
         for (var i = 0; i < 30; i++)
         {
             var id = $"r{i}";

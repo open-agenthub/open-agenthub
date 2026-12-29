@@ -45,14 +45,17 @@ public sealed record SecretRequest
 }
 
 /// <summary>Written with the claim, before anything else, so that another replica can take back
-/// what a hub that died in the middle had written.</summary>
-public sealed record SecretAnswerUndo(bool Delete, bool Grant, bool Ceiling)
+/// what a hub that died in the middle had written. What the answer changes in the session is not known
+/// yet at that point; the change itself carries <paramref name="Answer"/>.</summary>
+/// <param name="Delete">The answer stores a new secret, under the id in the claim.</param>
+/// <param name="Answer">The answer's name. Unlike the claim it stays the same when another replica takes over.</param>
+public sealed record SecretAnswerUndo(bool Delete, string Answer)
 {
-    public string Text => $"{(Delete ? "delete " : "")}{(Grant ? "grant " : "")}{(Ceiling ? "ceiling" : "")}".Trim();
+    public string Text => $"{(Delete ? "delete " : "")}answer:{Answer}";
     public static SecretAnswerUndo Parse(string? text)
     {
         var parts = (text ?? "").Split(' ');
-        return new(parts.Contains("delete"), parts.Contains("grant"), parts.Contains("ceiling"));
+        return new(parts.Contains("delete"), parts.FirstOrDefault(p => p.StartsWith("answer:"))?["answer:".Length..] ?? "");
     }
 }
 
@@ -75,12 +78,13 @@ public interface ISecretRequestStore
     /// or the claim was taken over as abandoned; the caller then takes back what it wrote.</summary>
     Task<bool> CompleteAsync(string id, string claim, CancellationToken ct = default);
     /// <summary>The claimed answer was taken back: the request is open again, or expired when the
-    /// agent has given up.</summary>
-    Task ReleaseAsync(string id, string claim, CancellationToken ct = default);
+    /// agent has given up. False when the claim is somebody else's by now, who does this then.</summary>
+    Task<bool> ReleaseAsync(string id, string claim, CancellationToken ct = default);
     /// <summary>The agent stops waiting while an answer is being delivered. True when that answer
     /// can no longer stand.</summary>
     Task<bool> GiveUpAsync(string id, CancellationToken ct = default);
-    /// <summary>Takes over the claims made before <paramref name="before"/>, whose hub is gone.</summary>
+    /// <summary>Takes over the claims made before <paramref name="before"/>, whose hub is most likely gone.
+    /// It can also just be slow: see <see cref="Services.SecretRequestAnswers"/>.</summary>
     Task<IReadOnlyList<SecretRequest>> TakeOverAsync(string claim, DateTime before, CancellationToken ct = default);
     /// <summary>One session's requests of every state, newest first: who answered what, and when.</summary>
     Task<IReadOnlyList<SecretRequest>> ListBySessionAsync(string sessionId, CancellationToken ct = default);
@@ -211,7 +215,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
-    public async Task ReleaseAsync(string id, string claim, CancellationToken ct = default)
+    public async Task<bool> ReleaseAsync(string id, string claim, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("""
             UPDATE secret_requests SET status = CASE WHEN gave_up THEN 'expired' ELSE 'pending' END,
@@ -221,7 +225,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
             """);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("claim", claim);
-        await cmd.ExecuteNonQueryAsync(ct);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
     public async Task<bool> GiveUpAsync(string id, CancellationToken ct = default)
@@ -327,15 +331,12 @@ public sealed class InMemorySecretRequestStore : ISecretRequestStore
         Task.FromResult(Change(id, r => Held(r, claim) && !r.GaveUp,
             r => r with { Status = SecretRequest.Provided, ResolvedAt = DateTime.UtcNow, Claim = null, ClaimedAt = null, Undo = null }));
 
-    public Task ReleaseAsync(string id, string claim, CancellationToken ct = default)
-    {
-        Change(id, r => Held(r, claim), r => r with
+    public Task<bool> ReleaseAsync(string id, string claim, CancellationToken ct = default) =>
+        Task.FromResult(Change(id, r => Held(r, claim), r => r with
         {
             Status = r.GaveUp ? SecretRequest.Expired : SecretRequest.Pending, ResolvedAt = r.GaveUp ? DateTime.UtcNow : null,
             SecretId = null, AnsweredBy = null, Claim = null, ClaimedAt = null, Undo = null
-        });
-        return Task.CompletedTask;
-    }
+        }));
 
     public Task<bool> GiveUpAsync(string id, CancellationToken ct = default) =>
         Task.FromResult(Change(id, r => r.Status == SecretRequest.Providing, r => r with { GaveUp = true }));
