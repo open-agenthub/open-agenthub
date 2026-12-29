@@ -188,7 +188,8 @@ public sealed class SessionInterruptionRecoveryService(
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            await interruptions.UpsertAsync(next with { Reason = SessionStartupFailure.Redact(exception.Message) }, ct);
+            await interruptions.UpsertAsync(next with { Reason = exception is k8s.Autorest.HttpOperationException refusal
+                ? "The cluster refused the request: " + KubernetesRefusal.Describe(refusal) : SessionStartupFailure.Redact(exception.Message) }, ct);
             logger.LogWarning(exception, "Restart of session {SessionId} after an interruption failed (attempt {Attempt})", record.Id, attempts);
         }
     }

@@ -133,6 +133,7 @@ export function toTranscriptBlocks(text) {
 const ROLE_LABELS = { boundary: 'Conversation cleared', user: 'User', assistant: 'Agent', tool: 'Tool', result: 'Result', note: 'Note' }
 
 export function entryLabel(entry) {
+  if (entry.role === 'boundary' && entry.text === 'Earlier messages could not be joined') return entry.text
   if (entry.role === 'tool' && entry.tool) return `Tool · ${entry.tool}`
   return ROLE_LABELS[entry.role] || entry.role
 }

@@ -39,7 +39,7 @@ export function parsePersistenceFrame(data) {
   try {
     const frame = JSON.parse(data)
     return frame?.type === 'agenthub' && frame.subtype === 'persistence' &&
-      typeof frame.withheld === 'boolean' ? { withheld: frame.withheld } : null
+      typeof frame.withheld === 'boolean' ? { withheld: frame.withheld, ...(frame.historyGap === true ? { historyGap: true } : {}) } : null
   } catch { return null }
 }
 

@@ -119,6 +119,7 @@ public sealed class SessionsController : ControllerBase
         catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
         catch (TaskChangedException e) { return Conflict(new { code = "task_changed", error = e.Message }); }
+        catch (SessionSecretCopiesPendingException e) { return CopiesPending(e); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
     }
 
@@ -223,11 +224,11 @@ public sealed class SessionsController : ControllerBase
     {
         try { return Ok(await _svc.ResyncSessionSecretsAsync(Owner, id, ct)); }
         catch (KeyNotFoundException) { return NotFound(); }
-        catch (SessionSecretCopiesPendingException e)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = "secret_copies_pending", error = e.Message, sessions = e.Sessions });
-        }
+        catch (SessionSecretCopiesPendingException e) { return CopiesPending(e); }
     }
+
+    private ObjectResult CopiesPending(SessionSecretCopiesPendingException e) =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = "secret_copies_pending", error = e.Message, sessions = e.Sessions });
 
     [HttpPost("{id}/resume")]
     public async Task<ActionResult<SessionInfo>> Resume(string id, CancellationToken ct)
@@ -338,6 +339,7 @@ public sealed class SessionsController : ControllerBase
     {
         try { await _svc.DeleteSessionAsync(Owner, id, ct); return NoContent(); }
         catch (KeyNotFoundException) { return NotFound(); }
+        catch (SessionSecretCopiesPendingException e) { return CopiesPending(e); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
     }
 

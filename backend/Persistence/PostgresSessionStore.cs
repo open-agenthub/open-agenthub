@@ -180,6 +180,27 @@ public interface ISessionStore
     Task<IReadOnlyList<SessionRecord>> ListExpiredAsync(DateTime now, int limit, CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<SessionRecord>>(Array.Empty<SessionRecord>());
     Task DeleteAsync(string id, CancellationToken ct = default);
+    /// <summary>
+    /// Replaces the session's secret grants and ceiling if they are still <paramref name="expected"/>;
+    /// false when they changed or the session is gone. The only way to change them on a stored
+    /// session: a full Upsert leaves both alone, since its record may have been read earlier. The
+    /// default is for test doubles.
+    /// </summary>
+    async Task<bool> TryUpdateSecretGrantsAsync(string owner, string id, SecretGrantColumns expected, SecretGrantColumns next,
+        CancellationToken ct = default)
+    {
+        if (await GetAsync(owner, id, ct) is not { } current || SecretGrantColumns.Of(current) != expected) return false;
+        current.SecretGrantIdsJson = next.Grants;
+        current.SecretCeilingJson = next.Ceiling;
+        await UpsertAsync(current, ct);
+        return true;
+    }
+}
+
+/// <summary>The two columns a grant change reads and writes together, as stored.</summary>
+public sealed record SecretGrantColumns(string? Grants, string? Ceiling)
+{
+    public static SecretGrantColumns Of(SessionRecord record) => new(record.SecretGrantIdsJson, record.SecretCeilingJson);
 }
 
 public sealed class PostgresSessionStore : ISessionStore
@@ -273,6 +294,7 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'Etc/UTC';
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
+        await StoredFailureReasons.RewriteSessionsAsync(_db, ct);
     }
 
     public async Task UpsertAsync(SessionRecord r, CancellationToken ct = default)
@@ -315,8 +337,7 @@ public sealed class PostgresSessionStore : ISessionStore
                 credential_id = EXCLUDED.credential_id,
                 git_pat_ids = EXCLUDED.git_pat_ids,
                 secret_ids = EXCLUDED.secret_ids,
-                secret_grant_ids = EXCLUDED.secret_grant_ids,
-                secret_ceiling = EXCLUDED.secret_ceiling,
+                -- secret_grant_ids and secret_ceiling are left out: TryUpdateSecretGrantsAsync.
                 agent_policy = EXCLUDED.agent_policy,
                 commit_trailer = EXCLUDED.commit_trailer, image = EXCLUDED.image, run_as_root = EXCLUDED.run_as_root,
                 cpu = EXCLUDED.cpu, memory = EXCLUDED.memory,
@@ -479,6 +500,23 @@ public sealed class PostgresSessionStore : ISessionStore
         return list;
     }
 
+    public async Task<bool> TryUpdateSecretGrantsAsync(string owner, string id, SecretGrantColumns expected, SecretGrantColumns next,
+        CancellationToken ct = default)
+    {
+        // An UPDATE, never an insert: the session has to exist.
+        await using var cmd = _db.CreateCommand("""
+            UPDATE sessions SET secret_grant_ids = @grants, secret_ceiling = @ceiling, updated_at = now()
+            WHERE id = @id AND owner = @owner
+              AND secret_grant_ids IS NOT DISTINCT FROM @expectedGrants AND secret_ceiling IS NOT DISTINCT FROM @expectedCeiling
+            """);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("owner", owner);
+        foreach (var (name, value) in new[] { ("grants", next.Grants), ("ceiling", next.Ceiling),
+                     ("expectedGrants", expected.Grants), ("expectedCeiling", expected.Ceiling) })
+            cmd.Parameters.AddWithValue(name, NpgsqlTypes.NpgsqlDbType.Text, (object?)value ?? DBNull.Value);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
     public async Task DeleteAsync(string id, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("DELETE FROM sessions WHERE id=@id");
@@ -594,7 +632,7 @@ public sealed class PostgresSessionStore : ISessionStore
         GitPatIdsJson = r.IsDBNull(36) ? null : r.GetString(36),
         ResolvedCredentialId = r.IsDBNull(37) ? null : r.GetString(37),
         AccountFailover = r.IsDBNull(38) ? null : r.GetString(38),
-        FailureReason = r.IsDBNull(39) ? null : r.GetString(39),
+        FailureReason = r.IsDBNull(39) ? null : AgentHub.Api.Services.SessionStartupFailure.Stored(r.GetString(39)),
         SecretIdsJson = r.IsDBNull(40) ? null : r.GetString(40),
         AutoUpdateRuntimeImages = r.IsDBNull(41) ? null : r.GetBoolean(41),
         SecretGrantIdsJson = r.IsDBNull(42) ? null : r.GetString(42),

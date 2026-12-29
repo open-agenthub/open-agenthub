@@ -40,6 +40,7 @@ if (hubAuth.Mode == HubAuthMode.ApiKey)
 }
 builder.Services.AddSingleton(new AgentHub.Api.Auth.ApiKeyFailureLimiter());
 AgentHub.Api.Files.SessionFileLogging.KeepStreamTicketsOutOfLogs(builder.Services);
+builder.Services.AddKubernetesFailureLogging();
 
 // (De)serialize enums as strings – the frontend sends e.g. mode: "Interactive".
 builder.Services.AddControllers().AddJsonOptions(o =>
@@ -344,6 +345,7 @@ builder.Services.AddHostedService<AgentHub.Api.Permissions.PermissionSweepServic
 builder.Services.AddSingleton<SessionStorageCleanup>();
 builder.Services.AddSingleton<ClaudeStateCleanup>();
 builder.Services.AddSingleton<ISessionExpiryLock, PostgresSessionExpiryLock>();
+builder.Services.AddSingleton<ISessionSecretCopyLock, PostgresSessionSecretCopyLock>();
 builder.Services.AddHostedService<SessionExpirySweepService>();
 builder.Services.AddSingleton<AgentHub.Api.Persistence.ISessionInterruptionStore, AgentHub.Api.Persistence.PostgresSessionInterruptionStore>();
 builder.Services.AddSingleton(sp => SessionInterruptionOptions.From(sp.GetRequiredService<IConfiguration>()));
@@ -352,6 +354,7 @@ builder.Services.AddHostedService<SessionInterruptionRecoveryService>();
 builder.Services.AddSingleton<TranscriptHistoryTrim>();
 builder.Services.AddHostedService<TranscriptHistoryTrimService>();
 builder.Services.AddHostedService<SessionRuntimeImageSweepService>();
+builder.Services.AddHostedService<SessionSecretCopyRepairService>();
 
 // The hub renews every stored Claude login before it expires and hands the new tokens to the
 // running sessions on it (docs/provider-accounts.md, "The hub owns each login", issue #116).
