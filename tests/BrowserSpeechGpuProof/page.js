@@ -188,6 +188,8 @@ class Model {
   }
   call(action, payload = {}) {
     return new Promise((resolve, reject) => {
+      // Stop can arrive while audio is decoded; a terminated worker would never answer.
+      if (this.closed) return reject(this.closed)
       const id = Math.random()
       this.waiting.set(id, { resolve, reject })
       this.worker.postMessage({ id, action, ...payload })
@@ -204,6 +206,7 @@ class Model {
     this.waiting.clear()
   }
   close(error = new Stopped('Stopped')) {
+    this.closed = error
     this.worker.terminate()
     this.fail(error)
   }

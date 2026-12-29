@@ -37,7 +37,7 @@ const packed = path => gzipSync(readFileSync(path), { level: 9 }).toString('base
 const block = (id, text) => `<script type="text/plain" id="${id}">${text}</script>\n`
 const worker = here('worker.js')
 const script = here('score.js') + here('page.js')
-const build = `${createHash('sha256').update(here('page.html') + worker + script + here('models.json')).digest('hex').slice(0, 10)}, Transformers.js ${version}`
+const build = `${createHash('sha256').update(here('page.html') + worker + script + here('models.json') + here('buffers.json')).digest('hex').slice(0, 10)}, Transformers.js ${version}`
 const blocks = block('data', JSON.stringify({ build, models, sizes, clips, largestBuffer: JSON.parse(here('buffers.json')) }).replaceAll('<', '\\u003c')) +
   block('worker', worker) +
   block('library', packed(join(transformers, 'dist/transformers.min.js'))) +

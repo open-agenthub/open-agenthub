@@ -159,3 +159,85 @@ support from the browser API. The [WASM32 address ceiling](https://onnxruntime.a
 of 4 GiB is no guarantee of available tab memory. Device and OS pressure can
 kill the tab well below that. Test real capture (including MP4 on iOS),
 repeated turns, heat and memory pressure before enabling on phones.
+
+## Larger models with WebGPU
+
+Status: **not measured on a real GPU yet**, so this section holds facts and no model choice.
+The owner asked for a larger multilingual model and approved a switch by device: WebGPU when it
+really works, otherwise base on the CPU. Session pods have no adapter, so the measurement runs on
+the owner's computer with a [self-contained test page](../tests/BrowserSpeechGpuProof/README.md).
+A page on a server was rejected: a file that is double-clicked needs no hosting, and Chromium
+treats it as a secure context with WebGPU, microphone and cache storage.
+
+### Which exports exist
+
+All are multilingual, pinned by revision in `models.json`, and load with Transformers.js 4.3.2 on
+WebGPU. MB are decimal and include tokenizer and configuration. The last three columns are what the
+runtime requested while loading on a software adapter, without inference, which needs more.
+
+| Model | Encoder / decoder | Download MB | GPU buffers MiB | Largest buffer MiB | WASM MiB |
+|---|---|---:|---:|---:|---:|
+| base | q4f16 | 86 | 230 | 51 | 383 |
+| small | q4f16 | 203 | 417 | 76 | 703 |
+| medium | q4f16 | 521 | 795 | 101 | 1147 |
+| large-v3-turbo | q4f16 | 566 | 793 | 127 | 983 |
+| small | fp16 / q4 | 413 | 845 | 152 | 1051 |
+| medium | fp16 / q4 | 1088 | 1439 | 203 | 1839 |
+| large-v3-turbo | fp16 / q4 | 1611 | 2043 | 253 | 2595 |
+| base | q4 | 145 | 439 | 101 | 685 |
+| small | q4 | 302 | 740 | 152 | 1177 |
+| medium | q4 | 683 | 1254 | 203 | 1972 |
+| large-v3-turbo | q4 | 762 | 1246 | 253 | 1714 |
+
+GPU buffers are the peak. WASM memory stays allocated until the worker ends. The f16 variants need
+the optional `shader-f16` feature, q4 does not. The largest buffer is the token embedding: an
+adapter whose storage binding limit is the WebGPU default of 128 MiB can only take the q4f16
+exports of the larger models. The declared licence is Apache-2.0 for the base, small and medium
+exports and MIT for large-v3-turbo. Other exports of the same models exist, some
+of them without a declared licence. q8 was left out for WebGPU and serves the CPU.
+
+### CPU numbers with the newer library
+
+The page uses Transformers.js 4.3.2, the tables above 3.7.2. Rerunning the original scripts on
+freshly fetched clips reproduced the published error rates exactly, so the difference below comes
+from the library and its runtime, not from clips or scoring. Single thread, same weights.
+
+| Model q8, CPU | DE WER 3.7.2 | DE WER 4.3.2 | EN WER 3.7.2 | EN WER 4.3.2 |
+|---|---:|---:|---:|---:|
+| base | 22.7% | 18.1% | 7.9% | 7.2% |
+| small | 15.1% | 16.2% | 3.2% | 3.2% |
+
+With six short clips per language, a few words move these values by several points.
+
+### Where WebGPU exists
+
+From the [browser compatibility data](https://github.com/mdn/browser-compat-data/blob/main/api/GPU.json)
+and the [implementation status](https://github.com/gpuweb/gpuweb/wiki/Implementation-Status),
+read on 2026-12-29. API presence does not mean that a model fits or runs.
+
+| Browser | WebGPU |
+|---|---|
+| Chrome, Edge on Windows (x86), macOS, ChromeOS | since 113 |
+| Chrome on Linux | since 144 on Intel Gen12+, since 147 on NVIDIA with Wayland, otherwise behind a flag |
+| Chrome on Windows ARM64 | behind a flag |
+| Chrome on Android | since 121 on Android 12+ with ARM, Qualcomm or Intel graphics, since 139 on Android 16+ with Imagination |
+| Safari on macOS, iOS, iPadOS | since 26 |
+| Firefox on Windows | since 141 |
+| Firefox on macOS | Apple silicon since 145 (macOS 26) or 147 (older macOS), not on Intel |
+| Firefox on Linux, Android | not in releases |
+
+The [runtime's own matrix](https://onnxruntime.ai/docs/get-started/with-javascript/web.html)
+lists WebGPU for Chrome and Edge on Windows, macOS and Android, but not for Safari, Firefox or any
+browser on iOS. Phones remain unmeasured.
+
+### What the first use means for a user
+
+- The model downloads once per browser profile and origin: about 1.5 minutes at 50 Mbit/s for
+  large-v3-turbo q4f16 (566 MB), 4 minutes for its fp16 / q4 variant, 2.5 times as long at
+  20 Mbit/s. On a metered connection this counts against the allowance.
+- Later starts read the files from cache storage. The browser may evict them when disk space runs
+  low, and a private window keeps nothing.
+- The first transcription also builds the GPU programs. The page reports first and second pass
+  separately for that reason.
+- Browsers do not reveal free graphics memory. Only loading the model and transcribing something
+  shows whether it fits, which is why the switch uses a warm-up clip and not the API check.

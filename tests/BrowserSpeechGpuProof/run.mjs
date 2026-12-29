@@ -25,6 +25,12 @@ await page.goto('file://' + resolve(page_) + '#' + new URLSearchParams({ ...(o.c
 await page.waitForFunction(() => document.getElementById('download').textContent)
 if (models.startsWith('auto:')) {
   await page.check('input[value=auto]')
+  // base is not offered as the larger model, but it is the only one a software adapter can run
+  // in reasonable time, so the proof adds it.
+  await page.evaluate(key => {
+    if (![...document.getElementById('auto-model').options].some(o => o.value === key))
+      document.getElementById('auto-model').append(new Option(key, key))
+  }, models.slice(5))
   await page.selectOption('#auto-model', models.slice(5))
 } else {
   await page.evaluate(() => { document.getElementById('more').open = true })

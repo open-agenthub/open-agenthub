@@ -1,1 +1,13 @@
-{}
+{
+  "base-gpu": 53109760,
+  "small-gpu": 79664640,
+  "medium-gpu": 106219520,
+  "turbo-gpu": 132776960,
+  "small-gpu-fp16": 159329280,
+  "medium-gpu-fp16": 212439040,
+  "turbo-gpu-fp16": 265553920,
+  "base-gpu-q4": 106219520,
+  "small-gpu-q4": 159329280,
+  "medium-gpu-q4": 212439040,
+  "turbo-gpu-q4": 265553920
+}
