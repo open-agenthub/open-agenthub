@@ -125,6 +125,9 @@ public interface ISessionStore
 {
     Task InitializeAsync(CancellationToken ct = default);
     Task UpsertAsync(SessionRecord r, CancellationToken ct = default);
+    /// <summary>The same, for a record that was just given <paramref name="secretIds"/>. Throws
+    /// <see cref="ArgumentException"/> when one of them was removed since it was checked.</summary>
+    Task UpsertSelectingAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, CancellationToken ct = default) => UpsertAsync(r, ct);
     Task<SessionRecord?> GetAsync(string owner, string id, CancellationToken ct = default);
     Task<SessionRecord?> GetByIdAsync(string id, CancellationToken ct = default) => Task.FromResult<SessionRecord?>(null);
     Task<SessionRecord?> GetByCallbackTokenAsync(string token, CancellationToken ct = default);
@@ -298,9 +301,12 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'Etc/UTC';
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
+        await SchemaScript.ApplyAsync(_db, nameof(RemovedAnswerSecrets), RemovedAnswerSecrets.Ddl, ct);
     }
 
-    public async Task UpsertAsync(SessionRecord r, CancellationToken ct = default)
+    public Task UpsertAsync(SessionRecord r, CancellationToken ct = default) => UpsertSelectingAsync(r, [], ct);
+
+    public async Task UpsertSelectingAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, CancellationToken ct = default)
     {
         const string sql = """
             INSERT INTO sessions (id, owner, title, description, mode, ui_mode, repo_url, schedule, time_zone, agent_session_id, agent, auth_mode,
@@ -352,9 +358,13 @@ public sealed class PostgresSessionStore : ISessionStore
                 allowed_tools = EXCLUDED.allowed_tools, auto_approve = EXCLUDED.auto_approve,
                 converted_from = EXCLUDED.converted_from, updated_at = now();
             """;
-        await using var cmd = _db.CreateCommand(sql);
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var transaction = secretIds.Count == 0 ? null : await connection.BeginTransactionAsync(ct);
+        if (transaction is not null) await RemovedAnswerSecrets.EnsurePresentAsync(transaction, secretIds, ct);
+        await using var cmd = new NpgsqlCommand(sql, connection, transaction);
         Bind(cmd, r);
         await cmd.ExecuteNonQueryAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     public async Task<SessionRecord?> GetAsync(string owner, string id, CancellationToken ct = default)
@@ -520,6 +530,9 @@ public sealed class PostgresSessionStore : ISessionStore
             held.Parameters.AddWithValue("claim", claim.Claim);
             if (await held.ExecuteScalarAsync(ct) is null) throw new SecretAnswerClaimLostException();
         }
+        // An answer needs no such check: its claim already keeps the secret from being removed.
+        else await RemovedAnswerSecrets.EnsurePresentAsync(transaction,
+            Services.SessionSecretGrants.Ids(next.Grants).Except(Services.SessionSecretGrants.Ids(expected.Grants)), ct);
         // An UPDATE, never an insert: the session has to exist.
         await using var cmd = new NpgsqlCommand("""
             UPDATE sessions SET secret_grant_ids = @grants, secret_ceiling = @ceiling, updated_at = now()

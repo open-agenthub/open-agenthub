@@ -222,17 +222,18 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await SyncSessionSecretsAsync(owner, ct);
     }
 
-    // Not cancellable: the caller keeps answers that would use the secret out until this is done, and a
-    // request aborted on this side may still be applied.
-    public async Task RemoveUnusedSecretAsync(string owner, string secretId)
+    // Not cancellable: the caller keeps answers and selections that would use the secret out until this is
+    // done, and a request aborted on this side may still be applied.
+    public async Task<bool> RemoveUnusedSecretAsync(string owner, string secretId)
     {
         var (sessions, projects) = await SecretSelectionsAsync(owner, CancellationToken.None);
         if (projects.Values.Any(p => p.SecretIds.Contains(secretId)) || sessions.Values.Any(s =>
                 SessionSecretSelection.Parse(s.SecretIdsJson)?.Contains(secretId) == true || SessionSecretGrants.Ids(s.SecretGrantIdsJson).Contains(secretId)))
-            return;
-        if (await ReadSecretOrNullAsync(UserSecretsName(owner), CancellationToken.None) is null) return;
-        if (await ChangeUserSecretsAsync(owner, data => SessionSecretStore.Remove(data, secretId), CancellationToken.None))
+            return false;
+        if (await ReadSecretOrNullAsync(UserSecretsName(owner), CancellationToken.None) is not null
+            && await ChangeUserSecretsAsync(owner, data => SessionSecretStore.Remove(data, secretId), CancellationToken.None))
             _log.LogInformation("Removed the secret of an answer that did not stand");
+        return true;
     }
 
     public async Task<IReadOnlyList<string>> ResolveSessionSecretIdsAsync(string owner, string? projectId,
@@ -1414,7 +1415,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await EnsureNoSecretConflictAsync(owner, rec, ct);
         // Persist session row before registering ephemerals so a failed Upsert
         // cannot leave orphaned session-scoped API sources.
-        await _store.UpsertAsync(rec, ct);
+        await _store.UpsertSelectingAsync(rec, [.. secretIds ?? [], .. secretGrants.Select(g => g.SecretId)], ct);
 
         try
         {
@@ -2642,7 +2643,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
         try
         {
-            await _store.UpsertAsync(rec, ct);
+            await _store.UpsertSelectingAsync(rec, req.SecretIds is null ? [] : SessionSecretSelection.Parse(rec.SecretIdsJson) ?? [], ct);
         }
         catch
         {

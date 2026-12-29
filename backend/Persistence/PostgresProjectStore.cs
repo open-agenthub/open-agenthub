@@ -69,25 +69,36 @@ public sealed class PostgresProjectStore : IProjectStore
     {
         var id = Guid.NewGuid().ToString("n")[..12];
         var name = request.Name.Trim();
-        await using var cmd = _db.CreateCommand("""
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await RemovedAnswerSecrets.EnsurePresentAsync(transaction, request.SecretIds ?? [], ct);
+        await using var cmd = new NpgsqlCommand("""
             INSERT INTO projects (id, owner, name, color, sort_order, secret_ids)
             VALUES (@id, @owner, @name, @color,
                 (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM projects WHERE owner = @owner), @secretIds)
             RETURNING id, name, color, sort_order, secret_ids
-            """);
+            """, connection, transaction);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("name", name);
         cmd.Parameters.AddWithValue("secretIds", (object?)Services.SessionSecretSelection.Serialize(request.SecretIds) ?? DBNull.Value);
         cmd.Parameters.AddWithValue("color", (object?)request.Color ?? DBNull.Value);
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        await reader.ReadAsync(ct);
-        return Map(reader);
+        ProjectInfo created;
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+        {
+            await reader.ReadAsync(ct);
+            created = Map(reader);
+        }
+        await transaction.CommitAsync(ct);
+        return created;
     }
 
     public async Task<ProjectInfo?> UpdateAsync(string owner, string id, UpdateProjectRequest request, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("""
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await RemovedAnswerSecrets.EnsurePresentAsync(transaction, request.SecretIds ?? [], ct);
+        await using var cmd = new NpgsqlCommand("""
             UPDATE projects SET
                 name = COALESCE(@name, name),
                 color = COALESCE(@color, color),
@@ -96,15 +107,17 @@ public sealed class PostgresProjectStore : IProjectStore
                 updated_at = now()
             WHERE owner = @owner AND id = @id
             RETURNING id, name, color, sort_order, secret_ids
-            """);
+            """, connection, transaction);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("name", (object?)(request.Name?.Trim()) ?? DBNull.Value);
         cmd.Parameters.AddWithValue("color", (object?)request.Color ?? DBNull.Value);
         cmd.Parameters.AddWithValue("sortOrder", (object?)request.SortOrder ?? DBNull.Value);
         cmd.Parameters.AddWithValue("secretIds", (object?)Services.SessionSecretSelection.Serialize(request.SecretIds) ?? DBNull.Value);
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? Map(reader) : null;
+        ProjectInfo? updated;
+        await using (var reader = await cmd.ExecuteReaderAsync(ct)) updated = await reader.ReadAsync(ct) ? Map(reader) : null;
+        await transaction.CommitAsync(ct);
+        return updated;
     }
 
     public async Task<bool> DeleteAsync(string owner, string id, CancellationToken ct = default)

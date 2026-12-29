@@ -257,7 +257,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             "TryUpdateSecretGrantsAsync" => args![4] is SecretAnswerClaim claim && ClaimHeld?.Invoke(claim) == false
                 ? Task.FromException<bool>(new SecretAnswerClaimLostException())
                 : Task.FromResult(UpdateGrants((SecretGrantColumns)args[2]!, (SecretGrantColumns)args[3]!)),
-            "UpsertAsync" => Fault == ScheduleFault.StoreRecord ? Task.FromException(new InvalidOperationException("store failed"))
+            "UpsertAsync" or "UpsertSelectingAsync" => Fault == ScheduleFault.StoreRecord ? Task.FromException(new InvalidOperationException("store failed"))
                 : Store((SessionRecord)args![0]!),
             _ => null
         });

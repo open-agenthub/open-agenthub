@@ -463,7 +463,7 @@ public class SecretRequestDeliveryTests
         await requests.CreateAsync(new SecretRequest { Id = "a", SessionId = "s", Owner = "owner", Name = "A", Delivery = "env" });
         await requests.CreateAsync(new SecretRequest { Id = "b", SessionId = "s", Owner = "owner", Name = "B", Delivery = "env" });
         var removed = 0;
-        Task Remove() { removed++; return Task.CompletedTask; }
+        Task<bool> Remove() { removed++; return Task.FromResult(true); }
         Assert.True(await requests.ClaimAsync("a", "one", "owner", "k", new(true, "one")));
         Assert.True(await requests.ClaimAsync("b", "two", "owner", "k", new(false, "two")));
         await requests.RemoveSecretAsync("k", "one", Remove);
@@ -480,7 +480,7 @@ public class SecretRequestDeliveryTests
         // Nobody can begin to use it while it is being removed.
         await requests.CreateAsync(new SecretRequest { Id = "c", SessionId = "s", Owner = "owner", Name = "C", Delivery = "env" });
         TaskCompletionSource removing = new(TaskCreationOptions.RunContinuationsAsynchronously), go = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        var removal = requests.RemoveSecretAsync("m", "one", () => { removing.SetResult(); return go.Task; });
+        var removal = requests.RemoveSecretAsync("m", "one", async () => { removing.SetResult(); await go.Task; return true; });
         await removing.Task.WaitAsync(TimeSpan.FromSeconds(20));
         var claim = requests.ClaimAsync("c", "four", "owner", "m", new(false, "four"));
         await Task.Delay(200);
@@ -524,5 +524,80 @@ public class SecretRequestDeliveryTests
         Assert.Equal([id], SessionSecretGrants.Ids(c.Rig.Record.SecretGrantIdsJson));
         await c.Rig.Service.SyncSessionSecretsAsync("owner");
         Assert.Equal(newSecret ? After : Before, c.Copy[newSecret ? "ANOTHER" : "THE_SECRET"]);
+    }
+
+    private static readonly TimeSpan Soon = TimeSpan.FromSeconds(20);
+
+    // Settings are saved while the secret of an answer that did not stand is being removed: the save had
+    // found the secret, the removal had found it unused.
+    [PostgreSqlTheory]
+    [InlineData("selection"), InlineData("grant")]
+    public async Task OnPostgres_SettingsSavedDuringARemoval_AreRefused_AndSavedBefore_KeepTheSecret(string how)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        await using var c = await StartAsync("file");
+        await database.Sessions.UpsertAsync(c.Rig.Record);
+        var requests = new PostgresSecretRequestStore(database.Configuration);
+        await requests.InitializeAsync();
+        var service = c.Rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+        var other = (await service.UpsertSessionSecretAsync("owner", new("ANOTHER", "file", Before, null))).Id;
+        Task SaveAsync(string id) => service.UpdateSessionAsync("owner", "sid", how == "grant" ? new() { SecretGrants = [new(id)] } : new() { SecretIds = [id] });
+        Task RemoveAsync(string id) => requests.RemoveSecretAsync(id, "one", () => service.RemoveUnusedSecretAsync("owner", id));
+
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        c.Rig.HoldNext = ("usersecrets-u-4c1029697ee35871", arrived, release);
+        var removal = RemoveAsync(c.SecretId);
+        await arrived.Task.WaitAsync(Soon);
+        var save = SaveAsync(c.SecretId);
+        await Task.Delay(400);
+        Assert.False(save.IsCompleted);
+        release.SetResult();
+        await removal.WaitAsync(Soon);
+        Assert.Contains(c.SecretId, (await Assert.ThrowsAsync<ArgumentException>(() => save.WaitAsync(Soon))).Message);
+        var stored = (await database.Sessions.GetAsync("owner", "sid"))!;
+        Assert.DoesNotContain(c.SecretId, $"{stored.SecretIdsJson}{stored.SecretGrantIdsJson}");
+
+        await SaveAsync(other);
+        await RemoveAsync(other);
+        Assert.Contains(await service.ListSessionSecretsAsync("owner"), s => s.Id == other);
+        Assert.Equal(Before, c.Copy["ANOTHER"]);
+    }
+
+    // The other places that save a selection, each at the store.
+    [PostgreSqlFact]
+    public async Task OnPostgres_NoSelectionIsSaved_WithASecretBeingRemoved()
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var requests = new PostgresSecretRequestStore(database.Configuration);
+        await requests.InitializeAsync();
+        SessionRecord Session(string id) => new() { Id = id, Owner = "owner", Title = "t", AgentSessionId = "a", CallbackToken = id };
+        await database.Sessions.UpsertAsync(Session("s"));
+        var project = await database.Projects.CreateAsync("owner", new("before", null, ["kept"]));
+        TaskCompletionSource removing = new(TaskCreationOptions.RunContinuationsAsynchronously), go = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var removal = requests.RemoveSecretAsync("gone", "one", async () => { removing.SetResult(); await go.Task; return true; });
+        await removing.Task.WaitAsync(Soon);
+
+        Task[] saves = [
+            database.Projects.CreateAsync("owner", new("new", null, ["kept", "gone"])),
+            database.Projects.UpdateAsync("owner", project.Id, new(null, null, null, ["gone", "kept"])),
+            database.Sessions.UpsertSelectingAsync(Session("created"), ["gone"]),
+            database.Sessions.TryUpdateSecretGrantsAsync("owner", "s", new(null, null), new(SessionSecretGrants.Serialize([new("gone", false, "granted")]), null))];
+        // What does not select it goes on meanwhile.
+        await database.Projects.UpdateAsync("owner", project.Id, new("renamed", null, null, ["kept"])).WaitAsync(Soon);
+        await database.Sessions.UpsertSelectingAsync(Session("s"), ["kept"]).WaitAsync(Soon);
+        await Task.Delay(300);
+        Assert.DoesNotContain(saves, s => s.IsCompleted);
+        go.SetResult();
+        await removal.WaitAsync(Soon);
+
+        foreach (var save in saves) await Assert.ThrowsAsync<ArgumentException>(() => save.WaitAsync(Soon));
+        var left = Assert.Single(await database.Projects.ListAsync("owner"));
+        Assert.Equal(("renamed", "kept"), (left.Name, Assert.Single(left.SecretIds!)));
+        Assert.Null(await database.Sessions.GetAsync("owner", "created"));
+        Assert.Null((await database.Sessions.GetAsync("owner", "s"))!.SecretGrantIdsJson);
+
+        // A removal that left the secret stored closes nothing.
+        await requests.RemoveSecretAsync("used", "one", () => Task.FromResult(false));
+        await database.Projects.UpdateAsync("owner", project.Id, new(null, null, null, ["used"]));
     }
 }
