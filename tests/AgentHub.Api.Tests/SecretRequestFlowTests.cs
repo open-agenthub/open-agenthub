@@ -202,6 +202,23 @@ public class SecretRequestFlowTests
     }
 
     [Fact]
+    public async Task AGrantRefusedAfterTheNewValueWasStored_SaysThatItWasStored()
+    {
+        var world = new World();
+        world.Sessions.Stored.Add(new SessionSecretInfo("old", "X_TOKEN", "env", null, DateTime.UtcNow));
+        world.Sessions.OnGrant = _ => throw new ArgumentException("Two secrets would both be the variable X_TOKEN.");
+        var id = await AskAsync(world, "X_TOKEN");
+
+        var answer = await world.OwnerApi().Provide(id, new ProvideSecretRequestBody(null,
+            new UpsertSessionSecretRequest("X_TOKEN", "env", "new-value", null, "old")), CancellationToken.None);
+
+        var body = JsonSerializer.SerializeToElement(Assert.IsType<BadRequestObjectResult>(answer.Result).Value);
+        Assert.Equal(("Two secrets would both be the variable X_TOKEN.", true, "done"),
+            (body.GetProperty("error").GetString(), body.GetProperty("replaced").GetBoolean(), body.GetProperty("cleanup").GetString()));
+        Assert.Equal(SecretRequest.Pending, (await world.Requests.GetAsync(id))!.Status);
+    }
+
+    [Fact]
     public async Task AnAnswerWithTheSecret_StoresGrantsAndCloses_InOneCall()
     {
         var world = new World();
