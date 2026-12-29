@@ -6,7 +6,7 @@ export function sharedTokenFromPath(pathname) {
 
 // Pages of the shell with an address of their own (#783), so a reload or a bookmark lands on them
 // again. New task, edit and share have none: they are forms over a session or an empty draft.
-const PAGE_PATHS = { sessions: '/sessions', routines: '/routines', connections: '/connections', usage: '/usage', guide: '/getting-started' }
+const PAGE_PATHS = { sessions: '/sessions', routines: '/routines', usage: '/usage', guide: '/getting-started' }
 export function pagePath(page) { return PAGE_PATHS[page] || null }
 export function pageFromPath(pathname) {
   const path = String(pathname || '').replace(/\/$/, '')
@@ -17,7 +17,7 @@ export function pageFromPath(pathname) {
 // URL parser and the subnav agree on what a valid tab is — an unknown segment must fall back
 // to the default instead of rendering an empty settings body.
 export const SETTINGS_DEFAULT_TAB = 'credentials'
-export const PERSONAL_SETTINGS_TABS = ['profile', 'account', 'credentials', 'secrets', 'mcp-connect', 'mcp', 'skills', 'notifications', 'tokens', 'webhooks']
+export const PERSONAL_SETTINGS_TABS = ['connections', 'profile', 'interface', 'account', 'credentials', 'secrets', 'mcp-connect', 'mcp', 'skills', 'notifications', 'tokens', 'webhooks']
 export const ADMIN_SETTINGS_TABS = ['users', 'session-defaults', 'org-mcp', 'limits', 'groups', 'billing', 'license']
 
 export function isSettingsTab(tab) {
@@ -38,6 +38,8 @@ export function settingsPath(tab) {
 export function settingsTabFromPath(pathname) {
   const path = String(pathname || '')
   if (path === '/account' || path === '/account/') return 'account'
+  // The page's own address in the 1.40.0 release candidates, before it became a settings tab (#826).
+  if (path === '/connections' || path === '/connections/') return 'connections'
   const match = path.match(/^\/settings(?:\/([^/]*))?\/?$/)
   if (!match) return null
   return isSettingsTab(match[1]) ? match[1] : SETTINGS_DEFAULT_TAB

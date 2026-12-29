@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { api, auth, config } from '../api.js'
 import { SETTINGS_DEFAULT_TAB } from '../lib/routes.js'
+import ConnectionsView from './ConnectionsView.vue'
 import AccountDialog from './AccountDialog.vue'
 import CredentialsDialog from './CredentialsDialog.vue'
 import SettingsDialog from './SettingsDialog.vue'
@@ -25,6 +26,8 @@ const props = defineProps({
 })
 
 const personalTabs = computed(() => [
+  // First: it says what is connected and leads to the panes below that hold it (#826).
+  { key: 'connections', label: 'Connections' },
   { key: 'profile', label: 'Profile' },
   { key: 'interface', label: 'Interface' },
   { key: 'account', label: 'Connected accounts', show: () => config.gitEnabled },
@@ -87,6 +90,11 @@ async function deleteAccount() {
   <div class="settings-page">
     <nav class="subnav">
       <div class="head">Settings</div>
+      <!-- On a phone instead of the tabs: wrapped over seven rows they took a third of the screen. -->
+      <select class="picker" aria-label="Settings page" :value="active" data-settings-select @change="select($event.target.value)">
+        <optgroup label="Personal"><option v-for="t in personalTabs" :key="t.key" :value="t.key">{{ t.label }}</option></optgroup>
+        <optgroup v-if="isAdmin" label="Admin"><option v-for="t in adminTabs" :key="t.key" :value="t.key">{{ t.label }}</option></optgroup>
+      </select>
       <div class="section">PERSONAL</div>
       <button v-for="t in personalTabs" :key="t.key" class="tab" :class="{ on: active === t.key }" :data-settings-tab="t.key" @click="select(t.key)">{{ t.label }}</button>
       <template v-if="isAdmin">
@@ -138,6 +146,7 @@ async function deleteAccount() {
           <p v-if="deleteError" class="dz-err" data-delete-error>{{ deleteError }}</p>
         </div>
       </div>
+      <ConnectionsView v-else-if="active === 'connections'" @open="select" />
       <InterfaceSettings v-else-if="active === 'interface'" />
       <AccountDialog v-else-if="active === 'account'" embedded />
       <CredentialsDialog v-else-if="active === 'credentials'" embedded @accounts="select('account')" />
@@ -165,6 +174,7 @@ async function deleteAccount() {
 .head { font-family: var(--display); font-size: 20px; font-weight: 700; padding: 0 10px 14px; color: var(--strong); }
 .section { padding: 4px 10px 6px; font-size: 10px; letter-spacing: 0.12em; color: var(--section-label); font-weight: 700; }
 .section.admin { padding-top: 16px; }
+.picker { display: none; }
 .tab { padding: 7px 10px; border-radius: 9px; font-size: 13px; border: none; background: none; color: var(--muted); font-weight: 400; text-align: left; }
 .tab:hover { color: var(--text); background: none; }
 .tab.on { background: var(--panel-2); color: var(--strong); font-weight: 600; }
@@ -188,5 +198,6 @@ async function deleteAccount() {
 .dz-row { display: flex; gap: 10px; align-items: center; }
 .dz-row input { flex: 1; font-family: var(--mono); }
 .dz-err { color: var(--danger); font-family: var(--mono); font-size: 12px; margin: 8px 0 0; }
-@media (max-width: 760px) { .settings-page { flex-direction: column; } .subnav { width: 100%; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--border); } .head { flex-basis: 100%; } }
+@media (max-width: 760px) { .settings-page { flex-direction: column; } .subnav { box-sizing: border-box; width: 100%; padding: 12px 18px; flex-direction: row; align-items: center; gap: 16px; border-right: 0; border-bottom: 1px solid var(--border); } .head { padding: 0; } .section, .tab { display: none; }
+  .picker { display: block; flex: 1; width: auto; min-width: 0; min-height: 44px; font-size: 16px; } }
 </style>

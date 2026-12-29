@@ -38,19 +38,19 @@ until the owner decides.
 | Autonomous mode | New task → *Agent, image and tools* → "Work on its own, without waiting for me" |
 | Home: Needs you | **Inbox**, question cards; keyboard map unchanged |
 | Home: running, sessions, shared with me | Inbox → *Running now*, *Finished since yesterday*; **All sessions**, shared ones marked |
-| Home: API cost, top spend; Usage & cost | Usage & cost page, opened from the account menu |
+| Home: API cost, top spend; Usage & cost | **Usage & cost** in the sidebar. It was in the account menu first; the owner looks at it too often for that (#826) |
 | Sidebar search, ⌘K | Search field on Inbox and All sessions; ⌘K everywhere; icon on the collapsed rail |
 | Projects: new, reorder, rename, colour, secrets, share, delete | Same menu on the project heading in the sidebar |
 | Session row actions (pause, resume, duplicate, edit, share, organise, delete) | Same row menu; All sessions |
 | Scheduled sessions | **Routines** (next run, edit task, pause by editing, delete) and All sessions |
 | Getting started, sign out, version, GitHub link | Account menu at the foot of the sidebar |
 | Workspace / Terminal / Shell | Bottom bar: **Chat**, **Terminal** with *Agent* and *Your shell* tabs |
-| Files, Changes, Browser (pop-out, drag, resize) | Bottom bar: **Files**, **Changes** (sessions with a repository), **Browser**; opens beside the chat |
+| Files, Changes, Browser (pop-out, drag, resize) | Bottom bar: **Files** with a search by name, **Changes** (sessions with a repository), **Browser**; opens beside the chat |
 | Model switch, account, attach, dictation, stop, queue, slash commands, suggestions | Composer, same components |
 | Auto-approve | Composer shield button; in the bar when the terminal fills the view |
 | Find, problems, messages, edit, provider switch, continue locally, secrets list, runtime update, convert | Bottom bar's ⋯ menu; problems keep their own mark |
 | Approvals, CLI questions, sign-in, decisions, secret requests, stalled turn | Next to the composer, as now |
-| Credentials, connected accounts, MCP servers, chat apps | **Connections**, using the same panes; their `/settings/...` addresses keep working |
+| Credentials, connected accounts, MCP servers, chat apps | Settings → **Connections**, one overview over the same panes; their `/settings/...` addresses keep working |
 | Profile, interface, secrets, skills, API tokens, webhooks, connect to AgentHub | Settings |
 | Users & seats, session defaults, org MCP, limits, skill publishing, billing, licence | Settings → Admin, unchanged |
 | Shared links, read-only and collaborator roles | Same views with the same limits |
@@ -91,6 +91,9 @@ Rejected: *guessing the kind from the text.* A wrong guess would switch the exam
 repository field while someone is typing.
 
 ## Connections
+
+The first tab of Settings, at `/settings/connections` (#826). It was a page of its own in the sidebar, but
+it is set up once and then rarely opened. `/connections`, the address of the release candidates, still leads there.
 
 One row per agent, Git account, tool and chat app: its state, and one button that opens the settings
 pane that already holds it. No new endpoint, and the `/settings/...` addresses keep working.

@@ -34,6 +34,52 @@ describe('FilesPane', () => {
     expect(wrapper.emitted('dismiss')).toHaveLength(1)
   })
 
+  describe('search (#826)', () => {
+    const files = ['2026-March-Report.pdf', 'report-april.pdf', 'shot.png'].map((name, i) => ({ id: `f${i}`, name, mimeType: 'application/pdf', size: 1, state: 'Ready' }))
+    const pane = (props = {}) => mount(FilesPane, { attachTo: document.body, props: { sessionId: 's1', files, selectedId: 'f2', capabilities: {}, canWrite: true, ...props }, global: { stubs: { FilePreview: true } } })
+    const names = wrapper => wrapper.findAll('[data-file]').map(row => row.attributes('data-file'))
+    const count = wrapper => wrapper.get('[data-files-count]').text()
+
+    it('finds files by every word in any order and says how many', async () => {
+      const wrapper = pane()
+      expect(count(wrapper)).toBe('3 files')
+      await wrapper.get('[data-files-search]').setValue(' REPORT march')
+      expect([names(wrapper), count(wrapper)]).toEqual([['f0'], '1 of 3'])
+      // The open file stays open: searching is not selecting.
+      expect(wrapper.get('.toolbar-title').text()).toBe('shot.png')
+      await wrapper.get('[data-files-search]').setValue('nothing')
+      expect(wrapper.get('[data-files-none]').text()).toContain('nothing')
+      await wrapper.get('[data-files-search-clear]').trigger('click')
+      expect(names(wrapper)).toHaveLength(3)
+      expect(document.activeElement).toBe(wrapper.get('[data-files-search]').element)
+      wrapper.unmount()
+    })
+    it('takes Escape only while there is something to clear', async () => {
+      const wrapper = pane(), outside = vi.fn()
+      document.body.addEventListener('keydown', outside)
+      await wrapper.get('[data-files-search]').setValue('shot')
+      await wrapper.get('[data-files-search]').trigger('keydown', { key: 'Escape' })
+      expect([names(wrapper).length, outside.mock.calls.length]).toEqual([3, 0])
+      await wrapper.get('[data-files-search]').trigger('keydown', { key: 'Escape' })
+      expect(outside).toHaveBeenCalledTimes(1)
+      document.body.removeEventListener('keydown', outside)
+      wrapper.unmount()
+    })
+    it('ends the search for an upload and for another session, and needs a file to search', async () => {
+      mocks.api.reserveSessionFile.mockReturnValue(new Promise(() => {}))
+      const wrapper = pane()
+      await wrapper.get('[data-files-search]').setValue('shot')
+      await wrapper.get('[data-files-pane]').trigger('drop', { dataTransfer: { files: [new File(['x'], 'new.txt')] } })
+      expect(names(wrapper)).toHaveLength(3)
+      await wrapper.get('[data-files-search]').setValue('shot')
+      await wrapper.setProps({ sessionId: 's2' })
+      expect(names(wrapper)).toHaveLength(3)
+      await wrapper.setProps({ files: [] })
+      expect(wrapper.find('[data-files-search]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+  })
+
   it('uploads dropped files and asks the workspace to refresh once they land', async () => {
     mocks.api.reserveSessionFile.mockResolvedValue({
       file: { id: 'f-new' }, upload: { kind: 'proxy', url: '/upload' }
