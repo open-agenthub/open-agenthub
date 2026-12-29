@@ -59,6 +59,12 @@ public sealed record SecretAnswerUndo(bool Delete, string Answer)
     }
 }
 
+/// <summary>The claim under which an answer adds a grant.</summary>
+public sealed record SecretAnswerClaim(string RequestId, string Claim);
+
+/// <summary>Another replica took the claim over, or the agent gave up: this answer may add nothing any more.</summary>
+public sealed class SecretAnswerClaimLostException() : Exception("The answer's claim no longer stands.");
+
 public interface ISecretRequestStore
 {
     Task InitializeAsync(CancellationToken ct = default);
@@ -74,6 +80,12 @@ public interface ISecretRequestStore
     /// <summary>Takes a pending request for one answer, before that answer writes anything. False
     /// when it was not pending: of several answers, refusals and an expiry exactly one gets it.</summary>
     Task<bool> ClaimAsync(string id, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default);
+    /// <summary>Replaces the claim by <paramref name="next"/>. After this no grant can be written under the old one, not
+    /// even by a write that is still on its way. False when the claim was no longer held.</summary>
+    Task<bool> RenewAsync(string id, string claim, string next, CancellationToken ct = default);
+    /// <summary>Runs <paramref name="remove"/>, which takes the stored secret of a withdrawn answer away, unless another
+    /// answer uses that secret; none can begin to meanwhile.</summary>
+    Task RemoveSecretAsync(string secretId, string answer, Func<Task> remove, CancellationToken ct = default);
     /// <summary>The claimed answer is delivered. False when it does not stand: the agent gave up,
     /// or the claim was taken over as abandoned; the caller then takes back what it wrote.</summary>
     Task<bool> CompleteAsync(string id, string claim, CancellationToken ct = default);
@@ -99,6 +111,10 @@ public interface ISecretRequestStore
 public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequestStore
 {
     private readonly NpgsqlDataSource _db = PostgresDataSources.Shared(cfg);
+    // RemoveSecretAsync keeps its connection while the cluster is written and further queries run.
+    private readonly NpgsqlDataSource _locks = PostgresDataSources.Locks(cfg);
+    // Key space 5: 4 is the session's secret copies.
+    private const string LockSecret = "SELECT pg_advisory_xact_lock(hashtextextended(@secret, 5))";
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {
@@ -191,17 +207,60 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
 
     public async Task<bool> ClaimAsync(string id, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("""
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using (var secret = new NpgsqlCommand(LockSecret, connection, transaction))
+        {
+            secret.Parameters.AddWithValue("secret", secretId);
+            await secret.ExecuteNonQueryAsync(ct);
+        }
+        await using var cmd = new NpgsqlCommand("""
             UPDATE secret_requests SET status = 'providing', claim = @claim, claimed_at = now(), answered_by = @by,
                 secret_id = @secret, undo = @undo, gave_up = false
             WHERE id = @id AND status = 'pending'
-            """);
+            """, connection, transaction);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("claim", claim);
         cmd.Parameters.AddWithValue("by", answeredBy);
         cmd.Parameters.AddWithValue("secret", secretId);
         cmd.Parameters.AddWithValue("undo", undo.Text);
+        var claimed = await cmd.ExecuteNonQueryAsync(ct) == 1;
+        await transaction.CommitAsync(ct);
+        return claimed;
+    }
+
+    public async Task<bool> RenewAsync(string id, string claim, string next, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE secret_requests SET claim = @next, claimed_at = now() WHERE id = @id AND status = 'providing' AND claim = @claim
+            """);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("claim", claim);
+        cmd.Parameters.AddWithValue("next", next);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    public async Task RemoveSecretAsync(string secretId, string answer, Func<Task> remove, CancellationToken ct = default)
+    {
+        await using var connection = await _locks.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using (var secret = new NpgsqlCommand(LockSecret, connection, transaction))
+        {
+            secret.Parameters.AddWithValue("secret", secretId);
+            await secret.ExecuteNonQueryAsync(ct);
+        }
+        // By the answer, not the request: the same request can have been answered again, with this very secret.
+        await using (var used = new NpgsqlCommand("""
+            SELECT 1 FROM secret_requests WHERE secret_id = @secret AND status IN ('providing', 'provided')
+              AND (undo IS NULL OR right(undo, length(@answer)) <> @answer) LIMIT 1
+            """, connection, transaction))
+        {
+            used.Parameters.AddWithValue("secret", secretId);
+            used.Parameters.AddWithValue("answer", $"answer:{answer}");
+            if (await used.ExecuteScalarAsync(ct) is not null) return;
+        }
+        await remove();
+        await transaction.CommitAsync(CancellationToken.None);
     }
 
     public async Task<bool> CompleteAsync(string id, string claim, CancellationToken ct = default)
@@ -320,12 +379,35 @@ public sealed class InMemorySecretRequestStore : ISecretRequestStore
         Task.FromResult(Change(id, r => r.Status == SecretRequest.Pending,
             r => r with { Status = status, SecretId = secretId, AnsweredBy = answeredBy, ResolvedAt = DateTime.UtcNow }));
 
-    public Task<bool> ClaimAsync(string id, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default) =>
-        Task.FromResult(Change(id, r => r.Status == SecretRequest.Pending, r => r with
+    private readonly SemaphoreSlim _secrets = new(1);
+
+    public async Task<bool> ClaimAsync(string id, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default)
+    {
+        await _secrets.WaitAsync(ct);
+        try
         {
-            Status = SecretRequest.Providing, Claim = claim, ClaimedAt = DateTime.UtcNow, AnsweredBy = answeredBy,
-            SecretId = secretId, Undo = undo.Text, GaveUp = false
-        }));
+            return Change(id, r => r.Status == SecretRequest.Pending, r => r with
+            {
+                Status = SecretRequest.Providing, Claim = claim, ClaimedAt = DateTime.UtcNow, AnsweredBy = answeredBy,
+                SecretId = secretId, Undo = undo.Text, GaveUp = false
+            });
+        }
+        finally { _secrets.Release(); }
+    }
+
+    public Task<bool> RenewAsync(string id, string claim, string next, CancellationToken ct = default) =>
+        Task.FromResult(Change(id, r => Held(r, claim), r => r with { Claim = next, ClaimedAt = DateTime.UtcNow }));
+
+    public async Task RemoveSecretAsync(string secretId, string answer, Func<Task> remove, CancellationToken ct = default)
+    {
+        await _secrets.WaitAsync(ct);
+        try
+        {
+            if (!_items.Values.Any(r => r.SecretId == secretId && r.Status is (SecretRequest.Providing or SecretRequest.Provided)
+                && (r.Undo is null || SecretAnswerUndo.Parse(r.Undo).Answer != answer))) await remove();
+        }
+        finally { _secrets.Release(); }
+    }
 
     public Task<bool> CompleteAsync(string id, string claim, CancellationToken ct = default) =>
         Task.FromResult(Change(id, r => Held(r, claim) && !r.GaveUp,

@@ -85,14 +85,18 @@ public interface ISessionService
     /// session) or <see cref="ArgumentException"/> (no such secret, a name clash, a scheduled session).
     /// Returns once the session's copies hold the secret as it is stored now; throws when they could not be written.
     /// </summary>
-    /// <param name="answer">Names the answer for <see cref="WithdrawAnsweredSecretAsync"/>; stored with the grant, in the same write.</param>
+    /// <param name="answer">The answer's claim, checked and stored in the same write as the grant. Its name is what
+    /// <see cref="WithdrawAnsweredSecretAsync"/> looks for. Throws <see cref="Persistence.SecretAnswerClaimLostException"/>.</param>
     Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
-        string? answer = null, CancellationToken ct = default) => throw new NotSupportedException();
+        Persistence.SecretAnswerClaim? answer = null, CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>Takes back what that answer added when it did not stand (#827), the ceiling included, and brings
     /// the session's copies up to date. False when there was nothing of it. Idempotent, and strict: it
     /// throws while a copy may still hold the value.</summary>
     Task<bool> WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, string answer,
         CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>Removes the secret an answer had stored from the store, unless a session or a project was given it
+    /// meanwhile. Leaves the sessions' copies to <see cref="SyncSessionSecretsAsync"/>.</summary>
+    Task RemoveUnusedSecretAsync(string owner, string secretId) => DeleteSessionSecretAsync(owner, secretId);
 
     /// <summary>
     /// Stores a login a session pod uploaded, into the account it belongs to — the one the session
