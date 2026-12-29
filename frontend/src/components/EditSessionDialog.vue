@@ -7,10 +7,12 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
 import {
   accountsFor, agentPayload, buildEphemeralApiSources, defaultAccountId, defaultAgentForm, ephemeralNameFromUrl,
-  filterAgentOptions, gitPatIdsChange, gitPatOptions, gitPatSelectionFor, mcpBadgeLabel, policyPayload,
+  filterAgentOptions, gitPatIdsChange, gitPatOptions, gitPatSelectionFor, policyPayload,
   toolsPlaceholder, commandsPlaceholder
 } from '../lib/agent.js'
 import { autoDeleteForm, autoDeletePayload } from '../lib/expiry.js'
+import McpSection from './McpSection.vue'
+import { errorField } from '../lib/error-field.js'
 import DeveloperSettings from './DeveloperSettings.vue'
 import RepoPicker from './RepoPicker.vue'
 import GitPatPicker from './GitPatPicker.vue'
@@ -187,13 +189,28 @@ function credentialChange() {
   return { credentialId: chosen }
 }
 
+const formBox = ref(null)
+async function showError() {
+  const field = errorField(formBox.value, error.value)
+  if (field) await showField(field)
+}
+async function showField(field) {
+  if (field.closest('[data-developer]')) developer.value?.show()
+  const details = field.closest('details')
+  if (details) details.open = true
+  await nextTick()
+  field.focus()
+  field.scrollIntoView?.({ block: 'center' })
+}
+const secretWait = computed(() => secretOpen.value ? 'Save or cancel the new secret first.' : secretClash.value ? 'Two of the chosen secrets do not fit together.' : '')
+const showSecrets = () => showField(formBox.value.querySelector('[data-edit-secrets] :is(input, select, button)'))
 async function save() {
   error.value = scheduled.value ? '' : systemPromptError(f.value.systemPrompt)
-  if (error.value) return
+  if (error.value) { void showError(); return }
   busy.value = true
   if (f.value.mcpConfigJson.trim()) {
     try { JSON.parse(f.value.mcpConfigJson) }
-    catch { error.value = 'MCP config is not valid JSON.'; developer.value?.reveal(error.value); busy.value = false; return }
+    catch { error.value = 'MCP config is not valid JSON.'; void showError(); busy.value = false; return }
   }
   try {
     const ephemeralApiSources = buildEphemeralApiSources({
@@ -275,7 +292,7 @@ async function save() {
       } catch { /* Keep the original error if the refresh fails. */ }
     }
     error.value = String(e.message || e)
-    developer.value?.reveal(error.value)
+    void showError()
   }
   finally { busy.value = false }
 }
@@ -283,7 +300,7 @@ async function save() {
 
 <template>
   <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || $emit('close')">
-    <div :class="embedded ? 'embed-inner' : 'modal'">
+    <div ref="formBox" :class="embedded ? 'embed-inner' : 'modal'">
       <h3 class="form-title">Edit session</h3>
       <h4 class="general">General</h4>
       <p class="note" v-if="scheduled">Delete and recreate the session to change its agent, billing, policy, or runtime settings.</p>
@@ -319,11 +336,6 @@ async function save() {
         <SystemPromptField v-model="f.systemPrompt" :readonly="scheduled"
           readonly-hint="Fixed for a scheduled session — duplicate the session to change it." />
         <div class="field last"><label>Project</label><select v-model="f.projectId" :disabled="secretOpen"><option value="">No project</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option></select></div>
-        <InlineSecret v-if="secretsLoaded && !scheduled && sessionCapabilities(session).canManage && !session.sharedBy" v-model:open="secretOpen"
-          :project="selectedProject" :chosen="chosen" :disabled="busy" @created="secretCreated" />
-        <SecretGrantsPicker :scheduled="scheduled" v-model="selectedGrants" v-model:selected="selectedSecrets" :selectable="secrets.map(s => s.id)"
-          :in-project="!!selectedProject" :options="storedSecrets" :effective="session.effectiveSecrets || []" />
-        <SecretConflictNote :secrets="chosen" />
         <div class="field last toggle-field">
           <label>Auto approve <span class="dim">— run tools without asking</span></label>
           <button type="button" class="toggle" role="switch" data-auto-approve
@@ -357,7 +369,16 @@ async function save() {
         </div>
       </template>
 
+      <McpSection v-if="!scheduled" :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
+        v-model:name="ephemeralName" v-model:save-to-library="ephemeralSaveToLibrary" v-model:json="f.mcpConfigJson" />
       <DeveloperSettings ref="developer" :scheduled="scheduled" :connected="connected">
+        <div class="card sect" data-edit-secrets>
+        <InlineSecret v-if="secretsLoaded && !scheduled && sessionCapabilities(session).canManage && !session.sharedBy" v-model:open="secretOpen"
+          :project="selectedProject" :chosen="chosen" :disabled="busy" @created="secretCreated" />
+        <SecretGrantsPicker :scheduled="scheduled" v-model="selectedGrants" v-model:selected="selectedSecrets" :selectable="secrets.map(s => s.id)"
+          :in-project="!!selectedProject" :options="storedSecrets" :effective="session.effectiveSecrets || []" />
+        <SecretConflictNote :secrets="chosen" />
+        </div>
         <div class="card sect">
           <CommitTrailer v-model="f.commitTrailer" />
         </div>
@@ -376,8 +397,8 @@ async function save() {
             <RepoPicker v-model="repos" @connected="connected = $event" />
             <GitPatPicker v-model="selectedGitPats" :options="gitPats" />
           </div>
-          <div class="card sect">
-            <div v-if="automated" class="policy-block">
+          <div v-if="automated" class="card sect">
+            <div>
               <p class="policy-note">Automation is default-deny. Add one entry per line; empty fields allow nothing.</p>
               <p v-if="f.agent === 'Claude'" class="policy-note" data-claude-command-semantics>
                 Claude shell entries become exact native Bash rules; metacharacters, globs, and compound commands are rejected. Deliberate native Bash(...) patterns belong under built-in tools.
@@ -395,37 +416,20 @@ async function save() {
                 <textarea v-model="f.allowedCommandsRaw" data-policy="allowedCommands" :placeholder="commandsPlaceholder(f.agent)" />
               </div>
             </div>
-            <div v-if="savedMcpServers.length" class="field" data-mcp-picker>
-              <label>Saved MCP servers <span class="dim">— from your library</span></label>
-              <label v-for="s in savedMcpServers" :key="s.id" class="check mcp-pick">
-                <input type="checkbox" :value="s.id" v-model="selectedMcpIds" data-mcp-option />
-                <span>{{ s.name }} <span class="mcp-badge" :data-mcp-badge="s.id">{{ mcpBadgeLabel(s) }}</span></span>
-              </label>
-            </div>
-            <div class="field" data-ephemeral-api>
-              <label>API URL <span class="dim">— OpenAPI/GraphQL for this session</span></label>
-              <input v-model="ephemeralUrl" data-ephemeral-url class="mono" placeholder="https://…/openapi.json" />
-              <div class="ephemeral-row">
-                <input v-model="ephemeralName" data-ephemeral-name placeholder="name" />
-                <label class="check ephemeral-save">
-                  <input type="checkbox" v-model="ephemeralSaveToLibrary" data-ephemeral-save />
-                  <span>Save to my library</span>
-                </label>
-              </div>
-            </div>
-            <div class="field">
-              <label>Extra tools <span class="dim">— MCP servers (.mcp.json), empty = none</span></label>
-              <textarea data-mcp-config v-model="f.mcpConfigJson" placeholder='{ "mcpServers": { … } }'></textarea>
-            </div>
-            <div class="field"><label>Container image</label><input data-image v-model="f.image" class="mono" placeholder="default agent image" /></div>
-            <SessionResourceFields v-model="resources" :session="session" />
-            <label class="check">
-              <input data-root type="checkbox" v-model="f.runAsRoot" />
-              <span><b>Run as root</b> — install tools via apt, npm&nbsp;-g, …</span>
-            </label>
           </div>
         </template>
       </DeveloperSettings>
+      <details v-if="!scheduled" class="more" data-edit-more>
+        <summary>More options <span class="dim">— container image, CPU and memory, root</span></summary>
+        <div class="card sect">
+          <div class="field"><label>Container image</label><input data-image v-model="f.image" class="mono" placeholder="default agent image" /></div>
+          <SessionResourceFields v-model="resources" :session="session" />
+          <label class="check">
+            <input data-root type="checkbox" v-model="f.runAsRoot" />
+            <span><b>Run as root</b> — install tools via apt, npm&nbsp;-g, …</span>
+          </label>
+        </div>
+      </details>
 
       <!-- One footer that stays in view (#684 review): Save, Cancel, the restart choice and one note
            on when the changes apply. Before, two notes disagreed ("next agent turn" beside "the next
@@ -436,6 +440,7 @@ async function save() {
           <input type="checkbox" v-model="restartNow" data-resources-restart-now />
           <span><b>Restart now to apply the new {{ restartWhat }}.</b> A turn in progress is interrupted; the conversation continues.</span>
         </label>
+        <p v-if="secretWait" class="warn wait" role="status" data-secret-wait>{{ secretWait }} <button type="button" @click="showSecrets">Show secrets</button></p>
         <button class="primary" data-submit :disabled="busy || secretOpen || secretClash || taskMissing || taskConflict" @click="save">{{ busy ? (offerRestart && restartNow ? 'Saving and restarting…' : 'Saving…') : (offerRestart && restartNow ? 'Save and restart' : 'Save changes') }}</button>
         <button @click="$emit('close')">Cancel</button>
         <span v-if="timingNote" class="dim note-inline" data-save-timing :data-resources-next-start="nextStartNote ? '' : null">{{ timingNote }}</span>
@@ -463,17 +468,13 @@ async function save() {
 .conflict-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 /* Focus moved by Tab stays above the sticky footer (#728 review). */
 .embed-inner :deep(:is(input, select, textarea, button, summary)), .modal :deep(:is(input, select, textarea, button, summary)) { scroll-margin-bottom: 72px; }
-.policy-block { margin-bottom: 18px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
 .policy-note { margin: 0 0 12px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
-.grid3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 14px; }
 .check { display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 0; font-size: 13px; color: var(--text); cursor: pointer; }
 .check input { width: auto; margin-top: 2px; }
-.mcp-pick { margin: 0 0 6px; }
-.mcp-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border: 1px solid var(--border-2); border-radius: 4px; color: var(--muted-3); font-size: 11px; font-weight: 700; }
-.ephemeral-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
-.ephemeral-row input[data-ephemeral-name] { width: 180px; max-width: 100%; }
-.ephemeral-save { margin: 0; align-items: center; }
-.ephemeral-save input { margin-top: 0; }
+.more { margin-bottom: 16px; }
+.more > summary { min-height: 44px; font-weight: 600; line-height: 44px; cursor: pointer; }
+.more > summary:focus-visible { outline: 2px solid var(--accent); }
+.footer .wait { flex-basis: 100%; margin: 0; }
 .row { position: sticky; bottom: 0; background: var(--bg); padding-top: 8px; display: flex; align-items: center; gap: 10px; padding-bottom: 8px; }
 .note-inline { font-size: 12px; }
 .err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
@@ -496,7 +497,6 @@ async function save() {
   .conflict-actions button, .embed-inner :deep(:is(button, select, input:not([type="checkbox"]):not([type="radio"]))) { min-height: 44px; }
 }
 @media (max-width: 760px) {
-  .grid3 { grid-template-columns: 1fr; }
   .row button { min-height: 44px; }
   .row { align-items: stretch; flex-wrap: wrap; }
   .note-inline { flex-basis: 100%; }

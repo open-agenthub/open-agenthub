@@ -233,8 +233,57 @@ describe('New task page (#783)', () => {
   })
   it('labels every text field of the details', async () => {
     const wrapper = await page()
-    for (const hook of ['data-new-title', 'data-description', 'data-system-prompt'])
+    for (const hook of ['data-new-title', 'data-description', 'data-mcp-config', 'data-ephemeral-url'])
       expect(wrapper.find(`label[for="${wrapper.get(`[${hook}]`).attributes('id')}"]`).exists(), hook).toBe(true)
+    wrapper.unmount()
+  })
+  it('puts every part where the owner asked for it (#857)', async () => {
+    mocks.api.mcpServers.mockResolvedValue([{ id: 'm1', name: 'Docs', mine: true }])
+    const wrapper = await page()
+    const inside = (part, hook) => expect(wrapper.get(part).find(hook).exists(), `${hook} in ${part}`).toBe(true)
+    inside('.task-card', '[data-system-prompt]')
+    inside('[data-mcp-section]', '[data-mcp-config]')
+    inside('[data-mcp-section]', '[data-mcp-option]')
+    inside('[data-developer]', '[data-new-secrets]')
+    for (const hook of ['[data-image]', '[data-resource="cpu"]', '[data-root]']) inside('[data-new-more]', hook)
+    expect(wrapper.get('[data-mcp-section]').element.compareDocumentPosition(wrapper.get('[data-developer]').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(wrapper.get('[data-system-prompt-section]').element.open).toBe(false)
+    wrapper.unmount()
+  })
+  it('says what a project is, by keyboard as well (#857)', async () => {
+    const wrapper = await page()
+    const mark = wrapper.get('[data-glossary="project"] button')
+    expect(mark.attributes('aria-label')).toBe('What is a project?')
+    await mark.trigger('click')
+    expect(wrapper.get('[data-glossary-pop]').text()).toContain('Agents in a project can talk to each other and share files')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('[data-glossary-pop]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('opens the section that holds the refused field, and no other', async () => {
+    const wrapper = await page()
+    const open = () => [wrapper.get('[data-new-more]').element.open, wrapper.get('[data-advanced]').attributes('aria-expanded') === 'true', wrapper.get('[data-system-prompt-section]').element.open]
+    for (const [message, hook, state] of [
+      ['Invalid memory limit quantity.', '[data-resource="memoryLimit"]', [true, false, false]],
+      ['MCP config is refused.', '[data-mcp-config]', [true, false, false]],
+      ['The system prompt is too long.', '[data-system-prompt]', [true, false, true]]
+    ]) {
+      mocks.api.createSession.mockRejectedValueOnce(new Error(message))
+      await submit(wrapper)
+      expect(document.activeElement, message).toBe(wrapper.get(hook).element)
+      expect(open(), message).toEqual(state)
+    }
+    wrapper.unmount()
+  })
+  it('says why Start waits when the unsaved secret is in a closed section', async () => {
+    const wrapper = await page()
+    await wrapper.get('[data-new-secrets] button').trigger('click')
+    expect(wrapper.get('[data-submit]').element.disabled).toBe(true)
+    expect(wrapper.get('[data-secret-wait]').text()).toContain('Save or cancel the new secret first.')
+    await wrapper.get('[data-secret-wait] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-advanced]').attributes('aria-expanded')).toBe('true')
     wrapper.unmount()
   })
   it('leads to the repositories when the hub refuses one', async () => {

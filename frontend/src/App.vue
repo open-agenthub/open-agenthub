@@ -51,9 +51,10 @@ const settingsTab = ref(SETTINGS_DEFAULT_TAB)
 const query = ref('')
 const mobileNavigationOpen = ref(false)
 const NAV = [
-  { key: 'guide', label: 'Getting started' },
   { key: 'inbox', label: 'Inbox' }, { key: 'sessions', label: 'All sessions' },
-  { key: 'routines', label: 'Routines' }, { key: 'usage', label: 'Usage & cost' }
+  { key: 'routines', label: 'Routines' }, { key: 'usage', label: 'Usage & cost' },
+  // Last, because it is read once; a first visit opens it by itself (#857).
+  { key: 'guide', label: 'Getting started' }
 ]
 const navOn = key => key === 'inbox' ? !page.value && !activeId.value : page.value === key
 // The phone's drawer is a dialog over the page: it takes the focus, the page behind it is inert, and
@@ -429,9 +430,9 @@ onMounted(async () => {
   if (!(await handleLicenseReturn())) restoreLocation()
   window.addEventListener('popstate', restoreLocation)
   window.addEventListener('keydown', onKey)
-  await refresh()
+  // Together: the Inbox shows until both are known, and on a first visit the guide should come first.
+  const [guide] = await Promise.all([loadGuideState(), refresh()])
   refreshTimer = setInterval(refresh, 5000)
-  const guide = await loadGuideState()
   guideState.value = guide.state
   // Only from Home: a link to a session or a settings page is where the person meant to go.
   if (!page.value && !activeId.value && shouldAutoOpen({ stored: guide.stored, sessions: sessions.value })) openGuide()

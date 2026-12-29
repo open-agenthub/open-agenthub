@@ -10,10 +10,13 @@ import { settingsPath } from '../lib/routes.js'
 import { watchResume } from '../lib/reconnect.js'
 import {
   agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
-  filterAgentOptions, gitPatIdsPayload, gitPatOptions, gitPatSelectionFor, mcpBadgeLabel, policyFromForm,
+  filterAgentOptions, gitPatIdsPayload, gitPatOptions, gitPatSelectionFor, policyFromForm,
   policyPayload, toolsPlaceholder, commandsPlaceholder, authLabel, authOptions, credentialReadiness
 } from '../lib/agent.js'
 import { autoDeleteForm, autoDeletePayload } from '../lib/expiry.js'
+import McpSection from './McpSection.vue'
+import GlossaryTerm from './GlossaryTerm.vue'
+import { errorField } from '../lib/error-field.js'
 import DeveloperSettings from './DeveloperSettings.vue'
 import RepoPicker from './RepoPicker.vue'
 import GitPatPicker from './GitPatPicker.vue'
@@ -97,8 +100,8 @@ const busy = ref(false)
 const error = ref('')
 // A refusal about a field in there would otherwise point at something out of sight.
 const moreOpen = ref(false)
-watch(error, text => { if (text && !placeholders.value.length && !(needsSchedule.value && !form.value.schedule.trim())) moreOpen.value = true })
-watch(secretOpen, open => { if (open) moreOpen.value = true })
+// Start waits for both, and the closed section would not say why.
+const secretWait = computed(() => secretOpen.value ? 'Save or cancel the new secret first.' : secretClash.value ? 'Two of the chosen secrets do not fit together.' : '')
 const needsPrompt = computed(() => form.value.mode !== 'Interactive')
 const needsSchedule = computed(() => form.value.mode === 'Scheduled')
 // A scheduled session can only count from its start; the card disables the other basis, and
@@ -149,12 +152,20 @@ const rulesSummary = computed(() => { const n = tickedRules.value.length; return
 const agentSummary = computed(() => `${agentChoices.value.find(o => o.value === form.value.agent)?.label || form.value.agent}, ${form.value.authMode === 'CustomEndpoint' ? 'own endpoint' : authLabel(form.value.authMode).replace('Subscription', 'subscription')}`)
 const page = ref(null)
 // Several selectors are tried in turn: one list would find whichever stands first on the page.
-async function jump(selectors, { details = false } = {}) {
-  if (details) moreOpen.value = true
+async function jump(to) {
+  const target = to instanceof Element ? to : [to].flat().map(selector => page.value?.querySelector(selector)).find(Boolean)
+  // Whatever it is in has to be open first: a hidden field takes no focus.
+  if (target?.closest('[data-developer]')) developer.value?.show()
+  if (target?.closest('[data-new-more]')) moreOpen.value = true
+  const own = target?.closest('details:not([data-new-more])')
+  if (own) own.open = true
   await nextTick()
-  const target = [selectors].flat().map(selector => page.value?.querySelector(selector)).find(Boolean)
   target?.scrollIntoView({ block: 'center' })
   target?.focus({ preventScroll: true })
+}
+function showError() {
+  const field = errorField(page.value, error.value)
+  if (field) void jump(field)
 }
 const toBilling = () => jump(['[data-auth-option][aria-pressed="true"]', '[data-auth-option]'])
 const gitAccess = computed(() => {
@@ -290,12 +301,12 @@ async function submit() {
   const tooLong = systemPromptError(form.value.systemPrompt, rulesText.value)
   if (tooLong) {
     error.value = tooLong
-    void jump('[data-system-prompt]', { details: true })
+    void jump('[data-system-prompt]')
     return
   }
   if (form.value.mcpConfigJson.trim()) {
     try { JSON.parse(form.value.mcpConfigJson) }
-    catch { error.value = 'MCP config is not valid JSON.'; developer.value?.reveal(error.value); return }
+    catch { error.value = 'MCP config is not valid JSON.'; void jump('[data-mcp-config]'); return }
   }
   if (creatingProject.value && (!newProjectName.value.trim() || newProjectName.value.trim().length > 80)) {
     error.value = 'Invalid project name or color.'
@@ -348,8 +359,7 @@ async function submit() {
     emit('created', session, form.value.uiMode)
   } catch (e) {
     error.value = String(e.message || e)
-    if (/repositor|branch name|clone URL/i.test(error.value)) void jump('[data-new-repositories] .manual input')
-    else developer.value?.reveal(error.value)
+    showError()
   } finally {
     busy.value = false
   }
@@ -368,6 +378,7 @@ async function submit() {
             <textarea id="new-task-text" ref="taskBox" v-model="form.prompt" class="task" data-new-task @input="replaced = ''"
               :placeholder="needsPrompt ? 'What should the agent do?' : 'What should the agent do? Leave it empty to start and write in the chat.'"></textarea>
             <small v-if="wantsRepository" class="hint below" role="status" data-example-repository>This example works in a repository. <button type="button" @click="jump('[data-new-repositories] input')">Choose one under Development</button></small>
+            <SystemPromptField v-model="form.systemPrompt" :added="rulesText" class="standing" />
             <small v-if="!browserReady" class="hint below" data-no-browser>The browser is switched off on this hub. The agent cannot click, type or sign in on web pages.</small>
           </div>
           <section class="examples" aria-labelledby="new-examples" data-examples>
@@ -388,8 +399,8 @@ async function submit() {
               <input :id="ids + '-title'" v-model="form.title" data-new-title :placeholder="titleFrom(form.prompt) || 'First words of the task'" />
             </div>
         <div class="field">
-          <label>Project</label>
-          <select v-model="form.projectId" aria-label="Project" :disabled="busy || secretOpen"><option value="">No project</option><option v-for="project in allProjects" :key="project.id" :value="project.id">{{ project.name }}</option><option value="__new__">New project…</option></select>
+          <div class="with-tip"><label :for="ids + '-project'">Project</label><GlossaryTerm term="project" icon /></div>
+          <select :id="ids + '-project'" v-model="form.projectId" aria-label="Project" :disabled="busy || secretOpen"><option value="">No project</option><option v-for="project in allProjects" :key="project.id" :value="project.id">{{ project.name }}</option><option value="__new__">New project…</option></select>
         </div>
         <div v-if="creatingProject" class="field">
           <label for="new-project-name">Project name</label>
@@ -434,6 +445,8 @@ async function submit() {
           </fieldset>
         </div>
       </div>
+      <McpSection :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
+        v-model:name="ephemeralName" v-model:save-to-library="ephemeralSaveToLibrary" v-model:json="form.mcpConfigJson" />
       <section class="development" aria-labelledby="new-development" data-new-development>
         <h2 id="new-development">Development</h2>
         <p class="lead">For work in a repository. Leave it as it is for everything else.</p>
@@ -452,9 +465,16 @@ async function submit() {
             <CommitTrailer v-model="form.commitTrailer" />
           </div>
         </div>
-      <DeveloperSettings ref="developer" note="Container image, CPU and memory, API and MCP tools">
-        <div class="card sect">
-          <div v-if="needsPrompt" class="policy-block">
+      <DeveloperSettings ref="developer" :note="needsPrompt ? 'Secrets, allowed tools and commands' : 'Secrets for this session'">
+        <div class="card sect" data-new-secrets>
+        <InlineSecret v-if="secretsLoaded" v-model:open="secretOpen"
+          :project="selectedProject" :chosen="chosen" :disabled="busy" @created="secretCreated" />
+        <SecretGrantsPicker v-model="selectedGrants" v-model:selected="selectedSecrets" :selectable="secrets.map(s => s.id)"
+          :in-project="!!selectedProject" :options="storedSecrets" />
+        <SecretConflictNote :secrets="chosen" />
+        </div>
+        <div v-if="needsPrompt" class="card sect">
+          <div>
             <p class="policy-note">Automation is default-deny. Add one entry per line; empty fields allow nothing in that category.</p>
             <p v-if="form.agent === 'Claude'" class="policy-note" data-claude-command-semantics>
               Claude shell entries become exact native Bash rules; metacharacters, globs, and compound commands are rejected. Deliberate native Bash(...) patterns belong under built-in tools.
@@ -472,34 +492,6 @@ async function submit() {
               <textarea v-model="form.allowedCommandsRaw" data-policy="allowedCommands" :placeholder="commandsPlaceholder(form.agent)" />
             </div>
           </div>
-          <div v-if="savedMcpServers.length" class="field" data-mcp-picker>
-            <label>Saved MCP servers <span class="dim">— from your library</span></label>
-            <label v-for="s in savedMcpServers" :key="s.id" class="check mcp-pick">
-              <input type="checkbox" :value="s.id" v-model="selectedMcpIds" data-mcp-option />
-              <span>{{ s.name }} <span class="mcp-badge" :data-mcp-badge="s.id">{{ mcpBadgeLabel(s) }}</span></span>
-            </label>
-          </div>
-          <div class="field" data-ephemeral-api>
-            <label>API URL <span class="dim">— OpenAPI/GraphQL for this session</span></label>
-            <input v-model="ephemeralUrl" data-ephemeral-url class="mono" placeholder="https://…/openapi.json" />
-            <div class="ephemeral-row">
-              <input v-model="ephemeralName" data-ephemeral-name placeholder="name" />
-              <label class="check ephemeral-save">
-                <input type="checkbox" v-model="ephemeralSaveToLibrary" data-ephemeral-save />
-                <span>Save to my library</span>
-              </label>
-            </div>
-          </div>
-          <div class="field">
-            <label>Extra tools <span class="dim">— MCP servers the agent can use (.mcp.json)</span></label>
-            <textarea data-mcp-config v-model="form.mcpConfigJson" placeholder='{ "mcpServers": { "docs": { "url": "https://mcp.example.com/sse" } } }'></textarea>
-          </div>
-          <div class="field"><label>Container image</label><input data-image v-model="form.image" class="mono" placeholder="default agent image" /></div>
-          <SessionResourceFields v-model="resources" />
-          <label class="check">
-            <input data-root type="checkbox" v-model="form.runAsRoot" />
-            <span><b>Run as root</b> — only if the task needs system packages (apt, npm&nbsp;-g, …)</span>
-          </label>
         </div>
       </DeveloperSettings>
       </section>
@@ -520,12 +512,6 @@ async function submit() {
           </div>
           <small class="hint">{{ uiHint }}</small>
         </div>
-        <SystemPromptField v-model="form.systemPrompt" :added="rulesText" />
-        <InlineSecret v-if="secretsLoaded" v-model:open="secretOpen"
-          :project="selectedProject" :chosen="chosen" :disabled="busy" @created="secretCreated" />
-        <SecretGrantsPicker v-model="selectedGrants" v-model:selected="selectedSecrets" :selectable="secrets.map(s => s.id)"
-          :in-project="!!selectedProject" :options="storedSecrets" />
-        <SecretConflictNote :secrets="chosen" />
       <div class="card sect">
         <label class="check">
           <input type="checkbox" v-model="form.autoApprove" :disabled="loadingDefaults" data-new-auto-approve />
@@ -534,6 +520,15 @@ async function submit() {
       </div>
 
       <AutoDeleteCard v-model="autoDelete" :scheduled="needsSchedule" />
+      <div class="card sect" data-new-container>
+        <h3>Container</h3>
+        <div class="field"><label>Container image</label><input data-image v-model="form.image" class="mono" placeholder="default agent image" /></div>
+        <SessionResourceFields v-model="resources" />
+        <label class="check">
+          <input data-root type="checkbox" v-model="form.runAsRoot" />
+          <span><b>Run as root</b> — only if the task needs system packages (apt, npm&nbsp;-g, …)</span>
+        </label>
+      </div>
 
             </div>
           </details>
@@ -545,7 +540,8 @@ async function submit() {
                the closed "More options". In the sticky bar it is in view wherever Root is ticked. -->
           <p v-if="form.autoApprove && form.runAsRoot" class="warn root" role="status" data-root-warning>
             Auto approve with <b>Run as root</b> lets the agent run any command as root in this container, unattended.
-            <button type="button" @click="jump('[data-new-auto-approve]', { details: true })">Change Auto approve</button></p>
+            <button type="button" @click="jump('[data-new-auto-approve]')">Change Auto approve</button></p>
+          <p v-if="secretWait" class="warn root" role="status" data-secret-wait>{{ secretWait }} <button type="button" @click="jump('[data-new-secrets] :is(input, select, button)')">Show secrets</button></p>
           <div class="summary" role="group" aria-label="What will happen" data-new-summary>
             <button type="button" data-summary="when" @click="jump(needsSchedule ? '[data-routine-repeat]' : '[data-when=now]')">{{ whenSummary }}</button>
             <button type="button" data-summary="rules" @click="jump('[data-rule]')">{{ rulesSummary }}</button>
@@ -633,20 +629,11 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 }
 .hint { display: block; margin-top: 8px; color: var(--muted); font-size: 14px; }
 .dim { color: var(--faint); font-weight: 400; }
-.mono { font-family: var(--mono); font-size: 13px; }
 .short { width: 200px; }
 .task { min-height: 160px; padding: 14px 16px; border-color: transparent; border-radius: 14px; background: var(--bg); font: 17px/1.55 var(--ui); }
-.policy-block { margin-bottom: 18px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
 .policy-note { margin: 0 0 12px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
-.grid3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 14px; }
 .check { display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 0; font-size: 13px; color: var(--text); cursor: pointer; }
 .check input { width: auto; margin-top: 2px; }
-.mcp-pick { margin: 0 0 6px; }
-.mcp-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border: 1px solid var(--border-2); border-radius: 4px; color: var(--muted-3); font-size: 11px; font-weight: 700; }
-.ephemeral-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
-.ephemeral-row input[data-ephemeral-name] { width: 180px; max-width: 100%; }
-.ephemeral-save { margin: 0; align-items: center; }
-.ephemeral-save input { margin-top: 0; }
 .finish { position: sticky; z-index: 2; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; margin-top: 18px; padding-block: 8px; border-top: 1px solid var(--border); background: var(--bg); }
 .summary { display: flex; flex-wrap: wrap; gap: 0 6px; }
 .summary button { min-height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--accent); font-size: 14px; font-weight: 600; text-align: left; }
@@ -664,6 +651,13 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   /* The text first and large: it is all most tasks need. */
   .form-title { margin: 0 0 16px; font-size: 28px; }
   .task-card { padding: 16px; } .task { min-height: 240px; }
-  .grid3 { grid-template-columns: 1fr; }
 }
+.mono { font-family: var(--mono); font-size: 13px; }
+.sect h3 { margin: 0 0 12px; color: var(--strong); font: 600 16px/1.4 var(--ui); letter-spacing: 0; }
+.with-tip { display: flex; align-items: center; gap: 6px; }
+.standing { margin: 12px 0 0; }
+/* The page's own rule for fieldsets reaches the root of this one. */
+.sect > .grants { padding: 6px 14px 10px; border: 1px solid var(--border-2); }
+/* A field reached by Tab stays above the bar with Start. */
+.new-task :deep(:is(input, select, textarea, button, summary, a)) { scroll-margin-bottom: 110px; }
 </style>

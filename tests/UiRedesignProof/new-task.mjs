@@ -121,10 +121,9 @@ await Promise.all([
     await page.locator('.result', { hasText: 'other/account' }).waitFor()
     assert.equal(await page.locator('.result').count(), 1)
     await page.getByRole('button', { name: 'Remove shop/prices' }).waitFor()
-    // Root is ticked far from the closed More options, where Auto approve is on by default.
     if (await page.locator('[data-advanced]').getAttribute('aria-expanded') !== 'true') await page.click('[data-advanced]')
+    await page.click('[data-new-more] > summary')
     await page.check('[data-root]')
-    assert.equal(await page.locator('[data-new-more]').evaluate(e => e.open), false)
     const seen = await page.locator('[data-root-warning]').evaluate(e => { const b = e.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight })
     assert.ok(seen, `${width}: the root warning is in view`)
     await page.screenshot({ path: `${OUT}/root-${width}-${theme}.png` })
