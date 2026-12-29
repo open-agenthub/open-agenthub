@@ -203,12 +203,13 @@ function jump(id) {
   </div>
 </template>
 <style scoped>
-.connections { flex: 1; min-width: 0; overflow-y: auto; padding: 44px clamp(18px, 4vw, 56px) 48px; }
-header { margin-bottom: 32px; }
-h2 { margin: 0; font-size: clamp(30px, 3.4vw, 44px); line-height: 1.05; }
-header p { max-width: 600px; margin: 10px 0 0; color: var(--muted); font-size: 17px; }
+/* The settings body around it scrolls. */
+.connections { min-width: 0; padding: 26px clamp(18px, 3vw, 30px) 48px; }
+header { margin-bottom: 26px; }
+h2 { margin: 0; font-size: 22px; }
+header p { max-width: 600px; margin: 8px 0 0; color: var(--muted); }
 .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr)); gap: 40px 48px; max-width: 1180px; }
-h3 { margin: 0; font-size: 22px; }
+h3 { margin: 0; font-size: 18px; }
 .head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 16px; }
 .head .link { min-height: 40px; }
 .jumps { display: none; }

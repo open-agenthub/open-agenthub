@@ -31,7 +31,7 @@ async function run(browser, theme, width) {
     await page.waitForTimeout(250)
     const measured = await page.evaluate(min => {
       const small = // A session's title button is its keyboard stop; the pointer target is the whole row.
-        [...document.querySelectorAll('.side button:not([data-session-pick]), .side a, .rail button, [data-phone-bar] button, [data-session-row], .sessions-page :is(button, select), .connections button')].filter(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+        [...document.querySelectorAll('.side button:not([data-session-pick]), .side a, .rail button, .settings-page .subnav :is(button, select), [data-phone-bar] button, [data-session-row], .sessions-page :is(button, select), .connections button')].filter(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
         .map(el => { const r = el.getBoundingClientRect(); return { el: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) } })
         .filter(r => r.w && (r.w < min || r.h < min))
       return { sideways: document.scrollingElement.scrollWidth - innerWidth, small, fonts: [...document.fonts].filter(f => f.status === 'error').length, cut: [...document.querySelectorAll('.sessions-page [data-session-open]')].filter(el => el.scrollWidth > el.clientWidth + 1).length, family: [...document.fonts].some(f => f.family.includes('Funnel Sans') && f.status === 'loaded') }
@@ -39,7 +39,7 @@ async function run(browser, theme, width) {
     await page.screenshot({ path: join(OUT, `${name}-${width}-${theme}.png`) })
     results.push({ view: name, width, theme, ...measured })
   }
-  for (const [name, path] of [['inbox', '/'], ['sessions', '/sessions'], ['routines', '/routines'], ['connections', '/connections'], ['usage', '/usage'], ['settings', '/settings/credentials'], ['session', `/s/${SESSION}`]]) {
+  for (const [name, path] of [['inbox', '/'], ['sessions', '/sessions'], ['routines', '/routines'], ['connections', '/settings/connections'], ['usage', '/usage'], ['settings', '/settings/credentials'], ['session', `/s/${SESSION}`]]) {
     await page.goto(UI + path)
     await page.waitForSelector('[data-session-row]', { state: 'attached' })
     await shot(name)

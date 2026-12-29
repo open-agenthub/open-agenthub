@@ -18,7 +18,7 @@ it('accepts state only from its opener at the same origin', async () => {
   expect(wrapper.find('browser-pane-stub').exists()).toBe(false)
   await message(opener, location.origin)
   expect(wrapper.findComponent({ name: 'BrowserPane' }).props('sharedToken')).toBe('private-share')
-  await wrapper.get('button').trigger('click')
-  expect(opener.postMessage).toHaveBeenLastCalledWith({ type: 'browser-popout-return' }, location.origin)
+  // The picture has the window to itself (#826); closing the window brings the browser back.
+  expect(wrapper.findAll('button')).toHaveLength(0)
   wrapper.unmount()
 })

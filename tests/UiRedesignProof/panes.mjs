@@ -25,7 +25,8 @@ await Promise.all([[1440, 'light'], [1440, 'dark'], [1024, 'light'], [390, 'ligh
   closed = 0
   const names = await page.locator('nav.tabs button').evaluateAll(all => all.map(el => el.dataset.view))
   for (const name of [...names, 'chat']) {
-    await page.click(`nav.tabs [data-view="${name}"]`)
+    // The open pane's button would close it (#826).
+    if (await page.locator(`nav.tabs [data-view="${name}"]`).getAttribute('aria-pressed') !== 'true') await page.click(`nav.tabs [data-view="${name}"]`)
     await page.waitForTimeout(500)
     await page.screenshot({ path: `${OUT}/${name}-${width}-${theme}.png` })
     const found = await page.evaluate(min => {

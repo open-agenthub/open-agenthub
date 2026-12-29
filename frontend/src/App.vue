@@ -6,7 +6,6 @@ import ProjectSidebar from './components/ProjectSidebar.vue'
 import TerminalView from './components/TerminalView.vue'
 import HomeView from './components/HomeView.vue'
 import SessionsView from './components/SessionsView.vue'
-import ConnectionsView from './components/ConnectionsView.vue'
 import AccountMenu from './components/AccountMenu.vue'
 import BrandMark from './components/BrandMark.vue'
 import NavIcon from './components/NavIcon.vue'
@@ -52,8 +51,9 @@ const settingsTab = ref(SETTINGS_DEFAULT_TAB)
 const query = ref('')
 const mobileNavigationOpen = ref(false)
 const NAV = [
+  { key: 'guide', label: 'Getting started' },
   { key: 'inbox', label: 'Inbox' }, { key: 'sessions', label: 'All sessions' },
-  { key: 'routines', label: 'Routines' }, { key: 'connections', label: 'Connections' }
+  { key: 'routines', label: 'Routines' }, { key: 'usage', label: 'Usage & cost' }
 ]
 const navOn = key => key === 'inbox' ? !page.value && !activeId.value : page.value === key
 // The phone's drawer is a dialog over the page: it takes the focus, the page behind it is inert, and
@@ -80,7 +80,7 @@ watch(mobileNavigationOpen, async open => {
   await nextTick()
   if (phone.value && document.activeElement === document.body) document.querySelector('[data-navigation-toggle]')?.focus()
 }, { flush: 'post' })
-function navigate(key) { sessionsFilter.value = 'All'; if (key === 'inbox') goHome(); else openPage(key); mobileNavigationOpen.value = false }
+function navigate(key) { sessionsFilter.value = 'All'; if (key === 'inbox') goHome(); else if (key === 'guide') openGuide(); else openPage(key); mobileNavigationOpen.value = false }
 const searchBox = ref(null)
 const sharedToken = sharedTokenFromPath(location.pathname)
 const activeSession = computed(() => sessions.value.find(session => session.id === activeId.value) || null)
@@ -392,7 +392,7 @@ function closeNavigation() {
 const LIST_PAGES = ['sessions', 'routines']
 const onListPage = computed(() => LIST_PAGES.includes(page.value) || !page.value && !activeId.value)
 const pageLabel = computed(() => page.value === 'settings' ? 'Settings' : page.value === 'usage' ? 'Usage & cost' : page.value === 'sessions' ? 'All sessions'
-  : page.value === 'routines' ? 'Routines' : page.value === 'connections' ? 'Connections'
+  : page.value === 'routines' ? 'Routines'
   : page.value === 'new' ? 'New task' : page.value === 'admin' ? 'Admin' : page.value === 'guide' ? 'Getting started' : page.value ? 'Open AgentHub' : 'Inbox')
 
 // The URL follows the state, never the other way round (except in restoreLocation). Only the
@@ -457,8 +457,8 @@ onBeforeUnmount(() => {
       <!-- The account sits at the foot of the sidebar (#648), where the person looks for it; what
            belongs to it is in its menu (#783). -->
       <div class="side-account" data-side-account>
-        <AccountMenu :page="page || ''" @profile="openSettings('profile')" @usage="openPage('usage')" @guide="openGuide" />
-        <button type="button" class="icon-btn settings-btn" :class="{ on: page === 'settings' }" title="Settings" aria-label="Settings" data-open-settings @click="openSettings()"><NavIcon name="settings" /></button>
+        <AccountMenu @profile="openSettings('profile')" />
+        <button type="button" class="icon-btn settings-btn" :class="{ on: page === 'settings' }" title="Settings" aria-label="Settings" data-open-settings @click="openSettings('connections')"><NavIcon name="settings" /></button>
       </div>
       <div class="side-resize" role="separator" tabindex="0" data-sidebar-resize aria-label="Sidebar width" aria-orientation="vertical" aria-controls="app-sidebar"
         :aria-valuemin="SIDEBAR_MIN" :aria-valuemax="SIDEBAR_MAX" :aria-valuenow="sidebarWidth" title="Drag to resize · double-click to reset"
@@ -474,8 +474,8 @@ onBeforeUnmount(() => {
       <button v-for="item in NAV" :key="item.key" type="button" class="icon-btn rail-item" :class="{ on: navOn(item.key) }" :title="item.label" :aria-current="navOn(item.key) ? 'page' : null"
         :aria-label="item.key === 'inbox' && inboxCount ? `${item.label}, ${inboxCount} question(s) for you` : item.label" @click="navigate(item.key)"><NavIcon :name="item.key" /><span v-if="item.key === 'inbox' && inboxCount" class="wait-badge rail-badge" aria-hidden="true">{{ inboxCount }}</span></button>
       <span class="spacer"></span>
-      <button type="button" class="icon-btn" :class="{ on: page === 'settings' }" title="Settings" aria-label="Settings" @click="openSettings()"><NavIcon name="settings" /></button>
-      <AccountMenu compact :page="page || ''" @profile="openSettings('profile')" @usage="openPage('usage')" @guide="openGuide" />
+      <button type="button" class="icon-btn" :class="{ on: page === 'settings' }" title="Settings" aria-label="Settings" @click="openSettings('connections')"><NavIcon name="settings" /></button>
+      <AccountMenu compact @profile="openSettings('profile')" />
     </nav>
     <!-- On a phone the sidebar is a drawer over the page on every page (council S7); stacked above
          Home or Settings it left the sessions list about one row high. -->
@@ -509,7 +509,6 @@ onBeforeUnmount(() => {
         <TerminalView @runtime-updated="refresh" @transferred="refresh" v-else-if="activeSession" :key="activeSession.id" :session="activeSession" :initial-ui="initialUi"
           :show-title="sidebarCollapsed" :navigation-open="mobileNavigationOpen" @navigation="openNavigation" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" />
         <SessionsView v-else-if="page === 'sessions' || page === 'routines'" :key="page" :routines="page === 'routines'" :initial-filter="sessionsFilter" :sessions="sessions" :projects="projects" :query="query" @select="selectSession" @new="page === 'routines' ? openRoutine() : openPage('new')" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" @clear-query="query = ''; searchOpen = false" />
-        <ConnectionsView v-else-if="page === 'connections'" @open="openSettings" />
         <UsageView v-else-if="page === 'usage'" />
         <p v-else-if="activeId && sessionsLoaded" role="status" class="page">This session is unavailable or is not shared with this account. Sign in with the invited account or ask the owner for access.</p>
         <HomeView v-else :sessions="sessions" :projects="projects" :needs-you="needsYouData" @changed="refresh" @select="selectSession" @sessions="openSessions" @new="openPage('new')" @remove-many="removeMany" />

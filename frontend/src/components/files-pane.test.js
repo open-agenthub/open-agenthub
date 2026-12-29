@@ -34,6 +34,82 @@ describe('FilesPane', () => {
     expect(wrapper.emitted('dismiss')).toHaveLength(1)
   })
 
+  it('in a narrow pane shows the list first, a tapped file alone, and the list again (#826)', async () => {
+    const files = [{ id: 'f1', name: 'a.png', size: 1, state: 'Ready' }, { id: 'f2', name: 'b.png', size: 1, state: 'Ready' }]
+    const wrapper = mount(FilesPane, { props: { sessionId: 's1', files, selectedId: 'f1', capabilities: {} }, global: { stubs: { FilePreview: true } } })
+    // Opening Files selects a file for the wide layout; here that must not hide the list.
+    expect(wrapper.classes()).not.toContain('reading')
+    await wrapper.get('[data-file="f1"]').trigger('click')
+    expect(wrapper.classes()).toContain('reading')
+    await wrapper.get('[data-files-back]').trigger('click')
+    expect(wrapper.classes()).not.toContain('reading')
+    await wrapper.setProps({ selectedId: 'f2', presented: true })
+    expect(wrapper.classes()).toContain('reading')
+    // Deleted or dismissed: nothing is left to read.
+    await wrapper.setProps({ selectedId: null, presented: false })
+    expect(wrapper.classes()).not.toContain('reading')
+    wrapper.unmount()
+  })
+
+  describe('search (#826)', () => {
+    const files = ['2026-March-Report.pdf', 'report-april.pdf', 'shot.png'].map((name, i) => ({ id: `f${i}`, name, mimeType: 'application/pdf', size: 1, state: 'Ready' }))
+    const pane = (props = {}) => mount(FilesPane, { attachTo: document.body, props: { sessionId: 's1', files, selectedId: 'f2', capabilities: {}, canWrite: true, ...props }, global: { stubs: { FilePreview: true } } })
+    const names = wrapper => wrapper.findAll('[data-file]').map(row => row.attributes('data-file'))
+    const count = wrapper => wrapper.get('[data-files-count]').text()
+
+    it('finds files by every word in any order and says how many', async () => {
+      const wrapper = pane()
+      expect(count(wrapper)).toBe('3 files')
+      await wrapper.get('[data-files-search]').setValue(' REPORT march')
+      expect([names(wrapper), count(wrapper)]).toEqual([['f0'], '1 of 3'])
+      // The open file stays open: searching is not selecting.
+      expect(wrapper.get('.toolbar-title').text()).toBe('shot.png')
+      await wrapper.get('[data-files-search]').setValue('nothing')
+      expect(wrapper.get('[data-files-none]').text()).toContain('nothing')
+      await wrapper.get('[data-files-search-clear]').trigger('click')
+      expect(names(wrapper)).toHaveLength(3)
+      expect(document.activeElement).toBe(wrapper.get('[data-files-search]').element)
+      wrapper.unmount()
+    })
+    it('keeps the search when the agent presents a file it does not match, and Back lands on it', async () => {
+      const wrapper = pane()
+      await wrapper.get('[data-files-search]').setValue('report')
+      expect(wrapper.get('[data-files-outside]').text()).toBe('Outside search results')
+      await wrapper.setProps({ presented: true })
+      await wrapper.get('[data-files-back]').trigger('click')
+      await flushPromises()
+      expect(names(wrapper)).toEqual(['f0', 'f1'])
+      expect(document.activeElement).toBe(wrapper.get('[data-files-search]').element)
+      await wrapper.setProps({ selectedId: 'f0' })
+      expect(wrapper.find('[data-files-outside]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+    it('takes Escape only while there is something to clear', async () => {
+      const wrapper = pane(), outside = vi.fn()
+      document.body.addEventListener('keydown', outside)
+      await wrapper.get('[data-files-search]').setValue('shot')
+      await wrapper.get('[data-files-search]').trigger('keydown', { key: 'Escape' })
+      expect([names(wrapper).length, outside.mock.calls.length]).toEqual([3, 0])
+      await wrapper.get('[data-files-search]').trigger('keydown', { key: 'Escape' })
+      expect(outside).toHaveBeenCalledTimes(1)
+      document.body.removeEventListener('keydown', outside)
+      wrapper.unmount()
+    })
+    it('ends the search for an upload and for another session, and needs a file to search', async () => {
+      mocks.api.reserveSessionFile.mockReturnValue(new Promise(() => {}))
+      const wrapper = pane()
+      await wrapper.get('[data-files-search]').setValue('shot')
+      await wrapper.get('[data-files-pane]').trigger('drop', { dataTransfer: { files: [new File(['x'], 'new.txt')] } })
+      expect(names(wrapper)).toHaveLength(3)
+      await wrapper.get('[data-files-search]').setValue('shot')
+      await wrapper.setProps({ sessionId: 's2' })
+      expect(names(wrapper)).toHaveLength(3)
+      await wrapper.setProps({ files: [] })
+      expect(wrapper.find('[data-files-search]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+  })
+
   it('uploads dropped files and asks the workspace to refresh once they land', async () => {
     mocks.api.reserveSessionFile.mockResolvedValue({
       file: { id: 'f-new' }, upload: { kind: 'proxy', url: '/upload' }
@@ -198,6 +274,23 @@ describe('FilesPane', () => {
       await wrapper.get('[data-files-download]').trigger('click')
       await flushPromises()
       expect(saved).toHaveLength(1)
+      expect(wrapper.find('[data-files-download-error]').exists()).toBe(false)
+    })
+
+    // In a narrow pane the preview is hidden while the list shows, and its bar held the only alert.
+    it('says so outside the list and the preview, until it is closed or another session opens', async () => {
+      mocks.content.mockRejectedValue(new Error('403'))
+      const wrapper = mountPane({ selectedId: 'pdf' })
+      await wrapper.get('[data-file-download="img"]').trigger('click')
+      await flushPromises()
+      const alert = wrapper.get('[data-files-download-error]')
+      expect(alert.text()).toContain('shot.png could not be downloaded.')
+      expect(alert.element.closest('.file-main, .file-rail')).toBeNull()
+      await wrapper.get('[data-files-download-error-close]').trigger('click')
+      expect(wrapper.find('[data-files-download-error]').exists()).toBe(false)
+      await wrapper.get('[data-file-download="img"]').trigger('click')
+      await flushPromises()
+      await wrapper.setProps({ sessionId: 's2' })
       expect(wrapper.find('[data-files-download-error]').exists()).toBe(false)
     })
 

@@ -114,7 +114,13 @@ export function sessionLine(session, now = new Date(), asking = false) {
     return next ? `Next run ${next.toLocaleString([], { ...(near ? { weekday: 'short' } : { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' })}` : 'No upcoming run'
   }
   if (session.phase === 'Succeeded') return session.lastActivityAt ? `Finished ${dayLabel(session.lastActivityAt, now)}` : 'Finished'
-  return sessionStatus(session)
+  return statusWithAgent(session)
+}
+
+/** The status, and for a running session the agent it runs with (#826): "Running · Claude". */
+export function statusWithAgent(session) {
+  const status = sessionStatus(session)
+  return status === 'Running' && session.agent ? `${status} · ${session.agent}` : status
 }
 
 /** "today", "yesterday", or the date. */
