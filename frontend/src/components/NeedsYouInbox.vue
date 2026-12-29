@@ -120,8 +120,10 @@ onBeforeUnmount(() => clearInterval(clock))
   <p class="said" role="status" data-inbox-said>{{ said }}</p>
   <div v-if="items.length" ref="root" class="inbox" tabindex="0" data-needs-you
     aria-label="Questions from your agents" @keydown="onKey">
+      <!-- The card with the focus is the selected one, its text to scroll included: back on the list the keys
+           go on from there, and not from a card passed on the way. -->
       <article v-for="item in items" :key="item.key" class="card" :class="[`card-${item.kind}`, { selected: item.key === selectedKey }]"
-        :data-inbox-item="item.key" :data-inbox-selected="item.key === selectedKey" @click="selectedKey = item.key">
+        :data-inbox-item="item.key" :data-inbox-selected="item.key === selectedKey" @click="selectedKey = item.key" @focusin="selectedKey = item.key">
         <div class="meta">
           <button class="link session" type="button" :data-inbox-open="item.key" :title="`Open ${item.sessionTitle}`" @click.stop="emit('select', item.sessionId)">{{ item.sessionTitle }}</button>
           <span v-if="item.urgency === 'high' && item.kind === 'decision'" class="urgent">urgent</span>
@@ -133,9 +135,8 @@ onBeforeUnmount(() => clearInterval(clock))
           <div class="question" data-inbox-question>{{ item.question }}</div>
           <div v-if="item.context" class="context">{{ item.context }}</div>
           <div v-if="item.deadlineAt" class="deadline">{{ deadlineLabel(item.deadlineAt, now) }}</div>
-          <!-- The card with the focus is the selected one, so the list goes on from there after Escape. -->
           <DecisionAnswer v-if="item.canAnswer" :ref="component => keepAnswer(item.key, component)" class="actions" :question="item.question" :options="item.options"
-            :allow-text="item.allowText" :busy="!!busy" shortcuts @focusin="selectedKey = item.key" @answer="body => answerDecision(item, body)" @leave="root?.focus({ preventScroll: true })" />
+            :allow-text="item.allowText" :busy="!!busy" shortcuts @answer="body => answerDecision(item, body)" @leave="root?.focus({ preventScroll: true })" />
           <div v-else class="view-only">You can see this request; the owner or a collaborator answers it.</div>
         </template>
 

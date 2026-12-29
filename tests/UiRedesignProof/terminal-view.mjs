@@ -22,11 +22,12 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
   page.setDefaultTimeout(9000)
   page.on('pageerror', error => check(false, `${say} page error ${error}`))
   let closed = 0, sent = null
-  // The keys that reach the CLI. The terminal's own reports of focus gained and lost are none.
+  // The keys that reach the CLI or the shell. The terminal's own reports of focus gained and lost are none.
   const frames = []
-  page.on('websocket', socket => { if (!socket.url().includes('/terminal')) return
-    socket.on('close', () => closed++)
-    socket.on('framesent', f => { try { const m = JSON.parse(f.payload); if (m.type === 'resize') sent = m; else if (m.type === 'input' && !/^\x1b\[[IO]$/.test(m.data)) frames.push(m.data) } catch { /* input */ } }) })
+  page.on('websocket', socket => { const shell = /\/shell\b/.test(socket.url())
+    if (!shell && !socket.url().includes('/terminal')) return
+    if (!shell) socket.on('close', () => closed++)
+    socket.on('framesent', f => { try { const m = JSON.parse(f.payload); if (m.type === 'resize') { if (!shell) sent = m } else if (m.type === 'input' && !/^\x1b\[[IO]$/.test(m.data)) frames.push(m.data) } catch { /* input */ } }) })
   await page.goto(UI)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await page.getByRole('link', { name: 'Sign in as alice' }).click()
@@ -102,6 +103,12 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
     await page.keyboard.press('Tab')
     await page.waitForTimeout(150)
     check(await field.evaluate(e => e === document.activeElement) && frames.length > typed, `${say} Tab stays the CLI's`)
+    for (const held of ['Shift', 'Control', 'Alt']) {
+      const had = frames.length
+      await page.keyboard.press(`${held}+F6`)
+      await page.waitForTimeout(150)
+      check(await field.evaluate(e => e === document.activeElement) && frames.length > had, `${say} ${held}+F6 stays the CLI's too ${JSON.stringify(frames.slice(had))}`)
+    }
     const before = frames.length
     await page.keyboard.press('F6')
     await page.waitForTimeout(300)
@@ -109,6 +116,44 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
     await page.keyboard.press('Enter')
     await page.waitForTimeout(300)
     check((await look()).chat > 0, `${say} Enter there leads to the chat`)
+
+    // The person's own shell, in the same place.
+    await button('terminal').click()
+    await page.locator('[data-terminal-tab="shell"]').click()
+    const shell = page.locator('.terminal-companion .xterm-helper-textarea:visible, .terminal-companion .pane:visible .xterm-helper-textarea').last()
+    await shell.waitFor({ state: 'attached' })
+    await page.waitForTimeout(1500)
+    await page.locator('[data-terminal-tab="shell"]').focus()
+    for (let i = 0; i < 12 && !await shell.evaluate(e => e === document.activeElement); i++) await page.keyboard.press('Tab')
+    check(await shell.evaluate(e => e === document.activeElement) && await hint.isVisible(), `${say} Tab reaches "Your shell" as well, and the way out shows`)
+    const own = frames.length
+    await page.keyboard.press('Shift+F6')
+    await page.waitForTimeout(150)
+    check(await shell.evaluate(e => e === document.activeElement) && frames.length > own, `${say} Shift+F6 stays the shell's`)
+    const got = frames.length
+    await page.keyboard.press('F6')
+    await page.waitForTimeout(300)
+    check(await at() === 'terminal' && (await look()).pane === open.area && frames.length === got, `${say} F6 leads from the shell to the button, and the shell gets nothing`)
+    await page.locator('[data-terminal-tab="agent"]').click()
+    await button('chat').click()
+  } else {
+    // A tablet or phone with a keyboard attached: Tab gives it away, a touch takes it back.
+    const hint = page.locator('[data-terminal-leave-hint]'), field = page.locator('.terminal-companion .xterm-helper-textarea').first()
+    await button('terminal').tap()
+    await page.waitForTimeout(300)
+    await page.locator('.terminal-companion .xterm-screen').tap()
+    await page.waitForTimeout(200)
+    check(await field.evaluate(e => e === document.activeElement) && !await hint.isVisible(), `${say} touching the console shows no key hint`)
+    await button('terminal').focus()
+    for (let i = 0; i < 14 && !await field.evaluate(e => e === document.activeElement); i++) await page.keyboard.press('Tab')
+    const bar = await page.locator('.terminal-tabs').evaluate(e => ({ over: e.scrollWidth - e.clientWidth, sideways: document.scrollingElement.scrollWidth > innerWidth }))
+    check(await field.evaluate(e => e === document.activeElement) && await hint.isVisible() && bar.over <= 0 && !bar.sideways, `${say} Tab into it does, and the bar has room for it ${JSON.stringify(bar)}`)
+    await page.screenshot({ path: `${OUT}/leave-${width}-${theme}.png` })
+    await page.keyboard.press('F6')
+    await page.waitForTimeout(300)
+    check(await at() === 'terminal', `${say} F6 leads to the button`)
+    await button('chat').tap()
+    check(!await hint.isVisible(), `${say} after a touch it is gone`)
   }
 
   // A menu of the CLI: the button in the chat that opens the terminal goes away with the chat.
@@ -131,9 +176,13 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
   await page.locator('[data-cli-open-terminal]').waitFor({ state: 'detached' })
   if (width === 390 && theme === 'dark') {
     // What is said while the terminal covers the chat: back there, the newest line is in view.
-    await draft.fill('Run the check again')
-    await page.locator('[data-workspace-composer] button[type="submit"], [data-workspace-composer] [data-composer-send]').first().click()
-    await page.waitForTimeout(600)
+    const ask = async () => {
+      await draft.fill('Run the check again')
+      await page.locator('[data-workspace-composer] button[type="submit"], [data-workspace-composer] [data-composer-send]').first().click()
+      await page.waitForTimeout(600)
+    }
+    // A fresh agent's conversation first has to be longer than the screen.
+    for (let i = 0; i < 5; i++) { await ask(); if ((await reading()).over > 0) break; await page.waitForTimeout(14000) }
     await page.locator('.conversation-scroll').evaluate(e => { e.scrollTop = e.scrollHeight })
     await page.waitForTimeout(200)
     const then = await reading()
@@ -146,6 +195,16 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [1024, 'light'], 
     check(now.over > then.over && now.below < 48, `${say} new messages came in behind the terminal, and the newest is in view ${JSON.stringify([then, now])}`)
   }
   check(!closed, `${say} the terminal's connection stayed open`)
+  // A session that opens on the terminal: its chat was never laid out before it is shown.
+  await page.evaluate(() => localStorage.setItem('agenthub.preferredUi', 'terminal'))
+  await page.reload()
+  await page.waitForSelector('.terminal-companion .xterm-screen')
+  await page.waitForTimeout(2500)
+  const first = await look()
+  await button('chat').click()
+  await page.waitForTimeout(600)
+  const seen = await reading()
+  check(first.pane > 0 && !first.chat && (seen.over <= 0 || seen.below < 48), `${say} opened on the terminal, the chat then starts at its newest message ${JSON.stringify([first.chat, seen])}`)
   await context.close()
 }
 await browser.close()
