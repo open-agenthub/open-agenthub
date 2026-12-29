@@ -13,6 +13,7 @@ import {
 import { autoDeleteForm, autoDeletePayload } from '../lib/expiry.js'
 import McpSection from './McpSection.vue'
 import { errorField } from '../lib/error-field.js'
+import { developerNote } from '../lib/developer-note.js'
 import DeveloperSettings from './DeveloperSettings.vue'
 import RepoPicker from './RepoPicker.vue'
 import GitPatPicker from './GitPatPicker.vue'
@@ -371,7 +372,7 @@ async function save() {
 
       <McpSection v-if="!scheduled" :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
         v-model:name="ephemeralName" v-model:save-to-library="ephemeralSaveToLibrary" v-model:json="f.mcpConfigJson" />
-      <DeveloperSettings ref="developer" :scheduled="scheduled" :connected="connected">
+      <DeveloperSettings ref="developer" :connected="connected" :note="developerNote({ repos, secrets: chosen, unattended: automated, scheduled })">
         <div class="card sect" data-edit-secrets>
         <InlineSecret v-if="secretsLoaded && !scheduled && sessionCapabilities(session).canManage && !session.sharedBy" v-model:open="secretOpen"
           :project="selectedProject" :chosen="chosen" :disabled="busy" @created="secretCreated" />
@@ -379,8 +380,34 @@ async function save() {
           :in-project="!!selectedProject" :options="storedSecrets" :effective="session.effectiveSecrets || []" />
         <SecretConflictNote :secrets="chosen" />
         </div>
+        <div v-if="!scheduled" class="card sect">
+          <label>Repositories</label>
+          <RepoPicker v-model="repos" @connected="connected = $event" />
+        </div>
         <div class="card sect">
+          <label>Git access</label>
+          <GitPatPicker v-if="!scheduled" v-model="selectedGitPats" :options="gitPats" />
           <CommitTrailer v-model="f.commitTrailer" />
+        </div>
+        <div v-if="automated && !scheduled" class="card sect">
+          <div>
+            <p class="policy-note">Automation is default-deny. Add one entry per line; empty fields allow nothing.</p>
+            <p v-if="f.agent === 'Claude'" class="policy-note" data-claude-command-semantics>
+              Claude shell entries become exact native Bash rules; metacharacters, globs, and compound commands are rejected. Deliberate native Bash(...) patterns belong under built-in tools.
+            </p>
+            <div class="field">
+              <label>Built-in tools and patterns</label>
+              <textarea v-model="f.allowedToolsRaw" data-policy="allowedTools" :placeholder="toolsPlaceholder(f.agent)" />
+            </div>
+            <div class="field">
+              <label>Full MCP tool names and patterns</label>
+              <textarea v-model="f.allowedMcpToolsRaw" data-policy="allowedMcpTools" placeholder="mcp__docs__search\nmcp__git__*" />
+            </div>
+            <div class="field" v-if="f.agent !== 'Cursor'">
+              <label>{{ f.agent === 'Claude' ? 'Exact shell commands' : 'Shell command prefixes' }}</label>
+              <textarea v-model="f.allowedCommandsRaw" data-policy="allowedCommands" :placeholder="commandsPlaceholder(f.agent)" />
+            </div>
+          </div>
         </div>
         <div class="card sect">
           <label>Automatic runtime image updates
@@ -391,33 +418,6 @@ async function save() {
             </select>
           </label>
         </div>
-        <template v-if="!scheduled">
-          <div class="card sect">
-            <label>Repositories</label>
-            <RepoPicker v-model="repos" @connected="connected = $event" />
-            <GitPatPicker v-model="selectedGitPats" :options="gitPats" />
-          </div>
-          <div v-if="automated" class="card sect">
-            <div>
-              <p class="policy-note">Automation is default-deny. Add one entry per line; empty fields allow nothing.</p>
-              <p v-if="f.agent === 'Claude'" class="policy-note" data-claude-command-semantics>
-                Claude shell entries become exact native Bash rules; metacharacters, globs, and compound commands are rejected. Deliberate native Bash(...) patterns belong under built-in tools.
-              </p>
-              <div class="field">
-                <label>Built-in tools and patterns</label>
-                <textarea v-model="f.allowedToolsRaw" data-policy="allowedTools" :placeholder="toolsPlaceholder(f.agent)" />
-              </div>
-              <div class="field">
-                <label>Full MCP tool names and patterns</label>
-                <textarea v-model="f.allowedMcpToolsRaw" data-policy="allowedMcpTools" placeholder="mcp__docs__search\nmcp__git__*" />
-              </div>
-              <div class="field" v-if="f.agent !== 'Cursor'">
-                <label>{{ f.agent === 'Claude' ? 'Exact shell commands' : 'Shell command prefixes' }}</label>
-                <textarea v-model="f.allowedCommandsRaw" data-policy="allowedCommands" :placeholder="commandsPlaceholder(f.agent)" />
-              </div>
-            </div>
-          </div>
-        </template>
       </DeveloperSettings>
       <details v-if="!scheduled" class="more" data-edit-more>
         <summary>More options <span class="dim">— container image, CPU and memory, root</span></summary>

@@ -2,7 +2,7 @@
 import { ref, useId, watch } from 'vue'
 import { auth } from '../auth.js'
 
-const props = defineProps({ connected: Boolean, scheduled: Boolean, note: { type: String, default: '' } })
+const props = defineProps({ connected: Boolean, note: { type: String, default: '' } })
 const id = useId()
 const key = auth.user && auth.user !== '–' ? 'agenthub.developerSettings.' + auth.user : null
 const open = ref(false)
@@ -33,7 +33,7 @@ defineExpose({ show: () => { open.value = true } })
     <h4>
       <button class="card" type="button" data-advanced :aria-expanded="open" :aria-controls="id" @click="toggle">
         <span>Developer settings
-          <small>{{ note || (scheduled ? 'Secrets and runtime image updates' : 'Secrets, repositories and allowed tools') }}</small>
+          <small>{{ note }}</small>
         </span>
         <span aria-hidden="true">{{ open ? '−' : '+' }}</span>
       </button>

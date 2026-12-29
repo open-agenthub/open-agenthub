@@ -9,21 +9,21 @@ const browser = await chromium.launch({ executablePath, args: ['--disable-gpu'] 
 const page = await browser.newPage({ baseURL: 'http://127.0.0.1:5174' })
 page.setDefaultTimeout(10000)
 const toggle = page.locator('[data-advanced]')
-// What the section folds. On New task the repositories left it: they stand above it under Development (#826).
-// The MCP servers left it too, and the secrets moved in (#857).
+// What the section folds: secrets, repositories and Git access on both pages (#857).
 const folded = page.locator('[data-new-secrets], [data-edit-secrets]')
 if (mode === 'connected') {
   await page.goto('/')
   await newTask.openNewTask(page)
+  // A connected provider opens the section until the person chooses.
   await page.locator('.result').first().waitFor()
-  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
   await page.locator('.result').first().click()
   await toggle.click()
   await page.reload()
   await newTask.openNewTask(page)
-  await page.locator('.result').first().waitFor()
-  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
-  console.log('PASS repositories of a connected provider are in sight with the section closed, opening it survives reload')
+  await page.locator('.result').first().waitFor({ state: 'attached' })
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  console.log('PASS a connected provider opens the section, closing it survives reload')
   await browser.close()
   process.exit(0)
 }

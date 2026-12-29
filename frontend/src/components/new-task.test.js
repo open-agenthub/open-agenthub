@@ -52,9 +52,9 @@ describe('New task page (#783)', () => {
     expect(wrapper.findAll('[data-examples] > .example-list [data-example]')).toHaveLength(4)
     wrapper.unmount()
   })
-  it('asks the general things first and Git after them, under Development (#826)', async () => {
+  it('asks the general things first and Git after them, in one section with the secrets (#826, #857)', async () => {
     const wrapper = await page()
-    const order = ['[data-new-task]', '[data-example]', '[data-new-title]', 'agent-decision-card-stub', '[data-when]', '[data-rule]', '[data-new-development]', '[data-new-repositories]', '[data-open-connections]', '[data-developer]', '[data-new-more]'].map(hook => wrapper.get(hook).element)
+    const order = ['[data-new-task]', '[data-example]', '[data-new-title]', 'agent-decision-card-stub', '[data-when]', '[data-rule]', '[data-mcp-section]', '[data-developer]', '[data-new-secrets]', '[data-new-repositories]', '[data-open-connections]', '[data-new-more]'].map(hook => wrapper.get(hook).element)
     for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING, `${i}`).toBeTruthy()
     const link = wrapper.get('[data-open-connections]')
     expect([link.attributes('href'), link.attributes('target'), link.attributes('rel')]).toEqual(['/settings/connections', '_blank', 'opener'])
@@ -66,7 +66,7 @@ describe('New task page (#783)', () => {
     await use('Compare suppliers'); await flushPromises()
     expect(wrapper.find('[data-example-repository]').exists()).toBe(false)
     await use('Fix a failing test'); await flushPromises()
-    expect(wrapper.get('[data-example-repository]').text()).toContain('Development')
+    expect(wrapper.get('[data-example-repository]').text()).toContain('Developer settings')
     await wrapper.get('[data-pick-repo]').trigger('click')
     expect(wrapper.find('[data-example-repository]').exists()).toBe(false)
     wrapper.unmount()
@@ -123,10 +123,10 @@ describe('New task page (#783)', () => {
     expect(wrapper.get('[role=alert]').text()).toContain('[country]')
     wrapper.unmount()
   })
-  it('keeps the Git tokens under Development and says which are used (#801 review)', async () => {
+  it('keeps the Git tokens in the developer settings and says which are used (#801 review)', async () => {
     mocks.api.getCredentialStatus.mockResolvedValue({ claudeSubscription: true, gitPats: [{ id: 't1', kind: 'gitlab', host: 'git.example.com', isDefault: true }] })
     const wrapper = await page()
-    expect(wrapper.get('[data-new-development]').find('[data-git-pat-option="t1"]').exists()).toBe(true)
+    expect(wrapper.get('[data-developer]').find('[data-git-pat-option="t1"]').exists()).toBe(true)
     expect(wrapper.get('[data-git-access]').text()).toContain('git.example.com')
     await wrapper.get('[data-git-pat-option="t1"]').setValue(false)
     expect(wrapper.get('[data-git-access]').text()).toBe('This session gets none of your Git tokens.')
@@ -198,11 +198,17 @@ describe('New task page (#783)', () => {
   it('says next to the button what will happen', async () => {
     const wrapper = await page()
     const summary = () => wrapper.findAll('[data-summary]').map(b => b.text())
-    expect(summary().slice(0, 2)).toEqual(['Now', 'Asks before 4 things'])
+    expect(summary().slice(0, 2)).toEqual(['Now', 'Asks for every new tool · 4 ask-first rules'])
     expect(summary()[2]).toMatch(/Claude.*subscription/)
     await wrapper.get('[data-when="routine"]').trigger('click')
     await wrapper.get('[data-rule="spend"]').setValue(false)
-    expect(summary().slice(0, 2)).toEqual(['Monday to Friday, 06:00', '3 things not allowed'])
+    expect(summary().slice(0, 2)).toEqual(['Monday to Friday, 06:00', 'Only allowed tools · 3 do-not rules'])
+    // Auto approve is what the hub does; the rules are what the agent is told. Both are named (#857).
+    await wrapper.get('[data-new-auto-approve]').setValue(true)
+    expect(summary()[1]).toBe('Auto approve · 3 do-not rules')
+    await wrapper.get('[data-when="now"]').trigger('click')
+    for (const rule of wrapper.findAll('[data-rule]')) await rule.setValue(false)
+    expect(summary()[1]).toBe('Auto approve · no ask-first rules')
     wrapper.unmount()
   })
   it('counts the rules against the limit of the instructions, and keeps a paste that is too long whole', async () => {
@@ -284,6 +290,14 @@ describe('New task page (#783)', () => {
     await wrapper.get('[data-secret-wait] button').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-advanced]').attributes('aria-expanded')).toBe('true')
+    wrapper.unmount()
+  })
+  it('says on the closed developer settings what was chosen in them (#857)', async () => {
+    const wrapper = await page()
+    expect(wrapper.get('[data-advanced]').text()).toContain('Secrets, repositories and Git access')
+    expect(wrapper.get('[data-advanced]').text()).not.toContain('chosen')
+    await wrapper.get('[data-pick-repo]').trigger('click')
+    expect(wrapper.get('[data-advanced]').text()).toContain('chosen: 1 repository')
     wrapper.unmount()
   })
   it('leads to the repositories when the hub refuses one', async () => {

@@ -398,7 +398,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
           </div>
           <p v-if="copied === `${path}:failed`" class="err" role="alert">Could not copy. Select the text and copy it.</p>
         </div>
-        <p v-if="path === 'build'" class="hint">Pick your repository under Development in the form before you start.</p>
+        <p v-if="path === 'build'" class="hint">Pick your repository under Developer settings in the form before you start.</p>
         <figure v-if="path === 'assistant'" class="example card" data-guide-example-result>
           <figcaption><strong>What you get back</strong> <span class="pill muted-pill">example</span></figcaption>
           <div class="example-scroll" tabindex="0" role="region" aria-label="Example result: one row of the comparison">

@@ -17,6 +17,7 @@ import { autoDeleteForm, autoDeletePayload } from '../lib/expiry.js'
 import McpSection from './McpSection.vue'
 import GlossaryTerm from './GlossaryTerm.vue'
 import { errorField } from '../lib/error-field.js'
+import { developerNote } from '../lib/developer-note.js'
 import DeveloperSettings from './DeveloperSettings.vue'
 import RepoPicker from './RepoPicker.vue'
 import GitPatPicker from './GitPatPicker.vue'
@@ -40,6 +41,7 @@ const props = defineProps({ entry: { type: Object, default: () => ({}) }, embedd
 const ids = useId()
 const repos = ref([])
 const developer = ref(null)
+const connected = ref(false)
 const credentialStatus = ref({})
 // Stored provider logins per agent, shown in the card from the first one.
 const providerAccounts = ref({})
@@ -148,7 +150,13 @@ function undoExample() { form.value.prompt = replaced.value; replaced.value = ''
 // What the page is about to do, next to the button that does it: on a phone all of it is below the
 // screen. Each part leads to where it is changed.
 const whenSummary = computed(() => needsSchedule.value ? scheduleWords(form.value.schedule) || 'No time chosen' : onItsOwn.value ? 'Now, on its own' : 'Now')
-const rulesSummary = computed(() => { const n = tickedRules.value.length; return !n ? 'No rules' : needsSchedule.value ? `${n} thing${n === 1 ? '' : 's'} not allowed` : `Asks before ${n} thing${n === 1 ? '' : 's'}` })
+// Two different things in one line: what the hub enforces for a tool, and what the agent is only asked to
+// do. "Asks before 4 things" beside a ticked Auto approve read as a promise the hub does not keep (#857).
+const rulesSummary = computed(() => {
+  const n = tickedRules.value.length
+  const tools = form.value.autoApprove ? 'Auto approve' : needsPrompt.value ? 'Only allowed tools' : 'Asks for every new tool'
+  return `${tools} · ${n || 'no'} ${needsSchedule.value ? 'do-not' : 'ask-first'} rule${n === 1 ? '' : 's'}`
+})
 const agentSummary = computed(() => `${agentChoices.value.find(o => o.value === form.value.agent)?.label || form.value.agent}, ${form.value.authMode === 'CustomEndpoint' ? 'own endpoint' : authLabel(form.value.authMode).replace('Subscription', 'subscription')}`)
 const page = ref(null)
 // Several selectors are tried in turn: one list would find whichever stands first on the page.
@@ -377,7 +385,7 @@ async function submit() {
             <p v-if="replaced" class="undo" role="status" data-example-undo>The example replaced your text. <button type="button" @click="undoExample">Undo</button></p>
             <textarea id="new-task-text" ref="taskBox" v-model="form.prompt" class="task" data-new-task @input="replaced = ''"
               :placeholder="needsPrompt ? 'What should the agent do?' : 'What should the agent do? Leave it empty to start and write in the chat.'"></textarea>
-            <small v-if="wantsRepository" class="hint below" role="status" data-example-repository>This example works in a repository. <button type="button" @click="jump('[data-new-repositories] input')">Choose one under Development</button></small>
+            <small v-if="wantsRepository" class="hint below" role="status" data-example-repository>This example works in a repository. <button type="button" @click="jump('[data-new-repositories] input')">Choose one under Developer settings</button></small>
             <SystemPromptField v-model="form.systemPrompt" :added="rulesText" class="standing" />
             <small v-if="!browserReady" class="hint below" data-no-browser>The browser is switched off on this hub. The agent cannot click, type or sign in on web pages.</small>
           </div>
@@ -447,31 +455,26 @@ async function submit() {
       </div>
       <McpSection :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
         v-model:name="ephemeralName" v-model:save-to-library="ephemeralSaveToLibrary" v-model:json="form.mcpConfigJson" />
-      <section class="development" aria-labelledby="new-development" data-new-development>
-        <h2 id="new-development">Development</h2>
-        <p class="lead">For work in a repository. Leave it as it is for everything else.</p>
-        <div class="git">
-          <div data-new-repositories>
-            <h3>Repositories</h3>
-            <RepoPicker v-model="repos" />
-          </div>
-          <div>
-            <h3>Git access</h3>
-            <p class="hint git-access" data-git-access>{{ gitAccess }}</p>
-        <GitPatPicker v-model="selectedGitPats" :options="gitPats" />
-            <!-- A second tab: in this one the half-written task would be gone. rel="opener" because API-key
-                 mode keeps its key in sessionStorage, which a tab without an opener does not get; the page is our own. -->
-            <a class="to-connections" :href="settingsPath('connections')" target="_blank" rel="opener" data-open-connections>Connect Git accounts and servers<span aria-hidden="true"> ↗</span><span class="sr"> (Settings, opens in a new tab)</span></a>
-            <CommitTrailer v-model="form.commitTrailer" />
-          </div>
-        </div>
-      <DeveloperSettings ref="developer" :note="needsPrompt ? 'Secrets, allowed tools and commands' : 'Secrets for this session'">
+      <DeveloperSettings ref="developer" class="development" :connected="connected" :note="developerNote({ repos, secrets: chosen, unattended: needsPrompt })">
         <div class="card sect" data-new-secrets>
         <InlineSecret v-if="secretsLoaded" v-model:open="secretOpen"
           :project="selectedProject" :chosen="chosen" :disabled="busy" @created="secretCreated" />
         <SecretGrantsPicker v-model="selectedGrants" v-model:selected="selectedSecrets" :selectable="secrets.map(s => s.id)"
           :in-project="!!selectedProject" :options="storedSecrets" />
         <SecretConflictNote :secrets="chosen" />
+        </div>
+        <div class="card sect" data-new-repositories>
+          <h3>Repositories</h3>
+          <RepoPicker v-model="repos" @connected="connected = $event" />
+        </div>
+        <div class="card sect" data-new-git>
+          <h3>Git access</h3>
+          <p class="hint git-access" data-git-access>{{ gitAccess }}</p>
+          <GitPatPicker v-model="selectedGitPats" :options="gitPats" />
+          <!-- A second tab, so the half-written task stays in view. rel="opener" because API-key
+               mode keeps its key in sessionStorage, which a tab without an opener does not get; the page is our own. -->
+          <a class="to-connections" :href="settingsPath('connections')" target="_blank" rel="opener" data-open-connections>Connect Git accounts and servers<span aria-hidden="true"> ↗</span><span class="sr"> (Settings, opens in a new tab)</span></a>
+          <CommitTrailer v-model="form.commitTrailer" />
         </div>
         <div v-if="needsPrompt" class="card sect">
           <div>
@@ -494,7 +497,6 @@ async function submit() {
           </div>
         </div>
       </DeveloperSettings>
-      </section>
           <details class="more" data-new-more :open="moreOpen" @toggle="moreOpen = $event.target.open">
             <summary>More options</summary>
             <div class="more-body">
@@ -575,12 +577,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .names { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 0 20px; margin-top: 18px; }
 .names label { color: var(--strong); font: 600 16px/1.4 var(--ui); }
 .names :is(input, select) { min-height: 44px; font-size: 16px; }
-.development { margin-top: 30px; padding-top: 14px; border-top: 1px solid var(--border); }
-.new-task .development > h2 { font-size: 22px; line-height: 1.4; }
-.lead { margin: 4px 0 18px; color: var(--muted); }
-.git { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 24px 40px; margin-bottom: 20px; }
-.git > div { min-width: 0; }
-.git h3 { margin: 0 0 10px; font: 600 16px/1.4 var(--ui); letter-spacing: 0; }
+.development { margin-top: 24px; }
 /* Relative for the hidden words in it: without it they hang from the page and make it scroll as a whole. */
 .to-connections { position: relative; display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 8px; color: var(--accent); font-weight: 600; white-space: pre-wrap; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
