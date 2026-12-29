@@ -46,12 +46,15 @@ async function read(file) {
 async function backToList() {
   reading.value = false
   await nextTick()
-  rail.value?.querySelector('.file-select.active')?.focus()
+  // The agent can present a file the search does not match: its row is not there to take the focus.
+  ;(rail.value?.querySelector('.file-select.active') || search.value)?.focus()
 }
 
 const selected = computed(() => props.files.find(file => file.id === props.selectedId) || null)
 // Deleted, dismissed or another session: the next file selected for the wide layout must not open here.
 watch(selected, file => { if (!file) reading.value = false })
+// Side by side the open file stays while the list is searched, and then looks like a hit.
+const outsideSearch = computed(() => Boolean(selected.value && words.value.length && !shown.value.includes(selected.value)))
 
 // Uploading is the same reserve/upload/complete flow the chat pane uses; the difference
 // is that nothing is attached to a turn afterwards — the file simply joins the session.
@@ -167,7 +170,7 @@ async function confirmDelete(file) {
   }
 }
 
-watch(() => props.sessionId, () => { confirmingId.value = null; deleteError.value = '' })
+watch(() => props.sessionId, () => { confirmingId.value = null; deleteError.value = ''; downloadError.value = '' })
 
 const downloading = ref(new Set())
 const downloadError = ref('')
@@ -197,10 +200,15 @@ async function download(file) {
 
 <template>
   <section class="files-pane" data-files-pane
-    :class="{ dropping: dragging && canUpload, reading }"
+    :class="{ dropping: dragging && canUpload, reading, noticed: downloadError }"
     @dragover.prevent="dragging = canUpload"
     @dragleave="dragging = false"
     @drop.prevent="drop">
+    <!-- Above both halves: in a narrow pane only one of them shows, and a download starts in either. -->
+    <p v-if="downloadError" class="download-error" role="alert" data-files-download-error>
+      <span>{{ downloadError }}</span>
+      <button type="button" aria-label="Close" data-files-download-error-close @click="downloadError = ''">×</button>
+    </p>
     <aside ref="rail" class="file-rail">
       <header>
         <strong role="status" data-files-count>{{ count }}</strong>
@@ -258,12 +266,13 @@ async function download(file) {
     <div class="file-main">
       <header class="file-toolbar">
         <button ref="backButton" type="button" class="to-list" aria-label="All files" data-files-back @click="backToList"><span aria-hidden="true">‹</span></button>
-        <span class="toolbar-title">{{ selected?.name || 'Preview' }}</span>
-        <span v-if="downloadError" class="download-error" role="alert" data-files-download-error>{{ downloadError }}</span>
+        <span class="toolbar-title" :title="selected?.name">{{ selected?.name || 'Preview' }}</span>
+        <small v-if="outsideSearch" class="outside" data-files-outside>Outside search results</small>
         <span class="toolbar-actions">
           <button v-if="selected && selected.state !== 'Expired'" type="button" data-files-download
             :disabled="downloading.has(selected.id)" @click="download(selected)">
-            {{ downloading.has(selected.id) ? 'Downloading…' : 'Download' }}</button>
+            <!-- Both words hold their place, or the row would move under the finger. -->
+            <span :class="{ off: downloading.has(selected.id) }">Download</span><span :class="{ off: !downloading.has(selected.id) }">Downloading…</span></button>
           <button v-if="presented && canWrite" type="button" data-files-dismiss @click="$emit('dismiss')">Dismiss for everyone</button>
         </span>
       </header>
@@ -275,11 +284,13 @@ async function download(file) {
 <style scoped>
 .files-pane { display: grid; grid-template-columns: minmax(150px, 40%) minmax(0, 1fr); gap: 10px; box-sizing: border-box; padding: 10px; height: 100%; min-height: 0; color: var(--pane-text); background: var(--panel-2); }
 .files-pane.dropping { outline: 2px dashed var(--accent); outline-offset: -6px; }
+.files-pane.noticed { grid-template-rows: auto minmax(0, 1fr); }
 .file-input { display: none; }
 .upload-btn { margin-left: auto; min-height: 40px; padding: 0 10px; border: 0; border-radius: 10px; background: none; color: var(--accent); font-size: 15px; font-weight: 600; }
 .upload-btn:hover { background: var(--soft); }
 .uploads { padding: 8px 10px; border-bottom: 1px solid var(--pane-line); }
-.clear-done { margin-top: 6px; padding: 2px 8px; border: none; background: none; color: var(--pane-muted); font-size: 11px; }
+.uploads :deep(button) { min-width: 28px; min-height: 28px; }
+.clear-done { min-height: 24px; margin-top: 6px; padding: 2px 8px; border: none; background: none; color: var(--pane-muted); font-size: 11px; }
 .clear-done:hover { color: var(--accent); }
 .file-rail { min-width: 0; overflow-y: auto; }
 
@@ -295,6 +306,7 @@ async function download(file) {
 .file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin-bottom: 2px; border-radius: 10px; color: var(--pane-text); }
 .file-row:hover { background: var(--pane-hover); }
 .file-select { min-width: 0; display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; align-items: center; min-height: 46px; padding: 6px 10px; border: 0; border-radius: 0; color: inherit; background: transparent; text-align: left; }
+.file-download, .file-delete { min-width: 28px; min-height: 28px; }
 .file-download { margin-right: 6px; padding: 4px 8px; border: 1px solid transparent; border-radius: 6px; color: var(--pane-muted); background: transparent; font-size: 12px; }
 .file-download:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .file-download:disabled { opacity: .45; }
@@ -307,7 +319,7 @@ async function download(file) {
 .delete-confirm strong { color: var(--pane-strong); overflow-wrap: anywhere; }
 .delete-error { color: var(--danger) !important; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
-.confirm-actions button { padding: 3px 10px; border-radius: 6px; font-size: 11px; }
+.confirm-actions button { min-height: 28px; padding: 3px 10px; border-radius: 6px; font-size: 11px; }
 .confirm-actions .ghost { border: 1px solid var(--pane-line); color: var(--pane-text); background: none; }
 .confirm-actions .danger { border: 1px solid var(--danger); color: var(--on-danger); background: var(--danger); }
 .confirm-actions .danger:disabled { opacity: .6; }
@@ -318,22 +330,35 @@ async function download(file) {
 .file-name small { color: var(--pane-muted); font-size: 12px; }
 .empty { padding: 10px; color: var(--pane-muted); font-size: 14px; line-height: 1.5; }
 .file-main { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); overflow: hidden; border-radius: 12px; background: var(--pane-bg); }
-.file-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 56px; box-sizing: border-box; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--pane-line); color: var(--pane-text); font-size: 15px; font-weight: 600; }
-.toolbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.download-error { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--danger); }
-.toolbar-actions { flex: none; display: flex; align-items: center; gap: 5px; }
+/* The name keeps room for itself; what does not fit beside it goes to a second row. */
+.file-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 56px; box-sizing: border-box; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--pane-line); color: var(--pane-text); font-size: 15px; font-weight: 600; }
+.toolbar-title { flex: 1 1 100px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.download-error { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 4px 4px 4px 12px; border-radius: 10px; background: var(--danger-surface); color: var(--danger); font-size: 14px; overflow-wrap: anywhere; }
+.download-error button { flex: none; min-width: 32px; min-height: 32px; padding: 0; border: 0; background: none; color: inherit; font-size: 20px; line-height: 1; }
+.outside { flex: none; color: var(--pane-muted); font-size: 12px; font-weight: 400; }
+.toolbar-actions { flex: none; display: flex; align-items: center; gap: 5px; margin-left: auto; }
 .file-toolbar button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; color: var(--pane-text); background: none; font-size: 15px; font-weight: 600; }
 .file-toolbar button:hover { background: var(--soft); }
 .file-toolbar button[data-files-download] { color: var(--on-accent); background: var(--accent); }
+.file-toolbar button[data-files-download] { display: grid; align-items: center; justify-items: center; }
+.file-toolbar button[data-files-download] span { grid-area: 1 / 1; }
+.file-toolbar button[data-files-download] .off { visibility: hidden; }
 .file-toolbar .to-list { display: none; }
 /* By the pane's width, not the window's: beside the chat the pane can be this narrow too. */
 @container (max-width: 520px) {
   .files-pane { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .files-pane.noticed { grid-template-rows: auto minmax(0, 1fr); }
   .files-pane:not(.reading) .file-main, .files-pane.reading .file-rail { display: none; }
-  .file-toolbar { justify-content: flex-start; padding-left: 4px; }
+  .file-toolbar { padding-left: 4px; }
+  .file-toolbar .toolbar-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+  .outside { display: none; }
   .file-toolbar .to-list { display: block; flex: none; width: 44px; min-height: 44px; padding: 0; font-size: 26px; line-height: 1; }
-  .toolbar-actions { margin-left: auto; }
   .file-download, .file-delete { width: 44px; min-height: 44px; margin: 0; padding: 0; font-size: 16px; }
   .file-name strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+}
+/* One size for everything a finger presses here, the upload rows (ChatAttachments) included. */
+@media (pointer: coarse), (max-width: 760px) {
+  .files-pane button, .uploads :deep(button) { min-width: 44px; min-height: 44px; }
+  .file-toolbar button, .confirm-actions button, .clear-done { font-size: 14px; }
 }
 </style>

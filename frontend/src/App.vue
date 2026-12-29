@@ -458,7 +458,7 @@ onBeforeUnmount(() => {
            belongs to it is in its menu (#783). -->
       <div class="side-account" data-side-account>
         <AccountMenu @profile="openSettings('profile')" />
-        <button type="button" class="icon-btn settings-btn" :class="{ on: page === 'settings' }" title="Settings" aria-label="Settings" data-open-settings @click="openSettings()"><NavIcon name="settings" /></button>
+        <button type="button" class="icon-btn settings-btn" :class="{ on: page === 'settings' }" title="Settings" aria-label="Settings" data-open-settings @click="openSettings('connections')"><NavIcon name="settings" /></button>
       </div>
       <div class="side-resize" role="separator" tabindex="0" data-sidebar-resize aria-label="Sidebar width" aria-orientation="vertical" aria-controls="app-sidebar"
         :aria-valuemin="SIDEBAR_MIN" :aria-valuemax="SIDEBAR_MAX" :aria-valuenow="sidebarWidth" title="Drag to resize · double-click to reset"
@@ -474,7 +474,7 @@ onBeforeUnmount(() => {
       <button v-for="item in NAV" :key="item.key" type="button" class="icon-btn rail-item" :class="{ on: navOn(item.key) }" :title="item.label" :aria-current="navOn(item.key) ? 'page' : null"
         :aria-label="item.key === 'inbox' && inboxCount ? `${item.label}, ${inboxCount} question(s) for you` : item.label" @click="navigate(item.key)"><NavIcon :name="item.key" /><span v-if="item.key === 'inbox' && inboxCount" class="wait-badge rail-badge" aria-hidden="true">{{ inboxCount }}</span></button>
       <span class="spacer"></span>
-      <button type="button" class="icon-btn" :class="{ on: page === 'settings' }" title="Settings" aria-label="Settings" @click="openSettings()"><NavIcon name="settings" /></button>
+      <button type="button" class="icon-btn" :class="{ on: page === 'settings' }" title="Settings" aria-label="Settings" @click="openSettings('connections')"><NavIcon name="settings" /></button>
       <AccountMenu compact @profile="openSettings('profile')" />
     </nav>
     <!-- On a phone the sidebar is a drawer over the page on every page (council S7); stacked above

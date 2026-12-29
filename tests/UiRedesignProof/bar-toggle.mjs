@@ -53,7 +53,7 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [320, 'light'], [32
     const file = await wide('.file-main')
     check(file.left <= 10 && file.right <= 10 && !await page.locator('.file-rail').isVisible(), `${tag}: an open file has the whole width ${JSON.stringify(file)}`)
     check(await page.evaluate(() => document.activeElement?.hasAttribute('data-files-back')), `${tag}: the focus is on the way back`)
-    const cut = await page.evaluate(() => [...document.querySelectorAll('.file-toolbar button')].filter(b => b.getBoundingClientRect().right > innerWidth || b.getBoundingClientRect().height < 40).length)
+    const cut = await page.evaluate(() => [...document.querySelectorAll('.file-toolbar button')].filter(b => b.getBoundingClientRect().right > innerWidth || b.getBoundingClientRect().height < 44).length)
     check(!cut, `${tag}: the file's buttons fit`)
     await shot('file')
     await page.locator('[data-files-back]').tap()

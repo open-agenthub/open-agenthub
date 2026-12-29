@@ -71,6 +71,19 @@ describe('FilesPane', () => {
       expect(document.activeElement).toBe(wrapper.get('[data-files-search]').element)
       wrapper.unmount()
     })
+    it('keeps the search when the agent presents a file it does not match, and Back lands on it', async () => {
+      const wrapper = pane()
+      await wrapper.get('[data-files-search]').setValue('report')
+      expect(wrapper.get('[data-files-outside]').text()).toBe('Outside search results')
+      await wrapper.setProps({ presented: true })
+      await wrapper.get('[data-files-back]').trigger('click')
+      await flushPromises()
+      expect(names(wrapper)).toEqual(['f0', 'f1'])
+      expect(document.activeElement).toBe(wrapper.get('[data-files-search]').element)
+      await wrapper.setProps({ selectedId: 'f0' })
+      expect(wrapper.find('[data-files-outside]').exists()).toBe(false)
+      wrapper.unmount()
+    })
     it('takes Escape only while there is something to clear', async () => {
       const wrapper = pane(), outside = vi.fn()
       document.body.addEventListener('keydown', outside)
@@ -261,6 +274,23 @@ describe('FilesPane', () => {
       await wrapper.get('[data-files-download]').trigger('click')
       await flushPromises()
       expect(saved).toHaveLength(1)
+      expect(wrapper.find('[data-files-download-error]').exists()).toBe(false)
+    })
+
+    // In a narrow pane the preview is hidden while the list shows, and its bar held the only alert.
+    it('says so outside the list and the preview, until it is closed or another session opens', async () => {
+      mocks.content.mockRejectedValue(new Error('403'))
+      const wrapper = mountPane({ selectedId: 'pdf' })
+      await wrapper.get('[data-file-download="img"]').trigger('click')
+      await flushPromises()
+      const alert = wrapper.get('[data-files-download-error]')
+      expect(alert.text()).toContain('shot.png could not be downloaded.')
+      expect(alert.element.closest('.file-main, .file-rail')).toBeNull()
+      await wrapper.get('[data-files-download-error-close]').trigger('click')
+      expect(wrapper.find('[data-files-download-error]').exists()).toBe(false)
+      await wrapper.get('[data-file-download="img"]').trigger('click')
+      await flushPromises()
+      await wrapper.setProps({ sessionId: 's2' })
       expect(wrapper.find('[data-files-download-error]').exists()).toBe(false)
     })
 

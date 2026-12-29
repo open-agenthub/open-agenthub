@@ -1206,7 +1206,7 @@ function interruptWorkspaceAgent() {
       <template v-if="capabilities.canManage">
         <button v-if="canPause(session)" class="bar-btn icon-btn wide-only" aria-label="Pause" title="Pause" @click="$emit('pause', session.id)"><NavIcon name="pause" /></button>
         <button v-if="session.canResume" class="bar-btn icon-btn wide-only" aria-label="Resume" title="Resume" @click="$emit('resume', session.id)"><NavIcon name="play" /></button>
-        <button class="bar-btn icon-btn wide-only" aria-label="Share" title="Share" :aria-expanded="shareOpen ? 'true' : 'false'" data-share-toggle
+        <button class="bar-btn icon-btn wide-only" aria-label="Share session" title="Share session" :aria-expanded="shareOpen ? 'true' : 'false'" data-share-toggle
           @click="shareOpen = !shareOpen; localOpen = false"><NavIcon name="share" /></button>
       </template>
       <SessionMenu v-if="problemCount" ref="problemsMenu" class="problems" placement="up" data-session-problems @open-change="open => open || secretNote?.disarm()"

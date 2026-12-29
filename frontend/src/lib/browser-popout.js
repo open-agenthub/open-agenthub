@@ -11,7 +11,6 @@ export function openBrowserPopout(state, restored, position) {
   const receive = event => {
     if (event.origin !== location.origin || event.source !== child) return
     if (event.data?.type === 'browser-popout-ready') update()
-    if (event.data?.type === 'browser-popout-return') close()
   }
   const close = (asked = true) => {
     if (finished) return
