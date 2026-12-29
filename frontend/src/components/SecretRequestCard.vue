@@ -37,7 +37,7 @@ const busy = ref('')
 const news = ref('')
 // What the last answer gave, or why a request went away while someone was typing.
 const outcome = ref(null)
-// Told by `outcome` already.
+// Said in the outcome already, so not once more as a notice. The record has them all the same.
 const told = ref(new Set())
 // Answered from here, so that their leaving the list is not taken for someone else's doing.
 const answered = new Set()
@@ -67,7 +67,7 @@ const loadSeen = () => { seenUntil.value = readSeen()[props.session.id] || Date.
 const at = row => Date.parse(row.resolvedAt) || 0
 const isMine = row => row.answeredBy === auth.user
 const notices = computed(() => past.value.filter(r => r.answeredBy && !isMine(r) && at(r) > seenUntil.value && !told.value.has(r.id)).slice(0, 3))
-const earlier = computed(() => past.value.filter(r => !notices.value.includes(r) && !told.value.has(r.id)).slice(0, 20))
+const earlier = computed(() => past.value.filter(r => !notices.value.includes(r) && r.id !== outcome.value?.id).slice(0, 20))
 watch(() => past.value.length, count => emit('past', count))
 // Opened from the session's menu, the only way to the record once nothing else is shown here.
 const recordShown = ref(false)
@@ -188,7 +188,7 @@ async function provide(request, existing) {
     })
     forget(request.id)
     if (sessionId !== props.session.id) return
-    outcome.value = grant
+    outcome.value = { ...grant, id: request.id }
     news.value = `The secret ${grant.name} is stored`
     await finish(request.id, focused)
   } catch (e) {

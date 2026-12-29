@@ -209,6 +209,33 @@ describe('answering in the session (#827)', () => {
     wrapper.unmount()
   })
 
+  it('says that the stored secret has its new value when the hub refuses the grant after that', async () => {
+    const wrapper = await card()
+    fails(400, { error: 'Two secrets would both be SENTRY_DSN.', cleanup: 'done', replaced: true })
+    await send(wrapper)
+    expect(wrapper.get('[data-secret-request-error]').text()).toBe('Two secrets would both be SENTRY_DSN. The stored secret may have its new value already, also in other sessions that use it. Your entry is still here.')
+    wrapper.unmount()
+  })
+
+  it('has a closed request in the record as soon as its message is dismissed', async () => {
+    const wrapper = await card()
+    fails(409, { error: 'request_closed', status: 'provided', answeredBy: 'bob' })
+    mocks.api.secretRequestHistory.mockResolvedValue([{ ...request, status: 'provided', answeredBy: 'bob', resolvedAt: new Date().toISOString() }])
+    await send(wrapper)
+    await wrapper.vm.refresh()
+    await flushPromises()
+    expect(wrapper.get('[data-secret-outcome]').text()).toContain('bob entered the secret SENTRY_DSN')
+    // Said once: neither as a notice nor in the record next to it.
+    expect(wrapper.find('[data-secret-notice]').exists()).toBe(false)
+    expect(wrapper.find('[data-secret-earlier]').exists()).toBe(false)
+    await wrapper.get('[data-secret-outcome-close]').trigger('click')
+    expect(wrapper.find('[data-secret-notice]').exists()).toBe(false)
+    expect(wrapper.emitted('past').at(-1)).toEqual([1])
+    await wrapper.vm.showRecord()
+    expect(wrapper.findAll('[data-secret-earlier] li').map(e => e.text().split(' ·')[0])).toEqual(['SENTRY_DSN: entered by bob'])
+    wrapper.unmount()
+  })
+
   it('is unsure about an entry whose connection broke, once the request is closed', async () => {
     vi.useFakeTimers()
     const wrapper = await card()

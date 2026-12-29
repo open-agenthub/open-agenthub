@@ -49,9 +49,12 @@ export function entryFate({ cleanup, replaced, sent } = {}) {
 export function deliveryError(error) {
   const conflict = requestConflict(error)
   if (conflict) return error.body.error === 'request_closed' ? `${conflict} ${entryFate(error.body)}` : conflict
-  if (error?.body?.error !== 'secret_not_delivered') return ''
-  const { cleanup, replaced } = error.body
-  return `The hub could not deliver it.${replaced || cleanup === 'pending' ? ` ${entryFate({ cleanup: cleanup === 'pending' ? cleanup : '', replaced })}` : ''} Try again${cleanup === 'pending' ? ' in a few minutes' : ''}.`
+  const { error: reason, cleanup, replaced } = error?.body || {}
+  const left = replaced || cleanup === 'pending' ? ` ${entryFate({ cleanup: cleanup === 'pending' ? cleanup : '', replaced })}` : ''
+  // Refused after the value was stored: the hub's own reason, and what is left.
+  if (error?.status === 400 && left) return `${reason}${left}`
+  if (reason !== 'secret_not_delivered') return ''
+  return `The hub could not deliver it.${left} Try again${cleanup === 'pending' ? ' in a few minutes' : ''}.`
 }
 
 export function deliveryLabel(delivery) {

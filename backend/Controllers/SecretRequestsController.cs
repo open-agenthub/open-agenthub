@@ -120,7 +120,7 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
             SecretRequestAnswers.Result.Provided => Ok(outcome.Grant),
             SecretRequestAnswers.Result.NotFound => NotFound(),
             // The conflict's own sentence names secret ids and other sessions of the owner.
-            SecretRequestAnswers.Result.Refused => BadRequest(outcome.Error is SessionSecretConflictException && !byOwner
+            SecretRequestAnswers.Result.Refused => Refused(outcome, outcome.Error is SessionSecretConflictException && !byOwner
                 ? $"The session cannot receive another secret as {request.Name}. Its owner can sort this out." : outcome.Error!.Message),
             // Said apart from other errors: what the person typed may have been stored or delivered.
             SecretRequestAnswers.Result.Failed => StatusCode(StatusCodes.Status503ServiceUnavailable,
@@ -128,6 +128,11 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
             _ => await NotOpenAsync(id, ct, outcome)
         };
     }
+
+    // The session can change between the check and the grant; the stored secret has its new value then.
+    private BadRequestObjectResult Refused(SecretRequestAnswers.Outcome outcome, string reason) =>
+        outcome.Replaced || outcome.Cleanup == SecretRequestAnswers.Cleanup.Pending
+            ? BadRequest(new { error = reason, replaced = outcome.Replaced, cleanup = Text(outcome.Cleanup) }) : BadRequest(reason);
 
     private static string Text(SecretRequestAnswers.Cleanup cleanup) => cleanup.ToString().ToLowerInvariant();
 
