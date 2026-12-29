@@ -26,6 +26,7 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
     public sealed record Outcome(Result Result, SessionSecretGrant? Grant = null, Exception? Error = null, bool Replaced = false,
         Cleanup Cleanup = Cleanup.None);
 
+    /// <summary>Claims the request, stores and grants the answer, and takes everything back if it does not stand.</summary>
     /// <param name="existingId">A stored secret of the owner; null stores <paramref name="secret"/> as a new one.</param>
     public async Task<Outcome> ProvideAsync(SecretRequest request, string principal, string? existingId, UpsertSessionSecretRequest? secret,
         CancellationToken ct)
@@ -62,7 +63,8 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
                 }
                 grant = await sessions.GrantSessionSecretAsync(request.Owner, request.SessionId, id, limit.Token);
             }
-            catch (Exception e)
+            // Whatever went wrong, the answer is taken back. Without memory for that, the sweep does it.
+            catch (Exception e) when (e is not OutOfMemoryException)
             {
                 var cleanup = await TakeBackAsync(request, claim, id, undo);
                 // The type only: an API server's message can repeat what it was sent.
@@ -117,7 +119,7 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
             await sessions.ClearQuestionAsync(request.Owner, request.SessionId, limit.Token);
             return undo.Grant || undo.Delete ? Cleanup.Done : Cleanup.None;
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
             // The type only: an API server's message can repeat what it was sent.
             log?.LogWarning("An answer to a secret request of session {Id} could not be taken back yet ({Error}); it is tried again",
