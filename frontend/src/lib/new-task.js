@@ -1,46 +1,34 @@
-// The New task page (#783): kinds of work with examples, "ask me before" sentences, repeat presets.
-// A kind only picks the examples and what is offered next to them; it is not stored.
-export const KINDS = [
-  { key: 'browser', name: 'Browser work', info: 'Click, type, download' },
-  { key: 'code', name: 'Code', info: 'Work in a repository' },
-  { key: 'research', name: 'Research', info: 'Find, compare, write up' }
+// The New task page (#783): examples, "ask me before" sentences, repeat presets.
+
+// The page shows the first few that can work and folds the rest, so the order matters. `browser` needs
+// clicking or signing in, which a routine cannot do; `code` needs a repository, which is chosen further down.
+// [Brackets] mark what the person fills in; the form refuses to schedule a task that still has any.
+export const EXAMPLES = [
+  { label: 'Collect invoices from a portal', browser: true, text: 'Open [supplier portal] and download all invoices from last month. Rename them by date and invoice number, then list the amounts in a spreadsheet.' },
+  { label: 'Compare suppliers', text: 'Find six suppliers for [product] in [country] and compare minimum order, price and delivery time.' },
+  { label: 'Summarise long documents', text: 'Read [documents or links] and write one page with the decisions that affect us.' },
+  { label: 'Fix a failing test', code: true, text: 'The test [name] fails about one run in five. Find the cause, fix it and run the suite ten times.' },
+  { label: 'Compare prices across shops', text: 'Look up [products] in [shops] and put the prices side by side in a table.' },
+  { label: 'Move entries from a list into a web form', browser: true, text: 'Take every row of [list] and enter it in [web form]. Stop if a field is unclear.' },
+  { label: 'Watch a page and report changes', text: 'Open [page] and write down what it lists now, so that a later look shows what is new.' },
+  { label: 'Collect trade fair dates', text: 'List the trade fairs for [industry] next year with date, city and stand prices.' },
+  { label: 'Check a claim', text: 'Check whether the figures in [article] hold up. Link the original sources.' },
+  { label: 'Update dependencies', code: true, text: 'Update all minor versions, run the tests and prepare a pull request.' },
+  { label: 'Review a pull request', code: true, text: 'Review the pull request [link] for bugs and missing tests. Report what you find and change nothing.' },
+  { label: 'Write missing docs', code: true, text: 'Document every public endpoint that has no description yet.' }
 ]
 
-// [Brackets] mark what the person fills in; the form refuses to schedule a task that still has any.
-export const EXAMPLES = {
-  browser: [
-    ['Collect invoices from a portal', 'Open [supplier portal] and download all invoices from last month. Rename them by date and invoice number, then list the amounts in a spreadsheet.'],
-    ['Compare prices across shops', 'Look up [products] in [shops] and put the prices side by side in a table.'],
-    ['Move entries from a list into a web form', 'Take every row of [list] and enter it in [web form]. Stop if a field is unclear.'],
-    ['Watch a page and report changes', 'Open [page] and write down what it lists now, so that a later look shows what is new.']
-  ],
-  code: [
-    ['Fix a failing test', 'The test [name] fails about one run in five. Find the cause, fix it and run the suite ten times.'],
-    ['Update dependencies', 'Update all minor versions, run the tests and prepare a pull request.'],
-    ['Review a pull request', 'Review the pull request [link] for bugs and missing tests. Report what you find and change nothing.'],
-    ['Write missing docs', 'Document every public endpoint that has no description yet.']
-  ],
-  research: [
-    ['Compare suppliers', 'Find six suppliers for [product] in [country] and compare minimum order, price and delivery time.'],
-    ['Summarise long documents', 'Read [documents or links] and write one page with the decisions that affect us.'],
-    ['Collect trade fair dates', 'List the trade fairs for [industry] next year with date, city and stand prices.'],
-    ['Check a claim', 'Check whether the figures in [article] hold up. Link the original sources.']
-  ]
-}
-
-export function rulesFor(kind) {
-  return [
-    kind === 'code' ? { key: 'push', label: 'pushes to a repository', act: 'push to a repository' }
-      : { key: 'send', label: 'sends or submits something', act: 'send or submit anything' },
-    { key: 'spend', label: 'spends money', act: 'spend money' },
-    { key: 'delete', label: 'deletes something', act: 'delete anything' }
-  ]
-}
+export const RULES = [
+  { key: 'send', label: 'sends or submits something', act: 'send or submit anything' },
+  { key: 'push', label: 'pushes to a repository', act: 'push to a repository' },
+  { key: 'spend', label: 'spends money', act: 'spend money' },
+  { key: 'delete', label: 'deletes something', act: 'delete anything' }
+]
 
 // Plain sentences for the agent, no lock: no policy in the hub knows what buying is. A scheduled run
 // has nobody to ask, so there the sentence says to leave it and report it.
-export function rulesPrompt(kind, ticked, scheduled) {
-  const acts = rulesFor(kind).filter(rule => ticked.includes(rule.key)).map(rule => rule.act)
+export function rulesPrompt(ticked, scheduled) {
+  const acts = RULES.filter(rule => ticked.includes(rule.key)).map(rule => rule.act)
   if (!acts.length) return ''
   const list = acts.length === 1 ? acts[0] : `${acts.slice(0, -1).join(', ')} or ${acts.at(-1)}`
   return scheduled
@@ -58,8 +46,8 @@ const ASKS = {
   delete: /\b(delete|remove|erase|lösche\w*|entferne\w*)(?![\wäöüß])/gi
 }
 const NEGATED = /\b(?:not|never|don['’]t|without|no|nicht|nie|kein\w*)\s+(?:\S+\s+){0,2}$/i
-export function ruleConflicts(task, kind, ticked) {
-  return rulesFor(kind).filter(rule => ticked.includes(rule.key)).flatMap(rule => {
+export function ruleConflicts(task, ticked) {
+  return RULES.filter(rule => ticked.includes(rule.key)).flatMap(rule => {
     const found = [...String(task || '').matchAll(ASKS[rule.key])].find(match => !NEGATED.test(task.slice(0, match.index)))
     return found ? [{ key: rule.key, word: found[0], act: rule.act }] : []
   })

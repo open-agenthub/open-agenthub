@@ -108,6 +108,8 @@ onBeforeUnmount(() => clearTimeout(timer))
 .ghost:disabled { opacity: .5; }
 .options { display: flex; flex-wrap: wrap; gap: 4px; max-height: 132px; overflow-y: auto; margin: 6px 0 0; padding: 0; list-style: none; }
 .option { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; max-width: 100%; padding: 4px 8px; border: 1px solid var(--border-2); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 12px; text-align: left; }
+/* In a list 44 px high (touch) the text would otherwise hang at the top edge. */
+.option { align-content: center; }
 .option.on { border-color: var(--strong); }
 .option .mono { overflow-wrap: anywhere; }
 .tag { color: var(--ok); font-size: 11px; }
