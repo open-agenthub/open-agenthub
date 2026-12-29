@@ -22,7 +22,7 @@ public class SecretRequestDeliveryTests
             return new SecretRequestAnswers(Requests, Rig.Service, records).ProvideAsync(Request, "owner", SecretId,
                 new UpsertSessionSecretRequest(name, Delivery, value, null, SecretId), CancellationToken.None);
         }
-        public Dictionary<string, string> Copy => Delivery == "file" ? Rig.FileCopy : Rig.EnvCopy;
+        public Dictionary<string, string> Copy => Rig.Copy(Delivery);
         public IEnumerable<string> Offered => Rig.CopyWrites.SelectMany(w => w.Data.Values);
         public ValueTask DisposeAsync() => Rig.DisposeAsync();
     }
@@ -118,5 +118,68 @@ public class SecretRequestDeliveryTests
 
         Assert.Equal((SecretRequestAnswers.Result.Provided, false), (outcome.Result, outcome.Replaced));
         Assert.Equal(Before, c.Copy["THE_SECRET"]);
+    }
+
+    // What the session holds after a restart is what the store says, not the record in the service's hands:
+    // saving a whole record leaves the stored grants alone.
+    [Theory]
+    [InlineData("file"), InlineData("env")]
+    public async Task AnAnswer_IsInTheStoredGrants_AndOneTakenBackIsNot(string delivery)
+    {
+        await using var c = await StartAsync(delivery);
+        c.Rig.Record.SecretCeilingJson = SessionSecretSelection.Serialize([]);
+        await StoredGrantsAsync(c, c.Rig.Service, () => Task.FromResult(c.Rig.Record));
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("file"), InlineData("env")]
+    public async Task OnPostgres_AnAnswerIsInTheStoredGrants_AndOneTakenBackIsNot(string delivery)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        await using var c = await StartAsync(delivery);
+        c.Rig.Record.SecretCeilingJson = SessionSecretSelection.Serialize([]);
+        await database.Sessions.UpsertAsync(c.Rig.Record);
+        await StoredGrantsAsync(c, c.Rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration)),
+            async () => (await database.Sessions.GetAsync("owner", "sid"))!);
+    }
+
+    private static async Task StoredGrantsAsync(Case c, KubernetesSessionService service, Func<Task<SessionRecord>> stored)
+    {
+        var records = RuntimeProofProxy.Make<ISessionStore>((method, _) => method.Name == "GetAsync" ? StoredAsync() : null);
+        async Task<SessionRecord?> StoredAsync() => await stored();
+        var answers = new SecretRequestAnswers(c.Requests, service, records);
+        async Task<SecretRequestAnswers.Outcome> AnswerAsync() => await answers.ProvideAsync((await c.Requests.GetAsync("r1"))!,
+            "owner", c.SecretId, new UpsertSessionSecretRequest("THE_SECRET", c.Delivery, After, null, c.SecretId), CancellationToken.None);
+        async Task<(string Grants, string Ceiling)> HeldAsync() => (string.Join(",", SessionSecretGrants.Ids((await stored()).SecretGrantIdsJson)),
+            string.Join(",", SessionSecretSelection.Parse((await stored()).SecretCeilingJson)!));
+
+        // The copies cannot be written after the grant was stored.
+        c.Rig.Fault = ScheduleFault.WriteSecretCopies;
+        var failed = await AnswerAsync();
+        Assert.Equal((SecretRequestAnswers.Result.Failed, SecretRequestAnswers.Cleanup.Done), (failed.Result, failed.Cleanup));
+        Assert.Equal(("", ""), await HeldAsync());
+
+        c.Rig.Fault = null;
+        Assert.Equal(SecretRequestAnswers.Result.Provided, (await AnswerAsync()).Result);
+        Assert.Equal((c.SecretId, c.SecretId), await HeldAsync());
+        // A later pass works from the stored grants alone.
+        await service.SyncSessionSecretsAsync("owner");
+        Assert.Equal(After, c.Copy["THE_SECRET"]);
+    }
+
+    [Theory]
+    [InlineData("file"), InlineData("env")]
+    public async Task AnAnswerInPlaceOfAGrantWithoutItsSource_IsTakenBackAsWell(string delivery)
+    {
+        await using var c = await StartAsync(delivery);
+        c.Rig.Record.SecretGrantIdsJson = SessionSecretGrants.Serialize([new(c.SecretId, false, "inherited", "gone")]);
+        c.Rig.Fault = ScheduleFault.WriteSecretCopies;
+
+        Assert.Equal(SecretRequestAnswers.Result.Failed, (await c.AnswerAsync()).Result);
+
+        c.Rig.Fault = null;
+        await c.Rig.Service.SyncSessionSecretsAsync("owner");
+        Assert.Empty(SessionSecretGrants.Parse(c.Rig.Record.SecretGrantIdsJson));
+        Assert.Empty(c.Copy);
     }
 }

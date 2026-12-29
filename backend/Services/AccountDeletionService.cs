@@ -44,7 +44,15 @@ public sealed class AccountDeletionService
         // 3. All database rows; returns the owner's skill ids for S3 content cleanup.
         var skillIds = await _purge.PurgeAsync(owner, sessionIds, ct);
 
-        // 4. Per-user Kubernetes secrets (credentials, provider logins, git OAuth).
+        // 4. Per-user Kubernetes secrets (credentials, provider logins, git OAuth). The rows are gone,
+        //    so no new secret copy is written; one being written has to be there for the sweep to find.
+        var writersDone = true;
+        try { await _sessions.WaitForSecretCopyWritersAsync(sessionIds, ct); }
+        catch (Exception ex) when (ex is Npgsql.NpgsqlException or TimeoutException)
+        {
+            _log.LogWarning("Waiting for secret copy writers during an account purge failed ({Failure}); continuing", ex.GetType().Name);
+            writersDone = false;
+        }
         await _sessions.DeleteUserSecretsAsync(owner, ct);
 
         // 5. S3 objects: session state/transcripts/artifacts live under the hashed owner
@@ -54,6 +62,8 @@ public sealed class AccountDeletionService
         foreach (var skillId in skillIds)
             await _artifacts.DeleteByPrefixAsync($"skills/{skillId}/", ct);
 
+        // Everything else is done; repeating the deletion runs the label sweep again.
+        if (!writersDone) throw new InvalidOperationException("The account deletion could not be confirmed. Repeat it to finish.");
         _log.LogInformation("Account deleted ({Sessions} sessions, {Skills} skills)", sessionIds.Count, skillIds.Count);
     }
 }

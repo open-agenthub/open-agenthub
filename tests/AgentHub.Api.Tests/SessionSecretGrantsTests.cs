@@ -59,6 +59,23 @@ public class SessionSecretAncestryTests
     }
 
     [Fact]
+    public void InheritanceFollowsActiveGrants()
+    {
+        // The child holds "a" itself, next to an inheritable grant that came from its parent.
+        var parent = Record("parent", []);
+        var child = Record("child", [new("a", true, "inherited", "parent"), new("a", false, "granted")]);
+        var grandchild = Record("grandchild", [new("a", true, "inherited", "child")]);
+        var records = new[] {parent, child, grandchild}.ToDictionary(s => s.Id);
+        var resolver = new SessionSecretAccessResolver(records, new Dictionary<string, IReadOnlyList<string>>(), ["a"]);
+        Assert.Equal(["a"], resolver.Effective(child));
+        Assert.Equal("granted", Assert.Single(resolver.ActiveGrants(child)).Source);
+        Assert.Empty(resolver.Effective(grandchild));
+        Assert.Empty(resolver.ActiveGrants(grandchild));
+        parent.SecretGrantIdsJson = SessionSecretGrants.Serialize([new("a", true, "granted")]);
+        Assert.Equal(["a"], resolver.Effective(grandchild));
+    }
+
+    [Fact]
     public void DisabledInheritanceOrMissingParentGivesNoAccess()
     {
         var parent = Record("parent", [new("a", false, "granted")]);

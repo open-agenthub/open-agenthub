@@ -57,6 +57,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private readonly ISecretRequestStore? _secretRequests;
     private readonly IDecisionRequestStore? _decisionRequests;
     private readonly Chat.IChatSessionCleanup? _chatCleanup;
+    private readonly ISessionSecretCopyLock _secretCopyLock;
     private readonly ILogger<KubernetesSessionService> _log;
     private readonly AgentHubOptions _opts;
     private readonly string _callbackBaseUrl;
@@ -91,8 +92,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         AgentHub.Api.Permissions.PermissionStore? switchPermissions = null, IExecutionUsageSnapshots? executionUsage = null, ISessionMessageStore? switchMessages = null, SessionMessageDelivery? switchDelivery = null,
         Ee.Sharing.ISessionMcpPolicyReader? mcpPolicies = null, SessionDefaultsStore? defaults = null,
         ISessionInterruptionStore? interruptions = null,
-        IDecisionRequestStore? decisionRequests = null)
+        IDecisionRequestStore? decisionRequests = null,
+        ISessionSecretCopyLock? secretCopyLock = null)
     {
+        _secretCopyLock = secretCopyLock ?? new LocalSessionSecretCopyLock();
         _interruptions = interruptions;
         _decisionRequests = decisionRequests;
         _defaults = defaults;
@@ -260,75 +263,105 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     private async Task<SessionSecretAccessResolver> SecretAccessResolverAsync(string owner, CancellationToken ct)
+        => await SecretAccessResolverAsync(owner, (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data, ct);
+
+    private async Task<SessionSecretAccessResolver> SecretAccessResolverAsync(string owner, IDictionary<string, byte[]>? store,
+        CancellationToken ct)
     {
         var records = (await _store.ListAsync(owner, ct)).ToDictionary(r => r.Id);
         var projects = (await _projects.ListAsync(owner, ct)).ToDictionary(p => p.Id,
             p => p.SecretIds ?? []);
-        var stored = await ListSessionSecretsAsync(owner, ct);
-        return new(records, projects, stored.Select(s => s.Id).ToList());
+        return new(records, projects, SessionSecretStore.Read(store).Select(s => s.Id).ToList());
     }
 
     public async Task SyncSessionSecretsAsync(string owner, CancellationToken ct = default)
     {
-        var resolver = await SecretAccessResolverAsync(owner, ct);
-        // Prune even sessions that never spawned. Otherwise a later regrant on the parent could
-        // resurrect a revoked child grant before that child has written its first secret copy.
-        foreach (var session in await _store.ListAsync(owner, ct))
+        await PruneSecretGrantsAsync(owner, ct);
+        var records = await _store.ListAsync(owner, ct);
+        var pending = 0;
+        try
         {
-            var active = resolver.ActiveGrants(session);
-            if (active.Count == SessionSecretGrants.Parse(session.SecretGrantIdsJson).Count) continue;
-            session.SecretGrantIdsJson = SessionSecretGrants.Serialize(active);
-            await _store.UpsertAsync(session, ct);
+            // A first start may be about to create its copies; once it is done the lists below name them.
+            await _secretCopyLock.WaitForHoldersAsync(records.Select(r => r.Id).ToList(), ct);
         }
-        // Every session that was ever spawned has a file copy, so the copies are the list of
-        // sessions to bring up to date; a session that never ran has nothing to update. Sessions
-        // with a live pod and scheduled sessions are added as well: a copy withdrawn below must come
-        // back with a later sync, not only at the next spawn, which a running pod or a scheduled
-        // run never goes through.
-        var copies = await _k8s.CoreV1.ListNamespacedSecretAsync(_opts.Namespace,
-            labelSelector: $"{OwnerLabel}={Sanitize(owner)},{ComponentLabel}={SessionSecretDeliveryFactory.FilesComponent}",
-            cancellationToken: ct);
-        var sessionIds = copies.Items
-            .Select(copy => copy.Metadata.Labels is { } labels && labels.TryGetValue(SessionLabel, out var id) ? id : null)
-            .OfType<string>()
-            .Concat((await _store.ListAsync(owner, ct)).Where(r => r.Mode == SessionMode.Scheduled).Select(r => r.Id))
+        catch (Exception e) when (IsSecretCopyFailure(e, ct))
+        {
+            // The sessions that can be listed are still brought up to date; success is not claimed.
+            _log.LogWarning("Could not wait for running secret copy writes ({Failure})", FailureKind(e));
+            pending++;
+        }
+        // Every session that was ever spawned has copies, so the copies are the list of sessions to
+        // bring up to date; a session that never ran has nothing to update. Both kinds are listed: a
+        // removal that stopped between the two leaves only one. Sessions with a live pod and
+        // scheduled sessions are added as well: a copy withdrawn below must come back with a later
+        // sync, not only at the next spawn, which a running pod or a scheduled run never goes through.
+        var sessionIds = (await ListSecretCopySessionIdsAsync(owner, SessionSecretDeliveryFactory.FilesComponent, ct))
+            .Concat(await ListSecretCopySessionIdsAsync(owner, SessionSecretDeliveryFactory.EnvComponent, ct))
+            .Concat(records.Where(r => r.Mode == SessionMode.Scheduled).Select(r => r.Id))
             .Concat((await _k8s.CoreV1.ListNamespacedPodAsync(_opts.Namespace,
                     labelSelector: $"{OwnerLabel}={Sanitize(owner)},{ComponentLabel}=agent", cancellationToken: ct)).Items
-                .Where(pod => pod.Metadata.DeletionTimestamp is null && pod.Status?.Phase is "Pending" or "Running")
+                .Where(IsLive)
                 .Select(pod => pod.Metadata.Labels is { } labels && labels.TryGetValue(SessionLabel, out var id) ? id : null).OfType<string>())
             .Distinct().ToList();
-        if (sessionIds.Count == 0) return;
-        var store = (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data;
-        var pending = 0;
         foreach (var sessionId in sessionIds)
         {
-            if (await _store.GetAsync(owner, sessionId, ct) is { } rec)
-            {
-                try
-                {
-                    await WriteSessionSecretsAsync(owner, rec, store, ct, resolver);
-                }
-                catch (Exception e) when (e is k8s.Autorest.HttpOperationException or HttpRequestException)
-                {
-                    // Fails closed (#303): a copy that kept a removed value would hand it to the
-                    // running pod's files and to every scheduled run. Without copies the session
-                    // receives nothing until they are written again — its references are optional,
-                    // so nothing fails to start — and the other sessions are still brought up to date.
-                    _log.LogWarning(e, "Could not rewrite the secret copies of a session; withdrawing them");
-                    if (!await TryWithdrawSessionSecretsAsync(rec.Id, ct)) pending++;
-                    continue;
-                }
-                // A run copies its pod from the template, so the copy alone changes only the values
-                // behind names the template already lists (#301).
-                if (rec.Mode == SessionMode.Scheduled) await TryRefreshScheduledSecretEnvAsync(rec.Id, ct);
-                continue;
-            }
-            // The session is gone but its copies are not (a delete that failed half-way): they hold
-            // values nobody can receive any more, and no later session delete would reach them.
-            await DeleteSecretIfPresentAsync(SessionSecretDeliveryFactory.FilesSecretName(sessionId), ct);
-            await DeleteSecretIfPresentAsync(SessionSecretDeliveryFactory.EnvSecretName(sessionId), ct);
+            var (outcome, _) = await UpdateSecretCopiesAsync(owner, sessionId, onlyIfDelivered: false, ct);
+            if (outcome == SecretCopyOutcome.Pending) pending++;
+            // A run copies its pod from the template, so the copy alone changes only the values
+            // behind names the template already lists (#301).
+            if (outcome == SecretCopyOutcome.Written && records.Any(r => r.Id == sessionId && r.Mode == SessionMode.Scheduled))
+                await TryRefreshScheduledSecretEnvAsync(sessionId, ct);
         }
         if (pending > 0) throw new SessionSecretCopiesPendingException(pending);
+    }
+
+    private async Task<IReadOnlyList<string>> ListSecretCopySessionIdsAsync(string owner, string component, CancellationToken ct) =>
+        (await _k8s.CoreV1.ListNamespacedSecretAsync(_opts.Namespace,
+            labelSelector: $"{OwnerLabel}={Sanitize(owner)},{ComponentLabel}={component}", cancellationToken: ct)).Items
+        .Select(copy => copy.Metadata.Labels is { } labels && labels.TryGetValue(SessionLabel, out var id) ? id : null)
+        .OfType<string>().ToList();
+
+    private static bool IsLive(V1Pod pod) =>
+        pod.Metadata?.DeletionTimestamp is null && pod.Status?.Phase is "Pending" or "Running";
+
+    /// <summary>Prunes inherited grants whose source is gone, also of sessions that never spawned, so a
+    /// later regrant on the parent does not revive them.</summary>
+    private async Task PruneSecretGrantsAsync(string owner, CancellationToken ct)
+    {
+        var resolver = await SecretAccessResolverAsync(owner, ct);
+        foreach (var session in (await _store.ListAsync(owner, ct)).Where(s => !AllGrantsActive(resolver, s)))
+        {
+            // Read again for the write: only the grant that lost its source goes, not one the owner
+            // gave the session a moment ago.
+            await ChangeSecretGrantsAsync(owner, session.Id, async record =>
+            {
+                var current = await SecretAccessResolverAsync(owner, ct);
+                if (AllGrantsActive(current, record)) return false;
+                record.SecretGrantIdsJson = SessionSecretGrants.Serialize(current.ActiveGrants(record));
+                return true;
+            }, ct);
+        }
+
+        static bool AllGrantsActive(SessionSecretAccessResolver resolver, SessionRecord session) =>
+            resolver.ActiveGrants(session).Count == SessionSecretGrants.Parse(session.SecretGrantIdsJson).Count;
+    }
+
+    /// <summary>Applies <paramref name="change"/> to the session's grants as stored now and writes
+    /// them only if nobody changed them meanwhile, otherwise again from a new read. Returns the
+    /// record as stored, or null when the session is gone.</summary>
+    /// <param name="change">Returns whether it changed the record's grants or ceiling.</param>
+    private async Task<SessionRecord?> ChangeSecretGrantsAsync(string owner, string id,
+        Func<SessionRecord, Task<bool>> change, CancellationToken ct)
+    {
+        for (var attempt = 1; attempt <= MaxStoreWriteAttempts; attempt++)
+        {
+            if (await _store.GetAsync(owner, id, ct) is not { } record) return null;
+            var expected = SecretGrantColumns.Of(record);
+            if (!await change(record)) return record;
+            if (await _store.TryUpdateSecretGrantsAsync(owner, id, expected, SecretGrantColumns.Of(record), ct)) return record;
+            await Task.Delay(Random.Shared.Next(5, 20 * attempt), ct);
+        }
+        throw new InvalidOperationException("The session's secret grants keep changing. Try again.");
     }
 
     public async Task<SessionInfo> ResyncSessionSecretsAsync(string owner, string id, CancellationToken ct = default)
@@ -336,21 +369,6 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (await _store.GetAsync(owner, id, ct) is null) throw new KeyNotFoundException($"Session {id} not found.");
         await SyncSessionSecretsAsync(owner, ct);
         return (await GetSessionAsync(owner, id, ct))!;
-    }
-
-    private async Task<bool> TryWithdrawSessionSecretsAsync(string sessionId, CancellationToken ct)
-    {
-        try
-        {
-            await DeleteSecretIfPresentAsync(SessionSecretDeliveryFactory.EnvSecretName(sessionId), ct);
-            await DeleteSecretIfPresentAsync(SessionSecretDeliveryFactory.FilesSecretName(sessionId), ct);
-            return true;
-        }
-        catch (Exception e) when (e is k8s.Autorest.HttpOperationException or HttpRequestException)
-        {
-            _log.LogWarning(e, "Could not withdraw the secret copies of a session either");
-            return false;
-        }
     }
 
     /// <summary>Masks with what the session's own copies hold — exactly the values the pod can
@@ -380,28 +398,254 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         try { await SyncSessionSecretsAsync(owner, ct); }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            _log.LogWarning(e, "Could not bring the running sessions of {Owner} up to date with their secrets", owner);
+            _log.LogWarning("Could not bring the running sessions of {Owner} up to date with their secrets ({Failure})", owner, FailureKind(e));
         }
     }
 
-    /// <summary>
-    /// Writes the session's two secret copies from the current store and selections and returns
-    /// the names of the variables, which the pod spec references, with the resourceVersion the
-    /// variable copy has now. Called at every spawn and on every change: the kubelet then carries a
-    /// file change into the running pod by itself.
-    /// </summary>
-    private async Task<(IReadOnlyList<string> EnvNames, string? EnvVersion)> WriteSessionSecretsAsync(string owner,
-        SessionRecord rec, IDictionary<string, byte[]>? store, CancellationToken ct, SessionSecretAccessResolver? resolver = null)
+    private enum SecretCopyOutcome
     {
-        var ids = (resolver ?? await SecretAccessResolverAsync(owner, ct)).Effective(rec);
-        var delivery = SessionSecretDeliveryFactory.Build(rec.Id, _opts.Namespace,
-            new Dictionary<string, string> { [OwnerLabel] = Sanitize(owner), [SessionLabel] = rec.Id }, store, ids);
-        if (delivery.Withheld > 0)
-            _log.LogWarning("Withheld {Count} secrets from session {Id}: they would land in the same place", delivery.Withheld, rec.Id);
-        await UpsertSecretAsync(delivery.Files, ct);
-        var env = await UpsertSecretAsync(delivery.Env, ct);
-        return (delivery.EnvNames, env.Metadata?.ResourceVersion);
+        /// <summary>Both copies hold what the store, the selections and the grants give now.</summary>
+        Written,
+        /// <summary>The copies could not be written and are deleted: the session receives nothing.</summary>
+        Withdrawn,
+        /// <summary>The session does not exist for this owner; copies it left behind are deleted.</summary>
+        Gone,
+        /// <summary>Never delivered to, and the caller asked to leave such a session alone.</summary>
+        NotDelivered,
+        /// <summary>A copy may still hold a previous value.</summary>
+        Pending
     }
+
+    private sealed record WrittenSecretCopies(IReadOnlyList<string> EnvNames, string? EnvVersion);
+
+    /// <summary>Writers that do not take the lock (a replica of the previous version during an
+    /// update) are the only ones who can still make a conditional write fail.</summary>
+    private const int MaxCopyWriteAttempts = 5;
+
+    /// <summary>
+    /// The only place that writes or deletes a session's two secret copies, always as the holder of
+    /// its lock and from sources read after the lock was taken. Whoever changes a source runs this
+    /// afterwards. The kubelet carries a file change into the running pod by itself.
+    /// </summary>
+    /// <param name="onlyIfDelivered">Leave a session alone that has neither copies nor a pod; it
+    /// gets them at its first start.</param>
+    private async Task<(SecretCopyOutcome Outcome, WrittenSecretCopies? Copies)> UpdateSecretCopiesAsync(string owner,
+        string sessionId, bool onlyIfDelivered, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return await UpdateSecretCopiesOnceAsync(owner, sessionId, onlyIfDelivered, ct); }
+            catch (SessionSecretCopyLockLostException) when (attempt < MaxLockAttempts)
+            {
+                // Somebody else may have written in between. Every write of this pass has been answered,
+                // so a pass under a new lock, from sources read again, puts the copies right.
+                _log.LogWarning("Lost the lock on the secret copies of a session; writing them again");
+            }
+            catch (SessionSecretCopyLockLostException)
+            {
+                _log.LogWarning("Lost the lock on the secret copies of a session repeatedly");
+                return (SecretCopyOutcome.Pending, null);
+            }
+        }
+    }
+
+    private const int MaxLockAttempts = 3;
+
+    private async Task<(SecretCopyOutcome Outcome, WrittenSecretCopies? Copies)> UpdateSecretCopiesOnceAsync(string owner,
+        string sessionId, bool onlyIfDelivered, CancellationToken ct)
+    {
+        ISessionSecretCopyLease lease;
+        try { lease = await _secretCopyLock.AcquireAsync(sessionId, ct); }
+        catch (Exception e) when (IsSecretCopyFailure(e, ct))
+        {
+            _log.LogWarning("Could not lock the secret copies of a session ({Failure})", FailureKind(e));
+            return (SecretCopyOutcome.Pending, null);
+        }
+        await using (lease)
+        {
+            // Not cancellable from here on: the API server may still apply a request aborted on this
+            // side, and the lock has to cover that.
+            try { return await UpdateLockedSecretCopiesAsync(owner, sessionId, onlyIfDelivered, lease); }
+            catch (Exception e) when (IsSecretCopyFailure(e, CancellationToken.None))
+            {
+                // Fails closed (#303): a copy that kept a removed value would hand it to the running
+                // pod's files and to every scheduled run. Without copies the session receives nothing
+                // until they are written again; its references are optional, so nothing fails to start.
+                _log.LogWarning("Could not rewrite the secret copies of a session ({Failure}); withdrawing them", FailureKind(e));
+                var withdrawn = await TryDeleteSecretCopiesAsync(sessionId, lease);
+                // Without an answer the write may still arrive after the withdrawal.
+                return (withdrawn && !MayStillApply(e) ? SecretCopyOutcome.Withdrawn : SecretCopyOutcome.Pending, null);
+            }
+        }
+    }
+
+    private async Task<(SecretCopyOutcome, WrittenSecretCopies?)> UpdateLockedSecretCopiesAsync(string owner, string sessionId,
+        bool onlyIfDelivered, ISessionSecretCopyLease lease)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            // The copies before the sources: a writer without the lock that changed them since then
+            // makes the conditional write below fail.
+            var files = await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.FilesSecretName(sessionId), CancellationToken.None);
+            var env = await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.EnvSecretName(sessionId), CancellationToken.None);
+            if (await _store.GetAsync(owner, sessionId, CancellationToken.None) is not { } record)
+            {
+                // The copies outlived the session (a delete that failed half-way). Copies labelled for
+                // another owner belong to a session that moved there and are that owner's to update.
+                var left = new[] { files, env }.OfType<V1Secret>().Any(copy =>
+                    copy.Metadata.Labels?.TryGetValue(OwnerLabel, out var label) != true || label == Sanitize(owner));
+                if (left && !await TryDeleteSecretCopiesAsync(sessionId, lease)) return (SecretCopyOutcome.Pending, null);
+                return (SecretCopyOutcome.Gone, null);
+            }
+            if (onlyIfDelivered && files is null && env is null
+                && !(await TryReadPodAsync($"session-{sessionId}", CancellationToken.None) is { } pod && IsLive(pod)))
+                return (SecretCopyOutcome.NotDelivered, null);
+
+            var store = (await ReadSecretOrNullAsync(UserSecretsName(owner), CancellationToken.None))?.Data;
+            var delivery = SessionSecretDeliveryFactory.Build(sessionId, _opts.Namespace,
+                new Dictionary<string, string> { [OwnerLabel] = Sanitize(owner), [SessionLabel] = sessionId }, store,
+                (await SecretAccessResolverAsync(owner, store, CancellationToken.None)).Effective(record));
+            if (delivery.Withheld > 0)
+                _log.LogWarning("Withheld {Count} secrets from session {Id}: they would land in the same place", delivery.Withheld, record.Id);
+            try
+            {
+                await lease.EnsureHeldAsync();
+                await WriteSecretCopyAsync(delivery.Files, files);
+                await lease.EnsureHeldAsync();
+                var written = await WriteSecretCopyAsync(delivery.Env, env);
+                await lease.EnsureHeldAsync();
+                return (SecretCopyOutcome.Written, new(delivery.EnvNames, written.Metadata?.ResourceVersion));
+            }
+            catch (k8s.Autorest.HttpOperationException e) when (attempt < MaxCopyWriteAttempts
+                && e.Response.StatusCode is System.Net.HttpStatusCode.Conflict or System.Net.HttpStatusCode.NotFound)
+            {
+                await Task.Delay(Random.Shared.Next(5, 20 * attempt));
+            }
+        }
+    }
+
+    private async Task<V1Secret> WriteSecretCopyAsync(V1Secret copy, V1Secret? read)
+    {
+        if (read is null) return await _k8s.CoreV1.CreateNamespacedSecretAsync(copy, _opts.Namespace);
+        copy.Metadata.ResourceVersion = read.Metadata.ResourceVersion;
+        return await _k8s.CoreV1.ReplaceNamespacedSecretAsync(copy, copy.Metadata.Name, _opts.Namespace);
+    }
+
+    private async Task<bool> TryDeleteSecretCopiesAsync(string sessionId, ISessionSecretCopyLease lease)
+    {
+        try
+        {
+            // By name, whatever their version: as the holder nothing newer can be there.
+            await lease.EnsureHeldAsync();
+            await DeleteSecretIfPresentAsync(SessionSecretDeliveryFactory.EnvSecretName(sessionId), CancellationToken.None);
+            await DeleteSecretIfPresentAsync(SessionSecretDeliveryFactory.FilesSecretName(sessionId), CancellationToken.None);
+            return true;
+        }
+        catch (Exception e) when (IsSecretCopyFailure(e, CancellationToken.None))
+        {
+            _log.LogWarning("Could not remove the secret copies of a session ({Failure})", FailureKind(e));
+            return false;
+        }
+    }
+
+    /// <summary>The copies of a session that is about to start or whose schedule is being rebuilt.</summary>
+    private async Task<WrittenSecretCopies> WriteSessionSecretsAsync(string owner, string sessionId, CancellationToken ct) =>
+        await UpdateSecretCopiesAsync(owner, sessionId, onlyIfDelivered: false, ct) switch
+        {
+            (SecretCopyOutcome.Written, { } copies) => copies,
+            (SecretCopyOutcome.Gone, _) => throw new InvalidOperationException("The session was deleted."),
+            _ => throw SecretCopiesNotWritten()
+        };
+
+    private static InvalidOperationException SecretCopiesNotWritten() =>
+        new("The session's secrets could not be written. Try again.");
+
+    /// <summary>Removes the session's copies and then, unless null, runs <paramref name="then"/>
+    /// before anybody else may write them.</summary>
+    private async Task RemoveSecretCopiesAsync(string sessionId, Func<Task>? then, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await using var lease = await _secretCopyLock.AcquireAsync(sessionId, ct);
+                if (!await TryDeleteSecretCopiesAsync(sessionId, lease)) throw new SessionSecretCopiesPendingException(1);
+                if (then is not null) await then();
+                await lease.EnsureHeldAsync();
+                return;
+            }
+            catch (SessionSecretCopyLockLostException) when (attempt < MaxLockAttempts)
+            {
+                _log.LogWarning("Lost the lock on the secret copies of a session; removing them again");
+            }
+            catch (SessionSecretCopyLockLostException) { throw new SessionSecretCopiesPendingException(1); }
+        }
+    }
+
+    public Task WaitForSecretCopyWritersAsync(IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) =>
+        _secretCopyLock.WaitForHoldersAsync(sessionIds, ct);
+
+    /// <summary>
+    /// Brings the copies of every session that has or should have some up to date, for all owners.
+    /// Returns how many owners and leftovers could not be finished; nothing is left out over one failure.
+    /// </summary>
+    public async Task<int> RepairSecretCopiesAsync(CancellationToken ct)
+    {
+        var labelled = new List<IDictionary<string, string>?>();
+        foreach (var component in new[] { SessionSecretDeliveryFactory.FilesComponent, SessionSecretDeliveryFactory.EnvComponent })
+            labelled.AddRange((await _k8s.CoreV1.ListNamespacedSecretAsync(_opts.Namespace,
+                labelSelector: $"{ComponentLabel}={component}", cancellationToken: ct)).Items.Select(s => s.Metadata.Labels));
+        var copies = labelled.Count;
+        labelled.AddRange((await _k8s.CoreV1.ListNamespacedPodAsync(_opts.Namespace,
+            labelSelector: $"{ComponentLabel}=agent", cancellationToken: ct)).Items.Where(IsLive).Select(p => p.Metadata.Labels));
+        labelled.AddRange((await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
+            labelSelector: $"{ComponentLabel}=cronjob", cancellationToken: ct)).Items.Select(c => c.Metadata.Labels));
+        static string? SessionOf(IDictionary<string, string>? labels) =>
+            labels is not null && labels.TryGetValue(SessionLabel, out var id) ? id : null;
+        var withCopies = labelled.Take(copies).Select(SessionOf).OfType<string>().ToHashSet();
+
+        var owners = new HashSet<string>();
+        var unfinished = 0;
+        foreach (var id in labelled.Select(SessionOf).OfType<string>().Distinct())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (await _store.GetByIdAsync(id, ct) is { } record) { owners.Add(record.Owner); continue; }
+            // Copies are only ever written for a stored session, so this one was deleted.
+            if (!withCopies.Contains(id)) continue;
+            try { await RemoveSecretCopiesAsync(id, then: null, ct); }
+            catch (Exception e) when (e is SessionSecretCopiesPendingException || IsSecretCopyFailure(e, ct)) { unfinished++; }
+        }
+        foreach (var owner in owners)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { await SyncSessionSecretsAsync(owner, ct); }
+            catch (Exception e) when (e is SessionSecretCopiesPendingException or InvalidOperationException || IsSecretCopyFailure(e, ct))
+            {
+                _log.LogWarning("Could not bring the secret copies of an owner up to date ({Failure})", FailureKind(e));
+                unfinished++;
+            }
+        }
+        return unfinished;
+    }
+
+    private static bool IsSecretCopyFailure(Exception e, CancellationToken caller) =>
+        e is k8s.Autorest.HttpOperationException or HttpRequestException or Npgsql.NpgsqlException or TimeoutException
+            or IOException or System.Text.Json.JsonException
+        || (e is OperationCanceledException && !caller.IsCancellationRequested);
+
+    /// <summary>No answer, or a gateway's: the API server may still be working on the request.</summary>
+    private static bool MayStillApply(Exception e) =>
+        e is HttpRequestException or OperationCanceledException or IOException
+        || e is k8s.Autorest.HttpOperationException { Response.StatusCode: System.Net.HttpStatusCode.BadGateway
+            or System.Net.HttpStatusCode.GatewayTimeout };
+
+    /// <summary>What is logged about a failed call: its kind and status, not the API server's answer.</summary>
+    private static string FailureKind(Exception e) => e switch
+    {
+        k8s.Autorest.HttpOperationException http => $"{nameof(k8s.Autorest.HttpOperationException)} {(int)http.Response.StatusCode}",
+        Npgsql.PostgresException postgres => $"{nameof(Npgsql.PostgresException)} {postgres.SqlState}",
+        _ => e.GetType().Name
+    };
 
     /// <summary>
     /// The pod annotation holding the resourceVersion of the variable copy the agent container
@@ -452,8 +696,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public async Task EnsureSecretGrantFitsAsync(string owner, string sessionId, string secretId, UpsertSessionSecretRequest? change,
         CancellationToken ct = default) => await CheckSecretGrantAsync(owner, sessionId, secretId, change, ct);
 
-    // The record is returned as the grant would store it; nothing is written here.
-    private async Task<(SessionRecord Record, SessionSecretStore.Entry Entry, bool Added)> CheckSecretGrantAsync(string owner,
+    // Nothing is written here: the grant reads everything again and decides for itself.
+    private async Task<(SessionRecord Record, SessionSecretStore.Entry Entry)> CheckSecretGrantAsync(string owner,
         string sessionId, string secretId, UpsertSessionSecretRequest? change, CancellationToken ct)
     {
         var rec = await _store.GetAsync(owner, sessionId, ct) ?? throw new KeyNotFoundException($"Session {sessionId} not found.");
@@ -464,23 +708,41 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var stored = SessionSecretStore.Read(data);
         var entry = stored.FirstOrDefault(e => e.Id == secretId)
             ?? throw new ArgumentException($"No stored secret with id '{secretId}'.");
-        // Only the owner's answer reaches this; the ceiling grows by this one secret, see AnswerRequest.
-        var added = SessionSecretGrants.AnswerRequest(rec, secretId);
-        if (added || change is not null)
+        if (await AddAnswerAsync(owner, rec, secretId, ct) || change is not null)
         {
             var (sessions, projects) = await SecretSelectionsAsync(owner, ct);
             sessions[rec.Id] = rec;
             SessionSecretConflicts.EnsureNone(stored, sessions, projects, onlySessions: [rec.Id], onlyProjects: [], selfSessionId: rec.Id);
         }
-        return (rec, entry, added);
+        return (rec, entry);
+    }
+
+    /// <summary>Changes the record only. Only an answer to the session's own request reaches this; the
+    /// ceiling grows by this one secret, see <see cref="SessionSecretGrants.AnswerRequest"/>.</summary>
+    private async Task<bool> AddAnswerAsync(string owner, SessionRecord record, string secretId, CancellationToken ct)
+    {
+        // An inherited grant whose source is gone gives nothing and goes with the next sync; left
+        // in place it would look as if the session had the secret and swallow the answer.
+        var before = record.SecretGrantIdsJson;
+        record.SecretGrantIdsJson = SessionSecretGrants.Serialize((await SecretAccessResolverAsync(owner, ct)).ActiveGrants(record));
+        if (SessionSecretGrants.AnswerRequest(record, secretId)) return true;
+        record.SecretGrantIdsJson = before;
+        return false;
     }
 
     public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
         CancellationToken ct = default)
     {
-        var (rec, entry, added) = await CheckSecretGrantAsync(owner, sessionId, secretId, null, ct);
-        if (added) await _store.UpsertAsync(rec, ct);
-        await RefreshSessionSecretsAsync(owner, rec, ct);
+        var (_, entry) = await CheckSecretGrantAsync(owner, sessionId, secretId, null, ct);
+        var rec = await ChangeSecretGrantsAsync(owner, sessionId, async record =>
+        {
+            if (!await AddAnswerAsync(owner, record, secretId, ct)) return false;
+            await EnsureNoSecretConflictAsync(owner, record, ct);
+            return true;
+        }, ct) ?? throw new KeyNotFoundException($"Session {sessionId} not found.");
+        var (outcome, _) = await UpdateSecretCopiesAsync(owner, rec.Id, onlyIfDelivered: true, ct);
+        if (outcome is SecretCopyOutcome.Gone) throw new KeyNotFoundException($"Session {sessionId} not found.");
+        if (outcome is SecretCopyOutcome.Withdrawn or SecretCopyOutcome.Pending) throw SecretCopiesNotWritten();
         // The stored id, not the one from the request body, which a caller could fill with log lines.
         _log.LogInformation("Granted secret {SecretId} to session {Id}", entry.Id, rec.Id);
         // A file arrives in the running pod on its own; a variable only with a container that
@@ -497,27 +759,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public async Task WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, bool ceiling,
         CancellationToken ct = default)
     {
-        if (await _store.GetAsync(owner, sessionId, ct) is not { } rec) return;
-        if (SessionSecretGrants.WithdrawAnswer(rec, secretId, ceiling)) await _store.UpsertAsync(rec, ct);
-        // Also when the record had no grant any more: an earlier try can have stopped between the two.
-        try { await RefreshSessionSecretsAsync(owner, rec, ct); }
-        catch (Exception e) when (e is k8s.Autorest.HttpOperationException or HttpRequestException)
-        {
-            // Without copies rather than with this value, as when a secret is deleted (#303).
-            if (!await TryWithdrawSessionSecretsAsync(rec.Id, ct)) throw;
-        }
-        _log.LogInformation("Withdrew an answered secret from session {Id}", rec.Id);
-    }
-
-    /// <summary>Rewrites the copies of one session that has been spawned before; a session that
-    /// never ran gets them at its first start. Without copies but with a pod, a failed rewrite had
-    /// withdrawn them (#303): they are written, or the caller would report a delivery to nobody.</summary>
-    private async Task RefreshSessionSecretsAsync(string owner, SessionRecord rec, CancellationToken ct)
-    {
-        if (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.FilesSecretName(rec.Id), ct) is null
-            && await TryReadPodAsync($"session-{rec.Id}", ct) is null) return;
-        await WriteSessionSecretsAsync(owner, rec,
-            (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data, ct);
+        await ChangeSecretGrantsAsync(owner, sessionId,
+            record => Task.FromResult(SessionSecretGrants.WithdrawAnswer(record, secretId, ceiling)), ct);
+        // Also when the record had no grant any more, or is gone: an earlier try can have stopped between
+        // the two. Without copies (#303) the session has nothing of the answer either.
+        var (outcome, _) = await UpdateSecretCopiesAsync(owner, sessionId, onlyIfDelivered: true, ct);
+        if (outcome is SecretCopyOutcome.Pending) throw new SessionSecretCopiesPendingException(1);
+        _log.LogInformation("Withdrew an answered secret from session {Id}", sessionId);
     }
 
     private async Task<IReadOnlyList<StoredSessionSecretGrant>> ValidateSecretGrantsAsync(string owner,
@@ -593,6 +841,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 // Jittered, so writers that collided do not collide again on the next round.
                 await Task.Delay(Random.Shared.Next(5, 20 * attempt), ct);
+            }
+            catch (k8s.Autorest.HttpOperationException e)
+            {
+                // The kind only, as in the log lines (FailureKind).
+                throw new InvalidOperationException($"The secret store could not be written ({FailureKind(e)}). Try again.");
             }
         }
     }
@@ -1989,8 +2242,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // From here the record names the destination. A failure leaves the schedule suspended and
         // annotated: no run starts with a mixed template, the session reports ScheduleMoveUnfinished,
         // and a retry finishes the move.
-        var (envNames, _) = await WriteSessionSecretsAsync(owner, rec,
-            (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data, ct);
+        var (envNames, _) = await WriteSessionSecretsAsync(owner, rec.Id, ct);
         cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync(name, _opts.Namespace, cancellationToken: ct);
         var (container, env) = ScheduledTemplateSecrets.Replace(cron.Spec.JobTemplate.Spec.Template.Spec, id, envNames);
         var operations = new List<object> {
@@ -2163,7 +2415,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         try { await RefreshScheduledSecretEnvAsync(id, ct); }
         catch (Exception e) when (e is k8s.Autorest.HttpOperationException or HttpRequestException)
         {
-            _log.LogWarning(e, "Could not update the secret variables of a scheduled session");
+            _log.LogWarning("Could not update the secret variables of a scheduled session ({Failure})", FailureKind(e));
         }
     }
 
@@ -2336,16 +2588,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (req.SecretIds is not null)
             rec.SecretIdsJson = SessionSecretSelection.Serialize(
                 await ValidateSecretIdsAsync(owner, rec.ProjectId, req.SecretIds, ct));
-        // Keep the older revoke-only field for clients that have not adopted grant metadata.
-        // New grant writes below still enforce the immutable ceiling.
-        if (req.SecretGrantIds is not null)
-        {
-            var current = SessionSecretGrants.Parse(rec.SecretGrantIdsJson);
-            rec.SecretGrantIdsJson = SessionSecretGrants.Serialize(current.Where(g => req.SecretGrantIds.Contains(g.SecretId)));
-        }
-        if (req.SecretGrants is not null)
-            rec.SecretGrantIdsJson = SessionSecretGrants.Serialize(await ValidateSecretGrantsAsync(owner, req.SecretGrants,
-                SessionSecretSelection.Parse(rec.SecretCeilingJson), SessionSecretGrants.Parse(rec.SecretGrantIdsJson), ct));
+        rec.SecretGrantIdsJson = await RequestedSecretGrantsAsync(owner, rec, req, ct);
         if (req.SecretIds is not null || req.SecretGrants is not null || req.ProjectIdSpecified)
             await EnsureNoSecretConflictAsync(owner, rec, ct);
         if (req.Policy is { } policy)
@@ -2391,6 +2634,16 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 await RestoreEphemeralSnapshotAsync(ephemeralSnapshot, ct);
             throw;
         }
+        // By a write of its own: the record's Upsert leaves grants alone.
+        if (req.SecretGrants is not null || req.SecretGrantIds is not null)
+        {
+            var stored = await ChangeSecretGrantsAsync(owner, id, async record =>
+            {
+                record.SecretGrantIdsJson = await RequestedSecretGrantsAsync(owner, record, req, ct);
+                return true;
+            }, ct) ?? throw new KeyNotFoundException($"Session {id} not found.");
+            rec.SecretGrantIdsJson = stored.SecretGrantIdsJson;
+        }
         _log.LogInformation("Updated session {Id} settings", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id));
         // Files follow at once in a running session; variables are fixed when its container starts.
         if (req.SecretIds is not null || req.SecretGrants is not null || req.SecretGrantIds is not null || req.ProjectIdSpecified)
@@ -2401,6 +2654,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return await ToInfoAsync(rec, EffectivePhase(rec, pod), pod?.Status?.PodIP,
             await _browsers.GetSummaryAsync(id, ct), ct) with { ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
                 SecretsPendingRestart = await SecretsPendingRestartAsync(id, pod, ct) };
+    }
+
+    /// <summary>The record's grants as the request leaves them.</summary>
+    private async Task<string?> RequestedSecretGrantsAsync(string owner, SessionRecord record, UpdateSessionRequest req, CancellationToken ct)
+    {
+        var grants = SessionSecretGrants.Parse(record.SecretGrantIdsJson);
+        // Keep the older revoke-only field for clients that have not adopted grant metadata.
+        // New grant writes below still enforce the immutable ceiling.
+        if (req.SecretGrantIds is not null) grants = grants.Where(g => req.SecretGrantIds.Contains(g.SecretId)).ToList();
+        if (req.SecretGrants is not null)
+            grants = await ValidateSecretGrantsAsync(owner, req.SecretGrants,
+                SessionSecretSelection.Parse(record.SecretCeilingJson), grants, ct);
+        return req.SecretGrantIds is null && req.SecretGrants is null ? record.SecretGrantIdsJson : SessionSecretGrants.Serialize(grants);
     }
 
     /// <summary>
@@ -2503,8 +2769,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             ct);
         if (!preparation.ShouldSpawn) return;
 
-        var (envNames, envVersion) = await WriteSessionSecretsAsync(owner, rec,
-            (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data, ct);
+        var (envNames, envVersion) = await WriteSessionSecretsAsync(owner, rec.Id, ct);
         context = context with { HasGitCredentials = preparation.HasGitCredentials,
             HasSessionSecrets = true, SecretEnvNames = envNames };
         context = context with { Workspace = _workspaceVolumes is null ? null : await _workspaceVolumes.EnsureAsync(rec, ct) };
@@ -2971,8 +3236,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await _store.SetFailureReasonAsync(id, "Session stopped; deletion pending. Retry delete to finish cleanup.", true, ct);
         try { await _k8s.CoreV1.DeleteNamespacedSecretAsync($"mcp-{id}", _opts.Namespace, cancellationToken: ct); } catch { }
         try { await _k8s.CoreV1.DeleteNamespacedSecretAsync($"gitcreds-{id}", _opts.Namespace, cancellationToken: ct); } catch { }
-        await DeleteSecretIfPresentAsync(SessionSecretDeliveryFactory.FilesSecretName(id), ct);
-        await DeleteSecretIfPresentAsync(SessionSecretDeliveryFactory.EnvSecretName(id), ct);
+        await RemoveSecretCopiesAsync(id, then: null, ct);
         if (_secretRequests is not null) await _secretRequests.DeleteBySessionAsync(id, ct);
         if (_decisionRequests is not null) await _decisionRequests.DeleteBySessionAsync(id, ct);
         await _ephemeralApiMcps.DeleteBySessionAsync(id, ct);
@@ -2985,7 +3249,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // and a failed manual delete can be retried without losing the owner/prefix mapping.
         if (_workspaceVolumes is not null) await _workspaceVolumes.DeleteAsync(rec, ct);
         await SessionStorageCleanup.DeleteAsync(_artifacts, owner, id, ct);
-        await _store.DeleteAsync(id, ct);
+        // Together with the row: a sync that runs after this finds no session and writes nothing.
+        await RemoveSecretCopiesAsync(id, () => _store.DeleteAsync(id, CancellationToken.None), ct);
         await SyncSessionSecretsAsync(owner, ct);
         _log.LogInformation("Deleted session {Id}", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id));
     }

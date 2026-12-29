@@ -34,7 +34,8 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
         if (await records.GetAsync(request.Owner, request.SessionId, ct) is not { } session) return new(Result.NotFound);
         var id = existingId ?? SessionSecretStore.NewId();
         var undo = new SecretAnswerUndo(existingId is null,
-            SessionSecretGrants.Parse(session.SecretGrantIdsJson).All(g => g.SecretId != id),
+            // An inherited one can have lost its source; the answer then puts its own in its place.
+            SessionSecretGrants.Parse(session.SecretGrantIdsJson).All(g => g.SecretId != id || g.Source == "inherited"),
             SessionSecretSelection.Parse(session.SecretCeilingJson) is { } ceiling && !ceiling.Contains(id));
         var claim = Guid.NewGuid().ToString("N");
         ct.ThrowIfCancellationRequested();
