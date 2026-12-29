@@ -261,13 +261,17 @@ the command or the reason. The parts come from two places:
 - The reason comes from the screen. No hook payload carries it.
 
 The command is shown only when it is provably the one on the screen: all of it between the dashed
-rules, equal row by row with every space. A subagent can ask while the main thread waits at its own
+rules, each line on a row of its own and equal to it. A subagent can ask while the main thread waits at its own
 dialog, and a card with the other one's command would have the person allow what they never read.
-Otherwise (a command longer than the terminal, a tab in it, a file edit, a fetch, a pod on an older
+Otherwise (a command longer or wider than the terminal, a tab in it, a file edit, a fetch, a pod on an older
 image, a masked secret) the card shows the dialog's own lines, labelled as the terminal's. If the
 start is off the screen it says how many lines are missing and to read all of it in the terminal
 first, where Page Up scrolls the dialog. Its choices then leave the screen, and with them the card
-would go: Claude Code's "Waiting for your answer (ctrl+end)" keeps it, with *Cancel* and a way back. Rejected: completing a long command from the hook when its
+would go: Claude Code's "Waiting for your answer (ctrl+end)" keeps it, with the rows on
+screen, *Page Up* and *Page Down*, *Cancel* and a way back. So it can be read by touch in the card, on a phone
+that shows either the chat or the terminal. Rejected: reading a row that
+ends inside a line as a wrapped one. The CLI wraps without a mark, so a real line break looks the same,
+and it changes what a shell runs. Also rejected: completing a long command from the hook when its
 visible end matches, also when no subagent was reported to be asking. Two commands can end alike,
 and a report can be late or lost; a warning beside a possibly wrong command is not enough.
 

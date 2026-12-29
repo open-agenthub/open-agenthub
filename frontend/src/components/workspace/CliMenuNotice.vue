@@ -14,7 +14,7 @@ import ApprovalDetails from './ApprovalDetails.vue'
 // false while the agent is not live.
 // autoApprove: whether the session answers approvals itself; the reason says why this one was not.
 defineProps({ menu: Object, autoApprove: Boolean, canAnswer: Boolean, readonly: Boolean })
-const emit = defineEmits(['choose', 'answer', 'step', 'confirm', 'back', 'cancel', 'open-terminal'])
+const emit = defineEmits(['choose', 'answer', 'step', 'confirm', 'back', 'page', 'cancel', 'open-terminal'])
 const drafts = ref({})
 
 function submit(number) {
@@ -31,7 +31,7 @@ function onKeydown(event, number) {
 }
 </script>
 <template>
-  <section class="cli-menu" :class="{ approval: menu.approval, answerable: canAnswer }" :role="menu.approval ? 'region' : 'status'" :aria-live="menu.approval ? null : 'polite'" :aria-label="menu.approval ? 'Approval' : null" data-cli-menu>
+  <section class="cli-menu" :class="{ approval: menu.approval || menu.kind === 'scrolled', answerable: canAnswer }" :role="menu.approval ? 'region' : 'status'" :aria-live="menu.approval ? null : 'polite'" :aria-label="menu.approval ? 'Approval' : null" data-cli-menu>
     <!-- For an approval only this line is announced: a screen reader would read out the whole command. -->
     <p class="cli-menu-head" :role="menu.approval ? 'status' : null">
       <span class="dot" aria-hidden="true"></span>
@@ -71,6 +71,7 @@ function onKeydown(event, number) {
       <button v-if="menu.step" type="button" class="step primary" :class="{ current: menu.step.selected }" data-cli-step
         @click="$emit('step')">{{ menu.step.label }} →</button>
     </div>
+    <ApprovalDetails v-if="menu.kind === 'scrolled'" :approval="{ excerpt: menu.text }" />
     <div v-if="menu.kind === 'scrolled' && canAnswer" class="cli-menu-options">
       <button type="button" class="step primary" data-cli-back @click="$emit('back')">Show the answers</button>
     </div>
@@ -81,12 +82,15 @@ function onKeydown(event, number) {
     <p class="cli-menu-hint">
       <!-- Someone who may not answer (a Viewer, a share link) is not told to (#667 review). -->
       <span class="cli-menu-how">{{ readonly ? 'Waiting for someone with write access to answer.'
-        : menu.kind === 'scrolled' ? 'Its request is scrolled up in the agent terminal.'
+        : menu.kind === 'scrolled' ? 'The agent terminal is scrolled up.'
         : menu.kind === 'confirm' ? 'Submit here or in the agent terminal.'
         : menu.kind === 'question' ? 'Answer it in the agent terminal.'
         : menu.kind !== 'choice' ? 'Type the answer in the agent terminal.'
           : menu.partial ? 'The terminal shows only part of the list; the rest is in the agent terminal.'
             : menu.step ? `Tick what applies, then ${menu.step.label}.` : 'Choose here or in the agent terminal.' }}</span>
+      <!-- Reads a request that is longer than the terminal without a keyboard: the CLI pages, the card shows it. -->
+      <button v-if="canAnswer && (menu.kind === 'scrolled' || menu.approval?.cut)" type="button" class="link" data-cli-page-up @click="$emit('page', 'up')">Page Up</button>
+      <button v-if="canAnswer && menu.kind === 'scrolled'" type="button" class="link" data-cli-page-down @click="$emit('page', 'down')">Page Down</button>
       <button type="button" class="link" data-cli-open-terminal @click="$emit('open-terminal', $event.currentTarget)">Open terminal</button>
       <button v-if="canAnswer" type="button" class="link" data-cli-cancel @click="$emit('cancel')">Cancel (Esc)</button>
     </p>

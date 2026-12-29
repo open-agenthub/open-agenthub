@@ -21,17 +21,28 @@ const OWN = /^Open AgentHub\b/
 // screen. Esc still cancels the dialog then, and Ctrl+End goes back to the choices.
 const SCROLLED = /Waiting for your answer \(ctrl\+end\) ↓\s*$/
 export const END_KEYS = '\x1b[1;5F'
+export const PAGE_KEYS = { up: '\x1b[5~', down: '\x1b[6~' }
 
 const squash = text => String(text).replace(/\s+/g, '')
 const unbar = line => line.replace(BAR, '')
+// A row without the one space and the bar the CLI draws in front of it, its own indentation kept.
+const inner = line => line.replace(/^ ?[│┃] ?|^ /, '')
 
 /**
  * The detected menu with `dialog`, the lines a permission dialog shows apart from its choices, and
  * how many it scrolled away. Any other menu is returned as it is. A dialog scrolled up to be read has
- * no choices on the screen: it is `scrolled`, so that it can still be refused.
+ * no choices on the screen: it is `scrolled`, with the rows it shows, so that it can be read and refused
+ * without the terminal, which a phone shows in the card's place.
  */
 export function withDialog(menu, lines) {
-  if (!menu && SCROLLED.test((lines || []).findLast(line => String(line ?? '').trim()) || '')) return { kind: 'scrolled', title: '', options: [] }
+  if (!menu) {
+    const last = (lines || []).findLastIndex(line => String(line ?? '').trim())
+    if (last < 0 || !SCROLLED.test(lines[last])) return menu
+    // From the dialog's own start, if that is on the screen. The last row is under the CLI's note.
+    const shown = lines.slice(0, last)
+    const text = shown.slice(shown.findLastIndex(line => RULE.test(line)) + 1).filter(line => !DASHED.test(line)).map(line => inner(line).trimEnd()).join('\n')
+    return { kind: 'scrolled', title: '', options: [], text }
+  }
   if (menu?.kind !== 'choice' || !ASKS.test(menu.title || '')) return menu
   const rows = (lines || []).map(line => String(line ?? '').replace(/\s+$/, ''))
   const first = String(menu.options[0].number)
@@ -61,7 +72,6 @@ export function withDialog(menu, lines) {
 
 // The rows between the dashed rules, without what the CLI draws in front of them. Without the upper
 // rule, which a long command pushed off the screen, everything above the lower one is its end.
-const inner = line => line.replace(/^ ?[│┃] ?|^ /, '')
 function commandBlock({ lines }) {
   const rules = lines.flatMap((line, index) => DASHED.test(line) ? [index] : [])
   if (!rules.length) return null
@@ -70,38 +80,20 @@ function commandBlock({ lines }) {
   return { rows: lines.slice(from, last).map(inner), whole: rules.length > 1, last }
 }
 
-// Whether `rows` are exactly the text `lines`, broken where the terminal is too narrow. Spaces count:
-// "a  b" and "a b" in quotes are two commands. What the screen cannot show as it is (a tab, spaces at the
-// end of a row) is not proven, and then this is false.
-function sameText(rows, lines) {
-  let line = 0
-  let rest = lines[0]
-  for (const [index, row] of rows.entries()) {
-    if (!rest.startsWith(row)) return false
-    rest = rest.slice(row.length)
-    if (rest) {
-      if (!row) return false
-      continue
-    }
-    line += 1
-    if (line === lines.length) return index === rows.length - 1
-    rest = lines[line]
-  }
-  return false
-}
-
 // Whether the relayed call is the one on screen. A subagent can ask at the same time, and a card
 // that showed the other one's command would have the person allow what they never read. Only the
-// whole command on the screen proves it. Two commands can end alike, and that nobody else was
-// reported to be asking proves nothing: a report can be late or lost.
+// whole command on the screen proves it, each line on a row of its own and equal to it. A row that
+// ends inside a line is no proof: the CLI wraps long lines without a mark, and a line break in that
+// place is another command. Nor is a shared end, or that nobody else was reported to be asking: a
+// report can be late or lost.
 function onScreen({ detail }, dialog) {
   if (!detail.trim()) return false
-  const lines = detail.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n')
+  const text = detail.replace(/\n+$/, '')
   const block = commandBlock(dialog)
-  if (block) return block.whole && !dialog.cut && sameText(block.rows, lines)
-  // Codex: "  $ command", and nothing after it.
+  if (block) return block.whole && !dialog.cut && block.rows.join('\n') === text
+  // Codex: one row "  $ command", and nothing after it.
   const at = dialog.lines.findIndex(line => /^\s*\$ /.test(line))
-  return at >= 0 && sameText(dialog.lines.slice(at).map((line, index) => index ? line.trimStart() : line.replace(/^\s*\$ /, '')), lines)
+  return at >= 0 && at === dialog.lines.length - 1 && dialog.lines[at].replace(/^\s*\$ /, '') === text
 }
 
 function hookReason(lines) {
@@ -145,6 +137,6 @@ export function withApproval(menu, relayed) {
   // The hook's text stands below as the reason.
   const hook = dialog.lines.findIndex(line => HOOK.test(unbar(line).trim()))
   const hint = hook < 0 ? -1 : dialog.lines.findIndex((line, index) => index > hook && HOOK_HINT.test(line))
-  const excerpt = dialog.lines.filter((line, index) => hint < 0 || index < hook || index > hint).filter(line => !DASHED.test(line)).map(line => line.replace(/^ /, '')).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()
+  const excerpt = dialog.lines.filter((line, index) => hint < 0 || index < hook || index > hint).filter(line => !DASHED.test(line)).map(inner).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()
   return { ...rest, approval: { excerpt, hidden: dialog.hidden, cut: dialog.cut, reason: reason?.source === 'cli' ? null : reason } }
 }

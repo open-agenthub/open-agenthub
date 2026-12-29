@@ -14,7 +14,8 @@ const cache = path.join(process.env.HOME, '.cache/ms-playwright')
 const executablePath = path.join(cache, fs.readdirSync(cache).find(d => d.startsWith('chromium_headless_shell')), 'chrome-headless-shell-linux64/chrome-headless-shell')
 const shots = path.join(H, 'shots'); fs.mkdirSync(shots, { recursive: true })
 const long = { command: Array.from({ length: 60 }, (_, i) => `echo "step ${i + 1} of the release check"`).join('\n'), description: 'Run the release check' }
-const SCENARIOS = { 'hub-away': {}, 'project-hook': {}, 'hub-blip': {}, 'hub-request': {}, 'long': { scenario: 'hub-away', input: long }, 'subagent': { input: long } }
+const short = { command: 'npm test -- --run \\\n  src/lib\ngit status --short', description: 'Run the tests' }
+const SCENARIOS = { 'hub-away': {}, 'short': { scenario: 'hub-away', input: short }, 'project-hook': {}, 'hub-blip': {}, 'hub-request': {}, 'long': { scenario: 'hub-away', input: long }, 'subagent': { input: long }, 'phone-cancel': { scenario: 'hub-away', input: long } }
 const browser = await chromium.launch({ executablePath, args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 const failures = []
 
@@ -22,7 +23,7 @@ async function run(name, { scenario = name, input = call }) {
   const t0 = Date.now(), out = { name }
   const check = (what, ok) => { (out.checks ||= {})[what] = Boolean(ok); if (!ok) failures.push(`${name}: ${what}`) }
   const s = await startSession({ runtime: path.join(H, side === 'branch' ? 'rt-branch' : 'rt-base'), dist: path.join(H, side === 'base' ? 'dist-base' : 'dist'), scenario, input, dir: path.join(H, 'runs', `${side}-${name}`) })
-  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })).newPage()
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', hasTouch: true })).newPage()
   page.on('pageerror', e => failures.push(`${name}: pageerror ${e.message}`))
   await page.addInitScript(() => localStorage.setItem('agenthub.preferredUi', 'workspace'))
   const card = page.locator(scenario === 'hub-request' ? '[data-approval]' : '[data-cli-menu]')
@@ -54,16 +55,29 @@ async function run(name, { scenario = name, input = call }) {
       }
       return out
     }
+    if (name === 'phone-cancel') {
+      await page.setViewportSize({ width: 390, height: 844 }); await card.waitFor({ timeout: 30000 }); await page.waitForTimeout(800)
+      await page.locator('[data-cli-page-up]').tap(); await page.locator('[data-cli-back]').waitFor({ timeout: 5000 })
+      await page.locator('[data-cli-cancel]').tap(); await page.waitForTimeout(3000)
+      check('Cancel by touch while paged refuses it', !await card.count() && !s.log.toolResults.some(r => /step 1 of/.test(r)))
+      out.activity = await page.locator('[data-workspace-activity]').innerText({ timeout: 500 }).catch(() => '')
+      check('nothing waits any more', !/approval|answer/i.test(out.activity))
+      await page.screenshot({ path: path.join(shots, '835-branch-phone-cancel.png') })
+      return out
+    }
     await card.waitFor({ timeout: 30000 }); out.askedAfterMs = Date.now() - sent; await page.waitForTimeout(1000)
     out.card = await card.innerText()
     const command = page.locator('[data-approval-command]')
     if (side === 'branch') {
       if (name !== 'long') {
-        check('whole command', await command.textContent() === input.command)
+        // The dialogs run in 80 columns, where the CLI wraps this command: its own rows, nothing missing.
+        const shown = await command.textContent()
+        if (['short', 'hub-request'].includes(name)) check('whole command', shown === input.command)
+        else check('all of it, as the terminal shows it', shown.replace(/\s/g, '').endsWith(input.command.replace(/\s/g, '')) && /In the agent terminal:/.test(out.card))
         check('description', out.card.includes(input.description))
       } else {
         check('terminal lines only', /In the agent terminal, \d+ more lines above/.test(out.card) && !/"step 1 of/.test(out.card))
-        check('says that it is only the end', /Read all of it there \(Page Up\) before you allow it/.test(out.card))
+        check('says that it is only the end', /Read all of it \(Page Up\) before you allow it/.test(out.card))
       }
       if (scenario === 'hub-away') check('asked within 12 s', out.askedAfterMs < 12000)
       if (scenario === 'hub-away') check('reason: hub away', /Open AgentHub could not be reached/.test(out.card))
@@ -101,6 +115,21 @@ async function run(name, { scenario = name, input = call }) {
       }
     }
     if (side === 'branch' && name === 'long') {
+      // On a phone, by touch and without the terminal: page to the first line, down again, to the answers.
+      const text = async () => (await command.textContent()) || ''
+      const tap = async what => { await page.locator(what).tap(); await page.waitForTimeout(500) }
+      for (const height of [844, 667]) {
+        await page.setViewportSize({ width: 390, height }); await page.waitForTimeout(500)
+        let first = false
+        for (let i = 0; i < 10 && !first; i++) { await tap('[data-cli-page-up]'); first = /^echo "step 1 of/m.test(await text()) }
+        check(`phone ${height}: Page Up reaches the first line in the card`, first)
+        await page.screenshot({ path: path.join(shots, `835-branch-long-paged-390x${height}.png`) })
+        check(`phone ${height}: every button can be tapped while paged`, await card.evaluate(el => [...el.querySelectorAll('button')].length === 5 && [...el.querySelectorAll('button')].every(b => { const r = b.getBoundingClientRect(); return Math.min(r.width, r.height) >= 44 && b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) })))
+        const before = await text(); await tap('[data-cli-page-down]')
+        check(`phone ${height}: Page Down moves on`, await text() !== before)
+        if (await page.locator('[data-cli-back]').count()) await tap('[data-cli-back]')
+        check(`phone ${height}: answers are back`, await page.locator('[data-cli-option="2"]').isVisible())
+      }
       // The advice on the card has to work: open the terminal, Page Up, and the first line is there.
       await page.setViewportSize({ width: 1440, height: 900 }); await page.waitForTimeout(500)
       await page.locator('[data-cli-open-terminal]').click(); await page.waitForTimeout(800)

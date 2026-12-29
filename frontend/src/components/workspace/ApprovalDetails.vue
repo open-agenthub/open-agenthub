@@ -17,7 +17,7 @@ const reason = computed(() => {
 <template>
   <div class="approval-details" data-approval-info>
     <p v-if="approval.tool || approval.description || lines > 10" class="what"><strong v-if="approval.tool" data-approval-tool>{{ approval.tool }}</strong><span v-if="approval.description" data-approval-description>{{ approval.description }}</span><span v-if="lines > 10" class="note" data-approval-lines>{{ lines }} lines</span></p>
-    <p v-if="approval.excerpt && approval.cut && !readonly" class="check" data-approval-incomplete>In the agent terminal, {{ missing }} above. Read all of it there (Page Up) before you allow it.</p>
+    <p v-if="approval.excerpt && approval.cut && !readonly" class="check" data-approval-incomplete>In the agent terminal, {{ missing }} above. Read all of it (Page Up) before you allow it.</p>
     <p v-else-if="approval.excerpt" class="note" data-approval-source>In the agent terminal{{ approval.cut ? `, ${missing} above` : '' }}:</p>
     <!-- Focusable, so a long command can be read to its end with the keyboard. -->
     <pre v-if="approval.detail || approval.excerpt" tabindex="0" role="group" :aria-label="approval.excerpt ? 'What the terminal shows' : 'Requested action'"

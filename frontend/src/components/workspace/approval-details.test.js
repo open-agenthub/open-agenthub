@@ -23,12 +23,14 @@ describe('the approval card of a CLI permission dialog (#835)', () => {
     expect(wrapper.get('[data-approval-reason]').text()).not.toContain('Auto-approve')
   })
 
-  it('says when only the end of a request is visible, with every answer still there', () => {
+  it('says when only the end of a request is visible, with every answer still there', async () => {
     const cut = { ...menu, approval: { excerpt: 'echo 60', hidden: 50, cut: true, reason: null } }
     const wrapper = mount(CliMenuNotice, { props: { menu: cut, canAnswer: true } })
-    expect(wrapper.get('[data-approval-incomplete]').text()).toBe('In the agent terminal, 50 more lines above. Read all of it there (Page Up) before you allow it.')
+    expect(wrapper.get('[data-approval-incomplete]').text()).toBe('In the agent terminal, 50 more lines above. Read all of it (Page Up) before you allow it.')
     expect(wrapper.findAll('[data-cli-option]').length).toBe(2)
     expect(wrapper.find('[data-cli-cancel]').exists() && wrapper.find('[data-cli-open-terminal]').exists()).toBe(true)
+    await wrapper.get('[data-cli-page-up]').trigger('click')
+    expect(wrapper.emitted('page')).toEqual([['up']])
     // Somebody who may only watch has nothing to allow.
     const watched = mount(CliMenuNotice, { props: { menu: cut, canAnswer: false, readonly: true } })
     expect(watched.find('[data-approval-incomplete]').exists()).toBe(false)
@@ -36,12 +38,15 @@ describe('the approval card of a CLI permission dialog (#835)', () => {
   })
 
   it('can be refused while the dialog is scrolled up', async () => {
-    const scrolled = { kind: 'scrolled', title: '', options: [] }
+    const scrolled = { kind: 'scrolled', title: '', options: [], text: 'echo 1' }
     const wrapper = mount(CliMenuNotice, { props: { menu: scrolled, canAnswer: true } })
+    expect(wrapper.get('[data-approval-command]').text()).toBe('echo 1')
+    await wrapper.get('[data-cli-page-down]').trigger('click')
+    expect(wrapper.emitted('page')).toEqual([['down']])
     await wrapper.get('[data-cli-back]').trigger('click')
     await wrapper.get('[data-cli-cancel]').trigger('click')
     expect(wrapper.emitted()).toMatchObject({ back: [[]], cancel: [[]] })
-    expect(mount(CliMenuNotice, { props: { menu: scrolled, canAnswer: false, readonly: true } }).find('[data-cli-back]').exists()).toBe(false)
+    expect(mount(CliMenuNotice, { props: { menu: scrolled, canAnswer: false, readonly: true } }).findAll('[data-cli-back], [data-cli-page-up], [data-cli-page-down], [data-cli-cancel]').length).toBe(0)
   })
 
   it('takes only text from the activity frame', () => {

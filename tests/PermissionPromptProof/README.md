@@ -16,11 +16,13 @@ Then, with the rootless Chromium library path exported:
 
 | Scenario | The hub | Expected on the branch |
 |---|---|---|
-| `hub-away` | answers 503 throughout, auto-approve on | the CLI asks; the card names the command and that the hub was away |
+| `hub-away` | answers 503 throughout, auto-approve on | the CLI asks; the card says that the hub was away and shows the terminal's rows (the command wraps at 80 columns) |
+| `short` | as `hub-away`, a command that fits the terminal | tool, description and the command itself |
+| `phone-cancel` | as `long`; Page Up and Cancel by touch at 390 px | the request is refused, nothing waits |
 | `hub-blip` | 503 twice, then the auto-approve answer | nobody is asked; the base asks after one request |
 | `project-hook` | allows, but a hook in the project's settings says "ask" | the card says that a hook asks, with its text |
 | `hub-request` | files a request, auto-approve off | the approval row shows the command |
-| `long` | as `hub-away`, 60 command lines | the terminal's lines, marked as only the end of the request; Page Up in the terminal reaches the first line |
+| `long` | as `hub-away`, 60 command lines | the terminal's lines, marked as only the end of the request; Page Up reaches the first line, by keyboard in the terminal and by touch in the card |
 | `subagent` | as `hub-away`; a subagent asks for the 60 lines, then the main thread | the terminal's lines both times: the visible end does not prove whose command it is |
 
 Screenshots land in `$RIG_HOME/shots`, numbers in `$RIG_HOME/result-*.json`. Fixtures in
