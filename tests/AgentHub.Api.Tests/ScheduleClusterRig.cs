@@ -30,6 +30,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     private WebApplication _app = null!;
     private Kubernetes _cluster = null!;
     public KubernetesSessionService Service = null!;
+    public Kubernetes Cluster => _cluster;
     public SessionRecord Record = null!;
     public ScheduleFault? Fault;
     public bool ActiveRun;
@@ -154,6 +155,11 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             Deleted.Add("pod/" + name); ActiveRun = false;
             return Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod" });
         });
+        app.MapPost("/api/v1/namespaces/{ns}/pods", async (HttpRequest request) =>
+        {
+            using var reader = new StreamReader(request.Body);
+            return Results.Text(await reader.ReadToEndAsync(), "application/json", statusCode: EchoRefusedWrites ? 422 : 201);
+        });
         app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => LivePod && name == "session-sid" ? Results.Json(SessionPod()) : Results.NotFound());
         app.MapDelete(cronPath, () => { _cronDeleted = true; return Results.Json(new V1Status { Code = 200 }); });
         app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => _secrets.TryGetValue(name, out var s) ? Results.Json(s) : Results.NotFound());
@@ -187,7 +193,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     private IResult Write(V1Secret secret, bool create)
     {
         if (EchoRefusedWrites) return Results.Json(new V1Status { Code = 422, Message = "refused: " + string.Join(", ",
-            (secret.Data ?? new Dictionary<string, byte[]>()).Values.Select(Encoding.UTF8.GetString)) }, statusCode: 422);
+            (secret.Data ?? new Dictionary<string, byte[]>()).Values.SelectMany(v => new[] { Encoding.UTF8.GetString(v), Convert.ToBase64String(v) })) }, statusCode: 422);
         if (CopyConflicts && secret.Metadata.Name.StartsWith("session")) return Results.Json(new V1Status { Code = 409, Reason = "Conflict" }, statusCode: 409);
         lock (_secrets)
         {

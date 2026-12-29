@@ -539,9 +539,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task<V1Secret> WriteSecretCopyAsync(V1Secret copy, V1Secret? read)
     {
-        if (read is null) return await _k8s.CoreV1.CreateNamespacedSecretAsync(copy, _opts.Namespace);
+        if (read is null) return await _k8s.CreateSecretAsync(copy, _opts.Namespace);
         copy.Metadata.ResourceVersion = read.Metadata.ResourceVersion;
-        return await _k8s.CoreV1.ReplaceNamespacedSecretAsync(copy, copy.Metadata.Name, _opts.Namespace);
+        return await _k8s.ReplaceSecretAsync(copy, _opts.Namespace);
     }
 
     private async Task<bool> TryDeleteSecretCopiesAsync(string sessionId, ISessionSecretCopyLease lease)
@@ -848,8 +848,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             };
             try
             {
-                if (existing is null) await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _opts.Namespace, cancellationToken: ct);
-                else await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, name, _opts.Namespace, cancellationToken: ct);
+                if (existing is null) await _k8s.CreateSecretAsync(secret, _opts.Namespace, ct);
+                else await _k8s.ReplaceSecretAsync(secret, _opts.Namespace, ct);
                 return result;
             }
             catch (k8s.Autorest.HttpOperationException e)
@@ -1024,12 +1024,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         {
             if (set.ResourceVersion is null)
             {
-                written = await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _opts.Namespace, cancellationToken: ct);
+                written = await _k8s.CreateSecretAsync(secret, _opts.Namespace, ct);
             }
             else
             {
                 secret.Metadata.ResourceVersion = set.ResourceVersion;
-                written = await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, name, _opts.Namespace, cancellationToken: ct);
+                written = await _k8s.ReplaceSecretAsync(secret, _opts.Namespace, ct);
             }
         }
         catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict)
@@ -1248,7 +1248,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (desired.Data.Any(pair => !existing.Data.TryGetValue(pair.Key, out var value) || !value.SequenceEqual(pair.Value)))
         {
             desired.Metadata.ResourceVersion = existing.Metadata.ResourceVersion;
-            await _k8s.CoreV1.ReplaceNamespacedSecretAsync(desired, desired.Metadata.Name, _opts.Namespace, cancellationToken: ct);
+            await _k8s.ReplaceSecretAsync(desired, _opts.Namespace, ct);
         }
         else if (repairOnly) return true;
 
@@ -1955,38 +1955,22 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         try { await _k8s.CoreV1.CreateNamespacedPodAsync(probe, _opts.Namespace, dryRun: "All", cancellationToken: ct); }
         catch (k8s.Autorest.HttpOperationException ex) when ((int)ex.Response.StatusCode is 400 or 403 or 422)
         {
-            var message = KubernetesStatusMessage(ex);
+            var answer = ex.Response.Content;
             // A webhook that cannot run in a dry run fails every one; that says nothing about the
             // resources, and refusing on it would make the restart impossible on such a cluster.
-            if (message.Contains("does not support dry run", StringComparison.OrdinalIgnoreCase))
+            if (KubernetesRefusal.IsUnsupportedDryRun(ex))
             {
                 _log.LogInformation("Session {Id}: resource admission dry run unsupported by a webhook; restarting unchecked", record.Id);
                 return;
             }
             // The running pod still counts against the quota during the dry run, so a quota
             // refusal may be one the restart itself would not hit.
-            var quota = message.Contains("exceeded quota", StringComparison.OrdinalIgnoreCase)
+            var quota = KubernetesRefusal.IsQuota(answer)
                 ? " The running pod still counts against the namespace quota in this check; if the new values fit once it is gone, pause the session and resume it."
                 : "";
             throw new InvalidOperationException(
-                $"The cluster would not start this session with the new resources, so it keeps running unchanged: {message}.{quota}");
+                $"The cluster would not start this session with the new resources, so it keeps running unchanged: {KubernetesRefusal.Describe(ex)}{quota}");
         }
-    }
-
-    private static string KubernetesStatusMessage(k8s.Autorest.HttpOperationException ex)
-    {
-        var content = ex.Response.Content;
-        if (string.IsNullOrWhiteSpace(content)) return ex.Message;
-        try
-        {
-            using var status = JsonDocument.Parse(content);
-            if (status.RootElement.ValueKind == JsonValueKind.Object
-                && status.RootElement.TryGetProperty("message", out var detail) && detail.ValueKind == JsonValueKind.String)
-                return detail.GetString()!;
-            return content;
-        }
-        // Not a Status document (a proxy in front of the API server, say): its text is the message.
-        catch (JsonException) { return content; }
     }
 
     public async Task WaitForPodGoneAsync(string owner, string id, CancellationToken ct = default)
@@ -2842,7 +2826,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             }
             catch (k8s.Autorest.HttpOperationException ex) when ((int)ex.Response.StatusCode is 400 or 403 or 422)
             {
-                rec.FailureReason = SessionStartupFailure.Admission(ex.Response.Content ?? ex.Message).Message;
+                rec.FailureReason = SessionStartupFailure.Admission(ex.Response.Content, (int)ex.Response.StatusCode).Message;
                 rec.Status = SessionStatus.Failed;
                 await _store.SetFailureReasonAsync(rec.Id, rec.FailureReason, true, ct);
             }
@@ -3605,10 +3589,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task<V1Secret> UpsertSecretAsync(V1Secret secret, CancellationToken ct)
     {
-        try { return await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _opts.Namespace, cancellationToken: ct); }
+        try { return await _k8s.CreateSecretAsync(secret, _opts.Namespace, ct); }
         catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict)
         {
-            return await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, secret.Metadata.Name, _opts.Namespace, cancellationToken: ct);
+            return await _k8s.ReplaceSecretAsync(secret, _opts.Namespace, ct);
         }
     }
 

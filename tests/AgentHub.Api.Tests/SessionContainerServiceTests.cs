@@ -91,8 +91,16 @@ public sealed class SessionContainerServiceTests
 
         var error = await Assert.ThrowsAsync<ContainerRequestException>(() => Service(cluster).RunAsync(Session(), Request()));
 
-        Assert.Contains("violates PodSecurity", error.Message);
+        Assert.Contains("pod security level does not allow it (runAsNonRoot)", error.Message);
         Assert.Equal(1, cluster.Calls.Count(c => c == "pod db"));
+    }
+
+    [Theory, MemberData(nameof(SessionStartupFailureTests.Quoted), MemberType = typeof(SessionStartupFailureTests))]
+    public async Task Run_DescribesARefusalInFixedWords(string answer)
+    {
+        var error = await Assert.ThrowsAsync<ContainerRequestException>(() => Service(new FakeCluster { PodRefusal = answer }).RunAsync(Session(), Request()));
+        Assert.StartsWith("the cluster refused the container: ", error.Message);
+        Assert.DoesNotContain("synthetic", error.ToString());
     }
 
     [Fact]
