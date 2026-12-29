@@ -1,0 +1,26 @@
+# Permission prompt proof (#835)
+
+The pinned Claude Code in the real `common/server.js` with the hooks a pod gets, a mock model that
+asks for a long Bash command, a stand-in hub, and Chromium over the built frontend.
+
+Setup in a scratch dir `$RIG_HOME`: `npm i @anthropic-ai/claude-code@<pin>` in `clis/`,
+`npm i @xterm/headless@5.5.0`, a static proot at `proot/proot`, and, from a branch and a base worktree,
+
+    ./build.sh <worktree>/agent-runtime $RIG_HOME/rt-branch     # and rt-base
+    npx vite build --outDir $RIG_HOME/dist                      # in frontend/; and dist-base
+
+Then, with the rootless Chromium library path exported:
+
+    node screens.mjs <hub-down|project-hook|plain> [cols] [rows] [label]   # screen and hook payload only
+    node proof.mjs <branch|base|old-pod> [scenario,…]                      # about 15 s, all at once
+
+| Scenario | The hub | Expected on the branch |
+|---|---|---|
+| `hub-away` | answers 503 throughout, auto-approve on | the CLI asks; the card names the command and that the hub was away |
+| `hub-blip` | 503 twice, then the auto-approve answer | nobody is asked; the base asks after one request |
+| `project-hook` | allows, but a hook in the project's settings says "ask" | the card says that a hook asks, with its text |
+| `hub-request` | files a request, auto-approve off | the approval row shows the command |
+| `long` | as `hub-away`, 60 command lines | the whole command, though the CLI scrolled most of it away |
+
+Screenshots land in `$RIG_HOME/shots`, numbers in `$RIG_HOME/result-*.json`. Fixtures in
+`frontend/src/lib/cli-approval-screens.json` are the `screen.json` files of `screens.mjs`, cut above the dialog.

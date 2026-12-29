@@ -1,0 +1,91 @@
+// The approval card in Chromium against the real Claude Code (#835). All scenarios run at once,
+// each with its own session. usage: RIG_HOME=<dir, see README> node proof.mjs <branch|base|old-pod> [scenario,…]
+// old-pod: the branch's web app with a pod still on the base runtime, which relays no details.
+import fs from 'node:fs'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { call, startSession } from './pod.mjs'
+const require = createRequire(import.meta.url)
+const R = path.dirname(new URL(import.meta.url).pathname)
+const { chromium } = require(path.resolve(R, '../../browser-runtime/node_modules/playwright-core'))
+const H = process.env.RIG_HOME
+const side = process.argv[2] || 'branch'
+const cache = path.join(process.env.HOME, '.cache/ms-playwright')
+const executablePath = path.join(cache, fs.readdirSync(cache).find(d => d.startsWith('chromium_headless_shell')), 'chrome-headless-shell-linux64/chrome-headless-shell')
+const shots = path.join(H, 'shots'); fs.mkdirSync(shots, { recursive: true })
+const long = { command: Array.from({ length: 60 }, (_, i) => `echo "step ${i + 1} of the release check"`).join('\n'), description: 'Run the release check' }
+const SCENARIOS = { 'hub-away': {}, 'project-hook': {}, 'hub-blip': {}, 'hub-request': {}, 'long': { scenario: 'hub-away', input: long } }
+const browser = await chromium.launch({ executablePath, args: ['--no-sandbox', '--disable-dev-shm-usage'] })
+const failures = []
+
+async function run(name, { scenario = name, input = call }) {
+  const t0 = Date.now(), out = { name }
+  const check = (what, ok) => { (out.checks ||= {})[what] = Boolean(ok); if (!ok) failures.push(`${name}: ${what}`) }
+  const s = await startSession({ runtime: path.join(H, side === 'branch' ? 'rt-branch' : 'rt-base'), dist: path.join(H, side === 'base' ? 'dist-base' : 'dist'), scenario, input, dir: path.join(H, 'runs', `${side}-${name}`) })
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })).newPage()
+  page.on('pageerror', e => failures.push(`${name}: pageerror ${e.message}`))
+  await page.addInitScript(() => localStorage.setItem('agenthub.preferredUi', 'workspace'))
+  const card = page.locator(scenario === 'hub-request' ? '[data-approval]' : '[data-cli-menu]')
+  try {
+    // The agent's socket opens some seconds after the hub's; the page reconnects by itself.
+    await page.goto(s.url)
+    const field = page.locator('[data-workspace-composer] textarea')
+    await page.waitForFunction(() => { const f = document.querySelector('[data-workspace-composer] textarea'); return f && !f.disabled }, null, { timeout: 40000 })
+    await page.waitForTimeout(3000)
+    await field.fill('Read the release files'); await field.press('Enter')
+    if (scenario === 'hub-blip') {
+      const end = Date.now() + 25000
+      while (!s.log.toolResults.length && Date.now() < end && !await card.count()) await page.waitForTimeout(100)
+      out.requests = s.log.permission.length; out.askedPerson = await card.count()
+      check('auto-approve answered', s.log.toolResults.length && !out.askedPerson)
+      return out
+    }
+    await card.waitFor({ timeout: 30000 }); await page.waitForTimeout(1000)
+    out.card = await card.innerText()
+    const command = page.locator('[data-approval-command]')
+    if (side === 'branch') {
+      check('whole command', await command.textContent() === input.command)
+      check('description', out.card.includes(input.description))
+      if (scenario === 'hub-away') check('reason: hub away', /Open AgentHub could not be reached/.test(out.card))
+      if (scenario === 'project-hook') check('reason: a hook', /A hook in this session's agent settings.*second look/.test(out.card))
+    }
+    if (side === 'old-pod') {
+      check('terminal excerpt', (name === 'long' || /Bash command/.test(out.card)) && out.card.includes(input.command.trim().split('\n').at(-1)))
+      check('reason', /Open AgentHub gave the agent no answer/.test(out.card))
+      if (name === 'long') check('says what is missing', /\d+ more lines are above/.test(out.card))
+    }
+    out.layout = {}
+    for (const [width, height] of [[1440, 900], [390, 844]]) for (const colorScheme of ['dark', 'light']) {
+      await page.setViewportSize({ width, height }); await page.emulateMedia({ colorScheme }); await page.waitForTimeout(500)
+      await page.screenshot({ path: path.join(shots, `835-${side}-${name}-${width}-${colorScheme}.png`) })
+      if (colorScheme === 'dark') continue
+      const m = await card.evaluate(el => {
+        const shown = r => r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth
+        const clip = el.getBoundingClientRect()
+        const buttons = [...el.querySelectorAll('button')].map(b => ({ text: b.innerText.trim().replace(/\s+/g, ' ').slice(0, 20), r: b.getBoundingClientRect() }))
+        return { overflowX: document.documentElement.scrollWidth > innerWidth, cardHeight: Math.round(clip.height),
+          buttons: buttons.map(({ text, r }) => ({ text, w: Math.round(r.width), h: Math.round(r.height), visible: shown(r) && r.bottom <= clip.bottom + 1 && r.top >= clip.top - 1 })) }
+      })
+      out.layout[width] = m
+      if (side !== 'base') {
+        check(`${width}: choices visible without scrolling`, m.buttons.every(b => b.visible))
+        check(`${width}: no sideways scroll`, !m.overflowX)
+        check(`${width}: target size`, m.buttons.every(b => Math.min(b.w, b.h) >= (width < 760 ? 44 : 24)))
+      }
+    }
+    if (side === 'branch') { await command.focus(); check('focus is visible', await command.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none')) }
+    await page.locator(scenario === 'hub-request' ? '[data-approval] button.primary' : '[data-cli-option="1"]').click()
+    const end = Date.now() + 15000
+    while (!s.log.toolResults.length && Date.now() < end) await page.waitForTimeout(100)
+    check('allowed from the card', s.log.toolResults.length)
+    await page.waitForTimeout(1500); check('card gone', !await card.count())
+  } catch (error) { failures.push(`${name}: ${error.message.split('\n')[0]}`); await page.screenshot({ path: path.join(shots, `835-${side}-${name}-error.png`) }).catch(() => {}) }
+  finally { out.seconds = Math.round((Date.now() - t0) / 1000); await s.close(); await page.close() }
+  return out
+}
+const only = process.argv[3]?.split(',')
+const results = await Promise.all(Object.entries(SCENARIOS).filter(([name]) => !only || only.includes(name)).map(([name, options]) => run(name, options)))
+fs.writeFileSync(path.join(H, `result-${side}.json`), JSON.stringify(results, null, 1))
+for (const r of results) console.log(r.name, r.seconds + ' s', JSON.stringify(r.checks), r.requests ? `requests ${r.requests}, asked the person ${r.askedPerson}` : '')
+console.log(failures.length ? 'FAILED\n' + failures.join('\n') : 'ALL CHECKS PASSED')
+await browser.close(); process.exit(failures.length ? 1 : 0)

@@ -1096,7 +1096,7 @@ function interruptWorkspaceAgent() {
              colour: where the answer is typed, and impossible to miss without a banner over the
              conversation. Decided ones leave a line in the conversation instead. -->
         <div v-if="pendingPermissions.length" class="approvals" role="region" aria-label="Approvals waiting" data-approvals>
-          <div v-for="p in pendingPermissions" :key="p.id" class="perm approval" data-approval :data-expanded="expandedPermissions.has(p.id) ? 'true' : null">
+          <div v-for="p in pendingPermissions" :key="p.id" class="perm approval" data-approval :data-expanded="expandedPermissions.has(p.id) || requestedCall(p.id) ? 'true' : null">
             <span class="ask-dot"></span>
             <div class="perm-text">
               <strong>{{ permissionTitle(p.tool) }}</strong>
@@ -1466,6 +1466,7 @@ function interruptWorkspaceAgent() {
 .perm.approval .perm-summary:hover { color: var(--text); }
 .perm.approval[data-expanded] { align-items: flex-start; }
 .perm.approval[data-expanded] .perm-text { flex-direction: column; }
+.perm.approval .approval-details { align-self: stretch; }
 .perm.approval[data-expanded] .perm-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .perm.approval .bar-btn { padding: 4px 10px; }
 .allow-all-confirm .perm-summary { cursor: default; white-space: normal; }
@@ -1543,6 +1544,7 @@ function interruptWorkspaceAgent() {
   .approvals { border: 0; border-radius: 20px 20px 0 0; background: var(--ask); }
   .perm.approval { padding: 14px 16px; border: 0; background: none; }
   .perm.approval strong { font-size: 16px; }
+  .perm.approval .perm-actions .bar-btn { min-height: 44px; }
   .perm.approval .perm-summary { min-height: 44px; color: inherit; font-size: 14px; }
   .bar-title { display: none; }
   /* The icons alone: four words and the title do not share a phone's row. */

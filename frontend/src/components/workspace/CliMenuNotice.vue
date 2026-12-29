@@ -31,7 +31,7 @@ function onKeydown(event, number) {
 }
 </script>
 <template>
-  <section class="cli-menu" role="status" aria-live="polite" data-cli-menu>
+  <section class="cli-menu" :class="{ approval: menu.approval }" role="status" aria-live="polite" data-cli-menu>
     <p class="cli-menu-head">
       <span class="dot" aria-hidden="true"></span>
       <strong>{{ menu.approval ? 'The agent needs your approval' : menu.kind === 'question' || menu.header !== undefined ? 'The agent is asking'
@@ -109,10 +109,14 @@ p.cli-menu-header { display: inline-block; margin: 0 0 6px; }
 .free-text button { flex: none; justify-content: center; }
 .number { color: var(--muted-3); font-variant-numeric: tabular-nums; }
 .cli-menu-hint { margin: 8px 0 0; color: var(--muted-3); font-size: 11px; }
-.link { border: 0; background: none; padding: 0 4px; color: var(--accent); font-size: 11px; text-decoration: underline; }
+.link { border: 0; background: none; min-height: 24px; padding: 0 4px; color: var(--accent); font-size: 11px; text-decoration: underline; }
 /* A phone: the same sheet as a question to the person (DecisionBanner, #783), right above the composer. */
 @media (max-width: 760px) {
   .cli-menu { width: 100%; max-width: none; max-height: 60%; overflow-y: auto; margin: 0 0 8px; padding: 14px 16px; border: 0; border-radius: 20px 20px 0 0; background: var(--ask); color: var(--strong); font-size: 14px; }
+  /* What is asked for shrinks before the answers leave the screen. */
+  .cli-menu.approval { display: flex; flex-direction: column; max-height: 75%; }
+  .cli-menu.approval > * { flex: none; }
+  .cli-menu.approval > .approval-details { flex: 0 1 auto; min-height: 150px; }
   .cli-menu-title { color: inherit; font-size: 17px; }
   .cli-menu-header { color: inherit; border-color: currentColor; font-size: 13px; }
   .cli-menu-options { gap: 8px; }
