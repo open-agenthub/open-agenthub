@@ -63,14 +63,20 @@ until the owner decides.
 
 - **It asks what every task needs first**: the text, a few examples under it, the session's name and
   project, the agent with its billing and model, when it runs and the rules. *Development* comes after
-  that, with repositories, Git access, the commit trailer, container and tools (#826).
+  that, with repositories, Git access, the commit trailer, container and tools (#826). On a desktop the
+  agent and *When* stand side by side under the name and project; beside the text, *When* pushed the
+  agent below the screen.
 - **There is no kind of work.** The page first asked for *Browser work*, *Code* or *Research*. The hub
   never stored it, it only picked examples and showed the repositories, and the owner did not want to
   sort a task before describing it. What the cards said about the browser is now said where it matters:
   at the text when the hub has none, at *When* for a routine.
 - **The link to Settings → Connections opens a second tab**, because the half-written task lives in
   this one. On the way back the page reads logins, accounts and tokens again and keeps the choices
-  already made.
+  already made. The repository list is read again too: the same provider can now show another account.
+- **"Run as root" with auto approve is warned of in the bar with *Start task***. Auto approve sits in
+  the closed *More options* and can be on by default, so a warning next to it was never seen.
+- **An example never costs the person's text.** *Undo* brings it back, also after several examples,
+  until they write on.
 - **The rules are sentences in the session's instructions**, ticked by default as drawn, so a session
   started with this page carries them unless the person unticks them. The page calls them "An
   instruction to the agent, not a lock."

@@ -116,7 +116,7 @@ const tickedRules = ref(RULES.map(rule => rule.key))
 const rulesText = computed(() => rulesPrompt(tickedRules.value, needsSchedule.value))
 const conflicts = computed(() => needsSchedule.value ? ruleConflicts(form.value.prompt, tickedRules.value) : [])
 // An example takes the place of what was written; the text it replaced can be had back until the
-// person writes on. Going from one untouched example to the next loses nothing.
+// person writes on. Looking through several examples keeps the first text, not the last example.
 const replaced = ref('')
 // The example the text came from, also after its [parts] were filled in.
 const startedFrom = ref('')
@@ -124,7 +124,7 @@ const isExample = text => EXAMPLES.some(example => example.text === text)
 async function useExample(text) {
   const before = form.value.prompt
   if (before === text) return
-  replaced.value = before.trim() && !isExample(before) ? before : ''
+  if (before.trim() && !isExample(before)) replaced.value = before
   form.value.prompt = text
   startedFrom.value = text
   fromExample.value = true
@@ -133,6 +133,8 @@ async function useExample(text) {
 }
 // The repository is chosen further down; without this line an example about code starts without any.
 const wantsRepository = computed(() => !repos.value.length && !!form.value.prompt.trim() && EXAMPLES.some(example => example.code && example.text === startedFrom.value))
+// An emptied box is a new start: what is written next has nothing to do with the example.
+watch(() => form.value.prompt, text => { if (!text.trim()) startedFrom.value = '' })
 function undoExample() { form.value.prompt = replaced.value; replaced.value = ''; startedFrom.value = ''; taskBox.value?.focus() }
 
 // What the page is about to do, next to the button that does it: on a phone all of it is below the
@@ -141,14 +143,15 @@ const whenSummary = computed(() => needsSchedule.value ? scheduleWords(form.valu
 const rulesSummary = computed(() => { const n = tickedRules.value.length; return !n ? 'No rules' : needsSchedule.value ? `${n} thing${n === 1 ? '' : 's'} not allowed` : `Asks before ${n} thing${n === 1 ? '' : 's'}` })
 const agentSummary = computed(() => `${agentChoices.value.find(o => o.value === form.value.agent)?.label || form.value.agent}, ${form.value.authMode === 'CustomEndpoint' ? 'own endpoint' : authLabel(form.value.authMode).replace('Subscription', 'subscription')}`)
 const page = ref(null)
-async function jump(selector, { details = false } = {}) {
+// Several selectors are tried in turn: one list would find whichever stands first on the page.
+async function jump(selectors, { details = false } = {}) {
   if (details) moreOpen.value = true
   await nextTick()
-  const target = page.value?.querySelector(selector)
+  const target = [selectors].flat().map(selector => page.value?.querySelector(selector)).find(Boolean)
   target?.scrollIntoView({ block: 'center' })
   target?.focus({ preventScroll: true })
 }
-const toBilling = () => jump('[data-auth-option][aria-pressed="true"], [data-auth-option]')
+const toBilling = () => jump(['[data-auth-option][aria-pressed="true"]', '[data-auth-option]'])
 const gitAccess = computed(() => {
   if (!gitPats.value.length) return statusKnown.value ? 'No access token is stored.' : ''
   const chosen = gitPats.value.filter(pat => selectedGitPats.value.includes(pat.id))
@@ -330,8 +333,6 @@ async function submit() {
   <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || $emit('close')">
     <div :class="embedded ? 'embed-inner' : 'modal'" class="new-task" ref="page">
       <h1 class="form-title">What should get done?</h1>
-      <div class="columns">
-        <div class="left">
           <div class="task-card">
             <label for="new-task-text">Describe it the way you would to a colleague</label>
             <small v-if="placeholders.length" class="hint" data-new-placeholders>Replace the parts in [brackets]: {{ placeholders.join(', ') }}</small>
@@ -343,10 +344,14 @@ async function submit() {
           </div>
           <section class="examples" aria-labelledby="new-examples" data-examples>
             <h2 id="new-examples">Or start from an example</h2>
-            <button v-for="example in usableExamples.slice(0, EXAMPLES_SHOWN)" :key="example.label" type="button" class="example" data-example @click="useExample(example.text)"><span>{{ example.label }}</span><span class="use" aria-hidden="true">Use</span></button>
+            <div class="example-list">
+              <button v-for="example in usableExamples.slice(0, EXAMPLES_SHOWN)" :key="example.label" type="button" class="example" data-example @click="useExample(example.text)"><span>{{ example.label }}</span><span class="use" aria-hidden="true">Use</span></button>
+            </div>
             <details data-more-examples>
               <summary>More examples</summary>
-              <button v-for="example in usableExamples.slice(EXAMPLES_SHOWN)" :key="example.label" type="button" class="example" data-example @click="useExample(example.text)"><span>{{ example.label }}</span><span class="use" aria-hidden="true">Use</span></button>
+              <div class="example-list">
+                <button v-for="example in usableExamples.slice(EXAMPLES_SHOWN)" :key="example.label" type="button" class="example" data-example @click="useExample(example.text)"><span>{{ example.label }}</span><span class="use" aria-hidden="true">Use</span></button>
+              </div>
             </details>
           </section>
           <div class="names">
@@ -364,6 +369,8 @@ async function submit() {
           <small class="hint">No project secrets are selected initially. You can configure them in Projects.</small>
         </div>
           </div>
+      <div class="columns">
+        <div class="left">
           <h2 class="part">Agent, billing and model</h2>
         <AgentDecisionCard v-model:agent="form.agent" v-model:auth-mode="form.authMode"
           v-model:open-claw-api-key-source="form.openClawApiKeySource" v-model:credential-id="form.credentialId"
@@ -496,10 +503,6 @@ async function submit() {
           <input type="checkbox" v-model="form.autoApprove" :disabled="loadingDefaults" data-new-auto-approve />
           <span><b>Auto approve</b> — run tools without asking. Recommended only for non-root containers.</span>
         </label>
-        <p v-if="form.autoApprove && form.runAsRoot" class="warn">
-          Auto approve with <b>Run as root</b> lets the agent run any command as root in this
-          container, unattended. Only do this for a container you would hand over anyway.
-        </p>
       </div>
 
       <AutoDeleteCard v-model="autoDelete" :scheduled="needsSchedule" />
@@ -510,6 +513,11 @@ async function submit() {
       <p v-if="error" class="err" role="alert">{{ error }}</p>
 
           <div class="finish">
+          <!-- Here, because the two settings are far apart and Auto approve can be on by default inside
+               the closed "More options". In the sticky bar it is in view wherever Root is ticked. -->
+          <p v-if="form.autoApprove && form.runAsRoot" class="warn root" role="status" data-root-warning>
+            Auto approve with <b>Run as root</b> lets the agent run any command as root in this container, unattended.
+            <button type="button" @click="jump('[data-new-auto-approve]', { details: true })">Change Auto approve</button></p>
           <div class="summary" role="group" aria-label="What will happen" data-new-summary>
             <button type="button" data-summary="when" @click="jump(needsSchedule ? '[data-routine-repeat]' : '[data-when=now]')">{{ whenSummary }}</button>
             <button type="button" data-summary="rules" @click="jump('[data-rule]')">{{ rulesSummary }}</button>
@@ -530,14 +538,15 @@ async function submit() {
 .modal { width: 1100px; }
 .embed-inner { max-width: 1100px; margin: 0 auto; }
 .form-title { margin: 12px 0 28px; font-size: clamp(30px, 4vw, 46px); font-weight: 600; line-height: 1.1; }
-.columns { display: flex; flex-wrap: wrap; gap: 28px 40px; align-items: flex-start; }
+.columns { display: flex; flex-wrap: wrap; margin-top: 18px; gap: 28px 40px; align-items: flex-start; }
 .left { flex: 3 1 440px; min-width: 0; } .right { flex: 2 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 22px; }
 .task-card { padding: 22px; border-radius: 20px; background: var(--panel-2); }
 .task-card label, legend { margin: 0 0 12px; padding: 0; color: var(--strong); font: 600 16px/1.4 var(--ui); }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .new-task h2 { margin: 0; color: var(--strong); font: 600 16px/44px var(--ui); letter-spacing: 0; }
-.new-task .part { margin-top: 8px; }
+.new-task .part { margin-bottom: 8px; line-height: 1.4; }
 .examples { margin-top: 14px; }
+.example-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 0 40px; }
 .examples summary { min-height: 44px; border-top: 1px solid var(--border); color: var(--accent); font: 600 15px/44px var(--ui); cursor: pointer; }
 .names { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 0 20px; margin-top: 18px; }
 .names label { color: var(--strong); font: 600 16px/1.4 var(--ui); }
@@ -548,7 +557,8 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .git { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 24px 40px; margin-bottom: 20px; }
 .git > div { min-width: 0; }
 .git h3 { margin: 0 0 10px; font: 600 16px/1.4 var(--ui); letter-spacing: 0; }
-.to-connections { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 8px; color: var(--accent); font-weight: 600; white-space: pre-wrap; }
+/* Relative for the hidden words in it: without it they hang from the page and make it scroll as a whole. */
+.to-connections { position: relative; display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 8px; color: var(--accent); font-weight: 600; white-space: pre-wrap; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .use { flex: none; color: var(--accent); font-size: 15px; font-weight: 600; }
 .undo { margin: 0 0 10px; color: var(--muted); font-size: 15px; } .undo button { min-height: 32px; margin-left: 6px; }
@@ -570,7 +580,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .more > summary::after { content: ' +'; } .more[open] > summary::after { content: ' −'; }
 .more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
 .more { margin-top: 26px; padding-top: 14px; border-top: 1px solid var(--border); }
-.more-body { max-width: 760px; padding-top: 14px; } .own { margin: 0 0 16px; }
+.more-body { max-width: 760px; padding-top: 14px; } .check.own { margin: 0 0 16px; }
 .sect { padding: 18px 20px; margin-bottom: 16px; }
 .field.last { margin-bottom: 0; }
 .chips-box { display: inline-flex; gap: 2px; background: var(--input); border: 1px solid var(--border-2); border-radius: var(--radius); padding: 3px; }
@@ -578,13 +588,18 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .chip:hover { color: var(--text); background: none; }
 .chip.on { background: var(--border-2); color: var(--strong); }
 .warn.unattended { margin: 0; padding: 14px 16px; border-radius: 14px; background: var(--warn-surface); font-size: 14px; }
+.warn.root { flex: 1 1 100%; padding: 8px 14px; border-radius: 12px; background: var(--warn-surface); font-size: 14px; }
+.warn.root button { min-height: 28px; margin-left: 6px; padding: 0 10px; font-size: 14px; }
 .to-billing { display: block; min-height: 32px; margin-top: 8px; font-size: 14px; }
+.new-task :deep(label:has(> :is(input[type="checkbox"], input[type="radio"]))) { min-height: 24px; align-items: center; }
 /* Touch targets are 44 px (#654); the drawn chip grows rather than an invisible area, because the
    chips sit edge to edge in their box. */
 @media (pointer: coarse), (max-width: 760px) {
   .chip, .more > summary { min-height: 44px; }
   .more > summary, .preview summary { min-height: 44px; line-height: 44px; }
   .to-billing, .summary button, :is(.undo, .below) button { min-height: 44px; }
+  /* A checkbox is pressed through its line. */
+  .new-task :deep(label:has(> :is(input[type="checkbox"], input[type="radio"]))) { min-height: 44px; }
   /* The same for every control of the form, the agent card's choices included. */
   .embed-inner :deep(:is(button, select, input:not([type="checkbox"]):not([type="radio"]))) { min-height: 44px; }
 }
@@ -592,7 +607,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .dim { color: var(--faint); font-weight: 400; }
 .mono { font-family: var(--mono); font-size: 13px; }
 .short { width: 200px; }
-.task { min-height: 200px; padding: 14px 16px; border-color: transparent; border-radius: 14px; background: var(--bg); font: 17px/1.55 var(--ui); }
+.task { min-height: 160px; padding: 14px 16px; border-color: transparent; border-radius: 14px; background: var(--bg); font: 17px/1.55 var(--ui); }
 .policy-block { margin-bottom: 18px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
 .policy-note { margin: 0 0 12px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
 .grid3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 14px; }
@@ -611,11 +626,11 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .row { flex: 1 1 340px; display: flex; align-items: center; gap: 10px; }
 .row button { min-height: 52px; border-radius: 14px; font-size: 17px; } .row { justify-content: flex-end; } .row .primary { flex: 0 1 420px; }
 .err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
-.warn { margin: 6px 0 0 28px; font-size: 12px; line-height: 1.5; color: var(--warn); }
+.warn { margin: 0; font-size: 12px; line-height: 1.5; color: var(--warn); }
 /* One row on a phone: two took a sixth of the screen from the text box. */
 @media (max-width: 760px) {
   .summary { flex: 1 1 100%; flex-wrap: nowrap; justify-content: space-between; gap: 0; }
-  .summary button { min-width: 0; padding-inline: 4px; font-size: 13px; line-height: 1.25; }
+  .summary button { min-width: 44px; padding-inline: 4px; font-size: 13px; line-height: 1.25; }
 }
 @media (max-width: 760px) {
   /* The text first and large: it is all most tasks need. */

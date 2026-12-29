@@ -29,6 +29,12 @@ async function form(page, phone) {
   await page.locator('.side [data-new-task]').click()
   await page.waitForSelector('.new-task textarea')
 }
+// Every control in view, both ways. A checkbox is pressed through its label, so that is what counts.
+// Links and buttons inside a sentence are as wide as their words.
+const small = (page, min) => page.evaluate(min => [...document.querySelectorAll('.new-task :is(button, select, summary, textarea, input, a[href])')]
+  .filter(el => el.checkVisibility()).map(el => [el, (el.matches('[type=checkbox], [type=radio]') && el.closest('label') || el).getBoundingClientRect()])
+  .filter(([, box]) => box.height < min - 0.5 || box.width < min - 0.5)
+  .map(([el, box]) => `${Math.round(box.width)}x${Math.round(box.height)} ${(el.getAttribute('aria-label') || el.closest('label')?.textContent || el.textContent || el.placeholder || el.className).trim().slice(0, 40)}`), min)
 async function create(page, action) {
   const answer = page.waitForResponse(r => new URL(r.url()).pathname === '/api/sessions' && r.request().method() === 'POST')
   await action()
@@ -66,18 +72,19 @@ await Promise.all([
     await task.remove()
     console.log('task stored as entered')
   })(),
-  (async () => {
-    const page = await open(1440, 'dark')
+  ...[[1440, 'dark'], [390, 'light']].map(async ([width, theme]) => {
+    const page = await open(width, theme)
     await page.click('[data-when="routine"]')
     await page.selectOption('[data-routine-repeat]', '1 * *')
     await page.fill('[data-routine-time]', '07:30')
     await page.fill('.new-task textarea', 'Write the monthly report and send it to the team.')
     await page.locator('[data-rule-conflict="send"]').waitFor()
-    await page.screenshot({ path: `${OUT}/routine-hint-1440-dark.png` })
+    await page.screenshot({ path: `${OUT}/routine-hint-${width}-${theme}.png` })
     await page.locator('[data-routine-browser]').waitFor()
     await page.click('[data-auth-option="ApiKey"]')
     await page.waitForFunction(() => /Next run: \w/.test(document.querySelector('[data-next-run]')?.textContent))
-    await page.screenshot({ path: `${OUT}/routine-1440-dark.png`, fullPage: true })
+    await page.screenshot({ path: `${OUT}/routine-${width}-${theme}.png` })
+    assert.deepEqual(await small(page, width === 390 ? 44 : 24), [], `routine ${width}`)
     const preview = await page.locator('[data-rules-preview] p').innerText()
     const routine = await create(page, () => page.click('[data-submit]'))
     assert.equal(routine.stored.mode, 'Scheduled')
@@ -86,13 +93,14 @@ await Promise.all([
     assert.match(routine.stored.systemPrompt, /^Nobody can answer you during this run\. Do not send or submit anything, push to a repository, spend money or delete anything\./)
     await page.goto(`${UI}/routines`)
     await page.getByText('First of the month, 07:30').first().waitFor()
-    await page.screenshot({ path: `${OUT}/routines-1440-dark.png` })
+    await page.screenshot({ path: `${OUT}/routines-${width}-${theme}.png` })
     await routine.remove()
-    console.log('routine stored as said in words')
-  })(),
+    console.log(width, 'routine stored as said in words')
+  }),
   // Connected accounts and several tokens, which the rig has not: answered here, read only.
-  ...[[1440, 'light'], [390, 'dark']].map(async ([width, theme]) => {
+  ...[[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark']].map(async ([width, theme]) => {
     const page = await open(width, theme, {
+      '/api/session-defaults': { autoApprove: true },
       '/api/git/providers': [{ id: 'gl', type: 'gitlab', displayName: 'GitLab', connected: true, username: 'alice' }],
       '/api/git/projects': ['shop/prices', 'shop/checkout', 'office/reports'].map(name => ({ fullName: name, url: `https://git.example.com/${name}.git`, defaultBranch: 'main', providerId: 'gl' })),
       '/api/credentials': { claudeSubscription: true, gitPats: [['a', 'git.example.com', 'work', true], ['b', 'git.example.com', 'private', false], ['c', 'code.example.com', '', true]].map(([id, host, label, isDefault]) => ({ id, kind: 'gitlab', host, label, isDefault })) }
@@ -104,14 +112,42 @@ await Promise.all([
     assert.match(await page.innerText('[data-git-access]'), /git\.example\.com, code\.example\.com/)
     await page.locator('[data-new-development]').evaluate(e => e.scrollIntoView())
     assert.equal(await page.evaluate(() => document.scrollingElement.scrollWidth - innerWidth), 0)
+    const min = width === 390 ? 44 : 24
+    assert.deepEqual(await small(page, min), [], `connected ${width}`)
     await page.screenshot({ path: `${OUT}/development-${width}-${theme}.png` })
+    // Another account at the same provider, connected in the second tab.
+    await page.route(url => url.pathname === '/api/git/projects', route => route.fulfill({ json: [{ fullName: 'other/account', url: 'https://git.example.com/other/account.git', defaultBranch: 'main', providerId: 'gl' }] }))
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await page.locator('.result', { hasText: 'other/account' }).waitFor()
+    assert.equal(await page.locator('.result').count(), 1)
+    await page.getByRole('button', { name: 'Remove shop/prices' }).waitFor()
+    // Root is ticked far from the closed More options, where Auto approve is on by default.
+    if (await page.locator('[data-advanced]').getAttribute('aria-expanded') !== 'true') await page.click('[data-advanced]')
+    await page.check('[data-root]')
+    assert.equal(await page.locator('[data-new-more]').evaluate(e => e.open), false)
+    const seen = await page.locator('[data-root-warning]').evaluate(e => { const b = e.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight })
+    assert.ok(seen, `${width}: the root warning is in view`)
+    await page.screenshot({ path: `${OUT}/root-${width}-${theme}.png` })
+    assert.deepEqual(await small(page, min), [], `developer settings ${width}`)
+    await page.click('[data-root-warning] button')
+    assert.ok(await page.locator('[data-new-auto-approve]').evaluate(e => e === document.activeElement))
+    await page.locator('[data-new-more]').evaluate(e => e.scrollIntoView())
+    await page.screenshot({ path: `${OUT}/more-${width}-${theme}.png` })
+    assert.deepEqual(await small(page, min), [], `more options ${width}`)
+    assert.equal(await page.evaluate(() => document.scrollingElement.scrollWidth - innerWidth), 0)
+    await page.locator('[data-new-auto-approve]').uncheck()
+    await page.locator('[data-root-warning]').waitFor({ state: 'detached' })
     console.log(width, 'an example leads to its repository')
   }),
   ...[[390, 'light'], [390, 'dark'], [1024, 'light'], [1440, 'dark']].map(async ([width, theme]) => {
     const page = await open(width, theme)
-    const problems = await page.evaluate(min => [document.scrollingElement.scrollWidth > innerWidth && 'scrolls sideways',
+    const problems = await page.evaluate(() => [document.scrollingElement.scrollWidth > innerWidth && 'scrolls sideways',
+      document.scrollingElement.scrollHeight > innerHeight && 'the app scrolls as a whole',
       document.querySelector('[data-submit]').getBoundingClientRect().bottom > innerHeight && 'start button out of view',
-      ...[...document.querySelectorAll('.new-task :is(button, select, summary, textarea, input:not([type=checkbox]), a[href])')].filter(el => el.checkVisibility() && el.getBoundingClientRect().height < min).map(el => `low: ${el.textContent.trim().slice(0, 30)}`)].filter(Boolean), width === 390 ? 44 : 24)
+].filter(Boolean))
+    problems.push(...await small(page, width === 390 ? 44 : 24))
+    // Agent and When start on the first screen of a desktop, side by side.
+    if (width === 1440 && !await page.evaluate(() => { const [a, w] = ['.columns .left', '.columns .right'].map(q => document.querySelector(q).getBoundingClientRect()); return a.top === w.top && a.top < innerHeight - 160 })) problems.push('agent and When are not on the first screen')
     // The page scrolls inside the shell, so it is shown part by part.
     const steps = await page.evaluate(() => { let e = document.querySelector('.new-task'); while (e.scrollHeight <= e.clientHeight + 1 || getComputedStyle(e).overflowY === 'visible') e = e.parentElement; e.dataset.scroller = ''; return Math.ceil(e.scrollHeight / (e.clientHeight - 80)) })
     for (let i = 0; i < steps; i++) {
