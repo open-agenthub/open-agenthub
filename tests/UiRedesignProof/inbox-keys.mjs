@@ -53,12 +53,36 @@ for (const [width, height] of [[1440, 900], [1024, 700], [390, 844]]) {
     const ring = await box.evaluate(e => { const s = getComputedStyle(e); return [s.outlineStyle, s.outlineWidth] })
     check(ring[0] === 'solid' && parseFloat(ring[1]) >= 2, `${width} ${key}: with a ring ${ring}`)
     const was = await chosen()
-    // At the end of the box the same keys move the page on.
-    for (let i = 0; i < 60 && await box.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight > 1 || e.getBoundingClientRect().bottom > innerHeight); i++) { await page.keyboard.press(i % 2 ? 'ArrowDown' : 'PageDown'); await page.waitForTimeout(40) }
-    const end = await box.evaluate(e => { const r = e.getBoundingClientRect(); return { left: Math.round(e.scrollHeight - e.scrollTop - e.clientHeight), bottom: Math.round(r.bottom), of: innerHeight } })
-    check(end.left <= 1 && end.bottom <= end.of, `${width} ${key}: the arrow and page keys reach its last line, on screen ${JSON.stringify(end)}`)
+    // The last line itself, whole and not covered by anything: a box above the window has a bottom edge too.
+    const lastLine = () => box.evaluate(e => {
+      const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT)
+      let text; while (walker.nextNode()) if (walker.currentNode.data.trim()) text = walker.currentNode
+      const range = document.createRange(), end = text.data.trimEnd().length
+      range.setStart(text, text.data.lastIndexOf('\n', end - 1) + 1); range.setEnd(text, end)
+      const r = range.getBoundingClientRect(), hit = y => e.contains(document.elementFromPoint(r.left + 3, y))
+      return { text: range.toString(), top: Math.round(r.top), bottom: Math.round(r.bottom), of: innerHeight, seen: r.top >= 0 && r.bottom <= innerHeight && hit(r.top + 2) && hit(r.bottom - 2) }
+    })
+    const settled = async () => { for (let was, now; (now = await box.evaluate(e => `${e.scrollTop} ${e.getBoundingClientRect().top}`)) !== was; was = now) await page.waitForTimeout(80) }
+    // At the end of the box the same keys move the page on: by lines there, a page would jump past it.
+    for (let i = 0; i < 90; i++) {
+      const rest = await box.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight)
+      if (rest <= 1 && (await lastLine()).seen) break
+      await page.keyboard.press(rest > 1 && i % 2 === 0 ? 'PageDown' : 'ArrowDown')
+      await settled()
+    }
+    await settled()
+    const end = await lastLine()
+    check(end.seen && end.text.startsWith('80. '), `${width} ${key}: the arrow and page keys reach its last line, on screen ${JSON.stringify(end)}`)
     check(await chosen() === was && was === key, `${width} ${key}: it is still the selected card (${await chosen()})`)
     if (key === cards.at(-1).key || width === 1440) await page.screenshot({ path: `${OUT}/inbox-keys-${process.env.ENGINE || 'chromium'}-${width}-${key.replace(/\W/g, '-')}.png` })
+    // The box grows until the text fits: the stop stays under the reader and goes when they leave.
+    await box.evaluate(e => { e.style.maxHeight = 'none' })
+    await page.waitForTimeout(150)
+    const held = await box.evaluate(e => e === document.activeElement && e.tabIndex === 0)
+    await page.keyboard.press('Tab')
+    check(held && await box.getAttribute('tabindex') === null, `${width} ${key}: once it fits, the stop goes when the focus leaves`)
+    await box.evaluate(e => { e.style.maxHeight = '' })
+    await page.waitForTimeout(150)
   }
   check(!sent.length, `${width} none of these keys answered anything ${sent}`)
   await context.close()
