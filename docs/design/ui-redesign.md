@@ -43,7 +43,8 @@ until the owner decides.
 | Projects: new, reorder, rename, colour, secrets, share, delete | Same menu on the project heading in the sidebar |
 | Session row actions (pause, resume, duplicate, edit, share, organise, delete) | Same row menu; All sessions |
 | Scheduled sessions | **Routines** (next run, edit task, pause by editing, delete) and All sessions |
-| Getting started, sign out, version, GitHub link | Account menu at the foot of the sidebar |
+| Getting started | First row of the sidebar's navigation, under **New task** (#826) |
+| Sign out, version, GitHub link | Account menu at the foot of the sidebar |
 | Workspace / Terminal / Shell | Bottom bar: **Chat**, **Terminal** with *Agent* and *Your shell* tabs |
 | Files, Changes, Browser (pop-out, drag, resize) | Bottom bar: **Files** with a search by name (in a narrow pane the list and the open file take turns at the full width), **Changes** (sessions with a repository), **Browser**; opens beside the chat; the button of the open one closes it |
 | Model switch, account, attach, dictation, stop, queue, slash commands, suggestions | Composer, same components |
