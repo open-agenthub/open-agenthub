@@ -62,12 +62,14 @@ fi
 # auto-approve was on (#835): the hub is away for some seconds whenever it is updated. Repeat what
 # can pass (no connection, a timeout, 408, 429, 5xx) and stop at a refusal, which stays one. Not
 # answered from the pod's own AGENTHUB_AUTO_APPROVE: that is the flag's value at pod start, and
-# would allow what the owner has switched off since.
-retry="${AGENTHUB_PERMISSION_RETRY_SECONDS:-60}"
-case "$retry" in ''|*[!0-9]*) retry=60;; esac
+# would allow what the owner has switched off since. Ten seconds in all, the last request included:
+# the person sees nothing meanwhile, and a prompt they can answer beats a longer silence.
+retry="${AGENTHUB_PERMISSION_RETRY_SECONDS:-10}"
+case "$retry" in ''|*[!0-9]*) retry=10;; esac
 pause=1
+limit=5
 while :; do
-  resp="$(curl -sS --connect-timeout 2 --max-time 5 -w '\n%{http_code}' -X POST -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" \
+  resp="$(curl -sS --connect-timeout 2 --max-time "$limit" -w '\n%{http_code}' -X POST -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" \
     -H "Content-Type: application/json" -d "$req" "$AGENTHUB_CALLBACK_URL/permission" 2>/dev/null)"
   status="${resp##*$'\n'}"
   resp="${resp%$'\n'*}"
@@ -76,7 +78,12 @@ while :; do
     2??) [ -n "$resp" ] && break
       why='Open AgentHub sent no usable answer. Please decide here.' ;;
     ''|000|408|429|5??)
-      [ $((SECONDS + pause)) -lt "$retry" ] && { sleep "$pause"; [ "$pause" -lt 4 ] && pause=$((pause * 2)); continue; }
+      if [ $((SECONDS + pause)) -lt "$retry" ]; then
+        sleep "$pause"
+        [ "$pause" -lt 4 ] && pause=$((pause * 2))
+        limit=$((retry - SECONDS)); [ "$limit" -gt 5 ] && limit=5; [ "$limit" -lt 1 ] && limit=1
+        continue
+      fi
       why='Open AgentHub could not be reached, so auto-approve and its other approval settings could not answer. Please decide here.' ;;
     *) why="Open AgentHub refused this approval request (HTTP $status). Please decide here." ;;
   esac

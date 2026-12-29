@@ -33,6 +33,7 @@ async function run(name, { scenario = name, input = call }) {
     await page.waitForFunction(() => { const f = document.querySelector('[data-workspace-composer] textarea'); return f && !f.disabled }, null, { timeout: 40000 })
     await page.waitForTimeout(3000)
     await field.fill('Read the release files'); await field.press('Enter')
+    const sent = Date.now()
     if (scenario === 'hub-blip') {
       const end = Date.now() + 25000
       while (!s.log.toolResults.length && Date.now() < end && !await card.count()) await page.waitForTimeout(100)
@@ -40,12 +41,13 @@ async function run(name, { scenario = name, input = call }) {
       check('auto-approve answered', s.log.toolResults.length && !out.askedPerson)
       return out
     }
-    await card.waitFor({ timeout: 30000 }); await page.waitForTimeout(1000)
+    await card.waitFor({ timeout: 30000 }); out.askedAfterMs = Date.now() - sent; await page.waitForTimeout(1000)
     out.card = await card.innerText()
     const command = page.locator('[data-approval-command]')
     if (side === 'branch') {
       check('whole command', await command.textContent() === input.command)
       check('description', out.card.includes(input.description))
+      if (scenario === 'hub-away') check('asked within 12 s', out.askedAfterMs < 12000)
       if (scenario === 'hub-away') check('reason: hub away', /Open AgentHub could not be reached/.test(out.card))
       if (scenario === 'project-hook') check('reason: a hook', /A hook in this session's agent settings.*second look/.test(out.card))
     }
@@ -86,6 +88,6 @@ async function run(name, { scenario = name, input = call }) {
 const only = process.argv[3]?.split(',')
 const results = await Promise.all(Object.entries(SCENARIOS).filter(([name]) => !only || only.includes(name)).map(([name, options]) => run(name, options)))
 fs.writeFileSync(path.join(H, `result-${side}.json`), JSON.stringify(results, null, 1))
-for (const r of results) console.log(r.name, r.seconds + ' s', JSON.stringify(r.checks), r.requests ? `requests ${r.requests}, asked the person ${r.askedPerson}` : '')
+for (const r of results) console.log(r.name, r.seconds + ' s', JSON.stringify(r.checks), r.requests ? `requests ${r.requests}, asked the person ${r.askedPerson}` : `asked after ${r.askedAfterMs} ms`)
 console.log(failures.length ? 'FAILED\n' + failures.join('\n') : 'ALL CHECKS PASSED')
 await browser.close(); process.exit(failures.length ? 1 : 0)

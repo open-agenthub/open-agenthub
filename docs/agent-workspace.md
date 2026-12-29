@@ -284,11 +284,12 @@ terminal, get up to 20,000 characters. Session secrets are masked in all of it.
 [settings]": our own PreToolUse hook had answered "ask", and `[settings]` is the CLI's label for a
 hook registered in any settings file. The hook asked the hub once, for up to 5 seconds, and fell back to "ask"
 when that failed, which happens while the hub is being updated. It now repeats what can
-pass (no connection, a timeout, 408, 429, 5xx) for a minute (`AGENTHUB_PERMISSION_RETRY_SECONDS`), and
+pass (no connection, a timeout, 408, 429, 5xx) for up to ten seconds in all (`AGENTHUB_PERMISSION_RETRY_SECONDS`), and
 an "ask" says what went wrong. The CLI's tool call id goes with the request, so a repeated one is
 not filed twice.
 
-Rejected: answering from the pod's `AGENTHUB_AUTO_APPROVE` while the hub is away. It holds the flag's
+Rejected: repeating for a minute, which would outlast most updates of the hub. The person sees nothing
+meanwhile. Also rejected: answering from the pod's `AGENTHUB_AUTO_APPROVE` while the hub is away. It holds the flag's
 value at pod start, and would allow what the owner has switched off since. Also rejected: overruling
 another hook that says "ask". A project's own check is a decision of that project; Claude Code
 lets "ask" win over our "allow", and the card says that a hook asks. It cannot say whose settings

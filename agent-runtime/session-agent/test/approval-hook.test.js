@@ -72,6 +72,20 @@ test('an ask says why Open AgentHub did not answer', async () => {
   await silent.close();
 });
 
+// A hub that takes the connection and never answers costs a full timeout per request.
+test('the person is asked within ten seconds when the hub hangs', async () => {
+  const server = createServer(() => {});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const started = Date.now();
+  const result = await run({ AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${server.address().port}` });
+  const seconds = (Date.now() - started) / 1000;
+  assert.equal(result.decision, 'ask');
+  assert.match(result.reason, /could not be reached/);
+  // One second for the whole-second clock and one for starting the processes.
+  assert.ok(seconds > 5 && seconds < 12, `took ${seconds} s`);
+  server.closeAllConnections(); server.close();
+});
+
 // The pod's own flag is the value at its start; an owner may have switched auto-approve off since.
 test('an unreachable hub never allows, and an account address stays refused unattended', async () => {
   const env = { AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:9', AGENTHUB_PERMISSION_RETRY_SECONDS: '0' };

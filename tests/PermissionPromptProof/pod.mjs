@@ -95,8 +95,6 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
     AGENTHUB_PORT: String(agentPort), AGENTHUB_MODE: 'interactive', AGENTHUB_UI_MODE: 'terminal', AGENTHUB_WORKDIR: work, AGENTHUB_WORKSPACE_ROOT: work, AGENTHUB_CALLBACK_TOKEN: 'rig-token',
     AGENTHUB_STATE_RESTORED: '0', AGENTHUB_SESSION_ID: 's1', AGENTHUB_SKILLS_SYNC_SECONDS: '0', AGENTHUB_RESUME: '0', AGENTHUB_FILE_ROOT: path.join(work, '.agenthub/files'),
     AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}/internal/sessions/s1`, AGENTHUB_AUTO_APPROVE: session.autoApprove ? '1' : '0',
-    // The default minute, shortened where the hub never comes back.
-    ...(scenario === 'hub-away' ? { AGENTHUB_PERMISSION_RETRY_SECONDS: '4' } : {}),
     AGENTHUB_DRIVER: '/opt/session-agent/claude/driver.js', ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, AGENTHUB_CLAUDE_SESSION_ID: crypto.randomUUID() }
   const child = spawn(path.join(H, 'proot/proot'), ['--kill-on-exit', '-b', runtime + ':/opt/session-agent', '-b', tmp + ':/tmp', 'node', '/opt/session-agent/server.js'], { cwd: work, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
   const exited = new Promise(r => child.on('exit', r))
