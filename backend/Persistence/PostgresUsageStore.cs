@@ -52,7 +52,7 @@ public sealed class SessionUsage
     public bool ApiBilled => Billing == UsageBilling.Api;
 }
 
-/// <summary>Owner-wide totals over an optional time window (filtered on updated_at).</summary>
+/// <summary>Owner-wide totals over an optional time window (filtered on recording time).</summary>
 public sealed class UsageSummary
 {
     public required string Owner { get; init; }
@@ -86,6 +86,12 @@ public sealed class UsageSummary
     public double ApiCostUsd => CostUsd;
 }
 
+public sealed record UsagePeriod(DateOnly Bucket, DateOnly Month, string SessionId, string? Title,
+    string? Billing, string? Agent, string? Model, string? Project, bool CostReported, long PeakMemoryBytes,
+    long InputTokens, long OutputTokens, long CacheReadTokens, long CacheCreationTokens,
+    long ReasoningTokens, long Turns, double ApiCostUsd, double EstimatedCostUsd, double CpuSeconds,
+    long RxBytes, long TxBytes);
+
 public interface IUsageStore
 {
     Task InitializeAsync(CancellationToken ct = default);
@@ -115,6 +121,9 @@ public interface IUsageStore
 
     Task<IReadOnlyList<SessionUsage>> ListByOwnerAsync(string owner, CancellationToken ct = default);
     Task<SessionUsage?> GetAsync(string owner, string sessionId, CancellationToken ct = default);
+    Task<IReadOnlyList<UsagePeriod>> PeriodsAsync(string owner, DateOnly start, DateOnly end, string zone, string unit, CancellationToken ct)
+        => throw new NotSupportedException();
+
     Task<UsageSummary> SummaryAsync(string owner, DateTime? from, DateTime? to, CancellationToken ct = default);
 
     /// <summary>Real API spend (reported cost) of the owner in the current calendar month (UTC).</summary>
@@ -210,6 +219,53 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
                                      THEN 'claude-otel' END
             WHERE billing IS NULL
               AND input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens + cost_usd > 0;
+
+            -- Tie retention and ownership to the lifetime row, including after deletion or handover.
+            CREATE TABLE IF NOT EXISTS usage_events (
+                session_id text NOT NULL REFERENCES session_usage(session_id) ON DELETE CASCADE,
+                recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                billing text, agent text, model text, project_id text, reported boolean,
+                peak_memory_bytes bigint,
+                input_tokens bigint NOT NULL,
+                output_tokens bigint NOT NULL,
+                cache_read_tokens bigint NOT NULL,
+                cache_creation_tokens bigint NOT NULL,
+                reasoning_tokens bigint NOT NULL,
+                turns bigint NOT NULL,
+                api_cost_usd double precision NOT NULL,
+                estimated_cost_usd double precision NOT NULL,
+                cpu_seconds double precision NOT NULL,
+                rx_bytes bigint NOT NULL,
+                tx_bytes bigint NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS usage_events_session_time ON usage_events(session_id, recorded_at);
+
+            -- The locked lifetime counters already incorporate retries and execution resets.
+            CREATE OR REPLACE FUNCTION record_usage_change() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF ROW(NEW.input_tokens, NEW.output_tokens, NEW.cache_read_tokens, NEW.cache_creation_tokens, NEW.reasoning_tokens, NEW.turns, NEW.api_cost_usd, NEW.estimated_cost_usd, NEW.cpu_seconds, NEW.rx_bytes, NEW.tx_bytes)
+                   IS DISTINCT FROM ROW(coalesce(OLD.input_tokens, 0), coalesce(OLD.output_tokens, 0), coalesce(OLD.cache_read_tokens, 0), coalesce(OLD.cache_creation_tokens, 0), coalesce(OLD.reasoning_tokens, 0), coalesce(OLD.turns, 0), coalesce(OLD.api_cost_usd, 0), coalesce(OLD.estimated_cost_usd, 0), coalesce(OLD.cpu_seconds, 0), coalesce(OLD.rx_bytes, 0), coalesce(OLD.tx_bytes, 0)) THEN
+                    INSERT INTO usage_events (session_id, billing, agent, model, project_id, reported,
+                        peak_memory_bytes, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, turns, api_cost_usd, estimated_cost_usd, cpu_seconds, rx_bytes, tx_bytes)
+                    SELECT NEW.session_id, NEW.billing, s.agent, s.model_name, s.project_id, NEW.cost_reported,
+                        NEW.memory_bytes, NEW.input_tokens - coalesce(OLD.input_tokens, 0),
+                NEW.output_tokens - coalesce(OLD.output_tokens, 0),
+                NEW.cache_read_tokens - coalesce(OLD.cache_read_tokens, 0),
+                NEW.cache_creation_tokens - coalesce(OLD.cache_creation_tokens, 0),
+                NEW.reasoning_tokens - coalesce(OLD.reasoning_tokens, 0),
+                NEW.turns - coalesce(OLD.turns, 0),
+                NEW.api_cost_usd - coalesce(OLD.api_cost_usd, 0),
+                NEW.estimated_cost_usd - coalesce(OLD.estimated_cost_usd, 0),
+                NEW.cpu_seconds - coalesce(OLD.cpu_seconds, 0),
+                NEW.rx_bytes - coalesce(OLD.rx_bytes, 0),
+                NEW.tx_bytes - coalesce(OLD.tx_bytes, 0)
+                    FROM (VALUES (1)) seed(n) LEFT JOIN sessions s ON s.id=NEW.session_id AND s.owner=NEW.owner;
+                END IF;
+                RETURN NEW;
+            END;
+            $$;
+            CREATE OR REPLACE TRIGGER usage_change AFTER INSERT OR UPDATE ON session_usage
+                FOR EACH ROW EXECUTE FUNCTION record_usage_change();
             CREATE INDEX IF NOT EXISTS idx_session_usage_owner ON session_usage(owner);
             CREATE INDEX IF NOT EXISTS idx_session_usage_updated ON session_usage(updated_at);
             -- Monthly rollup: deltas are attributed to the month they arrive in, so limits are
@@ -461,14 +517,59 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
         return await r.ReadAsync(ct) ? Map(r) : null;
     }
 
+    public async Task<IReadOnlyList<UsagePeriod>> PeriodsAsync(string owner, DateOnly start, DateOnly end,
+        string zone, string unit, CancellationToken ct)
+    {
+        // Split weeks crossing a month so both views reconcile from one snapshot.
+        await using var cmd = _db.CreateCommand("""
+            SELECT date_trunc(@unit, e.recorded_at AT TIME ZONE @zone)::date,
+                   date_trunc('month', e.recorded_at AT TIME ZONE @zone)::date,
+                   e.session_id, CASE WHEN s.id IS NULL THEN concat('Deleted session', ' · ' || nullif(trim(u.deleted_title), ''))
+                                      ELSE s.title END,
+                   e.billing, e.agent, e.model, coalesce(p.name, e.project_id), bool_or(e.reported), max(e.peak_memory_bytes),
+                   sum(e.input_tokens)::bigint,
+                sum(e.output_tokens)::bigint,
+                sum(e.cache_read_tokens)::bigint,
+                sum(e.cache_creation_tokens)::bigint,
+                sum(e.reasoning_tokens)::bigint,
+                sum(e.turns)::bigint,
+                sum(e.api_cost_usd)::double precision,
+                sum(e.estimated_cost_usd)::double precision,
+                sum(e.cpu_seconds)::double precision,
+                sum(e.rx_bytes)::bigint,
+                sum(e.tx_bytes)::bigint
+            FROM session_usage u JOIN usage_events e USING (session_id)
+            LEFT JOIN sessions s ON s.id=u.session_id AND s.owner=u.owner
+            LEFT JOIN projects p ON p.id=e.project_id AND p.owner=u.owner
+            WHERE u.owner=@owner AND e.recorded_at >= (@start::timestamp AT TIME ZONE @zone)
+              AND e.recorded_at < ((@end + 1)::timestamp AT TIME ZONE @zone)
+            GROUP BY 1,2,3,4,5,6,7,8 ORDER BY 1,2
+            """);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("start", start);
+        cmd.Parameters.AddWithValue("end", end);
+        cmd.Parameters.AddWithValue("unit", unit);
+        cmd.Parameters.AddWithValue("zone", zone);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        var rows = new List<UsagePeriod>();
+        string? Read(int i) => r.IsDBNull(i) ? null : r.GetString(i);
+        while (await r.ReadAsync(ct))
+            rows.Add(new(r.GetFieldValue<DateOnly>(0), r.GetFieldValue<DateOnly>(1), r.GetString(2),
+                Read(3), Read(4), Read(5), Read(6), Read(7), r.GetBoolean(8), r.GetInt64(9),
+                r.GetInt64(10), r.GetInt64(11), r.GetInt64(12), r.GetInt64(13), r.GetInt64(14), r.GetInt64(15),
+                r.GetDouble(16), r.GetDouble(17), r.GetDouble(18), r.GetInt64(19), r.GetInt64(20)));
+        return rows;
+    }
+
     public async Task<UsageSummary> SummaryAsync(string owner, DateTime? from, DateTime? to, CancellationToken ct = default)
     {
-        // Time window filters on updated_at (the only timestamp an aggregate row carries).
+        var source = from is null && to is null ? "session_usage" :
+            "(SELECT e.*, u.owner FROM usage_events e JOIN session_usage u USING (session_id)) history";
         var where = "WHERE owner = @owner";
-        if (from is not null) where += " AND updated_at >= @from";
-        if (to is not null) where += " AND updated_at <= @to";
+        if (from is not null) where += " AND recorded_at >= @from";
+        if (to is not null) where += " AND recorded_at <= @to";
         var sql = $"""
-            SELECT COUNT(*),
+            SELECT COUNT(DISTINCT session_id),
                    COALESCE(SUM(input_tokens), 0),
                    COALESCE(SUM(output_tokens), 0),
                    COALESCE(SUM(cache_read_tokens), 0),
@@ -481,12 +582,12 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
                    COALESCE(SUM(tx_bytes), 0),
                    COALESCE(SUM(reasoning_tokens), 0),
                    COALESCE(SUM(turns), 0),
-                   COUNT(*) FILTER (WHERE billing = 'api'),
-                   COUNT(*) FILTER (WHERE billing = 'subscription'),
+                   COUNT(DISTINCT session_id) FILTER (WHERE billing = 'api'),
+                   COUNT(DISTINCT session_id) FILTER (WHERE billing = 'subscription'),
                    COALESCE(SUM({Tokens}) FILTER (WHERE billing = 'api'), 0),
                    COALESCE(SUM({Tokens}) FILTER (WHERE billing = 'subscription'), 0),
                    COALESCE(SUM(turns) FILTER (WHERE billing = 'subscription'), 0)
-            FROM session_usage {where}
+            FROM {source} {where}
             """;
         await using var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("owner", owner);
