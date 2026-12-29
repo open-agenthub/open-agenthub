@@ -1,9 +1,10 @@
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { thirdPartyLicenses } from './build/third-party-licenses.js'
 
 export default defineConfig(({ mode }) => ({
-  plugins: [vue()],
+  plugins: [vue(), thirdPartyLicenses()],
   build: { target: 'es2022' },
   resolve: {
     // Vitest only. The Vue plugin turns `<img src="/favicon.svg">` into an import of
