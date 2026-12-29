@@ -1,5 +1,5 @@
 <script setup>
-import { useProgressWarnings } from '../lib/progress-warning.js'
+import { saveTime, useProgressWarnings } from '../lib/progress-warning.js'
 import SessionIcon from './SessionIcon.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import TerminalPane from './TerminalPane.vue'
@@ -111,6 +111,7 @@ const drawerKind = ref('agent')
 // Keep menu detection independent of drawer visibility so answering never requires opening it.
 const cliMenu = ref(null)
 const managesSession = computed(() => capabilities.value.canManage && !props.sharedToken)
+const saveWarning = computed(() => managesSession.value && props.session.saveWarning)
 const stateWithheld = computed(() => managesSession.value && progress.withheld.has(props.session.id))
 function onPersistence({ withheld }) {
   if (!managesSession.value) return
@@ -126,7 +127,7 @@ const gitSignIn = useRefusedGitProviders(() => props.session, () => managesSessi
 const secretProblems = computed(() => !managesSession.value ? 0
   : (props.session.secretsWithdrawn ? 1 : 0) + (props.session.scheduleSecretsOutdated || props.session.secretsPendingRestart ? 1 : 0))
 const startupFailure = computed(() => props.session.failureReason || '')
-const problemCount = computed(() => [startupFailure.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
+const problemCount = computed(() => [startupFailure.value, saveWarning.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
   + secretProblems.value + gitSignIn.refused.value.length)
 const problemsMenu = ref(null)
 const secretNote = ref(null)
@@ -815,8 +816,7 @@ function interruptWorkspaceAgent() {
 </script>
 <template>
   <div class="term-wrap" :class="{ 'modern-workspace': modern }">
-    <div v-if="runtimeUpdating" class="perm" role="status">Updating runtime… Saving and resuming the conversation.</div>
-    <div v-else-if="session.saveWarning && managesSession && !runtimeUpdateError" class="perm" role="status">{{ session.saveWarning }}</div>
+    <div v-if="runtimeUpdating || session.maintenanceInProgress" class="perm" role="status">Updating…</div>
     <p v-if="runtimeUpdateError && !runtimeUpdateConfirmation" role="alert">{{ runtimeUpdateError }}</p>
     <div v-if="runtimeUpdateConfirmation && capabilities.canManage && !sharedToken" role="alertdialog" aria-label="Confirm runtime update" class="perm">
       <div class="perm-text">
@@ -1115,6 +1115,11 @@ function interruptWorkspaceAgent() {
           <button type="button" class="menu-item" data-git-sign-in-button @click="gitSignIn.signIn(p)">Sign in to {{ p.displayName }} again</button>
           <small v-if="gitSignIn.error.value" class="problem-error" role="alert">{{ gitSignIn.error.value }}</small>
         </div>
+        <div v-if="saveWarning" class="menu-info" data-save-warning>
+          <strong>Conversation save</strong>
+          {{ saveWarning }}
+          <span v-if="session.warningSaveTime">Last saved {{ saveTime(session.warningSaveTime) }}</span>
+        </div>
         <div v-if="stateWithheld" class="menu-info" data-state-withheld>
           <strong>State not saved</strong>
           The privacy check found sign-in data or could not finish. Wait for the next successful save before restarting.
@@ -1213,7 +1218,7 @@ function interruptWorkspaceAgent() {
         </template>
         <div v-if="session.outdatedImage" class="menu-outdated">
           <span class="menu-hint" data-outdated-image>outdated image</span>
-          <button v-if="capabilities.canManage && !sharedToken" type="button" class="menu-item" data-menu-closes :disabled="runtimeUpdating" @click="updateRuntime">Update now</button>
+          <button v-if="capabilities.canManage && !sharedToken" type="button" class="menu-item" data-menu-closes :disabled="runtimeUpdating || session.maintenanceInProgress" @click="updateRuntime">Update now</button>
         </div>
       </SessionMenu>
       <ProviderSwitch v-if="capabilities.canManage && !sharedToken" ref="providerSwitch" :trigger="false" :session="session"

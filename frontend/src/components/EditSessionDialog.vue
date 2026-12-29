@@ -249,7 +249,13 @@ async function save() {
     let updated = await api.updateSession(props.session.id, payload)
     if (restart) {
       // Saved first, so a refused restart loses nothing: the values then apply at the next start.
-      try { updated = await api.applySessionResources(props.session.id) }
+      try {
+        const id = props.session.id
+        const result = await progress.saveBefore('Restart', version => version
+          ? api.applySessionResources(id, version) : api.applySessionResources(id))
+        if (!result) { emit('updated', updated); return }
+        updated = result
+      }
       catch (e) {
         error.value = `Saved, but the session was not restarted: ${e.message || e} The new ${restartWhat.value} apply the next time it starts.`
         return

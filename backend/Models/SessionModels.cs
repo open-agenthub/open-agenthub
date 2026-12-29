@@ -835,6 +835,8 @@ public record SessionInfo
     public IReadOnlyList<string> McpServerIds { get; init; } = Array.Empty<string>();
     public string? FailureReason { get; init; }
     public string? SaveWarning { get; init; }
+    public DateTime? WarningSaveTime { get; init; }
+    public bool MaintenanceInProgress { get; init; }
     public required string Phase { get; init; }       // Pending | Running | Paused | Succeeded | Failed | Scheduled
     public string? PodIp { get; init; }
     public DateTime CreatedAt { get; init; }

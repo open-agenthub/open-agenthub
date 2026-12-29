@@ -66,8 +66,7 @@ The hub also rechecks the pod identity and execution before deleting anything.
 An unverified save leaves the runtime running and releases the drain. An older runtime
 may be unable to save on demand. A separate owner decision accepts the displayed archive
 version, bound to this pod and key. The automatic sweep never makes that decision.
-The request cancellation token applies during admission. Once admitted, a bounded
-independent deadline covers pause, waiting for pod disappearance and resume, because
+After owner and policy admission, a bounded independent deadline covers the save, pause, waiting for pod disappearance and resume, because
 the browser can disconnect during replacement. The final termination upload may still
 capture later work. Eviction or node loss can prevent a last checkpoint entirely.
 
@@ -75,7 +74,10 @@ Account selection pushes credentials into a running pod, and provider replacemen
 its own acknowledged checkpoint protocol. Conversion starts from an already stopped
 session. For a completed provider generation the existing archive is still required,
 and a save more than five minutes behind activity produces an advisory warning.
-Warnings are held in the serving backend process and do not authorize any lifecycle action.
+Session rows hold a separate warning, save timestamp and maintenance deadline so another
+replica sees the same progress. Expiry prevents a backend crash leaving permanent progress.
+Resource and secret restarts use the same check after their admission probe. Remote pause
+and transfer refuse an unverified save without accepting loss on behalf of the owner.
 
 ## Verification boundaries
 

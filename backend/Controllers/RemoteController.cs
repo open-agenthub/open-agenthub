@@ -294,6 +294,7 @@ public sealed class RemoteController : ControllerBase
         var owner = await ResolveOwnerAsync(ct);
         if (owner is null) return Unauthorized();
         try { return Ok(await _svc.PauseSessionAsync(owner, id, ct)); }
+        catch (InvalidOperationException e) { return Conflict(new { error = e.Message }); }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
     }

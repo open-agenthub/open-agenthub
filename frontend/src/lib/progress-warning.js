@@ -1,5 +1,15 @@
 import { inject, provide, reactive, ref } from 'vue'
 
+export function saveTime(value) {
+  const date = new Date(value)
+  if (!value || !Number.isFinite(date.getTime())) return ''
+  const seconds = Math.max(0, (Date.now() - date.getTime()) / 1000)
+  const [unit, scale] = seconds >= 86400 ? ['day', 86400] : seconds >= 3600 ? ['hour', 3600]
+    : seconds >= 60 ? ['minute', 60] : ['second', 1]
+  const age = new Intl.RelativeTimeFormat(undefined).format(-Math.floor(seconds / scale), unit)
+  return `${date.toLocaleString()} (${age})`
+}
+
 const key = Symbol('progress warning')
 
 // The sidebar, settings and conversion card can act after the terminal has unmounted.
@@ -14,7 +24,10 @@ function createWarnings() {
     try { return await request() }
     catch (error) {
       if (error.code !== 'save_confirmation_required' || !error.version) throw error
-      if (await dialog.value?.ask(action, error.message)) return request(error.version)
+      const when = saveTime(error.saved)
+      const detail = when && error.reason
+        ? `${error.reason} Last saved ${when}. Everything after that will be lost.` : error.message
+      if (await dialog.value?.ask(action, detail)) return request(error.version)
       return null
     }
   }

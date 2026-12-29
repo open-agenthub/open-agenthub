@@ -118,7 +118,11 @@ public sealed class SessionTransferService(
 
         if (live)
         {
-            await sessions.PauseSessionAsync(owner, id, ct);
+            try { await sessions.PauseSessionAsync(owner, id, ct); }
+            catch (InvalidOperationException e)
+            {
+                throw new SessionTransferException("pause_refused", $"Transfer stopped. {e.Message} Check the session in the hub.");
+            }
             log.LogInformation("Paused session {Id} to take its conversation local", Auth.ApiKeyFailureLimiter.LogSafe(id));
         }
         // A pause returns once the pod is told to stop; it uploads its final state while it shuts down.

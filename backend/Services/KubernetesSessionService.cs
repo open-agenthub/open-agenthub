@@ -1756,7 +1756,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (record.Mode != SessionMode.Interactive || pod?.Status?.Phase != SessionStatus.Running)
             throw new InvalidOperationException("Runtime updates require a running interactive session.");
         if (!_artifacts.IsConfigured)
-            throw new InvalidOperationException("State storage is unavailable. The conversation cannot be saved for resume.");
+            throw new InvalidOperationException("This hub has no storage for conversations. The session cannot be restarted safely.");
         if (record.Agent != AgentKind.Claude || record.UiMode != SessionUiMode.Chat || record.QuestionPending ||
             string.IsNullOrEmpty(pod.Status.PodIP))
             throw new RuntimeUpdateConfirmationRequiredException(record.QuestionPending
@@ -1769,14 +1769,43 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return await CheckpointAndPauseAsync(record, pod, update: true, automatic: true, ct);
     }
 
-    // These are advisory notices only. Admission always reads storage under the maintenance lock.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _saveWarnings = new();
-
     private static string ArchiveVersion(string key, string? uid, ArtifactObjectInfo? info) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{key}|{uid}|{info?.LastModified?.Ticks}|{info?.ETag}|{info?.Size}")));
 
     private async Task<SessionInfo> CheckpointAndPauseAsync(SessionRecord record, V1Pod pod, bool update,
         bool automatic, CancellationToken ct, string? accepted = null)
+    {
+        // A locked phone or proxy timeout must not cancel a long upload. The caller has
+        // already authorized the action and holds the session maintenance lock.
+        ct.ThrowIfCancellationRequested();
+        var limit = TimeSpan.FromSeconds(480 + _opts.PauseGracePeriodSeconds);
+        using var operation = new CancellationTokenSource(limit);
+        await _store.SetSaveStatusAsync(record.Id, null, null, DateTime.UtcNow.Add(limit), operation.Token);
+        try
+        {
+            var result = await SaveAndPauseCoreAsync(record, pod, update, automatic, operation.Token, accepted);
+            await _store.SetSaveStatusAsync(record.Id, result.SaveWarning, result.WarningSaveTime, null, operation.Token);
+            return result with { MaintenanceInProgress = false };
+        }
+        catch (Exception error)
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var reason = error switch
+            {
+                SaveConfirmationRequiredException refusal => refusal.Reason,
+                RuntimeUpdateConfirmationRequiredException => record.SaveWarning,
+                InvalidOperationException refusal => SessionStartupFailure.Redact(refusal.Message),
+                OperationCanceledException => "Session maintenance timed out. Check the session status before retrying.",
+                _ => "The session could not be saved or restarted. Check storage and runtime availability."
+            };
+            await _store.SetSaveStatusAsync(record.Id, reason, (error as SaveConfirmationRequiredException)?.Saved, null, cleanup.Token);
+            if (error is OperationCanceledException) throw new InvalidOperationException(reason, error);
+            throw;
+        }
+    }
+
+    private async Task<SessionInfo> SaveAndPauseCoreAsync(SessionRecord record, V1Pod pod, bool update,
+        bool automatic, CancellationToken ct, string? accepted)
     {
         var owner = record.Owner;
         var id = record.Id;
@@ -1788,26 +1817,21 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var when = previous?.LastModified is DateTime time
                 ? $"Last saved {time.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC. Everything after that will be lost."
                 : "No verified save time is available. You may lose the entire conversation.";
-            _saveWarnings[id] = reason;
             return automatic ? new InvalidOperationException(reason)
-                : new SaveConfirmationRequiredException($"{reason} {when}", version);
+                : new SaveConfirmationRequiredException(reason, when, version, previous?.LastModified);
         }
         async Task<SessionInfo> Complete()
         {
-            // The browser may disconnect as soon as the old pod goes away. Finish the
-            // already authorized replacement even if its HTTP response has no reader.
-            ct.ThrowIfCancellationRequested();
-            using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(_opts.PauseGracePeriodSeconds + 180));
-            _saveWarnings.TryRemove(id, out _);
-            return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, finish.Token)
-                : await PauseSessionCoreAsync(owner, id, finish.Token);
+            return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, ct)
+                : await PauseSessionCoreAsync(owner, id, ct);
         }
         if (accepted is not null)
         {
             if (version != accepted) throw Refuse("The session or saved state changed. Review the current save.");
             return await Complete();
         }
-        if (!_artifacts.IsConfigured || _podRequests is null || string.IsNullOrEmpty(pod.Status.PodIP))
+        if (!_artifacts.IsConfigured) throw Refuse("This hub has no storage for conversations.");
+        if (_podRequests is null || string.IsNullOrEmpty(pod.Status.PodIP))
             throw Refuse("The runtime or state storage is unavailable.");
         var drainUrl = new Uri($"http://{pod.Status.PodIP}:{_opts.AgentPort}/agenthub/runtime-drain");
         HttpRequestMessage Drain(HttpMethod method)
@@ -1827,7 +1851,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     TimeSpan.FromSeconds(260), ct);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            { throw new InvalidOperationException("Saving timed out. The session is still running."); }
+            { throw Refuse("Saving timed out. The session is still running."); }
             catch (HttpRequestException) { throw Refuse("The runtime could not be reached to save the conversation."); }
             using var admitted = admission;
             if (!admitted.IsSuccessStatusCode)
@@ -1891,7 +1915,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (record.Mode != SessionMode.Interactive || pod?.Status?.Phase != SessionStatus.Running)
             throw new InvalidOperationException("Pause and resume requires a running interactive session.");
         if (!_artifacts.IsConfigured)
-            throw new InvalidOperationException("State storage is unavailable. The conversation cannot be saved for resume.");
+            throw new InvalidOperationException("This hub has no storage for conversations. The session cannot be restarted safely.");
         if (!RuntimeImageOutdated(record, pod)) return (await GetSessionAsync(owner, id, ct))!;
         await EnsureAgentAllowedAsync(record.Agent, ct);
         await EnforceUsageLimitAsync(owner, record.Agent, record.AuthMode, record.Mode, ct);
@@ -1906,7 +1930,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// Changed secret variables (#255) are applied the same way: they too only reach a container
     /// that starts after the change, and a second restart path would be a second set of checks.
     /// </summary>
-    public async Task<SessionInfo> ApplyResourcesAsync(string owner, string id, CancellationToken ct = default)
+    public Task<SessionInfo> ApplyResourcesAsync(string owner, string id, CancellationToken ct = default)
+        => ApplyResourcesWithSaveAsync(owner, id, null, ct);
+
+    public async Task<SessionInfo> ApplyResourcesWithSaveAsync(string owner, string id, string? accepted, CancellationToken ct)
     {
         if (_runtimeUpdateLock is null) throw new InvalidOperationException("Runtime update lock is unavailable.");
         await using var held = await _runtimeUpdateLock.TryAcquireAsync(id, ct);
@@ -1936,12 +1963,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (record.Mode != SessionMode.Interactive || pod!.Status?.Phase != SessionStatus.Running)
             throw new InvalidOperationException("Only a running interactive session can be restarted to apply new resources or variables; this one gets them at its next start.");
         if (!_artifacts.IsConfigured)
-            throw new InvalidOperationException("State storage is unavailable. The conversation cannot be saved for resume.");
+            throw new InvalidOperationException("This hub has no storage for conversations. The session cannot be restarted safely.");
         await EnsureAgentAllowedAsync(record.Agent, ct);
         await EnforceUsageLimitAsync(owner, record.Agent, record.AuthMode, record.Mode, ct);
         await AdmitResourcesAsync(record, pod, ct);
         _log.LogInformation("Restarting session {Id} to apply new resources or secret variables", record.Id);
-        return await PauseAndResumeRuntimeCoreAsync(owner, id, ct);
+        return await CheckpointAndPauseAsync(record, pod, true, false, ct, accepted);
     }
 
     /// <summary>
@@ -2056,9 +2083,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (rec.WorkspacePersistent) await new SessionProducerCleanup(_k8s, _opts.Namespace).DeleteAsync(id, ct);
         else await TryDeletePodAsync($"session-{id}", ct);
 
-        if (archive?.LastModified is DateTime saved && saved.AddMinutes(5) < rec.LastActivityAt)
-            _saveWarnings[id] = $"Resumed from a save made {saved.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC, before the last activity.";
-        else _saveWarnings.TryRemove(id, out _);
+        var older = archive?.LastModified is DateTime saved && saved.AddMinutes(5) < rec.LastActivityAt;
+        rec.SaveWarning = older ? "The restored conversation was saved before the last activity." : null;
+        rec.WarningSaveTime = older ? archive?.LastModified : null;
+        await _store.SetSaveStatusAsync(id, rec.SaveWarning, rec.WarningSaveTime, rec.MaintenanceUntil, ct);
         rec.Status = "Pending";
         rec.FailureReason = null;
         rec.QuestionPending = false;
@@ -3528,7 +3556,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         Repos = ParseRepos(r),
         HasMcp = SessionMcpConfig.HasMcp(r.McpConfigJson, ParseMcpServerIds(r), hasEphemeralMcp),
         McpConfigJson = r.McpConfigJson, McpServerIds = ParseMcpServerIds(r),
-        SaveWarning = _saveWarnings.GetValueOrDefault(r.Id),
+        SaveWarning = r.SaveWarning, WarningSaveTime = r.WarningSaveTime,
+        MaintenanceInProgress = r.MaintenanceUntil > DateTime.UtcNow,
         FailureReason = string.IsNullOrEmpty(r.FailureReason) ? null : SessionStartupFailure.Redact(r.FailureReason),
         Phase = phase, PodIp = podIp, CreatedAt = r.CreatedAt, Schedule = r.Schedule,
         TimeZone = r.Mode == SessionMode.Scheduled ? r.TimeZone : null,

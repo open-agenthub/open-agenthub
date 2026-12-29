@@ -30,7 +30,7 @@ async function responseError(res) {
   // 503 too: a secret delete whose session copies are not all cleared answers
   // `secret_copies_pending` (#303), and the settings page keys its retry on that code.
   if (res.status === 409 || res.status === 503) {
-    try { const body = JSON.parse(text); err.code = body.code; err.version = body.version; err.message = body.error || err.message } catch {}
+    try { const body = JSON.parse(text); err.code = body.code; err.version = body.version; err.saved = body.saved; err.reason = body.reason; err.message = body.error || err.message } catch {}
   }
   if (res.status === 402) err.code = codeFromBody(text) || 'license_required'
   return err
@@ -203,7 +203,7 @@ export const api = {
   deleteShareLink: (id, linkId) => req('DELETE', `/ee/sessions/${encodeURIComponent(id)}/shares/links/${encodeURIComponent(linkId)}`),
   updateMcpPolicy: (id, data) => req('PUT', `/ee/sessions/${encodeURIComponent(id)}/mcp-policy`, data),
   pauseAndResumeRuntimeImage: (id, version) => req('POST', `/sessions/${encodeURIComponent(id)}/pause-and-resume-runtime${version ? '?acceptSave=' + encodeURIComponent(version) : ''}`),
-  applySessionResources: (id) => req('POST', `/sessions/${encodeURIComponent(id)}/apply-resources`),
+  applySessionResources: (id, version) => req('POST', `/sessions/${encodeURIComponent(id)}/apply-resources${version ? '?acceptSave=' + encodeURIComponent(version) : ''}`),
   resyncSessionSecrets: (id) => req('POST', `/sessions/${encodeURIComponent(id)}/resync-secrets`),
   updateRuntimeImage: (id) => req('POST', `/sessions/${encodeURIComponent(id)}/update-runtime`),
   resumeSession: (id) => req('POST', `/sessions/${id}/resume`),

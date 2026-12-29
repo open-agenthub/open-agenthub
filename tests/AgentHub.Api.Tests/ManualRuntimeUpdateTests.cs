@@ -122,6 +122,7 @@ public class ManualRuntimeUpdateTests
     }
 
     [Theory]
+    [InlineData("apply-resources", 200)]
     [InlineData("pause", 200)]
     [InlineData("pause-and-resume-runtime", 503)]
     [InlineData("pause-and-resume-runtime", 200)]
@@ -129,6 +130,7 @@ public class ManualRuntimeUpdateTests
     {
         await using var rig = await Rig.Start(AgentKind.Claude, "chat", false, status);
         rig.Stale = true;
+        rig.ResourceChange = action == "apply-resources";
         var path = "/api/sessions/session/" + action;
         using var refusal = await rig.Http.PostAsync(path, null);
         Assert.Equal(HttpStatusCode.Conflict, refusal.StatusCode);
@@ -169,6 +171,50 @@ public class ManualRuntimeUpdateTests
         Assert.False(rig.Deleting);
     }
 
+    [Fact]
+    public async Task BrowserDisconnectDuringCheckpointStillFinishesResume()
+    {
+        await using var rig = await Rig.Start(AgentKind.Claude, "chat", false, 200);
+        rig.HoldSave = true;
+        using var cancel = new CancellationTokenSource();
+        var update = rig.Http.PostAsync("/api/sessions/session/pause-and-resume-runtime", null, cancel.Token);
+        await rig.Saving.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => update);
+        Assert.False(rig.Deleting);
+        rig.FinishSave.TrySetResult();
+        await rig.DeleteStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        rig.OldPodGone = true;
+        await rig.Spawned.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("current", rig.CreatedPod!.Spec.Containers.Single(c => c.Name == "agent").Image);
+    }
+
+    [Fact]
+    public async Task QuotaRefusalReturnsTheStartupReasonForManualRetry()
+    {
+        await using var rig = await Rig.Start(AgentKind.Claude, "chat", false, 200);
+        rig.Quota = true;
+        var update = rig.Http.PostAsync("/api/sessions/session/pause-and-resume-runtime", null);
+        await rig.DeleteStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        rig.OldPodGone = true;
+        var result = await (await update).Content.ReadFromJsonAsync<SessionInfo>();
+        Assert.Equal("Failed", result!.Phase);
+        Assert.False(string.IsNullOrEmpty(result.FailureReason));
+        rig.Quota = false;
+        Assert.Equal(HttpStatusCode.OK, (await rig.Http.PostAsync("/api/sessions/session/resume", null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task NoStoragePauseNamesTheReasonAndKeepsRunning()
+    {
+        await using var rig = await Rig.Start(AgentKind.Claude, "terminal", false, 404);
+        rig.StorageConfigured = false;
+        using var refusal = await rig.Http.PostAsync("/api/sessions/session/pause", null);
+        Assert.Equal(HttpStatusCode.Conflict, refusal.StatusCode);
+        Assert.Contains("no storage for conversations", await refusal.Content.ReadAsStringAsync());
+        Assert.False(rig.Deleting);
+    }
+
     private sealed class Rig : IAsyncDisposable
     {
         private WebApplication _app = null!;
@@ -177,7 +223,10 @@ public class ManualRuntimeUpdateTests
         public SessionRecord Record = null!;
         public RepositoryCheckpoint? Checkpoint;
         public volatile bool Deleting, OldPodGone, Saved, Released;
-        public bool Stale;
+        public bool Stale, HoldSave, Quota, ResourceChange;
+        public readonly TaskCompletionSource Saving = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource FinishSave = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Spawned = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool ArchiveAvailable = true, StorageConfigured = true, ArchiveCheckedAfterDeletion;
         public int DeleteGrace;
         public V1Pod? CreatedPod;
@@ -201,7 +250,9 @@ public class ManualRuntimeUpdateTests
             });
             rig._app.UseAuthorization();
             rig._app.MapControllers();
-            rig._app.MapPost("/agenthub/runtime-drain", (HttpRequest request) => {
+            rig._app.MapPost("/agenthub/runtime-drain", async (HttpRequest request) => {
+                rig.Saving.TrySetResult();
+                if (rig.HoldSave) await rig.FinishSave.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 var status = request.Headers.ContainsKey("X-Agent-Confirmed-Pause") && drainStatus != 503 ? 200 : drainStatus;
                 if (status == 200 && !rig.Stale) rig.Saved = true;
                 return Results.StatusCode(status);
@@ -209,14 +260,17 @@ public class ManualRuntimeUpdateTests
             rig._app.MapDelete("/agenthub/runtime-drain", () => { rig.Released = true; return Results.Ok(); });
             rig._app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", () => rig.OldPodGone
                 ? Results.NotFound() : Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-session", Uid = "old" },
-                    Spec = new() { Containers = [new() { Name = "agent", Image = "old" }] }, Status = new() { Phase = "Running", PodIP = "127.0.0.1" } }));
+                    Spec = new() { Containers = [new() { Name = "agent", Image = "old", Resources = rig.ResourceChange ? new V1ResourceRequirements() : null }] }, Status = new() { Phase = "Running", PodIP = "127.0.0.1" } }));
             rig._app.MapDelete("/api/v1/namespaces/{ns}/pods/{name}", (HttpRequest request) => {
                 if (!rig.OldPodGone) { rig.Deleting = true; rig.DeleteGrace = int.Parse(request.Query["gracePeriodSeconds"]!); rig.DeleteStarted.TrySetResult(); }
                 return Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod" });
             });
             rig._app.MapPost("/api/v1/namespaces/{ns}/pods", async (HttpRequest request) => {
                 using var reader = new StreamReader(request.Body);
+                if (request.Query.ContainsKey("dryRun")) return Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod" });
                 rig.CreatedPod = KubernetesJson.Deserialize<V1Pod>(await reader.ReadToEndAsync());
+                rig.Spawned.TrySetResult();
+                if (rig.Quota) return Results.Json(new { kind = "Status", apiVersion = "v1", message = "exceeded quota: cpu", code = 403 }, statusCode: 403);
                 return Results.Json(rig.CreatedPod);
             });
             rig._app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret", Metadata = new() { Name = name, ResourceVersion = "1" },
