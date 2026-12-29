@@ -98,6 +98,8 @@ describe('sidebar mark and line (#783)', () => {
     expect(sessionLine({ phase: 'Running', questionPending: true, accessRole: 'Viewer' }, now)).toBe('Waiting for an answer')
     expect(sessionLine({ phase: 'Running', questionPending: true }, now, true)).toBe('Waiting for your answer')
     expect(sessionLine({ phase: 'Running' }, now)).toBe('Running')
+    expect(sessionLine({ phase: 'Running', agent: 'Claude' }, now)).toBe('Running · Claude')
+    expect(sessionLine({ phase: 'Paused', agent: 'Claude' }, now)).toBe('Paused')
     expect(sessionLine({ phase: 'Pending' }, now)).toBe('Starting')
     expect(sessionLine({ phase: 'Scheduled' }, now)).toBe('No upcoming run')
     expect(sessionLine({ phase: 'Scheduled', nextRunAt: new Date(2026, 5, 11, 7, 0).toISOString() }, now)).toMatch(/^Next run .*0?7[:.]00/)

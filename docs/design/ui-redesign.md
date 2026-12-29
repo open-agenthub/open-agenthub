@@ -15,7 +15,7 @@ until the owner decides.
 | The same boxes on a routine | A scheduled run has no `decision_request` and nobody answers its approvals. | On a routine the heading reads *Tell the agent not to…* and the sentence says: do not do it, report it in the result. |
 | Shield button "Asks first", tooltip "before sending, buying or deleting" | Auto-approve off: every tool the session has not been allowed is asked. On: nothing is asked. | "Asks first" / "Auto-approve on", the existing toggle with its confirmation and root warning. Tooltip: "Asks before using a tool you have not allowed." |
 | "14 of 23", "About 3 minutes left" | No agent reports counts or durations. | No estimate, ever. A progress card appears only where the agent keeps its own step list in its transcript, as "4 of 10 steps", and counts only calls the CLI confirmed. Claude Code 2.1.355 switches its list tools off unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` is set, which our runtime does not do, and Codex 0.180.0 offered no plan tool in our check, so today no session shows the card (#796). Without a list, the activity line stays. |
-| Sidebar line "Downloading, 14 of 23" | The session list knows phase, open question, next run, failure, last activity. | "Running", "Waiting for your answer", "Your turn", "Next run Mon 07:00", "Finished today", "Cannot start". |
+| Sidebar line "Downloading, 14 of 23" | The session list knows phase, open question, next run, failure, last activity. | "Running · Claude", "Waiting for your answer", "Your turn", "Next run Mon 07:00", "Finished today", "Cannot start". |
 | "12 pages changed, pull request is ready" + *Review* / *Open file* | The list carries no result. | Title, project and finish time, one *Open* action. A stored one-line result is a possible later backend change. |
 | *Working now* with "6 min" | A session idle at its prompt is "Running" too, and last activity is when a person last used it. | *Running now* with "Last used 6 min ago"; unattended runs say "Started". |
 | Browser bar with address, back, reload | The pane shows the real Chromium window, which has its own. | No second, dead address bar. |
@@ -45,12 +45,12 @@ until the owner decides.
 | Scheduled sessions | **Routines** (next run, edit task, pause by editing, delete) and All sessions |
 | Getting started, sign out, version, GitHub link | Account menu at the foot of the sidebar |
 | Workspace / Terminal / Shell | Bottom bar: **Chat**, **Terminal** with *Agent* and *Your shell* tabs |
-| Files, Changes, Browser (pop-out, drag, resize) | Bottom bar: **Files** with a search by name, **Changes** (sessions with a repository), **Browser**; opens beside the chat |
+| Files, Changes, Browser (pop-out, drag, resize) | Bottom bar: **Files** with a search by name (in a narrow pane the list and the open file take turns at the full width), **Changes** (sessions with a repository), **Browser**; opens beside the chat; the button of the open one closes it |
 | Model switch, account, attach, dictation, stop, queue, slash commands, suggestions | Composer, same components |
 | Auto-approve | Composer shield button; in the bar when the terminal fills the view |
 | Find, problems, messages, edit, provider switch, continue locally, secrets list, runtime update, convert | Bottom bar's ⋯ menu; problems keep their own mark |
 | Approvals, CLI questions, sign-in, decisions, secret requests, stalled turn | Next to the composer, as now |
-| Credentials, connected accounts, MCP servers, chat apps | Settings → **Connections**, one overview over the same panes; their `/settings/...` addresses keep working |
+| Credentials, Git accounts, MCP servers, chat apps | Settings → **Connections**, one overview over the same panes; their `/settings/...` addresses keep working |
 | Profile, interface, secrets, skills, API tokens, webhooks, connect to AgentHub | Settings |
 | Users & seats, session defaults, org MCP, limits, skill publishing, billing, licence | Settings → Admin, unchanged |
 | Shared links, read-only and collaborator roles | Same views with the same limits |
@@ -168,7 +168,8 @@ stay, so components change colour without being edited, and `theme.test.js` keep
 | Text | `#15183D` | `#F2F3FF` | `--text`, `--strong` |
 | Muted | `#52567D` | `#ABB0DA` | `--muted*`, `--faint` |
 | Hairline | `#DBE0F7` | `#303466` | `--border*` |
-| Action | `#2746E6` | `#8EA1FF` | `--accent`, `--running` |
+| Action | `#2746E6` | `#8EA1FF` | `--accent` |
+| Running | `#1B7140` | `#5FD68B` | `--running` |
 | Selected, own message | `#D8DFFF` | `#2A2F66` | new `--soft` |
 | Question surface | `#FFEBDC` | `#4A2F2B` | new `--ask` |
 | Question mark, badge | `#FF9147` with `#15183D` text | same | new `--ask-strong`, `--on-ask-strong` |
@@ -179,7 +180,7 @@ Measured departures from the drawing:
 - Focus ring: `#FF9147` on white is 2.2:1, below the 3:1 a focus mark needs. We use the action colour (6.8:1 light, 7.1:1 dark).
 - Input borders: `#DBE0F7` on white is 1.3:1. Fields use `#7C83B8` (3.6:1) and `#6E76BC` (4.1:1).
 - The first answer button is dark navy in both themes; on the dark question surface that is 1.4:1. In dark it is inverted.
-- Running is blue, not green, so state is never colour alone: filled, outlined and orange marks differ in shape or label too.
+- Running is a green dot, not the drawing's filled blue card: the owner asked for the familiar dot (#826). State is still never colour alone: the dot, the outlined, the orange and the crossed card differ in shape, and the line next to them says it.
 
 Type: Funnel Display for headings and Funnel Sans for text (both OFL, bundled with the app),
 JetBrains Mono as now. Text 16 px in conversation and forms, 14–15 px in lists. Radii 10, 12, 16,

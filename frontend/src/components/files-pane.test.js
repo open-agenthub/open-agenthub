@@ -34,6 +34,23 @@ describe('FilesPane', () => {
     expect(wrapper.emitted('dismiss')).toHaveLength(1)
   })
 
+  it('in a narrow pane shows the list first, a tapped file alone, and the list again (#826)', async () => {
+    const files = [{ id: 'f1', name: 'a.png', size: 1, state: 'Ready' }, { id: 'f2', name: 'b.png', size: 1, state: 'Ready' }]
+    const wrapper = mount(FilesPane, { props: { sessionId: 's1', files, selectedId: 'f1', capabilities: {} }, global: { stubs: { FilePreview: true } } })
+    // Opening Files selects a file for the wide layout; here that must not hide the list.
+    expect(wrapper.classes()).not.toContain('reading')
+    await wrapper.get('[data-file="f1"]').trigger('click')
+    expect(wrapper.classes()).toContain('reading')
+    await wrapper.get('[data-files-back]').trigger('click')
+    expect(wrapper.classes()).not.toContain('reading')
+    await wrapper.setProps({ selectedId: 'f2', presented: true })
+    expect(wrapper.classes()).toContain('reading')
+    // Deleted or dismissed: nothing is left to read.
+    await wrapper.setProps({ selectedId: null, presented: false })
+    expect(wrapper.classes()).not.toContain('reading')
+    wrapper.unmount()
+  })
+
   describe('search (#826)', () => {
     const files = ['2026-March-Report.pdf', 'report-april.pdf', 'shot.png'].map((name, i) => ({ id: `f${i}`, name, mimeType: 'application/pdf', size: 1, state: 'Ready' }))
     const pane = (props = {}) => mount(FilesPane, { attachTo: document.body, props: { sessionId: 's1', files, selectedId: 'f2', capabilities: {}, canWrite: true, ...props }, global: { stubs: { FilePreview: true } } })

@@ -734,6 +734,9 @@ async function refreshTranscript(force = false) {
 // button that opened one led past it. Escape or Chat then returns to that button.
 let opener = null
 async function pressPane(name, event) {
+  // The button of the open pane closes it (#826): on a phone the pane covers the chat, and people tap
+  // the same button to get back. The ⋯ menu's entries only ever open.
+  if (name !== 'chat' && view.value === name && event.currentTarget.dataset.view) return show('chat')
   const byKeyboard = event.detail === 0 && name !== 'chat'
   if (byKeyboard) opener = event.currentTarget.closest('[data-session-menu-panel]') ? '[data-session-menu-toggle]' : `[data-view="${name}"]`
   await show(name)
