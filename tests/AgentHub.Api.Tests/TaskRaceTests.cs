@@ -10,6 +10,8 @@ using Xunit;
 
 namespace AgentHub.Api.Tests;
 
+// The rig's session id is fixed and advisory locks are per database: not next to the other user of both.
+[Collection("ScheduleClusterRig on Postgres")]
 public class TaskRaceTests
 {
     [PostgreSqlFact]

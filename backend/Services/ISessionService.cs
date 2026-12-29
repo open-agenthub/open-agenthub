@@ -240,6 +240,9 @@ public interface ISessionService
     Task<AgentSessionArtifactUrls?> RefreshArtifactUrlsAsync(string sessionId, string token, CancellationToken ct = default)
         => Task.FromResult<AgentSessionArtifactUrls?>(null);
     Task DeleteSessionAsync(string owner, string id, CancellationToken ct = default);
+    /// <summary>Returns once every write to these sessions' secret copies that was running when it
+    /// was called is done (docs/session-secrets.md, "One writer per session").</summary>
+    Task WaitForSecretCopyWritersAsync(IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>Deletes every per-user Kubernetes secret (credentials, provider logins,
     /// git OAuth tokens) — part of the account purge. Default no-op for test doubles.</summary>
     Task DeleteUserSecretsAsync(string owner, CancellationToken ct = default) => Task.CompletedTask;
