@@ -12,10 +12,12 @@ import ShareSessionDialog from './ShareSessionDialog.vue'
 import ContinueLocallyDialog from './ContinueLocallyDialog.vue'
 import ConversationTimeline from './workspace/ConversationTimeline.vue'
 import WorkspaceComposer from './workspace/WorkspaceComposer.vue'
+import ApprovalDetails from './workspace/ApprovalDetails.vue'
 import CliMenuNotice from './workspace/CliMenuNotice.vue'
 import CliSignInNotice from './workspace/CliSignInNotice.vue'
 import SessionStoppedNotice from './workspace/SessionStoppedNotice.vue'
 import WorkspaceActivity from './workspace/WorkspaceActivity.vue'
+import { withApproval } from '../lib/cli-approval.js'
 import { CANCEL_KEYS, CONFIRM_KEYS, keysForAnswer, keysForOption, keysForStep, withQuestions } from '../lib/cli-menu.js'
 import ConvertSessionCard from './ConvertSessionCard.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
@@ -174,8 +176,11 @@ const turnRunning = computed(() => canCompose.value &&
 const asking = computed(() => workspaceActivity.value.state === 'waiting' && workspaceActivity.value.reason === 'answer' ? 'question'
   : props.session.questionPending && isChat.value ? 'reply' : '')
 // The CLI screen the notice shows, its text completed from the open question tool's own input.
-const questionMenu = computed(() => withQuestions(cliMenu.value,
-  agentActivity.value.state === 'waiting' && agentActivity.value.reason === 'answer' ? agentActivity.value.questions : undefined))
+const questionMenu = computed(() => withApproval(withQuestions(cliMenu.value,
+  agentActivity.value.state === 'waiting' && agentActivity.value.reason === 'answer' ? agentActivity.value.questions : undefined), agentActivity.value.approval))
+// The call behind a request that waits at the hub, whose own record names only the kind of tool:
+// that record is what the chat relays post (#835).
+const requestedCall = id => agentActivity.value.approvals?.find(entry => entry.id === id)
 const agentTerminal = ref(null)
 const composer = ref(null)
 const timeline = ref(null)
@@ -1085,7 +1090,7 @@ function interruptWorkspaceAgent() {
         <WorkspaceActivity v-if="!isChat" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
         <CliSignInNotice v-if="!isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
           @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
-        <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
+        <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :auto-approve="autoApprove" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
           @choose="answerCliMenu" @answer="answerCliMenuText" @step="stepCliMenu" @confirm="confirmCliMenu" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <!-- Pending approvals sit next to the composer (#579), one compact row each, in the warning
              colour: where the answer is typed, and impossible to miss without a banner over the
@@ -1095,7 +1100,8 @@ function interruptWorkspaceAgent() {
             <span class="ask-dot"></span>
             <div class="perm-text">
               <strong>{{ permissionTitle(p.tool) }}</strong>
-              <button v-if="p.summary" type="button" class="perm-summary" data-approval-details :aria-expanded="expandedPermissions.has(p.id) ? 'true' : 'false'"
+              <ApprovalDetails v-if="requestedCall(p.id)" :approval="{ ...requestedCall(p.id), tool: '' }" />
+              <button v-else-if="p.summary" type="button" class="perm-summary" data-approval-details :aria-expanded="expandedPermissions.has(p.id) ? 'true' : 'false'"
                 :title="expandedPermissions.has(p.id) ? 'Show less' : 'Show all'" @click="togglePermissionDetails(p.id)">{{ p.summary }}</button>
             </div>
             <div class="perm-actions">

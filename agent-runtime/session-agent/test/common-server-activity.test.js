@@ -256,3 +256,29 @@ test('Stop uses the driver override only during a live turn and ignores late cli
   socket.emit('message', JSON.stringify({ type: 'interrupt' }));
   assert.deepEqual(h.terminals[0].writes, ['\x03', '\x1b']);
 });
+
+test('the tool call behind an approval goes out while it waits, bounded and masked (#835)', async () => {
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_SECRET_ENV: 'RIG_TOKEN', RIG_TOKEN: 'sekrit-value-1234' }, { turnHooks: true });
+  const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/'); subscribe(socket);
+  const post = body => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify(body), '127.0.0.1');
+  await post({ event: 'prompt' });
+
+  await post({ event: 'approval', approval: { id: 'req-1', tool: 'Bash', description: 'Deploy', detail: 'deploy sekrit-value-1234' } });
+  let frame = frames(socket).at(-1);
+  assert.equal(frame.state, 'working', 'a request at the hub does not change the turn');
+  assert.equal(frame.approvals.length, 1);
+  assert.equal(frame.approvals[0].id, 'req-1');
+  assert.doesNotMatch(JSON.stringify(frame), /sekrit-value-1234/);
+
+  await post({ event: 'permission', approval: { tool: 'Bash', description: 'List', detail: 'x'.repeat(30_000), other: 1 } });
+  frame = frames(socket).at(-1);
+  assert.equal(frame.reason, 'approval');
+  assert.deepEqual(Object.keys(frame.approval), ['tool', 'description', 'detail', 'truncated']);
+  assert.equal(frame.approval.detail.length, 20_000);
+
+  // Answered in the terminal: the dialog's call goes, and with the turn's end the hub's too.
+  socket.emit('message', JSON.stringify({ type: 'input', data: '\r' }));
+  assert.equal(frames(socket).at(-1).approval, undefined);
+  await post({ event: 'stop' });
+  assert.equal(frames(socket).at(-1).approvals, undefined);
+});

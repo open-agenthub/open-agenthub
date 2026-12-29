@@ -21,6 +21,7 @@ const { createContextClear } = require('./context-clear');
 const { createLimitDetector, stripAnsi, toIso } = require('./limit-detector');
 const { signatureScript, archiveScript, uploadArgs, stateExcludes } = require('./state-archive');
 const { createSecretMask } = require('./secret-mask');
+const { normalizeApproval, maskApproval } = require('./agent-approvals');
 const { normalizeQuestions, maskQuestions } = require('./agent-questions');
 const { createSignInPrivacy } = require('./sign-in-privacy');
 const gitIdentity = require('./git-identity');
@@ -73,6 +74,8 @@ const MAX_LIMIT_REPORT_BYTES = 4 * 1024;
 const MAX_MOD_ACK_BYTES = 16 * 1024;
 // A turn report can carry a question tool's input (agent-questions.js bounds it to about 200 KB).
 const MAX_TURN_REPORT_BYTES = 256 * 1024;
+// Approvals waiting at once: parallel subagents each hold one, and every frame carries them all.
+const MAX_PENDING_APPROVALS = 8;
 // How long a restarted TUI gets to draw its prompt box before a message held back during the
 // restart is typed into it. Text written earlier lands in a terminal nothing reads yet.
 const RESTART_INPUT_DELAY_MS = 3_000;
@@ -525,6 +528,11 @@ function createCommonServer(options = {}) {
   // The questions an open question tool asks, from its own input (#343); [] when none is open
   // or the CLI reported none.
   let activityQuestions = [];
+  // The tool call the CLI's permission dialog asks about (#835), while it is open.
+  let activityApproval = null;
+  // The calls whose approval requests wait at the hub, by request id. The hub does not say here
+  // when one is decided, so they go with the turn; the Workspace reads only those still pending.
+  let pendingApprovals = [];
   // The hub's questionPending follows the question tool too (#343): set with the question's own
   // text when it opens (the chat relays post it), cleared when it is answered, cancelled or the
   // turn ends. The turn-end notifications of these CLIs are idle and no longer set it. One chain,
@@ -659,6 +667,8 @@ function createCommonServer(options = {}) {
     }
     if (state === 'waiting') reason = activityWaitingFor;
     const questions = reason === 'answer' && activityQuestions.length ? maskQuestions(activityQuestions, text => secretMask.mask(text)) : null;
+    const approval = reason === 'approval' && activityApproval ? maskApproval(activityApproval, text => secretMask.mask(text)) : null;
+    const approvals = state === 'working' || state === 'waiting' ? pendingApprovals.map(entry => maskApproval(entry, text => secretMask.mask(text))) : [];
     // Whether the CLI runs and takes input, apart from what its turn is doing. A hook-driven
     // state stays 'unknown' until the CLI's first hook, which an idle TUI never fires before a
     // person types; the Workspace waited for that and showed "Session starting" over a CLI that
@@ -666,6 +676,7 @@ function createCommonServer(options = {}) {
     const ready = agentReady && Boolean(term) && !exited && restartReason === null && !runtimeDraining;
     const stalled = stallWatch && stallBusy() ? stallWatch.stalled() : null;
     return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
+      ...(approval ? { approval } : {}), ...(approvals.length ? { approvals } : {}),
       ...(stalled ? { stalled } : {}) });
   }
   function removeActivityClient(socket) {
@@ -1509,6 +1520,8 @@ function createCommonServer(options = {}) {
     // ask again and report it again.
     activityWaitingFor = null;
     activityQuestions = [];
+    activityApproval = null;
+    pendingApprovals = [];
     closeHubQuestion();
     const command = driver.buildCommand(env, allowResume);
     attemptedResume = driver.isResumeCommand(command);
@@ -1695,6 +1708,8 @@ function createCommonServer(options = {}) {
           activityIdleOverride = true;
           activityWaitingFor = null;
           activityQuestions = [];
+          activityApproval = null;
+          pendingApprovals = [];
           closeHubQuestion();
           publishActivity();
         }
@@ -2169,6 +2184,15 @@ function createCommonServer(options = {}) {
     let body = null;
     try { body = raw && JSON.parse(raw.toString('utf8')); } catch {}
     const event = body?.event;
+    // Not a turn event: the call behind an approval request that waits at the hub, while its
+    // PreToolUse hook polls and the turn keeps working.
+    if (event === 'approval') {
+      const approval = normalizeApproval(body.approval);
+      if (!approval?.id) return fileError(response, 400, 'invalid_event');
+      pendingApprovals = [...pendingApprovals.filter(entry => entry.id !== approval.id), approval].slice(-MAX_PENDING_APPROVALS);
+      publishActivity();
+      return sendJson(response, 200, {});
+    }
     if (!['prompt', 'permission', 'question', 'answered', 'stop', 'idle'].includes(event)) return fileError(response, 400, 'invalid_event');
     stallWatch?.progress();
     // A Stop during an update or restart is answered with nothing: the agent is about to go.
@@ -2188,6 +2212,8 @@ function createCommonServer(options = {}) {
     activityIdleOverride = event === 'idle';
     activityWaitingFor = event === 'permission' ? 'approval' : event === 'question' ? 'answer' : null;
     activityQuestions = event === 'question' ? normalizeQuestions(body.questions) : [];
+    activityApproval = event === 'permission' ? normalizeApproval(body.approval) : null;
+    if (['prompt', 'stop', 'idle'].includes(event)) pendingApprovals = [];
     if (event === 'question') openHubQuestion(activityQuestions);
     else if (event !== 'prompt') closeHubQuestion();
     const text = event === 'idle' || (runtimeDraining && !providerTargetRequest && !providerSourceRequest) || restartReason !== null ? null : await nextTurn.turnEvent(event);

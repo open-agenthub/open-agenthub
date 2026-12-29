@@ -1,5 +1,6 @@
 <script setup>
 import { ref } from 'vue'
+import ApprovalDetails from './ApprovalDetails.vue'
 
 // The agent CLI is showing one of its own screens (#112): a menu is offered as buttons that send
 // the keys a person would press in the terminal; a prompt for typed input points at the
@@ -11,7 +12,8 @@ import { ref } from 'vue'
 // (#343); with no menu recognised on the screen they are shown to be answered in the terminal.
 // readonly: the person may not write to the session at all, as against canAnswer, which is also
 // false while the agent is not live.
-defineProps({ menu: Object, canAnswer: Boolean, readonly: Boolean })
+// autoApprove: whether the session answers approvals itself; the reason says why this one was not.
+defineProps({ menu: Object, autoApprove: Boolean, canAnswer: Boolean, readonly: Boolean })
 const emit = defineEmits(['choose', 'answer', 'step', 'confirm', 'cancel', 'open-terminal'])
 const drafts = ref({})
 
@@ -32,11 +34,12 @@ function onKeydown(event, number) {
   <section class="cli-menu" role="status" aria-live="polite" data-cli-menu>
     <p class="cli-menu-head">
       <span class="dot" aria-hidden="true"></span>
-      <strong>{{ menu.kind === 'question' || menu.header !== undefined ? 'The agent is asking'
+      <strong>{{ menu.approval ? 'The agent needs your approval' : menu.kind === 'question' || menu.header !== undefined ? 'The agent is asking'
         : /^Select login method/i.test(menu.title || '') ? 'Sign in to the agent CLI'
           : menu.kind === 'choice' ? 'The agent is showing a menu' : menu.kind === 'confirm' ? 'The agent is waiting for you to submit' : 'The agent is waiting for input' }}</strong>
       <span v-if="menu.header" class="cli-menu-header" data-cli-header>{{ menu.header }}</span>
     </p>
+    <ApprovalDetails v-if="menu.approval" :approval="menu.approval" :auto-approve="autoApprove" />
     <p v-if="menu.title" class="cli-menu-title" data-cli-title>{{ menu.title }}</p>
     <div v-if="menu.kind === 'question'" class="cli-menu-questions">
       <div v-for="(question, index) in menu.questions" :key="index" class="cli-menu-question" data-cli-question>

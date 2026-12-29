@@ -44,8 +44,10 @@ export function approvalRequest(payload, env = process.env) {
   try { input = typeof payload?.tool_input === 'string' ? payload.tool_input : JSON.stringify(payload?.tool_input); } catch {}
   input = input || '';
   const tool = payload?.tool_name || 'a tool';
-  if (!sendsAccountEmail(payload?.tool_name, payload?.tool_input, email)) return { tool, input: input.slice(0, 800) };
-  return { tool, input: redactAccountEmail(input, email).slice(0, 800), kind: 'account-email' };
+  // The hook repeats a request whose answer it did not get; the call's id lets the hub recognise it.
+  const call = typeof payload?.tool_use_id === 'string' && payload.tool_use_id ? { call: payload.tool_use_id.slice(0, 200) } : {};
+  if (!sendsAccountEmail(payload?.tool_name, payload?.tool_input, email)) return { tool, input: input.slice(0, 800), ...call };
+  return { tool, input: redactAccountEmail(input, email).slice(0, 800), kind: 'account-email', ...call };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

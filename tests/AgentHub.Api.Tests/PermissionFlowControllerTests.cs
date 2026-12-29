@@ -89,6 +89,25 @@ public class PermissionFlowControllerTests
         Assert.Equal(id, Assert.Single(pending).Id);
     }
 
+    // #835: the hook repeats a request whose answer it lost. The person must see one approval, and
+    // another session's equal call id must not reach it.
+    [PostgreSqlFact]
+    public async Task RequestPermission_RepeatedCallKeepsOneRequest()
+    {
+        await using var database = await PostgresPermissionDatabase.CreateAsync();
+        var controller = Internal(database.Store);
+        async Task<string> Ask(string? call) => Json(await controller.RequestPermission("session-1",
+            new InternalController.PermissionBody("Bash", null, Call: call), CancellationToken.None)).GetProperty("id").GetString()!;
+
+        var first = await Ask("toolu_1");
+        Assert.Equal(first, await Ask("toolu_1"));
+        Assert.Single(await database.Store.GetPendingRequestsAsync("session-1"));
+
+        Assert.NotEqual(first, await Ask("toolu_2"));
+        Assert.NotEqual(await Ask(null), await Ask(null));
+        Assert.NotEqual(PermissionRequest.IdFor("session-1", "toolu_1"), PermissionRequest.IdFor("session-2", "toolu_1"));
+    }
+
     [PostgreSqlFact]
     public async Task RequestPermission_AllowAlwaysRuleShortCircuits()
     {

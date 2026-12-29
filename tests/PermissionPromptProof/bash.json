@@ -1,0 +1,4 @@
+{
+  "command": "cd /workspace/repo; cat .github/workflows/test.yml \\\n  .github/workflows/retry-build.yml; cat CONTRIBUTING.md | sed -n '/release/,$p' | head -80\ncat apps/example/src/build.gradle.kts \\\n  apps/example/src/build.rs | head -170\nfor file in apps/example/src/main/java/com/example/desktop/*.kt; do\n  echo \"== $file\"; head -40 \"$file\"\ndone",
+  "description": "Read CI, release docs, versioning and widget code"
+}

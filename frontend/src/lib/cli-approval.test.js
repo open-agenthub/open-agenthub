@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest'
+import { withApproval, withDialog } from './cli-approval.js'
+import { detectMenu } from './cli-menu.js'
+import screens from './cli-approval-screens.json'
+
+// Permission dialogs as Claude Code 2.1.358 drew them (tests/PermissionPromptProof/screens.mjs),
+// rendered by xterm 5.5 from the real CLI's output.
+const read = (name, relayed) => withApproval(withDialog(detectMenu(screens[name]), screens[name]), relayed)
+const call = { tool: 'Bash', description: screens.call.description, detail: screens.call.command }
+
+describe('permission dialogs (#835)', () => {
+  it('shows tool, description and the whole command, and who asked', () => {
+    for (const name of ['agenthub', 'agenthub80']) {
+      const menu = read(name, call)
+      expect(menu.title, name).toBe('Do you want to proceed?')
+      expect(menu.options.map(option => option.label)).toEqual(['Yes', 'No'])
+      expect(menu.approval).toMatchObject({ tool: 'Bash', description: call.description, detail: call.detail, reason: { source: 'agenthub' } })
+      expect(menu).not.toHaveProperty('dialog')
+    }
+  })
+
+  it('names another hook as a hook, with its reason and without the settings label', () => {
+    expect(read('projectHook', call).approval.reason)
+      .toEqual({ source: 'hook', text: 'Commands that read the release files need a second look.' })
+  })
+
+  it("shows the CLI's own reason", () => {
+    expect(read('plain', call).approval).toMatchObject({ detail: call.detail,
+      reason: { source: 'cli', text: "A variable in this command can't be checked before it runs" } })
+  })
+
+  it('completes a command the CLI scrolled out of its dialog', () => {
+    const detail = screens.longCommand
+    expect(read('long80', { tool: 'Bash', description: '', detail }).approval.detail).toBe(detail)
+    const { approval } = read('long80')
+    expect(approval.hidden).toBe(50)
+    expect(approval.excerpt).toMatch(/^│ echo "step 47/)
+  })
+
+  it('shows the terminal lines when no call was relayed', () => {
+    const { approval } = read('agenthub')
+    expect(approval.tool).toBeUndefined()
+    expect(approval.excerpt).toContain('Bash command\nRead CI, release docs')
+    expect(approval.excerpt).toContain("sed -n '/release/,$p' | head -80")
+    expect(approval.excerpt).not.toContain('Do you want')
+  })
+
+  // Allowing a command one did not read is worse than seeing the terminal's lines.
+  it('never shows a call that is not the one on screen', () => {
+    for (const detail of ['rm -rf build', call.detail + '\nrm -rf build', call.detail.slice(1), '']) {
+      const { approval } = read('agenthub', { ...call, detail })
+      expect(approval.detail, detail).toBeUndefined()
+      expect(approval.excerpt).toContain('cd /workspace/repo')
+    }
+    expect(read('long80', { tool: 'Bash', description: '', detail: screens.longCommand + '; x' }).approval.detail).toBeUndefined()
+    expect(read('agenthub', { ...call, truncated: true }).approval.excerpt).toBeTruthy()
+  })
+
+  it('compares through tabs, repeated spaces, wide characters and bars in the command', () => {
+    const detail = 'node -e "console.log(1)"   --flag="a  b"\n\n\techo tab ünïcode 日本語 │ x'
+    expect(read('odd', { tool: 'Bash', description: '', detail }).approval.detail).toBe(detail)
+  })
+
+  it('shows file and fetch dialogs with their lines', () => {
+    const write = read('write', { tool: 'Write', description: '', detail: '/work/notes/release.md' })
+    expect(write.title).toBe('Do you want to create release.md?')
+    expect(write.approval.excerpt).toMatch(/notes\/release\.md[\s\S]*1 # Release/)
+    expect(write.approval.reason.source).toBe('agenthub')
+    expect(read('fetch').approval.excerpt).toContain('url: https://example.com/docs')
+  })
+
+  it('reads a command drawn between the question and the choices', () => {
+    const lines = ['  Would you like to run the following command?', '', '  $ touch first.txt', '', '› 1. Yes, proceed (y)', '  2. No (esc)', '', '  Press enter to confirm or esc to cancel']
+    expect(withApproval(withDialog(detectMenu(lines), lines), { tool: 'Bash', description: '', detail: 'touch first.txt' }).approval.detail).toBe('touch first.txt')
+    expect(withApproval(withDialog(detectMenu(lines), lines)).approval.excerpt.trim()).toBe('$ touch first.txt')
+  })
+
+  it('leaves other menus and questions alone', () => {
+    const picker = ['─'.repeat(80), '  Select model', '❯ 1. One', '  2. Two', 'Enter to confirm · Esc to cancel']
+    expect(withDialog(detectMenu(picker), picker)).toEqual(detectMenu(picker))
+    const question = { ...withDialog(detectMenu(screens.agenthub), screens.agenthub), header: 'Target' }
+    expect(withApproval(question, call)).toBe(question)
+    expect(withApproval(null, call)).toBe(null)
+  })
+})
