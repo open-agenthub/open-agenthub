@@ -871,6 +871,8 @@ public record SessionInfo
     public IReadOnlyList<string>? SecretGrantIds { get; init; }
     public IReadOnlyList<StoredSessionSecretGrant> SecretGrants { get; init; } = [];
     public IReadOnlyList<SessionSecretProvenance> EffectiveSecrets { get; init; } = [];
+    /// <summary>MCP servers of the project this session starts without, for its owner only.</summary>
+    public IReadOnlyList<ProjectMcpProblem> ProjectMcpProblems { get; init; } = [];
     public AgentPolicy Policy { get; init; } = new();
     public string? Schedule { get; init; }
     public string? TimeZone { get; init; }

@@ -6,7 +6,7 @@ import MoveSessionDialog from './MoveSessionDialog.vue'
 import { reorderSessions } from '../lib/session-order.js'
 import SessionMenu from './workspace/SessionMenu.vue'
 import SessionList from './SessionList.vue'
-import ProjectSecretsDialog from './ProjectSecretsDialog.vue'
+import ProjectSettingsDialog from './ProjectSettingsDialog.vue'
 import ProjectShareDialog from './ProjectShareDialog.vue'
 
 const props = defineProps({ projects: Array, sessions: Array, active: String, query: { type: String, default: '' } })
@@ -99,7 +99,11 @@ async function reorder(project, direction) {
 }
 async function removeProject(project) {
   if (!confirm(`Delete project “${project.name}”? Its sessions will remain ungrouped.`)) return
-  await api.deleteProject(project.id); await changed()
+  try { await api.deleteProject(project.id) }
+  // Nothing else says that the project is still there on purpose: its routines could not be brought up to date.
+  catch (e) { orderError.value = `“${project.name}” was not deleted: ${e.message || e}`; return }
+  orderError.value = ''
+  await changed()
 }
 </script>
 
@@ -117,7 +121,7 @@ async function removeProject(project) {
             <button data-menu-closes @click="reorder(group, 1)">Move down</button>
             <button data-menu-closes @click="rename(group)">Rename</button>
             <button data-menu-closes @click="recolor(group)">Color</button>
-            <button data-menu-closes :data-project-secrets-open="group.id" @click="openSecrets(group)">Secrets</button>
+            <button data-menu-closes :data-project-secrets-open="group.id" @click="openSecrets(group)">Project settings</button>
             <button data-menu-closes :data-project-share-open="group.id" @click="openShare(group)">Share project</button>
             <button data-menu-closes class="delete" @click="removeProject(group)">Delete project</button>
           </SessionMenu>
@@ -141,7 +145,7 @@ async function removeProject(project) {
     <MoveSessionDialog v-if="organizing" :session="organizing.session" :target="organizing.target" :projects="projects" :sessions="sessions" @close="organizing = null" @changed="changed" @reorder="saveOrder" />
     <p v-if="!groups.length" class="none">No matching sessions.</p>
     <button class="new-project" @click="createProject">+ New project</button>
-    <ProjectSecretsDialog v-if="secretsFor" :project="secretsFor" @close="secretsFor = null" @saved="secretsSaved" />
+    <ProjectSettingsDialog v-if="secretsFor" :project="secretsFor" @close="secretsFor = null" @saved="secretsSaved" />
     <ProjectShareDialog v-if="shareFor" :project="shareFor" @close="shareFor = null" />
   </div>
 </template>

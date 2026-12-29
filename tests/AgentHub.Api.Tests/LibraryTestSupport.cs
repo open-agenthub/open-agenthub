@@ -41,8 +41,14 @@ internal sealed class InMemoryProjectStore : IProjectStore
     public Task<ProjectInfo> CreateAsync(string owner, CreateProjectRequest request, CancellationToken ct = default) =>
         Task.FromResult(Add(owner, request.Name));
 
-    public Task<ProjectInfo?> UpdateAsync(string owner, string id, UpdateProjectRequest request, CancellationToken ct = default) =>
-        Task.FromResult(_items.GetValueOrDefault((owner, id)));
+    public Task<ProjectInfo?> UpdateAsync(string owner, string id, UpdateProjectRequest request, CancellationToken ct = default)
+    {
+        if (!_items.TryGetValue((owner, id), out var project)) return Task.FromResult<ProjectInfo?>(null);
+        // As the database does: null keeps what is stored, an empty list clears it.
+        _items[(owner, id)] = project = project with { Name = request.Name ?? project.Name,
+            SecretIds = request.SecretIds ?? project.SecretIds, McpServers = request.McpServers ?? project.McpServers };
+        return Task.FromResult<ProjectInfo?>(project);
+    }
 
     public Task<bool> DeleteAsync(string owner, string id, CancellationToken ct = default) =>
         Task.FromResult(_items.Remove((owner, id)));

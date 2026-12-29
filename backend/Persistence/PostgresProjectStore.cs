@@ -38,7 +38,7 @@ public sealed class PostgresProjectStore : IProjectStore
             CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner);
             CREATE UNIQUE INDEX IF NOT EXISTS uq_projects_owner_name ON projects(owner, lower(name));
             ALTER TABLE projects ADD COLUMN IF NOT EXISTS secret_ids TEXT;
-            ALTER TABLE projects ADD COLUMN IF NOT EXISTS mcp_server_ids TEXT;
+            ALTER TABLE projects ADD COLUMN IF NOT EXISTS mcp_servers TEXT;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), ddl, ct);
     }
@@ -47,7 +47,7 @@ public sealed class PostgresProjectStore : IProjectStore
     {
         var projects = new List<ProjectInfo>();
         await using var cmd = _db.CreateCommand("""
-            SELECT id, name, color, sort_order, secret_ids, mcp_server_ids FROM projects
+            SELECT id, name, color, sort_order, secret_ids, mcp_servers FROM projects
             WHERE owner = @owner ORDER BY sort_order, name, id
             """);
         cmd.Parameters.AddWithValue("owner", owner);
@@ -59,7 +59,7 @@ public sealed class PostgresProjectStore : IProjectStore
     public async Task<ProjectInfo?> GetAsync(string owner, string id, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("""
-            SELECT id, name, color, sort_order, secret_ids, mcp_server_ids FROM projects WHERE owner = @owner AND id = @id
+            SELECT id, name, color, sort_order, secret_ids, mcp_servers FROM projects WHERE owner = @owner AND id = @id
             """);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("id", id);
@@ -75,16 +75,16 @@ public sealed class PostgresProjectStore : IProjectStore
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await RemovedAnswerSecrets.EnsurePresentAsync(transaction, request.SecretIds ?? [], ct);
         await using var cmd = new NpgsqlCommand("""
-            INSERT INTO projects (id, owner, name, color, sort_order, secret_ids, mcp_server_ids)
+            INSERT INTO projects (id, owner, name, color, sort_order, secret_ids, mcp_servers)
             VALUES (@id, @owner, @name, @color,
-                (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM projects WHERE owner = @owner), @secretIds, @mcpServerIds)
-            RETURNING id, name, color, sort_order, secret_ids, mcp_server_ids
+                (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM projects WHERE owner = @owner), @secretIds, @mcpServers)
+            RETURNING id, name, color, sort_order, secret_ids, mcp_servers
             """, connection, transaction);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("name", name);
         cmd.Parameters.AddWithValue("secretIds", (object?)Services.SessionSecretSelection.Serialize(request.SecretIds) ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("mcpServerIds", (object?)(request.McpServerIds is null ? null : JsonSerializer.Serialize(request.McpServerIds)) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("mcpServers", (object?)(request.McpServers is null ? null : JsonSerializer.Serialize(request.McpServers)) ?? DBNull.Value);
         cmd.Parameters.AddWithValue("color", (object?)request.Color ?? DBNull.Value);
         ProjectInfo created;
         await using (var reader = await cmd.ExecuteReaderAsync(ct))
@@ -107,10 +107,10 @@ public sealed class PostgresProjectStore : IProjectStore
                 color = COALESCE(@color, color),
                 sort_order = COALESCE(@sortOrder, sort_order),
                 secret_ids = COALESCE(@secretIds, secret_ids),
-                mcp_server_ids = COALESCE(@mcpServerIds, mcp_server_ids),
+                mcp_servers = COALESCE(@mcpServers, mcp_servers),
                 updated_at = now()
             WHERE owner = @owner AND id = @id
-            RETURNING id, name, color, sort_order, secret_ids, mcp_server_ids
+            RETURNING id, name, color, sort_order, secret_ids, mcp_servers
             """, connection, transaction);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("id", id);
@@ -118,7 +118,7 @@ public sealed class PostgresProjectStore : IProjectStore
         cmd.Parameters.AddWithValue("color", (object?)request.Color ?? DBNull.Value);
         cmd.Parameters.AddWithValue("sortOrder", (object?)request.SortOrder ?? DBNull.Value);
         cmd.Parameters.AddWithValue("secretIds", (object?)Services.SessionSecretSelection.Serialize(request.SecretIds) ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("mcpServerIds", (object?)(request.McpServerIds is null ? null : JsonSerializer.Serialize(request.McpServerIds)) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("mcpServers", (object?)(request.McpServers is null ? null : JsonSerializer.Serialize(request.McpServers)) ?? DBNull.Value);
         ProjectInfo? updated;
         await using (var reader = await cmd.ExecuteReaderAsync(ct)) updated = await reader.ReadAsync(ct) ? Map(reader) : null;
         await transaction.CommitAsync(ct);
@@ -153,5 +153,5 @@ public sealed class PostgresProjectStore : IProjectStore
         reader.IsDBNull(2) ? null : reader.GetString(2),
         reader.GetInt32(3),
         Services.SessionSecretSelection.ParseProject(reader.IsDBNull(4) ? null : reader.GetString(4)),
-        reader.IsDBNull(5) ? [] : JsonSerializer.Deserialize<List<string>>(reader.GetString(5)) ?? []);
+        reader.IsDBNull(5) ? [] : JsonSerializer.Deserialize<List<ProjectMcpServer>>(reader.GetString(5)) ?? []);
 }

@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import SecretsPane from './SecretsPane.vue'
 import NewSessionDialog from './NewSessionDialog.vue'
 import EditSessionDialog from './EditSessionDialog.vue'
-import ProjectSecretsDialog from './ProjectSecretsDialog.vue'
+import ProjectSettingsDialog from './ProjectSettingsDialog.vue'
 import ShareSessionDialog from './ShareSessionDialog.vue'
 import TokenScopeEditor from './TokenScopeEditor.vue'
 import { emptyScopeDraft, scopeFromDraft, scopeSummary, draftFromScope } from '../lib/token-scope.js'
@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   api: {
     listSecrets: vi.fn(), upsertSecret: vi.fn(), deleteSecret: vi.fn(), updateProject: vi.fn(),
     createSession: vi.fn(), updateSession: vi.fn(), getCredentialStatus: vi.fn(), getAllowedAgents: vi.fn(),
-    listSessionShares: vi.fn()
+    listSessionShares: vi.fn(), mcpServers: vi.fn()
   },
   config: { gitEnabled: false }
 }))
@@ -30,6 +30,7 @@ const mountOptions = { global: { stubs: { RepoPicker: { template: '<div></div>' 
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.api.listSecrets.mockResolvedValue(stored)
+  mocks.api.mcpServers.mockResolvedValue([])
   mocks.api.upsertSecret.mockResolvedValue({ id: 's3', name: 'NEW_TOKEN', delivery: 'env' })
   mocks.api.deleteSecret.mockResolvedValue(null)
   mocks.api.updateProject.mockResolvedValue({ id: 'p1', name: 'Ops', secretIds: ['s1'] })
@@ -270,7 +271,7 @@ describe('secret selection in the session dialogs', () => {
 
 describe('a project selects secrets', () => {
   it('saves the allowed ids with the session control, leaving out one removed in the meantime', async () => {
-    const wrapper = mount(ProjectSecretsDialog, { props: { project: { id: 'p1', name: 'Ops', secretIds: ['s1', 'gone'] } } })
+    const wrapper = mount(ProjectSettingsDialog, { props: { project: { id: 'p1', name: 'Ops', secretIds: ['s1', 'gone'] } } })
     await flushPromises()
     expect(wrapper.get('[data-project-secret="s1"] [aria-checked="true"]').attributes('data-grant-level')).toBe('project')
     expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
@@ -283,7 +284,7 @@ describe('a project selects secrets', () => {
 
   it('refuses to save a selection with two files of the same name, before asking the hub', async () => {
     mocks.api.listSecrets.mockResolvedValue([...stored, { id: 's8', name: 'sa.json', delivery: 'file', description: 'old key' }])
-    const wrapper = mount(ProjectSecretsDialog, { props: { project: { id: 'p1', name: 'Ops', secretIds: ['s2'] } } })
+    const wrapper = mount(ProjectSettingsDialog, { props: { project: { id: 'p1', name: 'Ops', secretIds: ['s2'] } } })
     await flushPromises()
     await wrapper.get('[data-project-secret="s8"] [data-grant-level="project"]').trigger('click')
     expect(wrapper.get('[data-secret-conflict]').text()).toContain('Every session in this project would receive 2 secrets as ~/.secrets/sa.json')

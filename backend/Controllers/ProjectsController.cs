@@ -32,7 +32,10 @@ public sealed class ProjectsController : ControllerBase
 
     [HttpGet]
     public async Task<IReadOnlyList<ProjectInfo>> List(CancellationToken ct)
-        => await _store.ListAsync(Owner, ct);
+    {
+        var projects = await _store.ListAsync(Owner, ct);
+        return _sessions is null ? projects : await _sessions.WithMcpProblemsAsync(Owner, projects, ct);
+    }
 
     [HttpPost]
     public async Task<ActionResult<ProjectInfo>> Create([FromBody] CreateProjectRequest request, CancellationToken ct)
@@ -43,10 +46,10 @@ public sealed class ProjectsController : ControllerBase
         try
         {
             request = request with { SecretIds = await NormalizeSecretIdsAsync(request.SecretIds, ct),
-                McpServerIds = await NormalizeMcpServerIdsAsync(request.McpServerIds, ct) };
+                McpServers = await SelectMcpServersAsync(request.McpServerIds, null, ct) };
             if (request.SecretIds is { Count: > 0 } ids && _sessions is not null)
                 await _sessions.EnsureProjectSecretsFitAsync(Owner, null, request.Name, ids, ct);
-            return Ok(await _store.CreateAsync(Owner, request, ct));
+            return Ok(await WithMcpProblemsAsync(await _store.CreateAsync(Owner, request, ct), ct));
         }
         catch (ArgumentException e) { return BadRequest(e.Message); }
         catch (SessionSecretCopiesPendingException e) { return CopiesPending(e); }
@@ -66,21 +69,27 @@ public sealed class ProjectsController : ControllerBase
         try
         {
             request = request with { SecretIds = await NormalizeSecretIdsAsync(request.SecretIds, ct),
-                McpServerIds = await NormalizeMcpServerIdsAsync(request.McpServerIds, ct) };
+                McpServers = await SelectMcpServersAsync(request.McpServerIds, id, ct) };
             if (request.SecretIds is { } ids && _sessions is not null)
             {
                 if (await _store.GetAsync(Owner, id, ct) is not { } current) return NotFound();
                 await _sessions.EnsureProjectSecretsFitAsync(Owner, id, request.Name ?? current.Name, ids, ct);
             }
             if (await _store.UpdateAsync(Owner, id, request, ct) is not { } project) return NotFound();
+            RoutineMcpPendingException? routinesPending = null;
+            // Every other session reads the project when it starts; a routine's runs mount a stored config.
+            // Its failure waits until the secrets are done, so that neither keeps the other from happening.
+            if (request.McpServers is not null && _sessions is not null)
+            {
+                try { await _sessions.SyncRoutineMcpAsync(Owner, await _sessions.ListProjectRoutinesAsync(Owner, id, ct), ct); }
+                catch (RoutineMcpPendingException e) { routinesPending = e; }
+            }
             // A narrowed project takes the secret away from its running sessions too, not only
             // from the ones started after the change.
             if (request.SecretIds is not null && _sessions is not null)
                 await _sessions.SyncSessionSecretsAsync(Owner, ct);
-            // Every other session reads the project when it starts; a routine's runs mount a stored config.
-            if (request.McpServerIds is not null && _sessions is not null)
-                await _sessions.SyncRoutineMcpAsync(Owner, await _sessions.ListProjectRoutinesAsync(Owner, id, ct), ct);
-            return Ok(project);
+            if (routinesPending is not null) return RoutinesPending(routinesPending);
+            return Ok(await WithMcpProblemsAsync(project, ct));
         }
         catch (ArgumentException e) { return BadRequest(e.Message); }
         catch (RoutineMcpPendingException e) { return RoutinesPending(e); }
@@ -93,20 +102,22 @@ public sealed class ProjectsController : ControllerBase
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(string id, CancellationToken ct)
     {
-        // Read first: deleting the project takes its id off the sessions.
-        var routines = _sessions is null ? [] : await _sessions.ListProjectRoutinesAsync(Owner, id, ct);
+        // The routines give up the project's MCP servers before it goes: once it is deleted nothing says
+        // any more which routines were in it, so one that could not be written would keep them for good.
+        // The selection stays until then, so that a second attempt does all of this again.
+        if (_sessions is not null && await _store.GetAsync(Owner, id, ct) is { McpServers.Count: > 0 })
+        {
+            try { await _sessions.SyncRoutineMcpAsync(Owner, await _sessions.ListProjectRoutinesAsync(Owner, id, ct), ct, leaving: id); }
+            catch (RoutineMcpPendingException e) { return RoutinesPending(e); }
+        }
         if (!await _store.DeleteAsync(Owner, id, ct)) return NotFound();
         // Its sessions are now outside any project, where following the project means nothing.
         try
         {
             if (_sessions is not null)
-            {
                 await _sessions.SyncSessionSecretsAsync(Owner, ct);
-                await _sessions.SyncRoutineMcpAsync(Owner, routines, ct);
-            }
         }
         catch (SessionSecretCopiesPendingException e) { return CopiesPending(e); }
-        catch (RoutineMcpPendingException e) { return RoutinesPending(e); }
         return NoContent();
     }
 
@@ -119,13 +130,17 @@ public sealed class ProjectsController : ControllerBase
     private ObjectResult RoutinesPending(RoutineMcpPendingException e) =>
         StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = "routine_mcp_pending", error = e.Message, sessions = e.Sessions });
 
-    private async Task<List<string>?> NormalizeMcpServerIdsAsync(List<string>? requested, CancellationToken ct)
+    private async Task<IReadOnlyList<ProjectMcpServer>?> SelectMcpServersAsync(List<string>? requested, string? projectId, CancellationToken ct)
     {
         if (requested is null) return null;
         if (requested.Count == 0) return [];
         if (_sessions is null) throw new ArgumentException("MCP servers are not available here.");
-        return (await _sessions.ResolveOwnMcpServerIdsAsync(Owner, requested, ct)).ToList();
+        var current = projectId is null ? null : (await _store.GetAsync(Owner, projectId, ct))?.McpServers;
+        return await _sessions.SelectProjectMcpServersAsync(Owner, requested, current, ct);
     }
+
+    private async Task<ProjectInfo> WithMcpProblemsAsync(ProjectInfo project, CancellationToken ct) =>
+        _sessions is null ? project : (await _sessions.WithMcpProblemsAsync(Owner, [project], ct))[0];
 
     private async Task<List<string>?> NormalizeSecretIdsAsync(List<string>? requested, CancellationToken ct)
     {
