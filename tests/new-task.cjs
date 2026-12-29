@@ -11,11 +11,18 @@ async function openNewTask(page, { details = false } = {}) {
   if (details) await openDetails(page)
 }
 
-/** Instructions, secrets, auto-approve and auto-delete are folded under the form. */
+/** Description, auto-approve, auto-delete, image and resources are folded under the form. */
 async function openDetails(page) {
   const more = page.locator('[data-new-more]')
   if (!await more.evaluate(e => e.open)) await more.locator('> summary').click()
   await page.locator('[data-new-more] .more-body').waitFor()
+}
+
+/** Secrets are in the developer settings of New task and Edit session (#857). */
+async function openSecrets(page) {
+  const toggle = page.locator('[data-advanced]')
+  await toggle.waitFor()
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
 }
 
 /** 'Interactive', 'Autonomous' or 'Scheduled', the names the hub uses. */
@@ -40,4 +47,4 @@ async function openEditSession(page) {
   await page.locator('[data-edit-session]').click()
 }
 
-module.exports = { openNewTask, openDetails, openLibrary, setMode, openEditSession }
+module.exports = { openNewTask, openDetails, openLibrary, openSecrets, setMode, openEditSession }

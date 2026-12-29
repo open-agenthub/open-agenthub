@@ -128,6 +128,7 @@ if (branch) {
 await page.setViewportSize({ width: 1440, height: 900 })
 await page.goto('/')
 await newTask.openNewTask(page, { details: true })
+await newTask.openSecrets(page)
 const inline = page.locator('.inline-secret')
 await inline.getByRole('button', { name: '+ New secret' }).click()
 await inline.getByLabel('Name').fill('deploy-' + suffix + '.key')

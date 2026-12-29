@@ -10,7 +10,8 @@ const page = await browser.newPage({ baseURL: 'http://127.0.0.1:5174' })
 page.setDefaultTimeout(10000)
 const toggle = page.locator('[data-advanced]')
 // What the section folds. On New task the repositories left it: they stand above it under Development (#826).
-const folded = page.locator('[data-mcp-config]')
+// The MCP servers left it too, and the secrets moved in (#857).
+const folded = page.locator('[data-new-secrets], [data-edit-secrets]')
 if (mode === 'connected') {
   await page.goto('/')
   await newTask.openNewTask(page)
@@ -39,7 +40,7 @@ for (const dialog of ['new', 'edit']) {
     await page.locator('[data-edit-session]').click()
   }
   await toggle.waitFor()
-  await page.locator('.inline-secret').waitFor()
+  await page.locator('.inline-secret').waitFor({ state: 'attached' })
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
   assert.equal(await folded.isVisible(), before)
   for (const width of [1440, 390]) {
@@ -76,7 +77,7 @@ for (const dialog of ['new', 'edit']) {
   await config.fill('')
   if (dialog === 'new') {
     await page.locator('[data-resource=cpuLimit]').fill('invalid')
-    await toggle.click()
+    await page.locator('[data-new-more] > summary').click()
     const result = page.waitForResponse(r => r.url().endsWith('/api/sessions') && r.request().method() === 'POST')
     await submit.click()
     assert.equal((await result).status(), 400)

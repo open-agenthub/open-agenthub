@@ -13,6 +13,7 @@ const suffix = Date.now().toString(36)
 const project = mode !== 'before' && await (await page.request.post('/api/projects', { data: { name: 'Project ' + suffix } })).json()
 await page.goto('http://127.0.0.1:5173')
 await newTask.openNewTask(page, { details: true })
+await newTask.openSecrets(page)
 await page.getByLabel('Project', { exact: true }).waitFor()
 const add = page.getByRole('button', { name: '+ New secret', exact: true })
 const before = mode === 'before'
@@ -124,6 +125,7 @@ if (mode === 'live') {
 await page.goto('/s/' + id)
 await page.locator('.session-bar [data-session-menu-toggle]').last().click()
 await page.locator('[data-edit-session]').click()
+await newTask.openSecrets(page)
 
 await add.click()
 const shared = await create('PROJECT_' + suffix, 'file', true)
