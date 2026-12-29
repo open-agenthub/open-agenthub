@@ -3,10 +3,10 @@ import ComposerIconButton from './ComposerIconButton.vue'
 import ComposerSendButton from './ComposerSendButton.vue'
 import ComposerStopButton from './ComposerStopButton.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
+import { openDraftAttachments, workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
 import { completeCommand, leadingCommand, rankCommands, slashQuery } from '../../lib/slash-commands.js'
 import { api } from '../../api.js'
-import { createAttachmentQueue, terminalSafeFile } from '../../lib/attachments.js'
+import { terminalSafeFile } from '../../lib/attachments.js'
 import VoiceInput from './VoiceInput.vue'
 import ChatAttachments from '../ChatAttachments.vue'
 // enabled: the agent takes input now. queueable: it will soon — the pod is starting or resuming,
@@ -49,14 +49,14 @@ const accepting = computed(() => props.enabled || props.queueable)
 const sendLabel = computed(() => pending.value ? 'Sending…' : props.enabled ? 'Send' : 'Queue')
 const fileInput = ref(null)
 const attachmentVersion = ref(0)
-let attachments = makeAttachmentQueue(props.sessionId)
+let { queue: attachments, leave: leaveAttachments } = openAttachments(props.sessionId)
 const attachmentItems = computed(() => { void attachmentVersion.value; return attachments.items.slice() })
 const readyAttachments = computed(() => attachmentItems.value.filter(item => item.state === 'ready'))
 const attachmentsSettled = computed(() => attachmentItems.value.every(item => item.state === 'ready'))
 const canAttach = computed(() => accepting.value && !!props.attach && !pending.value)
 const hasContent = computed(() => !!text.value.trim() || readyAttachments.value.length > 0)
-function makeAttachmentQueue(sessionId) {
-  return createAttachmentQueue({ sessionId, api, onChange: () => { attachmentVersion.value += 1 } })
+function openAttachments(sessionId) {
+  return openDraftAttachments(sessionId, api, () => { attachmentVersion.value += 1 })
 }
 // What a queued message keeps of an attachment: the stored file, not the upload in progress.
 function attachmentRecord(item) {
@@ -76,9 +76,8 @@ watch(() => props.sessionId, (id, previous) => {
   commandsLoadedAt = 0
   text.value = drafts.get(id) || ''
   queued.value = queues.get(id) || []
-  // Uploaded files stay in the session's Files; only the rows go.
-  void attachments.cancelAll()
-  attachments = makeAttachmentQueue(id)
+  leaveAttachments()
+  ;({ queue: attachments, leave: leaveAttachments } = openAttachments(id))
   attachmentVersion.value += 1
   pending.value = false
   error.value = ''
@@ -172,15 +171,19 @@ async function submit() {
     return
   }
   const value = text.value
-  const current = generation
+  const current = generation, id = props.sessionId, queue = attachments
+  const keys = readyAttachments.value.map(item => item.key)
   pending.value = true
   error.value = ''
   try {
     if (files.length) await props.send(value, { paths: await props.attach(files.map(file => file.id)) })
     else await props.send(value)
     emitSent(value, files)
-    if (generation === current && text.value === value) text.value = ''
-    if (generation === current) attachments.clearReady()
+    // By key, and also when the person has left meanwhile: the kept draft would bring back a message
+    // that was sent.
+    keys.forEach(queue.release)
+    if (generation !== current) { if (drafts.get(id) === value) drafts.delete(id) }
+    else if (text.value === value) text.value = ''
   } catch (e) {
     if (generation === current) error.value = e.message || (files.length
       ? 'Message could not be sent. Your draft and attachments are still here.'
@@ -305,7 +308,7 @@ function quote(value) {
 }
 function clearError() { error.value = '' }
 defineExpose({ quote, clearError })
-onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); generation += 1; void attachments.cancelAll() })
+onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); generation += 1; leaveAttachments() })
 </script>
 <template>
   <form class="workspace-composer message-composer" @submit.prevent="submit" data-workspace-composer>

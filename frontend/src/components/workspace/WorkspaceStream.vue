@@ -7,9 +7,8 @@ import { onShownAgain } from '../../lib/shown-again.js'
 import { api, getSharedTranscript, sharedTerminalUrl, terminalUrl } from '../../api.js'
 import { limitHandshake } from '../../lib/handshake.js'
 import { reconnectDelay, watchResume } from '../../lib/reconnect.js'
-import { createAttachmentQueue } from '../../lib/attachments.js'
 import { createChatLog } from '../../lib/chat.js'
-import { chatDrafts as sessionDrafts } from '../../lib/session-drafts.js'
+import { chatDrafts as sessionDrafts, openDraftAttachments } from '../../lib/session-drafts.js'
 import { renderMarkdown } from '../../lib/markdown.js'
 import { renderMermaidBlocks } from '../../lib/mermaid.js'
 import ChatAttachments from '../ChatAttachments.vue'
@@ -62,7 +61,7 @@ const isLive = computed(() => ['Running', 'Pending'].includes(props.session?.pha
 const canSend = computed(() => isLive.value && !props.readonly)
 const canAttach = computed(() => canSend.value && !pendingTurn.value && !props.sharedToken)
 const attachmentVersion = ref(0)
-let attachmentQueue = makeAttachmentQueue()
+let { queue: attachmentQueue, leave: leaveAttachments } = openAttachments(props.session.id)
 const attachmentItems = computed(() => {
   void attachmentVersion.value
   return attachmentQueue.items.slice()
@@ -72,12 +71,8 @@ const attachmentsSettled = computed(() => attachmentItems.value.every(item => it
 const canSubmit = computed(() => canSend.value && !dictating.value && !pendingTurn.value && attachmentsSettled.value &&
   connectionStatus.value === 'connected' && Boolean(text.value.trim() || readyAttachments.value.length))
 
-function makeAttachmentQueue() {
-  return createAttachmentQueue({
-    sessionId: props.session?.id,
-    api,
-    onChange: () => { attachmentVersion.value += 1 }
-  })
+function openAttachments(sessionId) {
+  return openDraftAttachments(sessionId, api, () => { attachmentVersion.value += 1 })
 }
 
 function handleDeliveryFrame(data) {
@@ -286,8 +281,8 @@ function reconnectForCurrentSession() {
   closeSocket()
   reconnectAttempt = 0
   hasConnected = false
-  void attachmentQueue.cancelAll()
-  attachmentQueue = makeAttachmentQueue()
+  leaveAttachments()
+  ;({ queue: attachmentQueue, leave: leaveAttachments } = openAttachments(props.session.id))
   attachmentVersion.value += 1
   log.reset()
   version.value += 1
@@ -328,7 +323,7 @@ onBeforeUnmount(() => {
   stopResumeWatch?.()
   stopShownWatch?.()
   closeSocket()
-  void attachmentQueue.cancelAll()
+  leaveAttachments()
 })
 </script>
 <template>

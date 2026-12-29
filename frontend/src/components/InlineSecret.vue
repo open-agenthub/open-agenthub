@@ -18,6 +18,8 @@ const first = ref(null)
 const duplicate = computed(() => props.chosen.some(s => s.name === name.value.trim() && s.delivery === delivery.value))
 
 watch(() => props.project?.id, () => { projectScope.value = false })
+// Closed from outside as well: a page that stays alive in the background must not keep the value.
+watch(open, shown => { if (!shown) value.value = '' })
 
 function toggle(show) {
   open.value = show

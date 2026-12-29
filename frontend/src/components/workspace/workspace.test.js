@@ -306,7 +306,7 @@ describe('workspace interaction boundaries', () => {
     expect(wrapper.get('[role=alert]').text()).toContain('Connection changed')
   })
 
-  it('keeps drafts per session and ignores the completion of a send from an old session', async () => {
+  it('keeps drafts per session, and does not bring back one that was sent after the person had left', async () => {
     let finish
     const wrapper = mount(WorkspaceComposer, { props: {
       sessionId: 's1', enabled: true, send: () => new Promise(resolve => { finish = resolve })
@@ -320,7 +320,9 @@ describe('workspace interaction boundaries', () => {
     await flushPromises()
     expect(wrapper.get('textarea').element.value).toBe('Second draft')
     await wrapper.setProps({ sessionId: 's1' })
-    expect(wrapper.get('textarea').element.value).toBe('First draft')
+    expect(wrapper.get('textarea').element.value).toBe('')
+    await wrapper.setProps({ sessionId: 's2' })
+    expect(wrapper.get('textarea').element.value).toBe('Second draft')
   })
 
   it('finds in message and tool contents while escaping untrusted output (#712)', async () => {

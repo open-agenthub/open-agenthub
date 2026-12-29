@@ -48,6 +48,8 @@ with the design. Generated images and JSON go to the session's Files, never into
 18. `secret-shared.mjs` answers a request in a shared session: a collaborator enters it, a viewer and the owner
     watch. Then two answers, an answer and a refusal, and a broken connection meet at the hub at once, and the
     session's copy, the owner's store, the record and the agent have to agree. It needs a hub whose licence includes sharing.
+19. `drafts.mjs` pastes a picture into a message, looks at another session and at New task, and comes back. It needs
+    only the frontend, not the rig.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.

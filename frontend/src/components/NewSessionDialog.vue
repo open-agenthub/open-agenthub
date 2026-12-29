@@ -4,7 +4,7 @@ import { browserZone } from '../lib/schedule.js'
 import RoutineFields from './RoutineFields.vue'
 import { config } from '../auth.js'
 import { EXAMPLES, RULES, ruleConflicts, rulesPrompt, scheduleWords, systemPromptError, titleFrom, withRules } from '../lib/new-task.js'
-import { ref, computed, onBeforeUnmount, onMounted, watch, nextTick, useId } from 'vue'
+import { ref, computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, watch, nextTick, useId } from 'vue'
 import { api } from '../api.js'
 import { settingsPath } from '../lib/routes.js'
 import { watchResume } from '../lib/reconnect.js'
@@ -30,9 +30,9 @@ import SessionResourceFields from './SessionResourceFields.vue'
 import { resourceForm, resourcePayload } from '../lib/resources.js'
 import { placeholdersIn } from '../lib/onboarding.js'
 
-const emit = defineEmits(['project-updated', 'close', 'created'])
+const emit = defineEmits(['project-updated', 'close', 'created', 'touched'])
 // initialPrompt/initialMode/initialSchedule/initialTitle/initialScheduleHint: a task handed over by the getting-started guide (#692, #700).
-const props = defineProps({ initialProjectId: { type: String, default: '' }, embedded: { type: Boolean, default: false }, projects: { type: Array, default: () => [] }, initialPrompt: { type: String, default: '' }, initialMode: { type: String, default: '' }, initialSchedule: { type: String, default: '' }, initialTitle: { type: String, default: '' }, initialScheduleHint: { type: String, default: '' } })
+const props = defineProps({ entry: { type: Object, default: () => ({}) }, embedded: { type: Boolean, default: false }, projects: { type: Array, default: () => [] }, initialPrompt: { type: String, default: '' }, initialMode: { type: String, default: '' }, initialSchedule: { type: String, default: '' }, initialTitle: { type: String, default: '' }, initialScheduleHint: { type: String, default: '' } })
 
 const ids = useId()
 const repos = ref([])
@@ -59,13 +59,13 @@ const ephemeralSaveToLibrary = ref(false)
 const form = ref({
   title: props.initialTitle,
   description: '',
-  mode: props.initialMode === 'Scheduled' ? 'Scheduled' : 'Interactive',
+  mode: props.initialMode === 'Scheduled' || props.entry.routine ? 'Scheduled' : 'Interactive',
   uiMode: preferredUi(),
   prompt: props.initialPrompt,
   systemPrompt: '',
   timeZone: browserZone(),
   schedule: props.initialSchedule || '0 6 * * 1-5',
-  projectId: props.initialProjectId,
+  projectId: props.entry.projectId || '',
   mcpConfigJson: '',
   ...defaultAgentForm(),
   credentialId: '',
@@ -107,6 +107,11 @@ watch(needsSchedule, scheduled => { if (scheduled) autoDelete.value = { ...autoD
 // "As a routine" is Scheduled. "Work on its own" is Autonomous, a choice of now only.
 const onItsOwn = ref(false)
 watch(onItsOwn, value => { if (!needsSchedule.value) form.value.mode = value ? 'Autonomous' : 'Interactive' })
+// Coming back to a half-written task through "New routine" or a project's + asks for just that much.
+watch(() => props.entry, entry => {
+  if (entry.projectId) form.value.projectId = entry.projectId
+  if (entry.routine) setWhen(true)
+})
 function setWhen(routine) { form.value.mode = routine ? 'Scheduled' : onItsOwn.value ? 'Autonomous' : 'Interactive' }
 // A scheduled run has no browser (AgentPodSpecFactory). The page says so and offers no example that needs one.
 const browserReady = computed(() => config.browserEnabled !== false)
@@ -183,11 +188,33 @@ onMounted(async () => {
       form.value.agent = agentChoices.value[0].value
     }
   } catch { /* keep full catalog if the allowlist endpoint is unavailable */ }
+  await loadLibrary()
+})
+async function loadLibrary() {
   try { savedMcpServers.value = await api.mcpServers() } catch { /* library is optional */ }
   try {
     storedSecrets.value = (await api.listSecrets()) || []
     secretsLoaded.value = true
   } catch { /* older backend: no secrets */ }
+}
+// The page stays alive behind the others (App.vue), so the lists are read again on the way back. What
+// is gone by then is no longer chosen; a selection that was the project's whole one stays that.
+let away = null
+onDeactivated(() => {
+  // A typed secret does not wait in a page nobody looks at.
+  secretOpen.value = false
+  away = { whole: !!selectedProject.value && secrets.value.length === selectedSecrets.value.length }
+})
+onActivated(async () => {
+  if (!away) return
+  const { whole } = away
+  away = null
+  void loadLogins()
+  await loadLibrary()
+  const ids = new Set(storedSecrets.value.map(secret => secret.id)), servers = new Set(savedMcpServers.value.map(server => server.id))
+  selectedSecrets.value = whole ? secrets.value.map(secret => secret.id) : selectedSecrets.value.filter(id => ids.has(id))
+  selectedGrants.value = selectedGrants.value.filter(grant => ids.has(grant.secretId))
+  selectedMcpIds.value = selectedMcpIds.value.filter(id => servers.has(id))
 })
 
 watch(ephemeralUrl, (url) => {
@@ -331,7 +358,8 @@ async function submit() {
 
 <template>
   <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || $emit('close')">
-    <div :class="embedded ? 'embed-inner' : 'modal'" class="new-task" ref="page">
+    <div :class="embedded ? 'embed-inner' : 'modal'" class="new-task" ref="page"
+      @input="emit('touched')" @change="emit('touched')" @click="$event.target.closest('button:not([data-new-cancel])') && emit('touched')">
       <h1 class="form-title">What should get done?</h1>
           <div class="task-card">
             <label for="new-task-text">Describe it the way you would to a colleague</label>
@@ -525,7 +553,7 @@ async function submit() {
           </div>
           <div class="row">
             <button class="primary" data-submit :disabled="loadingDefaults || busy || secretOpen || secretClash" @click="submit">{{ busy ? (needsSchedule ? 'Saving…' : 'Starting…') : needsSchedule ? 'Save routine' : 'Start task' }}</button>
-            <button @click="$emit('close')">Cancel</button>
+            <button data-new-cancel @click="$emit('close')">Cancel</button>
           </div>
           </div>
     </div>

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import WorkspaceStream from './workspace/WorkspaceStream.vue'
-import { chatDrafts } from '../lib/session-drafts.js'
+import { chatDrafts, draftAttachments } from '../lib/session-drafts.js'
 
 const mocks = vi.hoisted(() => ({ sockets: [], transcript: '', uploadError: null }))
 
@@ -43,6 +43,7 @@ describe('WorkspaceStream', () => {
   afterEach(() => vi.unstubAllGlobals())
   beforeEach(() => {
     chatDrafts.clear()
+    draftAttachments.clear()
     mocks.sockets.length = 0
     mocks.transcript = ''
     mocks.uploadError = null

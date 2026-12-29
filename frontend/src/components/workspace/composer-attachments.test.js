@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({ api: {} }))
 vi.mock('../../api.js', () => ({ api: mocks.api }))
 
 import WorkspaceComposer from './WorkspaceComposer.vue'
-import { workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
+import { draftAttachments, workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
 
 // #148: images pasted or attached in the terminal-transport composer reach the CLI as pasted paths.
 const wrappers = []
@@ -15,6 +15,7 @@ afterEach(() => {
   wrappers.splice(0).forEach(wrapper => wrapper.unmount())
   workspaceDrafts.clear()
   workspaceQueues.clear()
+  draftAttachments.clear()
 })
 
 function uploads() {
@@ -116,6 +117,60 @@ describe('composer attachments on the terminal transport', () => {
     expect(wrapper.props('send')).not.toHaveBeenCalled()
     expect(wrapper.get('textarea').element.value).toBe('later')
     expect(wrapper.findAll('[data-attachment]')).toHaveLength(1)
+  })
+
+  // #857: looking at another session took the pasted pictures out of the message.
+  it('keeps pasted pictures while the person looks at another session, and sends them afterwards', async () => {
+    const first = composer()
+    await paste(first, { files: [image()] })
+    await first.get('textarea').setValue('What is wrong here?')
+    first.unmount()
+
+    const other = composer({ sessionId: 's2' })
+    expect(other.findAll('[data-attachment]')).toHaveLength(0)
+    other.unmount()
+
+    const again = composer()
+    expect(again.findAll('[data-attachment]')).toHaveLength(1)
+    expect(mocks.api.deleteSessionFile).not.toHaveBeenCalled()
+    await again.get('form').trigger('submit')
+    await flushPromises()
+    expect(again.props('send')).toHaveBeenCalledWith('What is wrong here?', { paths: [expect.stringContaining('/x.png')] })
+    expect(again.findAll('[data-attachment]')).toHaveLength(0)
+  })
+
+  it('an upload goes on while its composer is away, and can still be removed there afterwards', async () => {
+    const first = composer()
+    let finish
+    mocks.api.uploadSessionFile = vi.fn(() => new Promise(resolve => { finish = resolve }))
+    await paste(first, { files: [image()] })
+    const signal = mocks.api.uploadSessionFile.mock.calls[0][2].signal
+    first.unmount()
+    expect(signal.aborted).toBe(false)
+    finish()
+    await flushPromises()
+
+    const again = composer()
+    expect(again.get('[data-attachment]').classes()).toContain('is-ready')
+    await again.get('[data-attachment-remove]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.deleteSessionFile).toHaveBeenCalledTimes(1)
+    expect(again.findAll('[data-attachment]')).toHaveLength(0)
+  })
+
+  it('a message that is sent after the person has left does not come back as a draft', async () => {
+    let finish
+    const first = composer({ send: vi.fn(() => new Promise(resolve => { finish = resolve })) })
+    await paste(first, { files: [image()] })
+    await first.get('textarea').setValue('Look')
+    await first.get('form').trigger('submit')
+    await flushPromises()
+    first.unmount()
+    finish()
+    await flushPromises()
+    const again = composer()
+    expect(again.get('textarea').element.value).toBe('')
+    expect(again.findAll('[data-attachment]')).toHaveLength(0)
   })
 
   it('without attach (a shared link) the composer offers no attachments', async () => {
