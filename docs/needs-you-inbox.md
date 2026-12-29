@@ -111,3 +111,7 @@ Rejected: *deleting the reviewed sessions that are still there without asking ag
 something happened to these sessions, for example that somebody started one again.
 - **The cards use the shared answer** (`DecisionAnswer.vue`, #795), as the session's banner does. The
   person's own words get a line of their own: beside three options the field was too narrow to read.
+- **A card has the page's width (#826).** Beside each other, or alone next to an empty column, a long
+  question left its context in a small box to scroll. On a wide screen the context and a command to
+  approve now show up to half the window's height before they scroll. The phone keeps its smaller box, which
+  leaves the answers in reach.

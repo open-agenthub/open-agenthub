@@ -162,7 +162,7 @@ onBeforeUnmount(() => clearInterval(clock))
 </template>
 
 <style scoped>
-.inbox { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 18px; outline: none; }
+.inbox { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; outline: none; }
 .card { --ask-button: var(--text); --on-ask-button: var(--ask); display: flex; flex-direction: column; gap: 12px; min-width: 0; box-sizing: border-box; padding: 24px; border: 0; border-radius: var(--radius-xl); background: var(--ask); color: var(--text); }
 /* While the list has the focus its keys act on the selected card, so the ring marks that card and the
    keys show on its buttons: by :focus, since a click on a card gives the list the focus without
@@ -192,6 +192,9 @@ onBeforeUnmount(() => clearInterval(clock))
 .actions :deep(form) { flex: 1 1 100%; gap: 8px; }
 .actions :deep(textarea) { min-height: 46px; padding: 11px 14px; font-size: 16px; line-height: 1.4; background: var(--bg); }
 .actions :deep(.limit) { font-size: 14px; }
+/* A question gets the page's width: in cards side by side its context was a small box to scroll, next to
+   empty space (#826). Something very long still ends within a screen, so that its answers stay near. */
+@media (min-width: 761px) { .context, .summary { max-height: 50vh; } }
 .err { margin: 0; color: var(--danger); font-size: 14px; }
 /* The session's name opens it, so it is a full target for a finger; the margin keeps the drawn line where it was. */
 @media (pointer: coarse), (max-width: 760px) { .link.session { min-height: 44px; min-width: 44px; margin-block: -10px; } }
