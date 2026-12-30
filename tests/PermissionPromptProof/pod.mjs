@@ -20,6 +20,9 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
   const home = path.join(dir, 'home'), work = path.join(dir, 'work'), tmp = path.join(dir, 'tmp')
   for (const d of [path.join(home, '.claude'), work, tmp]) fs.mkdirSync(d, { recursive: true })
   const log = { permission: [], toolResults: [], answers: 0 }
+  // Listed once: a request picks one of the built files and never becomes a path itself.
+  const pages = new Map(fs.readdirSync(dist, { recursive: true, withFileTypes: true }).filter(f => f.isFile())
+    .map(f => path.join(f.parentPath, f.name)).map(file => ['/' + path.relative(dist, file).split(path.sep).join('/'), file]))
 
   const model = http.createServer((req, res) => {
     let body = ''
@@ -68,7 +71,7 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
       if (url === '/api/sessions/s1') return json(session)
       if (url === '/api/sessions/s1/conversation') return json({ source: 'native', entries: [], text: '', offset: 0, nextOffset: 0, length: 0, running: true })
       if (url.startsWith('/api/')) return json(/\/(messages|files|accounts|credentials|projects|sessions|shared|order|allowed)$/.test(url) ? [] : {})
-      let file = path.join(dist, url); if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dist, 'index.html')
+      const file = pages.get(url) ?? pages.get('/index.html')
       res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' }); fs.createReadStream(file).pipe(res)
     })
   })
