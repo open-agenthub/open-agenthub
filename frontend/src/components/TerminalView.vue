@@ -1208,7 +1208,7 @@ function interruptWorkspaceAgent() {
         :label="`${problemCount} session problem${problemCount === 1 ? '' : 's'}`">
         <template #trigger><span class="warning" aria-hidden="true">⚠ {{ problemCount }}</span></template>
         <div v-if="startupFailure" class="menu-info" data-startup-failure-problem>
-          <SessionStartupFailure compact :reason="startupFailure" />
+          <SessionStartupFailure compact :reason="startupFailure" :failed="session.phase === 'Failed'" />
         </div>
         <SecretRestartNote v-if="secretProblems" ref="secretNote" menu :session="session" @restarted="emit('runtime-updated')" />
         <div v-for="p in gitSignIn.refused.value" :key="p.id" class="menu-info" :data-git-sign-in="p.id">

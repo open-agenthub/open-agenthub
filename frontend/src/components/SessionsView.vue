@@ -116,7 +116,7 @@ function repoLine(s) {
               <button type="button" class="row-title" data-session-open>{{ s.title }}</button>
               <div class="row-status">
                 <span class="st" :style="{ color: statusStyle(s).color }" :title="questionTooltip(s) || null">{{ sessionStatus(s) }}</span>
-                <span v-if="s.failureReason" class="startup-failure" data-session-failure-marker>Cannot start</span>
+                <span v-if="s.failureReason" class="startup-failure" data-session-failure-marker>{{ s.phase === 'Failed' ? 'open for details' : 'Cannot start' }}</span>
                 <span v-if="s.accessRole && s.accessRole !== 'Owner'" class="shared-by" data-shared-role>{{ s.accessRole }}<template v-if="s.sharedBy"> · by {{ s.sharedBy }}</template></span>
                 <span v-if="s.sharedViaProject" class="shared-by" data-shared-via-project>via project {{ s.sharedViaProject }}</span>
                 <span v-else-if="s.sharedViaGroup" class="shared-by" data-shared-via-group>via group {{ groupLabel(s.sharedViaGroup) }}</span>

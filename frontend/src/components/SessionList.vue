@@ -45,8 +45,10 @@ watch(() => props.active, id => {
            shows actions, a row had no focusable element left and could not be reached with Tab. -->
       <div class="title"><button type="button" class="pick" :title="details(s)" :aria-current="s.id === active ? 'true' : null" data-session-pick>{{ s.title }}</button></div>
       <!-- Only a marker: the full diagnostic wrapped over a dozen lines here and pushed the other
-           sessions out of view. The selected session's Workspace shows it in full. -->
-      <div v-if="s.failureReason" class="startup-failure" data-session-failure-marker>Cannot start · open for details</div>
+           sessions out of view. The selected session's Workspace shows it in full.
+           A reason alone does not mean the session never started: running out of memory after hours leaves
+           one too. And a pod that still tries to pull its image has one without having failed. -->
+      <div v-if="s.failureReason" class="startup-failure" data-session-failure-marker>{{ s.phase === 'Failed' ? 'Failed' : 'Cannot start' }} · open for details</div>
       <div v-if="s.secretsWithdrawn" class="startup-failure" data-secrets-withdrawn>Secrets withdrawn · open to retry</div>
       <div v-if="s.scheduleSecretsOutdated" class="startup-failure" data-schedule-secrets-outdated>Schedule secrets outdated · open to update</div>
       <div v-if="s.scheduleMoveUnfinished" class="startup-failure" data-schedule-move-unfinished>Move unfinished · schedule paused</div>
