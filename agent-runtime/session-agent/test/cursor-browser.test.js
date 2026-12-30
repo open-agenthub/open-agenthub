@@ -30,6 +30,7 @@ for (const state of ['enabled', 'disabled', 'blocked', 'missing', 'browser only'
     fs.writeFileSync(file, JSON.stringify(user));
     const env = {
       PATH: process.env.PATH, HOME: home, RUNTIME: home, CURSOR_CONFIG_DIR: home,
+      AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 'synthetic',
       AGENTHUB_HAS_MCP: state === 'browser only' ? '0' : '1',
       AGENTHUB_BROWSER_ENABLED: state === 'disabled' ? '0' : '1',
       AGENTHUB_BLOCKED_MCP_SERVERS: state === 'blocked' ? '["agenthub_browser"]' : '[]'
@@ -48,7 +49,7 @@ for (const state of ['enabled', 'disabled', 'blocked', 'missing', 'browser only'
       env: { AGENTHUB_CALLBACK_URL: '${env:AGENTHUB_CALLBACK_URL}', AGENTHUB_CALLBACK_TOKEN: '${env:AGENTHUB_CALLBACK_TOKEN}' }
     });
     const { args } = buildCommand({ AGENTHUB_MODE: 'autonomous', AGENTHUB_HAS_MCP: hasMcp, AGENTHUB_PROMPT: 'check' }, false);
-    assert.ok(args.includes('--approve-mcps'));
+    assert.equal(hasMcp, env.AGENTHUB_HAS_MCP);
     assert.ok(!args.includes('--force'));
   });
 }
@@ -60,4 +61,10 @@ test('Cursor browser permission stays limited to the requested tools', () => {
   assert.deepEqual(allow(['agenthub_browser:browser_snapshot']), ['Mcp(agenthub_browser:browser_snapshot)']);
   assert.deepEqual(allow(['mcp__agenthub_browser__*']), ['Mcp(agenthub_browser:*)']);
   assert.throws(() => allow(['mcp__agenthub_browser__browser_*']));
+});
+
+test('Cursor translates full names for all built-in tools', () => {
+  const names = ['agenthub_sessions', 'agenthub_files', 'agenthub_network', 'agenthub_browser', 'skill-library'];
+  const policy = { allowedMcpTools: names.map(name => 'mcp__' + name + '__*'), allowedTools: [], allowedCommands: [] };
+  assert.deepEqual(JSON.parse(writeCliConfig(policy)).permissions.allow, names.map(name => 'Mcp(' + name + ':*)'));
 });

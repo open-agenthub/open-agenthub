@@ -62,10 +62,6 @@ function buildCommand(env, allowResume) {
   const args = ['-p', '--disable-auto-update'];
   if (env.AGENTHUB_AUTO_APPROVE === '1') args.push('--force');
   args.push('--trust');
-  // Unconditional: this approves the MCP *servers* the hub configured, which is a startup
-  // question, not a per-call permission. Gating it would leave the session stuck on a trust
-  // prompt rather than asking anyone anything.
-  if (env.AGENTHUB_HAS_MCP === '1') args.push('--approve-mcps');
   args.push(...modelArgs(env));
   if (restoredResume) args.push('--resume', chatId);
   args.push(prompt);

@@ -120,7 +120,7 @@ test('Cursor autonomous uses print, force, and trust', () => {
     AGENTHUB_HAS_MCP: '1'
   }), true), {
     cmd: 'agent',
-    args: ['-p', '--disable-auto-update', '--force', '--trust', '--approve-mcps', 'report']
+    args: ['-p', '--disable-auto-update', '--force', '--trust', 'report']
   });
 });
 
@@ -136,11 +136,11 @@ test('Cursor drops --force when the session does not auto-approve', () => {
   delete legacy.AGENTHUB_AUTO_APPROVE;
   assert.deepEqual(driver.buildCommand(legacy, true),
     { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', 'report'] });
-  // MCP server trust is a startup question, not a per-call approval, so it stays either way.
+  // Built-in servers do not need an approval flag.
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'fix it',
     AGENTHUB_AUTO_APPROVE: '0', AGENTHUB_HAS_MCP: '1'
-  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', '--approve-mcps', 'fix it'] });
+  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', 'fix it'] });
 });
 
 test('Cursor autonomous resume keeps print flags before --resume', () => {

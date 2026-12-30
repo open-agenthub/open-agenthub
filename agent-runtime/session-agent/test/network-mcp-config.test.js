@@ -41,7 +41,7 @@ test('runtime wiring owns the network server for Claude, Codex, and Cursor', () 
   const runtime = path.join(__dirname, '..', '..');
   const common = fs.readFileSync(path.join(runtime, 'common', 'entrypoint-common.sh'), 'utf8');
   const codex = fs.readFileSync(path.join(runtime, 'codex', 'entrypoint.sh'), 'utf8');
-  const cursor = fs.readFileSync(path.join(runtime, 'cursor', 'entrypoint.sh'), 'utf8');
+  const cursor = fs.readFileSync(path.join(runtime, 'cursor', 'builtins.mjs'), 'utf8');
 
   assert.match(common, /AGENTHUB_NETWORK_MCP_ENABLED/);
   // Guarded on module presence, so a runtime whose image lacks it skips instead of aborting.

@@ -63,8 +63,8 @@ looking for it, or tells the user it will use something that is not there.
   instructions say more and reach CLIs that show them even when the system prompt file is not read.
   And the owner's text must never be replaced: it comes last, unchanged, under its own heading, so
   "do not use the browser" from the owner wins over a platform default.
-- **A static block naming every server.** Simpler, but wrong for scheduled sessions, Cursor's
-  image and every session whose owner blocked a server.
+- **A static block naming every server.** Simpler, but wrong for scheduled sessions, custom
+  images and every session whose owner blocked a server.
 - **Longer, per-tool guidance in the block.** Every line is paid for in tokens on every turn of
   every session; the tool descriptions already carry the details.
 
@@ -74,6 +74,14 @@ Cursor rebuilds its own MCP file on every start. Reserve `agenthub_browser` even
 disabled, then use the shared browser writer after Cursor has converted user servers.
 Using the common merged file directly would skip Cursor's transport validation.
 If either browser module is missing, clear the flag before writing the workspace rule.
-An unattended session approves loading the server even without user MCP. Invoking a
-tool still follows Cursor's existing permissions and auto-approve setting. Chromium
+Invoking a tool follows Cursor's existing permissions and auto-approve setting. Chromium
 runs in the separate browser pod, so the image needs only the browser scripts.
+
+## Cursor built-in tools (#965)
+
+Cursor filters the environment of stdio servers. The runtime declares each built-in
+server's inputs using environment references when it writes Cursor's configuration.
+This also covers the local skill proxy when the hub enables it. A custom skill
+command keeps its own environment. Passing the entire environment would give each
+tool unrelated settings. Writing values directly would put credentials in the
+configuration. Built-in servers do not need an approval flag.

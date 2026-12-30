@@ -64,34 +64,11 @@ else
   printf '%s\n' '{"mcpServers":{}}' > "$CURSOR_CONFIG_DIR/mcp.json"
   chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
 fi
-if [ "${AGENTHUB_BROWSER_ENABLED:-0}" = "1" ]; then
-  if [ -f "$RUNTIME/browser/configure-claude.mjs" ] && [ -f "$RUNTIME/browser/server.mjs" ]; then
-    node "$RUNTIME/cursor/browser-config.mjs" "$CURSOR_CONFIG_DIR/mcp.json"
-    # Unattended starts need server approval even without user MCP. Tool permissions stay in cli-config.json.
-    export AGENTHUB_HAS_MCP=1
-  else
-    # A custom image may omit the browser even when the hub enables it.
-    export AGENTHUB_BROWSER_ENABLED=0
-  fi
+# A custom image may omit the browser even when the hub enables it.
+if [ ! -f "$RUNTIME/browser/configure-claude.mjs" ] || [ ! -f "$RUNTIME/browser/server.mjs" ]; then
+  export AGENTHUB_BROWSER_ENABLED=0
 fi
-if [ "${AGENTHUB_SPAWN_MCP_ENABLED:-0}" = "1" ]; then
-  node "$RUNTIME/sessions/configure.mjs" "$CURSOR_CONFIG_DIR/mcp.json" "$CURSOR_CONFIG_DIR/mcp.json"
-  chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
-fi
-if [ "${AGENTHUB_NETWORK_MCP_ENABLED:-0}" = "1" ]; then
-  node "$RUNTIME/network/configure.mjs" "$CURSOR_CONFIG_DIR/mcp.json" "$CURSOR_CONFIG_DIR/mcp.json"
-  chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
-fi
-
-if [ "${AGENTHUB_FILES_MCP_ENABLED:-0}" = "1" ]; then
-  node "$RUNTIME/files/configure.mjs" "$CURSOR_CONFIG_DIR/mcp.json" "$CURSOR_CONFIG_DIR/mcp.json"
-  chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
-fi
-# Takes over the hub's skill-library entry so uploads and downloads can name a local path.
-if [ "${AGENTHUB_SKILLS_MCP_ENABLED:-0}" = "1" ] && [ -f "$CURSOR_CONFIG_DIR/mcp.json" ]; then
-  node "$RUNTIME/skills/configure.mjs" "$CURSOR_CONFIG_DIR/mcp.json" "$CURSOR_CONFIG_DIR/mcp.json"
-  chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
-fi
+node "$RUNTIME/cursor/builtins.mjs" "$CURSOR_CONFIG_DIR/mcp.json"
 # State restore always precedes authentication, and archived credentials are never trusted.
 rm -f "$CURSOR_AUTH_FILE"
 case "${AGENTHUB_AUTH_MODE:-}" in

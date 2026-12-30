@@ -15,6 +15,7 @@ async function proof() {
   const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cursor-browser-proof-'));
   const config = path.join(home, '.cursor');
   fs.mkdirSync(config);
+  const work = fs.mkdtempSync(path.join(home, 'work-'));
   for (const dir of ['common', 'cursor', 'browser'])
     fs.cpSync(path.join(runtime, dir), path.join(home, dir), { recursive: true });
   fs.symlinkSync(path.join(runtime, 'session-agent/node_modules'), path.join(home, 'node_modules'));
@@ -42,8 +43,9 @@ async function proof() {
     execFileSync('bash', ['--norc', '-eu', '-c', source.slice(source.indexOf('# Policy before CLI'), source.indexOf('# State restore always'))], { env, cwd: home });
     if (process.env.CURSOR_CLI) {
       for (const args of [['list-tools', 'agenthub_browser'], ['disable', 'agenthub_browser'], ['list'], ['enable', 'agenthub_browser'], ['list']]) {
-        const output = execFileSync(process.env.CURSOR_CLI, ['--disable-auto-update', 'mcp', ...args], { env, cwd: home, timeout: 120000, encoding: 'utf8' });
+        const output = execFileSync(process.env.CURSOR_CLI, ['--disable-auto-update', 'mcp', ...args], { env, cwd: work, timeout: 120000, encoding: 'utf8' });
         console.log(output.trim());
+        if (args[0] === 'list') assert.match(output, /agenthub_browser: (ready|disabled)/);
         if (args[0] === 'list-tools') assert.match(output, /browser_navigate/);
       }
     }
