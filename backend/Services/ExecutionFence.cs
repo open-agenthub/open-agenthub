@@ -26,25 +26,17 @@ public sealed class PostgresExecutionFence(IConfiguration configuration) : IExec
             command.CommandTimeout = 30;
             command.Parameters.AddWithValue("id", sessionId);
             await command.ExecuteNonQueryAsync(ct);
-            return new Lease(connection, sessionId, shared);
+            return new Lease(connection, _db);
         }
-        catch { await connection.DisposeAsync(); throw; }
+        catch { await AdvisoryLockConnection.ReleaseAsync(connection, _db); throw; }
     }
-    private sealed class Lease(NpgsqlConnection connection, string id, bool shared) : IAsyncDisposable
+    private sealed class Lease(NpgsqlConnection connection, NpgsqlDataSource pool) : IAsyncDisposable
     {
         private int _disposed;
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            try
-            {
-                await using var command = new NpgsqlCommand(shared
-                    ? "SELECT pg_advisory_unlock_shared(hashtextextended(@id,2))"
-                    : "SELECT pg_advisory_unlock(hashtextextended(@id,2))", connection);
-                command.Parameters.AddWithValue("id", id);
-                await command.ExecuteNonQueryAsync();
-            }
-            finally { await connection.DisposeAsync(); }
+            await AdvisoryLockConnection.ReleaseAsync(connection, pool);
         }
     }
 }

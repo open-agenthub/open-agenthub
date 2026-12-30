@@ -58,6 +58,8 @@ public enum SessionFileReservationResult
 {
     Inserted,
     CountExceeded,
+    /// <summary>The session was handed to another owner since the caller read it.</summary>
+    OwnerChanged,
     BytesExceeded,
 }
 

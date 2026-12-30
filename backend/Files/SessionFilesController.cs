@@ -423,7 +423,7 @@ public static class SessionFileApi
                 controller.StatusCode(StatusCodes.Status413PayloadTooLarge, response),
             "temporary_storage_unavailable" or "storage_verification_failed"
                 or "file_state_conflict" or "session_file_count_exceeded"
-                or "session_file_bytes_exceeded" or "file_upload_pending"
+                or "session_file_bytes_exceeded" or "session_owner_changed" or "file_upload_pending"
                 or "file_upload_complete" or "file_is_preview" => controller.Conflict(response),
             _ => controller.BadRequest(response),
         };
