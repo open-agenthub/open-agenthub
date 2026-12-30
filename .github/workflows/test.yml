@@ -93,6 +93,8 @@ jobs:
         run: |
           export AGENTHUB_TEST_BROWSER_EXECUTABLE="$(node --input-type=module -e 'import { chromium } from "playwright-core"; process.stdout.write(chromium.executablePath())')"
           xvfb-run -a npm test
+      - name: Test the release check for image findings
+        run: python3 tests/ImageFindingsCheck/test_check.py
       - name: Build browser runtime
         run: docker build --tag open-agenthub-dev/browser:test browser-runtime
       - name: Smoke browser runtime
