@@ -15,6 +15,10 @@ from timestamps. Startup failures keep the full diagnostic, but since #684 in th
 problems indicator rather than as a panel above the conversation; autonomous runs retain the
 interactive conversion card. The composer keeps drafts while unmounted; the stopped-state bar replaces input and its
 "View failure details" opens that indicator. The autonomous continuation card lives in the same bottom area.
+After running out of memory the bar shows the whole reason and, to the owner, "Change memory limit" beside
+Resume. It opens Edit session at that field, which is folded away there. Rejected: a field in the bar
+itself. The value has rules of its own (a limit above the request, the instance's maximum), and Edit
+session already explains them.
 Resuming remounts the composer with its draft rather than silently queueing new messages.
 
 ## Verification

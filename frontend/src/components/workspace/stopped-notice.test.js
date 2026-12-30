@@ -36,6 +36,16 @@ describe('stopped session notice', () => {
     expect(wrapper.text()).not.toMatch(/start/i)
     await wrapper.get('[data-stopped-resume]').trigger('click')
     expect(wrapper.emitted('resume')).toHaveLength(1)
+    await wrapper.get('[data-stopped-memory-limit]').trigger('click')
+    expect(wrapper.emitted('memory-limit')).toHaveLength(1)
+  })
+  it('offers the memory limit only to somebody who can change it, and only for that reason', () => {
+    const failed = { ...session, phase: 'Failed', failureReason: "Ran out of memory (limit 20Gi). Increase the session's memory limit, then resume it." }
+    const offered = (extra, props) => mount(SessionStoppedNotice, { props: { session: { ...failed, ...extra }, ...props } }).find('[data-stopped-memory-limit]').exists()
+    expect(offered({})).toBe(true)
+    for (const extra of [{ accessRole: 'Collaborator' }, { accessRole: 'Viewer' }, { mode: 'Scheduled' }, { phase: 'Paused' },
+      { failureReason: 'clone: the script said: Ran out of memory' }, { interruption: { state: 'gaveUp' } }]) expect(offered(extra), JSON.stringify(extra)).toBe(false)
+    expect(offered({}, { sharedToken: 'view-token' })).toBe(false)
   })
   it('announces a restart after an interruption while the new pod starts (#621)', () => {
     const wrapper = mount(SessionStoppedNotice, { props: { session: { ...session, phase: 'Pending', canResume: false,
