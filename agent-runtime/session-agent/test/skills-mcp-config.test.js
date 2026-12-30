@@ -73,7 +73,7 @@ test('codex keeps the HTTP entry when the proxy is off', () => {
 
 test('every runtime ships the proxy and wires it up', () => {
   const common = fs.readFileSync(path.join(runtimeRoot, 'common', 'entrypoint-common.sh'), 'utf8');
-  const cursor = fs.readFileSync(path.join(runtimeRoot, 'cursor', 'entrypoint.sh'), 'utf8');
+  const cursor = fs.readFileSync(path.join(runtimeRoot, 'cursor', 'builtins.mjs'), 'utf8');
   assert.match(common, /AGENTHUB_SKILLS_MCP_ENABLED/);
   // Through merge_builtin_mcp like every other builtin, so an image that does not ship
   // skills/ skips the step instead of aborting the entrypoint on MODULE_NOT_FOUND.

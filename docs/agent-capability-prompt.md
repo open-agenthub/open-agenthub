@@ -67,3 +67,12 @@ looking for it, or tells the user it will use something that is not there.
   image and every session whose owner blocked a server.
 - **Longer, per-tool guidance in the block.** Every line is paid for in tokens on every turn of
   every session; the tool descriptions already carry the details.
+
+## Cursor built-in tools (#965)
+
+Cursor filters the environment of stdio servers. The runtime declares each built-in
+server's inputs using environment references when it writes Cursor's configuration.
+This also covers the local skill proxy when the hub enables it. A custom skill
+command keeps its own environment. Passing the entire environment would give each
+tool unrelated settings. Writing values directly would put credentials in the
+configuration. Built-in servers do not need an approval flag.
