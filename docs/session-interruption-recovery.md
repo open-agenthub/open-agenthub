@@ -26,7 +26,8 @@ So a session whose record still says `Running` while its pod is missing, finishe
 `Unknown` was ended neither by its agent nor by its owner. The platform took the pod. The one
 exception is an agent container that the OOM killer stopped. A new pod with the same memory limit
 would run into the same wall, so that case is recorded as the session's failure and not
-restarted. Its reason names the limit ("Ran out of memory (limit 2Gi)"). A pod the kubelet ended
+restarted. Its reason names the limit ("Ran out of memory (limit 2Gi)"), and at the hub's maximum it
+says that instead of asking for a higher one. A pod the kubelet ended
 for the node's sake (`Evicted` under node pressure, `Terminated`/`NodeShutdown` on a node shutdown)
 is always a platform loss, even when its containers report OOMKilled. In that case the node ran
 out of memory, not the session.

@@ -19,6 +19,10 @@ After running out of memory the bar shows the whole reason and, to the owner, "C
 Resume. It opens Edit session at that field, which is folded away there. Rejected: a field in the bar
 itself. The value has rules of its own (a limit above the request, the instance's maximum), and Edit
 session already explains them.
+At the hub's maximum a higher value is refused, so the hub writes another sentence there ("the most
+this hub allows for a session") and the button is left out. The page shows it only for the exact
+sentence that asks for a higher limit, so a reworded reason loses the button rather than offering one
+that cannot work. Rejected: a new field with the maximum in every session answer, for this one case.
 Resuming remounts the composer with its draft rather than silently queueing new messages.
 
 ## Verification

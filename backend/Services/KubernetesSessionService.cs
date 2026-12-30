@@ -3880,7 +3880,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task ObserveFailureAsync(SessionRecord record, V1Pod? pod, CancellationToken ct)
     {
-        var failure = SessionStartupFailure.FromPod(pod, ParseRepos(record));
+        var failure = SessionStartupFailure.FromPod(pod, ParseRepos(record), ResourceBounds.Memory(_opts).Ceiling);
         // Keep the last diagnostic when a finished pod is collected, but discard a transient
         // image/scheduling warning once the same pod becomes healthy.
         if (pod is null || LostByPlatform(record, pod)) return;

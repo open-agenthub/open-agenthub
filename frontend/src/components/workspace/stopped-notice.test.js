@@ -46,6 +46,15 @@ describe('stopped session notice', () => {
     for (const extra of [{ accessRole: 'Collaborator' }, { accessRole: 'Viewer' }, { mode: 'Scheduled' }, { phase: 'Paused' },
       { failureReason: 'clone: the script said: Ran out of memory' }, { interruption: { state: 'gaveUp' } }]) expect(offered(extra), JSON.stringify(extra)).toBe(false)
     expect(offered({}, { sharedToken: 'view-token' })).toBe(false)
+    expect(offered({ failureReason: "Ran out of memory. Increase the session's memory limit, then resume it." })).toBe(true)
+  })
+  it("does not offer a higher limit at the hub's maximum, and says so in full", () => {
+    const failureReason = 'Ran out of memory (limit 20Gi), the most this hub allows for a session. Ask your administrator to raise it, or give the agent smaller steps.'
+    const wrapper = mount(SessionStoppedNotice, { props: { session: { ...session, phase: 'Failed', failureReason } } })
+    expect(wrapper.find('[data-stopped-memory-limit]').exists()).toBe(false)
+    expect(wrapper.find('[data-stopped-resume]').exists()).toBe(true)
+    expect(wrapper.get('.failure-summary').classes()).toContain('whole')
+    expect(wrapper.get('.failure-summary').text()).toBe(failureReason)
   })
   it('announces a restart after an interruption while the new pod starts (#621)', () => {
     const wrapper = mount(SessionStoppedNotice, { props: { session: { ...session, phase: 'Pending', canResume: false,
