@@ -393,7 +393,7 @@ describe('agent-aware session dialogs', () => {
   it('keeps scheduled edit restrictions honest by hiding ignored runtime controls', () => {
     const wrapper = mount(EditSessionDialog, { props: { session: { ...baseSession, mode: 'Scheduled' }, projects: [] }, ...mountOptions })
     expect(wrapper.find('[data-agent-card]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('recreate the session')
+    expect(wrapper.text()).toContain('Duplicate the routine and change them in the copy.')
   })
 
   it('duplicates with explicit agent, auth, and structured policy selections', async () => {

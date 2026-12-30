@@ -115,7 +115,7 @@ describe('continuing an autonomous session interactively', () => {
   })
 
   it('shows a refusal inline instead of a popup and stays on the card', async () => {
-    const error = new Error('409 {"error":"Pause the session or wait for it to finish before converting it."}')
+    const error = new Error('Pause the session or wait for it to finish before converting it.')
     error.status = 409
     mocks.api.convertSession.mockRejectedValueOnce(error)
     // happy-dom has no alert; a popup would be the forbidden way to show this.
@@ -198,8 +198,7 @@ describe('the card on its own', () => {
 
 describe('conversion helpers', () => {
   it('unwraps the {error} body api.js folds into the message', () => {
-    expect(conversionErrorText(new Error('409 {"error":"Pause first."}'))).toBe('Pause first.')
-    expect(conversionErrorText(new Error('400 plain text'))).toBe('plain text')
+    expect(conversionErrorText(new Error('Pause first.'))).toBe('Pause first.')
     expect(conversionErrorText(new Error(''))).toBe('The session could not be converted.')
   })
 

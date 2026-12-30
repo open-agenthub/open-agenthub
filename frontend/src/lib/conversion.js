@@ -25,16 +25,7 @@ export function convertedLabel(session) {
   return from ? `converted from ${String(from).toLowerCase()}` : null
 }
 
-/**
- * The text of a failed convert call. api.js throws `<status> <body>` and the convert endpoints
- * answer with `{ error }`, so the body is unwrapped; anything else is shown as it came.
- */
+/** The text of a failed convert call; api.js has already made a sentence of the answer. */
 export function conversionErrorText(error) {
-  const message = error instanceof Error ? error.message : error
-  const raw = String(message ?? '').replace(/^\d{3}\s*/, '')
-  try {
-    const parsed = JSON.parse(raw)
-    if (parsed && typeof parsed.error === 'string') return parsed.error
-  } catch {}
-  return raw || 'The session could not be converted.'
+  return error?.message || 'The session could not be converted.'
 }

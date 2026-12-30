@@ -413,7 +413,7 @@ async function submit() {
         <div v-if="creatingProject" class="field">
           <label for="new-project-name">Project name</label>
           <input id="new-project-name" v-model="newProjectName" maxlength="80" :disabled="busy" />
-          <small class="hint">No project secrets are selected initially. You can configure them in Projects.</small>
+          <small class="hint">It starts without secrets. To choose some, open ⋯ on the project in the sidebar, then Project settings.</small>
         </div>
           </div>
       <div class="columns">
@@ -535,9 +535,11 @@ async function submit() {
             </div>
           </details>
       <p v-if="projectNotice" role="status" data-project-notice>{{ projectNotice }}</p>
-      <p v-if="error" class="err" role="alert">{{ error }}</p>
 
           <div class="finish">
+          <!-- In the sticky bar: above it, a refusal was far below what is on the screen, and Start task
+               seemed to do nothing (#906). -->
+          <p v-if="error" class="err" role="alert" data-new-error>{{ error }}</p>
           <!-- Here, because the two settings are far apart and Auto approve can be on by default inside
                the closed "More options". In the sticky bar it is in view wherever Root is ticked. -->
           <p v-if="form.autoApprove && form.runAsRoot" class="warn root" role="status" data-root-warning>
@@ -638,7 +640,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .summary button:hover { background: var(--soft); }
 .row { flex: 1 1 340px; display: flex; align-items: center; gap: 10px; }
 .row button { min-height: 52px; border-radius: 14px; font-size: 17px; } .row { justify-content: flex-end; } .row .primary { flex: 0 1 420px; }
-.err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
+.err { color: var(--danger); font-size: 13px; }
 .warn { margin: 0; font-size: 12px; line-height: 1.5; color: var(--warn); }
 /* One row on a phone: two took a sixth of the screen from the text box. */
 @media (max-width: 760px) {

@@ -145,7 +145,7 @@ function repoLine(s) {
       </div>
     </div>
     <div v-if="!groups.length" class="empty">
-      <p>{{ routines && !own.length ? 'No routines yet. A routine is a task an agent repeats on a schedule.' : 'No sessions match.' }}</p>
+      <p>{{ routines && !own.length ? 'No routines yet. A routine is a task an agent repeats on a schedule.' : own.length ? 'No sessions match.' : 'No sessions yet.' }}</p>
       <button class="primary" @click="$emit('new')">{{ routines ? 'New routine' : 'New task' }}</button>
     </div>
   </div>
