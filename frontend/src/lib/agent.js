@@ -304,6 +304,9 @@ function apiKeyReadiness(provider, statusKey, status) {
     : { ready, text: `No ${provider} API key is stored. Add it in Credentials before starting this session.` }
 }
 
+const loginFlag = agent => ({ Codex: 'codexSubscription', Cursor: 'cursorSubscription', OpenClaw: 'openclawSubscription',
+  OpenCode: 'opencodeSubscription' })[agent] || 'claudeSubscription'
+
 export function credentialReadiness(agent, authMode, mode, status = {}, openClawApiKeySource = null) {
   if (authMode === 'Auto') return { ready: true, text: 'Legacy automatic credential selection is preserved until you choose a billing source.' }
   // The key is optional: many self-hosted servers run without one.
@@ -313,13 +316,7 @@ export function credentialReadiness(agent, authMode, mode, status = {}, openClaw
       : { ready: true, text: 'No custom endpoint API key is stored, which is fine for a server without auth. The first turn can take minutes.' }
   }
   if (authMode === 'Subscription') {
-    const ready = !!status[
-      agent === 'Codex' ? 'codexSubscription'
-        : agent === 'Cursor' ? 'cursorSubscription'
-          : agent === 'OpenClaw' ? 'openclawSubscription'
-            : agent === 'OpenCode' ? 'opencodeSubscription'
-            : 'claudeSubscription'
-    ]
+    const ready = !!status[loginFlag(agent)]
     if (ready) return { ready, text: `${agent} subscription login is stored.` }
     if (mode === 'Interactive') return { ready, text: `No stored ${agent} subscription login. You can start now and sign in inside the session.` }
     return { ready, text: `No ${agent} subscription login is stored. Nobody can sign in during this run: start a task yourself and sign in there first.` }
@@ -339,11 +336,12 @@ export function credentialReadiness(agent, authMode, mode, status = {}, openClaw
 /**
  * What New task selects until the person chooses: the plan login, or the API key when that is the only
  * thing stored for the agent. A stored login always wins, also one at its limit: a key costs money for
- * each use, and nobody asked for that.
+ * each use, and nobody asked for that. So the hub has to say that there is no login: a flag it does not
+ * send is unknown, not "none", and an account in the list is a login whatever the flag says.
  */
-export function defaultBilling(agent, status = {}) {
+export function defaultBilling(agent, status = {}, accounts = {}) {
   const ready = (mode, source) => credentialReadiness(agent, mode, 'Interactive', status, source).ready
-  if (ready('Subscription')) return { authMode: 'Subscription' }
+  if (status[loginFlag(agent)] !== false || accountsFor(accounts, agent).length) return { authMode: 'Subscription' }
   if (agent !== 'OpenClaw') return { authMode: ready('ApiKey') ? 'ApiKey' : 'Subscription' }
   const source = openClawApiKeySourceOptions.find(option => ready('ApiKey', option.value))?.value
   return source ? { authMode: 'ApiKey', openClawApiKeySource: source } : { authMode: 'Subscription' }

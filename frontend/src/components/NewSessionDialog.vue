@@ -183,9 +183,17 @@ const gitAccess = computed(() => {
 })
 const uiHint = computed(() => UI_OPTIONS.find(u => u.key === form.value.uiMode)?.hint)
 
+// Asked again on every return to the page, so a slow first answer can arrive after a newer one. It must
+// not win: it may not know the login stored since, and the billing would change to the API key. Both
+// answers are applied at once, because the billing follows from the two together.
+let loginsAsked = 0
 async function loadLogins() {
-  try { credentialStatus.value = await api.getCredentialStatus(); statusKnown.value = true } catch { /* readiness stays advisory */ }
-  try { providerAccounts.value = (await api.listProviderAccounts()) || {} } catch { /* one login needs no choice */ }
+  const mine = ++loginsAsked
+  const [status, accounts] = await Promise.allSettled([(async () => api.getCredentialStatus())(), (async () => api.listProviderAccounts())()])
+  if (mine !== loginsAsked) return
+  // Without a status readiness stays advisory; without accounts one login needs no choice.
+  if (accounts.status === 'fulfilled') providerAccounts.value = accounts.value || {}
+  if (status.status === 'fulfilled') { credentialStatus.value = status.value; statusKnown.value = true }
 }
 // Connections opens in a second tab. Without this a login or token stored there would be missing here.
 const stopResume = watchResume(() => { void loadLogins() })
@@ -265,13 +273,14 @@ const readyAlternative = computed(() => authOptions(form.value.agent)
 // Until the person picks a billing, the agent and what is stored for it decide: with only an API key stored,
 // "Subscription" led into a sign-in they do not need.
 const billingChosen = ref(false)
-watch([() => form.value.agent, credentialStatus, statusKnown], () => {
-  if (statusKnown.value && !billingChosen.value && !busy.value) Object.assign(form.value, defaultBilling(form.value.agent, credentialStatus.value))
+const storedBilling = () => defaultBilling(form.value.agent, credentialStatus.value, providerAccounts.value)
+watch([() => form.value.agent, credentialStatus, statusKnown, providerAccounts], () => {
+  if (statusKnown.value && !billingChosen.value && !busy.value) Object.assign(form.value, storedBilling())
 })
 function chooseBilling(authMode) {
   // The card also calls this by itself, when the newly chosen agent has no own endpoint.
   billingChosen.value = !(form.value.authMode === 'CustomEndpoint' && !supportsCustomEndpoint(form.value.agent))
-  Object.assign(form.value, billingChosen.value || !statusKnown.value ? { authMode } : defaultBilling(form.value.agent, credentialStatus.value))
+  Object.assign(form.value, billingChosen.value || !statusKnown.value ? { authMode } : storedBilling())
 }
 function sourceName(option) { return option.value === 'Subscription' ? 'plan sign-in' : option.label }
 
@@ -432,6 +441,7 @@ async function submit() {
           <h2 class="part">Agent, billing and model</h2>
         <AgentDecisionCard v-model:agent="form.agent" :auth-mode="form.authMode" @update:auth-mode="chooseBilling"
           :open-claw-api-key-source="form.openClawApiKeySource" @update:open-claw-api-key-source="billingChosen = true; form.openClawApiKeySource = $event" v-model:credential-id="form.credentialId"
+          @account-chosen="billingChosen = true"
           v-model:model-endpoint-url="form.modelEndpointUrl" v-model:model-name="form.modelName"
           :accounts="providerAccounts"
           :mode="form.mode" :credential-status="credentialStatus" :options="agentChoices" />

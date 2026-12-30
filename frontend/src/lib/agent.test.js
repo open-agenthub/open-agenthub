@@ -261,6 +261,7 @@ describe('agent session helpers', () => {
 /// Several tokens for one host (issue #132): one choice per host, the host's default unless the
 /// session picks another.
 describe('defaultBilling', () => {
+  const none = { claudeSubscription: false, codexSubscription: false, cursorSubscription: false, openclawSubscription: false, opencodeSubscription: false }
   it.each([
     ['Claude', {}, { authMode: 'Subscription' }],
     ['Claude', { anthropicApiKey: true }, { authMode: 'ApiKey' }],
@@ -272,7 +273,15 @@ describe('defaultBilling', () => {
     ['OpenClaw', { cursorApiKey: true }, { authMode: 'ApiKey', openClawApiKeySource: 'Cursor' }],
     ['OpenClaw', { cursorApiKey: true, openclawSubscription: true }, { authMode: 'Subscription' }]
   ])('selects for %s with %j', (agent, status, expected) => {
-    expect(defaultBilling(agent, status)).toEqual(expected)
+    expect(defaultBilling(agent, { ...none, ...status })).toEqual(expected)
+  })
+  it('never selects a key while it is not known that no login is stored', () => {
+    const keys = { anthropicApiKey: true, openAiApiKey: true, cursorApiKey: true, openCodeApiKey: true }
+    for (const agent of ['Claude', 'Codex', 'Cursor', 'OpenClaw', 'OpenCode']) {
+      expect(defaultBilling(agent, keys)).toEqual({ authMode: 'Subscription' })
+      expect(defaultBilling(agent, { ...none, ...keys }).authMode).toBe('ApiKey')
+      expect(defaultBilling(agent, { ...none, ...keys }, { [agent]: [{ id: 'one' }] })).toEqual({ authMode: 'Subscription' })
+    }
   })
 })
 
