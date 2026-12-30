@@ -408,7 +408,7 @@ public class OwnerHandoverPostgresTests
         var id = (await db.Store().ListAsync(1))[0].Id;
         runtime.FailRebuild = false;
         runtime.Calls.Clear();
-        await using (var other = await locks.TryAcquireAsync($"handover:{id}"))
+        await using (await locks.TryAcquireAsync($"handover:{id}"))
         {
             Assert.Equal(1, await service.FinishPendingAsync(default));
             Assert.Empty(runtime.Calls);

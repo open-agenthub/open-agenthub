@@ -47,21 +47,21 @@ public sealed class PostgresSessionStartMarker(IConfiguration configuration) : I
         // owner read after that. clock_timestamp(), because now() is from before the wait.
         await using var batch = new NpgsqlBatch(connection);
         batch.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT pg_advisory_xact_lock_shared({PostgresSessionExpiryLock.HandoverGateKey})"));
-        // Locks the row, so of two attempts the later one sees the earlier one's marker.
-        var earlier = new NpgsqlBatchCommand($"SELECT coalesce({Unsettled}, false) FROM sessions WHERE id = $1 AND owner = $2 FOR UPDATE");
-        earlier.Parameters.Add(new NpgsqlParameter { Value = sessionId });
-        earlier.Parameters.Add(new NpgsqlParameter { Value = owner });
-        batch.BatchCommands.Add(earlier);
-        var set = new NpgsqlBatchCommand("UPDATE sessions SET starting_since = clock_timestamp() WHERE id = $1 AND owner = $2 RETURNING starting_since");
+        // The earlier marker is read under the row's lock, so of two attempts the later one sees it. The new one
+        // is later in any case: with the same time, or after the clock was set back, the earlier attempt could
+        // clear it as its own.
+        var set = new NpgsqlBatchCommand($"""
+            UPDATE sessions s SET starting_since = greatest(clock_timestamp(), e.starting_since + interval '1 microsecond')
+            FROM (SELECT id, starting_since, coalesce({Unsettled}, false) AS unsettled FROM sessions
+                  WHERE id = $1 AND owner = $2 FOR UPDATE) e
+            WHERE s.id = e.id RETURNING s.starting_since, e.unsettled
+            """);
         set.Parameters.Add(new NpgsqlParameter { Value = sessionId });
         set.Parameters.Add(new NpgsqlParameter { Value = owner });
         batch.BatchCommands.Add(set);
         await using var reader = await batch.ExecuteReaderAsync(ct);
         await reader.NextResultAsync(ct);
-        if (!await reader.ReadAsync(ct)) return null;
-        var alone = !reader.GetBoolean(0);
-        await reader.NextResultAsync(ct);
-        return await reader.ReadAsync(ct) ? new(reader.GetDateTime(0), alone) : null;
+        return await reader.ReadAsync(ct) ? new(reader.GetDateTime(0), Alone: !reader.GetBoolean(1)) : null;
     }
 
     public async Task ClearAsync(string sessionId, SessionStart start, CancellationToken ct = default)

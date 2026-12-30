@@ -105,8 +105,8 @@ public class SessionStartMarkerTests
     [InlineData(SessionMode.Interactive), InlineData(SessionMode.Scheduled)]
     public async Task AStartForThePreviousOwner_AsksForNothing(SessionMode mode)
     {
-        SwappingMarker marker = null!;
-        await using var scene = await Scene.StartAsync(mode, marker = new SwappingMarker());
+        var marker = new SwappingMarker();
+        await using var scene = await Scene.StartAsync(mode, marker);
         marker.Inner = new PostgresSessionStartMarker(scene.Database.Configuration);
         // Everything is prepared; the owner changes right before the marker.
         marker.Before = () => scene.SqlAsync("UPDATE sessions SET owner = 'next' WHERE id = 'sid'");
@@ -139,6 +139,51 @@ public class SessionStartMarkerTests
         await scene.SqlAsync("UPDATE sessions SET starting_since = starting_since - interval '5 minutes' WHERE id = 'sid'");
         await scene.HandOverAsync();
         Assert.Null(await marker.SetAsync("owner", "sid"));
+    }
+
+    [PostgreSqlTheory]
+    // The clock stands still, or was set back, since the earlier start.
+    [InlineData(0), InlineData(120)]
+    public async Task ALaterStart_HasTheLaterTime_WhateverTheClockSays(int seconds)
+    {
+        await using var scene = await Scene.StartAsync();
+        var marker = new PostgresSessionStartMarker(scene.Database.Configuration);
+        var first = (await marker.SetAsync("owner", "sid"))!;
+        var ahead = (DateTime)(await scene.SqlAsync($"UPDATE sessions SET starting_since = clock_timestamp() + interval '{seconds} seconds' + interval '1 second' WHERE id = 'sid' RETURNING starting_since"))!;
+        first = first with { Since = ahead };
+
+        var second = (await marker.SetAsync("owner", "sid"))!;
+
+        Assert.Equal(ahead.AddMicroseconds(1), second.Since);
+        Assert.False(second.Alone);
+        await marker.ClearAsync("sid", first);
+        Assert.True(await scene.MarkedAsync());
+    }
+
+    [PostgreSqlTheory]
+    // Each way a start can end and clear its marker, with an earlier start still open and without one.
+    [InlineData("refused", true), InlineData("refused", false)]
+    [InlineData("late", true), InlineData("late", false)]
+    [InlineData("moved", true), InlineData("moved", false)]
+    [InlineData("started", true), InlineData("started", false)]
+    public async Task HoweverAStartEnds_TheMarkerStaysForAnEarlierOne(string end, bool earlier)
+    {
+        SwappingMarker marker;
+        await using var scene = await Scene.StartAsync(marker: marker = new SwappingMarker());
+        marker.Inner = new PostgresSessionStartMarker(scene.Database.Configuration);
+        if (earlier) Assert.True((await marker.Inner.SetAsync("owner", "sid"))!.Alone);
+        if (end == "refused") scene.Rig.CreateStatus = 409;
+        if (end == "late") scene.Service.CreateLimit = TimeSpan.Zero;
+        if (end == "moved") marker.After = () => scene.SqlAsync("UPDATE sessions SET owner = 'next' WHERE id = 'sid'");
+
+        var error = await Record.ExceptionAsync(() => scene.Service.ResumeSessionAsync("owner", "sid"));
+
+        if (end == "late") Assert.Contains("could not be started in time", error!.Message);
+        if (end == "moved") Assert.Equal("This session now belongs to another owner.", error!.Message);
+        Assert.Equal(end is "moved" or "started" ? ["pod"] : Array.Empty<string>(), scene.Rig.Started);
+        // Every start first removes the session's last pod; only a moved session's new one goes again.
+        Assert.Equal(end == "moved" ? 2 : 1, scene.Rig.Deleted.Count(d => d == "pod/session-sid"));
+        Assert.Equal(earlier, await scene.MarkedAsync());
     }
 
     [PostgreSqlFact]
@@ -295,12 +340,14 @@ public class SessionStartMarkerTests
     private sealed class SwappingMarker : ISessionStartMarker
     {
         public ISessionStartMarker Inner = null!;
-        public Func<Task>? Before;
+        public Func<Task>? Before, After;
         public bool FailClear;
         public async Task<SessionStart?> SetAsync(string owner, string sessionId, CancellationToken ct = default)
         {
             if (Before is not null) await Before();
-            return await Inner.SetAsync(owner, sessionId, ct);
+            var start = await Inner.SetAsync(owner, sessionId, ct);
+            if (After is not null) await After();
+            return start;
         }
         public Task ClearAsync(string sessionId, SessionStart marker, CancellationToken ct = default) =>
             FailClear ? Task.FromException(new NpgsqlException("connection lost")) : Inner.ClearAsync(sessionId, marker, ct);

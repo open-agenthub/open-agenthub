@@ -86,7 +86,8 @@ A session that is being started, paused, edited or deleted when step 3 begins re
 lock that belongs to the transaction, so it lasts exactly until the switch. Starting or changing
 any session of the instance waits for that moment, up to ten seconds. Only database statements run behind the closed gate, and none waits longer
 than five seconds for a row (409 `data_busy`): 20,000 sessions took about a second on a local server.
-**All backends must run a version with this gate before a handover**; an older one does not look at it. *Rejected: the lifecycle lock of every
+**Start no handover until every backend replica runs the new version**, so not during a rolling update: an older one neither looks at the
+gate nor notes its starts, and a session it is starting can be handed over in the middle of it. *Rejected: the lifecycle lock of every
 moved session.* PostgreSQL keeps them in a table all connections share; with its default settings 5,000 sessions
 used most of it and 20,000 failed. *Rejected: waiting for busy sessions*, because a pause can take minutes.
 *Rejected: a lock on a connection of its own*, which can be lost while the transaction still commits.
@@ -97,7 +98,8 @@ right before that request and cleared once the API server has said what became o
 note stops counting after five minutes: the API server gives up on a request after its `--request-timeout`, 60 s
 by default. A start that finds the note of an earlier one still counting renews it and does not clear it, because it cannot
 know what became of the other; the note then ends five minutes after the latest start. *Rejected: a note per
-start*, a table for a case that needs a lost lock or an ended backend. **Keep that below five minutes, and put no proxy in front of the API server that repeats requests.** An unfinished
+start*, a table for a case that needs a lost lock or an ended backend. **The API server's `--request-timeout` must be shorter
+than these five minutes, and no proxy in front of it may repeat requests**; otherwise a pod can still be admitted after its note stopped counting. An unfinished
 run counts as a running session, also before its pod exists.
 
 **What is added meanwhile.** A new session waits at the gate and is then created for the user who asked for it, or

@@ -57,8 +57,6 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public bool RecordDeleted;
     /// <summary>The session's own pod is running.</summary>
     public bool LivePod;
-    /// <summary>Whom that pod was started for.</summary>
-    public string PodOwner = "owner";
     public void SetScheduleOwner(string owner) => _cron["metadata"]!["labels"]!["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(owner);
     public bool HasSchedule => !_cronDeleted;
     /// <summary>How many template patches answer 409 while <see cref="ScheduleFault.ReplaceTemplate"/> is set; null = all.</summary>
@@ -203,7 +201,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     private List<V1Secret> SecretList() { lock (_secrets) return _secrets.Values.ToList(); }
 
     private V1Pod SessionPod() => new() { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-sid",
-        Uid = "pod-uid", Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid", ["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(PodOwner) } },
+        Uid = "pod-uid", Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid", ["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey("owner") } },
         Status = new() { Phase = "Running" } };
 
     private async Task HoldAsync(V1Secret secret)

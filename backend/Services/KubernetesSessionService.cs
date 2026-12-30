@@ -2952,8 +2952,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private static V1DeleteOptions OnlyThis(string uid) => new() { Preconditions = new V1Preconditions { Uid = uid } };
 
-    /// <summary>As long as the API server works on one request by default.</summary>
-    private static readonly TimeSpan CreateLimit = TimeSpan.FromSeconds(60);
+    /// <summary>As long as the API server works on one request by default. Set by tests only.</summary>
+    public TimeSpan CreateLimit { get; set; } = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// Asks for the session's pod or CronJob with the start noted on its row (<see cref="ISessionStartMarker"/>).
