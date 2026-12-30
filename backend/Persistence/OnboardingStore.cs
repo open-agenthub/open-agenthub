@@ -23,7 +23,7 @@ public sealed class OnboardingStore(IConfiguration configuration)
             """, ct);
     }
 
-    /// <summary>Null when the user never touched the guide — the one case in which it opens by itself.</summary>
+    /// <summary>Null when the user was never shown the guide — the one case in which it opens by itself.</summary>
     public async Task<OnboardingState?> GetAsync(string owner, CancellationToken ct = default)
     {
         await using var command = _db.CreateCommand("SELECT state::text FROM user_onboarding WHERE owner = @owner");

@@ -35,10 +35,12 @@ for (const width of [1440, 390]) {
     await page.goto(baseURL + (dialog === 'new' ? '/' : '/s/' + session.id))
     if (dialog === 'new') {
       await newTask.openNewTask(page, { details: true })
+      await newTask.openSecrets(page)
       await page.locator('[aria-label="Project"]').selectOption(session.projectId)
     } else {
       await page.locator('.session-bar [data-session-menu-toggle]').last().click()
       await page.locator('[data-edit-session]').click()
+      await newTask.openSecrets(page)
     }
     await picker.waitFor()
     await page.setViewportSize({ width, height })

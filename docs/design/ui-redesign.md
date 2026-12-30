@@ -23,7 +23,7 @@ until the owner decides.
 | "Undo" after answering | An answer reaches the agent at once. | No undo. |
 | "Thinking effort: Low / Medium / High" | The model catalog lists efforts, but no API sets one. | The model picker ships without effort. Effort follows as its own change with a proof against each pinned CLI, and only for the CLIs that pass. |
 | "Model for the next message" | The switch changes the session, from the next message on; some CLIs need a restart. | "Model from the next message on", with the existing restart notes. |
-| *Create pull request* | No such API. | *Ask for a pull request*: sends a visible message to the agent, which uses the person's git access. Only for a live session with a repository and write access. |
+| *Create pull request* | No such API. | No button. For a while *Ask for a pull request* sent the agent a message; the owner had it removed (#857): writing the same sentence is as quick, and the button took room in the bar. |
 | "Read along" on the agent terminal | Owners and collaborators can type there. | "Read along" for viewers only. |
 | "Keys are stored for you alone and never shown again" | The web app never shows a stored value, but a collaborator with terminal input can read the secrets of a session shared with them, and a cluster administrator can read Kubernetes secrets. | "This page does not show a stored key again." |
 | *Add a file* on New task | Files belong to a session, which does not exist yet. | Left out at first. Later: start, upload, then send the task. |
@@ -34,7 +34,7 @@ until the owner decides.
 
 | Capability today | New place |
 |---|---|
-| Give an agent a task / New session form | **New task**; every present field stays, under *Development* or *More options* |
+| Give an agent a task / New session form | **New task**; every present field stays, under *Developer settings* or *More options* |
 | Autonomous mode | New task → *More options* → "Work on its own, without waiting for me" |
 | Home: Needs you | **Inbox**, question cards; keyboard map unchanged |
 | Home: running, sessions, shared with me | Inbox → *Running now*, *Finished since yesterday*; **All sessions**, shared ones marked |
@@ -43,7 +43,7 @@ until the owner decides.
 | Projects: new, reorder, rename, colour, secrets, share, delete | Same menu on the project heading in the sidebar |
 | Session row actions (pause, resume, duplicate, edit, share, organise, delete) | Same row menu; All sessions |
 | Scheduled sessions | **Routines** (next run, edit task, pause by editing, delete) and All sessions |
-| Getting started | First row of the sidebar's navigation, under **New task** (#826) |
+| Getting started | Last row of the sidebar's navigation (#857). It is read once; the first visit opens it by itself |
 | Sign out, version, GitHub link | Account menu at the foot of the sidebar |
 | Workspace / Terminal / Shell | Bottom bar: **Chat**, **Terminal** with *Agent* and *Your shell* tabs |
 | Files, Changes, Browser (pop-out, drag, resize) | Bottom bar: **Files** with a search by name (in a narrow pane the list and the open file take turns at the full width), **Changes** (sessions with a repository), **Browser**; opens beside the chat; the button of the open one closes it. **Terminal** takes the chat's place at every width instead (#826): beside each other both showed the same turn, each at half the width. Chat carries a mark while the agent waits, and comes back with its draft and at the newest message. **F6** leaves the terminal for its button, since Tab and Escape belong to the CLI; the tab row says so while the terminal has the focus |
@@ -62,8 +62,8 @@ until the owner decides.
 ## New task
 
 - **It asks what every task needs first**: the text, a few examples under it, the session's name and
-  project, the agent with its billing and model, when it runs and the rules. *Development* comes after
-  that, with repositories, Git access, the commit trailer, container and tools (#826). On a desktop the
+  project, the agent with its billing and model, when it runs and the rules. The MCP servers and the
+  *Developer settings* come after that (#826, #857). On a desktop the
   agent and *When* stand side by side under the name and project; beside the text, *When* pushed the
   agent below the screen.
 - **There is no kind of work.** The page first asked for *Browser work*, *Code* or *Research*. The hub
@@ -93,7 +93,7 @@ until the owner decides.
   setting. On a phone all three are below the screen, and a task could be started without seeing them.
 - **One list of rules for every task**: sends, pushes, spends, deletes. With a list per kind, *pushes*
   was missing outside *Code*, although every session gets the Git tokens. They are chosen under
-  *Development*, which is always there, because they are sent with every task.
+  *Developer settings*, which every task has, because they are sent with every task.
 - **An example replaces the text and offers Undo.** Asking first would cost a click each time.
 - **A routine without a time has no schedule.** The last time is not kept: it was saved although the
   person had just cleared it.
@@ -104,11 +104,25 @@ until the owner decides.
 - **Repeat and time are words over the same cron expression.** One the words cannot say keeps its
   own field, so editing an old schedule never rewrites it. The Routines page uses the same words.
 - **"Work on its own"** is the Autonomous mode and is offered for *Now* only.
-- **More options** opens by itself when the hub refuses the session: the reason is often
-  about a field in there.
+- **When the hub refuses the session, the section with the field opens** and the field takes the focus, wherever
+  it is (`lib/error-field.js`). *More options* used to open for every reason, also when the field was elsewhere.
+- **The system prompt is folded under the text (#857).** Both tell the agent what to do. It opens by itself when
+  it holds something, so rules that apply are never hidden.
+- **MCP servers have a section of their own above the developer settings (#857)**, the same one in *Edit session*. They were
+  folded away in the developer settings, but tools and data matter to people who never touch a repository.
+- **One section *Developer settings* holds secrets, repositories and Git access, for unattended tasks also the
+  allowed tools and commands (#857).** Repositories first stood in the open under *Development*, with the
+  developer settings below it: two names for the same thing, the second box nearly empty. The closed section says
+  how many repositories and secrets are chosen, and a connected Git provider opens it.
+- **Image, CPU, memory and root are under *More options* (#857).** Few people change the container.
+- **The bar names the hub's part and the agent's part**: "Auto approve · 4 ask-first rules". It used to say "Asks
+  before 4 things" beside a ticked *Auto approve*, but the rules are instructions and stop nothing. *Start* waits for a half-entered secret, and says so with a way to it, because the
+  section can be closed over it.
+- **The "?" at Project is a button, not a title tooltip (#857).** A title shows neither on touch nor on keyboard
+  focus. It uses the guide's glossary, so the word is explained the same way in both places.
 
-Rejected: *showing Development only when the text looks like code.* A wrong guess would move the
-repository field while someone is typing.
+Rejected: *showing repositories only when the text looks like code.* A wrong guess would move the
+field while someone is typing.
 
 ## Connections
 

@@ -46,6 +46,7 @@ await post('/secrets', { id: staging.id, name: 'API_KEY', delivery: 'env' })
 
 await page.goto('http://localhost:5173/')
 await newTask.openNewTask(page, { details: true })
+await newTask.openSecrets(page)
 await newTask.openLibrary(page)
 await page.waitForSelector(`[data-secret-grant="${prod.id}"]`)
 await page.click(`[data-secret-grant="${prod.id}"] [data-grant-level="children"]`)

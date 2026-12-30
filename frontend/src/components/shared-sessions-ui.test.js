@@ -58,7 +58,7 @@ describe('shared sessions in the list', () => {
     const failed = { ...child, id: 'f', phase: 'Failed', failureReason: 'Clone failed', accessRole: 'Viewer', sharedBy: 'alice', sharedViaGroup: 'agenthub:a-group-with-a-very-long-name' }
     const row = mount(SessionList, { props: { sessions: [failed] } }).get('[data-session-row="f"]')
     expect(row.text()).toContain('Cannot start')
-    expect(row.get('.meta').text()).toMatch(/^Viewer · by alice/)
+    expect(row.get('.meta').text()).toMatch(/^Viewer · On its own · by alice/)
     expect(row.get('[data-session-pick]').attributes('title')).toMatch(/Viewer, shared by alice via group .*a-group-with-a-very-long-name/)
   })
 

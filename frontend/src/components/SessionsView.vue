@@ -5,7 +5,7 @@ import SessionMenu from './workspace/SessionMenu.vue'
 import NavIcon from './NavIcon.vue'
 import { computed, ref } from 'vue'
 import ConvertSessionCard from './ConvertSessionCard.vue'
-import { QUESTION_OPEN, canPause, needsYou, questionTooltip, sessionStatus, statusStyle } from '../lib/status.js'
+import { QUESTION_OPEN, canPause, needsYou, questionTooltip, sessionStatus, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { repoShortName, sessionMatches, sessionRepoUrl } from '../lib/text.js'
 import { authLabel } from '../lib/agent.js'
@@ -116,7 +116,7 @@ function repoLine(s) {
                 <span v-if="s.sharedViaProject" class="shared-by" data-shared-via-project>via project {{ s.sharedViaProject }}</span>
                 <span v-else-if="s.sharedViaGroup" class="shared-by" data-shared-via-group>via group {{ groupLabel(s.sharedViaGroup) }}</span>
                 <span v-if="s.parentTitle" class="shared-by" data-child-marker>child of {{ s.parentTitle }}</span>
-                <span class="mode">{{ s.mode }}<template v-if="s.agent"> · {{ s.agent }}<template v-if="s.authMode"> / {{ authLabel(s.authMode) }}</template></template></span>
+                <span class="mode">{{ modeLabel(s.mode) }}<template v-if="s.agent"> · {{ s.agent }}<template v-if="s.authMode"> / {{ authLabel(s.authMode) }}</template></template></span>
                 <span v-if="s.expiresAt" class="expires" :class="{ soon: isExpiringSoon(s.expiresAt) }" data-expires-at><SessionIcon name="expiry" /> expires in {{ formatRemaining(s.expiresAt) }}</span>
               </div>
               <div v-if="s.description" class="row-desc" data-session-description>{{ s.description }}</div>

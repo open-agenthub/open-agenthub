@@ -127,7 +127,7 @@ export function scheduleSummary({ hour = WEEKDAY_HOUR, days = WEEKDAYS } = {}) {
 export const GLOSSARY = {
   agent: { term: 'Agent', text: 'An AI tool such as Claude Code or Codex that works on a task for you. It runs on this AgentHub server with your own AI account.' },
   session: { term: 'Session', text: 'A conversation with one agent, with its files and, if enabled, a browser.' },
-  project: { term: 'Project', text: 'A place to group related sessions; agents can message each other where their tools and permissions allow.' },
+  project: { term: 'Project', text: 'Projects group agents. Agents in a project can talk to each other and share files — that’s how you build digital teams.' },
   'needs-you': { term: 'Inbox', text: 'The first page: questions and tool-approval requests you are allowed to answer, then what your agents are doing.' }
 }
 

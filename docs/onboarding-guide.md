@@ -31,6 +31,10 @@ All visible text lives in `frontend/src/lib/onboarding.js`, so a wording change 
 
 Only on Home, and only for a user with **no stored guide state and no session of their own**.
 Shared sessions do not count: someone invited into a colleague's session is still new.
+Opening by itself is stored at once, so it is the first page once and Home afterwards.
+
+- *Rejected: store it only when a path or "Skip guide" is chosen.* Whoever went to the Inbox without
+  either got the guide again on every visit.
 
 - *Rejected: open for everybody once after the upgrade.* People who use AgentHub every day would
   be greeted by a tutorial on their next visit.
@@ -47,7 +51,7 @@ Settings → Interface, and at `/getting-started`, which the website can link to
 ## Progress is stored per user on the server
 
 `GET/PUT /api/me/onboarding`, one row per user in `user_onboarding`, removed by the account purge.
-`GET` answers 204 for a user who never touched the guide; that is how "new" is told from
+`GET` answers 204 for a user who was never shown the guide; that is how "new" is told from
 "dismissed", which an empty default object would erase.
 
 - *Rejected: localStorage only.* The same person uses a phone and a desktop — the assistant path

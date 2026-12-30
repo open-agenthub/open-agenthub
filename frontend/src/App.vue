@@ -7,6 +7,7 @@ import TerminalView from './components/TerminalView.vue'
 import HomeView from './components/HomeView.vue'
 import SessionsView from './components/SessionsView.vue'
 import AccountMenu from './components/AccountMenu.vue'
+import AppVersion from './components/AppVersion.vue'
 import BrandMark from './components/BrandMark.vue'
 import NavIcon from './components/NavIcon.vue'
 import UsageView from './components/UsageView.vue'
@@ -52,9 +53,10 @@ const settingsTab = ref(SETTINGS_DEFAULT_TAB)
 const query = ref('')
 const mobileNavigationOpen = ref(false)
 const NAV = [
-  { key: 'guide', label: 'Getting started' },
   { key: 'inbox', label: 'Inbox' }, { key: 'sessions', label: 'All sessions' },
-  { key: 'routines', label: 'Routines' }, { key: 'usage', label: 'Usage & cost' }
+  { key: 'routines', label: 'Routines' }, { key: 'usage', label: 'Usage & cost' },
+  // Last, because it is read once; a first visit opens it by itself (#857).
+  { key: 'guide', label: 'Getting started' }
 ]
 const navOn = key => key === 'inbox' ? !page.value && !activeId.value : page.value === key
 // The phone's drawer is a dialog over the page: it takes the focus, the page behind it is inert, and
@@ -430,12 +432,16 @@ onMounted(async () => {
   if (!(await handleLicenseReturn())) restoreLocation()
   window.addEventListener('popstate', restoreLocation)
   window.addEventListener('keydown', onKey)
-  await refresh()
+  // Together: the Inbox shows until both are known, and on a first visit the guide should come first.
+  const [guide] = await Promise.all([loadGuideState(), refresh()])
   refreshTimer = setInterval(refresh, 5000)
-  const guide = await loadGuideState()
   guideState.value = guide.state
   // Only from Home: a link to a session or a settings page is where the person meant to go.
-  if (!page.value && !activeId.value && shouldAutoOpen({ stored: guide.stored, sessions: sessions.value })) openGuide()
+  if (!page.value && !activeId.value && shouldAutoOpen({ stored: guide.stored, sessions: sessions.value })) {
+    openGuide()
+    // Shown once is enough (#783): without a stored state it came back until a path or Skip was chosen.
+    void saveGuideState(guide.state)
+  }
   // A hidden tab's interval is throttled to once a minute; coming back shows the current list at once.
   stopResumeWatch = watchResume(() => { void refresh() })
   try {
@@ -480,6 +486,7 @@ onBeforeUnmount(() => {
         <AccountMenu @profile="openSettings('profile')" />
         <button type="button" class="icon-btn settings-btn" :class="{ on: page === 'settings' }" title="Settings" aria-label="Settings" data-open-settings @click="openSettings('connections')"><NavIcon name="settings" /></button>
       </div>
+      <AppVersion class="side-version" />
       <div class="side-resize" role="separator" tabindex="0" data-sidebar-resize aria-label="Sidebar width" aria-orientation="vertical" aria-controls="app-sidebar"
         :aria-valuemin="SIDEBAR_MIN" :aria-valuemax="SIDEBAR_MAX" :aria-valuenow="sidebarWidth" title="Drag to resize · double-click to reset"
         @pointerdown="startSidebarResize" @pointermove="onSidebarResize" @pointerup="stopSidebarResize" @pointercancel="stopSidebarResize"
@@ -587,6 +594,7 @@ onBeforeUnmount(() => {
 .side-search :deep(.search input) { padding: 8px 0; font-size: 14px; }
 .side-account { display: flex; align-items: center; gap: 4px; flex: none; padding-top: 8px; }
 .settings-btn { width: 40px; height: 40px; }
+.side-version { flex: none; padding: 4px 8px 0; }
 .scrim, .phone-bar { display: none; }
 .phone-task { display: inline-flex; align-items: center; gap: 8px; min-height: 46px; font-size: 15px; font-weight: 600; white-space: nowrap; }
 .rail { width: 56px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 0 12px; background: var(--sidebar); }

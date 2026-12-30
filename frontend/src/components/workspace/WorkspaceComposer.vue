@@ -336,7 +336,7 @@ onBeforeUnmount(() => { generation += 1; leaveAttachments() })
 </script>
 <template>
   <form class="workspace-composer message-composer" @submit.prevent="submit" data-workspace-composer>
-    <ol v-if="queued.length" class="composer-queue" aria-label="Queued messages" data-composer-queue>
+    <ol v-if="queued.length" class="composer-queue" tabindex="0" :aria-label="`Queued messages: ${queued.length}`" data-composer-queue>
       <li v-for="item in queued" :key="item.id" data-queued-message>
         <span class="queued-label">{{ held ? 'Queued · waits for the message before it' : 'Queued · will be sent when the agent is ready' }}</span>
         <span class="queued-text">{{ item.text }}<span v-if="item.attachments?.length" class="queued-files"> · {{ item.attachments.length === 1 ? item.attachments[0].name : `${item.attachments.length} files` }}</span></span>
@@ -455,7 +455,9 @@ textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: el
   margin-top: max(4px, calc((var(--composer-hit) - var(--composer-target)) / 2)); color: var(--muted); font-size: 11px; min-width: 0; }
 .composer-controls > .controls-gap { flex: 1 1 0; min-width: 0; }
 button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
-.composer-queue { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+/* A long queue scrolls in itself: at full height it pushed the field and "Continue with the rest" off a phone. */
+.composer-queue { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: min(30dvh, 260px); overflow-y: auto; overscroll-behavior: contain; }
+.composer-queue li { flex: none; }
 .composer-queue li { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px dashed var(--border-2); border-radius: 12px; background: var(--panel-2); font-size: 12px; }
 .file-input { display: none; }
 .composer-attachments { margin-bottom: 10px; }

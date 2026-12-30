@@ -23,7 +23,7 @@ import ConvertSessionCard from './ConvertSessionCard.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SessionStartupFailure from './SessionStartupFailure.vue'
 import { useRefusedGitProviders } from '../lib/git-sign-in.js'
-import { canPause, isSessionStopped, questionTooltip, sessionStatus, statusStyle } from '../lib/status.js'
+import { canPause, isSessionStopped, questionTooltip, sessionStatus, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { canConvert, convertedLabel } from '../lib/conversion.js'
 import { config } from '../auth.js'
@@ -774,21 +774,6 @@ function endPaneDrag(event, name) {
   if (event.clientX <= 0 || event.clientY <= 0 || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)
     workspace.value?.popOutBrowser({ screenX: event.screenX, screenY: event.screenY })
 }
-// The drawn "Create pull request" (#783): no API opens one, so this asks the agent, in words the
-// person sees in the conversation. The agent works with the person's own git access.
-const canAskForPullRequest = computed(() => hasRepo.value && canCompose.value && !isChat.value && !props.sharedToken)
-const askingForPullRequest = ref(false)
-async function askForPullRequest() {
-  const text = 'Please open a pull request for the changes in this session.'
-  askingForPullRequest.value = true
-  try {
-    await sendWorkspaceMessage(text)
-    onComposerSent(text)
-    notify({ text: 'Asked the agent to open a pull request.', key: 'pull-request' })
-  } catch (error) {
-    notify({ text: error?.message || 'The message could not be sent.', key: 'pull-request' })
-  } finally { askingForPullRequest.value = false }
-}
 
 // The session keeps its id, so this view is not remounted and initialUi is not read again:
 // the surface the person picked on the card is selected here.
@@ -1232,7 +1217,7 @@ function interruptWorkspaceAgent() {
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
           <span class="menu-meta">
             <span class="st" :style="{ color: statusStyle(session).color }" :title="questionTooltip(session) || null" data-session-status>{{ sessionStatus(session) }}</span>
-            <span v-if="session.mode && session.mode !== sessionStatus(session)" data-menu-mode> · {{ session.mode }}</span>
+            <span v-if="session.mode && session.mode !== sessionStatus(session)" data-menu-mode> · {{ modeLabel(session.mode) }}</span>
             <span v-if="converted" class="converted" data-converted-from> ({{ converted }})</span>
             <span v-if="session.agent"> · {{ session.agent }}<template v-if="session.authMode"> / {{ authLabel(session.authMode) }}</template></span>
           </span>
@@ -1286,7 +1271,6 @@ function interruptWorkspaceAgent() {
           @click="providerSwitch?.toggle()">{{ replacementPending ? 'Provider replacement…' : 'Switch provider…' }}</button>
         <button v-if="!hasRepo" type="button" class="menu-item" data-menu-closes data-open-changes @click="pressPane('changes', $event)">Changes</button>
         <button v-if="secretsPast && !sharedToken" type="button" class="menu-item" data-secret-record @click="openSecretRecord">Secret requests ({{ secretsPast }})</button>
-        <button v-if="canAskForPullRequest" type="button" class="menu-item below-wide" data-menu-closes data-menu-pull-request :disabled="askingForPullRequest" @click="askForPullRequest">Ask for a pull request</button>
         <div v-if="controlsAt === 'toolbar' && barCompact && (showModelSwitch || showAutoApprove)" class="menu-controls" data-menu-session-controls>
           <SessionModelSwitch v-if="showModelSwitch" placement="inline" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
           <!-- The account the session runs on, as in the bar; the switch below it exists only for a
@@ -1312,8 +1296,6 @@ function interruptWorkspaceAgent() {
         :loading="showMessages && !queueLoaded" :error="queueError" :owner="showMessages"
         :count="queueCount" :total="hubTotal" :offset="queueOffset" :page-size="pageSize"
         @resolve-draft="(draft, discard) => composer?.resolveDraft(draft, discard)" @page="refreshMessages" @send="sendPendingNow" @close="closeQueue" />
-      <button v-if="canAskForPullRequest" type="button" class="bar-btn primary wide-bar" data-ask-pull-request :disabled="askingForPullRequest"
-        title="Sends the agent a message; it opens the pull request with your git access" @click="askForPullRequest">Ask for a pull request</button>
       <ProviderSwitch v-if="capabilities.canManage && !sharedToken" ref="providerSwitch" :trigger="false" :session="session"
         @updated="emit('runtime-updated')" @pending="providerPending = $event" />
       <div v-if="localOpen" ref="localPop" class="share-pop" role="dialog" aria-label="Continue locally" data-continue-locally-pop
@@ -1430,7 +1412,6 @@ function interruptWorkspaceAgent() {
 .session-bar :deep(.menu-btn) { min-width: 40px; min-height: 40px; border-color: transparent; border-radius: 10px; background: none; }
 .session-bar :deep(.menu-btn):is(:hover, [aria-expanded='true']) { background: var(--soft); }
 /* The words fit from 1100 px on; below that the same action is in ⋯. */
-.wide-bar { display: none; margin-left: 6px; }
 .tabs button { position: relative; }
 .tab-mark { display: none; position: absolute; top: 1px; right: 2px; width: 17px; height: 17px; box-sizing: border-box; border: 2px solid var(--on-ask-strong); border-radius: 50%; background: var(--ask-strong); color: var(--on-ask-strong); font: 800 11px/13px var(--ui); text-align: center; }
 /* The terminal has the chat's place at every width (#826), so the mark is needed there on a wide screen too. */
@@ -1685,7 +1666,5 @@ function interruptWorkspaceAgent() {
 /* Wide enough to say which session the bar acts on and in what state, sidebar or not (council S1). */
 @container session-view (min-width: 1100px) {
   .bar-status { display: inline; }
-  .wide-bar { display: inline-flex; align-items: center; }
-  .below-wide { display: none; }
 }
 </style>
