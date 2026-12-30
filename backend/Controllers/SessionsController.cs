@@ -349,20 +349,24 @@ public sealed class SessionsController : ControllerBase
     /// <summary>Recent agent messages sent to this session — a read-only view for the web
     /// app; it never marks messages delivered (that flag belongs to the agent's inbox).</summary>
     [HttpGet("{id}/messages")]
-    public async Task<IActionResult> Messages(string id, CancellationToken ct, [FromQuery] bool waiting = false)
+    public async Task<IActionResult> Messages(string id, CancellationToken ct, [FromQuery] bool waiting = false, [FromQuery] int offset = 0)
     {
         if (await _svc.GetSessionAsync(Owner, id, ct) is null) return NotFound();
         if (_messages is null) return Ok(Array.Empty<AgentMessageInfo>());
 
-        var recent = waiting ? await _messages.ListWaitingAsync(Owner, id, ct)
-            : (await _messages.ListRecentAsync(id, RecentMessages, ct)).Where(m => m.Owner == Owner).ToList();
+        if (offset < 0) return BadRequest();
+        IReadOnlyList<SessionMessageRecord> recent;
+        long total = 0;
+        if (waiting) (recent, total) = await _messages.ListWaitingAsync(Owner, id, offset, ct);
+        else recent = (await _messages.ListRecentAsync(id, RecentMessages, ct)).Where(m => m.Owner == Owner).ToList();
         var titles = recent.Any(m => m.FromSessionId is not null)
             ? (await _svc.ListSessionsAsync(Owner, ct)).ToDictionary(s => s.Id, s => s.Title)
             : new Dictionary<string, string>();
-        return Ok(recent.Select(m => new AgentMessageInfo(
+        var items = recent.Select(m => new AgentMessageInfo(
             m.Id, m.FromSessionId,
             m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId)),
-            m.Body, m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList());
+            m.Body, m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
+        return waiting ? Ok(new { items, total, pageSize = ISessionMessageStore.QueuePageSize }) : Ok(items);
     }
 
     /// <summary>
@@ -387,6 +391,7 @@ public sealed class SessionsController : ControllerBase
             Id = Guid.NewGuid().ToString("n")[..12],
             ProjectId = target.ProjectId,
             FromSessionId = null,
+            FromTitle = "You",
             ToSessionId = target.Id,
             Owner = Owner,
             Body = text,

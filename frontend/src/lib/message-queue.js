@@ -4,6 +4,11 @@ import { FLEET_WAITING, fleetLabel, pendingFleetMessages } from './pending-messa
 
 // The conversation, panel and queue share a single poll and one in-flight action per row.
 // Dismissing a reminder is local. It cannot remove a message from the agent's real inbox.
+function composerItems(sent, canCompose) {
+  return sent.map(entry => ({ key: entry.id, kind: 'sent', label: 'You', state: 'sent, waiting for the agent to take it',
+    text: entry.text, at: entry.at, interruptSend: canCompose }))
+}
+
 export function useMessageQueue({ session, manages, sent, canCompose, interrupt }) {
   const messages = ref([])
   const dismissed = ref(new Set())
@@ -12,10 +17,16 @@ export function useMessageQueue({ session, manages, sent, canCompose, interrupt 
   const error = ref('')
   const loaded = ref(false)
   const open = ref(false)
+  const offset = ref(0)
+  const total = ref(0)
+  const pageSize = ref(200)
+  const count = computed(() => total.value + sent.value.length)
   let revision = 0
   watch([() => session().id, manages], () => {
     revision++
     messages.value = []
+    offset.value = 0
+    total.value = 0
     dismissed.value = new Set()
     notes.value = {}
     busy.value = {}
@@ -24,13 +35,19 @@ export function useMessageQueue({ session, manages, sent, canCompose, interrupt 
     error.value = ''
   }, { flush: 'sync' })
 
-  async function refreshMessages() {
+  async function refreshMessages(start = offset.value) {
     if (!manages.value) return
     const request = ++revision
     try {
-      const result = await api.listSessionMessages(session().id)
+      const result = await api.listSessionMessages(session().id, start)
       if (request !== revision) return
-      messages.value = pendingFleetMessages(result)
+      // During a rolling upgrade the previous backend still returns the recent array.
+      const rows = pendingFleetMessages(result?.items || result)
+      if (!rows.length && start > 0) return refreshMessages(0)
+      messages.value = rows
+      offset.value = start
+      total.value = result?.total ?? rows.length
+      pageSize.value = result?.pageSize ?? 200
       loaded.value = true
       error.value = ''
     } catch {
@@ -41,8 +58,7 @@ export function useMessageQueue({ session, manages, sent, canCompose, interrupt 
   const queue = computed(() => {
     const push = manages.value && session().phase === 'Running'
     return [
-      ...sent.value.map(entry => ({ key: entry.id, kind: 'sent', label: 'You', state: 'sent, waiting for the agent to take it',
-        text: entry.text, at: entry.at, interruptSend: canCompose.value })),
+      ...composerItems(sent.value, canCompose.value && session().phase === 'Running'),
       ...messages.value.map(m => ({ key: 'fleet-' + m.id, kind: 'fleet', label: fleetLabel(m), state: FLEET_WAITING,
         text: m.body, at: m.createdAt, sendNow: push, interruptSend: push }))
     ].map(entry => ({ ...entry, dismissible: true, busy: busy.value[entry.key], note: notes.value[entry.key] }))
@@ -66,19 +82,28 @@ export function useMessageQueue({ session, manages, sent, canCompose, interrupt 
       const result = await api.pushSessionMessage(id, key.slice('fleet-'.length), { interrupt: stop })
       if (actions !== busy.value) return
       if (['injected', 'mod'].includes(result?.deliveredVia)) {
-        messages.value = messages.value.filter(m => 'fleet-' + m.id !== key)
+        const remaining = messages.value.filter(m => 'fleet-' + m.id !== key)
+        total.value -= messages.value.length - remaining.length
+        messages.value = remaining
       } else {
         notes.value[key] = 'Could not be delivered now. It keeps waiting for the agent.'
       }
       await refreshMessages()
     } catch (e) {
       if (actions !== busy.value) return
-      if (e.status === 409) await refreshMessages()
+      if (e.status === 409) {
+        notes.value[key] = 'Delivery is already in progress. Checking for confirmation…'
+        await refreshMessages()
+      }
       else notes.value[key] = e?.message || 'The message could not be sent.'
     } finally {
       delete actions[key]
     }
   }
 
-  return { open, queue, pendingItems, visibleMessages, refreshMessages, sendPendingNow, dismissPending, dismissMessage, error, loaded }
+  function closeQueue() {
+    open.value = false
+    if (offset.value) refreshMessages(0)
+  }
+  return { open, queue, count, closeQueue, offset, total, pageSize, pendingItems, visibleMessages, refreshMessages, sendPendingNow, dismissPending, dismissMessage, error, loaded }
 }

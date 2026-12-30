@@ -4,8 +4,8 @@ import { fullMessageTime, shortMessageTime } from '../../lib/message-time.js'
 import { trapKeydown } from '../../lib/focus-trap.js'
 import PendingActions from './PendingActions.vue'
 
-const props = defineProps({ items: Array, phase: String, working: Boolean, loading: Boolean, error: String, owner: Boolean })
-const emit = defineEmits(['close', 'send'])
+const props = defineProps({ items: Array, count: Number, offset: Number, total: Number, pageSize: Number, phase: String, working: Boolean, loading: Boolean, error: String, owner: Boolean })
+const emit = defineEmits(['close', 'send', 'page'])
 const dialog = ref(null)
 const closeButton = ref(null)
 const expanded = ref(new Set())
@@ -15,14 +15,19 @@ function close() {
   dialog.value.close()
   emit('close')
 }
+function long(text) { return text.length > 120 || text.split('\n').length > 3 }
 function reason(item) {
-  if (props.phase === 'Pending') return 'Session is starting'
-  if (props.phase !== 'Running') return props.phase === 'Paused' ? 'Session is paused' : 'Session is stopped'
+  if (props.phase === 'Pending') return 'Waits until the session has started'
+  if (props.phase !== 'Running') return props.phase === 'Paused' ? 'Waits until the session is resumed' : 'Waits until the session has started'
   if (item.kind === 'queued') return 'Waiting for a connection'
-  if (props.working) return 'Agent is working'
+  if (props.working) return 'Waits until the agent finishes its turn'
   return item.kind === 'sent' ? 'Waiting in the agent’s input queue' : 'Waiting for the agent to check its inbox'
 }
-watch(() => props.items, async (items, before) => {
+watch([() => props.items, () => props.offset], async ([items, offset], [before, previous]) => {
+  if (offset !== previous) {
+    delivered.value = ''
+    return
+  }
   const keys = new Set(items.map(item => item.key))
   const removed = before.filter(item => !keys.has(item.key) && item.kind !== 'queued')
   if (!removed.length) return
@@ -36,28 +41,34 @@ watch(() => props.items, async (items, before) => {
   <dialog ref="dialog" aria-labelledby="queue-title" data-queue-dialog @cancel.prevent="close"
     @keydown="trapKeydown($event, dialog, close)" @pointerdown.stop>
     <header>
-      <h3 id="queue-title">Message queue ({{ items.length }})</h3>
+      <h3 id="queue-title">Message queue ({{ count }})</h3>
       <button ref="closeButton" type="button" class="ghost" aria-label="Close message queue" autofocus @click="close">✕</button>
     </header>
+    <p v-if="items.some(item => item.sendNow)">Send now adds the message to the current work. Interrupt and send stops that work first.</p>
     <p v-if="!owner">Only messages queued in this browser are shown.</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="loading">Checking for messages…</p>
     <p role="status">{{ delivered }}</p>
     <p v-if="!items.length && !loading && !error" data-queue-empty>No messages are waiting.</p>
-    <ol v-if="items.length">
+    <ol v-if="items.length" :key="offset">
       <li v-for="item in items" :key="item.key" class="card" data-queue-item>
         <header><strong>{{ item.label }}</strong>
           <time v-if="item.at" :datetime="item.at" :title="fullMessageTime(item.at)">{{ shortMessageTime(item.at) }}</time>
         </header>
         <p>{{ reason(item) }}</p>
-        <div class="body" :class="{ clamped: !expanded.has(item.key) }">{{ item.text }}</div>
-        <button v-if="item.text.length > 120 || item.text.split('\n').length > 3" class="ghost" type="button"
+        <div class="body" :class="{ clamped: long(item.text) && !expanded.has(item.key) }">{{ item.text }}</div>
+        <button v-if="long(item.text)" class="ghost" type="button"
           :aria-expanded="expanded.has(item.key)" @click="expanded.has(item.key) ? expanded.delete(item.key) : expanded.add(item.key)">
           {{ expanded.has(item.key) ? 'Show less' : 'Show more' }}
         </button>
         <PendingActions :entry="item" @send="emit('send', item.key, $event)" />
       </li>
     </ol>
+    <footer v-if="offset || total > pageSize">
+      <button type="button" :disabled="!offset" @click="emit('page', offset - pageSize)">Previous</button>
+      <span>{{ offset + 1 }}–{{ Math.min(offset + pageSize, total) }} of {{ total }} hub messages</span>
+      <button type="button" :disabled="offset + pageSize >= total" @click="emit('page', offset + pageSize)">Next</button>
+    </footer>
   </dialog>
 </template>
 
@@ -65,7 +76,7 @@ watch(() => props.items, async (items, before) => {
 dialog { width: min(520px, calc(100vw - 32px)); max-height: 85dvh; padding: 16px; color: var(--text); background: var(--panel); border: 1px solid var(--border-2); border-radius: var(--radius-lg); }
 dialog[open] { display: flex; flex-direction: column; gap: 12px; }
 dialog::backdrop { background: var(--overlay); }
-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+header, footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 h3, p, ol { margin: 0; }
 p, time { color: var(--muted); font-size: 13px; }
 p:empty { display: none; }

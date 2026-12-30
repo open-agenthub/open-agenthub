@@ -335,8 +335,8 @@ watch(transcriptItems, items => {
   const left = stillPending(sentMessages.value, items)
   if (left.length !== sentMessages.value.length) { sentMessages.value = left; saveSent() }
 })
-const showMessages = computed(() => !props.sharedToken && capabilities.value.canManage)
-const { queue, open: queueOpen, pendingItems, visibleMessages, refreshMessages, sendPendingNow,
+const showMessages = managesSession
+const { queue, open: queueOpen, count: queueCount, closeQueue, offset: queueOffset, total: hubTotal, pageSize, pendingItems, visibleMessages, refreshMessages, sendPendingNow,
   dismissPending, dismissMessage, error: queueError, loaded: queueLoaded } = useMessageQueue({
   session: () => props.session, manages: showMessages, sent: sentMessages, canCompose,
   interrupt: () => agentTerminal.value.interruptQueue()
@@ -1002,7 +1002,7 @@ function interruptWorkspaceAgent() {
         <article v-for="m in visibleMessages" :key="m.id" class="msg-tile" :class="{ priority: m.priority, interrupt: m.interrupt }" data-agent-message
              :data-priority="m.priority ? 'true' : null" :data-delivered-via="m.deliveredVia || null">
           <header class="msg-tile-head">
-            <span class="msg-from"><span class="msg-kind" :class="{ priority: m.priority }">{{ m.interrupt ? 'Interrupt' : m.priority ? 'Priority message' : 'Message' }}</span> from {{ m.fromTitle ? `agent “${m.fromTitle}”` : 'outside the fleet' }}</span>
+            <span class="msg-from"><span class="msg-kind" :class="{ priority: m.priority }">{{ m.interrupt ? 'Interrupt' : m.priority ? 'Priority message' : 'Message' }}</span> from {{ m.from ? `agent “${m.fromTitle || m.from}”` : m.fromTitle || 'outside this project' }}</span>
             <time class="msg-time" :datetime="m.createdAt" :title="fullMessageTime(m.createdAt)">{{ messageTime(m) }}</time>
             <button class="ghost msg-dismiss" title="Dismiss" aria-label="Dismiss message" data-dismiss-message @click="dismissMessage(m.id)">✕</button>
           </header>
@@ -1258,7 +1258,7 @@ function interruptWorkspaceAgent() {
           </details>
         </div>
         <button type="button" class="menu-item" data-message-queue aria-haspopup="dialog" @click="openQueue">
-          Message queue <span class="msg-badge">{{ queue.length }}</span>
+          Message queue <span class="msg-badge">{{ queueCount }}</span>
         </button>
         <!-- First when the bar has no room for find's own button (#712). -->
         <button v-if="!isChat && barCompact" type="button" class="menu-item" data-find-menu
@@ -1310,7 +1310,8 @@ function interruptWorkspaceAgent() {
       </SessionMenu>
       <MessageQueueDialog v-if="queueOpen" :items="queue" :phase="session.phase" :working="agentActivity.state === 'working'"
         :loading="showMessages && !queueLoaded" :error="queueError" :owner="showMessages"
-        @send="sendPendingNow" @close="queueOpen = false" />
+        :count="queueCount" :total="hubTotal" :offset="queueOffset" :page-size="pageSize"
+        @page="refreshMessages" @send="sendPendingNow" @close="closeQueue" />
       <button v-if="canAskForPullRequest" type="button" class="bar-btn primary wide-bar" data-ask-pull-request :disabled="askingForPullRequest"
         title="Sends the agent a message; it opens the pull request with your git access" @click="askForPullRequest">Ask for a pull request</button>
       <ProviderSwitch v-if="capabilities.canManage && !sharedToken" ref="providerSwitch" :trigger="false" :session="session"

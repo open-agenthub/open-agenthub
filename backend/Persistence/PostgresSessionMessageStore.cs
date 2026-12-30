@@ -46,8 +46,9 @@ public interface ISessionMessageStore
         => throw new NotSupportedException();
     /// <summary>Recent messages of the session (newest first), delivered or not — read-only view for the UI.</summary>
     Task<IReadOnlyList<SessionMessageRecord>> ListRecentAsync(string toSessionId, int limit, CancellationToken ct = default);
-    async Task<IReadOnlyList<SessionMessageRecord>> ListWaitingAsync(string owner, string id, CancellationToken ct)
-        => (await ListRecentAsync(id, int.MaxValue, ct)).Where(m => m.Owner == owner && m.DeliveredAt is null).ToList();
+    const int QueuePageSize = 200;
+    Task<(IReadOnlyList<SessionMessageRecord> Rows, long Total)> ListWaitingAsync(
+        string owner, string id, int offset, CancellationToken ct) => throw new NotSupportedException();
     async Task<SessionMessageRecord?> FindMessageAsync(string owner, string id, string messageId, CancellationToken ct)
         => (await ListRecentAsync(id, int.MaxValue, ct)).FirstOrDefault(m => m.Owner == owner && m.Id == messageId);
 
@@ -187,15 +188,26 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
         return await ReadAllAsync(cmd, ct);
     }
 
-    public async Task<IReadOnlyList<SessionMessageRecord>> ListWaitingAsync(string owner, string id, CancellationToken ct)
+    public async Task<(IReadOnlyList<SessionMessageRecord> Rows, long Total)> ListWaitingAsync(
+        string owner, string id, int offset, CancellationToken ct)
     {
+        // Count only the keys. A window over full message bodies can spool the entire backlog.
         await using var cmd = _db.CreateCommand($"""
+            SELECT count(*) FROM session_messages
+            WHERE owner=@owner AND to_session_id=@to AND delivered_at IS NULL;
             SELECT {Columns} FROM session_messages
-            WHERE owner=@owner AND to_session_id=@to AND delivered_at IS NULL ORDER BY created_at,id
+            WHERE owner=@owner AND to_session_id=@to AND delivered_at IS NULL
+            ORDER BY created_at,id LIMIT @limit OFFSET @offset
             """);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("to", id);
-        return await ReadAllAsync(cmd, ct);
+        cmd.Parameters.AddWithValue("limit", ISessionMessageStore.QueuePageSize);
+        cmd.Parameters.AddWithValue("offset", offset);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        var total = reader.GetInt64(0);
+        await reader.NextResultAsync(ct);
+        return (await ReadRowsAsync(reader, ct), total);
     }
 
     public async Task<SessionMessageRecord?> FindMessageAsync(string owner, string id, string messageId, CancellationToken ct)
@@ -288,8 +300,13 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
 
     private static async Task<List<SessionMessageRecord>> ReadAllAsync(NpgsqlCommand cmd, CancellationToken ct)
     {
-        var list = new List<SessionMessageRecord>();
         await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await ReadRowsAsync(r, ct);
+    }
+
+    private static async Task<List<SessionMessageRecord>> ReadRowsAsync(NpgsqlDataReader r, CancellationToken ct)
+    {
+        var list = new List<SessionMessageRecord>();
         while (await r.ReadAsync(ct))
         {
             list.Add(new SessionMessageRecord

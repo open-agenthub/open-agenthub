@@ -175,3 +175,72 @@ describe('pending queue below the conversation', () => {
     expect(mocks.send).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('message queue dialog', () => {
+  const waiting = { id: 'one', body: 'Review the migration', createdAt: '2025-01-03T11:00:00Z' }
+  async function open(wrapper) {
+    await flushPromises()
+    await wrapper.get('[data-session-menu-toggle]').trigger('click')
+    await wrapper.get('[data-message-queue]').trigger('click')
+    await flushPromises()
+    return wrapper.get('[data-queue-dialog]')
+  }
+
+  it('counts hidden reminders, filters delivered messages and reports a concurrent delivery', async () => {
+    mocks.api.listSessionMessages.mockResolvedValue([waiting, { ...waiting, id: 'gone', deliveredAt: waiting.createdAt }])
+    const wrapper = view()
+    await flushPromises()
+    await wrapper.get('[data-pending-dismiss]').trigger('click')
+    const dialog = await open(wrapper)
+    expect(dialog.findAll('[data-queue-item]')).toHaveLength(1)
+    expect(dialog.text()).toContain('Message queue (1)')
+    expect(dialog.get('time').text()).toContain('2025')
+    mocks.api.pushSessionMessage.mockRejectedValueOnce(Object.assign(new Error('Conflict'), { status: 409 }))
+    mocks.api.listSessionMessages.mockResolvedValue([])
+    await dialog.get('[data-pending-send-now]').trigger('click')
+    await flushPromises()
+    expect(dialog.get('[role=status]').text()).toContain('delivered')
+    expect(dialog.find('[data-queue-empty]').exists()).toBe(true)
+  })
+
+  it('shares row actions with the conversation and keeps errors on the affected message', async () => {
+    mocks.api.listSessionMessages.mockResolvedValue([waiting, { ...waiting, id: 'two', body: 'Follow up' }])
+    const wrapper = view()
+    const dialog = await open(wrapper)
+    let reject
+    mocks.api.pushSessionMessage.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    await dialog.get('[data-pending-interrupt]').trigger('click')
+    expect(wrapper.get('[data-pending-message] [data-pending-send-now]').element.disabled).toBe(true)
+    expect(mocks.api.pushSessionMessage).toHaveBeenCalledWith('s1', 'one', { interrupt: true })
+    reject(new Error('Agent disconnected'))
+    await flushPromises()
+    const rows = dialog.findAll('[data-queue-item]')
+    expect(rows[0].text()).toContain('Agent disconnected')
+    expect(rows[1].text()).not.toContain('Agent disconnected')
+  })
+
+  it('uses the full hub count and loads a later page without claiming delivery', async () => {
+    mocks.api.listSessionMessages.mockResolvedValue({ items: [waiting], total: 201, pageSize: 200 })
+    const wrapper = view()
+    const dialog = await open(wrapper)
+    expect(dialog.text()).toContain('Message queue (201)')
+    mocks.api.listSessionMessages.mockResolvedValue({ items: [{ ...waiting, id: 'last', body: 'Last message' }], total: 201, pageSize: 200 })
+    await dialog.findAll('footer button')[1].trigger('click')
+    await flushPromises()
+    expect(mocks.api.listSessionMessages).toHaveBeenLastCalledWith('s1', 200)
+    expect(dialog.text()).toContain('Last message')
+    expect(dialog.get('[role=status]').text()).toBe('')
+  })
+
+  it('does not retype a composer message already held by the agent', async () => {
+    const wrapper = view()
+    await flushPromises()
+    await send(wrapper, 'Once only')
+    const dialog = await open(wrapper)
+    expect(dialog.find('[data-pending-send-now]').exists()).toBe(false)
+    await dialog.get('[data-pending-interrupt]').trigger('click')
+    expect(mocks.interruptQueue).toHaveBeenCalledOnce()
+    expect(mocks.send).toHaveBeenCalledOnce()
+    expect(mocks.api.pushSessionMessage).not.toHaveBeenCalled()
+  })
+})

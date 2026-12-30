@@ -340,6 +340,9 @@ function createCommonServer(options = {}) {
   let lastModHeartbeat = 0;
   // Priority messages whose answer to the hub waits for the mod's acknowledgement, by id.
   const modAcks = new Map();
+  // A replica may disappear after the pod accepted a push but before recording it.
+  // Keep only recent IDs and acknowledgements, never the body or a retryable refusal.
+  const pushReceipts = new Map();
   // The CLI's own usage-limit notice, read off its output (docs/account-limits.md). Armed once
   // per agent start; the hub hears the first hit and nothing more until the next start.
   const limitDetector = createLimitDetector({
@@ -2088,12 +2091,23 @@ function createCommonServer(options = {}) {
       return sendJson(response, 200, { delivered: 'pty' });
     }
 
+    if (message.id && pushReceipts.has(message.id)) {
+      return sendJson(response, 200, pushReceipts.get(message.id));
+    }
+    function acknowledge(result) {
+      if (message.id && ['pty', 'chat', 'queued-for-mod'].includes(result.delivered)) {
+        pushReceipts.set(message.id, result);
+        if (pushReceipts.size > 256) pushReceipts.delete(pushReceipts.keys().next().value);
+      }
+      sendJson(response, 200, result);
+    }
+
     // One channel per message. A mod that is alive takes priority messages always and plain
     // ones in interactive sessions, where it can show them and hand them over with the next
     // prompt; in an autonomous run nobody types a next prompt, so a plain message stays in the
     // inbox for agent_inbox. Writing to the terminal as well would deliver it twice.
     if (modAlive() && (message.priority || mode === 'interactive')) {
-      sendJson(response, 200, await queueForMod(message));
+      acknowledge(await queueForMod(message));
       return;
     }
     if (!message.priority) {
@@ -2101,7 +2115,7 @@ function createCommonServer(options = {}) {
       // Not typed now: the agent may be mid-turn or in a menu. The hub leaves the row in the
       // inbox, and the turn's end (or an idle prompt) takes it from there.
       nextTurn.accept();
-      sendJson(response, 200, { delivered: 'next-turn' });
+      acknowledge({ delivered: 'next-turn' });
       deliverNextTurnIfIdle();
       return;
     }
@@ -2113,12 +2127,12 @@ function createCommonServer(options = {}) {
       if (!chat) return unavailable('agent_not_started');
       if (restarting) {
         deferredMessages.push(message);
-        sendJson(response, 200, { delivered: 'chat', deferred: true });
+        acknowledge({ delivered: 'chat', deferred: true });
         return;
       }
       if (message.interrupt) chat.interrupt();
       queueChatMessage(null, { text: formatFleetMessage(message) });
-      sendJson(response, 200, { delivered: 'chat' });
+      acknowledge({ delivered: 'chat' });
       return;
     }
     // A -p run reads its prompt from the command line; keystrokes into its PTY reach nothing.
@@ -2126,7 +2140,7 @@ function createCommonServer(options = {}) {
     if (!term) return unavailable('agent_not_started');
     if (restarting) {
       deferredMessages.push(message);
-      sendJson(response, 200, { delivered: 'pty', deferred: true });
+      acknowledge({ delivered: 'pty', deferred: true });
       return;
     }
     if (nextTurn) {
@@ -2142,7 +2156,7 @@ function createCommonServer(options = {}) {
         releaseHeldKeys(target);
       }
       if (!submitted) return unavailable('not_submitted');
-      sendJson(response, 200, { delivered: 'pty' });
+      acknowledge({ delivered: 'pty' });
       return;
     }
     await injectTerminalInput(term, formatFleetMessage(message), {
@@ -2150,7 +2164,7 @@ function createCommonServer(options = {}) {
       interruptKeys: driver.interruptKeys,
       wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms))
     });
-    sendJson(response, 200, { delivered: 'pty' });
+    acknowledge({ delivered: 'pty' });
   }
 
   /** Writes the person's keys held while a message was typed, unless another one is typing now. */

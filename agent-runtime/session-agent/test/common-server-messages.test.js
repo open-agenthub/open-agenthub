@@ -466,3 +466,13 @@ test('a priority message during a turn is queued by the CLI: one Enter, no wait 
   assert.deepEqual(answer, { delivered: 'pty' });
   assert.deepEqual(writes, ['\x1b[200~' + EXPECTED_TEXT + '\x1b[201~', '\r']);
 });
+
+test('retrying a direct push after an acknowledgement was lost does not type or interrupt twice', async () => {
+  const harness = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'correct-token' }, {}, delayRecorder());
+  const push = () => requestHttp(harness, 'POST', '/agenthub/messages', messageHeaders, fleetMessage({ interrupt: true }));
+  const first = await push();
+  const writes = [...harness.terminals[0].writes];
+  assert.ok(writes.includes(EXPECTED_TEXT));
+  assert.equal((await push()).body, first.body);
+  assert.deepEqual(harness.terminals[0].writes, writes);
+});

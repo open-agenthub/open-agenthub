@@ -10,6 +10,24 @@ namespace AgentHub.Api.Tests;
 public class SessionMessageStorePostgresTests
 {
     [PostgreSqlFact]
+    public async Task QueueCountsEveryWaitingMessageAndBoundsBodiesByPageAndOwner()
+    {
+        await using var db = await PostgresMessageDatabase.CreateAsync();
+        for (int i = 0; i < 225; i++) await db.Messages.AddAsync(Message($"message-{i:D3}"));
+        for (int i = 201; i < 225; i++) await db.Messages.MarkDeliveredAsync($"message-{i:D3}", MessageDeliveryVia.Injected);
+        var first = await db.Messages.ListWaitingAsync("alice", "target", 0, default);
+        Assert.Equal(201, first.Total);
+        Assert.Equal(200, first.Rows.Count);
+        Assert.All(first.Rows, row => Assert.Null(row.DeliveredAt));
+        var last = await db.Messages.ListWaitingAsync("alice", "target", 200, default);
+        Assert.Equal(201, last.Total);
+        Assert.Equal("message-200", Assert.Single(last.Rows).Id);
+        Assert.Empty((await db.Messages.ListWaitingAsync("other", "target", 0, default)).Rows);
+        Assert.Null(await db.Messages.FindMessageAsync("other", "target", "message-000", default));
+        Assert.NotNull(await db.Messages.FindMessageAsync("alice", "target", "message-000", default));
+    }
+
+    [PostgreSqlFact]
     public async Task TwentySlowPushesLeaveFiveConnectionPoolAvailableToInbox()
     {
         await using var db = await PostgresMessageDatabase.CreateAsync();
