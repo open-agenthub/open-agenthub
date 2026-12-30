@@ -99,7 +99,7 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
   }
   execFileSync('git', ['init', '-q', work])
   const env = { PATH: path.join(H, 'clis/node_modules/.bin') + ':/usr/local/bin:/usr/bin:/bin', HOME: home, TMPDIR: '/tmp', TERM: 'xterm-256color', LANG: 'C.UTF-8',
-    AGENTHUB_PORT: String(agentPort), AGENTHUB_MODE: 'interactive', AGENTHUB_UI_MODE: 'terminal', AGENTHUB_WORKDIR: work, AGENTHUB_WORKSPACE_ROOT: work, AGENTHUB_CALLBACK_TOKEN: 'rig-token',
+    AGENTHUB_PORT: String(agentPort), AGENTHUB_PERMISSION_RETRY_SECONDS: '9', AGENTHUB_MODE: 'interactive', AGENTHUB_UI_MODE: 'terminal', AGENTHUB_WORKDIR: work, AGENTHUB_WORKSPACE_ROOT: work, AGENTHUB_CALLBACK_TOKEN: 'rig-token',
     AGENTHUB_STATE_RESTORED: '0', AGENTHUB_SESSION_ID: 's1', AGENTHUB_SKILLS_SYNC_SECONDS: '0', AGENTHUB_RESUME: '0', AGENTHUB_FILE_ROOT: path.join(work, '.agenthub/files'),
     AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}/internal/sessions/s1`, AGENTHUB_AUTO_APPROVE: session.autoApprove ? '1' : '0',
     AGENTHUB_DRIVER: '/opt/session-agent/claude/driver.js', ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, AGENTHUB_CLAUDE_SESSION_ID: crypto.randomUUID() }
