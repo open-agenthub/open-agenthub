@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  autoDeleteForm, autoDeletePayload, formatRemaining, fromSeconds, isExpiringSoon, toSeconds
+  autoDeleteForm, autoDeletePayload, deletesIn, deletesSoon, deletesWhen, formatRemaining, fromSeconds, toSeconds
 } from './expiry.js'
 
 const T = Date.parse('2026-10-10T12:00:00Z')
@@ -41,7 +41,7 @@ describe('autoDeleteForm / autoDeletePayload', () => {
   })
 })
 
-describe('formatRemaining / isExpiringSoon', () => {
+describe('the deadline', () => {
   const at = ms => new Date(T + ms).toISOString()
 
   it('formats the remaining time in the largest two units', () => {
@@ -56,10 +56,35 @@ describe('formatRemaining / isExpiringSoon', () => {
     expect(formatRemaining('garbage', T)).toBe('')
   })
 
-  it('flags the last hour as soon', () => {
-    expect(isExpiringSoon(at(59 * 60e3), T)).toBe(true)
-    expect(isExpiringSoon(at(-1), T)).toBe(true)
-    expect(isExpiringSoon(at(61 * 60e3), T)).toBe(false)
-    expect(isExpiringSoon(null, T)).toBe(false)
+  const HOUR = 3600e3
+  it.each([
+    ['3 days', 3 * 86400, 18 * HOUR],
+    ['12 hours', 12 * 3600, 3 * HOUR],
+    ['5 minutes', 300, 75e3],
+    // A quarter would be 22 days; a day is early enough.
+    ['90 days', 90 * 86400, 24 * HOUR]
+  ])('is near in the last quarter, and at most a day before: %s', (_, seconds, threshold) => {
+    const session = left => ({ expiresAt: at(left), autoDeleteAfterSeconds: seconds })
+    expect(deletesSoon(session(seconds * 1000), T)).toBe(false)
+    expect(deletesSoon(session(threshold), T)).toBe(false)
+    expect(deletesSoon(session(threshold - 1000), T)).toBe(true)
+    expect(deletesSoon(session(-1000), T)).toBe(true)
+  })
+
+  it('is never near without a deadline', () => {
+    expect(deletesSoon({}, T)).toBe(false)
+    expect(deletesSoon({ expiresAt: null, autoDeleteAfterSeconds: 300 }, T)).toBe(false)
+  })
+
+  it('says what happens, and what it is counted from', () => {
+    const session = (left, seconds, from) => ({ expiresAt: at(left), autoDeleteAfterSeconds: seconds, autoDeleteFrom: from })
+    expect(deletesIn(session(5.9 * HOUR), T)).toBe('Deletes in 5 h')
+    expect(deletesIn(session(20e3), T)).toBe('Deletes in less than 1 min')
+    expect(deletesIn(session(-5e3), T)).toBe('Deletes in a moment')
+    expect(deletesIn({}, T)).toBe('')
+    expect(deletesWhen(session(71.5 * HOUR, 3 * 86400, 'lastActivity'), T)).toBe('Deletes in 2 d 23 h (3 days after the last activity)')
+    expect(deletesWhen(session(HOUR, 86400, 'start'), T)).toBe('Deletes in 1 h (1 day after the start)')
+    expect(deletesWhen(session(60e3, 300, 'lastActivity'), T)).toBe('Deletes in 1 min (5 minutes after the last activity)')
+    expect(deletesWhen({}, T)).toBe('')
   })
 })

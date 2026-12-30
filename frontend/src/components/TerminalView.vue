@@ -1,6 +1,5 @@
 <script setup>
 import { saveTime, useProgressWarnings } from '../lib/progress-warning.js'
-import SessionIcon from './SessionIcon.vue'
 import SessionMark from './SessionMark.vue'
 import NavIcon from './NavIcon.vue'
 import { readingBars } from '../lib/reading-bars.js'
@@ -40,7 +39,8 @@ import { useMessageQueue } from '../lib/message-queue.js'
 import { FLEET_WAITING, sentEntry, stillPending, trackable } from '../lib/pending-messages.js'
 import { workspaceSent } from '../lib/session-drafts.js'
 import { permissionTitle } from '../lib/permissions.js'
-import { formatRemaining, isExpiringSoon } from '../lib/expiry.js'
+import { deletesSoon, deletesWhen } from '../lib/expiry.js'
+import { useClock } from '../lib/clock.js'
 import { preferredUi } from '../lib/ui-preference.js'
 import SecretRequestCard from './SecretRequestCard.vue'
 import DecisionBanner from './DecisionBanner.vue'
@@ -57,6 +57,7 @@ import { busyReason } from '../lib/model-switch.js'
 import { focusableIn, trapKeydown } from '../lib/focus-trap.js'
 
 const progress = useProgressWarnings()
+const now = useClock()
 const props = defineProps({ session: Object, sharedToken: { type: String, default: null }, initialUi: { type: String, default: null },
   // No sidebar shows the session's title (collapsed to its rail), so the session bar does.
   showTitle: { type: Boolean, default: false },
@@ -445,7 +446,7 @@ async function sendMessage() {
       ? 'Delivered to the agent.'
       : result?.deliveredVia === 'next_turn'
         ? 'The agent gets it as soon as its current turn ends.'
-        : 'Waiting in the inbox — the agent reads it on its next agent_inbox call.'
+        : 'Waiting. The agent reads it when it next checks its messages.'
     await refreshMessages()
   } catch (e) {
     sendNote.value = e?.message || 'The message could not be sent.'
@@ -1018,7 +1019,7 @@ function interruptWorkspaceAgent() {
         </article>
       </div>
       <div v-else class="messages-empty" data-messages-empty>
-        No open messages. Fleet peers reach this session with agent_send; priority ones go straight into its prompt.
+        No messages. Other agents can write to this session.
       </div>
     </div>
     <Teleport :to="sheetPlace" :disabled="!phone || !sheetPlace">
@@ -1055,7 +1056,7 @@ function interruptWorkspaceAgent() {
       <div class="terminal-stack" @scroll.capture.passive="onReading">
         <button v-if="barsHidden" type="button" class="show-bars" :aria-label="canCompose || canTask ? 'Write a message' : capabilities.canWrite ? 'Show the controls' : 'Read-only: show the controls'" :class="{ worded: !capabilities.canWrite }" data-show-bars @click="showBars"><NavIcon :name="canCompose || canTask ? 'chat' : 'up'" /><span v-if="!capabilities.canWrite">Read-only</span></button>
         <ConversationTimeline v-if="!isChat" ref="timeline" @find-covered="find()" :key="session.id" :session-id="session.id" :shared-token="sharedToken" :items="transcriptItems" :loading="transcriptBusy" :starting="conversationStarting"
-          :error="transcriptError" :source="conversation?.source" :can-quote="canCompose" :inviting="canTask"
+          :error="transcriptError" :empty-text="session.mode === 'Scheduled' ? 'No conversation yet. It appears here after this routine has run.' : undefined" :source="conversation?.source" :can-quote="canCompose" :inviting="canTask"
           :start-index="conversation?.source === 'native' ? conversation.offset : 0" :has-earlier="conversation?.offset > 0" @load-earlier="loadEarlier" :pending="pendingItems" @retry="loadTranscript" @quote="quoteMessage" @dismiss-pending="dismissPending" @send-pending="sendPendingNow"
           :decided="decidedPermissions" :steps="steps" />
         <WorkspaceStream v-if="isChat" :dictation="!sharedToken ? config.dictationMode : 'off'" :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" @status="statuses.agent = $event" @activity="agentActivity = $event">
@@ -1257,8 +1258,7 @@ function interruptWorkspaceAgent() {
             <button v-if="session.mode === 'Scheduled' && capabilities.canManage" type="button" data-menu-closes data-task-edit
               @click="$emit('edit', session.id)">Edit task</button>
           </SessionTask>
-          <span v-if="session.expiresAt" class="menu-meta expires" :class="{ soon: isExpiringSoon(session.expiresAt) }" data-expires-at
-            :title="`Auto-delete ${session.autoDeleteFrom === 'start' ? 'after start' : 'after last activity'}`"><SessionIcon name="expiry" /> expires in {{ formatRemaining(session.expiresAt) }}</span>
+          <span v-if="session.expiresAt" class="menu-meta expires" :class="{ soon: deletesSoon(session, now) }" data-expires-at>{{ deletesWhen(session, now) }}</span>
           <span v-if="sharedToken" class="menu-meta shared" data-shared-info>Shared session<template v-if="session.accessRole"> · {{ session.accessRole }}</template><template v-if="session.sharedBy"> · shared by {{ session.sharedBy }}</template></span>
           <span v-else-if="session.sharedBy" class="menu-meta shared" data-shared-info>shared by {{ session.sharedBy }}</span>
           <!-- What the toolbar's label said (#712): this conversation is recovered from the terminal,

@@ -50,6 +50,8 @@ public class SessionColumnsPostgresTests
         foreach (var property in typeof(SessionRecord).GetProperties().Where(p => p.CanWrite && !NotRead.Contains(p.Name)))
         {
             var name = Regex.Replace(property.Name, "(?<=[a-z])(?=[A-Z])", "_").ToLowerInvariant().Replace("open_claw", "openclaw");
+            // Kept as leases with an end, one per wait; true while one of them runs.
+            if (property.Name == nameof(SessionRecord.TerminalApprovalPending)) name = "terminal_approvals";
             var column = columns.ContainsKey(name) ? name : Regex.Replace(name, "_json$", "");
             Assert.True(columns.ContainsKey(column), $"No column for {property.Name}: name it here if it is read another way.");
             var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
@@ -78,6 +80,7 @@ public class SessionColumnsPostgresTests
 
         async Task SetAsync(string column, object value, bool json)
         {
+            if (column == "terminal_approvals") (value, json) = (value is true ? "{\"wait\":\"2999-01-01\"}" : "{}", true);
             await using var update = new NpgsqlCommand($"UPDATE sessions SET \"{column}\" = @value{(json ? "::jsonb" : "")} WHERE id = 's'", connection);
             update.Parameters.AddWithValue("value", value);
             await update.ExecuteNonQueryAsync();

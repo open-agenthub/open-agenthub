@@ -3,7 +3,7 @@
 `working.mjs`: does a session survive its own auto-delete time while its agent works, and is it deleted
 after that? The real backend on PostgreSQL, the pinned Claude Code in the real `common/server.js` under
 proot, and a mock model that has it run one command without any output. A second session stays idle. The
-Kubernetes API is a stand-in for an empty namespace.
+Kubernetes API is a stand-in that knows one pod, the working session's.
 
     ../PermissionPromptProof/build.sh <worktree>/agent-runtime $RIG/runtime
     createdb expiry

@@ -76,7 +76,9 @@ this and `last_activity_at` (`SessionActivity`, once in C# and once in SQL, side
 - **An idle agent reports nothing.** Most sessions are idle most of the time, and silence says the same.
 - **Working is what the Workspace shows.** For Claude Code, Codex and OpenCode that is from the prompt to the end of
   the turn, so a tool that runs for hours without a word counts. OpenClaw and Cursor have no turn hooks. For
-  them any output of the last 30 seconds counts, and a long silent tool does not. An unattended run works until it exits.
+  them any output of the last 30 seconds counts. OpenClaw 2026.7.1-2 redraws its "running" line for the whole turn, also
+  while the model is silent, and prints nothing at all when idle. Cursor was not measured, because it needs an
+  account. An unattended run works until it exits.
 - **Waiting for a person is not working.** The countdown starts with the question. An answer
   within the set time starts it again. An approval that Claude Code or Codex requests from the hub is the exception:
   the CLI is in the middle of a tool call, so it counts as working until the request is decided or runs out.
@@ -174,7 +176,15 @@ reason malformed `repos` JSON is.
 ## What the web app shows
 
 A card "Auto-delete" in the New, Edit and Duplicate dialogs: a switch, a number with a unit (hours or
-days) and the basis. The edit dialog also shows the computed "expires in 2 d 3 h". The session header
-and both session lists carry a badge with the remaining time, switching to the warning colour under
-one hour. A deleted session disappears through the list poll that already runs; no extra push was
-needed.
+days) and the basis. The deadline has one wording everywhere, "Deletes in 2 d 23 h (3 days after the last
+activity)": in the row's tooltip, the session's menu, All sessions and the edit dialog.
+
+The sidebar gives it a line, "Deletes in 5 h", only when less than a quarter of the set time and less than
+24 hours are left. It used to stand there always, as an hourglass and a number. Counted from the last
+activity the countdown starts over with every use, so a session in use showed almost its full time for
+good, and nobody knew what the number meant (#913). A fixed limit alone, such as the last hour or the
+last day, was rejected: a day is the whole life of a session set to 12 hours, and an hour is too late for
+one that was meant to stay for three months.
+
+The line follows the clock and the list poll that already runs, so it comes and goes without a reload. A
+deleted session disappears the same way; no extra push was needed.

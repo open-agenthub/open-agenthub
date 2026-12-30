@@ -269,7 +269,7 @@ describe('messaging the agent from the session view', () => {
     await flushPromises()
 
     expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', { body: 'later please', priority: true, interrupt: false })
-    expect(wrapper.get('[data-send-message-note]').text()).toContain('Waiting in the inbox')
+    expect(wrapper.get('[data-send-message-note]').text()).toBe('Waiting. The agent reads it when it next checks its messages.')
   })
 
   it('says a message for the next turn waits for the running one to end', async () => {

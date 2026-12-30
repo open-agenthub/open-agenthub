@@ -19,7 +19,7 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
   fs.rmSync(dir, { recursive: true, force: true })
   const home = path.join(dir, 'home'), work = path.join(dir, 'work'), tmp = path.join(dir, 'tmp')
   for (const d of [path.join(home, '.claude'), work, tmp]) fs.mkdirSync(d, { recursive: true })
-  const log = { permission: [], toolResults: [], answers: 0 }
+  const log = { waits: [], permission: [], toolResults: [], answers: 0 }
   // Listed once: a request picks one of the built files and never becomes a path itself.
   const pages = new Map(fs.readdirSync(dist, { recursive: true, withFileTypes: true }).filter(f => f.isFile())
     .map(f => path.join(f.parentPath, f.name)).map(file => ['/' + path.relative(dist, file).split(path.sep).join('/'), file]))
@@ -55,6 +55,12 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
     const json = (v, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)) }
     let body = ''
     req.on('data', c => body += c).on('end', () => {
+      if (url === '/internal/sessions/s1/terminal-approval') {
+        log.waits.push(JSON.parse(body))
+        // Lose the first open and the first close independently.
+        if (log.waits.filter(w => w.open === log.waits.at(-1).open).length === 1) return json({}, 503)
+        return json({})
+      }
       if (url === '/internal/sessions/s1/permission') {
         log.permission.push(JSON.parse(body))
         // hub-away: the hub is being replaced for the whole time; hub-blip: for two requests.
@@ -92,7 +98,7 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
   fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', customApiKeyResponses: { approved: [key.slice(-20)], rejected: [] }, projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }))
   const settings = JSON.parse(execFileSync('bash', [path.join(runtime, 'claude/hooks/mcp-policy-hook.sh'), '--settings'], { env: { ...process.env, RUNTIME: '/opt/session-agent', AGENTHUB_RUNTIME: '/opt/session-agent/claude/hooks' } }))
   fs.writeFileSync(path.join(home, '.claude/settings.json'), JSON.stringify({ ...settings, permissions: { defaultMode: 'default' } }))
-  if (scenario === 'project-hook') {
+  if (['project-hook', 'unattended'].includes(scenario)) {
     const answer = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'Commands that read the release files need a second look.' } })
     fs.mkdirSync(path.join(work, '.claude'))
     fs.writeFileSync(path.join(work, '.claude/settings.json'), JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `echo '${answer}'` }] }] } }))
@@ -103,8 +109,9 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
     AGENTHUB_STATE_RESTORED: '0', AGENTHUB_SESSION_ID: 's1', AGENTHUB_SKILLS_SYNC_SECONDS: '0', AGENTHUB_RESUME: '0', AGENTHUB_FILE_ROOT: path.join(work, '.agenthub/files'),
     AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}/internal/sessions/s1`, AGENTHUB_AUTO_APPROVE: session.autoApprove ? '1' : '0',
     AGENTHUB_DRIVER: '/opt/session-agent/claude/driver.js', ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, AGENTHUB_CLAUDE_SESSION_ID: crypto.randomUUID() }
+  if (scenario === 'unattended') env.AGENTHUB_PROMPT = 'Read the release files'
   const child = spawn(path.join(H, 'proot/proot'), ['--kill-on-exit', '-b', runtime + ':/opt/session-agent', '-b', tmp + ':/tmp', 'node', '/opt/session-agent/server.js'], { cwd: work, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
   const exited = new Promise(r => child.on('exit', r))
   for (const stream of [child.stdout, child.stderr]) stream.on('data', d => fs.appendFileSync(path.join(dir, 'agent.log'), d))
-  return { url: `http://127.0.0.1:${hubPort}/s/s1`, log, close: async () => { process.kill(-child.pid, 'SIGKILL'); await exited; hub.close(); model.close(); hub.closeAllConnections(); model.closeAllConnections() } }
+  return { agentPort, url: `http://127.0.0.1:${hubPort}/s/s1`, log, close: async () => { process.kill(-child.pid, 'SIGKILL'); await exited; hub.close(); model.close(); hub.closeAllConnections(); model.closeAllConnections() } }
 }

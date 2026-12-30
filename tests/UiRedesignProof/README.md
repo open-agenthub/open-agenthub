@@ -56,6 +56,11 @@ with the design. Generated images and JSON go to the session's Files, never into
 21. `token-conflict.mjs` has another tab store or remove a Git token between the page's last look and its write, in
     Connections and in Credentials. It checks the hub's refusal, the words, that the input stays and that the typed token
     is nowhere else in the page or its storage.
+22. `plain-states.mjs` answers for a hub that is down, refuses or sends a proxy's page, and checks what the page says and
+    where: the notice while lists do not load, a refused New task beside its button, and the empty states. It needs only
+    the frontend, not the rig.
+23. `auto-delete.mjs` watches the sidebar while a session's deadline comes near and moves away again, and reads the deadline
+    in the tooltip, the session's menu, All sessions and Edit session. It needs only the frontend, not the rig.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.

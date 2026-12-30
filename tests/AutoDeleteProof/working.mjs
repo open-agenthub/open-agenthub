@@ -1,7 +1,7 @@
 // A session that deletes itself after a short idle time, with the real backend (sweep, stores, internal API)
 // on PostgreSQL and the pinned Claude Code in the real common/server.js under proot. A mock model has it run
-// one long command without output. A second session stays idle. The Kubernetes API is a stand-in without
-// any object: deleting is what the backend does with its row. Settings: see README.md.
+// one long command without output. A second session stays idle. The Kubernetes API is a stand-in with
+// that one pod: deleting is what the backend does with its row. Settings: see README.md.
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -18,7 +18,14 @@ fs.rmSync(WORK, { recursive: true, force: true })
 const home = path.join(WORK, 'home'), work = path.join(WORK, 'work'), tmp = path.join(WORK, 'tmp'), hubHome = path.join(WORK, 'hub')
 for (const d of [path.join(home, '.claude'), work, tmp, path.join(hubHome, '.kube')]) fs.mkdirSync(d, { recursive: true })
 
+// The working session has a pod until it is deleted; without one the hub starts it again.
+let pod = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'session-works', namespace: 'x', uid: 'u1', resourceVersion: '1', creationTimestamp: new Date().toISOString(), labels: {} }, spec: { containers: [] }, status: { phase: 'Running', podIP: '127.0.0.1' } }
 const kube = await listen(http.createServer((req, res) => {
+  if (pod && /\/pods\/session-works(\?|$)/.test(req.url)) {
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(pod))
+    if (req.method === 'DELETE') pod = null
+    return
+  }
   // Lists and deletes of a whole kind succeed on an empty namespace; a single object is not there.
   const list = /\/namespaces\/[^/]+\/[a-z]+(\?|$)/.test(req.url) && ['GET', 'DELETE'].includes(req.method)
   res.writeHead(list ? 200 : 404, { 'content-type': 'application/json' })
@@ -57,21 +64,21 @@ say('backend up')
 
 // Written directly, because the API refuses less than 5 minutes.
 for (const id of ['works', 'idle'])
-  sql(`INSERT INTO sessions (id, owner, title, mode, agent_session_id, agent, status, callback_token, auto_delete_after_seconds, auto_delete_from, last_activity_at, created_at, updated_at)
-       VALUES ('${id}', 'dev', '${id}', 'Interactive', '${crypto.randomUUID()}', 'Claude', 'Paused', 'token-${id}', ${AFTER}, 'lastActivity', now(), now(), now())`)
+  sql(`INSERT INTO sessions (id, owner, title, mode, agent_session_id, agent, status, callback_token, auto_approve, auto_delete_after_seconds, auto_delete_from, last_activity_at, created_at, updated_at)
+       VALUES ('${id}', 'dev', '${id}', 'Interactive', '${crypto.randomUUID()}', 'Claude', 'Paused', 'token-${id}', true, ${AFTER}, 'lastActivity', now(), now(), now())`)
 
 const key = 'sk-ant-api03-' + 'x'.repeat(80)
 fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', customApiKeyResponses: { approved: [key.slice(-20)], rejected: [] }, projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }))
 const settings = JSON.parse(execFileSync('bash', [path.join(RUNTIME, 'claude/hooks/mcp-policy-hook.sh'), '--settings'], { env: { ...process.env, RUNTIME: '/opt/session-agent', AGENTHUB_RUNTIME: '/opt/session-agent/claude/hooks' } }))
 fs.writeFileSync(path.join(home, '.claude/settings.json'), JSON.stringify({ ...settings, permissions: { defaultMode: 'default', allow: ['Bash'] } }))
 execFileSync('git', ['init', '-q', work])
-const pod = spawn(PROOT, ['--kill-on-exit', '-b', RUNTIME + ':/opt/session-agent', '-b', tmp + ':/tmp', 'node', '/opt/session-agent/server.js'], { cwd: work, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: {
+const agent = spawn(PROOT, ['--kill-on-exit', '-b', RUNTIME + ':/opt/session-agent', '-b', tmp + ':/tmp', 'node', '/opt/session-agent/server.js'], { cwd: work, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: {
   PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home, TMPDIR: '/tmp', TERM: 'xterm-256color', LANG: 'C.UTF-8', AGENTHUB_PORT: String(agentPort), AGENTHUB_MODE: 'interactive', AGENTHUB_UI_MODE: 'terminal',
   AGENTHUB_WORKDIR: work, AGENTHUB_WORKSPACE_ROOT: work, AGENTHUB_CALLBACK_TOKEN: 'token-works', AGENTHUB_STATE_RESTORED: '0', AGENTHUB_SESSION_ID: 'works', AGENTHUB_SKILLS_SYNC_SECONDS: '0', AGENTHUB_RESUME: '0',
   AGENTHUB_FILE_ROOT: path.join(work, '.agenthub/files'), AGENTHUB_CALLBACK_URL: `${hub}/internal/sessions/works`, AGENTHUB_AUTO_APPROVE: '1', AGENTHUB_DRIVER: '/opt/session-agent/claude/driver.js',
   AGENTHUB_PROMPT: 'Wait for the build', ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: `http://127.0.0.1:${model}`, AGENTHUB_CLAUDE_SESSION_ID: crypto.randomUUID() } })
-children.push(pod)
-for (const s of [pod.stdout, pod.stderr]) s.on('data', d => fs.appendFileSync(path.join(WORK, 'agent.log'), d))
+children.push(agent)
+for (const s of [agent.stdout, agent.stderr]) s.on('data', d => fs.appendFileSync(path.join(WORK, 'agent.log'), d))
 say(`agent started; both sessions delete themselves after ${AFTER} s, the command takes ${COMMAND} s`)
 
 const alive = () => new Set(sql('SELECT id FROM sessions').split('\n').filter(Boolean)), gone = {}

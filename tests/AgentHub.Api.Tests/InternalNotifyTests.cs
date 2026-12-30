@@ -19,6 +19,16 @@ namespace AgentHub.Api.Tests;
 /// </summary>
 public class InternalNotifyTests
 {
+    [Fact]
+    public async Task TerminalApprovalRequiresTheSessionCallbackTokenAndAWaitId()
+    {
+        var world = new NotifyWorld(AgentKind.Claude);
+        var body = new InternalController.TerminalApprovalBody(Guid.NewGuid(), true);
+        Assert.IsType<UnauthorizedResult>(await world.Controller("wrong").TerminalApproval("s1", body, default));
+        Assert.IsType<BadRequestResult>(await world.Controller().TerminalApproval("s1", new(Guid.Empty, true), default));
+        Assert.IsType<NoContentResult>(await world.Controller().TerminalApproval("s1", body, default));
+    }
+
     [Theory]
     [InlineData("token-s1", true)]
     [InlineData("wrong", false)]

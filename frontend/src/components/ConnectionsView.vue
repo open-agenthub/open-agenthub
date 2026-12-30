@@ -132,8 +132,7 @@ async function addServer(event) {
     // The token is stored from here on; a failed refresh must not read as a failed save.
     await readStatus()
   } catch (e) {
-    // api.js puts the status code in front of the hub's own sentence.
-    serverError.value = String(e?.message || '').replace(/^\d{3}\s*/, '') || 'The token could not be stored.'
+    serverError.value = e?.message || 'The token could not be stored.'
   } finally {
     busy.value = false
     await focusField(form, field)

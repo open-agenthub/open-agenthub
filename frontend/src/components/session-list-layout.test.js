@@ -24,13 +24,13 @@ function render() {
 }
 
 describe('session list row layout', () => {
-  it('reserves desktop disclosure space on the selected row while idle rows keep full width', () => {
+  it('keeps the full width on every row, the selected one too, until its controls show', () => {
     const wrapper = render()
     const rows = wrapper.findAll('li')
     expect(rows).toHaveLength(2)
     for (const row of rows) {
       const actions = getComputedStyle(row.get('.acts').element)
-      expect(actions.position).toBe(row.classes('active') ? 'static' : 'absolute')
+      expect(actions.position).toBe('absolute')
       expect(getComputedStyle(row.get('.touch').element).display).toBe('none')
       expect(row.get('.more button').attributes('aria-label')).toContain('More session actions')
       expect(getComputedStyle(row.element).position).toBe('relative')
@@ -91,6 +91,7 @@ describe('session list row layout', () => {
     expect(getComputedStyle(selected.get('.touch').element).display).toBe('flex')
     expect(actions.flexWrap).toBe('wrap')
     expect(actions.opacity).toBe('1')
+    expect(actions.position).toBe('static')
     expect(getComputedStyle(selected.element).flexWrap).toBe('wrap')
     expect(getComputedStyle(other.get('.acts').element).display).toBe('none')
     expect(getComputedStyle(selected.get('.act').element).width).toBe('44px')

@@ -18,17 +18,19 @@ function finish(proceed) {
   answer(proceed)
   answer = null
 }
+// Without an action there is nothing to decide: the pause failed, and `detail` says why.
+// Convert is offered only for a run that has ended, so there is nothing to keep running.
 defineExpose({ ask })
 </script>
 
 <template>
   <dialog ref="dialog" aria-labelledby="progress-title" aria-describedby="progress-detail"
     @cancel.prevent="finish(false)" @keydown="trapKeydown($event, dialog, () => finish(false))" @pointerdown.stop>
-    <h3 id="progress-title">Recent progress may not be saved</h3>
+    <h3 id="progress-title">{{ action ? 'Recent progress may not be saved' : 'The session was not paused' }}</h3>
     <p v-if="reason" id="progress-detail">{{ reason }}</p>
-    <p v-else id="progress-detail">The privacy check found sign-in data or could not finish. If the session restarts, you may lose work since the last save. Cancel to wait for the warning to clear.</p>
+    <p v-else id="progress-detail">The latest work is not saved yet: the check before saving found sign-in data or did not finish. Wait a moment and try again. If you go on now, you may lose the work since the last save.</p>
     <div class="actions">
-      <button autofocus @click="finish(false)">{{ reason ? 'Keep running' : 'Cancel' }}</button>
+      <button autofocus @click="finish(false)">{{ !action ? 'Close' : action === 'Convert' ? 'Not now' : 'Keep running' }}</button>
       <button v-if="action" class="primary" @click="finish(true)">{{ action }} anyway</button>
     </div>
   </dialog>

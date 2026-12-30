@@ -60,8 +60,7 @@ export function attachmentFingerprint(file) {
 
 function errorCode(error) {
   if (typeof error?.code === 'string') return error.code
-  const match = String(error?.message || '').match(/"code"\s*:\s*"([a-z_]+)"/)
-  return match?.[1] || 'upload_failed'
+  return typeof error?.body?.code === 'string' ? error.body.code : 'upload_failed'
 }
 
 export function attachmentErrorMessage(error) {

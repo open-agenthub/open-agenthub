@@ -61,6 +61,12 @@ describe('code', () => {
     expect(replacedToken(status, 'labelled.example.com')).toBeNull()
     expect(replacedToken(null, 'git.example.com')).toBeNull()
   })
+  it('compares labels as the hub does', () => {
+    const stored = label => ({ gitPats: [{ id: '1', host: 'git.example.com', label }] })
+    const same = (one, other) => [[one, other], [other, one]].map(([a, b]) => !!replacedToken(stored(a), 'git.example.com', b))
+    for (const [one, other] of [['Work', 'wORK'], ['Σ', 'ς'], ['σ', 'ς'], ['Büro', 'BÜRO']]) expect(same(one, other), `${one} ${other}`).toEqual([true, true])
+    for (const [one, other] of [['ß', 'ss'], ['ß', 'SS'], ['ı', 'i'], ['ſ', 's'], ['work', 'work2']]) expect(same(one, other), `${one} ${other}`).toEqual([false, false])
+  })
 })
 
 describe('tools', () => {

@@ -310,7 +310,7 @@ async function save() {
     <div ref="formBox" :class="embedded ? 'embed-inner' : 'modal'">
       <h3 class="form-title">Edit session</h3>
       <h4 class="general">General</h4>
-      <p class="note" v-if="scheduled">Delete and recreate the session to change its agent, billing, policy, or runtime settings.</p>
+      <p class="note" v-if="scheduled">Agent, billing, tool rules and runtime settings cannot be changed here. Duplicate the routine and change them in the copy.</p>
 
       <div v-if="scheduled" class="card sect">
         <RoutineFields v-model:schedule="f.schedule" v-model:time-zone="f.timeZone" :saved="session" />
@@ -357,7 +357,7 @@ async function save() {
           </p>
         </div>
       </div>
-      <AutoDeleteCard v-model="autoDelete" :scheduled="scheduled" :expires-at="session.expiresAt || null" />
+      <AutoDeleteCard v-model="autoDelete" :scheduled="scheduled" :session="session" />
       <template v-if="!scheduled">
         <AgentDecisionCard v-model:agent="f.agent" v-model:auth-mode="f.authMode"
           v-model:open-claw-api-key-source="f.openClawApiKeySource" v-model:credential-id="f.credentialId"

@@ -104,7 +104,7 @@ describe('Another Git server', () => {
     expect(wrapper.get('[type="submit"]').text()).toBe('Replace token')
   })
   it('keeps what was typed when the hub refuses it', async () => {
-    mocks.api.addGitPat.mockRejectedValue(new Error('400 A token needs the host it belongs to'))
+    mocks.api.addGitPat.mockRejectedValue(new Error('A token needs the host it belongs to'))
     const wrapper = await open()
     await fill(wrapper, 'https://git.example.com/x', 'secret')
     expect(wrapper.get('[data-server-error]').text()).toBe('A token needs the host it belongs to')

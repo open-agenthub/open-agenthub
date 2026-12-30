@@ -499,7 +499,7 @@ describe('session bar at the bottom (#648) and the terminal without a composer (
       expiresAt: new Date(Date.now() + 3600_000).toISOString(), sharedBy: 'bob', accessRole: 'Collaborator' }) })
     await flushPromises()
     const info = wrapper.get('[data-session-menu-panel] [data-session-info]').text()
-    for (const part of ['Coder', 'Interactive', 'Claude / Subscription', 'billing', '0 6 * * *', 'expires in', 'shared by bob'])
+    for (const part of ['Coder', 'Interactive', 'Claude / Subscription', 'billing', '0 6 * * *', 'Deletes in', 'shared by bob'])
       expect(info, part).toContain(part)
   })
 

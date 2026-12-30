@@ -138,7 +138,7 @@ describe('error mapping', () => {
     const err = await api.listSessionShares('s1').catch(e => e)
     expect(err.status).toBe(402)
     expect(err.code).toBe('license_required')
-    expect(err.message).toBe('402 {"error":"An active enterprise license is required."}')
+    expect(err.message).toBe('An active enterprise license is required.')
   })
 
   it('keeps a code the body sends and ignores bodies that are not JSON', async () => {
@@ -169,6 +169,51 @@ describe('error mapping', () => {
     const err = await api.setSignalPrefs({}).catch(e => e)
     expect(err.status).toBe(402)
     expect(err.code).toBe('license_required')
+  })
+})
+
+describe('what a failure says', () => {
+  const answer = (status, body) => { globalThis.fetch = vi.fn().mockResolvedValue({ ok: false, status, text: async () => body, json: vi.fn() }) }
+
+  it('says the hub\'s own sentence, and keeps status and body for the callers', async () => {
+    answer(400, '{"error":"The project no longer exists.","code":"gone"}')
+    const err = await api.createSession({}).catch(e => e)
+    expect(err.message).toBe('The project no longer exists.')
+    expect([err.status, err.body.code, err.code]).toEqual([400, 'gone', undefined])
+  })
+
+  it('keeps everything a refused save sends', async () => {
+    answer(409, '{"error":"Not saved.","code":"save_confirmation_required","version":"v1","saved":"2026-12-30T10:00:00Z","legacy":true,"reason":"No answer."}')
+    const err = await api.pauseSession('s1').catch(e => e)
+    expect(err).toMatchObject({ message: 'Not saved.', status: 409, code: 'save_confirmation_required', version: 'v1', saved: '2026-12-30T10:00:00Z', legacy: true, reason: 'No answer.' })
+  })
+
+  it('says that nobody answered, and leaves such an error without a status', async () => {
+    globalThis.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+    const err = await api.listProjects().catch(e => e)
+    expect(err.message).toBe('The server cannot be reached. Check your connection and try again.')
+    expect([err.name, err.status]).toEqual(['TypeError', undefined])
+  })
+
+  it('stops the lists that are given up', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => [] }))
+    vi.stubGlobal('fetch', fetch)
+    const { signal } = new AbortController()
+    for (const call of ['listSessions', 'listSessionOrder', 'listProjects', 'needsYou']) await api[call](signal)
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/sessions', '/api/sessions/shared', '/api/session-organization/order', '/api/projects', '/api/needs-you'])
+    expect(fetch.mock.calls.every(([, init]) => init.signal === signal)).toBe(true)
+  })
+
+  it('marks an ended sign-in with its status', async () => {
+    answer(401, '')
+    expect(await api.listProjects().catch(e => e)).toMatchObject({ status: 401, message: 'Your sign-in has expired. Sign in again.' })
+  })
+
+  it('treats a file and an upload the same way', async () => {
+    answer(413, '<html><body>nginx</body></html>')
+    expect((await getSessionFileContent('s1', 'f').catch(e => e)).message).toBe('This is too large for the server (HTTP 413).')
+    answer(413, '{"code":"attachment_bytes_exceeded"}')
+    expect((await api.uploadSessionFile({ kind: 'presigned', url: '/u' }, 'x').catch(e => e)).body.code).toBe('attachment_bytes_exceeded')
   })
 })
 
