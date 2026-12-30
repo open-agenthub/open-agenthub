@@ -44,12 +44,14 @@ async function create(page, action) {
   const stored = await (await page.request.get(`${UI}/api/sessions/${id}`, { headers })).json()
   return { stored, remove: () => page.request.delete(`${UI}/api/sessions/${id}`, { headers }) }
 }
+const unfold = async page => { if (await page.locator('[data-advanced]').getAttribute('aria-expanded') !== 'true') await page.click('[data-advanced]') }
 await Promise.all([
   (async () => {
     const page = await open(1440, 'light')
     await page.screenshot({ path: `${OUT}/new-1440-light.png`, fullPage: true })
     await page.fill('.new-task textarea', 'Compare kettle prices at example.com. Keep it short.')
     await page.uncheck('[data-rule="spend"]')
+    await unfold(page)
     // To Connections and back: a second tab, still signed in, and the draft is where it was.
     const [tab] = await Promise.all([page.context().waitForEvent('page'), page.click('[data-open-connections]')])
     await tab.waitForSelector('[data-connections]')
@@ -110,7 +112,7 @@ await Promise.all([
     await page.locator('[data-new-repositories] .result input').first().check()
     await page.locator('[data-example-repository]').waitFor({ state: 'detached' })
     assert.match(await page.innerText('[data-git-access]'), /git\.example\.com, code\.example\.com/)
-    await page.locator('[data-new-development]').evaluate(e => e.scrollIntoView())
+    await page.locator('[data-developer]').evaluate(e => e.scrollIntoView())
     assert.equal(await page.evaluate(() => document.scrollingElement.scrollWidth - innerWidth), 0)
     const min = width === 390 ? 44 : 24
     assert.deepEqual(await small(page, min), [], `connected ${width}`)
@@ -121,10 +123,9 @@ await Promise.all([
     await page.locator('.result', { hasText: 'other/account' }).waitFor()
     assert.equal(await page.locator('.result').count(), 1)
     await page.getByRole('button', { name: 'Remove shop/prices' }).waitFor()
-    // Root is ticked far from the closed More options, where Auto approve is on by default.
-    if (await page.locator('[data-advanced]').getAttribute('aria-expanded') !== 'true') await page.click('[data-advanced]')
+    await unfold(page)
+    await page.click('[data-new-more] > summary')
     await page.check('[data-root]')
-    assert.equal(await page.locator('[data-new-more]').evaluate(e => e.open), false)
     const seen = await page.locator('[data-root-warning]').evaluate(e => { const b = e.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight })
     assert.ok(seen, `${width}: the root warning is in view`)
     await page.screenshot({ path: `${OUT}/root-${width}-${theme}.png` })

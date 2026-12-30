@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { phaseColor, canPause, tabLabel, PHASE_COLORS, sessionStatus, statusStyle, dayLabel, sessionLine, sessionMark } from './status.js'
+import { modeLabel, phaseColor, canPause, tabLabel, PHASE_COLORS, sessionStatus, statusStyle, dayLabel, sessionLine, sessionMark } from './status.js'
 
 describe('phaseColor', () => {
   it('maps known phases', () => {
@@ -91,6 +91,9 @@ describe('interruption status (#621)', () => {
 })
 
 describe('sidebar mark and line (#783)', () => {
+  it('names a mode in the words of New task (#872)', () => {
+    expect(['Interactive', 'Autonomous', 'Scheduled', undefined].map(modeLabel)).toEqual(['Interactive', 'On its own', 'Routine', ''])
+  })
   const now = new Date(2026, 5, 10, 12, 0)
   it('says what the hub knows and never more', () => {
     expect(sessionLine({ phase: 'Running', questionOpen: true }, now)).toBe('Waiting for your answer')
@@ -98,7 +101,7 @@ describe('sidebar mark and line (#783)', () => {
     expect(sessionLine({ phase: 'Running', questionPending: true, accessRole: 'Viewer' }, now)).toBe('Waiting for an answer')
     expect(sessionLine({ phase: 'Running', questionPending: true }, now, true)).toBe('Waiting for your answer')
     expect(sessionLine({ phase: 'Running' }, now)).toBe('Running')
-    expect(sessionLine({ phase: 'Running', agent: 'Claude' }, now)).toBe('Running · Claude')
+    expect(sessionLine({ phase: 'Running', agent: 'Claude' }, now)).toBe('Running')
     expect(sessionLine({ phase: 'Paused', agent: 'Claude' }, now)).toBe('Paused')
     expect(sessionLine({ phase: 'Pending' }, now)).toBe('Starting')
     expect(sessionLine({ phase: 'Scheduled' }, now)).toBe('No upcoming run')

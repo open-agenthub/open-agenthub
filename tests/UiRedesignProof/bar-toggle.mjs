@@ -65,7 +65,7 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [320, 'light'], [32
   await press('files')
   if (phone) { await page.locator('[data-phone-head] button').tap(); await page.waitForSelector('#app-sidebar[role="dialog"]'); await page.waitForTimeout(400) }
   const row = page.locator(`[data-session-row="${ID}"]`)
-  check(await row.locator('[data-session-line]').textContent() === 'Running · Claude', `${tag}: the list says "${await row.locator('[data-session-line]').textContent()}"`)
+  check(await row.locator('.meta').textContent() === 'Running · Interactive · Claude', `${tag}: the list says "${await row.locator('.meta').textContent()}"`)
   const dot = await row.locator('[data-session-mark="work"]').evaluate(e => { const c = getComputedStyle(e); return { color: c.backgroundColor, radius: c.borderRadius, w: e.getBoundingClientRect().width, h: e.getBoundingClientRect().height } })
   const [r, g, b] = dot.color.match(/\d+/g).map(Number)
   check(g > r && g > b && dot.radius === '50%' && dot.w >= 10 && Math.abs(dot.w - dot.h) < 0.1, `${tag}: a round green mark ${JSON.stringify(dot)}`)

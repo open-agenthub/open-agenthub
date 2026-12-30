@@ -5,7 +5,11 @@ import { GLOSSARY } from '../lib/onboarding.js'
 // A product word with its one-sentence meaning (#700). A toggletip rather than a title tooltip:
 // a title shows neither on touch nor reliably on keyboard focus, and the people the guide is for
 // meet these words for the first time on a phone as often as on a desktop.
-const props = defineProps({ term: { type: String, required: true } })
+const props = defineProps({
+  term: { type: String, required: true },
+  // A "?" beside a field instead of a word in a sentence (#857).
+  icon: { type: Boolean, default: false }
+})
 const entry = computed(() => GLOSSARY[props.term])
 const id = `glossary-${props.term}-${Math.random().toString(36).slice(2, 8)}`
 const open = ref(false)
@@ -72,10 +76,10 @@ onBeforeUnmount(hide)
 </script>
 <template>
   <span ref="root" class="term" :data-glossary="term" @pointerenter="enter" @pointerleave="leave" @focusout="onFocusOut">
-    <button type="button" class="term-btn" :aria-expanded="open ? 'true' : 'false'" :aria-controls="id" @click="toggle"><slot /></button>
+    <button type="button" class="term-btn" :class="{ icon }" :aria-label="icon ? `What is a ${entry.term.toLowerCase()}?` : null" :aria-expanded="open ? 'true' : 'false'" :aria-controls="id" @click="toggle"><span v-if="icon" class="mark" aria-hidden="true">?</span><slot v-else /></button>
     <span :id="id" class="term-live" role="status">
       <span v-if="open" ref="pop" class="term-pop" :class="{ above }" :style="{ transform: `translateX(${shift}px)` }" data-glossary-pop>
-        <strong>{{ entry.term }}</strong> {{ entry.text }}
+        <strong v-if="!icon">{{ entry.term }}</strong> {{ entry.text }}
       </span>
     </span>
   </span>
@@ -91,6 +95,10 @@ onBeforeUnmount(hide)
    below, and a fill there covers their text. The underline turning solid is the hover cue. */
 .term-btn:hover, .term-btn[aria-expanded="true"] { background: none; color: inherit; text-decoration-style: solid; }
 .term-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The drawn circle is small beside the label; the button around it is what the finger hits. */
+.term-btn.icon { display: inline-grid; place-items: center; width: 24px; height: 24px; margin: 0; padding: 0; text-decoration: none; }
+.mark { display: grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--muted-3); border-radius: 50%; color: var(--muted); font: 700 12px/1 var(--ui); }
+.icon:hover .mark, .icon[aria-expanded="true"] .mark { border-color: var(--accent); color: var(--accent); }
 /* No gap below the word: the pointer must be able to move onto the card without leaving the term,
    or the card would close on the way (WCAG 1.4.13, hoverable). */
 .term-pop { position: absolute; left: 0; top: 100%; z-index: 5; display: block; width: max-content; max-width: min(300px, calc(100vw - 32px));
@@ -102,5 +110,6 @@ onBeforeUnmount(hide)
 /* Touch targets on a phone are 44 px (#654); inline padding keeps the sentence's line height. */
 @media (max-width: 760px) {
   .term-btn { padding: 13px 4px; margin: -13px -4px; }
+  .term-btn.icon { width: 44px; height: 44px; margin: -10px; padding: 0; }
 }
 </style>

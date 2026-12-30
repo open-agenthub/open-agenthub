@@ -49,6 +49,17 @@ describe('getting-started guide in the app', () => {
     wrapper.unmount()
   })
 
+  it('is stored as shown when it opens by itself, so Home stays Home afterwards', async () => {
+    mocks.api.saveOnboarding.mockImplementation(async state => { mocks.api.getOnboarding.mockResolvedValue(state) })
+    let wrapper = await app()
+    expect(mocks.api.saveOnboarding).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+    wrapper = await app()
+    expect(wrapper.find('[data-guide-stub]').exists()).toBe(false)
+    expect(wrapper.find('[data-home-stub]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('stays closed for a user who owns sessions, or who saw it before', async () => {
     mocks.api.listSessions.mockResolvedValue([{ id: 's1', title: 'Existing', phase: 'Running' }])
     let wrapper = await app()

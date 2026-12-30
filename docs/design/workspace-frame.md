@@ -420,9 +420,6 @@ of them at a time.
   Uploads and the browser connection survive a switch from one pane to another.
 - **A browser the agent starts opens only over the plain chat**, never in place of a pane the person
   is looking at.
-- **"Ask for a pull request" is a message**, visible in the conversation. No API opens one, so the
-  button does not claim to. It needs a live session, a repository and write access. Streaming (chat
-  mode) sessions do not have it yet.
 - **The browser pane's bar claims no lock**: "You and the agent share this browser", with *Stop the
   agent* while a turn runs.
 - **Auto approve** sits in the composer, which stays beside the terminal. On a phone the terminal

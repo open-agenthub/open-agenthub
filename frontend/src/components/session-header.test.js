@@ -581,33 +581,6 @@ describe('session bar at the bottom (#648) and the terminal without a composer (
   })
 })
 
-describe('asking for a pull request (#783)', () => {
-  let wrapper
-  const submitMessage = vi.fn()
-  const Pane = { props: ['kind'], setup(_, { emit, expose }) { expose({ submitMessage }); emit('status', 'connected'); return () => null } }
-  const repo = { repos: [{ url: 'https://example.com/acme/billing.git' }] }
-  const mountWith = async (extra, props = {}) => {
-    wrapper = mount(TerminalView, { props: { session: session(extra), ...props }, global: { stubs: { TerminalPane: Pane, ShareSessionDialog: true } } })
-    await flushPromises()
-    return wrapper.find('[data-ask-pull-request]')
-  }
-  beforeEach(() => { vi.clearAllMocks(); mocks.api.listProviderAccounts.mockResolvedValue({}); submitMessage.mockResolvedValue() })
-  afterEach(() => wrapper?.unmount())
-  it('sends the agent a message the person sees', async () => {
-    await (await mountWith(repo)).trigger('click')
-    await flushPromises()
-    expect(submitMessage).toHaveBeenCalledTimes(1)
-    expect(submitMessage.mock.calls[0][0]).toBe('Please open a pull request for the changes in this session.')
-  })
-  it('is offered only for a live session with a repository and write access', async () => {
-    for (const [extra, props] of [[{}], [{ ...repo, accessRole: 'Viewer' }], [{ ...repo, phase: 'Paused' }], [{ ...repo, uiMode: 'chat' }], [repo, { sharedToken: 'tok' }]]) {
-      expect((await mountWith(extra, props)).exists(), JSON.stringify(extra)).toBe(false)
-      wrapper.unmount()
-    }
-    expect((await mountWith({ ...repo, accessRole: 'Collaborator' })).exists()).toBe(true)
-  })
-})
-
 describe('one-click panes and popover focus in the bottom bar (#648)', () => {
   let wrapper
   beforeEach(() => { vi.clearAllMocks(); mocks.api.listProviderAccounts.mockResolvedValue({}) })
