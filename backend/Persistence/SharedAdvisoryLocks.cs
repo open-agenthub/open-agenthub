@@ -258,7 +258,8 @@ internal sealed class SharedAdvisoryLocks(string connectionString, int keySpace,
         foreach (var entry in held.Where(e => !back.Contains(e.Id)))
         {
             entry.Lost = true;
-            log.LogWarning("Lost the lock of session {Session}: another instance took it while the database connection was down", entry.Id);
+            log.LogWarning("Lost the lock of session {Session}: another instance took it while the database connection was down",
+                Auth.ApiKeyFailureLimiter.LogSafe(entry.Id));
         }
         log.LogWarning("The session lock connection was replaced; {Back} of {Held} locks taken back", back.Count, held.Length);
     }
@@ -300,7 +301,8 @@ internal sealed class SharedAdvisoryLocks(string connectionString, int keySpace,
                 }
                 failing = false;
             }
-            catch (Exception e) when (IsFailure(e))
+            // Everything: nobody would start the watch again.
+            catch (Exception e)
             {
                 if (!failing) log.LogWarning("The session lock connection is down ({Type}); trying again until it is back", e.GetType().Name);
                 failing = true;
