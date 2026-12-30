@@ -14,8 +14,7 @@ const stopped = computed(() => isSessionStopped(props.session) || props.session.
 const interruption = computed(() => interruptionText(props.session))
 const title = computed(() => props.session.interruption?.state === 'restarting' ? 'Restarting after an interruption'
   : props.session.interruption?.state === 'gaveUp' ? 'Paused after an interruption'
-  : props.session.failureReason ? 'Session could not start' :
-  ({ Paused: 'Session is paused', Succeeded: 'Session has finished', Failed: 'Session has failed',
+  : ({ Paused: 'Session is paused', Succeeded: 'Session has finished', Failed: 'Session has failed',
     Scheduled: 'Session is waiting for its schedule' }[props.session.phase] || 'Session is stopped'))
 const canResume = computed(() => !props.sharedToken && sessionCapabilities(props.session).canManage && props.session.canResume)
 </script>
@@ -26,7 +25,7 @@ const canResume = computed(() => !props.sharedToken && sessionCapabilities(props
       <strong>{{ title }}</strong>
       <span v-if="interruption" data-session-interruption>{{ interruption }}</span>
       <span v-if="session.failureReason && !session.interruption" class="failure-summary">{{ session.failureReason.split('\n')[0] }}</span>
-      <button v-if="session.failureReason && !session.interruption" type="button" class="link" data-stopped-failure-details @click="$emit('failure-details')">View startup failure details</button>
+      <button v-if="session.failureReason && !session.interruption" type="button" class="link" data-stopped-failure-details @click="$emit('failure-details')">View failure details</button>
       <span v-if="session.mode === 'Scheduled' && session.nextRunAt" data-scheduled-next-run>Next planned run · {{ formatNextRun(session.nextRunAt, session.timeZone) }}. A previous job may delay it.</span>
       <!-- Before the first run there is no conversation that would show it (#724). Only the owner's
            session record carries the task; a share does not, so recipients see no more than before. -->

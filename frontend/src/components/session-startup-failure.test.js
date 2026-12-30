@@ -31,9 +31,17 @@ afterEach(() => vi.unstubAllGlobals())
 
 it.each([SessionList, SessionsView])('keeps only a short marker in session lists', component => {
   const wrapper = mount(component, { props: { sessions: [session], projects: [] } })
-  expect(wrapper.get('[data-session-failure-marker]').text()).toMatch(/^Cannot start/)
+  expect(wrapper.text()).toContain('Failed')
+  expect(wrapper.get('[data-session-failure-marker]').text()).toMatch(/open for details$/)
+  expect(wrapper.text()).not.toContain('Cannot start')
   expect(wrapper.text()).not.toContain('does not exist')
   expect(wrapper.find('[data-session-failure]').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it.each([SessionList, SessionsView])('does not call a session failed whose pod still tries to start', component => {
+  const wrapper = mount(component, { props: { sessions: [{ ...session, phase: 'Pending', failureReason: 'The image cannot be pulled.' }], projects: [] } })
+  expect(wrapper.get('[data-session-failure-marker]').text()).toMatch(/^Cannot start/)
   wrapper.unmount()
 })
 
@@ -52,6 +60,7 @@ it('shows the full startup failure as escaped, line-preserving text in the probl
   expect(text.element.textContent).toBe(failureReason)
   expect(wrapper.find('repo').exists()).toBe(false)
   expect(problems.get('[data-session-menu-panel]').isVisible()).toBe(false)
+  expect(problems.get('[data-startup-failure-problem] strong').text()).toBe('Session has failed')
   await wrapper.get('[data-stopped-failure-details]').trigger('click')
   await flushPromises()
   expect(problems.get('[data-session-menu-panel]').isVisible()).toBe(true)
