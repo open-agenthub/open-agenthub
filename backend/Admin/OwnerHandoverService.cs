@@ -18,7 +18,7 @@ public sealed record HandoverPreview(
     HandoverStorage Storage, long ScheduledSessions, IReadOnlyList<string> LiveSessions, string? Token);
 
 /// <summary>The outcome of an apply. <see cref="CleanupPending"/>: the data is the target's, but removing
-/// the source's copies or rebuilding a schedule failed; the next preview or apply finishes it.</summary>
+/// the source's copies or rebuilding a schedule failed; it is finished regularly and by the next preview or apply.</summary>
 public sealed record HandoverResult(HandoverAuditEntry Audit, bool CleanupPending);
 
 /// <summary>A request the handover refuses, with the HTTP status the controller answers.</summary>
@@ -43,7 +43,8 @@ public sealed class HandoverRefusedException(int status, string code, string mes
 public sealed class OwnerHandoverService(
     OwnerHandoverStore store, ISingleUserOwnerStore singleUserOwners, UserDirectory users,
     IArtifactStore artifacts, IDataProtectionProvider protection, Auth.HubAuthOptions? hubAuth,
-    ILogger<OwnerHandoverService> log, IOwnerHandoverRuntime? runtime = null)
+    ILogger<OwnerHandoverService> log, IOwnerHandoverRuntime? runtime = null,
+    Services.ISessionExpiryLock? locks = null)
 {
     public static readonly TimeSpan TokenLifetime = TimeSpan.FromMinutes(15);
     private sealed record Plan(string From, string To, bool Credentials, Dictionary<string, long> Moves, DateTime CreatedAt);
@@ -110,8 +111,19 @@ public sealed class OwnerHandoverService(
             await CopyObjectsAsync(from, to, inventory.Sessions, ct);
             // Checked again right before the switch: a session resumed during the copy would keep
             // writing to the prefix the cleanup removes.
+            var observed = await store.ObserveAsync(from, ct);
             await RefuseLiveAsync(from, ct);
-            entry = await store.ApplyAsync(admin, from, to, plan.Credentials, plan.Moves, ct);
+            entry = await store.ApplyAsync(admin, from, to, plan.Credentials, plan.Moves, ct, observed);
+        }
+        catch (HandoverBusyException e)
+        {
+            await RestoreSchedulesAsync(scheduled);
+            throw new HandoverRefusedException(409, "sessions_busy", e.Message, e.Sessions.Select(s => s.Id).ToList());
+        }
+        catch (Npgsql.PostgresException e) when (e.SqlState == Npgsql.PostgresErrorCodes.LockNotAvailable)
+        {
+            await RestoreSchedulesAsync(scheduled);
+            throw new HandoverRefusedException(409, "data_busy", "The data is being changed right now. Nothing was handed over. Try again in a moment.");
         }
         catch (HandoverStaleException e)
         {
@@ -131,15 +143,24 @@ public sealed class OwnerHandoverService(
 
     public Task<IReadOnlyList<HandoverAuditEntry>> HistoryAsync(CancellationToken ct) => store.ListAsync(20, ct: ct);
 
-    /// <summary>Finishes handovers whose database switch committed but whose cleanup did not.</summary>
-    public async Task FinishPendingAsync(CancellationToken ct)
+    /// <summary>Finishes handovers whose database switch committed but whose cleanup did not. Called by
+    /// the next preview or apply and regularly by every backend. Returns how many are still open.</summary>
+    public async Task<int> FinishPendingAsync(CancellationToken ct)
     {
+        var open = 0;
         foreach (var entry in await store.ListAsync(20, pendingOnly: true, ct))
-            await FinishAsync(entry, ct);
+            if (!await FinishAsync(entry, ct)) open++;
+        return open;
     }
 
     private async Task<bool> FinishAsync(HandoverAuditEntry entry, CancellationToken ct)
     {
+        // One backend at a time: the steps can be repeated, but two rebuilding one schedule at once
+        // would delete each other's. The prefix keeps the key apart from every session id.
+        await using var held = locks is null ? null : await locks.TryAcquireAsync($"handover:{entry.Id}", ct);
+        if (locks is not null && held is null) return false;
+        // Another backend may have finished it while this one waited with its older list.
+        if (!await store.IsPendingAsync(entry.Id, ct)) return true;
         try
         {
             if (runtime is not null)
@@ -168,7 +189,7 @@ public sealed class OwnerHandoverService(
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            log.LogWarning(e, "Owner handover {Id} committed, but its cleanup failed; the next preview or apply retries it", entry.Id);
+            log.LogWarning(e, "Owner handover {Id} committed, but its cleanup failed; it is retried regularly", entry.Id);
             return false;
         }
     }

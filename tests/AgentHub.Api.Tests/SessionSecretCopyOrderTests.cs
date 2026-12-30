@@ -303,6 +303,20 @@ public class SessionSecretCopyOrderTests
         Assert.Empty(rig.Copy(delivery));
     }
 
+    [Theory, InlineData(true), InlineData(false)]
+    public async Task DeletingAnOwnersSecrets_LeavesWhatAnotherOwnerHasByThen(bool moved)
+    {
+        var (rig, _) = await InteractiveAsync("env", grant: true);
+        await using var __ = rig;
+        rig.BeforeSecretDelete = () => rig.SetCopyOwner(moved ? "next" : "owner");
+
+        await rig.Service.DeleteUserSecretsAsync("owner");
+
+        Assert.Equal(moved, rig.HasSecret(ScheduleClusterRig.CopyName("env")));
+        Assert.Equal(moved, rig.HasSecret(ScheduleClusterRig.CopyName("file")));
+        Assert.Empty(await rig.Service.ListSessionSecretsAsync("owner"));
+    }
+
     private static async Task HandOverRowAsync(PostgresSharingDatabase database)
     {
         await using var connection = new NpgsqlConnection(database.Configuration.GetConnectionString("Postgres"));

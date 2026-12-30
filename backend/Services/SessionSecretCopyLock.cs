@@ -65,7 +65,7 @@ public sealed class PostgresSessionSecretCopyLock : ISessionSecretCopyLock
     {
         // Key space 4: 0 to 3 are the browser, the lifecycle, the execution fence and the session order.
         var connection = await RunAsync([sessionId], unlockEach: false, ct);
-        return new Lease(connection, sessionId, _connections);
+        return new Lease(connection, sessionId, _database, _connections);
     }
 
     public async Task WaitForHoldersAsync(IReadOnlyCollection<string> sessionIds, CancellationToken ct = default)
@@ -74,7 +74,7 @@ public sealed class PostgresSessionSecretCopyLock : ISessionSecretCopyLock
         // One lock at a time, each released before the next is asked for: holding several at once
         // could wait in a circle with another replica doing the same.
         var connection = await RunAsync(sessionIds, unlockEach: true, ct);
-        try { await ReleaseAsync(connection); }
+        try { await AdvisoryLockConnection.ReleaseAsync(connection, _database); }
         finally { _connections.Release(); }
     }
 
@@ -106,35 +106,13 @@ public sealed class PostgresSessionSecretCopyLock : ISessionSecretCopyLock
         }
         catch
         {
-            try { if (connection is not null) await ReleaseAsync(connection); }
+            try { if (connection is not null) await AdvisoryLockConnection.ReleaseAsync(connection, _database); }
             finally { _connections.Release(); }
             throw;
         }
     }
 
-    /// <summary>
-    /// Unlocks before the connection goes back to the pool. Npgsql resets a pooled connection only
-    /// when it is used next, so a lock granted just as the wait was cancelled would otherwise stay
-    /// held by an idle connection.
-    /// </summary>
-    private static async Task ReleaseAsync(NpgsqlConnection connection)
-    {
-        await using (connection)
-        {
-            try
-            {
-                await using var command = new NpgsqlCommand("SELECT pg_advisory_unlock_all()", connection);
-                await command.ExecuteNonQueryAsync();
-            }
-            catch (Exception e) when (e is NpgsqlException or InvalidOperationException)
-            {
-                // A broken connection: the server drops its locks with it, and the pool discards it.
-                System.Diagnostics.Debug.WriteLine(e.GetType().Name);
-            }
-        }
-    }
-
-    private sealed class Lease(NpgsqlConnection connection, string sessionId, SemaphoreSlim connections) : ISessionSecretCopyLease
+    private sealed class Lease(NpgsqlConnection connection, string sessionId, NpgsqlDataSource pool, SemaphoreSlim connections) : ISessionSecretCopyLease
     {
         private int _disposed;
 
@@ -162,7 +140,7 @@ public sealed class PostgresSessionSecretCopyLock : ISessionSecretCopyLock
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            try { await ReleaseAsync(connection); }
+            try { await AdvisoryLockConnection.ReleaseAsync(connection, pool); }
             finally { connections.Release(); }
         }
     }

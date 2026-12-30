@@ -156,7 +156,7 @@ const total = (counts) => Object.values(counts || {}).reduce((a, b) => a + b, 0)
 
     <p v-if="done" class="ok" data-handover-done>
       Handed over to {{ done.audit.to }}.
-      <template v-if="done.cleanupPending"> Removing the old copies did not finish; it is retried on the next preview.</template>
+      <template v-if="done.cleanupPending"> Removing the old copies did not finish; it is retried automatically and on the next preview.</template>
     </p>
 
     <details v-if="data.history.length" class="audit" data-handover-history>

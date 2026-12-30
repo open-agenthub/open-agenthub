@@ -101,11 +101,12 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
 
     public async Task AddAsync(SessionMessageRecord m, CancellationToken ct = default)
     {
+        // The recipient's owner as stored now: an owner handover may have moved the session since it was read.
         // One statement makes an audit failure roll back the message instead of delivering unaudited work.
         const string sql = """
             WITH inserted AS (
                 INSERT INTO session_messages (id, project_id, from_session_id, to_session_id, owner, body, created_at, delivered_at, priority, interrupt, delivered_via, from_owner, from_title)
-                VALUES (@id, @project, @from, @to, @owner, @body, @created, @delivered, @priority, @interrupt, @via, @from_owner, @from_title)
+                VALUES (@id, @project, @from, @to, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @to FOR SHARE), @owner), @body, @created, @delivered, @priority, @interrupt, @via, @from_owner, @from_title)
                 RETURNING *
             )
             INSERT INTO cross_owner_message_audit

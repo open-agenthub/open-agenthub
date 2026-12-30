@@ -305,6 +305,7 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'Etc/UTC';
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
+        await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStartMarker), PostgresSessionStartMarker.Ddl, ct);
         await StoredFailureReasons.RewriteSessionsAsync(_db, ct);
     }
 
@@ -360,9 +361,16 @@ public sealed class PostgresSessionStore : ISessionStore
                 allowed_tools = EXCLUDED.allowed_tools, auto_approve = EXCLUDED.auto_approve,
                 converted_from = EXCLUDED.converted_from, updated_at = now();
             """;
-        await using var cmd = _db.CreateCommand(sql);
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        // While an owner handover counts and moves the sessions, none is added: it waits here and is
+        // then written for the owner it was made for.
+        await using (var gate = new NpgsqlCommand($"SELECT pg_advisory_xact_lock_shared({AgentHub.Api.Services.PostgresSessionExpiryLock.HandoverGateKey})", connection, transaction))
+            await gate.ExecuteNonQueryAsync(ct);
+        await using var cmd = new NpgsqlCommand(sql, connection, transaction);
         Bind(cmd, r);
         await cmd.ExecuteNonQueryAsync(ct);
+        await transaction.CommitAsync(ct);
     }
 
     public async Task<SessionRecord?> GetAsync(string owner, string id, CancellationToken ct = default)

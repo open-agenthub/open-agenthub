@@ -29,6 +29,29 @@ public sealed record HandoverAuditEntry(
     IReadOnlyDictionary<string, long> Counts, IReadOnlyList<string> SessionIds,
     IReadOnlyList<string> ScheduledIds, string State, DateTime CreatedAt, DateTime? CompletedAt);
 
+public sealed record BusySession(string Id, string Title);
+
+/// <summary>Somebody holds the lifecycle lock of these sessions.</summary>
+public sealed class HandoverBusyException(IReadOnlyList<BusySession> sessions) : Exception(Describe(sessions))
+{
+    private const int Named = 3, TitleLength = 60;
+    public IReadOnlyList<BusySession> Sessions { get; } = sessions;
+
+    /// <summary>The count and the first few by title: a long list tells nobody more.</summary>
+    private static string Describe(IReadOnlyList<BusySession> sessions)
+    {
+        var names = string.Join(", ", sessions.Take(Named).Select(s => $"“{Short(s)}”"));
+        var more = sessions.Count > Named ? $" and {sessions.Count - Named} more" : "";
+        return $"{sessions.Count} {(sessions.Count == 1 ? "session is" : "sessions are")} being started, paused or changed right now: {names}{more}. Try again in a moment; if a start was interrupted, this clears by itself within {(int)PostgresSessionStartMarker.Settled.TotalMinutes} minutes.";
+    }
+
+    private static string Short(BusySession session)
+    {
+        var title = string.Join(' ', session.Title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return title.Length == 0 ? session.Id : title.Length <= TitleLength ? title : title[..TitleLength].TrimEnd() + "…";
+    }
+}
+
 /// <summary>The counts changed between preview and apply.</summary>
 public sealed class HandoverStaleException() : Exception("The data changed since the preview. Preview again.");
 
@@ -110,12 +133,75 @@ public sealed class OwnerHandoverStore
     }
 
     /// <summary>
+    /// Closes the gate (<see cref="Services.PostgresSessionExpiryLock.HandoverGateKey"/>) for the rest of the
+    /// transaction, so no session is started, paused, edited or deleted until the owner has changed, and
+    /// returns the owner's sessions somebody was already doing that with. Those are named, never
+    /// waited for; the gate itself is only ever held by others for one statement. In the transaction and
+    /// not on a connection of its own: it then lasts exactly as long as the switch can still commit.
+    /// </summary>
+    private static async Task<IReadOnlyList<BusySession>> CloseGateAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string owner, CancellationToken ct)
+    {
+        await using (var gate = new NpgsqlCommand($"SELECT pg_advisory_xact_lock({Services.PostgresSessionExpiryLock.HandoverGateKey})", conn, tx))
+            await gate.ExecuteNonQueryAsync(ct);
+        // Everybody waits at the gate now, up to ten seconds: do not wait longer for a row than that.
+        await using (var limit = new NpgsqlCommand("SET LOCAL lock_timeout = '5s'", conn, tx)) await limit.ExecuteNonQueryAsync(ct);
+        return await BusyAsync(conn, tx, owner, ct);
+    }
+
+    private static async Task<IReadOnlyList<BusySession>> BusyAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, string owner, CancellationToken ct)
+    {
+        // A browser that is starting or running has its lease in the table; a paused session has none.
+        var browsers = (await ExistingTablesAsync(conn, tx, ct, ["browser_leases"])).Count == 0 ? ""
+            : " OR EXISTS (SELECT 1 FROM browser_leases b WHERE b.session_id = s.id AND b.phase <> 'Failed')";
+        await using var cmd = new NpgsqlCommand("""
+            SELECT s.id, s.title FROM sessions s WHERE s.owner = @f AND (hashtextextended(s.id, 1) IN (
+                SELECT (l.classid::bigint << 32) | l.objid::bigint FROM pg_locks l
+                WHERE l.locktype = 'advisory' AND l.objsubid = 1 AND l.granted
+                  AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))
+              OR s.
+            """ + PostgresSessionStartMarker.Unsettled + browsers + """
+            ) ORDER BY s.title, s.id
+            """, conn, tx);
+        cmd.Parameters.AddWithValue("f", owner);
+        var busy = new List<BusySession>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) busy.Add(new BusySession(reader.GetString(0), reader.GetString(1)));
+        return busy;
+    }
+
+    /// <summary>
+    /// The state of the owner's sessions, to be passed to <see cref="ApplyAsync"/>. The caller asks the
+    /// cluster afterwards whether anything runs, which is too slow to do behind the closed gate. No
+    /// start gets past the three together: one that wrote its row after this shows in the row, one
+    /// still at work now is found here, and one still at work at the switch is found there.
+    /// </summary>
+    public async Task<string> ObserveAsync(string from, CancellationToken ct = default)
+    {
+        await using var conn = await _db.OpenConnectionAsync(ct);
+        var state = await FingerprintAsync(conn, null, from, ct);
+        // After the rows, not before: see above.
+        var busy = await BusyAsync(conn, null, from, ct);
+        return busy.Count == 0 ? state : throw new HandoverBusyException(busy);
+    }
+
+    private static async Task<string> FingerprintAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, string owner, CancellationToken ct)
+    {
+        // updated_at changes with every write of the row, which each start does before its pod.
+        await using var cmd = new NpgsqlCommand(
+            "SELECT count(*) || ':' || coalesce(md5(string_agg(id || '|' || status || '|' || extract(epoch FROM updated_at) || '|' || coalesce(extract(epoch FROM starting_since)::text, ''), ',' ORDER BY id)), '') FROM sessions WHERE owner = @f", conn, tx);
+        cmd.Parameters.AddWithValue("f", owner);
+        return (string)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>
     /// Switches every owner column from <paramref name="from"/> to <paramref name="to"/> and records
     /// the audit row, all in one transaction, after checking that the counts are still
     /// <paramref name="expected"/>. Returns the audit entry.
     /// </summary>
+    /// <param name="observed">What <see cref="ObserveAsync"/> returned before the caller checked that
+    /// nothing runs. Refused when a session was started or changed since.</param>
     public async Task<HandoverAuditEntry> ApplyAsync(string admin, string from, string to, bool credentials,
-        IReadOnlyDictionary<string, long> expected, CancellationToken ct = default)
+        IReadOnlyDictionary<string, long> expected, CancellationToken ct = default, string? observed = null)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -126,6 +212,14 @@ public sealed class OwnerHandoverStore
 
         var inventory = await InventoryAsync(conn, tx, from, to, ct);
         if (!SameCounts(inventory.Moves, expected)) throw new HandoverStaleException();
+        var fenced = inventory.Sessions.Select(s => s.Id).ToArray();
+        var busy = await CloseGateAsync(conn, tx, from, ct);
+        if (busy.Count > 0) throw new HandoverBusyException(busy);
+        if (observed is not null && observed != await FingerprintAsync(conn, tx, from, ct)) throw new HandoverStaleException();
+        // Counted again: a session may have been created or deleted before its lock was taken.
+        inventory = await InventoryAsync(conn, tx, from, to, ct);
+        if (!SameCounts(inventory.Moves, expected) || !inventory.Sessions.Select(s => s.Id).ToHashSet().SetEquals(fenced))
+            throw new HandoverStaleException();
 
         var tables = await ExistingTablesAsync(conn, tx, ct);
         var ids = inventory.Sessions.Select(s => s.Id).ToArray();
@@ -173,15 +267,23 @@ public sealed class OwnerHandoverStore
                   AND o.subject_type = 'user' AND o.subject = @t)
             """, ct: ct);
 
-        await step.RunAsync("sessions", "UPDATE sessions SET owner = @t WHERE owner = @f", ct: ct);
-        await step.RunAsync("projects", "UPDATE projects SET owner = @t WHERE owner = @f", ct: ct);
+        // Each of these has to move exactly what was counted. A row somebody added since would go along
+        // unseen, a session even without its schedule being set up again.
+        // With a new callback token: a pod of the previous owner that should still turn up can then neither
+        // report to the session nor save into it. Every start reads the token from the row.
+        await step.MoveAsync("sessions", """
+            UPDATE sessions SET owner = @t, starting_since = NULL,
+                callback_token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')
+            WHERE owner = @f
+            """, inventory.Moves[Sessions], ct: ct);
+        await step.MoveAsync("projects", "UPDATE projects SET owner = @t WHERE owner = @f", inventory.Moves[Projects], ct: ct);
         await step.RunAsync("project_shares", "UPDATE project_shares SET subject = @t WHERE subject_type = 'user' AND subject = @f", ct: ct);
-        await step.RunAsync("skills", "UPDATE skills SET owner = @t WHERE owner = @f", ct: ct);
-        await step.RunAsync("mcp_servers", "UPDATE mcp_servers SET owner = @t WHERE owner = @f", ct: ct);
+        await step.MoveAsync("skills", "UPDATE skills SET owner = @t WHERE owner = @f", inventory.Moves[Skills], ct: ct);
+        await step.MoveAsync("mcp_servers", "UPDATE mcp_servers SET owner = @t WHERE owner = @f", inventory.Moves[McpServers], ct: ct);
         await step.RunAsync("library_shares", "UPDATE library_shares SET created_by = @t WHERE created_by = @f", ct: ct);
         await step.RunAsync("library_shares", "UPDATE library_shares SET subject = @t WHERE subject_type = 'user' AND subject = @f", ct: ct);
         await step.RunAsync("session_shares", "UPDATE session_shares SET recipient_owner = @t WHERE recipient_owner = @f", ct: ct);
-        await step.RunAsync("webhook_triggers", "UPDATE webhook_triggers SET owner = @t WHERE owner = @f", ct: ct);
+        await step.MoveAsync("webhook_triggers", "UPDATE webhook_triggers SET owner = @t WHERE owner = @f", inventory.Moves[Webhooks], ct: ct);
         await step.RunAsync("secret_requests", "UPDATE secret_requests SET owner = @t WHERE owner = @f", ct: ct);
         await step.RunAsync("decision_requests", "UPDATE decision_requests SET owner = @t WHERE owner = @f", ct: ct);
         await step.RunAsync("permission_requests", "UPDATE permission_requests SET owner = @t WHERE owner = @f", ct: ct);
@@ -207,12 +309,12 @@ public sealed class OwnerHandoverStore
         // that the cleanup afterwards removes.
         var fromFiles = $"sessions/{Uri.EscapeDataString(from)}/";
         var toFiles = $"sessions/{Uri.EscapeDataString(to)}/";
-        await step.RunAsync("session_files", """
+        await step.MoveAsync("session_files", """
             UPDATE session_files SET owner = @t,
                 storage_locator = CASE WHEN starts_with(storage_locator, @pf)
                     THEN @pt || substr(storage_locator, length(@pf) + 1) ELSE storage_locator END
             WHERE owner = @f
-            """, c => { c.Parameters.AddWithValue("pf", fromFiles); c.Parameters.AddWithValue("pt", toFiles); }, ct);
+            """, inventory.Moves[Files], c => { c.Parameters.AddWithValue("pf", fromFiles); c.Parameters.AddWithValue("pt", toFiles); }, ct);
         var fromKey = $"sessions/{KubernetesSessionService.OwnerKey(from)}/";
         var toKey = $"sessions/{KubernetesSessionService.OwnerKey(to)}/";
         await step.RunAsync("session_executions", """
@@ -257,6 +359,13 @@ public sealed class OwnerHandoverStore
         await tx.CommitAsync(ct);
         return new HandoverAuditEntry(id, admin, from, to, credentials, inventory.Moves, ids, scheduled,
             "committed", at, null);
+    }
+
+    public async Task<bool> IsPendingAsync(long id, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("SELECT 1 FROM owner_handovers WHERE id = @id AND state = 'committed'");
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteScalarAsync(ct) is not null;
     }
 
     public async Task CompleteAsync(long id, CancellationToken ct = default)
@@ -399,10 +508,10 @@ public sealed class OwnerHandoverStore
     private static string Suffixed(string name, string suffix, int max) =>
         name.Length + suffix.Length <= max ? name + suffix : name[..(max - suffix.Length)].TrimEnd('-') + suffix;
 
-    private static async Task<HashSet<string>> ExistingTablesAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, CancellationToken ct)
+    private static async Task<HashSet<string>> ExistingTablesAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, CancellationToken ct, string[]? names = null)
     {
         await using var cmd = new NpgsqlCommand("SELECT t FROM unnest(@names) AS t WHERE to_regclass(t) IS NOT NULL", conn, tx);
-        cmd.Parameters.AddWithValue("names", KnownTables);
+        cmd.Parameters.AddWithValue("names", names ?? KnownTables);
         var set = new HashSet<string>(StringComparer.Ordinal);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct)) set.Add(r.GetString(0));
@@ -418,16 +527,23 @@ public sealed class OwnerHandoverStore
             if (before is not null) await before(table, ct);
         }
 
-        public async Task RunAsync(string table, string sql, Action<NpgsqlCommand>? bind = null, CancellationToken ct = default)
+        /// <summary>Runs the update and refuses, which undoes everything, unless it moved <paramref name="expected"/> rows.</summary>
+        public async Task MoveAsync(string table, string sql, long expected, Action<NpgsqlCommand>? bind = null, CancellationToken ct = default)
         {
-            if (!tables.Contains(table)) return;
+            if (await RunAsync(table, sql, bind, ct) is { } moved && moved != expected) throw new HandoverStaleException();
+        }
+
+        /// <summary>The rows it touched, or null when the table does not exist.</summary>
+        public async Task<int?> RunAsync(string table, string sql, Action<NpgsqlCommand>? bind = null, CancellationToken ct = default)
+        {
+            if (!tables.Contains(table)) return null;
             await BeforeAsync(table, ct);
             await using var cmd = new NpgsqlCommand(sql, conn, tx);
             cmd.Parameters.AddWithValue("f", from);
             cmd.Parameters.AddWithValue("t", to);
             cmd.Parameters.AddWithValue("ids", ids);
             bind?.Invoke(cmd);
-            await cmd.ExecuteNonQueryAsync(ct);
+            return await cmd.ExecuteNonQueryAsync(ct);
         }
     }
 }
