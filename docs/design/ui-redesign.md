@@ -75,6 +75,11 @@ until the owner decides.
   already made. The repository list is read again too: the same provider can now show another account.
 - **"Run as root" with auto approve is warned of in the bar with *Start task***. Auto approve sits in
   the closed *More options* and can be on by default, so a warning next to it was never seen.
+- **A half-written task waits (#857).** The page stays alive while another one is shown, until the task is
+  started or cancelled. *New routine* and a project's + change only the time and the project in it. A task the
+  guide has filled in gets a page of its own and goes when it is left; otherwise it came up again under the next
+  *New task*. A secret that is typed but not saved is dropped on leaving. *Rejected: saving the fields and
+  filling them in again.* The page has over thirty, some with defaults that arrive later.
 - **An example never costs the person's text.** *Undo* brings it back, also after several examples,
   until they write on.
 - **The rules are sentences in the session's instructions**, ticked by default as drawn, so a session

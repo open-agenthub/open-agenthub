@@ -32,6 +32,7 @@ import { watchResume } from './lib/reconnect.js'
 import { SETTINGS_DEFAULT_TAB, pageFromPath, pagePath, settingsPath, settingsTabFromPath, sharedTokenFromPath } from './lib/routes.js'
 import { detectAlerts, showAlert } from './lib/desktop-notify.js'
 import { answerCount } from './lib/inbox.js'
+import { forgetGoneSessions } from './lib/session-drafts.js'
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, clampSidebarWidth, loadSidebarLayout, saveSidebarLayout } from './lib/sidebar-layout.js'
 
 const sessions = ref([])
@@ -159,6 +160,7 @@ async function refresh() {
       if (!listed.some(s => s.id === id && sessionCapabilities(s).canManage)) withheld.delete(id)
     }
     sessionsLoaded.value = true
+    forgetGoneSessions(listed.map(s => s.id))
     projects.value = projectList
     if (loadedBefore) for (const alert of detectAlerts(prevSessions, sessions.value)) showAlert(alert, selectSession)
     clearToast(REFRESH_TOAST)
@@ -171,14 +173,23 @@ async function refresh() {
 
 function goHome() { initialUi.value = null; page.value = null; activeId.value = null }
 function selectSession(id) { initialUi.value = null; page.value = null; activeId.value = id }
-const newProjectId = ref('')
-function openPage(name, projectId = '') {
-  // Every way into New session except the guide's own hand-off starts empty and unattributed.
+// New task keeps what the person wrote until they start or cancel it (#857): the page stays alive while
+// another one is shown, and a new key is a new, empty page. `newEntry` is what this way in asks for.
+const newKey = ref('own-0')
+const newEntry = ref({ projectId: '', routine: false })
+let newCount = 0, newTouched = false
+function emptyNewTask() { newKey.value = `own-${++newCount}`; newTouched = false }
+// The task the guide has filled in is a page of its own beside the person's, empty while theirs shows.
+const guideKey = ref('')
+function openPage(name, projectId = '', routine = false) {
+  // Every way into New session except the guide's own hand-off starts unattributed and without its task.
   // Left behind, a guide task's prompt, schedule and "started" mark rode along into the next
   // "+ Give an agent a task": an unintended recurring run, and the wrong card marked Started.
   if (name === 'new') {
     clearHandoff()
-    newProjectId.value = projectId
+    guideKey.value = ''
+    if (!newTouched) emptyNewTask()
+    newEntry.value = { projectId, routine }
     mobileNavigationOpen.value = false
   }
   initialUi.value = null; page.value = name; activeId.value = null
@@ -189,7 +200,7 @@ function projectUpdated(project) {
 const sessionsFilter = ref('All')
 function openSessions(filter = 'All') { openPage('sessions'); sessionsFilter.value = filter }
 // "New routine" is New task with the schedule already chosen.
-function openRoutine() { openPage('new'); newMode.value = 'Scheduled' }
+function openRoutine() { openPage('new', '', true) }
 function openEdit(id) { editId.value = id; page.value = 'edit' }
 function openDuplicate(id) { editId.value = id; page.value = 'duplicate' }
 function openShare(id) { editId.value = id; page.value = 'share' }
@@ -227,6 +238,7 @@ function guideHome(target) {
 // ready-made task from the first screen (#700), which belongs to no path.
 function guideNewSession({ prompt, mode, schedule, scheduleHint, title, path, step, done }) {
   openPage('new')
+  guideKey.value = `guide-${++newCount}`
   guideResume.value = { kind: 'task', path, step, done: done || `${path}:started` }
   newPrompt.value = prompt
   newMode.value = mode === 'Scheduled' ? 'Scheduled' : ''
@@ -238,7 +250,7 @@ function guideNewSession({ prompt, mode, schedule, scheduleHint, title, path, st
 // Only the guide position survives: the task itself is dropped with the form.
 function closeNew() {
   const r = guideResume.value
-  if (r?.kind !== 'task') { closePage(); return }
+  if (r?.kind !== 'task') { emptyNewTask(); closePage(); return }
   clearHandoff()
   guideResume.value = { kind: 'guide', path: r.path, step: r.step }
   openGuide()
@@ -307,6 +319,14 @@ async function created(session, ui) {
   if (task && guideState.value) void updateGuide(markDone(guideState.value, task.done))
   guideResume.value = null
   closePage(); await refresh(); initialUi.value = ui || null; activeId.value = session.id
+}
+
+// A start that finishes after the person has gone elsewhere must not take them away from there.
+async function newCreated(session, ui) {
+  const here = page.value === 'new' && !guideKey.value
+  emptyNewTask()
+  if (here) await created(session, ui)
+  else await refresh()
 }
 
 // Derives page + settings tab + session from the URL, on load and on every popstate.
@@ -498,11 +518,16 @@ onBeforeUnmount(() => {
       <ToastHost />
       <ProgressWarning ref="progressDialog" />
       <section class="content">
-        <SettingsView v-if="page === 'settings'" :initial-tab="settingsTab" :is-admin="isAdmin" @navigate="settingsTab = $event" @close="closePage" />
+        <!-- Only the person's own page is kept: beside it, the second task from the guide pushed it out. -->
+        <div v-show="page === 'new'" class="page">
+          <KeepAlive :max="1"><NewSessionDialog v-if="page === 'new' && !guideKey" :key="newKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" @touched="newTouched = true" @close="closeNew" @created="newCreated" /></KeepAlive>
+          <NewSessionDialog v-if="page === 'new' && guideKey" :key="guideKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" :initial-prompt="newPrompt" :initial-mode="newMode" :initial-schedule="newSchedule" :initial-title="newTitle" :initial-schedule-hint="newScheduleHint" @close="closeNew" @created="created" />
+        </div>
+        <template v-if="page === 'new'"></template>
+        <SettingsView v-else-if="page === 'settings'" :initial-tab="settingsTab" :is-admin="isAdmin" @navigate="settingsTab = $event" @close="closePage" />
         <AdminView v-else-if="page === 'admin'" @close="closePage" />
         <div v-else-if="page === 'guide' && guideState" class="page"><OnboardingGuide :state="guideState" :resume="guideResume" :sessions="sessions"
           @update="updateGuide" @step="guideStep = $event" @close="closeGuide" @settings="guideSettings" @home="guideHome" @new="guideNewSession" @open-session="guideOpenSession" @demo-started="guideOpenSession" /></div>
-        <div v-else-if="page === 'new'" class="page"><NewSessionDialog :key="newProjectId" :initial-project-id="newProjectId" embedded @project-updated="projectUpdated" :projects="projects" :initial-prompt="newPrompt" :initial-mode="newMode" :initial-schedule="newSchedule" :initial-title="newTitle" :initial-schedule-hint="newScheduleHint" @close="closeNew" @created="created" /></div>
         <div v-else-if="page === 'edit' && editSession" class="page"><EditSessionDialog @project-updated="projectUpdated" :key="editSession.id" embedded :session="editSession" :projects="projects" @close="closePage" @updated="created" /></div>
         <div v-else-if="page === 'duplicate' && editSession" class="page"><DuplicateSessionDialog :key="editSession.id" embedded :session="editSession" :projects="projects" @close="closePage" @duplicated="created" /></div>
         <div v-else-if="page === 'share' && editSession" class="page"><ShareSessionDialog :key="editSession.id" embedded :session="editSession" @close="closePage" /></div>

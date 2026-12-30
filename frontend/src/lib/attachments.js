@@ -109,7 +109,13 @@ let nextKey = 0
 
 export function createAttachmentQueue({ sessionId, api, onChange = () => {} }) {
   const items = []
-  const changed = () => onChange(items)
+  const listeners = new Set([onChange])
+  const changed = () => { for (const listener of listeners) listener(items) }
+  // A queue can outlive the composer that shows it; the next one listens in its place.
+  function listen(next) {
+    listeners.add(next)
+    return () => { listeners.delete(next) }
+  }
 
   // The backend keeps cancelling an upload apart from deleting a file. A composer row removed
   // after its upload finished is an attachment the user chose not to send, so its file goes;
@@ -166,7 +172,9 @@ export function createAttachmentQueue({ sessionId, api, onChange = () => {} }) {
         size: ready.size ?? item.file.size,
         state: 'ready',
         progress: 100,
-        error: ''
+        error: '',
+        // Stored. A draft can wait for hours, and would hold up to 50 MiB in the tab.
+        file: null
       })
     } catch (error) {
       if (item.state !== 'cancelled') {
@@ -204,7 +212,8 @@ export function createAttachmentQueue({ sessionId, api, onChange = () => {} }) {
       items.push({
         key: `attachment-${++nextKey}`,
         fingerprint: error.file ? attachmentFingerprint(error.file) : '',
-        file: error.file,
+        // Without the file: it is never uploaded, and the kept draft would hold its bytes in the tab.
+        file: null,
         name: error.file?.name || 'Attachments',
         mimeType: error.file?.type || '',
         size: error.file?.size || 0,
@@ -278,7 +287,7 @@ export function createAttachmentQueue({ sessionId, api, onChange = () => {} }) {
     await Promise.all(items.slice().map(item => dismiss(item.key)))
   }
 
-  return { items, add, retry, remove, dismiss, release, adopt, clearReady, cancelAll }
+  return { items, listen, add, retry, remove, dismiss, release, adopt, clearReady, cancelAll }
 }
 
 // A file reaches a terminal-transport agent as its path pasted into the CLI (#148), and a CLI

@@ -4,7 +4,7 @@ import { defineComponent, onMounted } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { SessionWorkspaceStub } from './session-workspace-stub.js'
 import TerminalView from '../TerminalView.vue'
-import { workspaceDrafts, workspaceSent } from '../../lib/session-drafts.js'
+import { sendErrors, sending, workspaceDrafts, workspaceSent } from '../../lib/session-drafts.js'
 
 // #153: sent and fleet messages the agent has not taken yet are shown below the conversation.
 const mocks = vi.hoisted(() => ({
@@ -44,6 +44,8 @@ async function send(wrapper, text) {
 }
 beforeEach(() => {
   workspaceDrafts.clear()
+  sending.clear()
+  sendErrors.clear()
   workspaceSent.clear()
   vi.clearAllMocks()
   mocks.send.mockResolvedValue(undefined)
