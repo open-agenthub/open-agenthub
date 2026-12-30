@@ -1,6 +1,10 @@
 using AgentHub.Api.Chat;
 using AgentHub.Api.Chat.Telegram;
 using AgentHub.Api.Models;
+using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace AgentHub.Api.Tests;
@@ -32,6 +36,30 @@ public class ChatFollowUpTests
             """);
         Assert.NotNull(update);
         Assert.Equal(expected, update.PrivateSender);
+    }
+
+    [Fact]
+    public async Task AProjectDeletedMeanwhile_IsSaidInTheChat()
+    {
+        var record = new SessionRecord { Id = "s", Owner = "alice", CallbackToken = "t", Mode = SessionMode.Autonomous, Status = "Succeeded" };
+        var followUps = new ChatFollowUps(
+            RuntimeProofProxy.Make<ISessionService>((method, _) => method.Name == "ConvertSessionAsync"
+                ? Task.FromException<SessionInfo>(new ProjectDeletingException()) : null),
+            RuntimeProofProxy.Make<ISessionStore>((method, _) => method.Name switch
+            {
+                "GetAsync" => Task.FromResult<SessionRecord?>(record),
+                "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>([record]),
+                _ => null
+            }),
+            RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(new MemoryStream())),
+            null!, null!, new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
+        var said = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await followUps.StartAsync(default);
+        await followUps.EnqueueAsync(new() { Id = "s", Owner = "alice", Title = "Task", Mode = SessionMode.Autonomous, Phase = "Succeeded" }, "telegram",
+            "Continue", _ => Task.FromResult(true), (text, _) => { said.TrySetResult(text); return Task.CompletedTask; }, default);
+
+        Assert.Contains("project of this session was just deleted", await said.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        await followUps.StopAsync(default);
     }
 
     [PostgreSqlFact]

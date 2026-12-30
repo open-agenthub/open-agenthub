@@ -738,6 +738,7 @@ public sealed class InternalController : ControllerBase
             forced = await _svc.LimitChildMcpAsync(rec, forced, ct);
             return Ok(await _svc.CreateSessionAsync(rec.Owner, forced, ct));
         }
+        catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
         catch (ArgumentException e)
         {
             return BadRequest(e.Message);

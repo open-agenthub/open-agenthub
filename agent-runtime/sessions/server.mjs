@@ -91,7 +91,8 @@ const createSchema = z.object({
 
 register('session_create', {
   description: 'Create and start a child session under this agent session. It joins this session\'s '
-    + 'project and, unless mcpConfigJson or mcpServerIds are given, gets the same MCP servers — so it '
+    + 'project and, unless mcpConfigJson or mcpServerIds are given, gets the same MCP servers (mcpServerIds can '
+    + 'name only library servers this session has) — so it '
     + 'shows up in agents_list and can be reached with agent_send, and has agent_inbox/agent_send '
     + 'itself to report back. Default mode is Interactive. New sessions run tools without asking '
     + 'unless auto-approve is turned off. Pass autoApprove: false to require approval. '

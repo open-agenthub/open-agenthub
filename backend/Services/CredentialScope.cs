@@ -14,6 +14,7 @@ public sealed class CredentialScopeException(string code) : Exception(code)
     public const string ApiKeysNotAllowed = "api_keys_not_allowed";
     public const string GitPatNotAllowed = "git_pat_not_allowed";
     public const string SecretNotAllowed = "secret_not_allowed";
+    public const string McpServerNotAllowed = "mcp_server_not_allowed";
 }
 
 /// <summary>
