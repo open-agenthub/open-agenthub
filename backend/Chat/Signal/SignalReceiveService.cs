@@ -141,9 +141,12 @@ public sealed class SignalReceiveService : BackgroundService
             {
                 var resolved = await _permissions.ResolveAsync(req.Id, "allowAlways", ct: ct);
                 // A typed message deserves feedback either way (reactions stay silent).
-                await _signal.SendAsync(e.Sender, resolved is not null
-                    ? $"✅ Allowed — {resolved.Tool} (won't ask again this run)"
-                    : "Already decided/expired — see the web terminal.", ct);
+                await _signal.SendAsync(e.Sender, resolved switch
+                {
+                    null => "Already decided/expired — see the web terminal.",
+                    { Decision: "deny" } => $"⛔ Denied — {resolved.Tool}",
+                    _ => $"✅ Allowed — {resolved.Tool} (won't ask again this run)"
+                }, ct);
                 return;
             }
         }
@@ -193,7 +196,7 @@ public sealed class SignalReceiveService : BackgroundService
         var resolved = await _permissions.ResolveAsync(req.Id, decision, ct: ct);
         if (resolved is null) return;
 
-        var verb = decision == "deny" ? "⛔ Denied" : "✅ Allowed";
+        var verb = resolved.Decision == "deny" ? "⛔ Denied" : "✅ Allowed";
         await _signal.SendAsync(e.Sender, $"{verb} — {resolved.Tool}", ct);
     }
 
