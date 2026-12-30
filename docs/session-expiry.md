@@ -7,6 +7,10 @@ MCP servers), the remaining time is visible wherever the session is listed, and 
 in the backend performs the deletion. This file records the decisions and the alternatives each one
 rejected.
 
+In short: with "after last activity", a session is not deleted while its agent works, and an approval that waits
+in the web app or a chat counts as work until it is decided or runs out. When the agent asks a question or
+finishes, the time starts to run. With "after start" it is deleted at that time, also in the middle of its work.
+
 ## The problem
 
 Sessions accumulate. A session created by an API caller for a one-off task, a child spawned by
@@ -78,7 +82,7 @@ this and `last_activity_at` (`SessionActivity`, once in C# and once in SQL, side
   the turn, so a tool that runs for hours without a word counts. OpenClaw and Cursor have no turn hooks. For
   them any output of the last 30 seconds counts. OpenClaw 2026.7.1-2 redraws its "running" line for the whole turn, also
   while the model is silent, and prints nothing at all when idle. Cursor was not measured, because it needs an
-  account. An unattended run works until it exits.
+  account. Its output counts as work all the same: a session kept too long is the smaller mistake. An unattended run works until it exits.
 - **Waiting for a person is not working.** The countdown starts with the question. An answer
   within the set time starts it again. An approval that Claude Code or Codex requests from the hub is the exception:
   the CLI is in the middle of a tool call, so it counts as working until the request is decided or runs out.
