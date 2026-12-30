@@ -309,7 +309,7 @@ public sealed class SharedSessionLockTests : IAsyncLifetime
             await Task.Delay(TimeSpan.FromMicroseconds(i * 40));
             await stop.CancelAsync();
             try { if (await asked is { } got) await got.DisposeAsync(); }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { /* As good as a lock: which of the two depends on the moment. */ }
         }
         // Cancelled while its statement is on the way: it is answered only after the cancellation.
         proxy.Delay = TimeSpan.FromMilliseconds(300);
@@ -354,7 +354,12 @@ public sealed class SharedSessionLockTests : IAsyncLifetime
             _tasks.Add(AcceptAsync());
         }
 
-        public void Freeze(bool on) { if (on) _deadUpTo = _opened; _frozen = on; }
+        public void Freeze(bool on)
+        {
+            if (on) _deadUpTo = _opened;
+            _frozen = on;
+        }
+
         public void FreezeCurrent() => _deadUpTo = _opened;
 
         private async Task AcceptAsync()
@@ -368,7 +373,7 @@ public sealed class SharedSessionLockTests : IAsyncLifetime
                     _tasks.Add(CarryAsync(client, Interlocked.Increment(ref _opened), target));
                 }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { /* The test is over. */ }
         }
 
         private async Task CarryAsync(TcpClient client, int number, NpgsqlConnectionStringBuilder target)

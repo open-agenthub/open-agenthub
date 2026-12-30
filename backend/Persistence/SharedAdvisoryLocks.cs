@@ -40,6 +40,7 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
         public volatile bool Lost;
     }
 
+    /// <summary>One connection of this process, recognisable from any other.</summary>
     /// <param name="Marker">A random lock only this connection holds. Process id and start time can belong to
     /// somebody else later: a pooler gives the same server process to the next client.</param>
     public sealed record Backend(int Pid, string Started, int Marker);
@@ -430,8 +431,8 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
                 }
                 failing = false;
             }
-            // Everything: nobody would start the watch again.
-            catch (Exception e)
+            // Everything the process survives: nobody would start the watch again.
+            catch (Exception e) when (e is not OutOfMemoryException)
             {
                 if (!failing) log.LogWarning("The session lock connection is down ({Type}); trying again until it is back", e.GetType().Name);
                 failing = true;
