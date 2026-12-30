@@ -79,3 +79,28 @@ it('shows a second confirmation when the original save is no longer available', 
   expect(ask.mock.calls[0][1]).toContain('may be lost')
   expect(ask.mock.calls[1][1]).toContain('will probably be lost')
 })
+
+// happy-dom leaves the focus on a disabled button, so the browser's part is done by hand here;
+// tests/UiRedesignProof/save-focus.mjs does it with real keys.
+it.each([['refused', 'button'], ['moved on', 'other']])('gives the focus back once the button works again (%s)', async (_, expected) => {
+  let warnings
+  wrapper = mount({
+    components: { ProgressWarning },
+    setup() { warnings = provideProgressWarnings(); return { dialog: warnings.dialog } },
+    template: '<ProgressWarning ref="dialog" /><button id="button" /><button id="other" />'
+  }, { attachTo: document.body })
+  const button = wrapper.get('#button').element
+  button.focus()
+  const request = vi.fn().mockRejectedValue(Object.assign(new Error('unsaved'), { code: 'save_confirmation_required', version: 'v1' }))
+  const done = warnings.saveBefore('Restart', request)
+  button.disabled = true
+  button.blur()
+  await flushPromises()
+  await wrapper.get('dialog button').trigger('click')
+  document.activeElement.blur()
+  if (expected === 'other') wrapper.get('#other').element.focus()
+  expect(await done).toBe(null)
+  button.disabled = false
+  await new Promise(resolve => setTimeout(resolve))
+  expect(document.activeElement.id).toBe(expected)
+})

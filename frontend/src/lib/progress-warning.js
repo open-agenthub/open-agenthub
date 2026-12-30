@@ -12,15 +12,25 @@ export function saveTime(value) {
 
 const key = Symbol('progress warning')
 
+// Whoever asks has disabled the pressed button by then. Once that is drawn the browser drops its focus,
+// the dialog opens from the page itself and gives the focus back to that: a keyboard user who chose
+// "Keep running" started over at the top of the page (#783). So the button is read before the first
+// await, and focused after the caller has enabled it again, unless the focus has gone somewhere else.
+async function keepingFocus(run) {
+  const from = document.activeElement
+  try { return await run() }
+  finally { setTimeout(() => { if (from?.isConnected && document.activeElement === document.body) from.focus({ preventScroll: true }) }) }
+}
+
 // The sidebar, settings and conversion card can act after the terminal has unmounted.
 // Keep the last runtime report per session for the lifetime of this signed-in app.
 function createWarnings() {
   const withheld = reactive(new Set())
   const dialog = ref(null)
   function confirm(id, action) {
-    return !withheld.has(id) || dialog.value?.ask(action)
+    return !withheld.has(id) || keepingFocus(() => dialog.value?.ask(action))
   }
-  async function saveBefore(action, request) {
+  const saveBefore = (action, request) => keepingFocus(async () => {
     let version
     while (true) {
       try { return await (version ? request(version) : request()) }
@@ -33,7 +43,7 @@ function createWarnings() {
         version = error.version
       }
     }
-  }
+  })
   return { withheld, dialog, confirm, saveBefore }
 }
 

@@ -51,6 +51,8 @@ with the design. Generated images and JSON go to the session's Files, never into
 19. `drafts.mjs` pastes a picture into a message, looks at another session, New task and two tasks from the guide, and comes back;
     it also leaves a chat before its message is confirmed (the agent is a stand-in), and measures Remove for a finger. It needs
     only the frontend, not the rig.
+20. `save-focus.mjs` refuses "Recent progress may not be saved" with Escape and with Enter after Pause, Restart, Update and
+    Move, and checks that the focus is on the button that asked. It needs only the frontend, not the rig.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.
