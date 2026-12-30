@@ -1,0 +1,322 @@
+using Npgsql;
+
+namespace AgentHub.Api.Persistence;
+
+/// <summary>How long the parts of <see cref="SharedAdvisoryLocks"/> may take. Tests shorten them.</summary>
+public sealed record SharedLockTimes
+{
+    /// <summary>One statement, or opening the connection. All session locks of the process wait meanwhile.</summary>
+    public TimeSpan Statement { get; init; } = TimeSpan.FromSeconds(5);
+    /// <summary>How long a request waits for its turn on the connection.</summary>
+    public TimeSpan Turn { get; init; } = TimeSpan.FromSeconds(15);
+    /// <summary>How often the connection is tried while locks are held, so that a dead one is noticed without a request.</summary>
+    public TimeSpan Check { get; init; } = TimeSpan.FromSeconds(2);
+    /// <summary>The connection closes after this long without a lock.</summary>
+    public TimeSpan Idle { get; init; } = TimeSpan.FromSeconds(60);
+}
+
+/// <summary>
+/// All advisory locks of one kind that this process holds, on one connection (#914). With a connection
+/// per lock, ten long operations used up the lock pool, and every other session action failed with them.
+/// Decision and alternatives: docs/postgres-connections.md, "One connection for all session locks".
+/// </summary>
+/// <remarks>
+/// PostgreSQL never refuses a lock to the connection that already holds it. So the table in here decides
+/// first within the process, and nothing that has to exclude these locks may run on this connection.
+/// </remarks>
+/// <param name="connectionString">Unpooled: a pool would hand out the connection a second time.</param>
+/// <param name="keySpace">Second argument of hashtextextended; keeps kinds of locks apart.</param>
+/// <param name="gateKey">SQL for the key of a gate that must be open when a lock is taken.</param>
+internal sealed class SharedAdvisoryLocks(string connectionString, int keySpace, string gateKey, SharedLockTimes times, ILogger log)
+{
+    public enum Outcome { Taken, Busy, GateClosed }
+
+    private sealed class Entry(string id)
+    {
+        public string Id { get; } = id;
+        /// <summary>The lock was granted and not released: a new connection has to take it back.</summary>
+        public bool Granted;
+        public volatile bool Lost;
+    }
+
+    private sealed record Backend(int Pid, string Started);
+
+    // Guards the dictionary only. Granted, the connection and the rest change hands with _turn.
+    private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _turn = new(1);
+    // Npgsql's own limit: a token does not stop an attempt whose server never answers the first message.
+    private readonly string _connectionString = new NpgsqlConnectionStringBuilder(connectionString) { Timeout = Seconds(times.Statement) }.ConnectionString;
+    private readonly List<Backend> _abandoned = [];
+    private NpgsqlConnection? _connection;
+    private Backend? _backend;
+    private bool _watching;
+    private DateTime _lastHeld = DateTime.UtcNow;
+
+    /// <summary>Whether this process holds the lock in its table while the database gave it to somebody else.</summary>
+    public bool IsLost(string id)
+    {
+        lock (_entries) return _entries.TryGetValue(id, out var entry) && entry.Lost;
+    }
+
+    /// <summary>One attempt, never waiting for another holder.</summary>
+    public async Task<(Outcome Outcome, IAsyncDisposable? Lease)> TryTakeAsync(string id, CancellationToken ct)
+    {
+        var entry = new Entry(id);
+        lock (_entries) if (!_entries.TryAdd(id, entry)) return (Outcome.Busy, null);
+        var kept = false;
+        try
+        {
+            if (!await _turn.WaitAsync(times.Turn, ct)) throw new DatabaseBusyException();
+            Outcome outcome;
+            // The caller's token stops at the turn. A statement cancelled half way leaves open whether the
+            // lock was granted, and here that would concern the connection of everybody else's locks.
+            try { outcome = await TakeAsync(entry); }
+            finally { _turn.Release(); }
+            ct.ThrowIfCancellationRequested();
+            kept = outcome == Outcome.Taken;
+            return (outcome, kept ? new Lease(this, entry) : null);
+        }
+        finally { if (!kept) await ReleaseAsync(entry); }
+    }
+
+    private async Task<Outcome> TakeAsync(Entry entry)
+    {
+        for (var first = true; ; first = false)
+        {
+            // A connection that sat idle may have been closed by the server or a firewall: once more on a new one.
+            var retry = first && _connection is not null;
+            try
+            {
+                var connection = await ConnectAsync();
+                // Two statements in one round trip. They run one after the other: the gate is looked at with
+                // the lock held, see PostgresSessionExpiryLock.HandoverGateKey.
+                await using var batch = new NpgsqlBatch(connection) { Timeout = Seconds(times.Statement) };
+                batch.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT pg_try_advisory_lock(hashtextextended($1, {keySpace}))")
+                { Parameters = { new NpgsqlParameter { Value = entry.Id } } });
+                batch.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT pg_try_advisory_xact_lock_shared({gateKey})"));
+                bool open;
+                await using (var reader = await batch.ExecuteReaderAsync(CancellationToken.None))
+                {
+                    await reader.ReadAsync(CancellationToken.None);
+                    entry.Granted = reader.GetBoolean(0);
+                    await reader.NextResultAsync(CancellationToken.None);
+                    await reader.ReadAsync(CancellationToken.None);
+                    open = reader.GetBoolean(0);
+                }
+                if (!entry.Granted) return Outcome.Busy;
+                if (open) return Outcome.Taken;
+                await UnlockAsync(entry);
+                return Outcome.GateClosed;
+            }
+            catch (Exception e) when (IsFailure(e))
+            {
+                // Unknown whether the lock was granted. The server refusing one statement is no reason to
+                // give up the connection with everybody's locks; releasing it explicitly settles it.
+                if (e is PostgresException && _connection?.FullState == System.Data.ConnectionState.Open) await UnlockAsync(entry);
+                else await DropAsync(entry);
+                if (e is PostgresException { SqlState: not PostgresErrorCodes.AdminShutdown }) throw;
+                // Either way the lock is not held now, so asking again is safe.
+                if (!retry) throw new DatabaseBusyException(e);
+            }
+        }
+    }
+
+    private async ValueTask ReleaseAsync(Entry entry)
+    {
+        // Never granted, and its request is over: nothing to do on the connection, which may be in trouble.
+        if (!entry.Granted) { Forget(entry); return; }
+        await _turn.WaitAsync(CancellationToken.None);
+        try
+        {
+            // A lost lock belongs to another connection by now, which an unlock on this one cannot reach.
+            var connected = _connection is not null;
+            if (!entry.Lost) await UnlockAsync(entry);
+            entry.Granted = false;
+            // Only for the one that broke it. With the database away, everybody who gives a lock back would
+            // wait for an attempt of their own otherwise; the watch keeps trying.
+            if (connected && _connection is null && Needed())
+            {
+                try { await ConnectAsync(); }
+                catch (Exception e) when (IsFailure(e)) { log.LogDebug("No new session lock connection yet ({Type})", e.GetType().Name); }
+            }
+        }
+        finally
+        {
+            // Last: until here nobody in this process may take the lock again. A lost one also stays in the
+            // table until its holder is done, although the database would give it away.
+            Forget(entry);
+            _lastHeld = DateTime.UtcNow;
+            _turn.Release();
+        }
+    }
+
+    private void Forget(Entry entry)
+    {
+        lock (_entries) if (_entries.TryGetValue(entry.Id, out var current) && ReferenceEquals(current, entry)) _entries.Remove(entry.Id);
+    }
+
+    /// <summary>Afterwards the lock is free: by the statement, or because its connection is gone.</summary>
+    private async Task UnlockAsync(Entry entry)
+    {
+        try
+        {
+            if (_connection is null) { entry.Granted = false; return; }
+            await using var command = Command(_connection, $"SELECT pg_advisory_unlock(hashtextextended($1, {keySpace}))");
+            command.Parameters.Add(new NpgsqlParameter { Value = entry.Id });
+            await command.ExecuteNonQueryAsync(CancellationToken.None);
+            entry.Granted = false;
+        }
+        catch (Exception e) when (IsFailure(e)) { await DropAsync(entry); }
+    }
+
+    private static bool IsFailure(Exception e) => e is NpgsqlException or InvalidOperationException or TimeoutException or DatabaseBusyException
+        or OperationCanceledException or System.Net.Sockets.SocketException or System.IO.IOException;
+
+    /// <summary>Gives the connection up; <paramref name="without"/> is not taken back on the next one.
+    /// The watch opens that one if no request does first.</summary>
+    private async Task DropAsync(Entry? without)
+    {
+        if (without is not null) without.Granted = false;
+        if (_connection is not { } broken) return;
+        _connection = null;
+        // Over a dead network the server keeps the old connection, and its locks, for as long as it likes.
+        if (_backend is not null) _abandoned.Add(_backend);
+        _backend = null;
+        try { await broken.DisposeAsync(); }
+        catch (Exception e) when (IsFailure(e)) { log.LogDebug("Closing the session lock connection failed ({Type})", e.GetType().Name); }
+    }
+
+    private async Task<NpgsqlConnection> ConnectAsync()
+    {
+        if (_connection is { } usable)
+        {
+            if (usable.FullState == System.Data.ConnectionState.Open) return usable;
+            await DropAsync(null);
+        }
+        var connection = new NpgsqlConnection(_connectionString);
+        try
+        {
+            await connection.OpenAsync(CancellationToken.None);
+            await using (var who = Command(connection, "SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()"))
+            await using (var reader = await who.ExecuteReaderAsync(CancellationToken.None))
+            {
+                await reader.ReadAsync(CancellationToken.None);
+                _backend = new Backend(reader.GetInt32(0), reader.GetString(1));
+            }
+            await EndAbandonedAsync(connection);
+            await TakeBackAsync(connection);
+        }
+        catch
+        {
+            _connection = connection;
+            await DropAsync(null);
+            throw;
+        }
+        _connection = connection;
+        if (!_watching)
+        {
+            _watching = true;
+            _ = Task.Run(WatchAsync);
+        }
+        return connection;
+    }
+
+    /// <summary>Ends what the server still keeps of our earlier connections. Otherwise they would hold our
+    /// own locks against us, and count as another replica.</summary>
+    private async Task EndAbandonedAsync(NpgsqlConnection connection)
+    {
+        var until = DateTime.UtcNow + times.Statement;
+        while (_abandoned.Count > 0)
+        {
+            // The start time as well: the server may have given the number to somebody else since.
+            await using (var end = Command(connection, """
+                SELECT count(pg_terminate_backend(a.pid)) FROM pg_stat_activity a
+                JOIN unnest($1::int[], $2::text[]) AS old(pid, started) ON a.pid = old.pid AND a.backend_start::text = old.started
+                """))
+            {
+                end.Parameters.Add(new NpgsqlParameter { Value = _abandoned.Select(b => b.Pid).ToArray() });
+                end.Parameters.Add(new NpgsqlParameter { Value = _abandoned.Select(b => b.Started).ToArray() });
+                if (await end.ExecuteScalarAsync(CancellationToken.None) is 0L) { _abandoned.Clear(); return; }
+            }
+            if (DateTime.UtcNow > until) throw new DatabaseBusyException();
+            await Task.Delay(20);
+        }
+    }
+
+    private async Task TakeBackAsync(NpgsqlConnection connection)
+    {
+        Entry[] held;
+        lock (_entries) held = [.. _entries.Values.Where(e => e.Granted && !e.Lost)];
+        if (held.Length == 0) return;
+        var back = new HashSet<string>(StringComparer.Ordinal);
+        await using (var take = Command(connection, $"SELECT id FROM unnest($1::text[]) AS id WHERE pg_try_advisory_lock(hashtextextended(id, {keySpace}))"))
+        {
+            take.Parameters.Add(new NpgsqlParameter { Value = held.Select(e => e.Id).ToArray() });
+            await using var reader = await take.ExecuteReaderAsync(CancellationToken.None);
+            while (await reader.ReadAsync(CancellationToken.None)) back.Add(reader.GetString(0));
+        }
+        foreach (var entry in held.Where(e => !back.Contains(e.Id)))
+        {
+            entry.Lost = true;
+            log.LogWarning("Lost the lock of session {Session}: another instance took it while the database connection was down", entry.Id);
+        }
+        log.LogWarning("The session lock connection was replaced; {Back} of {Held} locks taken back", back.Count, held.Length);
+    }
+
+    private bool Needed()
+    {
+        lock (_entries) return _entries.Values.Any(e => e.Granted && !e.Lost);
+    }
+
+    private async Task WatchAsync()
+    {
+        var failing = false;
+        while (true)
+        {
+            await Task.Delay(times.Check);
+            await _turn.WaitAsync();
+            try
+            {
+                var needed = Needed();
+                if (needed) _lastHeld = DateTime.UtcNow;
+                else if (_abandoned.Count == 0 && DateTime.UtcNow - _lastHeld >= times.Idle)
+                {
+                    if (_connection is { } idle) { _connection = null; _backend = null; await idle.DisposeAsync(); }
+                    _watching = false;
+                    return;
+                }
+                if (needed || _abandoned.Count > 0)
+                {
+                    try
+                    {
+                        await using var alive = Command(await ConnectAsync(), "SELECT 1");
+                        await alive.ExecuteNonQueryAsync(CancellationToken.None);
+                    }
+                    catch (Exception e) when (IsFailure(e))
+                    {
+                        await DropAsync(null);
+                        await ConnectAsync();
+                    }
+                }
+                failing = false;
+            }
+            catch (Exception e) when (IsFailure(e))
+            {
+                if (!failing) log.LogWarning("The session lock connection is down ({Type}); trying again until it is back", e.GetType().Name);
+                failing = true;
+            }
+            finally { _turn.Release(); }
+        }
+    }
+
+    private NpgsqlCommand Command(NpgsqlConnection connection, string sql) => new(sql, connection) { CommandTimeout = Seconds(times.Statement) };
+
+    private static int Seconds(TimeSpan time) => Math.Max(1, (int)Math.Ceiling(time.TotalSeconds));
+
+    private sealed class Lease(SharedAdvisoryLocks locks, Entry entry) : IAsyncDisposable
+    {
+        private int _disposed;
+
+        public ValueTask DisposeAsync() => Interlocked.Exchange(ref _disposed, 1) != 0 ? ValueTask.CompletedTask : locks.ReleaseAsync(entry);
+    }
+}

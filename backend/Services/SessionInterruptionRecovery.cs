@@ -196,7 +196,7 @@ public sealed class SessionInterruptionRecoveryService(
 
     // Not a project deleted while the session was being restarted: the next pass reads the session without it.
     private static bool IsRefusal(Exception exception)
-        => exception is not Models.ProjectDeletingException && exception is InvalidOperationException or ArgumentException or AgentNotAllowedException;
+        => exception is not (Models.ProjectDeletingException or SessionLockLostException) && exception is InvalidOperationException or ArgumentException or AgentNotAllowedException;
 
     private async Task GiveUpAsync(SessionRecord record, SessionInterruption? row, string reason, CancellationToken ct)
     {

@@ -395,7 +395,11 @@ public class OwnerHandoverPostgresTests
         var runtime = new FakeRuntime();
         var service = db.Service(runtime, new MemoryStorage());
         var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
-        await using (var held = await new PostgresSessionExpiryLock(db.Config).TryAcquireAsync("s1"))
+        // Two hundred locks of sessions that do not move share the connection of the one that does.
+        var locks = new PostgresSessionExpiryLock(db.Config);
+        var others = await Task.WhenAll(Enumerable.Range(0, 200).Select(i => locks.TryAcquireAsync("elsewhere" + i)));
+        Assert.DoesNotContain(null, others);
+        await using (var held = await locks.TryAcquireAsync("s1"))
         {
             Assert.NotNull(held);
             var refused = await Assert.ThrowsAsync<HandoverRefusedException>(() => service.ApplyAsync("root", token, default)).WaitAsync(TimeSpan.FromSeconds(10));
@@ -407,6 +411,7 @@ public class OwnerHandoverPostgresTests
         Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
         // The same preview applies once the session is free again.
         await service.ApplyAsync("root", token, default);
+        await Task.WhenAll(others.Select(o => o!.DisposeAsync().AsTask()));
         Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(To, "s1"));
     }
 

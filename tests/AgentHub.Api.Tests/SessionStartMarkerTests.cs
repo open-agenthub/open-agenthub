@@ -32,6 +32,9 @@ public class SessionStartMarkerTests
             await service.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
             return new(database, rig, service, handover);
         }
+        /// <summary>A second backend on the same database and cluster, with locks of its own.</summary>
+        public KubernetesSessionService OtherBackend() => Rig.CreateService(Database, new PostgresSessionSecretCopyLock(Database.Configuration),
+            startMarker: new PostgresSessionStartMarker(Database.Configuration));
         public async Task<object?> SqlAsync(string sql)
         {
             await using var connection = new NpgsqlConnection(Database.Configuration.GetConnectionString("Postgres"));
@@ -222,8 +225,11 @@ public class SessionStartMarkerTests
         await arrived.Task.WaitAsync(Soon);
         await scene.SqlAsync("SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('sid', 1)");
 
+        // This backend knows that its first start is still at work, whatever became of the connection. Another one does not.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => scene.Service.ResumeSessionAsync("owner", "sid"));
+
         scene.Rig.CreateStatus = answer;
-        try { await scene.Service.ResumeSessionAsync("owner", "sid").WaitAsync(Soon); }
+        try { await scene.OtherBackend().ResumeSessionAsync("owner", "sid").WaitAsync(Soon); }
         catch (k8s.Autorest.HttpOperationException e) { Assert.Equal(answer, (int)e.Response.StatusCode); }
 
         Assert.Equal("sid", Assert.Single((await Assert.ThrowsAsync<HandoverBusyException>(scene.HandOverAsync)).Sessions).Id);
@@ -232,6 +238,47 @@ public class SessionStartMarkerTests
         await first.WaitAsync(Soon);
         // Neither knew about the other when it ended.
         await Assert.ThrowsAsync<HandoverBusyException>(scene.HandOverAsync);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("resume"), InlineData("pause"), InlineData("delete")]
+    public async Task AfterTheLockWentToAnotherBackend_NoPodIsCreatedOrRemoved(string action)
+    {
+        await using var scene = await Scene.StartAsync();
+        var service = scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(scene.Database.Configuration),
+            startMarker: new PostgresSessionStartMarker(scene.Database.Configuration), lifecycle: new LostLock());
+        await Assert.ThrowsAsync<SessionLockLostException>(() => action switch
+        {
+            "resume" => service.ResumeSessionAsync("owner", "sid"),
+            "pause" => service.PauseSessionAsync("owner", "sid"),
+            _ => service.DeleteSessionAsync("owner", "sid")
+        });
+        Assert.Empty(scene.Rig.Started);
+        Assert.DoesNotContain("pod/session-sid", scene.Rig.Deleted);
+        Assert.False(await scene.MarkedAsync());
+        Assert.NotNull(await scene.Database.Sessions.GetAsync("owner", "sid"));
+    }
+
+    [PostgreSqlFact]
+    public async Task ALockLostRightBeforeThePod_StopsTheStart()
+    {
+        var marker = new SwappingMarker();
+        await using var scene = await Scene.StartAsync(marker: marker);
+        marker.Inner = new PostgresSessionStartMarker(scene.Database.Configuration);
+        var held = new LostLock { Lost = false };
+        marker.After = () => { held.Lost = true; return Task.CompletedTask; };
+        var service = scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(scene.Database.Configuration), startMarker: marker, lifecycle: held);
+        await Assert.ThrowsAsync<SessionLockLostException>(() => service.ResumeSessionAsync("owner", "sid"));
+        Assert.Empty(scene.Rig.Started);
+        Assert.False(await scene.MarkedAsync());
+    }
+
+    private sealed class LostLock : ISessionExpiryLock
+    {
+        public bool Lost { get; set; } = true;
+        public Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default) => Task.FromResult<IAsyncDisposable?>(new Nothing());
+        public bool IsLost(string sessionId) => Lost;
+        private sealed class Nothing : IAsyncDisposable { public ValueTask DisposeAsync() => ValueTask.CompletedTask; }
     }
 
     [PostgreSqlFact]

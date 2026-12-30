@@ -2203,6 +2203,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await EnsureAgentAllowedAsync(rec.Agent, ct);
         await EnforceUsageLimitAsync(owner, rec.Agent, rec.AuthMode, rec.Mode, ct);
 
+        EnsureLockKept(id);
         await _browsers.StopAsync(id, ct);
         if (rec.WorkspacePersistent) await new SessionProducerCleanup(_k8s, _opts.Namespace).DeleteAsync(id, ct);
         else await TryDeletePodAsync($"session-{id}", ct);
@@ -2323,6 +2324,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (rec.Mode == SessionMode.Scheduled)
             throw new ArgumentException("Scheduled sessions cannot be paused; they run on their schedule.");
 
+        EnsureLockKept(id);
         await _browsers.StopAsync(id, ct);
         // Helpers do not survive a pause: their storage is emptyDir, and a paused session holding
         // a database's quota would keep it from every session that runs.
@@ -2331,6 +2333,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // Longer grace than a plain delete so the graceful state upload can finish
         // before the container is killed (the k8s default of 30s is plenty; the
         // agent uploads state, then exits).
+        EnsureLockKept(id);
         await TryDeletePodAsync($"session-{id}", ct, _opts.PauseGracePeriodSeconds);
         if (_fileCleanup is not null)
         {
@@ -3045,6 +3048,15 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     }
 
+    /// <summary>
+    /// Before a pod is created or removed: after a long save the session can be another replica's, which
+    /// may have started it again already. Its new pod carries the same name.
+    /// </summary>
+    private void EnsureLockKept(string sessionId)
+    {
+        if (_runtimeUpdateLock?.IsLost(sessionId) == true) throw new SessionLockLostException();
+    }
+
     private static V1DeleteOptions OnlyThis(string uid) => new() { Preconditions = new V1Preconditions { Uid = uid } };
 
     /// <summary>As long as the API server works on one request by default. A test shortens it by reflection.</summary>
@@ -3067,6 +3079,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await ClearStartMarkerAsync(sessionId, marker);
             throw new InvalidOperationException("The session could not be started in time. Try again.");
         }
+        // Another replica may be pausing, deleting or starting the session by now.
+        try { EnsureLockKept(sessionId); }
+        catch (SessionLockLostException) { await ClearStartMarkerAsync(sessionId, marker); throw; }
         T created;
         using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
@@ -3537,6 +3552,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var liveSession = await GetSessionAsync(owner, id, ct);
             await _fileCleanup.DeleteSessionAsync(id, liveSession, ct);
         }
+        EnsureLockKept(id);
         await _browsers.StopAsync(id, ct);
         await _browsers.DeleteStateAsync(rec, ct);
         // Dynamic port-request NetworkPolicies (and their grant rows) die with the session.
