@@ -40,14 +40,18 @@ your browser and answer decisions from another device.
   in a supported running session: open pages, read them, type and fill in forms. Take
   over for a login, or have an agent build and check a web application in the browser.
 
-Your host and AI provider must remain available. Internal tools need a reachable
+Keep your host and chosen model endpoint running. Use a provider account, or connect
+Claude Code, Codex or OpenCode to a compatible model server in your own network.
+AgentHub does not need a public address. Telegram polling and Slack Socket Mode
+use outgoing connections; they still require access to their services. A fully
+air-gapped deployment has not been tested end to end. Internal tools need a reachable
 network path and the access you grant; AgentHub does not provide a built-in VPN.
 The packaged Claude Code, Codex, OpenCode and OpenClaw runtimes support the integrated browser
 when it is enabled and allowed. An interactive session can receive the next task;
 an autonomous session handles one task and ends. **Scheduled runs work without the
 integrated browser for now.**
 
-We use AgentHub to work on AgentHub itself, with Maik setting direction and reviewing
+We use AgentHub to work on AgentHub itself, with us setting direction and reviewing
 decisions. [Meet our AI leads and inspect selected outputs](https://open-agenthub.github.io/blog/meet-our-ai-leads/).
 The AGPL-3.0 Community core includes agent-to-agent coordination; optional human-team
 sharing and governance features use a paid commercial Enterprise licence.
