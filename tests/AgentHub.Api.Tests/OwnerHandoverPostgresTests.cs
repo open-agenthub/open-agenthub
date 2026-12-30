@@ -339,6 +339,7 @@ public class OwnerHandoverPostgresTests
         var requests = new PostgresSecretRequestStore(db.Config);
         await using var source = NpgsqlDataSource.Create(db.Config["ConnectionStrings:Postgres"]!);
         await using var answer = await source.OpenConnectionAsync();
+        await using var write = new NpgsqlCommand($"UPDATE sessions SET secret_grant_ids = 'k' WHERE id = 's1' AND owner = '{From}'", answer);
         NpgsqlTransaction? held = null;
         Task<int>? grant = null;
         var store = db.Store(async (step, _) =>
@@ -349,11 +350,13 @@ public class OwnerHandoverPostgresTests
                 await requests.CreateAsync(new SecretRequest { Id = "late", SessionId = "s1", Owner = From, Name = "A", Delivery = "env" });
                 Assert.True(await requests.ClaimAsync("late", From, "one", From, "k", new(false, "one")));
                 held = await answer.BeginTransactionAsync();
-                await new NpgsqlCommand("SELECT 1 FROM secret_requests WHERE id = 'late' FOR UPDATE", answer, held).ExecuteScalarAsync();
+                await using var hold = new NpgsqlCommand("SELECT 1 FROM secret_requests WHERE id = 'late' FOR UPDATE", answer, held);
+                await hold.ExecuteScalarAsync();
             }
             if (step == "answers")
             {
-                grant = new NpgsqlCommand($"UPDATE sessions SET secret_grant_ids = 'k' WHERE id = 's1' AND owner = '{From}'", answer, held).ExecuteNonQueryAsync();
+                write.Transaction = held;
+                grant = write.ExecuteNonQueryAsync();
                 await Task.Delay(300);
                 Assert.False(grant.IsCompleted);
             }
