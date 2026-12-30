@@ -65,6 +65,19 @@ public sealed class SessionExpiryWorkingPostgresTests
         Assert.Equal(["s"], scene.Deleted);
     }
 
+    [PostgreSqlTheory]
+    [InlineData("waiting")]
+    [InlineData("idle")]
+    public async Task TheEndOfWorkAlsoStartsTheInactivityCountdown(string state)
+    {
+        await using var scene = await Scene.StartAsync();
+        await scene.AddAsync("s", TimeSpan.FromHours(5));
+        Assert.IsType<NoContentResult>(await scene.Controller("token-s").AgentState("s", new(state), default));
+        var stored = (await scene.Db.Sessions.GetByIdAsync("s"))!;
+        var reported = Assert.NotNull(stored.AgentWorkingAt);
+        Assert.Equal(reported.AddSeconds(Hour), SessionExpiry.ExpiresAt(stored));
+    }
+
     [PostgreSqlFact]
     public async Task AReport_ChangesNothingElse_AndNoEditOrOldPodCanUndoOrFakeIt()
     {

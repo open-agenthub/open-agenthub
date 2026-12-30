@@ -577,6 +577,31 @@ public class SecretRequestFlowTests
         Assert.Throws<ArgumentException>(() => SessionSecretStore.Upsert(data, new("EXTRA", "env", "test", null), DateTime.UtcNow));
     }
 
+    [PostgreSqlFact]
+    public async Task ALinkAloneGivesNoNamedHistoryOrRefusal()
+    {
+        var world = new World();
+        var id = await AskAsync(world);
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await db.AddSessionAsync(Owner, "s1");
+        await db.AddUserAsync("reader");
+        var license = new FakeEnterpriseLicense(true);
+        var sharing = new SessionSharingService(db.Shares, license, "https://hub.example.com/");
+        var link = await sharing.CreateLinkAsync(Owner, "s1", ShareRole.Collaborator, DateTime.UtcNow.AddHours(1));
+        var access = new SessionAccessService(db.Shares, license);
+        var token = link.Url["https://hub.example.com/shared/".Length..];
+        Assert.Equal(SessionAccessLevel.Collaborator, (await access.ResolveTokenAsync(token))!.Level);
+
+        // The same person has a usable link but no grant under their own name.
+        var reader = new SecretRequestsController(world.Requests, world.Sessions, db.Sessions, access: access)
+        {
+            ControllerContext = world.OwnerApi("reader").ControllerContext
+        };
+        Assert.IsType<NotFoundResult>((await reader.History("s1", default)).Result);
+        Assert.IsType<NotFoundResult>(await reader.Refuse(id, default));
+        Assert.Equal(SecretRequest.Pending, (await world.Requests.GetAsync(id))!.Status);
+    }
+
     [Fact]
     public async Task ACollaborator_CanRefuse_AndIsRecorded()
     {

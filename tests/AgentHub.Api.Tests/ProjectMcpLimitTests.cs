@@ -188,6 +188,32 @@ public class ProjectMcpLimitTests
     // ------------------------------------------------------------------ Deleting a project
 
     [PostgreSqlFact]
+    public async Task KeepIsOwnerOnlyAndReportsAPendingRoutine()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var project = await db.Projects.CreateAsync("owner", new("P", null));
+        await db.Sessions.UpsertAsync(new() { Id = "sid", Owner = "owner", CallbackToken = "t",
+            Mode = SessionMode.Scheduled, Status = "Scheduled", ProjectId = project.Id });
+        var service = rig.CreateService(db, projectStore: db.Projects);
+        var attempt = await db.Projects.BeginDeleteAsync("owner", project.Id);
+        Assert.NotNull(attempt);
+        var before = await db.Projects.GetAsync("owner", project.Id);
+        Assert.True(before!.Deleting);
+        var other = Signed(new ProjectsController(db.Projects, service), "other");
+        Assert.IsType<NotFoundResult>((await other.Keep(project.Id, default)).Result);
+        Assert.Equal(JsonSerializer.Serialize(before), JsonSerializer.Serialize(await db.Projects.GetAsync("owner", project.Id)));
+        Assert.Equal(project.Id, (await db.Sessions.GetAsync("owner", "sid"))!.ProjectId);
+
+        // Keeping changes the project first. The routine can still be busy at that point.
+        var owner = Signed(new ProjectsController(db.Projects, service), "owner");
+        await using var held = await new PostgresSessionExpiryLock(db.Configuration).TryAcquireAsync("sid");
+        Assert.NotNull(held);
+        Assert.Equal(503, Assert.IsType<ObjectResult>((await owner.Keep(project.Id, default)).Result).StatusCode);
+        Assert.False((await db.Projects.GetAsync("owner", project.Id))!.Deleting);
+    }
+
+    [PostgreSqlFact]
     public async Task NothingEntersAProjectThatIsBeingDeleted_UntilItIsKept()
     {
         await using var db = await PostgresSharingDatabase.CreateAsync();
