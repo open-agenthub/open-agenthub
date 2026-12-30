@@ -79,7 +79,7 @@ export function useMessageQueue({ session, manages, sent, saveSent, canCompose, 
     const push = manages.value && session().phase === 'Running'
     return [
       ...composerItems(session().id, sent.value, canCompose.value && session().phase === 'Running', composer.value?.failedDraft),
-      ...messages.value.map(m => ({ key: 'fleet-' + m.id, kind: 'fleet', label: fleetLabel(m), state: FLEET_WAITING, inbox: !!(m.fromOwner || m.priority),
+      ...messages.value.map(m => ({ key: 'fleet-' + m.id, kind: 'fleet', label: fleetLabel(m), state: FLEET_WAITING,
         text: m.body, at: m.createdAt, sendNow: push, interruptSend: push }))
     ].map(entry => ({ ...entry, dismissible: true, busy: busy.value[entry.key], note: notes.value[entry.key] }))
       .sort((a, b) => order(a) - order(b))

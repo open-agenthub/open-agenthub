@@ -460,3 +460,13 @@ test('turn completion checks for shared and refused priority rows without a noti
   expect(calls.submits).toEqual([plainText + '\n\n' + priorityText])
   expect(calls.aborts).toEqual([])
 })
+
+test('after a hub outage only the idle poll retries until the hub recovers', async ($, on) => {
+  const { clock, calls } = world(on, [{ status: 503 }, {}, { messages: [plain] }], hubEnv)
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await $.prompt.submit({ text: 'first' })
+  await $.prompt.submit({ text: 'second' })
+  expect(calls.fetches.filter(call => call.url === takeUrl).length).toBe(1)
+  await clock.advance(3000)
+  expect(calls.submits).toEqual(['first', 'second', plainText])
+})

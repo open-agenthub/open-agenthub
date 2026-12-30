@@ -26,6 +26,7 @@ let appended = []
 let hubNextTurn = false
 let taking = false
 let checkAfterTurn = false
+let takeFailed = false
 let modToken = ''
 // Percent of a window at which it is reported, and the windows already reported this session.
 let limitThreshold = 100
@@ -105,7 +106,7 @@ export function register(on) {
   // Waiting messages ride along with the next prompt the person sends, as context Claude
   // reads after the prompt. Attached once: the list is cleared here.
   on('prompt.submit', async ($, e, next) => {
-    if (hubNextTurn && runningTurn === null) waiting.push(...await take($))
+    if (hubNextTurn && !takeFailed && runningTurn === null) waiting.push(...await take($))
     if (!waiting.length) return next(e)
     const extra = inboxText(waiting)
     waiting = []
@@ -133,12 +134,17 @@ async function take($, explicit = false) {
   try {
     const headers = { Authorization: 'Bearer ' + modToken, 'X-AgentHub-Explicit': explicit ? '1' : '0' }
     const response = await $.http.fetch(TAKE_URL, { method: 'POST', headers })
-    if (response.ok) return parseInbox(response.text)
+    if (response.ok) {
+      takeFailed = false
+      return parseInbox(response.text)
+    }
   } catch (error) {
     $.ui.log('fleet take failed: ' + describe(error), { to: 'debug' })
   } finally {
     taking = false
   }
+  // A cancelled read could already have consumed rows. Let idle polls retry without delaying more prompts.
+  takeFailed = true
   checkAfterTurn = true
   return []
 }

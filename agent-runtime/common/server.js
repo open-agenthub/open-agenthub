@@ -351,7 +351,7 @@ function createCommonServer(options = {}) {
   let modPending = modNextTurn;
   let takingForMod = false;
   let modQueue = [];
-  let lastModHeartbeat = 0;
+  let lastModHeartbeat = Number.NEGATIVE_INFINITY;
   // Priority messages whose answer to the hub waits for the mod's acknowledgement, by id.
   const modAcks = new Map();
   // A replica may disappear after the pod accepted a push but before recording it.
@@ -1563,6 +1563,11 @@ function createCommonServer(options = {}) {
   }
 
   function startAgent(allowResume) {
+    if (modNextTurn) {
+      // A replacement CLI must establish its own liveness before we promise a next turn.
+      lastModHeartbeat = Number.NEGATIVE_INFINITY;
+      modPending = true;
+    }
     // A restart may reconcile native state, but must never replay an ambiguously consumed handover.
     if (providerTargetRequest && providerPromptUsed) env.AGENTHUB_PROMPT = '';
     if (providerTargetRequest) providerPromptUsed = true;
@@ -2151,7 +2156,7 @@ function createCommonServer(options = {}) {
 
     if (modNextTurn && !message.priority && nextTurn) {
       modPending = true;
-      return acknowledge({ delivered: 'next-turn' });
+      return modAlive() ? acknowledge({ delivered: 'next-turn' }) : unavailable('not_priority');
     }
 
     // One channel per message. A mod that is alive takes priority messages always and plain

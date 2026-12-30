@@ -493,3 +493,19 @@ test('the mod is notified without a body and shares one hub take with the inbox'
   assert.deepEqual(JSON.parse((await post()).body).messages, [])
   assert.equal(hub.takes[0], CALLBACK + '/messages?via=next_turn')
 })
+
+test('without a live mod the sender sees inbox even though a later poll can recover the row', async () => {
+  const { harness, advance, hub } = turnHarness({ AGENTHUB_MOD_TOKEN: 'mod-secret', AGENTHUB_MOD_NEXT_TURN: '1' })
+  const push = async () => {
+    const response = await requestHttp(harness, 'POST', '/agenthub/messages', messageHeaders, fleetMessage({ priority: false }))
+    assert.deepEqual(JSON.parse(response.body), { delivered: 'unavailable', reason: 'not_priority' })
+  }
+  await push()
+  advance(60_000)
+  await push()
+  assert.equal(hub.takes.length, 0)
+  const poll = await requestHttp(harness, 'GET', '/agenthub/mod/inbox', modHeaders, '', '127.0.0.1')
+  assert.equal(JSON.parse(poll.body).hubPending, true)
+  advance(60_000)
+  await push()
+})
