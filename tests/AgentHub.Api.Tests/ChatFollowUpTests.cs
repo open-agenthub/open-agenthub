@@ -46,7 +46,7 @@ public class ChatFollowUpTests
     {
         await using var held = new MemoryStream();
         var record = new SessionRecord { Id = "s", Owner = "alice", CallbackToken = "t", Mode = SessionMode.Autonomous, Status = "Succeeded" };
-        var followUps = new ChatFollowUps(
+        using var followUps = new ChatFollowUps(
             RuntimeProofProxy.Make<ISessionService>((method, _) => method.Name == "ConvertHeldSessionAsync"
                 ? Task.FromException<SessionInfo>(new ProjectDeletingException()) : null),
             RuntimeProofProxy.Make<ISessionStore>((method, _) => method.Name switch

@@ -9,9 +9,9 @@ import { api } from '../api.js'
 import { settingsPath } from '../lib/routes.js'
 import { watchResume } from '../lib/reconnect.js'
 import {
-  agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
+  agentOptions, agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
   filterAgentOptions, gitPatIdsPayload, gitPatOptions, gitPatSelectionFor, policyFromForm,
-  policyPayload, toolsPlaceholder, commandsPlaceholder, authLabel, authOptions, credentialReadiness
+  policyPayload, toolsPlaceholder, commandsPlaceholder, authLabel, authOptions, credentialReadiness, defaultBilling, supportsCustomEndpoint
 } from '../lib/agent.js'
 import { autoDeleteForm, autoDeletePayload } from '../lib/expiry.js'
 import McpSection from './McpSection.vue'
@@ -157,7 +157,7 @@ const rulesSummary = computed(() => {
   const tools = form.value.autoApprove ? 'Auto approve' : needsPrompt.value ? 'Only allowed tools' : 'Asks for every new tool'
   return `${tools} · ${n || 'no'} ${needsSchedule.value ? 'do-not' : 'ask-first'} rule${n === 1 ? '' : 's'}`
 })
-const agentSummary = computed(() => `${agentChoices.value.find(o => o.value === form.value.agent)?.label || form.value.agent}, ${form.value.authMode === 'CustomEndpoint' ? 'own endpoint' : authLabel(form.value.authMode).replace('Subscription', 'subscription')}`)
+const agentSummary = computed(() => `${agentChoices.value.find(o => o.value === form.value.agent)?.label || form.value.agent}, ${form.value.authMode === 'CustomEndpoint' ? 'own endpoint' : authLabel(form.value.authMode).replace('Subscription', 'subscription')}${form.value.authMode === 'ApiKey' ? ', charged per use' : ''}`)
 const page = ref(null)
 // Several selectors are tried in turn: one list would find whichever stands first on the page.
 async function jump(to) {
@@ -183,9 +183,17 @@ const gitAccess = computed(() => {
 })
 const uiHint = computed(() => UI_OPTIONS.find(u => u.key === form.value.uiMode)?.hint)
 
+// Asked again on every return to the page, so a slow first answer can arrive after a newer one. It must
+// not win: it may not know the login stored since, and the billing would change to the API key. Both
+// answers are applied at once, because the billing follows from the two together.
+let loginsAsked = 0
 async function loadLogins() {
-  try { credentialStatus.value = await api.getCredentialStatus(); statusKnown.value = true } catch { /* readiness stays advisory */ }
-  try { providerAccounts.value = (await api.listProviderAccounts()) || {} } catch { /* one login needs no choice */ }
+  const mine = ++loginsAsked
+  const [status, accounts] = await Promise.allSettled([(async () => api.getCredentialStatus())(), (async () => api.listProviderAccounts())()])
+  if (mine !== loginsAsked) return
+  // Without a status readiness stays advisory; without accounts one login needs no choice.
+  if (accounts.status === 'fulfilled') providerAccounts.value = accounts.value || {}
+  if (status.status === 'fulfilled') { credentialStatus.value = status.value; statusKnown.value = true }
 }
 // Connections opens in a second tab. Without this a login or token stored there would be missing here.
 const stopResume = watchResume(() => { void loadLogins() })
@@ -201,14 +209,17 @@ onMounted(async () => {
 onMounted(async () => {
   await loadLogins()
   try {
-    const allowed = await api.getAllowedAgents()
-    agentChoices.value = filterAgentOptions(allowed?.agents)
-    if (!agentChoices.value.some(option => option.value === form.value.agent) && agentChoices.value[0]) {
-      form.value.agent = agentChoices.value[0].value
-    }
+    agentChoices.value = filterAgentOptions((await api.getAllowedAgents())?.agents)
+    if (!busy.value) followAllowed()
   } catch { /* keep full catalog if the allowlist endpoint is unavailable */ }
   await loadLibrary()
 })
+// The agent of the page, unless this hub does not allow it. Not while a start is under way: what was
+// next to the button at the click is what starts, or nothing does.
+const allowed = agent => agentChoices.value.some(option => option.value === agent)
+function followAllowed() {
+  if (!allowed(form.value.agent) && agentChoices.value[0]) form.value.agent = agentChoices.value[0].value
+}
 async function loadLibrary() {
   try { savedMcpServers.value = await api.mcpServers() } catch { /* library is optional */ }
   try {
@@ -262,6 +273,18 @@ const unattendedBlocked = computed(() => statusKnown.value && form.value.mode !=
 const readyAlternative = computed(() => authOptions(form.value.agent)
   .filter(o => o.value !== form.value.authMode && o.value !== 'CustomEndpoint')
   .find(o => credentialReadiness(form.value.agent, o.value, form.value.mode, credentialStatus.value, form.value.openClawApiKeySource).ready) || null)
+// Until the person picks a billing, the agent and what is stored for it decide: with only an API key stored,
+// "Subscription" led into a sign-in they do not need.
+const billingChosen = ref(false)
+const storedBilling = () => defaultBilling(form.value.agent, credentialStatus.value, providerAccounts.value)
+watch([() => form.value.agent, credentialStatus, statusKnown, providerAccounts], () => {
+  if (statusKnown.value && !billingChosen.value && !busy.value) Object.assign(form.value, storedBilling())
+})
+function chooseBilling(authMode) {
+  // The card also calls this by itself, when the newly chosen agent has no own endpoint.
+  billingChosen.value = !(form.value.authMode === 'CustomEndpoint' && !supportsCustomEndpoint(form.value.agent))
+  Object.assign(form.value, billingChosen.value || !statusKnown.value ? { authMode } : storedBilling())
+}
 function sourceName(option) { return option.value === 'Subscription' ? 'plan sign-in' : option.label }
 
 // The guide's tasks come with [placeholders]. The cursor starts on the first one, and starting
@@ -322,14 +345,10 @@ async function submit() {
   }
   busy.value = true
   try {
-    if (creatingProject.value) {
-      const project = await api.createProject({ name: newProjectName.value.trim(), color: null })
-      createdProjects.value.push(project)
-      await nextTick()
-      form.value.projectId = project.id
-      projectNotice.value = 'Project “' + project.name + '” was created. It stays saved if the session cannot start; retry using this selected project.'
-    }
-    const session = await api.createSession({
+    // Taken whole before the first wait: creating the project takes a while, and a list or a login that
+    // arrives meanwhile must not change the agent or the billing that stood next to the button.
+    const uiMode = form.value.uiMode
+    const request = JSON.parse(JSON.stringify({
       title: form.value.title.trim() || titleFrom(form.value.prompt) || 'Session',
       description: form.value.description.trim() || null,
       mode: form.value.mode,
@@ -348,7 +367,7 @@ async function submit() {
       systemPrompt: withRules(form.value.systemPrompt, rulesText.value) || null,
       timeZone: needsSchedule.value ? form.value.timeZone : null,
       schedule: needsSchedule.value ? form.value.schedule : null,
-      projectId: form.value.projectId || null,
+      projectId: creatingProject.value ? null : form.value.projectId || null,
       mcpConfigJson: form.value.mcpConfigJson || null,
       mcpServerIds: selectedMcpIds.value,
       ephemeralApiSources: buildEphemeralApiSources({
@@ -363,13 +382,27 @@ async function submit() {
       autoApprove: form.value.autoApprove,
       ...resourcePayload(resources.value),
       ...autoDeletePayload(autoDelete.value)
-    })
-    emit('created', session, form.value.uiMode)
+    }))
+    if (creatingProject.value) {
+      const project = await api.createProject({ name: newProjectName.value.trim(), color: null })
+      createdProjects.value.push(project)
+      await nextTick()
+      form.value.projectId = request.projectId = project.id
+      projectNotice.value = 'Project “' + project.name + '” was created. It stays saved if the session cannot start; retry using this selected project.'
+    }
+    if (!allowed(request.agent)) {
+      const label = agentOptions.find(option => option.value === request.agent)?.label || request.agent
+      const next = agentChoices.value[0]
+      throw new Error(`${label} is not available on this hub, so nothing was started.` + (next ? ` ${next.label} is selected now. Check the agent and the billing, then start again.` : ''))
+    }
+    const session = await api.createSession(request)
+    emit('created', session, uiMode)
   } catch (e) {
     error.value = String(e.message || e)
     showError()
   } finally {
     busy.value = false
+    followAllowed()
   }
 }
 </script>
@@ -379,6 +412,8 @@ async function submit() {
     <div :class="embedded ? 'embed-inner' : 'modal'" class="new-task" ref="page"
       @input="emit('touched')" @change="emit('touched')" @click="$event.target.closest('button:not([data-new-cancel])') && emit('touched')">
       <h1 class="form-title">What should get done?</h1>
+      <!-- Nothing here can be changed while it starts; Cancel below stays. -->
+      <div class="fields" :inert="busy" data-new-fields>
           <div class="task-card">
             <label for="new-task-text">Describe it the way you would to a colleague</label>
             <small v-if="placeholders.length" class="hint" data-new-placeholders>Replace the parts in [brackets]: {{ placeholders.join(', ') }}</small>
@@ -419,8 +454,9 @@ async function submit() {
       <div class="columns">
         <div class="left">
           <h2 class="part">Agent, billing and model</h2>
-        <AgentDecisionCard v-model:agent="form.agent" v-model:auth-mode="form.authMode"
-          v-model:open-claw-api-key-source="form.openClawApiKeySource" v-model:credential-id="form.credentialId"
+        <AgentDecisionCard v-model:agent="form.agent" :auth-mode="form.authMode" @update:auth-mode="chooseBilling"
+          :open-claw-api-key-source="form.openClawApiKeySource" @update:open-claw-api-key-source="billingChosen = true; form.openClawApiKeySource = $event" v-model:credential-id="form.credentialId"
+          @account-chosen="billingChosen = true"
           v-model:model-endpoint-url="form.modelEndpointUrl" v-model:model-name="form.modelName"
           :accounts="providerAccounts"
           :mode="form.mode" :credential-status="credentialStatus" :options="agentChoices" />
@@ -437,7 +473,7 @@ async function submit() {
               <small v-if="initialScheduleHint && form.schedule === initialSchedule && form.timeZone === browserZone()" class="hint" data-new-schedule-local>{{ initialScheduleHint }}</small>
             </RoutineFields>
           </fieldset>
-        <p v-if="unattendedBlocked" class="warn unattended" data-new-unattended-login>{{ readiness.text }}<template v-if="readyAlternative"> Your saved {{ sourceName(readyAlternative) }} would work: choose it under the agent’s billing.</template>
+        <p v-if="unattendedBlocked" class="warn unattended" data-new-unattended-login>{{ needsSchedule ? 'This routine' : 'A task on its own' }} cannot start with the billing chosen here.<template v-if="readyAlternative"> Your saved {{ sourceName(readyAlternative) }} would work: choose it under the agent’s billing.</template>
           <button type="button" class="to-billing" data-open-billing @click="toBilling">Choose agent and billing</button></p>
           <fieldset data-new-rules tabindex="-1">
             <legend>{{ needsSchedule ? 'Tell the agent not to' : 'Tell the agent to ask before it' }}</legend>
@@ -534,6 +570,7 @@ async function submit() {
 
             </div>
           </details>
+      </div>
       <p v-if="projectNotice" role="status" data-project-notice>{{ projectNotice }}</p>
 
           <div class="finish">
@@ -572,6 +609,7 @@ async function submit() {
 .task-card { padding: 18px 22px; border-radius: 20px; background: var(--panel-2); }
 .task-card label, legend { margin: 0 0 12px; padding: 0; color: var(--strong); font: 600 16px/1.4 var(--ui); }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.fields { display: contents; }
 .new-task h2 { margin: 0; color: var(--strong); font: 600 16px/44px var(--ui); letter-spacing: 0; }
 .new-task .part { margin-bottom: 8px; line-height: 1.4; }
 .examples { margin-top: 14px; }

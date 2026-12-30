@@ -6,7 +6,7 @@ namespace AgentHub.Api.Services;
 
 public sealed record SessionStartupFailure(string Step, string Message, bool Terminal)
 {
-    public static SessionStartupFailure? FromPod(V1Pod? pod, IReadOnlyList<RepoRef> repos)
+    public static SessionStartupFailure? FromPod(V1Pod? pod, IReadOnlyList<RepoRef> repos, string? memoryCeiling = null)
     {
         var status = pod?.Status;
         if (status is null) return null;
@@ -18,7 +18,7 @@ public sealed record SessionStartupFailure(string Step, string Message, bool Ter
                 var step = container.Name == "git-clone" ? "clone" : init ? "initialization" : "agent start";
                 var detail = dead.Message ?? dead.Reason ?? $"Exit code {dead.ExitCode}";
                 if (step == "clone") detail = CloneDetail(detail, repos);
-                if (dead.Reason == "OOMKilled") return Failure(step, SessionInterruptionPolicy.OutOfMemoryReason(pod), true);
+                if (dead.Reason == "OOMKilled") return Failure(step, SessionInterruptionPolicy.OutOfMemoryReason(pod, memoryCeiling), true);
                 return Failure(step, $"{step}: {detail}", true);
             }
             if (container.State?.Waiting is { } waiting && waiting.Reason is not (null or "ContainerCreating" or "PodInitializing"))

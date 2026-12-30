@@ -86,7 +86,7 @@ public sealed class SessionAccessHttpTests
     private static async Task<int> InboxCountAsync(string json)
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root != null && !File.Exists(Path.Combine(root.FullName, "frontend/src/lib/inbox.js")))
+        while (root != null && !File.Exists(Path.Join(root.FullName, "frontend/src/lib/inbox.js")))
             root = root.Parent;
         Assert.NotNull(root);
         var start = new ProcessStartInfo("node")
