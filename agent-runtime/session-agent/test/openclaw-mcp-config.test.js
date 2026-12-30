@@ -124,7 +124,7 @@ test('the browser and sessions servers are rendered like the other runtimes regi
   const root = runtimeWith(['browser', 'sessions', 'files', 'network']);
   const servers = mcp.builtinServers(builtinEnv(root, {
     AGENTHUB_BROWSER_ENABLED: '1', AGENTHUB_SPAWN_MCP_ENABLED: '1',
-    AGENTHUB_SESSION_ID: 'sess-1', AGENTHUB_CONTAINERS_ENABLED: '1', HOME: '/home/agent'
+    AGENTHUB_SESSION_ID: 'sess-1', AGENTHUB_SECRET_ENV: 'SAMPLE', AGENTHUB_CONTAINERS_ENABLED: '1', HOME: '/home/agent'
   }), '/usr/local/bin/node');
 
   assert.deepEqual(Object.keys(servers).sort(),
@@ -138,6 +138,7 @@ test('the browser and sessions servers are rendered like the other runtimes regi
     AGENTHUB_CALLBACK_URL: '${AGENTHUB_CALLBACK_URL}',
     AGENTHUB_CALLBACK_TOKEN: '${AGENTHUB_CALLBACK_TOKEN}',
     AGENTHUB_SESSION_ID: '${AGENTHUB_SESSION_ID}',
+    AGENTHUB_SECRET_ENV: '${AGENTHUB_SECRET_ENV}',
     AGENTHUB_CONTAINERS_ENABLED: '${AGENTHUB_CONTAINERS_ENABLED}',
     HOME: '${HOME}'
   });

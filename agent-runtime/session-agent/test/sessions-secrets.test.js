@@ -120,3 +120,28 @@ test('secrets_list preserves grant provenance and inheritance without values', a
   assert.equal(result.secrets[0].inheritToChildren, true);
   assert.equal(JSON.stringify(result).includes('must-not-leave-backend'), false);
 });
+
+test('both tools report the names delivered at start even in a filtered environment', async () => {
+  const { listSecrets, requestSecret } = await load();
+  const secrets = ['SAMPLE', 'SAMPLE_LONG', 'LATER'].map(name => ({ name, delivery: 'env' }));
+  const env = { AGENTHUB_SECRET_ENV: 'OTHER,SAMPLE_LONG,THIRD' };
+  const client = fakeClient({ list: { secrets } });
+  const result = await listSecrets(client, env);
+  assert.deepEqual(result.secrets.map(item => item.present), [false, true, false]);
+  for (const secret of secrets) {
+    const reply = await requestSecret(fakeClient({ create: { status: 'provided', ...secret } }), secret, { env });
+    assert.equal(!!reply.note, secret.name !== 'SAMPLE_LONG');
+  }
+  env.AGENTHUB_SECRET_ENV += ',LATER';
+  assert.equal((await listSecrets(client, env)).secrets[2].present, true);
+});
+
+test('startup checks optional variable names before the CLI starts', () => {
+  const { execFileSync } = require('node:child_process');
+  const source = fs.readFileSync(path.resolve(__dirname, '../../common/entrypoint-common.sh'), 'utf8');
+  const section = source.slice(source.indexOf('# An optional variable'), source.indexOf('# Custom images'));
+  const check = env => execFileSync('bash', ['--norc', '-eu', '-c', section + '\nprintf %s "${AGENTHUB_SECRET_ENV:-}"'],
+    { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+  assert.equal(check({}), '');
+  assert.equal(check({ AGENTHUB_SECRET_ENV: 'ONE,EMPTY,REMOVED', ONE: 'example', EMPTY: '', OTHER: 'example' }), 'ONE,EMPTY');
+});
