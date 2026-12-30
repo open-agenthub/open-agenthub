@@ -48,6 +48,9 @@ try {
         }
     }
 
+    docker exec $container sh -c '! command -v npm && ! command -v npx && test ! -e /usr/local/lib/node_modules/npm'
+    if ($LASTEXITCODE -ne 0) { throw "npm is still in the browser runtime" }
+
     # Piped rather than copied in: the root filesystem is read-only, and the script must not
     # become part of the image just to be run here.
     Get-Content -Raw (Join-Path $PSScriptRoot "webgl-smoke.mjs") |
