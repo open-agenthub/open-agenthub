@@ -96,6 +96,8 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
                 ON session_messages(to_session_id, delivered_at);
             CREATE INDEX IF NOT EXISTS idx_session_messages_history
                 ON session_messages(owner, to_session_id, created_at DESC, id COLLATE "C" DESC);
+            ALTER TABLE session_messages ADD COLUMN IF NOT EXISTS push_claim UUID;
+            ALTER TABLE session_messages ADD COLUMN IF NOT EXISTS claimed_until TIMESTAMPTZ;
             ALTER TABLE session_messages ADD COLUMN IF NOT EXISTS priority BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE session_messages ADD COLUMN IF NOT EXISTS interrupt BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE session_messages ADD COLUMN IF NOT EXISTS delivered_via TEXT;
@@ -153,6 +155,7 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
             WHERE id IN (
                 SELECT id FROM session_messages
                 WHERE to_session_id = @to AND delivered_at IS NULL
+                  AND (claimed_until IS NULL OR claimed_until <= now())
                 ORDER BY created_at
                 LIMIT @limit
                 FOR UPDATE SKIP LOCKED
@@ -209,35 +212,41 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
     public async Task<MessageDelivery> DeliverPendingAsync(SessionMessageRecord message,
         Func<CancellationToken, Task<MessageDelivery>> send, CancellationToken ct)
     {
-        // A second tab or another replica can pass the controller check while the pod is typing.
-        // Lock the same row the inbox takes. SKIP LOCKED avoids queuing a second network request.
-        await using var connection = await _db.OpenConnectionAsync(ct);
-        await using var tx = await connection.BeginTransactionAsync(ct);
-        await using var claim = new NpgsqlCommand("""
-            SELECT id FROM session_messages
+        // A competing tab, turn hook or replica must see the claim before we contact the pod.
+        // Return the connection immediately so busy agents cannot starve their own callbacks.
+        var claimId = Guid.NewGuid();
+        await using (var claim = _db.CreateCommand("""
+            UPDATE session_messages SET push_claim=@claim, claimed_until=now()+interval '60 seconds'
             WHERE id=@id AND owner=@owner AND to_session_id=@to AND delivered_at IS NULL
-            FOR UPDATE SKIP LOCKED
-            """, connection, tx);
-        claim.Parameters.AddWithValue("id", message.Id);
-        claim.Parameters.AddWithValue("owner", message.Owner);
-        claim.Parameters.AddWithValue("to", message.ToSessionId);
-        if (await claim.ExecuteScalarAsync(ct) is null)
-            return new MessageDelivery(MessageDeliveryVia.Inbox, "delivery_changed");
-
-        // A closing tab must not roll back a successful submission. The pod request has its
-        // own timeout. A refusal or a next-turn handoff leaves the row for the regular inbox.
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        var result = await send(deadline.Token);
-        if (result.Via is MessageDeliveryVia.Injected or MessageDeliveryVia.Mod)
+              AND (claimed_until IS NULL OR claimed_until <= now())
+            """))
         {
-            await using var mark = new NpgsqlCommand("""
-                UPDATE session_messages SET delivered_at=now(), delivered_via=@via WHERE id=@id
-                """, connection, tx);
-            mark.Parameters.AddWithValue("id", message.Id);
-            mark.Parameters.AddWithValue("via", result.Via);
-            await mark.ExecuteNonQueryAsync(deadline.Token);
-            await tx.CommitAsync(deadline.Token);
+            claim.Parameters.AddWithValue("id", message.Id);
+            claim.Parameters.AddWithValue("owner", message.Owner);
+            claim.Parameters.AddWithValue("to", message.ToSessionId);
+            claim.Parameters.AddWithValue("claim", claimId);
+            if (await claim.ExecuteNonQueryAsync(ct) == 0)
+                return new MessageDelivery(MessageDeliveryVia.Inbox, "delivery_changed");
         }
+
+        // A disconnected tab must not discard an acknowledgement. Start the completion
+        // deadline after the pod answers. A crashed replica's claim expires independently.
+        using var request = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var result = await send(request.Token);
+        var accepted = result.Via is MessageDeliveryVia.Injected or MessageDeliveryVia.Mod;
+        using var completion = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var finish = _db.CreateCommand("""
+            UPDATE session_messages SET push_claim=NULL, claimed_until=NULL,
+                delivered_at=CASE WHEN @accepted THEN now() END,
+                delivered_via=CASE WHEN @accepted THEN @via END
+            WHERE id=@id AND push_claim=@claim AND delivered_at IS NULL
+            """);
+        finish.Parameters.AddWithValue("id", message.Id);
+        finish.Parameters.AddWithValue("claim", claimId);
+        finish.Parameters.AddWithValue("accepted", accepted);
+        finish.Parameters.AddWithValue("via", result.Via);
+        if (await finish.ExecuteNonQueryAsync(completion.Token) == 0)
+            return new MessageDelivery(MessageDeliveryVia.Inbox, "delivery_changed");
         return result;
     }
 
