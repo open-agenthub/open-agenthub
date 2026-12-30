@@ -270,6 +270,164 @@ public class SessionSecretCopyOrderTests
         Assert.Equal(1, await service.RepairSecretCopiesAsync(default));
     }
 
+    [PostgreSqlTheory]
+    [InlineData("env", true), InlineData("file", true), InlineData("env", false), InlineData("file", false)]
+    public async Task CopiesFollowTheOwnerOfAPausedSession(string delivery, bool atTheHandover)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var (rig, id) = await InteractiveAsync(delivery, grant: true);
+        await using var _ = rig;
+        await database.Sessions.UpsertAsync(rig.Record);
+        var service = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+
+        // What a handover does: the stored secrets first, then the owner column.
+        await service.CopyCredentialsAsync("owner", "next");
+        await using (var connection = new NpgsqlConnection(database.Configuration.GetConnectionString("Postgres")))
+        {
+            await connection.OpenAsync();
+            await using var move = new NpgsqlCommand("UPDATE sessions SET owner = 'next' WHERE id = 'sid'", connection);
+            Assert.Equal(1, await move.ExecuteNonQueryAsync());
+        }
+        // A sync of the previous owner finds the copies by their label and leaves them usable.
+        await service.SyncSessionSecretsAsync("owner");
+        Assert.Equal(One, rig.Copy(delivery)[Name]);
+
+        // Labelled again by the handover itself, or by the regular pass when an earlier one did not.
+        rig.SetCopyOwner("owner");
+        if (atTheHandover) await service.UpdateSecretCopiesAsync("sid");
+        else Assert.Equal(0, await service.RepairSecretCopiesAsync(default));
+        Assert.Equal(KubernetesSessionService.OwnerKey("next"), rig.CopyOwner(delivery));
+
+        // The session is still paused: no pod, no resume.
+        await service.DeleteSessionSecretAsync("next", id);
+        Assert.Empty(rig.Copy(delivery));
+    }
+
+    private static async Task HandOverRowAsync(PostgresSharingDatabase database)
+    {
+        await using var connection = new NpgsqlConnection(database.Configuration.GetConnectionString("Postgres"));
+        await connection.OpenAsync();
+        await using var move = new NpgsqlCommand("UPDATE sessions SET owner = 'next' WHERE id = 'sid'", connection);
+        Assert.Equal(1, await move.ExecuteNonQueryAsync());
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("env", true), InlineData("file", true), InlineData("env", false), InlineData("file", false)]
+    public async Task AHandoverDuringAWrite_IsFollowedByThatWrite(string delivery, bool handoverContinues)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var (rig, _) = await InteractiveAsync(delivery, grant: true);
+        await using var __ = rig;
+        await database.Sessions.UpsertAsync(rig.Record);
+        rig.SeedCopies();
+        var writer = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+        var handover = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+
+        // Without stored credentials: the next owner has none of the values.
+        await HeldAsync(rig, delivery, () => writer.SyncSessionSecretsAsync("owner"), async () =>
+        {
+            await HandOverRowAsync(database);
+            // Waits for the lock; or its process ended right after the commit and never gets here.
+            if (handoverContinues) await handover.UpdateSecretCopiesAsync("sid");
+        });
+
+        Assert.Equal(KubernetesSessionService.OwnerKey("next"), rig.CopyOwner(delivery));
+        Assert.Empty(rig.Copy(delivery));
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("env", true), InlineData("file", true), InlineData("env", false), InlineData("file", false)]
+    public async Task AHandoverAfterAWrite_IsFinishedByARepeatOrTheRegularPass(string delivery, bool repeated)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var (rig, _) = await InteractiveAsync(delivery, grant: true);
+        await using var __ = rig;
+        await database.Sessions.UpsertAsync(rig.Record);
+        rig.SeedCopies();
+        // Commits after the writer's last look at the owner and before it gives the lock back.
+        var committed = 0;
+        var writer = rig.CreateService(database, new AroundLock(new PostgresSessionSecretCopyLock(database.Configuration),
+            release: async () => { if (committed++ == 0) await HandOverRowAsync(database); }));
+        await writer.SyncSessionSecretsAsync("owner");
+        Assert.Equal(1, committed);
+        Assert.Equal(KubernetesSessionService.OwnerKey("owner"), rig.CopyOwner(delivery));
+
+        // The handover's process ended before its next step. Another instance carries on.
+        var other = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+        if (repeated) await other.UpdateSecretCopiesAsync("sid");
+        else Assert.Equal(0, await other.RepairSecretCopiesAsync(default));
+
+        Assert.Equal(KubernetesSessionService.OwnerKey("next"), rig.CopyOwner(delivery));
+        Assert.Empty(rig.Copy(delivery));
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("resume", true), InlineData("rebuild", true), InlineData("move", true)]
+    [InlineData("resume", false), InlineData("rebuild", false), InlineData("move", false)]
+    public async Task AStartPreparedForThePreviousOwner_IsRefused(string start, bool handedOver)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        rig.Record.Mode = start == "resume" ? SessionMode.Interactive : SessionMode.Scheduled;
+        rig.Record.ProjectId = null;
+        rig.Record.Prompt = "report";
+        // A session is only stored in a project that exists.
+        await database.ExecuteAsync("INSERT INTO projects (id, owner, name) VALUES ('target', 'owner', 'Target')");
+        await database.Sessions.UpsertAsync(rig.Record);
+        var setup = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+        await setup.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
+        rig.SeedCopies("SEEDED");
+        var template = rig.TemplateEnvNames;
+        // The start has read the session and its owner's logins and is about to write the copies.
+        var committed = 0;
+        var service = rig.CreateService(database, new AroundLock(new PostgresSessionSecretCopyLock(database.Configuration),
+            acquire: async () => { if (handedOver && committed++ == 0) await HandOverRowAsync(database); }));
+        Func<Task> run = start switch
+        {
+            "resume" => () => service.ResumeSessionAsync("owner", "sid"),
+            "rebuild" => () => service.RebuildScheduleAsync("owner", "sid"),
+            _ => () => service.MoveScheduledSessionAsync("owner", "sid", "target", stopActiveRun: false)
+        };
+
+        if (!handedOver)
+        {
+            await run();
+            Assert.Equal(start switch { "resume" => ["pod"], "rebuild" => ["cronjob"], _ => Array.Empty<string>() }, rig.Started);
+            Assert.Equal(KubernetesSessionService.OwnerKey("owner"), rig.CopyOwner("env"));
+            return;
+        }
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(run);
+        Assert.Equal("This session now belongs to another owner.", refused.Message);
+        Assert.Empty(rig.Started);
+        Assert.Equal(template, rig.TemplateEnvNames);
+        foreach (var delivery in new[] { "env", "file" })
+        {
+            Assert.Equal(KubernetesSessionService.OwnerKey("next"), rig.CopyOwner(delivery));
+            Assert.Empty(rig.Copy(delivery));
+        }
+    }
+
+    private sealed class AroundLock(ISessionSecretCopyLock inner, Func<Task>? acquire = null, Func<Task>? release = null) : ISessionSecretCopyLock
+    {
+        public async Task<ISessionSecretCopyLease> AcquireAsync(string sessionId, CancellationToken ct = default)
+        {
+            if (acquire is not null) await acquire();
+            return new Lease(await inner.AcquireAsync(sessionId, ct), release ?? (() => Task.CompletedTask));
+        }
+
+        public Task WaitForHoldersAsync(IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) => inner.WaitForHoldersAsync(sessionIds, ct);
+
+        private sealed class Lease(ISessionSecretCopyLease held, Func<Task> action) : ISessionSecretCopyLease
+        {
+            public Task EnsureHeldAsync() => held.EnsureHeldAsync();
+            public async ValueTask DisposeAsync()
+            {
+                try { await action(); }
+                finally { await held.DisposeAsync(); }
+            }
+        }
+    }
+
     private sealed class RecordingLog : ILogger<KubernetesSessionService>
     {
         public readonly ConcurrentQueue<string> Lines = new();
