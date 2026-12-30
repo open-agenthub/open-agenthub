@@ -19,6 +19,8 @@ public interface ISessionStartMarker
     Task ClearAsync(string sessionId, SessionStart start, CancellationToken ct = default);
 }
 
+/// <summary>One attempt to start a session, as noted on its row.</summary>
+/// <param name="Since">The time the attempt set; it identifies the attempt when the marker is cleared.</param>
 /// <param name="Alone">False when an earlier attempt was still without an outcome. The row has room for one
 /// time, so the marker then stands for both and only runs out.</param>
 public sealed record SessionStart(DateTime Since, bool Alone);

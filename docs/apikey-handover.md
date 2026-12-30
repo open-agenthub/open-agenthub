@@ -114,6 +114,13 @@ placeholder pod under the session's name*, which makes a late request fail for c
 somebody removes it. *Rejected: only comparing the owner label when a pod is used.* The pod mounts the session's
 secret copies by name before anybody uses it.
 
+An answer to a secret request that is being delivered or taken back refuses the handover (409
+`answers_in_progress`): it works with the owner it began with. If its backend ended, another one takes it back within a
+few minutes. An answer that begins during the transaction waits and then finds the request with its new owner.
+If an answer with a new secret is taken back while step 2 copies the credentials, an unused copy of that secret can stay
+in the target's store; no session is granted it. *Rejected: letting the handover go ahead and finishing the answer
+for the new owner*: the secret may be stored under the old one.
+
 ## Alternatives considered
 
 - **Move by name equality** (the OIDC user called `admin` gets it). That is what happens without

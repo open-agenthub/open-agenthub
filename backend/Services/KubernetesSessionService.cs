@@ -3037,8 +3037,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private static V1DeleteOptions OnlyThis(string uid) => new() { Preconditions = new V1Preconditions { Uid = uid } };
 
-    /// <summary>As long as the API server works on one request by default. Set by tests only.</summary>
-    public TimeSpan CreateLimit { get; set; } = TimeSpan.FromSeconds(60);
+    /// <summary>As long as the API server works on one request by default. A test shortens it by reflection.</summary>
+    private readonly TimeSpan _createLimit = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// Asks for the session's pod or CronJob with the start noted on its row (<see cref="ISessionStartMarker"/>).
@@ -3052,7 +3052,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var marker = await _startMarker.SetAsync(owner, sessionId, ct)
             ?? throw new InvalidOperationException("This session now belongs to another owner.");
         // A process that stood still in between must not send what the marker no longer covers.
-        if (marked.Elapsed > CreateLimit)
+        if (marked.Elapsed > _createLimit)
         {
             await ClearStartMarkerAsync(sessionId, marker);
             throw new InvalidOperationException("The session could not be started in time. Try again.");
@@ -3060,7 +3060,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         T created;
         using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
-            limit.CancelAfter(CreateLimit);
+            limit.CancelAfter(_createLimit);
             try { created = await create(limit.Token); }
             // These say that this request created nothing. After anything else, no answer included, it may
             // still be admitted, and the marker stays until that is over.
