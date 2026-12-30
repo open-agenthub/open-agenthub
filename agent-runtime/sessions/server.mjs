@@ -258,9 +258,9 @@ register('agent_send', {
   description: 'Send a message/task to a peer agent (anyone in agents_list). "to" is a session id or a '
     + 'unique agent title (see agents_list); an ambiguous title fails with the candidate list. '
     + 'Shared sessions require collaborator access and accept normal priority only. '
-    + 'By default the peer reads it via its agent_inbox tool. priority pushes it straight into the '
+    + 'Plain messages wait for agent_inbox or the next turn on supported runtimes. priority pushes into the '
     + 'peer\'s running prompt; interrupt also stops the peer\'s current work first (implies priority). '
-    + 'The result\'s deliveredVia says where it went: inbox, injected, mod or next_turn (handed over when its current turn ends).',
+    + 'The result\'s deliveredVia says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).',
   inputSchema: z.object({
     to: z.string().min(1).max(256),
     message: z.string().min(1).max(4000),

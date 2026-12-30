@@ -135,6 +135,13 @@ public interface ISessionStore
     /// <summary>The same, for a record that was just given <paramref name="secretIds"/>. Throws
     /// <see cref="ArgumentException"/> when one of them was removed since it was checked.</summary>
     Task UpsertSelectingAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, CancellationToken ct = default) => UpsertAsync(r, ct);
+    /// <summary>Writes only the named fields of a session that is still its owner's, and gives the record the project the
+    /// row has now. False, with nothing written, when the session is gone or belongs to somebody else.</summary>
+    async Task<bool> UpdateFieldsAsync(SessionRecord r, IReadOnlyCollection<string> fields, CancellationToken ct = default)
+    {
+        await UpsertAsync(r, ct);
+        return true;
+    }
     Task<SessionRecord?> GetAsync(string owner, string id, CancellationToken ct = default);
     Task<SessionRecord?> GetByIdAsync(string id, CancellationToken ct = default) => Task.FromResult<SessionRecord?>(null);
     Task<SessionRecord?> GetByCallbackTokenAsync(string token, CancellationToken ct = default);
@@ -331,6 +338,7 @@ public sealed class PostgresSessionStore : ISessionStore
         await SchemaScript.ApplyAsync(_db, nameof(RemovedAnswerSecrets), RemovedAnswerSecrets.Ddl, ct);
         // Storing a session reads its project's row.
         await SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), PostgresProjectStore.Ddl, ct);
+        await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStartMarker), PostgresSessionStartMarker.Ddl, ct);
         await StoredFailureReasons.RewriteSessionsAsync(_db, ct);
     }
 
@@ -401,12 +409,39 @@ public sealed class PostgresSessionStore : ISessionStore
                 converted_from = EXCLUDED.converted_from, updated_at = now();
             """;
         await using var connection = await _db.OpenConnectionAsync(ct);
-        await using var transaction = secretIds.Count == 0 ? null : await connection.BeginTransactionAsync(ct);
-        if (transaction is not null) await RemovedAnswerSecrets.EnsurePresentAsync(transaction, secretIds, ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        // While an owner handover counts and moves the sessions, none is added: it waits here and is
+        // then written for the owner it was made for.
+        await using (var gate = new NpgsqlCommand($"SELECT pg_advisory_xact_lock_shared({AgentHub.Api.Services.PostgresSessionExpiryLock.HandoverGateKey})", connection, transaction))
+            await gate.ExecuteNonQueryAsync(ct);
+        // After the gate: whoever holds a secret here never waits for a handover.
+        if (secretIds.Count > 0) await RemovedAnswerSecrets.EnsurePresentAsync(transaction, secretIds, ct);
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
         Bind(cmd, r);
         if (await cmd.ExecuteNonQueryAsync(ct) == 0) throw new ProjectDeletingException();
-        if (transaction is not null) await transaction.CommitAsync(ct);
+        await transaction.CommitAsync(ct);
+    }
+
+    private static readonly Dictionary<string, string> FieldAssignments = new()
+    {
+        [nameof(SessionRecord.Status)] = "status = @status",
+        [nameof(SessionRecord.FailureReason)] = "failure_reason = @failureReason",
+        [nameof(SessionRecord.QuestionPending)] = "question_pending = @qp",
+        [nameof(SessionRecord.GitPatIdsJson)] = "git_pat_ids = @gitPatIds",
+        [nameof(SessionRecord.Mode)] = "mode = @mode",
+        [nameof(SessionRecord.UiMode)] = "ui_mode = @uiMode",
+        [nameof(SessionRecord.AutoApprove)] = "auto_approve = @autoApprove",
+        [nameof(SessionRecord.ConvertedFrom)] = "converted_from = @convertedFrom",
+    };
+
+    public async Task<bool> UpdateFieldsAsync(SessionRecord r, IReadOnlyCollection<string> fields, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand($"UPDATE sessions SET {string.Join(", ", fields.Select(f => FieldAssignments[f]))}, "
+            + "updated_at = now() WHERE id = @id AND owner = @owner RETURNING project_id");
+        Bind(cmd, r);
+        if (await cmd.ExecuteScalarAsync(ct) is not { } project) return false;
+        r.ProjectId = project as string;
+        return true;
     }
 
     public async Task<SessionRecord?> GetAsync(string owner, string id, CancellationToken ct = default)

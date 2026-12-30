@@ -67,7 +67,9 @@ makes a failure safe:
    `sessions/<owner hash>/<id>/` and `sessions/<owner name>/<id>/` to the target's prefixes. Page
    by page, an object whose copy already has the same size is skipped, progress goes to the log
    every 10 s; objects over 5 GiB are copied in parts.
-3. Check again that nothing runs, then the transaction: recount, renames, owner columns, audit
+3. Note the state of the sessions and check once more that nothing runs. Then the transaction: close the
+   gate for session starts and changes, check that no session is in the middle of one or was
+   changed since that note, recount, renames, owner columns, audit
    row `committed`.
 4. Rebuild each scheduled session's CronJob for the target (its template mounts the old owner's
    secrets by name), delete the source's prefixes and (with the tick) its credential secrets,
@@ -76,7 +78,41 @@ makes a failure safe:
 A failure before 3 restores the schedules and changes no ownership; the copies are additive and
 a rerun skips what is there. A failure in 3 rolls back everything, the audit row included. A
 failure in 4 leaves the data with the target and the row `committed`; every preview and apply
-first finishes such rows. A second apply after a completed one finds nothing to move.
+first finishes such rows, and so does every backend two and ten minutes after its start and then
+every 30 minutes, one backend at a time. A second apply after a completed one finds nothing to move.
+
+A session that is being started, paused, edited or deleted when step 3 begins refuses the handover
+(409 `sessions_busy`, with a count and the first titles); the same preview applies once it is done. The gate is one
+lock that belongs to the transaction, so it lasts exactly until the switch. Starting or changing
+any session of the instance waits for that moment, up to ten seconds. Only database statements run behind the closed gate, and none waits longer
+than five seconds for a row (409 `data_busy`): 20,000 sessions took about a second on a local server.
+**Start no handover until every backend replica runs the new version**, so not during a rolling update: an older one neither looks at the
+gate nor notes its starts, and a session it is starting can be handed over in the middle of it. *Rejected: the lifecycle lock of every
+moved session.* PostgreSQL keeps them in a table all connections share; with its default settings 5,000 sessions
+used most of it and 20,000 failed. *Rejected: waiting for busy sessions*, because a pause can take minutes.
+*Rejected: a lock on a connection of its own*, which can be lost while the transaction still commits.
+
+**A start counts until its outcome is known.** The lifecycle lock ends with its connection or its process, while the
+request for the pod or CronJob may still be on its way. So the start is noted on the session's row (`starting_since`)
+right before that request and cleared once the API server has said what became of it. Without an answer the
+note stops counting after five minutes: the API server gives up on a request after its `--request-timeout`, 60 s
+by default. A start that finds the note of an earlier one still counting renews it and does not clear it, because it cannot
+know what became of the other; the note then ends five minutes after the latest start. *Rejected: a note per
+start*, a table for a case that needs a lost lock or an ended backend. **The API server's `--request-timeout` must be shorter
+than these five minutes, and no proxy in front of it may repeat requests**; otherwise a pod can still be admitted after its note stopped counting. An unfinished
+run counts as a running session, also before its pod exists.
+
+**What is added meanwhile.** A new session waits at the gate and is then created for the user who asked for it, or
+refused as a whole when its project or parent session has moved. A handover that moves anything other than what it
+counted is undone (`preview_stale`). Files and messages for a moved session are checked against its owner when they are stored.
+
+**Should a pod of the previous owner turn up nonetheless**, its callback token is no longer valid, because every moved
+session gets a new one, and the regular pass removes the pod or replaces the schedule.
+
+*Rejected: asking only whether the lock is still held before the request.* It can be lost right after. *Rejected: a
+placeholder pod under the session's name*, which makes a late request fail for certain but blocks the next start until
+somebody removes it. *Rejected: only comparing the owner label when a pod is used.* The pod mounts the session's
+secret copies by name before anybody uses it.
 
 ## Alternatives considered
 

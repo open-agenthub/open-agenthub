@@ -47,12 +47,20 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     /// <summary>Awaited once, before the next write to this secret is applied: a request on its way
     /// while others go on.</summary>
     public (string Secret, TaskCompletionSource Arrived, TaskCompletionSource Release)? HoldNext;
+    /// <summary>Awaited once, before the next pod is admitted: a create on its way.</summary>
+    public (TaskCompletionSource Arrived, TaskCompletionSource Release)? HoldCreate;
+    /// <summary>What a pod create is answered with instead of admitting it.</summary>
+    public int? CreateStatus;
+    /// <summary>Runs once before the next secret is deleted: a write that got in first.</summary>
+    public Action? BeforeSecretDelete;
     /// <summary>The session's row was deleted.</summary>
     public bool RecordDeleted;
     /// <summary>The session's own pod is running.</summary>
     public bool LivePod;
     /// <summary>Whether an answer's claim still stands; Postgres asks the request's row.</summary>
     public Func<SecretAnswerClaim, bool>? ClaimHeld;
+    public void SetScheduleOwner(string owner) => _cron["metadata"]!["labels"]!["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(owner);
+    public bool HasSchedule => !_cronDeleted;
     /// <summary>How many template patches answer 409 while <see cref="ScheduleFault.ReplaceTemplate"/> is set; null = all.</summary>
     public int? FaultsLeft;
     public readonly List<string> Deleted = [];
@@ -145,7 +153,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         const string cronPath = "/apis/batch/v1/namespaces/{ns}/cronjobs/{name}";
         app.MapGet(cronPath, () => _cronDeleted ? Results.NotFound() : Results.Text(_cron.ToJsonString(), "application/json"));
         app.MapGet("/apis/batch/v1/namespaces/{ns}/cronjobs", () => Results.Text(
-            new JsonObject { ["apiVersion"] = "batch/v1", ["kind"] = "CronJobList", ["items"] = new JsonArray(_cron.DeepClone()) }.ToJsonString(), "application/json"));
+            new JsonObject { ["apiVersion"] = "batch/v1", ["kind"] = "CronJobList", ["items"] = _cronDeleted ? new JsonArray() : new JsonArray(_cron.DeepClone()) }.ToJsonString(), "application/json"));
         app.MapMethods(cronPath, ["PATCH"], async (HttpRequest request) =>
         {
             using var reader = new StreamReader(request.Body);
@@ -169,13 +177,17 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         {
             if (BeforePodDelete is { } before) await before();
             Deleted.Add("pod/" + name); ActiveRun = false;
+            if (name == "session-sid") LivePod = false;
             return Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod" });
         });
         app.MapPost("/api/v1/namespaces/{ns}/pods", async (HttpRequest request) =>
         {
             using var reader = new StreamReader(request.Body);
+            var body = await reader.ReadToEndAsync();
+            if (HoldCreate is { } hold) { HoldCreate = null; hold.Arrived.SetResult(); await hold.Release.Task; }
+            if (CreateStatus is { } status) return Results.Json(new V1Status { Code = status }, statusCode: status);
             Started.Enqueue("pod");
-            return Results.Text(await reader.ReadToEndAsync(), "application/json", statusCode: EchoRefusedWrites ? 422 : 201);
+            return Results.Text(body, "application/json", statusCode: EchoRefusedWrites ? 422 : 201);
         });
         app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => LivePod && name == "session-sid" ? Results.Json(SessionPod()) : Results.NotFound());
         app.MapPost("/apis/batch/v1/namespaces/{ns}/cronjobs", async (HttpRequest request) =>
@@ -190,8 +202,14 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             Items = SecretList().Where(secret => Matches(secret.Metadata.Labels, labelSelector)).ToList() }));
         app.MapPost("/api/v1/namespaces/{ns}/secrets", async (V1Secret secret) => { await HoldAsync(secret); return Write(secret, create: true); });
         app.MapPut("/api/v1/namespaces/{ns}/secrets/{name}", async (V1Secret secret) => { await HoldAsync(secret); return Write(secret, create: false); });
-        app.MapDelete("/api/v1/namespaces/{ns}/secrets/{name}", (string name) =>
+        app.MapDelete("/api/v1/namespaces/{ns}/secrets/{name}", async (string name, HttpRequest request) =>
         {
+            using var reader = new StreamReader(request.Body);
+            var body = await reader.ReadToEndAsync();
+            if (BeforeSecretDelete is { } change) { BeforeSecretDelete = null; change(); }
+            var expected = body.Length == 0 ? null : KubernetesJson.Deserialize<V1DeleteOptions>(body).Preconditions?.ResourceVersion;
+            if (expected is not null && SecretVersion(name) is { } version && version != expected)
+                return Results.Json(new V1Status { Code = 409, Reason = "Conflict" }, statusCode: 409);
             if (RefuseCopyDeletes && name.StartsWith("session")) return Results.Json(new V1Status { Code = 403, Reason = "Forbidden" }, statusCode: 403);
             lock (_secrets) return _secrets.Remove(name) ? Results.Json(new V1Status { Code = 200 }) : Results.Json(new V1Status { Code = 404 }, statusCode: 404);
         });
@@ -202,8 +220,9 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
 
     private List<V1Secret> SecretList() { lock (_secrets) return _secrets.Values.ToList(); }
 
-    private static V1Pod SessionPod() => new() { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-sid",
-        Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid" } }, Status = new() { Phase = "Running" } };
+    private V1Pod SessionPod() => new() { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-sid",
+        Uid = "pod-uid", Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid", ["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey("owner") } },
+        Status = new() { Phase = "Running" } };
 
     private async Task HoldAsync(V1Secret secret)
     {
@@ -278,7 +297,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
 
     internal KubernetesSessionService CreateService(PostgresSharingDatabase? database = null,
         ISessionSecretCopyLock? copyLock = null, ILogger<KubernetesSessionService>? log = null, ISessionExpiryLock? lifecycle = null,
-        AgentHub.Api.Ee.Sharing.ISessionMcpPolicyReader? policies = null, IProjectStore? projectStore = null)
+        AgentHub.Api.Ee.Sharing.ISessionMcpPolicyReader? policies = null, IProjectStore? projectStore = null, ISessionStartMarker? startMarker = null)
     {
         var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch
         {
@@ -315,7 +334,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         return new(config, database?.Sessions ?? store, projectStore ?? projects, RuntimeProofProxy.Make<IArtifactStore>((method, _) => method.Name == "get_IsConfigured" ? false : null), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
             new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []),
             new AllowAllAgentsProvider(), new LibraryAccessService(McpServers, new InMemorySkillStore(), McpShares, new FakeEnterpriseLicense(true)), McpServers, EphemeralMcps, McpTokens,
-            log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster);
+            log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, startMarker: startMarker, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster);
     }
 
     private Task Store(SessionRecord record)
@@ -359,7 +378,11 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public void SetCopyOwner(string owner)
     {
         foreach (var delivery in new[] { "env", "file" })
-            _secrets[CopyName(delivery)].Metadata.Labels["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(owner);
+        {
+            var copy = _secrets[CopyName(delivery)];
+            copy.Metadata.Labels["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(owner);
+            copy.Metadata.ResourceVersion = Interlocked.Increment(ref _secretVersion).ToString();
+        }
     }
 
     public void Annotate(string key, string value) =>

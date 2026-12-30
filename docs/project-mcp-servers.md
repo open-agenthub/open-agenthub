@@ -44,7 +44,8 @@ sharing settings block for the parent are left out of the list, and out of what 
 An agent that names library servers for the child can name only those its own session has; any other id is refused with
 `mcp_server_not_allowed`. One the parent has only through its project comes to the child through
 the child's project, and is refused if that does not select it: as the child's own it would outlast the project's
-selection. Leaving a server out instead would start a child that lacks a tool with nothing saying why. The
+selection. Leaving a server out instead would start a child that lacks a tool with nothing saying why. A server
+of the parent's own that its sharing settings block is dropped from the child's selection rather than refused. The
 owner's own requests in the web app and the API are not held to this.
 
 Only the owner ends the limit, by moving the session to another project. A project's servers that are left out this

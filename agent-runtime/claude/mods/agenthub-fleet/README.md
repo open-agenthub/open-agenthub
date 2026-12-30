@@ -16,10 +16,9 @@ What it does:
   **interrupt**, the running turn is aborted first and the message is submitted. The mod reports
   each priority message to `POST http://127.0.0.1:7681/agenthub/mod/ack`. One it could not
   append stays in the hub inbox for `agent_inbox`.
-- A plain message is submitted as a prompt of its own as soon as no turn runs, so an idle
-  agent gets it without anyone typing. During a turn it sets a status line
-  (`📨 1 fleet message — /inbox`), is printed by `/inbox`, and rides along as context with a
-  prompt the person sends; otherwise the first poll after the turn submits it.
+- With `AGENTHUB_MOD_NEXT_TURN=1`, plain messages stay in the hub until the first
+  idle poll, a submitted prompt or `/inbox` takes them through the session agent.
+  Older deployments keep them locally in the mod while the current turn runs.
 - Watches the rate-limit windows Claude Code reports (`session.measure`, and a fresh
   `$.session.usage()` after a turn that ended on an API error). A window at or past
   `AGENTHUB_LIMIT_THRESHOLD` percent (default 100) is posted once per reset to

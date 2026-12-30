@@ -300,6 +300,55 @@ public class ProjectMcpLimitTests
         Assert.Equal((SessionStatus.Paused, (string?)null), (stored.Status, stored.ProjectId));
     }
 
+    [PostgreSqlTheory]
+    [InlineData("changed"), InlineData("handed over"), InlineData("deleted")]
+    public async Task WhatOthersStoreWhileASessionIsPaused_Stays(string meanwhile)
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        var project = await db.Projects.CreateAsync("owner", new("P", null));
+        await db.Sessions.UpsertAsync(new() { Id = "sid", Owner = "owner", CallbackToken = "t", Status = "Running", Title = "Before",
+            Mode = SessionMode.Interactive, ProjectId = project.Id });
+        rig.BeforePodDelete = async () =>
+        {
+            // The project goes too: the whole record was written a second time after that refusal.
+            Assert.True(await db.Projects.DeleteAsync("owner", project.Id, (await db.Projects.BeginDeleteAsync("owner", project.Id))!));
+            await db.ExecuteAsync(meanwhile switch
+            {
+                "changed" => "UPDATE sessions SET title = 'After' WHERE id = 'sid'",
+                "handed over" => "UPDATE sessions SET owner = 'next', title = 'After' WHERE id = 'sid'",
+                _ => "DELETE FROM sessions WHERE id = 'sid'"
+            });
+        };
+        var pause = () => rig.CreateService(db, projectStore: db.Projects).PauseSessionAsync("owner", "sid");
+
+        if (meanwhile == "changed") await pause();
+        else if (meanwhile == "handed over") await Assert.ThrowsAsync<SessionOwnerChangedException>(pause);
+        else await Assert.ThrowsAsync<KeyNotFoundException>(pause);
+
+        var stored = await db.Sessions.GetByIdAsync("sid");
+        if (meanwhile == "deleted") Assert.Null(stored);
+        else Assert.Equal(meanwhile == "changed" ? ("owner", "After", SessionStatus.Paused) : ("next", "After", "Running"),
+            (stored!.Owner, stored.Title, stored.Status));
+    }
+
+    [PostgreSqlFact]
+    public async Task AQuestionAskedWhileGitAccountsAreSaved_StaysPending()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var project = await db.Projects.CreateAsync("owner", new("P", null));
+        await db.Sessions.UpsertAsync(new() { Id = "sid", Owner = "owner", CallbackToken = "t", ProjectId = project.Id });
+        var read = (await db.Sessions.GetAsync("owner", "sid"))!;
+        await db.Sessions.SetQuestionPendingAsync("sid", true);
+        Assert.True(await db.Projects.DeleteAsync("owner", project.Id, (await db.Projects.BeginDeleteAsync("owner", project.Id))!));
+
+        read.GitPatIdsJson = "[]";
+        Assert.True(await db.Sessions.UpdateFieldsAsync(read, [nameof(SessionRecord.GitPatIdsJson)]));
+
+        var stored = (await db.Sessions.GetAsync("owner", "sid"))!;
+        Assert.Equal((true, "[]", (string?)null), (stored.QuestionPending, stored.GitPatIdsJson, read.ProjectId));
+    }
+
     [Fact]
     public async Task ADeletionThatFailed_TakesTheServersAway_AndCanBeUndoneOrRepeated()
     {

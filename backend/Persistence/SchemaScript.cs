@@ -59,6 +59,7 @@ public static class SchemaScript
         "PostgresSessionInterruptionStore",
         "PostgresSessionMessageStore",
         "PostgresSessionOrderStore",
+        "PostgresSessionStartMarker",
         "PostgresSessionStore",
         "PostgresSessionTransferTicketStore",
         "PostgresSessionWorkspaceStore",

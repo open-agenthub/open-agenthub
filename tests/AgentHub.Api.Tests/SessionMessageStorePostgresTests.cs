@@ -9,6 +9,22 @@ namespace AgentHub.Api.Tests;
 
 public class SessionMessageStorePostgresTests
 {
+    [PostgreSqlTheory]
+    [InlineData(MessageDeliveryVia.Inbox)]
+    [InlineData(MessageDeliveryVia.NextTurn)]
+    public async Task InboxAndNormalNextTurnBothTakeSharedAndRefusedPriority(string via)
+    {
+        await using var db = await PostgresMessageDatabase.CreateAsync();
+        await db.Messages.AddAsync(Message("shared", fromOwner: "other"));
+        var urgent = Message("priority", priority: true);
+        await db.Messages.AddAsync(urgent);
+        await db.Messages.DeliverPendingAsync(urgent, _ => Task.FromResult(MessageDelivery.Inbox), default);
+        var taken = await db.Messages.TakeUndeliveredAsync("target", 4, via);
+        Assert.Equal(new[] { "shared", "priority" }, taken.Select(m => m.Id));
+        Assert.All(taken, m => Assert.Equal(via, m.DeliveredVia));
+        Assert.Empty(await db.Messages.TakeUndeliveredAsync("target", 4, MessageDeliveryVia.Inbox));
+    }
+
     [PostgreSqlFact]
     public async Task QueueCountsEveryWaitingMessageAndBoundsBodiesByPageAndOwner()
     {
@@ -219,11 +235,13 @@ public class SessionMessageStorePostgresTests
     }
 
     private static SessionMessageRecord Message(string id, string? from = "reviewer",
-        string to = "target", string body = "please review MR 42") => new()
+        string to = "target", string body = "please review MR 42", string? fromOwner = null, bool priority = false) => new()
     {
         Id = id,
         ProjectId = "proj-1",
         FromSessionId = from,
+        FromOwner = fromOwner,
+        Priority = priority,
         ToSessionId = to,
         Owner = "alice",
         Body = body
