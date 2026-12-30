@@ -12,9 +12,15 @@ export const MAX_VIEWPORT = { width: 2560, height: 1600 };
 const DEFAULT_MAX_BYTES = 1_048_576;
 const REQUEST_TIMEOUT_MS = 10_000;
 const SHUTDOWN_TIMEOUT_MS = 45_000;
-// The hub waits 90 seconds by default for the whole start, Chromium's included. A browser without
-// its cookies is worth more than one that never becomes ready.
+const CDP_READY_TIMEOUT_MS = 60_000;
+// The hub waits 90 seconds by default for the whole start, and scheduling, the image and the X
+// server come out of that too. Chromium and the restore therefore share one budget: with a limit
+// each, a slow Chromium and a slow storage together would pass the 90 seconds, and a browser
+// without its cookies is worth more than one that never becomes ready.
+const START_BUDGET_MS = 70_000;
 const RESTORE_BUDGET_MS = 20_000;
+// How long a cookie call that was already sent may outlast the restore. It cannot be recalled.
+const ADD_COOKIES_SETTLE_MS = 5_000;
 const RESTORE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 const VIEWPORT_WINDOW_RETRY_ATTEMPTS = 40;
 const VIEWPORT_WINDOW_RETRY_DELAY_MS = 100;
@@ -23,8 +29,12 @@ const ALLOWED_SAME_SITE = new Set(['Strict', 'Lax', 'None']);
 // supervisor and Chromium's input pipeline; far above anything typed into a form.
 export const MAX_CLIPBOARD_CHARS = 262_144;
 const MAX_CLIPBOARD_REQUEST_BYTES = 2 * 1024 * 1024;
+// An error whose message is written in this file and holds at most a number. Only these messages
+// reach the log: those of Playwright and of a parser can quote the data they failed on.
+class SupervisorError extends Error {}
+class SizeLimitError extends SupervisorError {}
+class BrowserStuckError extends SupervisorError {}
 class ViewportRequestError extends Error {}
-class SizeLimitError extends Error {}
 class ClipboardRequestError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
@@ -84,14 +94,15 @@ function readCookieState(input, maxBytes) {
     if (bytes.byteLength > maxBytes) return null;
     const state = JSON.parse(bytes.toString('utf8'));
     if (!state || state.version !== COOKIE_STATE_VERSION || !Array.isArray(state.cookies)) return null;
-    return state.cookies.slice(0, 10_000).map(normalizeCookie).filter(Boolean);
+    const cookies = state.cookies.slice(0, 10_000).map(normalizeCookie).filter(Boolean);
+    return cookies.length === 0 && state.cookies.length > 0 ? null : cookies;
   } catch { return null; }
 }
 
 export function encodeCookieState(cookies, maxBytes = DEFAULT_MAX_BYTES) {
   const safe = Array.isArray(cookies) ? cookies.slice(0, 10_000).map(normalizeCookie).filter(Boolean) : [];
   const body = JSON.stringify({ version: COOKIE_STATE_VERSION, cookies: safe });
-  if (Buffer.byteLength(body) > maxBytes) throw new Error('Cookie state exceeds configured size limit');
+  if (Buffer.byteLength(body) > maxBytes) throw new SupervisorError('Cookie state exceeds configured size limit');
   return body;
 }
 
@@ -127,7 +138,7 @@ export function dialogOrigin(url) {
 export class BrowserSupervisor {
   dialogs = new Map();
   dialogOrigins = new WeakMap();
-  // Whether the stored cookies are in the browser, or known not to exist. Until then a checkpoint
+  // Whether the stored cookies are in the browser, or known not to exist. Without that a checkpoint
   // would replace them with whatever the jar holds, an empty one after a failed restore.
   mayCheckpoint = false;
 
@@ -140,11 +151,14 @@ export class BrowserSupervisor {
     this.fetch = options.fetch ?? globalThis.fetch;
     // noDefaults keeps the viewer's browser settings; focus emulation, which it no longer
     // prevents since playwright-core 1.66, is undone in nativeFocus.
-    this.connect = options.connect ?? (url => chromium.connectOverCDP(url, { noDefaults: true }));
+    this.connect = options.connect ?? ((url, timeout) => chromium.connectOverCDP(url, { noDefaults: true, timeout }));
     this.setInterval = options.setInterval ?? globalThis.setInterval;
     this.clearInterval = options.clearInterval ?? globalThis.clearInterval;
     this.execFile = options.execFile ?? execFile;
+    this.startBudgetMs = options.startBudgetMs ?? START_BUDGET_MS;
     this.restoreBudgetMs = options.restoreBudgetMs ?? RESTORE_BUDGET_MS;
+    this.addCookiesSettleMs = options.addCookiesSettleMs ?? ADD_COOKIES_SETTLE_MS;
+    this.healthPort = options.healthPort ?? 6081;
     this.sleep = options.sleep ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
     this.resizeTail = Promise.resolve();
     this.windowTail = Promise.resolve();
@@ -178,7 +192,7 @@ export class BrowserSupervisor {
         throw error;
     }
     const page = this.context?.pages?.()[0];
-    if (!page) throw new Error('Chromium did not expose a page for viewport resize');
+    if (!page) throw new SupervisorError('Chromium did not expose a page for viewport resize');
     for (let attempt = 0; ; attempt += 1) {
       let session;
       try {
@@ -277,7 +291,7 @@ export class BrowserSupervisor {
     const visible = unfocused.find(entry => entry.state?.visible);
     if (visible) return visible;
     if (pages[0]) return { page: pages[0], state: { text: '' } };
-    throw new Error('Chromium did not expose a page for the clipboard');
+    throw new SupervisorError('Chromium did not expose a page for the clipboard');
   }
 
   async recentlyActive(entries) {
@@ -442,10 +456,12 @@ export class BrowserSupervisor {
   }
 
   async start() {
-    await waitForCdp(this.cdpUrl, this.fetch);
-    this.browser = await this.connect(this.cdpUrl);
+    const deadline = Date.now() + this.startBudgetMs;
+    await waitForCdp(this.cdpUrl, this.fetch, Math.min(CDP_READY_TIMEOUT_MS, this.startBudgetMs));
+    // Playwright reads a timeout of 0 as none.
+    this.browser = await this.connect(this.cdpUrl, Math.max(1, deadline - Date.now()));
     this.context = this.browser.contexts()[0];
-    if (!this.context) throw new Error('Chromium did not expose a default context');
+    if (!this.context) throw new SupervisorError('Chromium did not expose a default context');
     // Playwright maps Page.javascriptDialogOpening to dialog and answers through
     // Page.handleJavaScriptDialog. Without a listener it answers immediately.
     this.context.on('dialog', dialog => this.dialogs.set(dialog, crypto.randomUUID()));
@@ -454,7 +470,7 @@ export class BrowserSupervisor {
     await Promise.all(this.context.pages().map(page => this.watchDialogPage(page)));
     await this.context.addInitScript(openPopupsAsTabs);
     this.context.on('page', page => void this.keepInFirstWindow(page).catch(() => undefined));
-    await this.restore();
+    await this.restore(Math.min(this.restoreBudgetMs, deadline - Date.now()));
     this.timer = this.setInterval(() => void this.checkpoint(), this.checkpointSeconds * 1000);
     this.timer.unref?.();
     this.healthServer = http.createServer((request, response) => {
@@ -462,79 +478,104 @@ export class BrowserSupervisor {
     });
     await new Promise((resolve, reject) => {
       this.healthServer.once('error', reject);
-      this.healthServer.listen(6081, '0.0.0.0', resolve);
+      this.healthServer.listen(this.healthPort, '0.0.0.0', resolve);
     });
   }
 
-  async stateUrls() {
+  async stateUrls(signal) {
     if (!this.callbackUrl || !this.token) return null;
     try {
-      const response = await fetchWithTimeout(this.fetch, this.callbackUrl, { headers: { 'X-Browser-Token': this.token } });
+      const response = await fetchWithTimeout(this.fetch, this.callbackUrl, { headers: { 'X-Browser-Token': this.token }, signal });
       if (!response.ok) return null;
       const payload = await readJsonBounded(response, 16_384);
       return payload && typeof payload.getUrl === 'string' && typeof payload.putUrl === 'string' ? payload : null;
     } catch (error) { diagnostic('state URL request failed', error); return null; }
   }
 
-  async restore() {
+  // True when stored cookies are in the browser. Rejects only when a cookie call never returned:
+  // the start then fails, because the cookies could still arrive in a browser already in use.
+  async restore(budgetMs = this.restoreBudgetMs) {
     if (!this.context) return false;
-    const deadline = Date.now() + this.restoreBudgetMs;
-    for (let attempt = 0; ; attempt++) {
-      const last = attempt === RESTORE_RETRY_DELAYS_MS.length;
+    const abort = new AbortController();
+    const deadline = Date.now() + budgetMs;
+    const timer = setTimeout(() => abort.abort(), Math.max(0, budgetMs));
+    if (budgetMs <= 0) abort.abort();
+    try {
+      const cookies = await this.readStoredCookies(abort.signal, deadline);
+      // Without object storage nothing says what a later one would hold.
+      if (!cookies) return false;
+      if (cookies.length > 0) await this.addStoredCookies(cookies, abort.signal);
+      throwIfTimedOut(abort.signal);
+      this.mayCheckpoint = true;
+      return cookies.length > 0;
+    } catch (error) {
+      if (error instanceof BrowserStuckError) throw error;
+      diagnostic('cookie restore failed; the stored cookies are kept and this browser saves none', error);
+      return false;
+    } finally {
+      clearTimeout(timer);
+      // Ends a response body that is still arriving.
+      abort.abort();
+    }
+  }
+
+  // The attempts are counted as well as timed, so a clock or a sleep that does not advance cannot
+  // turn this into a loop without a pause.
+  async readStoredCookies(signal, deadline) {
+    for (let attempt = 0; ; attempt += 1) {
+      throwIfTimedOut(signal);
       try {
-        const restored = await within(this.restoreOnce(last), deadline - Date.now());
-        this.mayCheckpoint = true;
-        return restored;
+        return await untilAborted(this.readStoredCookiesOnce(signal), signal);
       } catch (error) {
         const delay = RESTORE_RETRY_DELAYS_MS[attempt];
-        if (last || Date.now() + delay >= deadline) {
-          diagnostic('cookie restore failed; the stored cookies are kept and this browser saves none', error);
-          return false;
-        }
-        diagnostic('cookie restore failed, trying again', error);
-        await this.sleep(delay);
+        if (signal.aborted || delay === undefined || Date.now() + delay >= deadline) throw error;
+        diagnostic('stored cookies not read, trying again', error);
+        await untilAborted(this.sleep(delay), signal);
       }
     }
   }
 
-  // Throws when it cannot tell what is stored. False: nothing is stored, or nothing usable.
-  async restoreOnce(last) {
-    if (!this.callbackUrl || !this.token) return false;
-    const urls = await this.stateUrls();
-    if (!urls) throw new Error('state URLs unavailable');
-    // Object storage is not configured.
-    if (!urls.getUrl) return false;
-    const response = await fetchWithTimeout(this.fetch, urls.getUrl);
-    if (response.status === 404) return false;
-    if (!response.ok) throw new Error(`storage returned ${response.status}`);
-    const cookies = readCookieState(await readBytesBounded(response, this.maxBytes)
-      .catch(error => { if (error instanceof SizeLimitError) return ''; throw error; }), this.maxBytes);
-    if (!cookies) {
-      // A proxy's error page can come with status 200, so it is read again first. State that stays
-      // unreadable is given up: kept, it would stop every later browser from saving.
-      if (!last) throw new Error('stored cookie state is not readable');
-      diagnostic('starting without the stored cookies', new Error('state is not readable'));
-      return false;
-    }
-    if (cookies.length === 0) return false;
-    await this.addStoredCookies(cookies);
-    return true;
+  // Null without object storage, an empty list when nothing is stored. Throws when it cannot tell,
+  // which includes a body that is no cookie state: a proxy's error page can come with status 200.
+  async readStoredCookiesOnce(signal) {
+    if (!this.callbackUrl || !this.token) return null;
+    const urls = await this.stateUrls(signal);
+    if (!urls) throw new SupervisorError('state URLs unavailable');
+    if (!urls.getUrl) return null;
+    const response = await fetchWithTimeout(this.fetch, urls.getUrl, { signal });
+    if (response.status === 404) return [];
+    if (!response.ok) throw new SupervisorError(`storage returned ${response.status}`);
+    const cookies = readCookieState(await readBytesBounded(response, this.maxBytes), this.maxBytes);
+    if (!cookies) throw new SupervisorError('stored cookie state is not readable');
+    return cookies;
   }
 
   // Chromium refuses the whole list for one cookie it does not accept.
-  async addStoredCookies(cookies) {
-    try { await this.context.addCookies(cookies); return; }
-    catch (error) { diagnostic('stored cookies refused as a list, adding them one by one', error); }
+  async addStoredCookies(cookies, signal) {
+    if (await this.cookiesAccepted(cookies, signal)) return;
     let refused = 0;
-    let failure;
-    for (const cookie of cookies) {
-      try { await this.context.addCookies([cookie]); }
-      catch (error) { refused += 1; failure = error; }
-    }
-    // Cookies refused by a browser that answers will be refused again. One that does not answer
-    // says nothing about them.
-    if (refused === cookies.length) await this.context.cookies();
-    if (refused > 0) diagnostic(`${refused} of ${cookies.length} stored cookies refused`, failure);
+    for (const cookie of cookies)
+      if (!await this.cookiesAccepted([cookie], signal)) refused += 1;
+    // Nothing of what is stored reached the browser, so saving would replace it with an empty jar.
+    if (refused === cookies.length) throw new SupervisorError(`all ${refused} stored cookies refused`);
+    if (refused > 0) diagnostic(`${refused} of ${cookies.length} stored cookies refused`);
+  }
+
+  // A call that was sent is waited for even past the budget. Chromium may still carry it out, and
+  // a browser reported ready meanwhile would have its cookies replaced under a page in use.
+  async cookiesAccepted(cookies, signal) {
+    throwIfTimedOut(signal);
+    const call = this.context.addCookies(cookies).then(() => true, () => false);
+    let timer;
+    const stuck = new Promise((_, reject) => {
+      const expire = () => {
+        timer = setTimeout(() => reject(new BrowserStuckError('Chromium did not finish a cookie call')), this.addCookiesSettleMs);
+      };
+      signal.addEventListener('abort', expire, { once: true });
+      void call.then(() => signal.removeEventListener('abort', expire));
+    });
+    try { return await Promise.race([call, stuck]); }
+    finally { clearTimeout(timer); }
   }
 
   checkpoint() {
@@ -552,7 +593,7 @@ export class BrowserSupervisor {
       const response = await fetchWithTimeout(this.fetch, urls.putUrl, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body,
       });
-      if (!response.ok) throw new Error(`storage returned ${response.status}`);
+      if (!response.ok) throw new SupervisorError(`storage returned ${response.status}`);
       return true;
     } catch (error) { diagnostic('cookie checkpoint skipped', error); return false; }
   }
@@ -578,8 +619,8 @@ async function readJsonRequestBounded(request, maxBytes, ErrorType = ViewportReq
   return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
 }
 
-async function waitForCdp(url, fetchImpl) {
-  const deadline = Date.now() + 60_000;
+async function waitForCdp(url, fetchImpl, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       const response = await fetchWithTimeout(fetchImpl, `${url}/json/version`, {}, 2_000);
@@ -587,22 +628,30 @@ async function waitForCdp(url, fetchImpl) {
     } catch {}
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  throw new Error('Chromium CDP readiness timed out');
+  throw new SupervisorError('Chromium CDP readiness timed out');
 }
-async function fetchWithTimeout(fetchImpl, url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+// The timeout covers the answer's headers. options.signal also ends a body still arriving.
+async function fetchWithTimeout(fetchImpl, url, { signal, ...options } = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const end = () => { clearTimeout(timer); controller.abort(); };
+  if (signal?.aborted) end();
+  signal?.addEventListener('abort', end, { once: true });
   try { return await fetchImpl(url, { ...options, signal: controller.signal }); }
   finally { clearTimeout(timer); }
 }
-// A response whose body never ends has no timeout of its own.
-async function within(promise, milliseconds) {
-  let timer;
-  try {
-    return await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('cookie restore timed out')), Math.max(0, milliseconds));
-    })]);
-  } finally { clearTimeout(timer); }
+function throwIfTimedOut(signal) {
+  if (signal.aborted) throw new SupervisorError('cookie restore timed out');
+}
+// Settles at the abort even when what it waits for does not react to one.
+async function untilAborted(promise, signal) {
+  let expire;
+  const aborted = new Promise((_, reject) => {
+    expire = () => reject(new SupervisorError('cookie restore timed out'));
+    signal.addEventListener('abort', expire, { once: true });
+  });
+  try { return await Promise.race([promise, aborted]); }
+  finally { signal.removeEventListener('abort', expire); }
 }
 async function readBytesBounded(response, maxBytes) {
   const declared = Number(response.headers.get('content-length'));
@@ -621,7 +670,15 @@ async function readBytesBounded(response, maxBytes) {
 }
 async function readJsonBounded(response, maxBytes) { return JSON.parse((await readBytesBounded(response, maxBytes)).toString('utf8')); }
 function positiveInt(value, fallback) { const parsed = Number.parseInt(value, 10); return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback; }
-function diagnostic(message, error) { console.warn(`[browser-supervisor] ${message}: ${error instanceof Error ? error.message : 'unknown error'}`); }
+function diagnostic(message, error) { console.warn(`[browser-supervisor] ${message}${error ? `: ${errorCategory(error)}` : ''}`); }
+// Never the message of an error this file did not write: it can quote a cookie, a signed URL or
+// what a page sent. System codes such as ECONNREFUSED come from a fixed list.
+function errorCategory(error) {
+  if (error instanceof SupervisorError) return error.message;
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError') return 'timed out';
+  const code = error?.code ?? error?.cause?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{2,40}$/.test(code) ? code : 'unexpected error';
+}
 
 async function main() {
   const supervisor = new BrowserSupervisor();
