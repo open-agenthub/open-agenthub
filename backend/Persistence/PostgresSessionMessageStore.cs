@@ -1,4 +1,5 @@
 using AgentHub.Api.Models;
+using AgentHub.Api.Services;
 using Npgsql;
 
 namespace AgentHub.Api.Persistence;
@@ -45,6 +46,21 @@ public interface ISessionMessageStore
         => throw new NotSupportedException();
     /// <summary>Recent messages of the session (newest first), delivered or not — read-only view for the UI.</summary>
     Task<IReadOnlyList<SessionMessageRecord>> ListRecentAsync(string toSessionId, int limit, CancellationToken ct = default);
+    const int QueuePageSize = 200;
+    Task<(IReadOnlyList<SessionMessageRecord> Rows, long Total)> ListWaitingAsync(
+        string owner, string id, int offset, CancellationToken ct) => throw new NotSupportedException();
+    async Task<SessionMessageRecord?> FindMessageAsync(string owner, string id, string messageId, CancellationToken ct)
+        => (await ListRecentAsync(id, int.MaxValue, ct)).FirstOrDefault(m => m.Owner == owner && m.Id == messageId);
+
+    async Task<MessageDelivery> DeliverPendingAsync(SessionMessageRecord message,
+        Func<CancellationToken, Task<MessageDelivery>> send, CancellationToken ct)
+    {
+        var result = await send(ct);
+        if (result.Via is MessageDeliveryVia.Injected or MessageDeliveryVia.Mod)
+            await MarkDeliveredAsync(message.Id, result.Via, ct);
+        return result;
+    }
+
     /// <summary>Owner-bound history uses a timestamp/id keyset so new arrivals do not shift later pages.</summary>
     Task<IReadOnlyList<SessionMessageRecord>> ListPageAsync(string owner, string toSessionId,
         MessagePageCursor? before, int limit, CancellationToken ct = default)
@@ -81,6 +97,8 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
                 ON session_messages(to_session_id, delivered_at);
             CREATE INDEX IF NOT EXISTS idx_session_messages_history
                 ON session_messages(owner, to_session_id, created_at DESC, id COLLATE "C" DESC);
+            ALTER TABLE session_messages ADD COLUMN IF NOT EXISTS push_claim UUID;
+            ALTER TABLE session_messages ADD COLUMN IF NOT EXISTS claimed_until TIMESTAMPTZ;
             ALTER TABLE session_messages ADD COLUMN IF NOT EXISTS priority BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE session_messages ADD COLUMN IF NOT EXISTS interrupt BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE session_messages ADD COLUMN IF NOT EXISTS delivered_via TEXT;
@@ -138,18 +156,36 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
             WHERE id IN (
                 SELECT id FROM session_messages
                 WHERE to_session_id = @to AND delivered_at IS NULL
+                  AND (claimed_until IS NULL OR claimed_until <= now())
                 ORDER BY created_at
                 LIMIT @limit
                 FOR UPDATE SKIP LOCKED
             )
             RETURNING {Columns};
             """;
-        await using var cmd = _db.CreateCommand(sql);
-        cmd.Parameters.AddWithValue("to", toSessionId);
-        cmd.Parameters.AddWithValue("limit", limit);
-        cmd.Parameters.AddWithValue("via", via);
-        var taken = await ReadAllAsync(cmd, ct);
-        return taken.OrderBy(m => m.CreatedAt).ToList();
+        for (var attempt = 0; ; attempt++)
+        {
+            await using (var cmd = _db.CreateCommand(sql))
+            {
+                cmd.Parameters.AddWithValue("to", toSessionId);
+                cmd.Parameters.AddWithValue("limit", limit);
+                cmd.Parameters.AddWithValue("via", via);
+                var taken = await ReadAllAsync(cmd, ct);
+                if (taken.Count > 0 || via != MessageDeliveryVia.NextTurn || attempt >= 10)
+                    return taken.OrderBy(m => m.CreatedAt).ToList();
+            }
+
+            // An idle runtime can make its only take before the next-turn reply releases
+            // the claim. Include rows just released between queries. Never hold a pooled
+            // connection during the wait or delay an empty inbox with no pending rows.
+            await using (var pending = _db.CreateCommand(
+                "SELECT EXISTS(SELECT 1 FROM session_messages WHERE to_session_id=@to AND delivered_at IS NULL)"))
+            {
+                pending.Parameters.AddWithValue("to", toSessionId);
+                if (await pending.ExecuteScalarAsync(ct) is not true) return [];
+            }
+            await Task.Delay(100, ct);
+        }
     }
 
     public async Task<IReadOnlyList<SessionMessageRecord>> ReadUndeliveredAsync(string toSessionId, int limit, CancellationToken ct = default)
@@ -167,6 +203,80 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
         cmd.Parameters.AddWithValue("to", toSessionId);
         cmd.Parameters.AddWithValue("limit", limit);
         return await ReadAllAsync(cmd, ct);
+    }
+
+    public async Task<(IReadOnlyList<SessionMessageRecord> Rows, long Total)> ListWaitingAsync(
+        string owner, string id, int offset, CancellationToken ct)
+    {
+        // Count only the keys. A window over full message bodies can spool the entire backlog.
+        await using var cmd = _db.CreateCommand($"""
+            SELECT count(*) FROM session_messages
+            WHERE owner=@owner AND to_session_id=@to AND delivered_at IS NULL;
+            SELECT {Columns} FROM session_messages
+            WHERE owner=@owner AND to_session_id=@to AND delivered_at IS NULL
+            ORDER BY created_at,id LIMIT @limit OFFSET @offset
+            """);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("to", id);
+        cmd.Parameters.AddWithValue("limit", ISessionMessageStore.QueuePageSize);
+        cmd.Parameters.AddWithValue("offset", offset);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        var total = reader.GetInt64(0);
+        await reader.NextResultAsync(ct);
+        return (await ReadRowsAsync(reader, ct), total);
+    }
+
+    public async Task<SessionMessageRecord?> FindMessageAsync(string owner, string id, string messageId, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand($"""
+            SELECT {Columns} FROM session_messages WHERE owner=@owner AND to_session_id=@to AND id=@id
+            """);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("to", id);
+        cmd.Parameters.AddWithValue("id", messageId);
+        return (await ReadAllAsync(cmd, ct)).SingleOrDefault();
+    }
+
+    public async Task<MessageDelivery> DeliverPendingAsync(SessionMessageRecord message,
+        Func<CancellationToken, Task<MessageDelivery>> send, CancellationToken ct)
+    {
+        // A competing tab, turn hook or replica must see the claim before we contact the pod.
+        // Return the connection immediately so busy agents cannot starve their own callbacks.
+        var claimId = Guid.NewGuid();
+        await using (var claim = _db.CreateCommand("""
+            UPDATE session_messages SET push_claim=@claim, claimed_until=now()+interval '60 seconds'
+            WHERE id=@id AND owner=@owner AND to_session_id=@to AND delivered_at IS NULL
+              AND (claimed_until IS NULL OR claimed_until <= now())
+            """))
+        {
+            claim.Parameters.AddWithValue("id", message.Id);
+            claim.Parameters.AddWithValue("owner", message.Owner);
+            claim.Parameters.AddWithValue("to", message.ToSessionId);
+            claim.Parameters.AddWithValue("claim", claimId);
+            if (await claim.ExecuteNonQueryAsync(ct) == 0)
+                return new MessageDelivery(MessageDeliveryVia.Inbox, "delivery_changed");
+        }
+
+        // A disconnected tab must not discard an acknowledgement. Start the completion
+        // deadline after the pod answers. A crashed replica's claim expires independently.
+        using var request = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var result = await send(request.Token);
+        var accepted = result.Via is MessageDeliveryVia.Injected or MessageDeliveryVia.Mod;
+        using var completion = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var finish = _db.CreateCommand("""
+            UPDATE session_messages SET push_claim=NULL, claimed_until=NULL,
+                delivered_at=CASE WHEN @accepted THEN now() END,
+                delivered_via=CASE WHEN @accepted THEN @via END
+            WHERE id=@id AND push_claim=@claim AND delivered_at IS NULL
+            """);
+        finish.Parameters.AddWithValue("id", message.Id);
+        finish.Parameters.AddWithValue("claim", claimId);
+        finish.Parameters.AddWithValue("accepted", accepted);
+        finish.Parameters.AddWithValue("via", result.Via);
+        if (await finish.ExecuteNonQueryAsync(completion.Token) == 0)
+            return new MessageDelivery(MessageDeliveryVia.Inbox, "delivery_changed");
+        return result;
     }
 
     public async Task<IReadOnlyList<SessionMessageRecord>> ListPageAsync(
@@ -207,8 +317,13 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
 
     private static async Task<List<SessionMessageRecord>> ReadAllAsync(NpgsqlCommand cmd, CancellationToken ct)
     {
-        var list = new List<SessionMessageRecord>();
         await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await ReadRowsAsync(r, ct);
+    }
+
+    private static async Task<List<SessionMessageRecord>> ReadRowsAsync(NpgsqlDataReader r, CancellationToken ct)
+    {
+        var list = new List<SessionMessageRecord>();
         while (await r.ReadAsync(ct))
         {
             list.Add(new SessionMessageRecord

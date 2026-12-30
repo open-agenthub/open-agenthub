@@ -214,7 +214,7 @@ export const api = {
   // Continues a finished autonomous session interactively; 409 while it runs or is not autonomous.
   convertSession: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/convert`, data),
   // Recent agent-to-agent messages sent to a session (read-only fleet inbox view).
-  listSessionMessages: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/messages`),
+  listSessionMessages: (id, offset = 0) => req('GET', `/sessions/${encodeURIComponent(id)}/messages?waiting=true&offset=${offset}`),
   // The owner messages their own session: {body, priority?, interrupt?} → {id, to, deliveredVia, reason?}.
   sendSessionMessage: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/messages`, data),
   // "Send now" for a message still waiting for the agent (#261): pushed as priority.

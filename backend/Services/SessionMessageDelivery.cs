@@ -80,6 +80,13 @@ public sealed class SessionMessageDelivery : ISessionMessageDelivery
             return new MessageDelivery(MessageDeliveryVia.Inbox, "provider_switch_pending");
 
         var uri = new UriBuilder("http", target.PodIp, _agentPort, "agenthub/messages").Uri;
+        return await _messages.DeliverPendingAsync(message,
+            token => SendToPodAsync(target, record, message, fromTitle, uri, token), ct);
+    }
+
+    private async Task<MessageDelivery> SendToPodAsync(SessionInfo target, SessionRecord record,
+        SessionMessageRecord message, string? fromTitle, Uri uri, CancellationToken ct)
+    {
         PodDeliveryResponse? answer;
         try
         {
@@ -127,7 +134,6 @@ public sealed class SessionMessageDelivery : ISessionMessageDelivery
         if (answer?.Delivered == "next-turn") return new MessageDelivery(MessageDeliveryVia.NextTurn);
         if (via is null) return new MessageDelivery(MessageDeliveryVia.Inbox, answer?.Reason ?? "unavailable");
 
-        await _messages.MarkDeliveredAsync(message.Id, via, ct);
         return new MessageDelivery(via);
     }
 
