@@ -89,7 +89,7 @@ register('session_create', {
     + 'New sessions run tools without asking unless auto-approve is turned off. '
     + 'Pass autoApprove: false to require approval. '
     + 'autoDeleteAfter ("90m", "12h", "3d") makes the session delete itself after that long since '
-    + 'its last activity (autoDeleteFrom "lastActivity", the default) or since its start; the '
+    + 'its last use or work (autoDeleteFrom "lastActivity", the default) or since its start, even while it works; the '
     + 'response\'s expiresAt says when. '
     + 'credentialId picks the stored provider login and gitPatIds (comma-separated, one per host, "none" for no '
     + 'token) the git tokens the session gets; credentials_list shows what is available to this token. '
