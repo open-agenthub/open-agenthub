@@ -11,7 +11,7 @@ const CALLBACK = {
 };
 
 function skillsInterval(harness) {
-  return harness.intervals.find(interval => interval.ms !== 30_000);
+  return harness.intervals.find(interval => interval.ms !== 30_000 && interval.ms !== 5_000);
 }
 
 test('the session agent pulls the skill library every minute by default', async () => {

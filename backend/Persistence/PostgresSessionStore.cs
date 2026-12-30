@@ -126,6 +126,9 @@ public sealed class SessionRecord
     /// idle. Rows older than the column read as <see cref="CreatedAt"/>.
     /// </summary>
     public DateTime LastActivityAt { get; set; } = DateTime.UtcNow;
+    /// <summary>When the pod last reported that its agent works. Read only: written by
+    /// <see cref="ISessionStore.SetAgentWorkingAsync"/> alone, never with the whole row.</summary>
+    public DateTime? AgentWorkingAt { get; set; }
 }
 
 public interface ISessionStore
@@ -203,6 +206,12 @@ public interface ISessionStore
     /// doubles that never expire anything.
     /// </summary>
     Task TouchActivityAsync(string id, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>
+    /// The agent works, or stopped working just now. By the hub's clock, and only for the pod that has this
+    /// <paramref name="callbackToken"/>: a late report from before a handover says nothing about the session. Sets
+    /// <c>agent_working_at</c> and nothing else, as it comes every 30 seconds.
+    /// </summary>
+    Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>
     /// Sessions whose self-deletion deadline has passed, across every owner — the one query on
     /// the table that is not owner-scoped, which is why it is its own method rather than a filter
@@ -333,6 +342,7 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS question_open BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS question_title TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'Etc/UTC';
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_working_at TIMESTAMPTZ;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
         await SchemaScript.ApplyAsync(_db, nameof(RemovedAnswerSecrets), RemovedAnswerSecrets.Ddl, ct);
@@ -613,10 +623,11 @@ public sealed class PostgresSessionStore : ISessionStore
         return v is string s ? s : null;
     }
 
-    // Viewer activity drives expiry. Unattended turns must inform restore warnings without extending that timer.
+    // The turn's start or end. Apart from last_activity_at, which a viewer sets too, for the warning about a
+    // conversation saved before the agent's last turn.
     public async Task RecordTurnAsync(string id, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("UPDATE sessions SET last_agent_activity_at=now() WHERE id=@id");
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET last_agent_activity_at=now(), last_activity_at=now() WHERE id=@id");
         cmd.Parameters.AddWithValue("id", id);
         await cmd.ExecuteNonQueryAsync(ct);
     }
@@ -644,12 +655,18 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET agent_working_at=now() WHERE id=@id AND callback_token=@token");
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("token", callbackToken);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task<IReadOnlyList<SessionRecord>> ListExpiredAsync(DateTime now, int limit, CancellationToken ct = default)
     {
-        // A row older than last_activity_at has never been touched, so its creation is the last
-        // thing known to have happened to it — the same fallback Map applies when reading.
-        const string deadline = """
-            (CASE auto_delete_from WHEN 'start' THEN created_at ELSE COALESCE(last_activity_at, created_at) END)
+        const string deadline = $"""
+            (CASE auto_delete_from WHEN 'start' THEN created_at ELSE {SessionActivity.LastSql} END)
                 + auto_delete_after_seconds * interval '1 second'
             """;
         var list = new List<SessionRecord>();
@@ -707,7 +724,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, agent_working_at FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -830,6 +847,7 @@ public sealed class PostgresSessionStore : ISessionStore
         SaveWarning = r.IsDBNull(55) ? null : r.GetString(55),
         WarningSaveTime = r.IsDBNull(56) ? null : r.GetDateTime(56),
         LastAgentActivityAt = r.IsDBNull(58) ? null : r.GetDateTime(58),
-        MaintenanceUntil = r.IsDBNull(57) ? null : r.GetDateTime(57)
+        MaintenanceUntil = r.IsDBNull(57) ? null : r.GetDateTime(57),
+        AgentWorkingAt = r.IsDBNull(60) ? null : r.GetDateTime(60)
     };
 }

@@ -943,7 +943,7 @@ public record SessionInfo
     /// <summary>When the sweep will delete the session, computed from the two fields above and
     /// the timestamps, so no client repeats the arithmetic. Null = never.</summary>
     public DateTime? ExpiresAt { get; init; }
-    /// <summary>When somebody last used the session (docs/session-expiry.md says what counts).</summary>
+    /// <summary>When the session was last used or its agent last worked (docs/session-expiry.md says what counts).</summary>
     public DateTime LastActivityAt { get; init; }
     /// <summary><c>auto</c> or <c>off</c>: whether the hub moves this session to another account
     /// when its own hits a usage limit (docs/account-limits.md).</summary>

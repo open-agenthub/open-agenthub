@@ -199,13 +199,16 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
     {
         await using var cmd = _db.CreateCommand("""
             UPDATE secret_requests SET status = @status, secret_id = @secret, answered_by = @by, resolved_at = now()
-            WHERE id = @id AND status = 'pending'
+            WHERE id = @id AND status = 'pending' RETURNING session_id
             """);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("status", status);
         cmd.Parameters.AddWithValue("secret", (object?)secretId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("by", (object?)answeredBy ?? DBNull.Value);
-        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+        if (await cmd.ExecuteScalarAsync(ct) is not string session) return false;
+        // Declined counts as an answer, expired does not.
+        if (status != SecretRequest.Expired) await SessionActivity.TryTouchAsync(_db, session, ct);
+        return true;
     }
 
     public async Task<bool> ClaimAsync(string id, string owner, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default)
@@ -264,11 +267,14 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         await using var cmd = _db.CreateCommand("""
             UPDATE secret_requests SET status = 'provided', resolved_at = now(), claim = NULL, claimed_at = NULL, undo = NULL
             WHERE id = @id AND owner = @owner AND status = 'providing' AND claim = @claim AND NOT gave_up
+            RETURNING session_id
             """);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("claim", claim);
-        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+        if (await cmd.ExecuteScalarAsync(ct) is not string session) return false;
+        await SessionActivity.TryTouchAsync(_db, session, ct);
+        return true;
     }
 
     public async Task<bool> ReleaseAsync(string id, string owner, string claim, CancellationToken ct = default)
