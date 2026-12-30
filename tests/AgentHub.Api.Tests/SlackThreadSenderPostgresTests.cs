@@ -179,6 +179,26 @@ public class SlackThreadSenderPostgresTests
         Assert.Contains(rig.Slack.Posts, p => p.Method == "chat.update" && p.Body.Contains(shown));
     }
 
+    [PostgreSqlTheory]
+    [InlineData("allow")]
+    [InlineData("allowAlways")]
+    public async Task ButtonsFollowTheSharingPolicy(string decision)
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.Permissions.DeleteAsync("req1");
+        await rig.Permissions.CreateAsync(new PermissionRequest { Id = "req1", SessionId = "s1", Owner = "alice", Tool = "mcp__docs__search" });
+        await rig.Permissions.SetPromptMessageAsync("req1", "slack", Channel, "1700000000.000300");
+        await rig.Db.Shares.SetMcpPolicyAsync("alice", "s1", ["docs"], []);
+
+        await rig.ClickAsync("U_ALICE", decision);
+
+        Assert.Equal("deny", await rig.DecisionAsync());
+        Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", "mcp__docs__search"));
+        var update = Assert.Single(rig.Slack.Posts, p => p.Method == "chat.update");
+        Assert.Contains("Denied", update.Body);
+        Assert.DoesNotContain("ask again", update.Body);
+    }
+
     [PostgreSqlFact]
     public async Task RefusedClickOnADecidedRequestDoesNotRewriteThePrompt()
     {
@@ -310,7 +330,7 @@ public class SlackThreadSenderPostgresTests
             var threads = new SlackThreadStore(cfg);
             await threads.InitializeAsync();
             await threads.UpsertAsync(new SlackThread("s1", "alice", Channel, ThreadTs));
-            var permissions = new PermissionStore(cfg);
+            var permissions = new PermissionStore(cfg, new ApprovalSharingPolicy(db.Shares, db.Sessions));
             await permissions.InitializeAsync();
             await permissions.CreateAsync(new PermissionRequest { Id = "req1", SessionId = "s1", Owner = "alice", Tool = "Bash" });
             await permissions.SetPromptMessageAsync("req1", "slack", Channel, "1700000000.000300");

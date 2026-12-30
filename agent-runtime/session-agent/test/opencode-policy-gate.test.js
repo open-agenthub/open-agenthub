@@ -139,3 +139,16 @@ test('bookkeeping tools are not put in front of an approver', async () => {
   await run('question', {});
   assert.equal(h.calls.length, 0);
 });
+
+test('an approval request names the server of a resource tool, and of no other tool', async () => {
+  const { h, run } = await gate({ '/agent-policy': { decision: 'ask' }, '/permission': { decision: 'allow' } },
+    { ...ENV, AGENTHUB_MODE: 'interactive' }, ['docs']);
+  await run('read_mcp_resource', { server: 'docs', uri: 'docs://1' });
+  await run('list_mcp_resources', {});
+  await run('docs_search', { server: 'other' });
+  assert.deepEqual(h.calls.filter(c => c.pathname === '/permission').map(c => c.body), [
+    { tool: 'read_mcp_resource', input: 'Tool request', server: 'docs' },
+    { tool: 'list_mcp_resources', input: 'Tool request' },
+    { tool: 'mcp__docs__search', input: 'MCP tool request' }
+  ]);
+});

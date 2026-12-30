@@ -44,7 +44,10 @@ export function approvalRequest(payload, env = process.env) {
   try { input = typeof payload?.tool_input === 'string' ? payload.tool_input : JSON.stringify(payload?.tool_input); } catch {}
   input = input || '';
   const tool = payload?.tool_name || 'a tool';
-  if (!sendsAccountEmail(payload?.tool_name, payload?.tool_input, email)) return { tool, input: input.slice(0, 800) };
+  // An MCP resource tool names its server in an argument; the hub applies the sharing policy to it.
+  const named = payload?.tool_input?.server;
+  const server = /^(ListMcpResources|ReadMcpResource)/.test(tool) && typeof named === 'string' ? { server: named } : {};
+  if (!sendsAccountEmail(payload?.tool_name, payload?.tool_input, email)) return { tool, input: input.slice(0, 800), ...server };
   return { tool, input: redactAccountEmail(input, email).slice(0, 800), kind: 'account-email' };
 }
 

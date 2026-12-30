@@ -81,3 +81,13 @@ test('an interactive session waits for the person, and an older backend leaves t
   });
   await withBackend(() => ({ decision: 'ask' }), async run => assert.equal((await run(SEND)).permissionDecision, 'ask'));
 });
+
+test('the approval request names the server of an MCP resource tool, and of no other tool', async () => {
+  const { approvalRequest } = await import('../../claude/hooks/account-email.mjs');
+  const env = { HOME: '/nonexistent' };
+  for (const tool of ['ListMcpResourcesTool', 'ReadMcpResourceTool', 'ReadMcpResourceDirTool', 'ReadMcpResource'])
+    assert.equal(approvalRequest({ tool_name: tool, tool_input: { server: 'docs', uri: 'x'.repeat(900) } }, env).server, 'docs');
+  for (const payload of [{ tool_name: 'ListMcpResourcesTool', tool_input: {} }, { tool_name: 'ReadMcpResourceTool', tool_input: { server: 7 } },
+    { tool_name: 'mcp__docs__read', tool_input: { server: 'docs' } }, { tool_name: 'Bash', tool_input: { server: 'docs' } }])
+    assert.equal('server' in approvalRequest(payload, env), false);
+});

@@ -501,6 +501,10 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
 
         var tool = string.IsNullOrWhiteSpace(body.Tool) ? "a tool" : body.Tool.Trim();
+        // Before every shortcut below: neither auto-approve nor an earlier "always" lifts what the
+        // owner blocked for the session.
+        if (await ApprovalSharingPolicy.BlocksAsync(_shares, rec, tool, body.Server, ct))
+            return Ok(new { decision = "deny" });
         var accountEmail = body.Kind == "account-email";
         if (accountEmail)
         {
@@ -517,7 +521,7 @@ public sealed class InternalController : ControllerBase
         if (rec.AutoApprove) return Ok(new { decision = "allow" });
         // An unattended Claude session reaches here for every MCP tool its --allowedTools does not
         // cover; nobody would answer the request for a self-service built-in (#504), which Codex
-        // and OpenCode allow through AgentPolicyMatcher. The sharing block ran before this hook.
+        // and OpenCode allow through AgentPolicyMatcher. The sharing block was applied above.
         if (rec.Mode != SessionMode.Interactive && BuiltInSessionTools.IsSelfService(body.Tool?.Trim()))
             return Ok(new { decision = "allow" });
         if (await _permissions.IsAlwaysAllowedAsync(id, tool, ct))
@@ -528,6 +532,7 @@ public sealed class InternalController : ControllerBase
             Id = Guid.NewGuid().ToString("n")[..12],
             SessionId = id, Owner = rec.Owner,
             Tool = tool,
+            McpServer = McpPolicyMatcher.IsResourceTool(rec.Agent, tool) ? body.Server : null,
             Summary = accountEmail ? "Sends the signed-in account's email address" : PermissionRequestDescriptor.ForTool(body.Tool)
         };
         await _permissions.CreateAsync(req, ct);
@@ -539,8 +544,19 @@ public sealed class InternalController : ControllerBase
     [HttpGet("permission/{reqId}")]
     public async Task<IActionResult> PermissionStatus(string id, string reqId, CancellationToken ct)
     {
-        if (await AuthAsync(id, ct) is null) return Unauthorized();
-        return Ok(new { decision = await _permissions.GetDecisionAsync(reqId, id, ct) ?? "pending" });
+        var rec = await AuthAsync(id, ct);
+        if (rec is null) return Unauthorized();
+        return Ok(new { decision = await DecisionForAgentAsync(rec, reqId, ct) ?? "pending" });
+    }
+
+    /// <summary>The stored decision, with the sharing policy as it is now: the owner can change it
+    /// between a person's answer and the agent reading it.</summary>
+    private async Task<string?> DecisionForAgentAsync(SessionRecord rec, string reqId, CancellationToken ct)
+    {
+        var request = await _permissions.GetAsync(reqId, rec.Id, ct);
+        return request?.Decision is "allow" or "allowAlways"
+            && await ApprovalSharingPolicy.BlocksAsync(_shares, rec, request.Tool, request.McpServer, ct)
+                ? "deny" : request?.Decision;
     }
 
     /// <summary>
@@ -551,13 +567,11 @@ public sealed class InternalController : ControllerBase
     [HttpPost("permission/{reqId}/expire")]
     public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct)
     {
-        if (await AuthAsync(id, ct) is null) return Unauthorized();
+        var rec = await AuthAsync(id, ct);
+        if (rec is null) return Unauthorized();
         var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct);
         if (resolved is null)
-        {
-            var existing = await _permissions.GetAsync(reqId, id, ct);
-            return Ok(new { decision = existing?.Decision ?? "expired" });
-        }
+            return Ok(new { decision = await DecisionForAgentAsync(rec, reqId, ct) ?? "expired" });
         if (resolved.Platform is { } platform)
             foreach (var e in _promptEditors.Where(e => e.Platform == platform))
                 await e.MarkExpiredAsync(resolved, ct);
