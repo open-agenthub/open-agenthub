@@ -122,7 +122,7 @@ try {
   said('another signed-in user neither sees nor changes it')
 
   ok(api('alice', 'DELETE', `/api/mcp-servers/${tickets.id}`)); made.servers.length = 0
-  assert.deepEqual(ok(api('alice', 'GET', `/api/sessions/${inside.id}`)).projectMcpProblems, [{ name: 'project-tickets', reason: 'deleted' }])
+  assert.deepEqual(ok(api('alice', 'GET', `/api/sessions/${inside.id}`)).projectMcpProblems, [{ name: 'project-tickets', reason: 'deleted', own: false }])
   assert.equal(ok(api('alice', 'GET', '/api/projects')).find(p => p.id === project.id).mcpServers[0].problem, 'deleted')
   assert.ok(!names((await session({ projectId: project.id })).id).includes('project-tickets'))
   said('a deleted server is named in the session and the project, and does not stop a start')
