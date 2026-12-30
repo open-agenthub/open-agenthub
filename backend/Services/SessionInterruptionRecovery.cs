@@ -188,6 +188,13 @@ public sealed class SessionInterruptionRecoveryService(
                 await sessions.SetFailureReasonAsync(id, decision.Reason, true, ct);
                 logger.LogInformation("Session {SessionId} ended on its own (out of memory); not restarted", id);
                 return true;
+            case RecoveryAction.ForgetStop:
+                // It ended before the pod was removed: the session simply runs on.
+                await interruptions.DeleteAsync(id, ct);
+                return false;
+            case RecoveryAction.FinishStop:
+                await FinishStopAsync(record, row!, ct);
+                return true;
             case RecoveryAction.GiveUp:
                 await GiveUpAsync(record, row, decision.Reason!, ct);
                 return true;
@@ -197,6 +204,23 @@ public sealed class SessionInterruptionRecoveryService(
             default:
                 return false;
         }
+    }
+
+    /// <summary>The session's pod is gone because its owner wanted that. Only the status is written that the pause or
+    /// delete did not get to; what a delete still has to remove, the next delete removes.</summary>
+    private async Task FinishStopAsync(SessionRecord record, SessionInterruption row, CancellationToken ct)
+    {
+        await locks.EnsureKeptAsync(record.Id, ct);
+        if (record.Status is SessionStatus.Running or SessionStatus.Pending)
+        {
+            if (row.State == SessionInterruption.Deleting)
+                await sessions.SetFailureReasonAsync(record.Id, SessionInterruptionPolicy.DeletionPending, true, ct);
+            else await sessions.UpdateStatusAsync(record.Id, SessionStatus.Paused, ct);
+            await sessions.SetQuestionPendingAsync(record.Id, false, ct);
+            await sessions.SetQuestionDialogAsync(record.Id, false, null, ct);
+            logger.LogInformation("Session {SessionId} was stopped by its owner ({State}); not restarted", record.Id, row.State);
+        }
+        await interruptions.DeleteAsync(record.Id, ct);
     }
 
     private async Task RestartAsync(SessionRecord record, SessionInterruption? row, CancellationToken ct)

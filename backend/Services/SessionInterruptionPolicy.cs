@@ -15,7 +15,7 @@ public enum PodCondition
     AgentFailure
 }
 
-public enum RecoveryAction { None, Recovered, Wait, Restart, GiveUp, AgentFailure }
+public enum RecoveryAction { None, Recovered, Wait, Restart, GiveUp, AgentFailure, FinishStop, ForgetStop }
 
 public sealed record RecoveryDecision(RecoveryAction Action, string? Reason = null);
 
@@ -92,6 +92,9 @@ public static class SessionInterruptionPolicy
         return $"Ran out of memory{(limit is null ? "" : $" (limit {limit})")}. Increase the session's memory limit, then resume it.";
     }
 
+    /// <summary>What a session says whose delete stopped its pod and did not get further.</summary>
+    public const string DeletionPending = "Session stopped; deletion pending. Retry delete to finish cleanup.";
+
     public static TimeSpan Delay(int attempts, SessionInterruptionOptions options)
     {
         var factor = Math.Pow(2, Math.Clamp(attempts - 1, 0, 20));
@@ -111,6 +114,10 @@ public static class SessionInterruptionPolicy
         if (record.Mode == SessionMode.Scheduled) return new(RecoveryAction.None);
         // A provider replacement (#529) holds the session; its own worker finishes or rolls back.
         if (record.ProviderSwitchPending) return new(RecoveryAction.None);
+        // Read under the lock, so whoever was stopping it is gone.
+        if (row?.State is SessionInterruption.Pausing or SessionInterruption.Deleting)
+            return pod != PodCondition.Healthy ? new(RecoveryAction.FinishStop)
+                : livePod?.Metadata?.DeletionTimestamp is null ? new(RecoveryAction.ForgetStop) : new(RecoveryAction.None);
         var restarting = row?.State == SessionInterruption.Restarting;
         // Without a recorded interruption only an agent that said Running and never said it ended counts.
         if (!restarting && record.Status != SessionStatus.Running) return new(RecoveryAction.None);

@@ -36,8 +36,8 @@ public class SessionStartWithoutPodTests
             await command.ExecuteNonQueryAsync();
         }
         public async Task<SessionRecord> RowAsync(string id = "sid") => (await Database.Sessions.GetByIdAsync(id))!;
-        public Task<int> CheckAsync() => new SessionInterruptionRecoveryService(new PostgresSessionInterruptionStore(Database.Configuration), Database.Sessions,
-            Service, Locks, new(), NullLogger<SessionInterruptionRecoveryService>.Instance).RunOnceAsync(default);
+        public Task<int> CheckAsync(ISessionExpiryLock? locks = null) => new SessionInterruptionRecoveryService(new PostgresSessionInterruptionStore(Database.Configuration), Database.Sessions,
+            Service, locks ?? Locks, new(), NullLogger<SessionInterruptionRecoveryService>.Instance).RunOnceAsync(default);
         public async ValueTask DisposeAsync() { await Rig.DisposeAsync(); await Database.DisposeAsync(); }
     }
 
@@ -156,14 +156,18 @@ public class SessionStartWithoutPodTests
     }
 
     /// <summary>The hub is about to start the session again by itself; its owner acts first.</summary>
+    /// <param name="noticed">The recovery has an entry for it. Without one it only says "running" and has no pod.</param>
     [PostgreSqlTheory]
-    [InlineData("nobody acts", 1)]
-    [InlineData("pause", 0), InlineData("delete that fails halfway", 0), InlineData("delete", 0), InlineData("handover", 0)]
-    public async Task TheRecoveryGivesWay(string action, int starts)
+    [InlineData("nobody acts", 1, true), InlineData("nobody acts", 1, false)]
+    [InlineData("pause", 0, true), InlineData("pause", 0, false)]
+    [InlineData("delete that fails halfway", 0, true), InlineData("delete that fails halfway", 0, false)]
+    [InlineData("delete", 0, true), InlineData("delete", 0, false)]
+    [InlineData("handover", 0, true), InlineData("handover", 0, false)]
+    public async Task TheRecoveryGivesWay(string action, int starts, bool noticed)
     {
-        await using var scene = await Scene.StartAsync("Pending");
+        await using var scene = await Scene.StartAsync(noticed ? "Pending" : "Running");
         var rows = new PostgresSessionInterruptionStore(scene.Database.Configuration);
-        await rows.UpsertAsync(new("sid", SessionInterruption.Restarting, 1, DateTime.UtcNow, DateTime.UtcNow, DateTime.UtcNow.AddSeconds(-1), null));
+        if (noticed) await rows.UpsertAsync(new("sid", SessionInterruption.Restarting, 1, DateTime.UtcNow, DateTime.UtcNow, DateTime.UtcNow.AddSeconds(-1), null));
         var (id, owner) = ("sid", "owner");
         if (action == "pause") await scene.Service.PauseSessionAsync(owner, id);
         if (action == "delete that fails halfway")
@@ -189,6 +193,61 @@ public class SessionStartWithoutPodTests
 
         Assert.Equal(starts, scene.Rig.Started.Count);
         if (starts == 0) Assert.Null(await rows.GetAsync(id));
+    }
+
+    /// <summary>The process ends right after it removed the pod: nothing it would do next is done.</summary>
+    [PostgreSqlTheory]
+    [InlineData("pause", "Paused"), InlineData("delete", "Failed")]
+    public async Task AStopThatEndsRightAfterThePod_IsNotTakenForALoss(string action, string status)
+    {
+        await using var scene = await Scene.StartAsync("Running");
+        // A pause of a running pod needs object storage first; what counts here is the same after that.
+        scene.Rig.LivePod = action == "delete";
+        TaskCompletionSource removed = new(TaskCreationOptions.RunContinuationsAsynchronously), never = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Rig.BeforePodDelete = async () => { scene.Rig.LivePod = false; removed.TrySetResult(); await never.Task; };
+        // A backend of its own, which stands still from here on; its lock goes with its connection.
+        var dying = scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(scene.Database.Configuration),
+            interruptions: new PostgresSessionInterruptionStore(scene.Database.Configuration));
+        var stop = action == "pause" ? dying.PauseSessionAsync("owner", "sid") : dying.DeleteSessionAsync("owner", "sid");
+        await removed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal("Running", (await scene.RowAsync()).Status);
+        await scene.CheckAsync();
+        Assert.Equal("Running", (await scene.RowAsync()).Status); // it still holds the lock
+
+        // Another replica's pass. Without a real lock: the test's process cannot die.
+        await scene.CheckAsync(new Free());
+
+        var row = await scene.RowAsync();
+        Assert.Equal(status, row.Status);
+        Assert.Equal(action == "delete" ? SessionInterruptionPolicy.DeletionPending : null, row.FailureReason);
+        Assert.Empty(scene.Rig.Started);
+        Assert.Null(await new PostgresSessionInterruptionStore(scene.Database.Configuration).GetAsync("sid"));
+        await scene.CheckAsync(new Free());
+        Assert.Empty(scene.Rig.Started);
+        never.SetResult();
+        await Record.ExceptionAsync(() => stop);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(SessionInterruption.Pausing), InlineData(SessionInterruption.Deleting)]
+    public async Task AStopThatEndedBeforeThePod_IsForgotten_AndALaterLossIsALoss(string state)
+    {
+        await using var scene = await Scene.StartAsync("Running");
+        var rows = new PostgresSessionInterruptionStore(scene.Database.Configuration);
+        await rows.UpsertAsync(new("sid", state, 0, DateTime.UtcNow, null, null, null));
+        scene.Rig.LivePod = true;
+        await scene.CheckAsync();
+        Assert.Null(await rows.GetAsync("sid"));
+        Assert.Equal("Running", (await scene.RowAsync()).Status);
+        scene.Rig.LivePod = false;
+        await scene.CheckAsync();
+        Assert.Equal(["pod"], scene.Rig.Started);
+    }
+
+    private sealed class Free : ISessionExpiryLock, IAsyncDisposable
+    {
+        public Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default) => Task.FromResult<IAsyncDisposable?>(this);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     [PostgreSqlFact]

@@ -94,8 +94,20 @@ cluster would hold up all others, and the attempts would end with the process.
 ### Whoever acts on the session comes first
 
 A pause, a resume, a delete and an owner handover end the recovery of the session. All but the handover hold the
-session's lock, and the handover closes the gate in front of it, so a pass is either before or after them. A delete
-ends it at its beginning: one that fails halfway keeps the row, and the session must not start again.
+session's lock, and the handover closes the gate in front of it, so a pass is either before or after them.
+
+A pause or delete can also end in the middle, with its process. The record then says `Running` and the pod is gone,
+which is what a platform loss looks like. Both therefore note what they are doing (`pausing`, `deleting`) before they
+remove anything. A pass that finds such a note under the lock knows that nobody works on it any more:
+
+- The pod is gone: the session becomes `Paused`, or "deletion pending". It is not started.
+- The pod still runs: the pause or delete did not get that far. The note is removed and the session runs on.
+
+A handover moves every session without a pod that says `Running` or `Pending` as `Paused`, whether or not the
+recovery has noticed the loss yet.
+
+Rejected: **writing the final status before the pod goes.** A delete that fails early would leave a running
+session marked as failed, and chat and messages would stop reaching it.
 
 ### What it leaves alone
 

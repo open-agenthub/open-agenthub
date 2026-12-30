@@ -13,6 +13,8 @@ public sealed record SessionInterruption(
 {
     public const string Restarting = "restarting";
     public const string GaveUp = "gave_up";
+    /// <summary>Its owner is pausing or deleting it. Only seen by others when that ended before it was done.</summary>
+    public const string Pausing = "pausing", Deleting = "deleting";
 }
 
 public interface ISessionInterruptionStore
@@ -121,7 +123,7 @@ public sealed class PostgresSessionInterruptionStore(IConfiguration configuratio
             SELECT id FROM sessions s WHERE status = 'Pending' AND mode <> 'Scheduled' AND NOT provider_switch_pending
               AND updated_at < now() - interval '5 minutes' AND NOT coalesce({PostgresSessionStartMarker.Unsettled}, false)
               AND (@only::text IS NULL OR id = @only)
-              AND NOT EXISTS (SELECT 1 FROM session_interruptions i WHERE i.session_id = s.id AND i.state = 'restarting')
+              AND NOT EXISTS (SELECT 1 FROM session_interruptions i WHERE i.session_id = s.id AND i.state <> 'gave_up')
             """);
         command.Parameters.AddWithValue("only", (object?)only ?? DBNull.Value);
         var ids = new List<string>();
@@ -135,7 +137,7 @@ public sealed class PostgresSessionInterruptionStore(IConfiguration configuratio
         await using var command = _db.CreateCommand("""
             SELECT id FROM sessions WHERE status = 'Running' AND mode <> 'Scheduled'
             UNION
-            SELECT session_id FROM session_interruptions WHERE state = 'restarting'
+            SELECT session_id FROM session_interruptions WHERE state IN ('restarting', 'pausing', 'deleting')
             """);
         var ids = new List<string>();
         await using var reader = await command.ExecuteReaderAsync(ct);

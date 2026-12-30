@@ -92,9 +92,9 @@ moved session.* PostgreSQL keeps them in a table all connections share; with its
 used most of it and 20,000 failed. *Rejected: waiting for busy sessions*, because a pause can take minutes.
 *Rejected: a lock on a connection of its own*, which can be lost while the transaction still commits.
 
-**A session the hub is about to start again by itself is moved as paused.** Between two attempts of the interruption
-recovery nobody holds its lock, so it does not refuse the handover. The switch ends the recovery: otherwise the
-next pass would start it for the new owner, who has not asked for it.
+**A session that lost its pod is moved as paused.** It says "running" or "starting", but nobody holds its lock and
+nothing runs, so it does not refuse the handover. Moved as it is, the interruption recovery would start it for the new
+owner, who has not asked for it.
 
 **A start counts until its outcome is known.** The lifecycle lock ends with its connection or its process, while the
 request for the pod or CronJob may still be on its way. So the start is noted on the session's row (`starting_since`)

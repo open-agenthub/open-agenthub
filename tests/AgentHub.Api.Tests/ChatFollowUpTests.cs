@@ -44,6 +44,7 @@ public class ChatFollowUpTests
     [Fact]
     public async Task AProjectDeletedMeanwhile_IsSaidInTheChat()
     {
+        await using var held = new MemoryStream();
         var record = new SessionRecord { Id = "s", Owner = "alice", CallbackToken = "t", Mode = SessionMode.Autonomous, Status = "Succeeded" };
         var followUps = new ChatFollowUps(
             RuntimeProofProxy.Make<ISessionService>((method, _) => method.Name == "ConvertHeldSessionAsync"
@@ -54,7 +55,7 @@ public class ChatFollowUpTests
                 "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>([record]),
                 _ => null
             }),
-            RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(new MemoryStream())),
+            RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(held)),
             null!, null!, new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
         var said = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         await followUps.StartAsync(default);
@@ -68,6 +69,7 @@ public class ChatFollowUpTests
     [Fact]
     public async Task ARestartTheClusterDidNotCarryOut_IsNotCalledARestart()
     {
+        await using var held = new MemoryStream();
         var record = new SessionRecord { Id = "s", Owner = "alice", CallbackToken = "t", Mode = SessionMode.Autonomous, Status = "Succeeded" };
         var followUps = new ChatFollowUps(
             RuntimeProofProxy.Make<ISessionService>((method, _) => method.Name == "ConvertHeldSessionAsync"
@@ -78,7 +80,7 @@ public class ChatFollowUpTests
                 "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>([record]),
                 _ => null
             }),
-            RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(new MemoryStream())),
+            RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(held)),
             null!, null!, new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
         var said = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         await followUps.StartAsync(default);

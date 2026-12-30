@@ -2421,6 +2421,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // before the container is killed (the k8s default of 30s is plenty; the
         // agent uploads state, then exits).
         await EnsureLockKeptAsync(id, ct);
+        if (comesBack is null) await NoteStopAsync(id, SessionInterruption.Pausing, ct);
         if (savedPod is null) await TryDeletePodAsync($"session-{id}", ct, _opts.PauseGracePeriodSeconds);
         else
         {
@@ -2454,6 +2455,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await _store.SetQuestionDialogAsync(id, false, null, ct);
         _log.LogInformation("Paused session {Id} (pod removed, state uploaded to S3)", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id));
         return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: ct);
+    }
+
+    /// <summary>Notes that the session is being stopped for good. If this process ends between its pod and its status,
+    /// "running" without a pod would otherwise look like a loss, and the recovery would start it again.</summary>
+    private async Task NoteStopAsync(string id, string state, CancellationToken ct)
+    {
+        if (_interruptions is not null)
+            await _interruptions.UpsertAsync(new SessionInterruption(id, state, 0, DateTime.UtcNow, null, null, null), ct);
     }
 
     /// <summary>
@@ -3722,6 +3731,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
+        await EnsureLockKeptAsync(id, ct);
+        // Before anything is removed: a delete can stop halfway and keep the row.
+        if (rec.Mode != SessionMode.Scheduled) await NoteStopAsync(id, SessionInterruption.Deleting, ct);
         if (_fileCleanup is not null)
         {
             var liveSession = await GetSessionAsync(owner, id, ct);
@@ -3729,8 +3741,6 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await _fileCleanup.DeleteSessionAsync(id, liveSession, ct);
         }
         await EnsureLockKeptAsync(id, ct);
-        // A delete can stop halfway and keep the row; the recovery must not start that session again.
-        if (_interruptions is not null) await _interruptions.DeleteAsync(id, ct);
         await _browsers.StopAsync(id, ct);
         await EnsureLockKeptAsync(id, ct);
         await _browsers.DeleteStateAsync(rec, ct);
@@ -3742,7 +3752,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // A retained row must show that its producers are stopped, including when storage
         // fails or the request is cancelled after this point. This does not touch idle time.
         await EnsureLockKeptAsync(id, ct);
-        await _store.SetFailureReasonAsync(id, "Session stopped; deletion pending. Retry delete to finish cleanup.", true, ct);
+        await _store.SetFailureReasonAsync(id, SessionInterruptionPolicy.DeletionPending, true, ct);
+        if (_interruptions is not null) await _interruptions.DeleteAsync(id, ct);
         try { await _k8s.CoreV1.DeleteNamespacedSecretAsync($"mcp-{id}", _opts.Namespace, cancellationToken: ct); } catch { }
         try { await _k8s.CoreV1.DeleteNamespacedSecretAsync($"gitcreds-{id}", _opts.Namespace, cancellationToken: ct); } catch { }
         await RemoveSecretCopiesAsync(id, then: null, ct);
