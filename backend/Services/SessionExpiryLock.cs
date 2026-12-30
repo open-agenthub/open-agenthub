@@ -13,9 +13,14 @@ public interface ISessionExpiryLock
     /// <summary>The lock, or null when another holder has it.</summary>
     Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default);
 
-    /// <summary>Whether a lock this process still counts as held went to another replica, after the
-    /// database connection broke. To be asked before a step two replicas must not both take.</summary>
-    bool IsLost(string sessionId) => false;
+    /// <summary>
+    /// Returns only when the server confirms that this process holds the lock right now. To be called
+    /// right before every step that cannot be undone or that two replicas must not both take: with the
+    /// database connection away, the lock may be another replica's without anybody here knowing. Throws
+    /// <see cref="SessionLockLostException"/> when it is, and <see cref="DatabaseBusyException"/> when there
+    /// is no answer in time. The default is for test doubles.
+    /// </summary>
+    Task EnsureKeptAsync(string sessionId, CancellationToken ct = default) => Task.CompletedTask;
 }
 
 /// <summary>Another replica got the session's lock while this one's database connection was down. A type of its
@@ -58,7 +63,14 @@ public sealed class PostgresSessionExpiryLock : ISessionExpiryLock
     public static PostgresSessionExpiryLock WithTimes(IConfiguration configuration, SharedLockTimes times, ILogger? log = null) =>
         new(configuration, DefaultGateWait, times, log);
 
+    /// <summary>What is known without asking: false does not mean that the lock is held, see
+    /// <see cref="EnsureKeptAsync"/>.</summary>
     public bool IsLost(string sessionId) => _locks.IsLost(sessionId);
+
+    public async Task EnsureKeptAsync(string sessionId, CancellationToken ct = default)
+    {
+        if (!await _locks.ConfirmAsync(sessionId, ct)) throw new SessionLockLostException();
+    }
 
     public async Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default)
     {

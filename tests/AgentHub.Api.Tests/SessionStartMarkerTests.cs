@@ -273,6 +273,50 @@ public class SessionStartMarkerTests
         Assert.False(await scene.MarkedAsync());
     }
 
+    /// <summary>The database stays away at one of the questions: the action ends there, whichever it is, and can be repeated.</summary>
+    [PostgreSqlTheory]
+    [InlineData("resume"), InlineData("pause"), InlineData("delete")]
+    public async Task AnActionThatEndsAtAnyQuestion_CanBeRepeated(string action)
+    {
+        int asked;
+        await using (var scene = await Scene.StartAsync())
+        {
+            var counting = new LostLock { Lost = false };
+            await ActAsync(scene, counting);
+            asked = counting.Questions;
+        }
+        Assert.True(asked >= (action switch { "delete" => 7, "resume" => 3, _ => 2 }), $"only {asked} questions");
+        for (var i = 0; i < asked; i++)
+        {
+            await using var scene = await Scene.StartAsync();
+            await Assert.ThrowsAsync<DatabaseBusyException>(() => ActAsync(scene, new LostLock { Kept = i, Refusal = () => new DatabaseBusyException() }));
+            Assert.Empty(scene.Rig.Started);
+            Assert.False(await scene.MarkedAsync());
+            Assert.NotNull(await scene.Database.Sessions.GetAsync("owner", "sid"));
+            if (i == 0) Assert.Empty(scene.Rig.Deleted);
+
+            // From "starting" as well, where a resume may have ended.
+            if (action == "resume" && i == asked - 1) await scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(scene.Database.Configuration),
+                startMarker: new PostgresSessionStartMarker(scene.Database.Configuration), lifecycle: new LostLock { Lost = false }).PauseSessionAsync("owner", "sid");
+            await ActAsync(scene, new LostLock { Lost = false });
+            Assert.Equal(action == "resume" ? ["pod"] : [], scene.Rig.Started);
+            if (action == "delete") Assert.Null(await scene.Database.Sessions.GetAsync("owner", "sid"));
+            if (action == "pause") Assert.Equal(SessionStatus.Paused, (await scene.Database.Sessions.GetAsync("owner", "sid"))!.Status);
+        }
+
+        Task ActAsync(Scene scene, LostLock held)
+        {
+            var service = scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(scene.Database.Configuration),
+                startMarker: new PostgresSessionStartMarker(scene.Database.Configuration), lifecycle: held);
+            return action switch
+            {
+                "resume" => service.ResumeSessionAsync("owner", "sid"),
+                "pause" => service.PauseSessionAsync("owner", "sid"),
+                _ => service.DeleteSessionAsync("owner", "sid")
+            };
+        }
+    }
+
     /// <summary>The row goes by the session's id alone: with a new owner it would be theirs.</summary>
     [PostgreSqlFact]
     public async Task ALockLostDuringADelete_KeepsTheSession()
@@ -284,13 +328,58 @@ public class SessionStartMarkerTests
         Assert.NotNull(await scene.Database.Sessions.GetAsync("owner", "sid"));
     }
 
+    /// <summary>A handover that began and ended while nobody could see the lock: only the row tells.</summary>
+    [PostgreSqlTheory]
+    [InlineData("UPDATE sessions SET owner = 'other', callback_token = 'new' WHERE id = 'sid'", "now belongs to another owner")]
+    [InlineData("UPDATE sessions SET callback_token = 'new' WHERE id = 'sid'", "changed while it was being deleted")]
+    public async Task ASessionThatChangedDuringADelete_IsKept(string change, string reason)
+    {
+        await using var scene = await Scene.StartAsync();
+        var asked = 0;
+        var service = scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(scene.Database.Configuration),
+            startMarker: new PostgresSessionStartMarker(scene.Database.Configuration), lifecycle: new LostLock { Lost = false, Asked = () =>
+            {
+                if (++asked != 2) return;
+                using var connection = new Npgsql.NpgsqlConnection(scene.Database.Configuration.GetConnectionString("Postgres"));
+                connection.Open();
+                using var command = new Npgsql.NpgsqlCommand(change, connection);
+                Assert.Equal(1, command.ExecuteNonQuery());
+            } });
+        var refused = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => service.DeleteSessionAsync("owner", "sid"));
+        Assert.Contains(reason, refused.Message);
+        Assert.Equal("new", (await scene.Database.Sessions.GetByIdAsync("sid"))!.CallbackToken);
+    }
+
+    [PostgreSqlFact]
+    public async Task TheRowIsOnlyDeletedAsItWasRead()
+    {
+        await using var scene = await Scene.StartAsync();
+        ISessionStore store = scene.Database.Sessions;
+        var read = (await store.GetByIdAsync("sid"))!;
+        Assert.False(await store.DeleteAsync(new SessionRecord { Id = "sid", Owner = "previous", CallbackToken = read.CallbackToken }));
+        Assert.False(await store.DeleteAsync(new SessionRecord { Id = "sid", Owner = read.Owner, CallbackToken = "previous" }));
+        Assert.NotNull(await store.GetByIdAsync("sid"));
+        Assert.True(await store.DeleteAsync(read));
+        Assert.Null(await store.GetByIdAsync("sid"));
+        // A second attempt, after the outcome of the first was lost for example.
+        Assert.True(await store.DeleteAsync(read));
+    }
+
     private sealed class LostLock : ISessionExpiryLock
     {
         public bool Lost { get; set; } = true;
+        public Func<Exception> Refusal { get; set; } = () => new SessionLockLostException();
+        public int Questions { get; private set; }
         /// <summary>How often it is still held when asked, before it is lost.</summary>
         public int Kept { get; set; }
+        public Action? Asked { get; set; }
         public Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default) => Task.FromResult<IAsyncDisposable?>(new Nothing());
-        public bool IsLost(string sessionId) => Kept-- <= 0 && Lost;
+        public Task EnsureKeptAsync(string sessionId, CancellationToken ct = default)
+        {
+            Questions++;
+            Asked?.Invoke();
+            return Kept-- <= 0 && Lost ? Task.FromException(Refusal()) : Task.CompletedTask;
+        }
         private sealed class Nothing : IAsyncDisposable { public ValueTask DisposeAsync() => ValueTask.CompletedTask; }
     }
 

@@ -64,6 +64,52 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
         lock (_entries) return _entries.TryGetValue(id, out var entry) && entry.Lost;
     }
 
+    /// <summary>
+    /// Whether the lock is held at this moment, asked of the server on the current connection. False when
+    /// another instance has it. While that cannot be answered it is asked again, up to
+    /// <see cref="SharedLockTimes.Turn"/>, and then fails: <see cref="IsLost"/> says nothing during an
+    /// outage, when the server may long have given the lock away.
+    /// </summary>
+    public async Task<bool> ConfirmAsync(string id, CancellationToken ct)
+    {
+        var asked = System.Diagnostics.Stopwatch.StartNew();
+        Exception? last = null;
+        while (true)
+        {
+            var left = times.Turn - asked.Elapsed;
+            if (left <= TimeSpan.Zero || !await _turn.WaitAsync(left, ct)) throw new DatabaseBusyException(last);
+            try
+            {
+                Entry? entry;
+                lock (_entries) _entries.TryGetValue(id, out entry);
+                if (entry?.On is null || entry.Lost) return false;
+                var connection = await ConnectAsync();
+                if (entry.On != _backend) await TakeBackAsync(connection);
+                if (entry.Lost) return false;
+                // Otherwise it is still on a connection the server has not ended: ask again.
+                if (entry.On == _backend)
+                {
+                    await using var held = Command(connection, $"""
+                        SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND objsubid = 1 AND granted
+                            AND ((classid::bigint << 32) | objid::bigint) = hashtextextended($1, {keySpace}))
+                        """);
+                    held.Parameters.Add(new NpgsqlParameter { Value = id });
+                    if (await held.ExecuteScalarAsync(CancellationToken.None) is true) return true;
+                    entry.Lost = true;
+                    log.LogWarning("The server no longer has the lock of session {Session}", Auth.ApiKeyFailureLimiter.LogSafe(id));
+                    return false;
+                }
+            }
+            catch (Exception e) when (IsFailure(e))
+            {
+                last = e;
+                await DropAsync(null);
+            }
+            finally { _turn.Release(); }
+            await Task.Delay(100, ct);
+        }
+    }
+
     /// <summary>One attempt, never waiting for another holder.</summary>
     public async Task<(Outcome Outcome, IAsyncDisposable? Lease)> TryTakeAsync(string id, CancellationToken ct)
     {

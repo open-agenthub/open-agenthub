@@ -43,6 +43,7 @@ public sealed partial class KubernetesSessionService : ISessionRecoveryRuntime
         // Grace 0: the containers of a lost pod are already dead, and a pod on a node that is gone
         // never confirms a graceful deletion — without force its name stays taken and the new pod
         // cannot be created.
+        await EnsureLockKeptAsync(sessionId, ct);
         try { await _k8s.CoreV1.DeleteNamespacedPodAsync(name, _opts.Namespace, gracePeriodSeconds: 0, cancellationToken: ct); }
         catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound) { return; }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);

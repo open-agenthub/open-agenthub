@@ -178,6 +178,7 @@ public sealed partial class KubernetesSessionService : IOwnerHandoverRuntime
             // The template mounts the old owner's secrets by name and carries its labels; nothing short
             // of a new template points it at the new owner, and a CronJob template cannot be swapped
             // in place without racing a run the controller starts meanwhile (it is suspended here).
+            await EnsureLockKeptAsync(sessionId, ct);
             await _k8s.BatchV1.DeleteNamespacedCronJobAsync(name, _opts.Namespace,
                 propagationPolicy: "Background", cancellationToken: ct);
             for (var i = 0; i < 50; i++)

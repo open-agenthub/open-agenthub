@@ -127,6 +127,27 @@ public class ManualRuntimeUpdateTests
         Assert.Equal("Running", rig.Record.Status);
     }
 
+    /// <summary>The database went away during the save: the session keeps running, takes input again, and the next try works.</summary>
+    [Theory]
+    [InlineData("pause", 0), InlineData("pause", 1)]
+    [InlineData("pause-and-resume-runtime", 0), InlineData("pause-and-resume-runtime", 1)]
+    public async Task WithoutAConfirmedLockTheSavedPodStays(string action, int kept)
+    {
+        await using var rig = await Rig.Start(AgentKind.Claude, "chat", false, 200);
+        rig.Lock.Refusals = 1;
+        rig.Lock.Kept = kept;
+        using (var refused = await rig.Http.PostAsync($"/api/sessions/session/{action}", null)) Assert.False(refused.IsSuccessStatusCode);
+        Assert.False(rig.Deleting);
+        Assert.True(rig.Released);
+        Assert.Equal("Running", rig.Record.Status);
+        rig.Saved = false;
+        var again = rig.Http.PostAsync($"/api/sessions/session/{action}", null);
+        await rig.DeleteStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        rig.OldPodGone = true;
+        Assert.Equal(HttpStatusCode.OK, (await again).StatusCode);
+        Assert.Equal(action != "pause", rig.CreatedPod is not null);
+    }
+
     [Fact]
     public async Task MissingArchiveLeavesRunningAndDoesNotSpawn()
     {
@@ -288,6 +309,7 @@ public class ManualRuntimeUpdateTests
         public volatile bool Deleting, OldPodGone, Saved, Released;
         public bool Legacy, Stale, HoldSave, Quota, ResourceChange, ReplacedOnceSaved, ReplacedAtDelete;
         public volatile string PodUid = "old";
+        public readonly MemoryLock Lock = new();
         public readonly TaskCompletionSource Saving = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource FinishSave = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Spawned = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -377,7 +399,7 @@ public class ManualRuntimeUpdateTests
             return new(config, store, RuntimeProofProxy.Make<IProjectStore>((method, _) => method.Name == "ListAsync"
                     ? Task.FromResult<IReadOnlyList<ProjectInfo>>([]) : null), artifacts, RuntimeProofProxy.Make<IBrowserService>(), RuntimeProofProxy.Make<IGitAuthService>(),
                 new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []), new AllowAllAgentsProvider(), null!, null!,
-                new InMemoryEphemeralApiMcpStore(), null!, NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: new MemoryLock(), cluster: _cluster,
+                new InMemoryEphemeralApiMcpStore(), null!, NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: Lock, cluster: _cluster,
                 podRequests: TestPods.Live(new HttpClient()),
                 providerSwitches: RuntimeProofProxy.Make<IProviderSwitchStore>((method, _) => method.Name == "RepositoryCheckpointAsync"
                     ? Task.FromResult(Checkpoint) : null));
@@ -397,6 +419,9 @@ public class ManualRuntimeUpdateTests
     private sealed class MemoryLock : ISessionExpiryLock
     {
         private int _held;
+        public int Kept, Refusals;
+        public Task EnsureKeptAsync(string id, CancellationToken ct = default) =>
+            Refusals > 0 && Kept-- <= 0 && Refusals-- > 0 ? Task.FromException(new DatabaseBusyException()) : Task.CompletedTask;
         public Task<IAsyncDisposable?> TryAcquireAsync(string id, CancellationToken ct = default) =>
             Task.FromResult<IAsyncDisposable?>(Interlocked.CompareExchange(ref _held, 1, 0) == 0 ? new Held(this) : null);
         private sealed class Held(MemoryLock owner) : IAsyncDisposable {

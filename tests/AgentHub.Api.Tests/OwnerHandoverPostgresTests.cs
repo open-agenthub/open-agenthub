@@ -396,7 +396,7 @@ public class OwnerHandoverPostgresTests
         var service = db.Service(runtime, new MemoryStorage());
         var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
         // Two hundred locks of sessions that do not move share the connection of the one that does.
-        var locks = new PostgresSessionExpiryLock(db.Config);
+        var locks = PostgresSessionExpiryLock.WithTimes(db.Config, new SharedLockTimes { Statement = TimeSpan.FromMinutes(1), Turn = TimeSpan.FromMinutes(10) });
         var others = await Task.WhenAll(Enumerable.Range(0, 200).Select(i => locks.TryAcquireAsync("elsewhere" + i)));
         Assert.DoesNotContain(null, others);
         await using (var held = await locks.TryAcquireAsync("s1"))

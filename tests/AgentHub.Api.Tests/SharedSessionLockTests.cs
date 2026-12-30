@@ -15,6 +15,7 @@ namespace AgentHub.Api.Tests;
 public sealed class SharedSessionLockTests
 {
     private static readonly SharedLockTimes Quick = new() { Statement = TimeSpan.FromSeconds(1), Check = TimeSpan.FromMilliseconds(200), Idle = TimeSpan.FromMilliseconds(600) };
+    private static readonly SharedLockTimes Patient = Quick with { Statement = TimeSpan.FromMinutes(1), Turn = TimeSpan.FromMinutes(10) };
     private static readonly string Database = Environment.GetEnvironmentVariable(PostgreSqlFactAttribute.ConnectionStringEnvironmentVariable) ?? "";
     private readonly string _application = "locks-" + Guid.NewGuid().ToString("n")[..12];
     private readonly string _prefix = Guid.NewGuid().ToString("n")[..12] + "-";
@@ -52,7 +53,8 @@ public sealed class SharedSessionLockTests
     [PostgreSqlFact]
     public async Task Two_hundred_locks_take_one_connection_and_are_released_one_by_one()
     {
-        var one = Backend();
+        // How fast is not the point here: a slow machine may take its time for all of them.
+        var one = Backend(times: Patient);
         var two = Other();
         var held = await Task.WhenAll(Enumerable.Range(0, 200).Select(i => one.TryAcquireAsync(Id(i))));
         Assert.All(held, Assert.NotNull);
@@ -147,6 +149,53 @@ public sealed class SharedSessionLockTests
         Assert.Equal((1, 1), (await ConnectionsAsync(), await LocksAsync()));
         await using var more = await one.TryAcquireAsync(Id(2));
         Assert.NotNull(more);
+    }
+
+    /// <summary>Cut off from the database, this process cannot know that its lock is somebody else's by now. It
+    /// must not go on as if it still had it.</summary>
+    [PostgreSqlFact]
+    public async Task Without_the_server_s_word_nobody_counts_a_lock_as_kept()
+    {
+        await using var proxy = new Proxy();
+        var one = Backend(proxy.Port, Quick with { Turn = TimeSpan.FromSeconds(3) });
+        await using var held = await one.TryAcquireAsync(Id(1));
+        await one.EnsureKeptAsync(Id(1));
+        proxy.Freeze(true);
+        Assert.Equal(1, await KillAsync());
+        IAsyncDisposable? taken = null;
+        await UntilAsync(async () => (taken = await Other().TryAcquireAsync(Id(1))) is not null, "the other backend did not get the lock");
+
+        Assert.False(one.IsLost(Id(1)));
+        await Assert.ThrowsAsync<DatabaseBusyException>(() => one.EnsureKeptAsync(Id(1)));
+        proxy.Freeze(false);
+        // The watch may still be in an attempt that hangs.
+        await UntilAsync(async () =>
+        {
+            try { await one.EnsureKeptAsync(Id(1)); }
+            catch (SessionLockLostException) { return true; }
+            catch (DatabaseBusyException) { return false; }
+            Assert.Fail("two holders");
+            return false;
+        }, "the loss was not reported");
+        await taken!.DisposeAsync();
+    }
+
+    [PostgreSqlFact]
+    public async Task A_short_outage_only_makes_the_question_wait()
+    {
+        await using var proxy = new Proxy();
+        var one = Backend(proxy.Port, Quick with { Turn = TimeSpan.FromSeconds(60) });
+        await using var held = await one.TryAcquireAsync(Id(1));
+        proxy.Freeze(true);
+        await KillAsync();
+        var kept = one.EnsureKeptAsync(Id(1));
+        await Task.Delay(1500);
+        Assert.False(kept.IsCompleted);
+        proxy.Freeze(false);
+        await kept;
+        Assert.Null(await Other().TryAcquireAsync(Id(1)));
+        await held!.DisposeAsync();
+        await Assert.ThrowsAsync<SessionLockLostException>(() => one.EnsureKeptAsync(Id(1)));
     }
 
     /// <summary>As on a managed server that keeps this right to itself.</summary>

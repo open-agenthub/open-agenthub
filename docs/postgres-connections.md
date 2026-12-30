@@ -117,9 +117,22 @@ session locks of a replica now share one (`SharedAdvisoryLocks`).
   sessions go on with the new connection. The refusal is logged once.
 - **A pooler has to keep sessions.** In transaction mode, consecutive statements reach different server
   processes, and no advisory lock held longer than a transaction works, these or the older ones.
-- **A lock another replica got in between is lost.** That is logged with the session. Its holder is stopped before it
-  creates or removes a pod: after a long save, the pod of that name can already be the other replica's new
-  one. Until the holder ends, nobody else in the process gets the lock.
+- **A lock another replica got in between is lost.** That is logged with the session. Until its holder ends, nobody
+  else in the process gets the lock.
+- **Before a step that cannot be undone, the server is asked** (`EnsureKeptAsync`): before a pod is created or deleted,
+  a browser stopped, storage or the row deleted, a stored archive overwritten, and before each round of a cleanup
+  that takes minutes. Knowing of no loss is not enough: cut off from the database, a replica learns of none, while
+  the server may have given the lock to the other one. The question waits for the connection like any
+  request, up to 15 seconds. After that the action ends without the step.
+  - A short outage costs waiting. A longer one leaves a running session running: a pause or update that was saving
+    lets it take input again. A delete leaves the session, marked as "deletion pending" once its pod is gone. All can be repeated.
+  - A resume that ends right before its pod stays at "starting". Pause it, then resume. The row is not set to failed,
+    because it can be the other replica's start by then.
+  - An update that ends after its pod is gone leaves the session paused.
+  - The answer is true for the moment it is given. If the connection breaks right after it, the step still runs. The fixed
+    pod name and the pod's UID, see below, limit what that can do.
+- **Waiting in line is short.** All session locks of a replica take turns on one connection. 200 at the same moment took 0.04 s
+  next to the database, and 4 s with 20 ms to it. The limit of 15 s would need 75 ms.
 - **No lock is taken back while an owner handover is running.** Taking back looks at the gate like taking a new
   lock does. If it is closed, all locks that would have come back count as lost, because it is not known here
   whose sessions move. Waiting for the gate instead would leave the holders working without a lock.
@@ -128,6 +141,8 @@ session locks of a replica now share one (`SharedAdvisoryLocks`).
   - A newer pod is not deleted by a pause or update that had been saving the old one. The delete names the UID of
     the saved pod, and the request is refused with "The running session changed during the save".
   - No start for a previous owner. The start marker (`ISessionStartMarker`) makes a handover wait.
+  - No session of somebody else is deleted. A delete reads owner and callback token again right before storage and
+    the row go, and the row goes only with the same two. A handover replaces both.
   - Not covered: a resume, delete or pause without a save removes the pod by name, as if it had been
     clicked after the other one. These take seconds, not minutes.
 - **A replica that dies** frees all its locks at once, as before.

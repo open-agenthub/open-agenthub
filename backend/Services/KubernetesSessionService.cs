@@ -1906,6 +1906,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 SaveConfirmationRequiredException refusal => refusal.Reason,
                 RuntimeUpdateConfirmationRequiredException => record.SaveWarning,
                 InvalidOperationException refusal => SessionStartupFailure.Redact(refusal.Message),
+                AgentHub.Api.Persistence.DatabaseBusyException => "The database could not be reached. The action was stopped; check the session and try again.",
                 OperationCanceledException => "Session maintenance timed out. Check the session status before retrying.",
                 _ => "The session could not be saved or restarted. Check storage and runtime availability."
             };
@@ -2203,10 +2204,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await EnsureAgentAllowedAsync(rec.Agent, ct);
         await EnforceUsageLimitAsync(owner, rec.Agent, rec.AuthMode, rec.Mode, ct);
 
-        EnsureLockKept(id);
+        await EnsureLockKeptAsync(id, ct);
         await _browsers.StopAsync(id, ct);
-        if (rec.WorkspacePersistent) await new SessionProducerCleanup(_k8s, _opts.Namespace).DeleteAsync(id, ct);
-        else await TryDeletePodAsync($"session-{id}", ct);
+        if (rec.WorkspacePersistent) await ProducerCleanup(id).DeleteAsync(id, ct);
+        else
+        {
+            await EnsureLockKeptAsync(id, ct);
+            await TryDeletePodAsync($"session-{id}", ct);
+        }
 
         var saved = archive?.LastModified;
         var older = saved?.AddMinutes(5) < (rec.LastAgentActivityAt ?? rec.LastActivityAt);
@@ -2326,18 +2331,22 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (rec.Mode == SessionMode.Scheduled)
             throw new ArgumentException("Scheduled sessions cannot be paused; they run on their schedule.");
 
-        EnsureLockKept(id);
+        await EnsureLockKeptAsync(id, ct);
         if (savedPod is not null && await TryReadPodAsync($"session-{id}", ct) is { } now && now.Metadata.Uid != savedPod)
             throw new InvalidOperationException("The running session changed during the save.");
         await _browsers.StopAsync(id, ct);
         // Helpers do not survive a pause: their storage is emptyDir, and a paused session holding
         // a database's quota would keep it from every session that runs.
-        if (_containerCleanup is not null) await _containerCleanup.CleanupSessionAsync(id, ct);
+        if (_containerCleanup is not null)
+        {
+            await EnsureLockKeptAsync(id, ct);
+            await _containerCleanup.CleanupSessionAsync(id, ct);
+        }
 
         // Longer grace than a plain delete so the graceful state upload can finish
         // before the container is killed (the k8s default of 30s is plenty; the
         // agent uploads state, then exits).
-        EnsureLockKept(id);
+        await EnsureLockKeptAsync(id, ct);
         if (savedPod is null) await TryDeletePodAsync($"session-{id}", ct, _opts.PauseGracePeriodSeconds);
         else
         {
@@ -3064,13 +3073,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     /// <summary>
-    /// Before a pod is created or removed: after a long save the session can be another replica's, which
-    /// may have started it again already. Its new pod carries the same name.
+    /// Right before every step that cannot be undone or that two replicas must not both take
+    /// (<see cref="ISessionExpiryLock.EnsureKeptAsync"/>). A short outage of the database costs waiting here;
+    /// a longer one ends the action with the session as it is, and it can be repeated.
     /// </summary>
-    private void EnsureLockKept(string sessionId)
-    {
-        if (_runtimeUpdateLock?.IsLost(sessionId) == true) throw new SessionLockLostException();
-    }
+    private Task EnsureLockKeptAsync(string sessionId, CancellationToken ct) =>
+        _runtimeUpdateLock?.EnsureKeptAsync(sessionId, ct) ?? Task.CompletedTask;
 
     private static V1DeleteOptions OnlyThis(string uid) => new() { Preconditions = new V1Preconditions { Uid = uid } };
 
@@ -3088,15 +3096,15 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var marked = System.Diagnostics.Stopwatch.StartNew();
         var marker = await _startMarker.SetAsync(owner, sessionId, ct)
             ?? throw new InvalidOperationException("This session now belongs to another owner.");
-        // A process that stood still in between must not send what the marker no longer covers.
+        // Another replica may be pausing, deleting or starting the session by now.
+        try { await EnsureLockKeptAsync(sessionId, ct); }
+        catch { await ClearStartMarkerAsync(sessionId, marker); throw; }
+        // A process that stood still or waited in between must not send what the marker no longer covers.
         if (marked.Elapsed > _createLimit)
         {
             await ClearStartMarkerAsync(sessionId, marker);
             throw new InvalidOperationException("The session could not be started in time. Try again.");
         }
-        // Another replica may be pausing, deleting or starting the session by now.
-        try { EnsureLockKept(sessionId); }
-        catch (SessionLockLostException) { await ClearStartMarkerAsync(sessionId, marker); throw; }
         T created;
         using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
@@ -3524,6 +3532,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new InvalidOperationException(
                 "Pause the session before uploading its state; a running pod overwrites it on exit.");
 
+        await EnsureLockKeptAsync(id, ct);
         var stored = await _artifacts.TryPutStreamAsync(
             (rec.ExecutionGeneration == 0 ? IArtifactStore.StateKey(Sanitize(owner), rec.Id, rec.Agent) : IArtifactStore.ExecutionStateKey(Sanitize(owner), rec.Id, rec.ExecutionGeneration, rec.Agent)),
             content, "application/gzip", contentLength, ct);
@@ -3558,6 +3567,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await DeleteSessionCoreAsync(owner, id, ct);
     }
 
+    private SessionProducerCleanup ProducerCleanup(string id) =>
+        new(_k8s, _opts.Namespace, ensureKept: token => EnsureLockKeptAsync(id, token));
+
+    // A provider switch replaces the callback token as well, and leaves the owner.
+    private static InvalidOperationException ChangedDuringDelete(SessionRecord? now, SessionRecord read) =>
+        now is not null && now.Owner != read.Owner ? new SessionOwnerChangedException()
+            : new InvalidOperationException("The session changed while it was being deleted. Try again.");
+
     internal async Task DeleteSessionCoreAsync(string owner, string id, CancellationToken ct)
     {
         var rec = await _store.GetAsync(owner, id, ct)
@@ -3565,17 +3582,21 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (_fileCleanup is not null)
         {
             var liveSession = await GetSessionAsync(owner, id, ct);
+            await EnsureLockKeptAsync(id, ct);
             await _fileCleanup.DeleteSessionAsync(id, liveSession, ct);
         }
-        EnsureLockKept(id);
+        await EnsureLockKeptAsync(id, ct);
         await _browsers.StopAsync(id, ct);
+        await EnsureLockKeptAsync(id, ct);
         await _browsers.DeleteStateAsync(rec, ct);
+        await EnsureLockKeptAsync(id, ct);
         // Dynamic port-request NetworkPolicies (and their grant rows) die with the session.
         if (_networkCleanup is not null) await _networkCleanup.CleanupSessionAsync(id, ct);
         if (_containerCleanup is not null) await _containerCleanup.CleanupSessionAsync(id, ct);
-        await new SessionProducerCleanup(_k8s, _opts.Namespace).DeleteAsync(id, ct);
+        await ProducerCleanup(id).DeleteAsync(id, ct);
         // A retained row must show that its producers are stopped, including when storage
         // fails or the request is cancelled after this point. This does not touch idle time.
+        await EnsureLockKeptAsync(id, ct);
         await _store.SetFailureReasonAsync(id, "Session stopped; deletion pending. Retry delete to finish cleanup.", true, ct);
         try { await _k8s.CoreV1.DeleteNamespacedSecretAsync($"mcp-{id}", _opts.Namespace, cancellationToken: ct); } catch { }
         try { await _k8s.CoreV1.DeleteNamespacedSecretAsync($"gitcreds-{id}", _opts.Namespace, cancellationToken: ct); } catch { }
@@ -3588,14 +3609,22 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // kept a deleted session as the chat's active one (#365). Before the registry row goes,
         // so a failed delete that is retried runs this again.
         if (_chatCleanup is not null) await _chatCleanup.RemoveSessionAsync(id, rec.Title, ct);
-        // Storage and the row go by the session alone, whoever owns it by now.
-        EnsureLockKept(id);
+        // The steps from here on cannot be undone. A handover that began and ended while the lock's
+        // connection was down shows only in the row.
+        await EnsureLockKeptAsync(id, ct);
+        if (await _store.GetByIdAsync(id, ct) is { } now && (now.Owner != rec.Owner || now.CallbackToken != rec.CallbackToken))
+            throw ChangedDuringDelete(now, rec);
         // Keep the registry row until storage confirms deletion: expiry retries it next pass,
         // and a failed manual delete can be retried without losing the owner/prefix mapping.
         if (_workspaceVolumes is not null) await _workspaceVolumes.DeleteAsync(rec, ct);
-        await SessionStorageCleanup.DeleteAsync(_artifacts, owner, id, ct);
+        await SessionStorageCleanup.DeleteAsync(_artifacts, owner, id, ct, token => EnsureLockKeptAsync(id, token));
         // Together with the row: a sync that runs after this finds no session and writes nothing.
-        await RemoveSecretCopiesAsync(id, () => _store.DeleteAsync(id, CancellationToken.None), ct);
+        await RemoveSecretCopiesAsync(id, async () =>
+        {
+            await EnsureLockKeptAsync(id, CancellationToken.None);
+            if (!await _store.DeleteAsync(rec, CancellationToken.None))
+                throw ChangedDuringDelete(await _store.GetByIdAsync(id, CancellationToken.None), rec);
+        }, ct);
         await SyncSessionSecretsAsync(owner, ct);
         _log.LogInformation("Deleted session {Id}", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id));
     }
