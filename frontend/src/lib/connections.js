@@ -123,8 +123,17 @@ export function messageRows(chat, slack, config) {
   ]
 }
 
+// Upper and lower case as the hub compares them (OrdinalIgnoreCase): letter by letter, and never a
+// special letter with a plain one. A page that finds another token than the hub sends the wrong
+// expectation, and every further attempt is refused as well: "Σ" and "ς" are the same label there,
+// "ß" and "ss" or "ı" and "i" are not.
+const foldCase = text => Array.from(text, c => {
+  const upper = c.toUpperCase()
+  return upper.length === c.length && !(c > '\x7f' && upper <= '\x7f') ? upper : c
+}).join('')
+
 /** The stored token a new one would replace: the hub keeps one per host and label. */
 export function replacedToken(status, host, label = '') {
-  const wanted = host.trim().toLowerCase(), name = label.trim().toLowerCase()
-  return (status?.gitPats || []).find(pat => pat.host.toLowerCase() === wanted && (pat.label || '').toLowerCase() === name) || null
+  const wanted = foldCase(host.trim()), name = foldCase(label.trim())
+  return (status?.gitPats || []).find(pat => foldCase(pat.host) === wanted && foldCase(pat.label || '') === name) || null
 }
