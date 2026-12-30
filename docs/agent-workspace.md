@@ -326,6 +326,13 @@ since a retry could not tell whether it would be the second copy. When the sessi
 input without having started — it failed, or was stopped — the queue goes back into the draft.
 The queue is kept per session in memory, like drafts, so switching sessions does not lose it.
 
+**A draft includes its files (#857).** The text of an unsent message was kept when the person looked at
+another session, the pasted pictures were not: the composer cancelled its attachment queue on leaving. The queue
+now belongs to the session (`lib/session-drafts.js`), and the composer on screen listens to it. An upload goes on
+meanwhile, and a failed one can be retried afterwards. A message that is sent after the person has left does not
+come back as a draft. Like the text, all this is gone after a reload. *Rejected: storing it in the browser.* A
+picture can be 20 MiB, and an upload in progress cannot be stored at all.
+
 **Pending messages (#153, #186).** A message the composer sent is not yet a turn: a CLI that is
 working keeps it in a queue of its own and writes it to its transcript only when it takes it. Verified
 with the pinned CLIs in a PTY against a model held for 15 s: Claude Code 2.1.287 shows *Press up to
