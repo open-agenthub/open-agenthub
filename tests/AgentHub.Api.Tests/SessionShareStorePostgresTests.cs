@@ -487,7 +487,10 @@ internal sealed class PostgresSharingDatabase : IAsyncDisposable
         {
             SearchPath = schema,
             // Proof hosts create several stores per schema; retaining each pool exhausts CI connections.
-            Pooling = pooling
+            Pooling = pooling,
+            // The stores never close their pools: left at five minutes, the idle connections of finished tests
+            // add up to CI's max_connections (53300).
+            ConnectionIdleLifetime = 5, ConnectionPruningInterval = 1
         };
         var connectionString = builder.ConnectionString;
         var configuration = new ConfigurationBuilder()

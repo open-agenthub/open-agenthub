@@ -176,29 +176,17 @@ public sealed class UserRoleStore : IUserRoleStore
             await using var cmd = new NpgsqlCommand("SELECT pg_advisory_lock(@k)", conn);
             cmd.Parameters.AddWithValue("k", RoleChangeLockKey);
             await cmd.ExecuteNonQueryAsync(ct);
-            return new AdvisoryLock(conn);
+            return new AdvisoryLock(conn, _locks);
         }
         catch
         {
-            await conn.DisposeAsync();
+            await AdvisoryLockConnection.ReleaseAsync(conn, _locks);
             throw;
         }
     }
 
-    private sealed class AdvisoryLock(NpgsqlConnection conn) : IAsyncDisposable
+    private sealed class AdvisoryLock(NpgsqlConnection conn, NpgsqlDataSource pool) : IAsyncDisposable
     {
-        public async ValueTask DisposeAsync()
-        {
-            // Disposing returns the connection to the pool, which resets session state only when
-            // the connection is handed out again — until then the lock would stay held and the
-            // next role change on another replica would hang. Unlock explicitly.
-            try
-            {
-                await using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", conn);
-                cmd.Parameters.AddWithValue("k", RoleChangeLockKey);
-                await cmd.ExecuteNonQueryAsync();
-            }
-            finally { await conn.DisposeAsync(); }
-        }
+        public ValueTask DisposeAsync() => AdvisoryLockConnection.ReleaseAsync(conn, pool);
     }
 }

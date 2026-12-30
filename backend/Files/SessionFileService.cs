@@ -195,6 +195,10 @@ public sealed class SessionFileService : ISessionFileService
         {
             throw new SessionFileException("session_file_count_exceeded");
         }
+        if (reservation == SessionFileReservationResult.OwnerChanged)
+        {
+            throw new SessionFileException("session_owner_changed");
+        }
         if (reservation == SessionFileReservationResult.BytesExceeded)
         {
             throw new SessionFileException("session_file_bytes_exceeded");
