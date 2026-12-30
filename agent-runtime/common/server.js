@@ -2249,7 +2249,7 @@ function createCommonServer(options = {}) {
    */
   async function handleTurnRequest(request, response) {
     const address = request.socket && request.socket.remoteAddress;
-    if (!nextTurn || !isLoopback(address) || !tokenMatches(request.headers['x-agent-token'])) {
+    if (!isLoopback(address) || !tokenMatches(request.headers['x-agent-token'])) {
       fileError(response, nextTurn ? 401 : 404, nextTurn ? 'unauthorized' : 'not_found');
       return;
     }
@@ -2265,9 +2265,13 @@ function createCommonServer(options = {}) {
     if (event === 'permission-retry') {
       if (typeof body.waiting !== 'boolean' || !Number.isSafeInteger(body.seconds) || body.seconds < 0)
         return fileError(response, 400, 'invalid_event');
-      console.log('[agent] Permission retry ' + (body.waiting ? 'started' : 'ended') + ' after ' + body.seconds + 's');
+      const exit = body.waiting && Number.isInteger(body.curlExit) && body.curlExit >= 0 && body.curlExit <= 255
+        ? ' (curl exit ' + body.curlExit + ')' : '';
+      console.log('[agent] Permission retry ' + (body.waiting ? 'started' : 'ended') + ' after ' + body.seconds + 's' + exit);
       return sendJson(response, 200, {});
     }
+    // Autonomous runs have approval hooks too, but no interactive turn queue.
+    if (!nextTurn) return fileError(response, 404, 'not_found');
     // Not a turn event: the call behind an approval request that waits at the hub, while its
     // PreToolUse hook polls and the turn keeps working.
     if (event === 'approval') {

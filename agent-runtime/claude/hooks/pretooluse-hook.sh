@@ -28,7 +28,8 @@ field() { # extract a top-level string field from JSON on stdin
 # readable body, and a redirect has a body too; neither is an answer, so resp is set for a complete 2xx only.
 hub() { # hub <max seconds> <curl arguments…>
   local out max="$1"; shift
-  out="$(curl -sS --connect-timeout 2 --max-time "$max" -w '\n%{http_code}' -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" "$@" 2>/dev/null)" || { status=000; resp=; return; }
+  curl_exit=0
+  out="$(curl -sS --connect-timeout 2 --max-time "$max" -w '\n%{http_code}' -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" "$@" 2>/dev/null)" || { curl_exit=$?; status=000; resp=; return; }
   status="${out##*$'\n'}"
   case "$status" in 2??) resp="${out%$'\n'*}" ;; *) resp= ;; esac
 }
@@ -83,7 +84,7 @@ report_wait() {
   local elapsed=$((SECONDS - started)) port="${AGENTHUB_PORT:-7681}"
   [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 0
   curl -s --max-time 1 -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" -H "Content-Type: application/json" \
-    -d "{\"event\":\"permission-retry\",\"waiting\":$1,\"seconds\":$elapsed}" \
+    -d "{\"event\":\"permission-retry\",\"waiting\":$1,\"seconds\":$elapsed,\"curlExit\":$curl_exit}" \
     "http://127.0.0.1:$port/agenthub/turn" >/dev/null || true
 }
 end_wait() {

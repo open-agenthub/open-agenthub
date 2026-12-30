@@ -107,8 +107,9 @@ test('a broken-off or redirected poll or expire answer decides nothing', async (
   }
 });
 
-test('the person is asked within the shorter retry window when the hub hangs', async () => {
+test('the person is asked within the shorter retry window when the hub hangs', async t => {
   const server = createServer(() => {});
+  t.after(() => { server.closeAllConnections(); server.close(); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const started = Date.now();
   const result = await run({ AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${server.address().port}`, AGENTHUB_PERMISSION_RETRY_SECONDS: '10' });
@@ -117,7 +118,6 @@ test('the person is asked within the shorter retry window when the hub hangs', a
   assert.match(result.reason, /could not be reached/);
   // One second for the whole-second clock and one for starting the processes.
   assert.ok(seconds > 5 && seconds < 12, `took ${seconds} s`);
-  server.closeAllConnections(); server.close();
 });
 
 // The pod's own flag is the value at its start; an owner may have switched auto-approve off since.
@@ -142,7 +142,7 @@ test('the call behind a waiting request goes to the session agent, without the a
   await hub.close(); await agent.close();
 });
 
-test('a longer outage keeps one request, logs only timing and respects the live decision', async t => {
+test('a longer outage keeps one request, logs timing and curl status and respects the live decision', async t => {
   const agent = await serve([[200, {}]]);
   const hub = await serve([[503], [503], [503], [503], [200, { decision: 'deny' }]]);
   t.after(() => Promise.all([hub.close(), agent.close()]));
@@ -152,7 +152,7 @@ test('a longer outage keeps one request, logs only timing and respects the live 
   assert.equal(new Set(hub.requests.map(r => r.body.nonce)).size, 1);
   assert.deepEqual(agent.requests.map(r => r.body.waiting), [true, false]);
   for (const { body } of agent.requests) {
-    assert.deepEqual(body, { event: 'permission-retry', waiting: body.waiting, seconds: body.seconds });
+    assert.deepEqual(body, { event: 'permission-retry', waiting: body.waiting, seconds: body.seconds, curlExit: 0 });
     assert.ok(Number.isInteger(body.seconds));
   }
   assert.ok(agent.requests[1].body.seconds >= 14);
@@ -165,4 +165,13 @@ test('a real ask or deny is never retried', async t => {
     assert.equal((await run({ AGENTHUB_CALLBACK_URL: hub.url })).decision, decision);
     assert.equal(hub.requests.length, 1);
   }
+});
+
+test('a dropped connection reports the curl exit code even in an autonomous run', async t => {
+  const agent = await serve([[200, {}]]);
+  const hub = await serve([[0], [200, { decision: 'deny' }]]);
+  t.after(() => Promise.all([hub.close(), agent.close()]));
+  const result = await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PORT: String(agent.port), AGENTHUB_MODE: 'autonomous' });
+  assert.equal(result.decision, 'deny');
+  assert.equal(agent.requests[0].body.curlExit, 52);
 });

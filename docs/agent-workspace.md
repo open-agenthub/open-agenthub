@@ -301,7 +301,8 @@ request, the poll and the expire call alike.
 Changed decision (#891). The old ten-second limit put a dialog in the terminal during longer
 updates and storage outages. Nobody could answer in the web app while the hub was down, and
 recovery did not dismiss that dialog. Keep the original hook waiting instead, with pauses that grow
-to ten seconds. The session agent logs the start and end of the wait without the command. A long
+to ten seconds. In both interactive and autonomous sessions the agent logs the start and end
+of the wait, including curl's initial exit code, without the command. A long
 outage reduces the remaining time to poll for a person's answer under the CLI's 1,900-second limit.
 A refusal or an explicit decision ends the retry immediately. Rejected: answering from the pod's `AGENTHUB_AUTO_APPROVE` while the hub is away. It holds the flag's
 value at pod start, and would allow what the owner has switched off since. Also rejected: overruling
