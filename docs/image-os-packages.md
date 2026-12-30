@@ -38,6 +38,25 @@ Upgrading in the image and busting that one layer daily fixes both while the cac
 expensive layers (the .NET publish, the native node-pty build) for every other push the same
 day.
 
+## A release stops at a finding nobody has looked at
+
+`scripts/check-image-findings.py <tag>` runs after the image build of a release tag and before the release
+is published. It reads the scans of exactly those images and stops at every high or critical finding that
+is not in `scripts/accepted-image-findings.json`. The scan reports, but no step of a release
+read the report: 40 high findings in `tar` were open on `main` for two weeks (#899).
+
+- An entry names the advisories, the package and where it lies, the images, the reason, and a date to look
+  again, at most three months ahead. After that date it stops the release like a new finding.
+- The list means "known, no fix yet". It dismisses nothing: the alerts stay open in code scanning.
+- A scan that is missing, failed, belongs to another commit or is older than its image also stops. The images are
+  taken from the build itself, so a new one cannot be forgotten.
+- `--continue-anyway "<reason>"` releases nonetheless and prints the reason with everything that is open.
+- `scripts/check-image-findings.py main` looks ahead before a release is cut.
+
+*Rejected: dismissing the alerts in code scanning.* A dismissed alert has no date and does not come back.
+*Rejected: Trivy's own ignore file.* It would also remove the findings from the report. *Rejected: accepting a
+package as a whole.* The next advisory for it would pass unseen.
+
 ## Rejected alternatives
 
 - **Building without cache (`no-cache: true`).** Fixes the staleness, but every push then
@@ -49,9 +68,9 @@ day.
 - **Scheduled rebuilds of `main`.** Would also refresh images nobody pushes to, but republishes
   tags without a code change; left for the owner to decide. Until then an image is only as fresh
   as the last push to `main` or the last release.
-- **Making the Trivy scan a gate.** Unrelated pull requests would fail whenever a new CVE is
-  published for a base image. The scan stays informational; the pull-request upload makes the
-  delta visible instead.
+- **Making the Trivy scan a gate for builds.** Unrelated pull requests would fail whenever a new CVE is
+  published for a base image. The scan stays informational there; the pull-request upload makes the
+  delta visible instead. A release is stopped, see below.
 
 ## Proof
 
