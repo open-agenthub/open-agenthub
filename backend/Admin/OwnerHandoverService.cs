@@ -152,6 +152,11 @@ public sealed class OwnerHandoverService(
                         log.LogInformation("Owner handover {Id}: scheduled session {Session} is gone; no schedule to rebuild", entry.Id, id);
                     }
                 }
+            // Scheduled ones too: without a login of its own the new owner's schedule is not rebuilt, and
+            // the rebuild is what would have written their copies.
+            if (runtime is not null)
+                foreach (var id in entry.SessionIds)
+                    await runtime.UpdateSecretCopiesAsync(id, ct);
             if (artifacts.IsConfigured)
                 foreach (var id in entry.SessionIds)
                     foreach (var (source, _) in Prefixes(entry.From, entry.To, id))

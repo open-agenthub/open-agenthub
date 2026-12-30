@@ -27,6 +27,10 @@ public interface IOwnerHandoverRuntime
     Task SuspendSchedulesAsync(IReadOnlyCollection<string> sessionIds, bool suspend, CancellationToken ct = default);
     /// <summary>Recreates a scheduled session's CronJob for its (new) owner.</summary>
     Task RebuildScheduleAsync(string owner, string sessionId, CancellationToken ct = default);
+    /// <summary>Writes the secret copies a moved session already has for its current owner, so they are
+    /// found and updated like that owner's others before the session is resumed. Throws when they
+    /// could be neither written nor removed.</summary>
+    Task UpdateSecretCopiesAsync(string sessionId, CancellationToken ct = default) => Task.CompletedTask;
 }
 
 public sealed partial class KubernetesSessionService : IOwnerHandoverRuntime
@@ -127,6 +131,12 @@ public sealed partial class KubernetesSessionService : IOwnerHandoverRuntime
             await _k8s.BatchV1.PatchNamespacedCronJobAsync(new V1Patch(JsonSerializer.Serialize(patch), V1Patch.PatchType.MergePatch),
                 cron.Metadata.Name, _opts.Namespace, cancellationToken: ct);
         }
+    }
+
+    public async Task UpdateSecretCopiesAsync(string sessionId, CancellationToken ct = default)
+    {
+        if ((await UpdateSecretCopiesAsync(sessionId, onlyIfDelivered: true, ct)).Outcome == SecretCopyOutcome.Pending)
+            throw new SessionSecretCopiesPendingException(1);
     }
 
     public async Task RebuildScheduleAsync(string owner, string sessionId, CancellationToken ct = default)
