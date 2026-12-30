@@ -298,12 +298,15 @@ public sealed partial class KubernetesSessionService
                     progress = progress with { RepositoryStopVerified = true };
                     await _providerSwitches.MoveAsync(owner, id, request.RequestId, "stopping", progress, ct);
                 }
+                await EnsureLockKeptAsync(id, ct);
                 await _browsers.StopAsync(id, ct);
+                await EnsureLockKeptAsync(id, ct);
                 if (_containerCleanup is not null) await _containerCleanup.CleanupSessionAsync(id, ct);
                 var source = await TryReadPodAsync("session-" + id, ct);
                 if (source is not null)
                 {
                     if (source.Metadata.Uid != request.SourcePodUid) throw new ProviderReplacementRefusedException("Source pod identity changed; replacement is held.");
+                    await EnsureLockKeptAsync(id, ct);
                     await _k8s.CoreV1.DeleteNamespacedPodAsync(source.Metadata.Name, _opts.Namespace,
                         body: new V1DeleteOptions { Preconditions = new V1Preconditions { Uid = request.SourcePodUid },
                             GracePeriodSeconds = _opts.PauseGracePeriodSeconds }, cancellationToken: ct);
@@ -325,6 +328,8 @@ public sealed partial class KubernetesSessionService
             {
                 // Persist intent before create. A retry reconciles only this annotated pod;
                 // absence after an ambiguous attempt never authorizes replaying its prompt.
+                // Asked before the intent as well: a start that ends there is never repeated by itself.
+                await EnsureLockKeptAsync(id, ct);
                 progress = progress with { Phase = "target-starting" };
                 await _providerSwitches.MoveAsync(owner, id, request.RequestId, "target-admitted", progress, ct);
                 var sessionRequest = ReplacementSessionRequest(record);
@@ -376,6 +381,11 @@ public sealed partial class KubernetesSessionService
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        // Nothing was done without the lock. The next pass goes on, here or on the replica that has it.
+        catch (Exception error) when (error is SessionLockLostException or DatabaseBusyException)
+        {
+            _log.LogWarning("Provider replacement waits: the session's lock could not be confirmed ({Reason})", error.GetType().Name);
+        }
         catch (Exception error)
         {
             _log.LogWarning(error, "Provider replacement stopped; explicit owner retry is required.");

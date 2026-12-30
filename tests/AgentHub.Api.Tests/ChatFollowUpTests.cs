@@ -77,13 +77,15 @@ public class ChatFollowUpTests
         (rig.Record.Mode, rig.Record.Status, rig.Record.ProjectId, rig.Record.Schedule) = (SessionMode.Autonomous, "Succeeded", project.Id, null);
         (rig.Record.Prompt, rig.Record.McpCeilingJson) = ("report", System.Text.Json.JsonSerializer.Serialize(new[] { allowed.Id }));
         await db.Sessions.UpsertAsync(rig.Record);
-        var service = rig.CreateService(db, startMarker: new PostgresSessionStartMarker(db.Configuration));
+        // One object for both, as in a real replica: the service asks it whether the caller's lock still holds.
+        var locks = new PostgresSessionExpiryLock(db.Configuration);
+        var service = rig.CreateService(db, startMarker: new PostgresSessionStartMarker(db.Configuration), lifecycle: locks);
         await service.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
         await new ChatCompletions(db.Configuration).InitializeAsync();
         TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.HoldCreate = (arrived, release);
         var said = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var followUps = new ChatFollowUps(service, db.Sessions, new PostgresSessionExpiryLock(db.Configuration), null!,
+        var followUps = new ChatFollowUps(service, db.Sessions, locks, null!,
             new ChatCompletions(db.Configuration), new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
         async Task<bool> Marked()
         {
@@ -129,8 +131,8 @@ public class ChatFollowUpTests
         }
         TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.HoldCreate = (arrived, release);
-        var replicas = Enumerable.Range(0, 2).Select(_ => new ChatFollowUps(rig.CreateService(db), db.Sessions,
-            new PostgresSessionExpiryLock(db.Configuration), pods, new ChatCompletions(db.Configuration),
+        var locks = Enumerable.Range(0, 2).Select(_ => new PostgresSessionExpiryLock(db.Configuration)).ToArray();
+        var replicas = Enumerable.Range(0, 2).Select(i => new ChatFollowUps(rig.CreateService(db, lifecycle: locks[i]), db.Sessions, locks[i], pods, new ChatCompletions(db.Configuration),
             new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!)).ToArray();
         foreach (var replica in replicas) await replica.StartAsync(default);
         var session = new SessionInfo { Id = "sid", Owner = "owner", Title = "Task", Mode = SessionMode.Autonomous, Phase = "Succeeded" };

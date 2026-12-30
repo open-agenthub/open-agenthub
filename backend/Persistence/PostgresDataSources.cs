@@ -21,9 +21,10 @@ public static class PostgresDataSources
     public const int DefaultMaxPoolSize = 20;
     public const string LockPoolSizeKey = "Postgres:LockPoolSize";
     // Browser starts release their lock before readiness polling. This pool still bounds
-    // concurrent critical sections and stop cleanup; 20 + 10 + 2 per replica keeps two
-    // replicas and a surge pod below a managed database's 100 connections.
-    public const int DefaultLockPoolSize = 10;
+    // concurrent critical sections and stop cleanup; 20 + 9 + 3 per replica keeps two
+    // replicas and a surge pod below a managed database's 100 connections. The session locks,
+    // which are held longest, have one connection of their own (SharedAdvisoryLocks).
+    public const int DefaultLockPoolSize = 9;
 
     // Keyed by the pool's role as well: with an Application Name in the operator's connection
     // string both roles build the same string, and the lock pool would silently be the shared one.
@@ -86,6 +87,23 @@ public static class PostgresDataSources
             MaxPoolSize = Size(configuration, LockPoolSizeKey) ?? DefaultLockPoolSize
         };
         if (!Names(connectionString, "applicationname")) builder.ApplicationName = "open-agenthub-locks";
+        return builder.ConnectionString;
+    }
+
+    /// <summary>
+    /// For the one connection that holds all session locks (<see cref="SharedAdvisoryLocks"/>). Outside
+    /// the pools: it must neither wait for one of their connections nor be handed out by them.
+    /// </summary>
+    public static string SessionLockConnectionString(IConfiguration configuration)
+    {
+        var connectionString = Configured(configuration);
+        var builder = new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            Pooling = false, MinPoolSize = 0,
+            // A statement that ran out of time ends the connection; there is nothing to wait for.
+            CancellationTimeout = -1
+        };
+        if (!Names(connectionString, "applicationname")) builder.ApplicationName = "open-agenthub-session-locks";
         return builder.ConnectionString;
     }
 

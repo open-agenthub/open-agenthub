@@ -73,6 +73,7 @@ public sealed class TranscriptHistoryTrim(IArtifactStore artifacts, ISessionStor
                     if (tail is null) continue;
                     var bytes = System.Text.Encoding.UTF8.GetBytes(TranscriptTail.TrimmedLine + tail.Text);
                     using var content = new MemoryStream(bytes, writable: false);
+                    await locks.EnsureKeptAsync(id, ct);
                     if (!await artifacts.TryPutStreamAsync(item.Key, content, "application/x-ndjson", bytes.Length, ct))
                         throw new IOException("Object storage is unavailable.");
                     trimmed++;
@@ -83,7 +84,8 @@ public sealed class TranscriptHistoryTrim(IArtifactStore artifacts, ISessionStor
                 }
             }
             catch (Exception ex) when (ex is IOException or Amazon.Runtime.AmazonServiceException or
-                Amazon.Runtime.AmazonClientException or HttpRequestException or k8s.Autorest.HttpOperationException)
+                Amazon.Runtime.AmazonClientException or HttpRequestException or k8s.Autorest.HttpOperationException
+                or SessionLockLostException or DatabaseBusyException)
             {
                 // The object is either untouched or already trimmed; the next pass sees which.
                 failed++;
