@@ -1816,7 +1816,10 @@ function createCommonServer(options = {}) {
         // hook. The client still gives a visible menu precedence until its screen clears. A
         // question is not over at the first Enter — a CLI steps through several questions and a
         // multi-select list with it — so it waits for the hook that says it was answered.
-        if (activityWaitingFor === 'approval' && /[\r\n]|^[yYnN]$/.test(message.data)) {
+        // Claude accepts a single option digit immediately. Pasted numbers and cursor keys
+        // must not dismiss a wait. Each selection answers only the frontmost dialog.
+        if (activityWaitingFor === 'approval' && (/[\r\n]|^[yYnN]$/.test(message.data) ||
+            (driver.terminalApprovals && /^[123]$/.test(message.data)))) {
           terminalWaits.values().next().value?.();
           if (!terminalWaits.size) activityWaitingFor = null;
           publishActivity();

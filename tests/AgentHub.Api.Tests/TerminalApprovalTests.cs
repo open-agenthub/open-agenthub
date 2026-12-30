@@ -1,3 +1,4 @@
+using AgentHub.Api.Services;
 using AgentHub.Api.Ee.Sharing;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
@@ -35,6 +36,16 @@ public class TerminalApprovalTests
         await using var expire = new NpgsqlCommand("UPDATE sessions SET terminal_approvals=jsonb_build_object('expired',now()) WHERE id='s'", connection);
         await expire.ExecuteNonQueryAsync();
         Assert.False((await store.GetAsync("alice", "s"))!.NeedsAnswer);
+        foreach (var phase in new[] { SessionStatus.Paused, SessionStatus.Failed, SessionStatus.Succeeded })
+        {
+            await store.SetTerminalApprovalAsync("s", "alice", first, true);
+            Assert.True((await store.GetAsync("alice", "s"))!.TerminalApprovalPending);
+            await store.UpdateStatusAsync("s", phase);
+            Assert.False((await store.GetAsync("alice", "s"))!.TerminalApprovalPending);
+            await store.SetTerminalApprovalAsync("s", "alice", first, true);
+            await store.UpdateStatusAsync("s", SessionStatus.Running);
+            Assert.False((await store.GetAsync("alice", "s"))!.TerminalApprovalPending);
+        }
         await store.SetQuestionDialogAsync("s", true, "Choose");
         await store.SetTerminalApprovalAsync("s", "alice", second, true);
         await store.SetTerminalApprovalAsync("s", "alice", second, false);

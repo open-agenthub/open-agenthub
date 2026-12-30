@@ -351,7 +351,7 @@ public sealed class PostgresSessionStore : ISessionStore
             END $$;
             CREATE OR REPLACE TRIGGER reset_terminal_approvals BEFORE UPDATE OF owner, status, callback_token ON sessions
                 FOR EACH ROW WHEN (OLD.owner IS DISTINCT FROM NEW.owner OR OLD.callback_token IS DISTINCT FROM NEW.callback_token
-                    OR NEW.status IN ('Paused','Failed','Completed'))
+                    OR NEW.status IN ('Paused','Failed','Succeeded'))
                 EXECUTE FUNCTION reset_terminal_approvals();
             """, ct);
         await SchemaScript.ApplyAsync(_db, nameof(RemovedAnswerSecrets), RemovedAnswerSecrets.Ddl, ct);
@@ -577,7 +577,7 @@ public sealed class PostgresSessionStore : ISessionStore
                 coalesce((SELECT jsonb_object_agg(key,value) FROM jsonb_each_text(terminal_approvals)
                     WHERE value::timestamptz > now()), '{}'::jsonb)
                 || jsonb_build_object(@wait, now()+interval '30 seconds')
-            WHERE id=@id AND owner=@owner AND status NOT IN ('Paused','Failed','Completed')
+            WHERE id=@id AND owner=@owner AND status NOT IN ('Paused','Failed','Succeeded')
             """ : "UPDATE sessions SET terminal_approvals=terminal_approvals - @wait WHERE id=@id AND owner=@owner");
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);

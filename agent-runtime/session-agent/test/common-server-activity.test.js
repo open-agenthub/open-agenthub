@@ -32,7 +32,9 @@ test('terminal approvals renew independently without tool details and retry a lo
   const second = calls.at(-1);
   assert.notEqual(first.waitId, second.waitId);
   online = false;
-  viewer.emit('message', JSON.stringify({ type: 'input', data: '\r' }));
+  viewer.emit('message', JSON.stringify({ type: 'input', data: '123' }));
+  assert.deepEqual(calls.at(-1), second);
+  viewer.emit('message', JSON.stringify({ type: 'input', data: '2' }));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls.at(-1), { ...first, open: false });
   online = true;

@@ -1855,10 +1855,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new InvalidOperationException("Runtime updates require a running interactive session.");
         if (!_artifacts.IsConfigured)
             throw new InvalidOperationException("This hub has no storage for conversations. The session cannot be restarted safely.");
-        if (record.Agent != AgentKind.Claude || record.UiMode != SessionUiMode.Chat || record.QuestionPending ||
+        if (record.Agent != AgentKind.Claude || record.UiMode != SessionUiMode.Chat || record.NeedsAnswer ||
             string.IsNullOrEmpty(pod.Status.PodIP))
-            throw new RuntimeUpdateConfirmationRequiredException(record.QuestionPending
-                ? "The agent has a question waiting for an answer, so the hub cannot confirm it is idle."
+            throw new RuntimeUpdateConfirmationRequiredException(record.NeedsAnswer
+                ? "The agent is waiting for an answer or approval, so the hub cannot confirm it is idle."
                 : record.UiMode != SessionUiMode.Chat
                     ? "The hub cannot confirm whether a terminal session is idle."
                     : "This session cannot confirm that it is idle and ready for an automatic update.");
@@ -1994,7 +1994,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (current.ExecutionGeneration != record.ExecutionGeneration || current.CallbackToken != record.CallbackToken ||
                 (await TryReadPodAsync($"session-{id}", ct))?.Metadata.Uid != pod.Metadata.Uid)
                 throw new InvalidOperationException("The running session changed during the save.");
-            if (automatic && current.NeedsAnswer) throw new RuntimeUpdateConfirmationRequiredException("The agent has a question waiting for an answer.");
+            if (automatic && current.NeedsAnswer) throw new RuntimeUpdateConfirmationRequiredException("The agent is waiting for an answer or approval.");
             var saved = await _artifacts.HeadAsync(key, ct);
             if (!ArchiveChanged(previous, saved))
                 throw Refuse("Storage did not confirm a new conversation archive.");
