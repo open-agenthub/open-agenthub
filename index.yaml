@@ -2,6 +2,17 @@ apiVersion: v1
 entries:
   open-agenthub:
   - apiVersion: v2
+    appVersion: 1.39.6
+    created: "2026-12-30T09:21:26.261054566Z"
+    description: Open AgentHub – platform for running and controlling coding agents
+      in Kubernetes
+    digest: c7e289079407870a0e18d1ba490f56c94371358d8f205c5aff2f47cf79089a18
+    name: open-agenthub
+    type: application
+    urls:
+    - https://github.com/open-agenthub/open-agenthub/releases/download/open-agenthub-1.39.6/open-agenthub-1.39.6.tgz
+    version: 1.39.6
+  - apiVersion: v2
     appVersion: 1.39.5
     created: "2026-12-30T07:46:33.151230492Z"
     description: Open AgentHub – platform for running and controlling coding agents
@@ -1046,4 +1057,4 @@ entries:
     urls:
     - https://github.com/open-agenthub/open-agenthub/releases/download/open-agenthub-0.1.0/open-agenthub-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-30T07:46:33.151618192Z"
+generated: "2026-12-30T09:21:26.261289696Z"
