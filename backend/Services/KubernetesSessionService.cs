@@ -209,7 +209,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             return written;
         }, ct);
         // The id and nothing else: the name is the owner's text and the value never goes near a log.
-        _log.LogInformation("Stored secret {Id} for {Owner}", entry.Id, owner);
+        _log.LogInformation("Stored secret {Id} for {Owner}", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(entry.Id), AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(owner));
         await TrySyncSessionSecretsAsync(owner, ct);
         return SessionSecretStore.Info(entry);
     }

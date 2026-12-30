@@ -372,9 +372,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public string? CopyOwner(string delivery) => _secrets[CopyName(delivery)].Metadata.Labels["agenthub.dev/owner"];
     public void SetCopyOwner(string owner)
     {
-        foreach (var delivery in new[] { "env", "file" })
+        foreach (var copy in new[] { "env", "file" }.Select(delivery => _secrets[CopyName(delivery)]))
         {
-            var copy = _secrets[CopyName(delivery)];
             copy.Metadata.Labels["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(owner);
             copy.Metadata.ResourceVersion = Interlocked.Increment(ref _secretVersion).ToString();
         }
