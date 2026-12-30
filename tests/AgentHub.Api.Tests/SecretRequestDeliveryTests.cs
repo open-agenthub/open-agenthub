@@ -1,6 +1,7 @@
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace AgentHub.Api.Tests;
@@ -10,6 +11,7 @@ namespace AgentHub.Api.Tests;
 /// (docs/session-secrets.md). Runs the real session service against an API server that records every
 /// write to the session's copies, since a consumer can read each of them.
 /// </summary>
+[Collection("ScheduleClusterRig on Postgres")]
 public class SecretRequestDeliveryTests
 {
     private const string Before = "synthetic-value-one", After = "synthetic-value-two";
@@ -599,5 +601,57 @@ public class SecretRequestDeliveryTests
         // A removal that left the secret stored closes nothing.
         await requests.RemoveSecretAsync("used", "one", () => Task.FromResult(false));
         await database.Projects.UpdateAsync("owner", project.Id, new(null, null, null, ["used"]));
+    }
+
+    // The copies follow the stored owner, so without a check the answer would count as delivered although the
+    // new owner's store has no such secret. The grant that moved along is taken back by the sweep.
+    [PostgreSqlTheory]
+    [InlineData("file", true), InlineData("env", true), InlineData("file", false), InlineData("env", false)]
+    public async Task OnPostgres_AHandoverAfterTheGrant_DoesNotCountAsDelivered(string delivery, bool handedOver)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        await using var c = await StartAsync(delivery);
+        c.Rig.Record.SecretCeilingJson = SessionSecretSelection.Serialize([]);
+        await database.Sessions.UpsertAsync(c.Rig.Record);
+        var requests = new PostgresSecretRequestStore(database.Configuration);
+        await requests.InitializeAsync();
+        await requests.CreateAsync(c.Request);
+        var inner = new PostgresSessionSecretCopyLock(database.Configuration);
+        var moved = false;
+        var service = c.Rig.CreateService(database, RuntimeProofProxy.Make<ISessionSecretCopyLock>((method, args) =>
+        {
+            // The grant is stored and its copies are about to be written.
+            if (handedOver && !moved && method.Name == "AcquireAsync")
+            {
+                moved = true;
+                using var connection = new Npgsql.NpgsqlConnection(database.Configuration.GetConnectionString("Postgres"));
+                connection.Open();
+                using var move = new Npgsql.NpgsqlCommand("UPDATE sessions SET owner='next' WHERE id='sid'; UPDATE secret_requests SET owner='next' WHERE id='r1'", connection);
+                Assert.Equal(2, move.ExecuteNonQuery());
+            }
+            return method.Invoke(inner, args);
+        }));
+        var answers = new SecretRequestAnswers(requests, service, database.Sessions);
+
+        var outcome = await Task.Run(() => answers.ProvideAsync(c.Request, "owner", c.SecretId, null, CancellationToken.None));
+
+        if (!handedOver)
+        {
+            Assert.Equal(SecretRequestAnswers.Result.Provided, outcome.Result);
+            Assert.Equal(Before, c.Copy["THE_SECRET"]);
+            Assert.Equal(SecretRequest.Provided, (await requests.GetAsync("r1"))!.Status);
+            return;
+        }
+        Assert.Equal((SecretRequestAnswers.Result.NotFound, SecretRequestAnswers.Cleanup.Pending), (outcome.Result, outcome.Cleanup));
+        Assert.Equal(SecretRequest.Providing, (await requests.GetAsync("r1"))!.Status);
+        Assert.NotEmpty(SessionSecretGrants.Parse((await database.Sessions.GetAsync("next", "sid"))!.SecretGrantIdsJson));
+
+        Assert.Equal(1, await answers.RecoverAsync(DateTime.UtcNow.AddMinutes(1), CancellationToken.None));
+
+        var stored = (await database.Sessions.GetAsync("next", "sid"))!;
+        Assert.Empty(SessionSecretGrants.Parse(stored.SecretGrantIdsJson));
+        Assert.Empty(SessionSecretSelection.Parse(stored.SecretCeilingJson)!);
+        Assert.Empty(c.Copy);
+        Assert.Equal(SecretRequest.Pending, (await requests.GetAsync("r1"))!.Status);
     }
 }

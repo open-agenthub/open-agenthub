@@ -773,6 +773,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var (outcome, _) = await UpdateSecretCopiesAsync(rec.Id, onlyIfDelivered: true, ct);
         if (outcome is SecretCopyOutcome.Gone) throw new KeyNotFoundException($"Session {sessionId} not found.");
         if (outcome is SecretCopyOutcome.Withdrawn or SecretCopyOutcome.Pending) throw SecretCopiesNotWritten();
+        // The copies follow the stored owner. After a handover since the grant they are the new owner's and
+        // need not hold this secret, so the answer must not count as delivered.
+        if (await _store.GetAsync(owner, rec.Id, ct) is null) throw new KeyNotFoundException($"Session {sessionId} not found.");
         // The stored id, not the one from the request body, which a caller could fill with log lines.
         _log.LogInformation("Granted secret {SecretId} to session {Id}", entry.Id, rec.Id);
         // A file arrives in the running pod on its own; a variable only with a container that
@@ -790,8 +793,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         CancellationToken ct = default)
     {
         var withdrew = false;
-        await ChangeSecretGrantsAsync(owner, sessionId,
+        var stored = await ChangeSecretGrantsAsync(owner, sessionId,
             record => Task.FromResult(withdrew = SessionSecretGrants.WithdrawAnswer(record, secretId, answer)), ct);
+        // Handed to another owner meanwhile, the session still has the grant. The answer stays unfinished,
+        // and the sweep takes it back for the owner the request has by then.
+        if (stored is null && await _store.GetByIdAsync(sessionId, ct) is not null)
+            throw new InvalidOperationException("This session now belongs to another owner.");
         // Also when the record had no grant any more, or is gone: an earlier try can have stopped between
         // the two. Without copies (#303) the session has nothing of the answer either.
         var (outcome, _) = await UpdateSecretCopiesAsync(sessionId, onlyIfDelivered: true, ct);
