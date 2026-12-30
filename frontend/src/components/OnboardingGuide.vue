@@ -370,6 +370,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
         <div class="prompt-box">
           <pre tabindex="0" aria-label="Example scheduled task" data-guide-scheduled-prompt>{{ SCHEDULED_PROMPTS[path] }}</pre>
         </div>
+        <p v-if="path === 'browser'" class="small" data-guide-routine-browser>A scheduled run has no browser. It can read pages that need no sign-in, but it cannot click, type or sign in.</p>
         <p class="small">{{ RUN_COST_TEXT }} Look at the cost after the first runs under Usage &amp; cost.</p>
         <GuideScheduleNote :summary="pathSchedule" :zone="zone" :auto-approve="approveDefault" />
         <p v-if="loaded && !hasStoredCredential" class="small warn-text" data-guide-schedule-needs-login>No saved sign-in or API key found for you. A scheduled run cannot sign in by itself: start your first task by hand and sign in there — the sign-in is saved for later runs.</p>

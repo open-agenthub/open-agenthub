@@ -62,6 +62,12 @@ describe('continuing an autonomous session interactively', () => {
     expect(mountTerminal(finished(), { sharedToken: 'tok' }).find('[data-convert-card]').exists()).toBe(false)
   })
 
+  it.each([undefined, 'Ran out of memory (limit 4Gi)'])('calls a failed run failed and still says that its conversation is kept (reason: %s)', failureReason => {
+    const card = mountTerminal(finished({ phase: 'Failed', failureReason })).get('[data-convert-card]')
+    expect(card.text()).toContain('This autonomous run has failed.')
+    expect(card.get('[data-convert-hint]').text()).toContain('Claude keeps the conversation')
+  })
+
   it('keeps the plain Resume next to the card, since resuming as autonomous stays valid', () => {
     const wrapper = mountTerminal(finished())
     expect(wrapper.text()).toContain('▶ Resume')

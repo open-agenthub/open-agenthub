@@ -2,7 +2,7 @@
 import SessionMark from './SessionMark.vue'
 import SessionMenu from './workspace/SessionMenu.vue'
 import NavIcon from './NavIcon.vue'
-import { computed, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import ConvertSessionCard from './ConvertSessionCard.vue'
 import { QUESTION_OPEN, canPause, needsYou, questionTooltip, sessionStatus, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
@@ -53,7 +53,11 @@ function groupKey(s) {
   }
 }
 
-const own = computed(() => props.routines ? props.sessions.filter(s => s.mode === 'Scheduled') : props.sessions)
+// Sessions a request in the Inbox waits for. The session itself does not say so: without this the page
+// called them "Running" and its filters missed them, while the sidebar said "Waiting for your answer".
+const asking = inject('sessionsAsking', ref(new Set()))
+const known = computed(() => props.sessions.map(s => asking.value.has(s.id) && !s.questionOpen ? { ...s, questionOpen: true } : s))
+const own = computed(() => props.routines ? known.value.filter(s => s.mode === 'Scheduled') : known.value)
 const filtered = computed(() => own.value
   .filter(s => sessionMatches(s, props.query))
   .filter(s => props.routines || filter.value === 'All' || sessionStatus(s) === filter.value))

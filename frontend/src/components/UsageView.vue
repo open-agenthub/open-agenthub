@@ -154,9 +154,9 @@ async function saveLimit() {
           <span v-for="b in buckets" :key="b.key" class="legend-item"><span class="ldot" :style="{ background: b.color }"></span>{{ b.label }} <span class="lnum">{{ formatTokens(summary?.[b.key]) }}</span></span>
         </div>
       </div>
-      <div class="card table">
+      <div v-if="sorted.length || range === 'all'" class="card table">
         <div class="table-head">Cost by session</div>
-        <div class="thead"><span>SESSION</span><span>TOKENS</span><span>MIX</span><span>RESOURCES</span><span class="right">COST / USAGE</span></div>
+        <div v-if="sorted.length" class="thead"><span>SESSION</span><span>TOKENS</span><span>MIX</span><span>RESOURCES</span><span class="right">COST / USAGE</span></div>
         <div v-for="r in sorted" :key="r.id || r.sessionId" class="trow">
           <span class="ttitle">{{ r.title || 'Untitled session' }}<span v-if="usageSource(r)" class="tsource">{{ usageSource(r) }}</span></span>
           <span class="tnum">{{ formatTokens(totalTokens(r)) }}</span>

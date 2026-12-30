@@ -84,7 +84,8 @@ export function deletesIn(session, now = Date.now()) {
   const left = formatRemaining(session?.expiresAt, now)
   if (!left) return ''
   // The hub looks once a minute; until then the session is still there.
-  return left === 'expired' ? 'Deletes in a moment' : `Deletes in ${left.replace(/( h) \d+ min$/, '$1').replace('<', 'less than')}`
+  if (left === 'expired') return 'Deletes in a moment'
+  return `Deletes in ${left === '< 1 min' ? 'less than 1 min' : left.replace(/( h) \d+ min$/, '$1')}`
 }
 
 /** The same with what it is counted from: "Deletes in 2 d 23 h (3 days after the last activity)". */

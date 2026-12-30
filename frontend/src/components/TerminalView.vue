@@ -373,7 +373,9 @@ const shellActive = computed(() => terminalShown.value && terminalTab.value === 
 const connectionText = computed(() => (shellActive.value ? statuses.shell : statuses.agent) || '')
 const connectionTone = computed(() => connectionText.value === 'connected' ? 'ok'
   : /^connecting|^reconnecting/.test(connectionText.value) ? 'pending'
-  : ['', 'history'].includes(connectionText.value) ? 'none' : 'down')
+  : ['', 'history'].includes(connectionText.value) ? 'none'
+  // Before the pod runs, every attempt is refused. That is no loss.
+  : props.session?.phase === 'Pending' ? 'pending' : 'down')
 // Words, not a colour (WCAG 1.4.1, council S3): a healthy connection shows nothing at all, and only
 // a lost or pending one takes space in the bar, as an icon on a phone and with its word elsewhere.
 const connectionWord = computed(() => connectionTone.value === 'pending' ? (/^reconnecting/.test(connectionText.value) ? 'Reconnecting…' : 'Connecting…')

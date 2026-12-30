@@ -61,6 +61,16 @@ describe('open question dialog', () => {
     expect(wrapper.findAll('.row-title').map(title => title.text())).toEqual(['Asks'])
   })
 
+  it('says so too on the sessions page when the agent asked through the hub', async () => {
+    const wrapper = mount(SessionsView, { props: { sessions: [yourTurn, idle], projects: [] }, global: { provide: { sessionsAsking: ref(new Set(['i'])) } } })
+    expect(wrapper.text()).toContain('2 waiting on you')
+    expect(wrapper.get('[data-session-item="i"] .st').text()).toBe('Question open')
+    await wrapper.findAll('.chip.filter').find(chip => chip.text() === 'Question open').trigger('click')
+    expect(wrapper.findAll('.row-title').map(title => title.text())).toEqual(['Idle'])
+    await wrapper.findAll('.chip.filter').find(chip => chip.text() === 'Running').trigger('click')
+    expect(wrapper.findAll('.row-title')).toHaveLength(0)
+  })
+
   it('lists an open question under NEEDS YOU with its question', async () => {
     const wrapper = mount(HomeView, { props: { sessions: [asking, idle] } })
     await flushPromises()

@@ -22,7 +22,9 @@ const error = ref('')
 const hint = computed(() => conversionHint(props.session?.agent))
 // The saved interface preference decides which button is the primary one.
 const preferred = preferredUi()
-const finished = computed(() => props.session?.phase === 'Paused' ? 'is paused' : 'has finished')
+// Not "could not start" when there is a failureReason: the hub also stores one for a run that ended after
+// hours, for example out of memory, and its conversation is kept.
+const finished = computed(() => ({ Paused: 'is paused', Failed: 'has failed' }[props.session?.phase] || 'has finished'))
 
 watch(() => props.session?.id, () => { keepAutoApprove.value = false; busy.value = ''; error.value = '' })
 

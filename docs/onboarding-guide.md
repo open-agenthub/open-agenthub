@@ -8,7 +8,7 @@ where it keeps its progress, what it starts on its own and why.
 ## Paths by outcome, not by persona
 
 The first screen asks "What would you like to get done first?" with three outcomes: *Build or
-improve something*, *Get a recurring browser task done*, *Set up a personal work assistant*. Each
+improve something*, *Get recurring web research done*, *Set up a personal work assistant*. Each
 path ends in **one** task with guard rails written into it ("ask me before you change
 anything", "do not sign in anywhere or buy anything", "get my decision before you contact anyone").
 
