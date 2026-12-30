@@ -170,9 +170,29 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public async Task<GitPatInfo> UpsertGitPatAsync(string owner, UpsertGitPatRequest request, CancellationToken ct = default)
     {
         var name = CredsSecretName(owner);
-        var existing = (await ReadSecretOrNullAsync(name, ct))?.Data;
-        var (secret, info) = CredentialSecretFactory.UpsertGitPat(name, _opts.Namespace, Sanitize(owner), existing, request);
-        await UpsertSecretAsync(secret, ct);
+        var existing = await ReadSecretOrNullAsync(name, ct);
+        var (secret, info) = CredentialSecretFactory.UpsertGitPat(name, _opts.Namespace, Sanitize(owner), existing?.Data, request);
+        if (request.ExpectedId is null)
+            await UpsertSecretAsync(secret, ct);
+        else
+        {
+            // A competing write after the id check must never trigger the unconditional upsert fallback.
+            try
+            {
+                if (existing is null)
+                    await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _opts.Namespace, cancellationToken: ct);
+                else
+                {
+                    secret.Metadata.ResourceVersion = existing.Metadata.ResourceVersion;
+                    await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, name, _opts.Namespace, cancellationToken: ct);
+                }
+            }
+            catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict
+                || existing is not null && e.Response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                throw new GitPatConflictException();
+            }
+        }
         _log.LogInformation("Stored {Kind} token for {Host} for {Owner}", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(info.Kind), AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(info.Host), owner);
         return info;
     }
