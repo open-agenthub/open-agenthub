@@ -127,7 +127,6 @@ function loseTurn(socket) {
 
 // The view turns away from `sessionId` while its message may still be on the way.
 function leaveTurn(sessionId) {
-  sendErrors.delete(sessionId)
   const message = sending.get(sessionId)
   if (!ws || message?.socket !== ws) return
   followDelivery(ws, sessionId, message)
