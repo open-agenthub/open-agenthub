@@ -20,6 +20,11 @@ public static class SessionStatus
     public static string ResolvePhase(string? podPhase, string recordStatus)
         => string.IsNullOrEmpty(podPhase) ? recordStatus : podPhase;
 
+    /// <summary>Why a session that was just created or resumed did not start, or null when it did. The cluster's
+    /// refusal is no exception: the session is there and can be resumed. Whoever reports a start has to ask.</summary>
+    public static string? NotStarted(SessionInfo? started)
+        => started?.Phase != Failed ? null : started.FailureReason ?? "The session was not started.";
+
     /// <summary>A finished or paused session (never a Scheduled one) can be resumed from saved state.</summary>
     public static bool CanResume(SessionMode mode, string phase)
         => mode != SessionMode.Scheduled && phase is Succeeded or Failed or Paused;

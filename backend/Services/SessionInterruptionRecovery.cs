@@ -99,7 +99,8 @@ public sealed class SessionInterruptionRecoveryService(
     public async Task<int> RunOnceAsync(CancellationToken ct)
     {
         var ids = await interruptions.ListCandidateIdsAsync(ct);
-        if (ids.Count == 0) return 0;
+        var starts = await interruptions.ListOldStartsAsync(ct: ct);
+        if (ids.Count == 0 && starts.Count == 0) return 0;
         var pods = await runtime.ListAgentPodsAsync(ct);
         var rows = await interruptions.GetManyAsync(ids, ct);
         var acted = 0;
@@ -120,8 +121,41 @@ public sealed class SessionInterruptionRecoveryService(
                 logger.LogWarning(exception, "Interruption recovery of session {SessionId} failed; retrying next pass", id);
             }
         }
+        foreach (var id in starts.Where(id => !pods.ContainsKey(id)))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (await FailAbandonedStartAsync(id, ct)) acted++;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "Checking the start of session {SessionId} failed; retrying next pass", id);
+            }
+        }
         return acted;
     }
+
+    /// <summary>
+    /// A start that ended without a word: the hub was restarted in the middle of it, or lost the session's lock
+    /// or the cluster. Such a session says "starting" for ever and offers no Resume. It is only marked; nothing
+    /// is started, because its owner was there and may not want it any more, and nothing is deleted.
+    /// </summary>
+    private async Task<bool> FailAbandonedStartAsync(string id, CancellationToken ct)
+    {
+        await using var held = await locks.TryAcquireAsync(id, ct);
+        if (held is null) return false;
+        // Again under the lock, and the pod from the API server itself: another replica may have started it since.
+        if ((await interruptions.ListOldStartsAsync(id, ct)).Count == 0 || await runtime.ReadAgentPodAsync(id, ct) is not null) return false;
+        await locks.EnsureKeptAsync(id, ct);
+        if (!await sessions.FailStartAsync(id, AbandonedStart, ct)) return false;
+        logger.LogInformation("Session {SessionId} was starting without a pod; marked as failed", id);
+        return true;
+    }
+
+    public const string AbandonedStart =
+        "The session did not start: it has no pod, for example because the hub was restarted at that moment. Resume it to try again.";
 
     private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
@@ -154,6 +188,16 @@ public sealed class SessionInterruptionRecoveryService(
                 await sessions.SetFailureReasonAsync(id, decision.Reason, true, ct);
                 logger.LogInformation("Session {SessionId} ended on its own (out of memory); not restarted", id);
                 return true;
+            case RecoveryAction.WatchStop:
+                await interruptions.UpsertAsync(row! with { LastAttemptAt = Now }, ct);
+                return false;
+            case RecoveryAction.ForgetStop:
+                // It ended before it asked for the pod's removal: the session simply runs on.
+                await interruptions.DeleteAsync(id, ct);
+                return false;
+            case RecoveryAction.FinishStop:
+                await FinishStopAsync(record, row!, ct);
+                return true;
             case RecoveryAction.GiveUp:
                 await GiveUpAsync(record, row, decision.Reason!, ct);
                 return true;
@@ -163,6 +207,23 @@ public sealed class SessionInterruptionRecoveryService(
             default:
                 return false;
         }
+    }
+
+    /// <summary>The session's pod is gone because its owner wanted that. Only the status is written that the pause or
+    /// delete did not get to; what a delete still has to remove, the next delete removes.</summary>
+    private async Task FinishStopAsync(SessionRecord record, SessionInterruption row, CancellationToken ct)
+    {
+        await locks.EnsureKeptAsync(record.Id, ct);
+        if (record.Status is SessionStatus.Running or SessionStatus.Pending)
+        {
+            if (row.State == SessionInterruption.Deleting)
+                await sessions.SetFailureReasonAsync(record.Id, SessionInterruptionPolicy.DeletionPending, true, ct);
+            else await sessions.UpdateStatusAsync(record.Id, SessionStatus.Paused, ct);
+            await sessions.SetQuestionPendingAsync(record.Id, false, ct);
+            await sessions.SetQuestionDialogAsync(record.Id, false, null, ct);
+            logger.LogInformation("Session {SessionId} was stopped by its owner ({State}); not restarted", record.Id, row.State);
+        }
+        await interruptions.DeleteAsync(record.Id, ct);
     }
 
     private async Task RestartAsync(SessionRecord record, SessionInterruption? row, CancellationToken ct)
@@ -185,12 +246,18 @@ public sealed class SessionInterruptionRecoveryService(
         {
             // The hub itself refuses this start — a usage limit, an agent no longer allowed, no
             // saved conversation. Retrying cannot change that; the owner can.
-            await GiveUpAsync(record, next, $"The session stopped because the platform lost its pod, and it could not be restarted: {exception.Message}", ct);
+            await GiveUpAsync(record, next, $"The session stopped because of a problem in the cluster, and it could not be restarted: {exception.Message}", ct);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            await interruptions.UpsertAsync(next with { Reason = exception is k8s.Autorest.HttpOperationException refusal
-                ? "The cluster refused the request: " + KubernetesRefusal.Describe(refusal) : SessionStartupFailure.Redact(exception.Message) }, ct);
+            // The owner reads this. Any other text can name internal addresses; it is in the log.
+            await interruptions.UpsertAsync(next with { Reason = exception switch
+            {
+                k8s.Autorest.HttpOperationException refusal => "The cluster refused the request: " + KubernetesRefusal.Describe(refusal),
+                Models.ProjectDeletingException or SessionLockLostException => SessionStartupFailure.Redact(exception.Message),
+                _ when KubernetesSessionService.ClusterFailed(exception) => "The session was not started: " + KubernetesSessionService.ClusterReason(exception),
+                _ => "The session was not started because of an internal error. An administrator finds the details in the hub's log.",
+            } }, ct);
             logger.LogWarning(exception, "Restart of session {SessionId} after an interruption failed (attempt {Attempt})", record.Id, attempts);
         }
     }

@@ -15,7 +15,7 @@ public enum PodCondition
     AgentFailure
 }
 
-public enum RecoveryAction { None, Recovered, Wait, Restart, GiveUp, AgentFailure }
+public enum RecoveryAction { None, Recovered, Wait, Restart, GiveUp, AgentFailure, FinishStop, WatchStop, ForgetStop }
 
 public sealed record RecoveryDecision(RecoveryAction Action, string? Reason = null);
 
@@ -101,6 +101,9 @@ public static class SessionInterruptionPolicy
         return $"Ran out of memory{(limit is null ? "" : $" (limit {limit})")}. Increase the session's memory limit, then resume it.";
     }
 
+    /// <summary>What a session says whose delete stopped its pod and did not get further.</summary>
+    public const string DeletionPending = "Session stopped; deletion pending. Retry delete to finish cleanup.";
+
     public static TimeSpan Delay(int attempts, SessionInterruptionOptions options)
     {
         var factor = Math.Pow(2, Math.Clamp(attempts - 1, 0, 20));
@@ -120,6 +123,16 @@ public static class SessionInterruptionPolicy
         if (record.Mode == SessionMode.Scheduled) return new(RecoveryAction.None);
         // A provider replacement (#529) holds the session; its own worker finishes or rolls back.
         if (record.ProviderSwitchPending) return new(RecoveryAction.None);
+        // Read under the lock, so whoever was stopping it is gone.
+        if (row?.State is SessionInterruption.Pausing or SessionInterruption.Deleting)
+        {
+            if (pod != PodCondition.Healthy) return new(RecoveryAction.FinishStop);
+            if (livePod?.Metadata?.DeletionTimestamp is not null) return new(RecoveryAction.None);
+            // It may have asked for the pod's removal, and the API server carries that out later. Counted from the first
+            // pass that finds nobody at it, because a delete can take minutes before it gets to the pod.
+            return row.LastAttemptAt is not { } seen ? new(RecoveryAction.WatchStop)
+                : now - seen > Persistence.PostgresSessionStartMarker.Settled ? new(RecoveryAction.ForgetStop) : new(RecoveryAction.None);
+        }
         var restarting = row?.State == SessionInterruption.Restarting;
         // Without a recorded interruption only an agent that said Running and never said it ended counts.
         if (!restarting && record.Status != SessionStatus.Running) return new(RecoveryAction.None);
@@ -149,9 +162,12 @@ public static class SessionInterruptionPolicy
                 ? new(RecoveryAction.GiveUp, "The session stopped because the platform lost its pod. Automatic restarts are switched off.")
                 : new(RecoveryAction.Restart);
         }
+        if (options.MaxAttempts == 0)
+            return new(RecoveryAction.GiveUp, "The session stopped because of a problem in the cluster. Automatic restarts are switched off." +
+                (string.IsNullOrWhiteSpace(row!.Reason) ? "" : $" Last error: {row.Reason}"));
         if (row!.Attempts >= options.MaxAttempts)
             return new(RecoveryAction.GiveUp,
-                $"The session stopped because the platform lost its pod, and {row.Attempts} automatic restart{(row.Attempts == 1 ? "" : "s")} did not bring it back." +
+                $"The session stopped because of a problem in the cluster, and {row.Attempts} automatic restart{(row.Attempts == 1 ? "" : "s")} did not bring it back." +
                 (string.IsNullOrWhiteSpace(row.Reason) ? "" : $" Last error: {row.Reason}"));
         return row.NextAttemptAt is { } next && next > now ? new(RecoveryAction.Wait) : new(RecoveryAction.Restart);
     }

@@ -48,6 +48,44 @@ URL userinfo, authentication headers, cookies, named secrets and common token fo
 Unknown failures remain bounded plain text. Tests cover secret-bearing inputs separately from
 mapping, and execute the factory's real shell script against a local bare repository.
 
+## A start that ends without a pod (#923)
+
+Only a refusal (400, 403, 422) used to end a start. After a 503, a broken connection or a hub that was
+restarted at that moment, the session said "starting" for ever. It had no pod and offered no Resume, and
+the person who clicked got an error without a text. An automatic runtime update could do this to a session
+whose owner had done nothing.
+
+What happens now when the cluster does not carry out the request:
+
+- **The hub looks for the pod.** Each pod carries the attempt that asked for it (`agenthub.dev/start`). If
+  this attempt's pod is there, only the answer was lost, and the start counts as done.
+- **No pod: the session is `Failed` with the reason, and Resume is offered.** The request itself is
+  answered with that session. A refusal (400, 403, 422) takes the same way: written without looking, it
+  overwrote a session whose earlier pod had come up meanwhile. The status changes only while the row still
+  says "starting" and the hub still has the session's lock. Chat, webhooks and the hand-back of a conversation
+  read that answer and pass the reason on, instead of saying that the session started.
+- **The look fails as well, or an earlier pod is still there: nothing is claimed.** The reason says so, and
+  the session is left to the check below.
+- **An automatic update is not failed.** The interruption recovery starts the session again
+  ([Sessions after a platform outage](session-interruption-recovery.md)).
+
+The check for abandoned starts runs with the recovery pass, every 30 seconds. It takes sessions that have
+been "starting" for more than five minutes without a pod, whose last request for a pod is at least five
+minutes old, and that nobody holds the lock of. It sets them to `Failed`. It starts nothing and deletes
+nothing. A session whose pod exists is left alone however long its image takes. Sessions that were stuck
+before this version are found the same way.
+
+A pod can still appear after its session was failed, because the API server may carry out a request it did
+not answer. The session then shows the state of its pod again.
+
+Rejected:
+
+- *A time limit on "starting" alone.* A large image takes longer than any limit that would still be useful.
+- *Starting it again by itself in every case.* The person who clicked is there and sees the reason. Only for
+  an automatic update is nobody there.
+- *A mark of its own for each resume.* The lock, the note about the request (`starting_since`) and the look
+  at the pod together already say whether somebody still works on the start.
+
 ## Retrying the clone on network errors (#354)
 
 The first session started after a quiet period sometimes failed with `Could not resolve host:

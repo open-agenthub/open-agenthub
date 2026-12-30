@@ -95,7 +95,7 @@ public sealed class OwnerHandoverStore
         "session_files", "session_executions", "session_usage", "usage_monthly", "session_messages",
         "secret_requests", "decision_requests", "permission_requests", "session_sidebar_order", "ephemeral_api_mcp",
         "session_transfer_tickets", "session_shares", "library_shares", "api_tokens",
-        "chat_session_bindings", "chat_messages", "chat_pins", "slack_threads", "usage_limits",
+        "chat_session_bindings", "chat_messages", "chat_pins", "slack_threads", "usage_limits", "session_interruptions",
     ];
 
     private readonly NpgsqlDataSource _db;
@@ -294,11 +294,15 @@ public sealed class OwnerHandoverStore
         // unseen, a session even without its schedule being set up again.
         // With a new callback token: a pod of the previous owner that should still turn up can then neither
         // report to the session nor save into it. Every start reads the token from the row.
+        // None of them has a pod, or the handover would have been refused. One that says "running" or "starting" all
+        // the same has lost it, and the recovery would start it for its new owner, who has not asked for that.
         await step.MoveAsync("sessions", """
             UPDATE sessions SET owner = @t, starting_since = NULL,
+                status = CASE WHEN status IN ('Pending', 'Running') AND mode <> 'Scheduled' AND NOT provider_switch_pending THEN 'Paused' ELSE status END,
                 callback_token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')
             WHERE owner = @f
             """, inventory.Moves[Sessions], ct: ct);
+        await step.RunAsync("session_interruptions", "DELETE FROM session_interruptions WHERE session_id = ANY(@ids) AND state <> 'gave_up'", ct: ct);
         if (tables.Contains("secret_requests"))
         {
             await step.BeforeAsync("answers", ct);

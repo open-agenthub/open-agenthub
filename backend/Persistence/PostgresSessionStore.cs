@@ -170,6 +170,18 @@ public interface ISessionStore
     Task SetSaveStatusAsync(string id, string? warning, DateTime? saved, DateTime? until, CancellationToken ct)
         => Task.CompletedTask;
     Task SetFailureReasonAsync(string id, string? reason, bool terminal, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>Sets a session that is still "starting" to failed. False when it is not any more.</summary>
+    async Task<bool> FailStartAsync(string id, string reason, CancellationToken ct = default)
+    {
+        await SetFailureReasonAsync(id, reason, true, ct);
+        return true;
+    }
+    /// <summary>Sets a session that is still "starting" to paused. False when it is not any more.</summary>
+    async Task<bool> PauseStartAsync(string id, CancellationToken ct = default)
+    {
+        await UpdateStatusAsync(id, AgentHub.Api.Services.SessionStatus.Paused, ct);
+        return true;
+    }
     Task SetTerminalApprovalAsync(string id, string owner, Guid waitId, bool open, CancellationToken ct = default) => Task.CompletedTask;
     Task SetQuestionPendingAsync(string id, bool pending, CancellationToken ct = default);
     /// <summary>Records whether a question dialog is open, and its question (#361).</summary>
@@ -573,6 +585,22 @@ public sealed class PostgresSessionStore : ISessionStore
         cmd.Parameters.AddWithValue("reason", (object?) (reason is null ? null : AgentHub.Api.Services.SessionStartupFailure.Redact(reason)) ?? DBNull.Value);
         cmd.Parameters.AddWithValue("terminal", terminal);
         await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<bool> FailStartAsync(string id, string reason, CancellationToken ct = default)
+    {
+        // One statement: the pod may report "running" at this moment.
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET failure_reason=@reason, status='Failed' WHERE id=@id AND status='Pending'");
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("reason", AgentHub.Api.Services.SessionStartupFailure.Redact(reason));
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    public async Task<bool> PauseStartAsync(string id, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET status='Paused' WHERE id=@id AND status='Pending'");
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
     public async Task UpdateStatusAsync(string id, string status, CancellationToken ct = default)

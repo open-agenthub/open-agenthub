@@ -126,9 +126,11 @@ session locks of a replica now share one (`SharedAdvisoryLocks`).
   request, up to 15 seconds. After that the action ends without the step.
   - A short outage costs waiting. A longer one leaves a running session running: a pause or update that was saving
     lets it take input again. A delete leaves the session, marked as "deletion pending" once its pod is gone. All can be repeated.
-  - A resume that ends right before its pod stays at "starting". Pause it, then resume. The row is not set to failed,
-    because it can be the other replica's start by then.
-  - An update that ends after its pod is gone leaves the session paused.
+  - A resume that ends right before its pod stays at "starting" for a few minutes. The row is not set to failed at once,
+    because it can be the other replica's start by then. The check for abandoned starts does it under the lock
+    ([Session startup diagnostics](session-startup-failures.md)).
+  - An update a person confirmed that ends after its pod is gone leaves the session paused. An automatic one is
+    finished by the interruption recovery.
   - The answer is true for the moment it is given. If the connection breaks right after it, the step still runs. The fixed
     pod name and the pod's UID, see below, limit what that can do.
 - **Waiting in line is short.** All session locks of a replica take turns on one connection. 200 at the same moment took 0.04 s

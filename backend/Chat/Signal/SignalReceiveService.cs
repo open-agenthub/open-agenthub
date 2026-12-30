@@ -310,6 +310,12 @@ public sealed class SignalReceiveService : BackgroundService
             return;
         }
 
+        if (SessionStatus.NotStarted(info) is { } reason)
+        {
+            await _signal.SendAsync(e.Sender, $"⚠️ {reason} The session is kept; you can resume it in the web app.", ct);
+            return;
+        }
+
         // Open the session's conversation right away (header mirrors the notifier's
         // first contact) and point plain replies at it.
         var header = ChatFormatting.Header(info.Id, info.Title) + $" ({info.Mode})\n" +
