@@ -1,8 +1,10 @@
 'use strict';
 // What a tool call that waits for a person's approval wants to do, from the tool's own input
-// (#835): the tool, the agent's description of it, and the whole command, path or url. The
-// Workspace showed only "Do you want to proceed?" from the terminal screen, and a CLI scrolls a
-// long command's first lines away there.
+// (#835): the tool, the agent's description of it, the command, path or url, and every other value
+// of the call as `more`. The Workspace showed only "Do you want to proceed?" from the terminal
+// screen, and a CLI scrolls a long command's first lines away there. `complete` says that nothing was
+// left out: a url alone does not tell a DELETE from a GET, nor a path what is written to it, and a
+// pod from an older image sends just that without a word.
 //
 // Used by the hooks that report an approval and by the session agent that relays it to the
 // session's viewers. It never goes to the hub's permission requests, which the chat relays post
@@ -12,6 +14,7 @@ const MAX_TOOL = 200;
 const MAX_DESCRIPTION = 1000;
 const MAX_DETAIL = 20_000;
 const MAX_ID = 64;
+const MAX_MORE = 64;
 const DETAIL_FIELDS = ['command', 'file_path', 'notebook_path', 'url', 'query', 'pattern'];
 
 function text(value, max) {
@@ -26,9 +29,11 @@ function approvalOf(payload) {
   if (!tool) return null;
   const input = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {};
   const field = DETAIL_FIELDS.find(name => typeof input[name] === 'string' && input[name].trim());
-  let detail = field ? input[field] : '';
-  if (!field && Object.keys(input).length) { try { detail = JSON.stringify(input, null, 2); } catch {} }
-  return normalizeApproval({ tool, description: input.description, detail });
+  const described = typeof input.description === 'string' && input.description.length <= MAX_DESCRIPTION;
+  const more = Object.entries(input).filter(([name]) => name !== field && !(described && name === 'description'))
+    // A string as it is, so that session secrets with line breaks are still recognised and masked.
+    .map(([name, value]) => ({ name, value: typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '' }));
+  return normalizeApproval({ tool, description: input.description, detail: field ? input[field] : '', more, complete: payload.tool_name.length <= MAX_TOOL });
 }
 
 /** The same bounds for what arrives at the session agent, which cannot trust the sender. */
@@ -37,13 +42,26 @@ function normalizeApproval(value) {
   if (!tool) return null;
   const detail = text(value.detail, MAX_DETAIL);
   const id = text(value.id, MAX_ID);
-  return { ...(id ? { id } : {}), tool, description: text(value.description, MAX_DESCRIPTION), detail,
-    ...(value.truncated === true || (typeof value.detail === 'string' && value.detail.length > MAX_DETAIL) ? { truncated: true } : {}) };
+  const given = Array.isArray(value.more) ? value.more : [];
+  let truncated = value.truncated === true || (typeof value.detail === 'string' && value.detail.length > MAX_DETAIL) || given.length > MAX_MORE;
+  // One bound for all of it: parallel requests travel in every activity frame.
+  let room = MAX_DETAIL - detail.length;
+  const more = [];
+  for (const entry of given.slice(0, MAX_MORE)) {
+    if (typeof entry?.name !== 'string' || typeof entry.value !== 'string') { truncated = true; continue; }
+    const name = text(entry.name, Math.min(room, MAX_TOOL)), content = text(entry.value, room - name.length);
+    if (name !== entry.name || content !== entry.value) truncated = true;
+    room -= name.length + content.length;
+    if (name || content) more.push({ name, value: content });
+  }
+  return { ...(id ? { id } : {}), tool, description: text(value.description, MAX_DESCRIPTION), detail, ...(more.length ? { more } : {}),
+    ...(truncated ? { truncated: true } : value.complete === true ? { complete: true } : {}) };
 }
 
 /** The approval with `mask` applied to every text a viewer will read. */
 function maskApproval(approval, mask) {
-  return { ...approval, description: mask(approval.description), detail: mask(approval.detail) };
+  return { ...approval, description: mask(approval.description), detail: mask(approval.detail),
+    ...(approval.more ? { more: approval.more.map(entry => ({ name: mask(entry.name), value: mask(entry.value) })) } : {}) };
 }
 
 module.exports = { approvalOf, normalizeApproval, maskApproval };

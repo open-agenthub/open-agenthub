@@ -332,14 +332,16 @@ test('the tool call behind an approval goes out while it waits, bounded and mask
   const post = body => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify(body), '127.0.0.1');
   await post({ event: 'prompt' });
 
-  await post({ event: 'approval', approval: { id: 'req-1', tool: 'Bash', description: 'Deploy', detail: 'deploy sekrit-value-1234' } });
+  await post({ event: 'approval', approval: { id: 'req-1', tool: 'Bash', description: 'Deploy', detail: 'deploy sekrit-value-1234', more: [{ name: 'body', value: 'a\nsekrit-value-1234\nb' }], complete: true } });
   let frame = frames(socket).at(-1);
   assert.equal(frame.state, 'working', 'a request at the hub does not change the turn');
   assert.equal(frame.approvals.length, 1);
   assert.equal(frame.approvals[0].id, 'req-1');
+  assert.equal(frame.approvals[0].complete, true);
+  assert.match(frame.approvals[0].more[0].value, /^a\n.*\nb$/);
   assert.doesNotMatch(JSON.stringify(frame), /sekrit-value-1234/);
 
-  await post({ event: 'permission', approval: { tool: 'Bash', description: 'List', detail: 'x'.repeat(30_000), other: 1 } });
+  await post({ event: 'permission', approval: { tool: 'Bash', description: 'List', detail: 'x'.repeat(30_000), other: 1, complete: true } });
   frame = frames(socket).at(-1);
   assert.equal(frame.reason, 'approval');
   assert.deepEqual(Object.keys(frame.approval), ['tool', 'description', 'detail', 'truncated']);
@@ -350,6 +352,31 @@ test('the tool call behind an approval goes out while it waits, bounded and mask
   assert.equal(frames(socket).at(-1).approval, undefined);
   await post({ event: 'stop' });
   assert.equal(frames(socket).at(-1).approvals, undefined);
+});
+
+test('a call is relayed with every value, or without the word that it is complete', () => {
+  const { approvalOf, normalizeApproval } = require('../../common/agent-approvals');
+  assert.deepEqual(approvalOf({ tool_name: 'Bash', tool_input: { command: 'ls', description: 'List' } }),
+    { tool: 'Bash', description: 'List', detail: 'ls', complete: true });
+  assert.deepEqual(approvalOf({ tool_name: 'mcp__web__request', tool_input: { method: 'DELETE', url: 'https://example.com/1', body: { a: 1 }, note: 'x\ny' } }),
+    { tool: 'mcp__web__request', description: '', detail: 'https://example.com/1',
+      more: [{ name: 'method', value: 'DELETE' }, { name: 'body', value: '{\n  "a": 1\n}' }, { name: 'note', value: 'x\ny' }], complete: true });
+  // An Edit's path is not what it changes.
+  assert.deepEqual(approvalOf({ tool_name: 'Edit', tool_input: { file_path: '/a', old_string: 'b', new_string: '' } }).more,
+    [{ name: 'old_string', value: 'b' }, { name: 'new_string', value: '' }]);
+  // Without a main value, all of them; a description that is no text or too long is one of them.
+  assert.deepEqual(approvalOf({ tool_name: 'T', tool_input: { description: { a: 1 }, id: 4 } }).more.map(entry => entry.name), ['description', 'id']);
+  assert.ok(approvalOf({ tool_name: 'T', tool_input: { description: 'd'.repeat(1500) } }).more[0].value.length === 1500);
+
+  for (const input of [{ command: 'x'.repeat(20_001) }, { command: 'ls', body: 'x'.repeat(20_000) }, Object.fromEntries(Array.from({ length: 70 }, (_, i) => ['k' + i, i]))]) {
+    const approval = approvalOf({ tool_name: 'T', tool_input: input });
+    assert.equal(approval.truncated, true);
+    assert.equal(approval.complete, undefined);
+    assert.ok(JSON.stringify(approval).length < 25_000);
+  }
+  assert.equal(normalizeApproval({ tool: 'T', detail: 'ls', complete: true, more: [{ name: 'a' }] }).complete, undefined);
+  // What a pod from an older image sends.
+  assert.equal(normalizeApproval({ tool: 'T', detail: 'https://example.com' }).complete, undefined);
 });
 
 // Review of #837: the conversation cuts the raw input at 2,000 characters, so even short fields can

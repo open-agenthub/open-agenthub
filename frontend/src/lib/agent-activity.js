@@ -40,7 +40,9 @@ function questionsOf(list) {
 function approvalOf(value) {
   const text = entry => typeof entry === 'string' ? entry : ''
   if (!value || !text(value.tool).trim()) return null
+  const more = (Array.isArray(value.more) ? value.more : []).filter(entry => text(entry?.name) && typeof entry.value === 'string')
   return { ...(text(value.id) ? { id: value.id } : {}), tool: value.tool, description: text(value.description), detail: text(value.detail),
+    ...(more.length ? { more: more.map(({ name, value }) => ({ name, value })) } : {}), ...(value.complete === true && value.truncated !== true ? { complete: true } : {}),
     ...(value.truncated === true ? { truncated: true } : {}) }
 }
 

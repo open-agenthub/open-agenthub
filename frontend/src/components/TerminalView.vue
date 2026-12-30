@@ -17,6 +17,7 @@ import CliSignInNotice from './workspace/CliSignInNotice.vue'
 import SessionStoppedNotice from './workspace/SessionStoppedNotice.vue'
 import WorkspaceActivity from './workspace/WorkspaceActivity.vue'
 import { END_KEYS, PAGE_KEYS, withApproval } from '../lib/cli-approval.js'
+import { visibleText } from '../lib/visible-text.js'
 import { CANCEL_KEYS, CONFIRM_KEYS, keysForAnswer, keysForOption, keysForStep, withQuestions } from '../lib/cli-menu.js'
 import ConvertSessionCard from './ConvertSessionCard.vue'
 import ProjectMcpNote from './ProjectMcpNote.vue'
@@ -1094,7 +1095,7 @@ function interruptWorkspaceAgent() {
               <strong>{{ permissionTitle(p.tool) }}</strong>
               <ApprovalDetails v-if="requestedCall(p.id)" :approval="{ ...requestedCall(p.id), tool: '' }" />
               <button v-else-if="p.summary" type="button" class="perm-summary" data-approval-details :aria-expanded="expandedPermissions.has(p.id) ? 'true' : 'false'"
-                :title="expandedPermissions.has(p.id) ? 'Show less' : 'Show all'" @click="togglePermissionDetails(p.id)">{{ p.summary }}</button>
+                :title="expandedPermissions.has(p.id) ? 'Show less' : 'Show all'" @click="togglePermissionDetails(p.id)">{{ visibleText(p.summary) }}</button>
             </div>
             <div class="perm-actions">
               <button class="bar-btn primary" @click="decidePermission(p.id, 'allow')">Allow</button>
@@ -1484,7 +1485,8 @@ function interruptWorkspaceAgent() {
 .approvals > .perm.detailed { flex: 0 1 auto; min-height: min(100%, 190px); display: grid; grid-template: minmax(0, 1fr) / auto minmax(0, 1fr) auto; align-items: start; }
 .perm.detailed .ask-dot { margin-top: 5px; }
 .perm.approval.detailed .perm-text { min-height: 0; max-height: 100%; }
-.perm.detailed .approval-details { align-self: stretch; flex: 0 1 auto; margin: 0; }
+/* Scrolls inside the row: a call with many values lay under the buttons. */
+.perm.detailed .approval-details { align-self: stretch; flex: 0 1 auto; margin: 0; overflow-y: auto; }
 .perm.approval[data-expanded] .perm-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .perm.approval .bar-btn { padding: 4px 10px; }
 .allow-all-confirm .perm-summary { cursor: default; white-space: normal; }

@@ -39,8 +39,10 @@ const TAB_STEP = /⇆ tab/
 const REVIEW = /^\s*Review\s*$/
 // Claude Code frames a long question in a bar ("│ …") and wraps it; every line of it is the question.
 const QUOTED = /^\s*│\s?/
-// The frame a CLI draws above and below its dialog.
-const RULE = /^[─━▔▁═_-]{3,}/
+// The frame a CLI draws above and below its dialog: from the first column to the last. A shorter or
+// indented line belongs to the content, such as a command that prints one, and does not end the dialog.
+const RULE = /^([─━▔▁═_-])\1*$/
+const isRule = (line, width) => line.length >= width && RULE.test(line)
 // How far up from the bottom a menu is looked for. A TUI draws its dialog at the bottom; a
 // numbered list higher up is the agent's earlier answer scrolling by.
 const WINDOW = 24
@@ -120,7 +122,7 @@ function titleAbove(region, index) {
   let heading = ''
   for (let i = index - 1; i >= 0 && i >= index - 8; i--) {
     const text = region[i].trim().replace(/\s{2,}/g, ' ')
-    if (RULE.test(text)) break
+    if (isRule(region[i], width)) break
     if (!text || !/[A-Za-z]/.test(text) || /^https?:\/\//.test(text)) continue
     // OpenCode adds a hint after a multi-select question: "…push? (select all that apply)".
     if (/[:?](?:\s*\([^)]*\))?$/.test(text)) return [...wrappedAbove(region, i, width), text].join(' ')
@@ -137,7 +139,7 @@ function wrappedAbove(region, index, width) {
   const lines = []
   for (let i = index - 1; i >= 0; i--) {
     const text = region[i].trim()
-    if (!text || RULE.test(text) || region[i].length < width * 0.75 || /[.!?:]$/.test(text) || OPTION.test(region[i]) || FOOTER.test(region[i])) break
+    if (!text || isRule(region[i], width) || region[i].length < width * 0.75 || /[.!?:]$/.test(text) || OPTION.test(region[i]) || FOOTER.test(region[i])) break
     lines.unshift(text.replace(/\s{2,}/g, ' '))
   }
   return lines

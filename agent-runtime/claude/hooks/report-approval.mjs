@@ -13,6 +13,7 @@ try {
   if (approval) {
     const email = readAccountEmail(process.env.HOME);
     for (const field of ['description', 'detail']) approval[field] = redactAccountEmail(approval[field], email);
+    for (const entry of approval.more || []) for (const field of ['name', 'value']) entry[field] = redactAccountEmail(entry[field], email);
     await report('approval', process.env, fetch, { approval: { ...approval, id: process.argv[2] } });
   }
 } catch {

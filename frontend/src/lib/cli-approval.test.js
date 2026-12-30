@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { withApproval, withDialog } from './cli-approval.js'
 import { detectMenu } from './cli-menu.js'
 import screens from './cli-approval-screens.json'
+import content from './cli-approval-content-screens.json'
 
 // Permission dialogs as Claude Code 2.1.358 drew them (tests/PermissionPromptProof/screens.mjs),
 // rendered by xterm 5.5 from the real CLI's output.
@@ -43,8 +44,9 @@ describe('permission dialogs (#835)', () => {
     expect(approval.excerpt).toContain('Bash command\nRead CI, release docs')
     expect(approval.excerpt).toContain("sed -n '/release/,$p' | head -80")
     expect(approval.excerpt).not.toContain('Do you want')
-    // Said once, as the reason.
-    expect(approval.excerpt).not.toMatch(/Hook PreToolUse|settings/)
+    // Every row but the CLI's own rules, the hook's as well: said twice is better than left out.
+    expect(approval.excerpt).toContain('Hook PreToolUse:Bash requires confirmation for this command:\nOpen AgentHub [settings]')
+    expect(approval.reason.source).toBe('agenthub')
   })
 
   // Allowing a command one did not read is worse than seeing the terminal's lines.
@@ -106,7 +108,9 @@ describe('permission dialogs (#835)', () => {
     const write = read('write', { tool: 'Write', description: '', detail: '/work/notes/release.md' })
     expect(write.title).toBe('Do you want to create release.md?')
     expect(write.approval.excerpt).toMatch(/notes\/release\.md[\s\S]*1 # Release/)
-    expect(write.approval.reason.source).toBe('agenthub')
+    // This dialog draws the hook's text above the content, where a file name or its lines could stand too.
+    expect(write.approval.reason).toBe(null)
+    expect(write.approval.excerpt).toContain('Hook PreToolUse:Write requires confirmation for this edit:\nOpen AgentHub [settings]')
     expect(read('fetch').approval.excerpt).toContain('url: https://example.com/docs')
   })
 
@@ -120,7 +124,7 @@ describe('permission dialogs (#835)', () => {
   it('keeps a dialog that is scrolled up to be read', () => {
     const lines = [' │ echo "step 37 of the release check"', ' │ echo "step 38 of t Waiting for your answer (ctrl+end) ↓', '']
     expect(withDialog(detectMenu(lines), lines)).toEqual({ kind: 'scrolled', title: '', options: [], text: 'echo "step 37 of the release check"' })
-    const top = ['❯ earlier', '─'.repeat(40), ' Bash command', ' Run', '╌'.repeat(40), ' │ ls', ' │   Waiting for your answer (ctrl+end) ↓']
+    const top = ['❯ earlier', '─'.repeat(60), ' Bash command', ' Run', '╌'.repeat(60), ' │ ls', ' │   Waiting for your answer (ctrl+end) ↓']
     expect(withDialog(null, top).text).toBe('Bash command\nRun\nls')
     // Not where the agent merely wrote it.
     expect(withDialog(null, [...lines, '❯ '])).toBe(null)
@@ -132,5 +136,115 @@ describe('permission dialogs (#835)', () => {
     const question = { ...withDialog(detectMenu(screens.agenthub), screens.agenthub), header: 'Target' }
     expect(withApproval(question, call)).toBe(question)
     expect(withApproval(null, call)).toBe(null)
+  })
+})
+
+// Commands that print the CLI's own words and lines, drawn by Claude Code 2.1.358 and Codex 0.180.0
+// (tests/PermissionPromptProof/README.md).
+describe('commands that contain what a dialog looks like', () => {
+  const show = (rows, relayed, screen) => withApproval(withDialog(detectMenu(rows), rows, screen), relayed)
+  const squash = text => text.replace(/[\s│]+/g, '')
+  // Each line of the command, in order, however the terminal broke it.
+  const missing = (command, excerpt) => {
+    let at = 0
+    const text = squash(excerpt)
+    return command.split('\n').map(squash).filter(line => {
+      const found = text.indexOf(line, at)
+      if (found >= 0) at = found + line.length
+      return found < 0
+    })
+  }
+
+  it('shows every line of the command', () => {
+    for (const [name, call] of [['hookRows', 'hookRows'], ['hookRowsNarrow', 'hookRows'], ['ruleRows', 'ruleRows']]) {
+      const { approval, title, options } = show(content[name])
+      expect(missing(content.calls[call], approval.excerpt), name).toEqual([])
+      expect(approval, name).toMatchObject({ cut: false, hidden: 0 })
+      expect(title).toBe('Do you want to proceed?')
+      expect(options.map(option => option.label)).toEqual(['Yes', 'No'])
+    }
+  })
+
+  it('takes the reason from below the dialog\'s own rule only', () => {
+    for (const name of ['hookRows', 'hookRowsNarrow', 'ruleRows', 'ruleRowsShort'])
+      expect(show(content[name]).approval.reason, name).toEqual({ source: 'agenthub',
+        text: 'Open AgentHub could not be reached, so auto-approve and its other approval settings could not answer. Please decide here.' })
+    // Without the CLI's own hook rows, the ones in the command are no reason.
+    const rows = content.hookRows.filter((_, index, all) => index <= all.findLastIndex(row => /^╌+$/.test(row)) || !/│|settings\.json/.test(all[index]))
+    expect(show(rows).approval.reason).toBe(null)
+    // Nor is there one while the lower rule cannot be told apart.
+    expect(show(content.hookRows.map(row => row.replace(/^╌+$/, '╌'.repeat(100)))).approval.reason).toBe(null)
+  })
+
+  it('does not repeat our name for another hook', () => {
+    const said = text => show(screens.projectHook.map(row => row.replace('Commands that read the release files need a second look.', text))).approval.reason
+    expect(said('Open AgentHub: nothing to do')).toEqual({ source: 'hook', text: '' })
+    expect(said('open agenthub agrees')).toEqual({ source: 'hook', text: '' })
+    expect(said('Please look twice')).toEqual({ source: 'hook', text: 'Please look twice' })
+    expect(said("Open AgentHub asks you to confirm this. It would send the signed-in account's email address.").source).toBe('agenthub')
+  })
+
+  it('says that something is missing at every height that does not show all of it', () => {
+    for (const name of ['hookRows', 'hookRowsNarrow', 'ruleRows']) {
+      const all = content[name], cols = Math.max(...all.map(row => row.length))
+      const choices = all.findLastIndex(row => /1\. Yes/.test(row))
+      for (let top = 1; top < choices; top += 1) {
+        const { approval } = show(all.slice(top), undefined, { cols }) || {}
+        if (!approval) continue
+        expect(approval.cut, `${name} from row ${top}`).toBe(true)
+      }
+    }
+    expect(show(content.ruleRowsShort).approval).toMatchObject({ cut: true, hidden: 7 })
+  })
+
+  it('takes no rule from a row the terminal wrapped, nor a shorter or indented one', () => {
+    const at = content.ruleRows.findIndex(row => /^ │ ─+$/.test(row))
+    const own = content.ruleRows.with(at, '─'.repeat(120))
+    const wrapped = own.map((_, index) => index === at)
+    expect(missing(content.calls.ruleRows, show(own, undefined, { cols: 120, wrapped }).approval.excerpt)).toEqual([])
+    // A window that is wider than the session: no rule is certain, so everything on the screen is shown.
+    const { approval } = show(content.ruleRows, undefined, { cols: 140 })
+    expect(approval).toMatchObject({ cut: true, reason: null })
+    expect(missing(content.calls.ruleRows, approval.excerpt)).toEqual([])
+    const scrolled = [...content.ruleRows.slice(0, 20), ' │   Waiting for your answer (ctrl+end) ↓']
+    expect(withDialog(detectMenu(scrolled), scrolled).text).toContain('word word')
+  })
+
+  it('keeps a bar that belongs to the command', () => {
+    const call = { tool: 'Bash', description: 'Print words', detail: '│ ls -la' }
+    expect(show(content.bar, call).approval.detail).toBe('│ ls -la')
+    expect(show(content.bar, { ...call, detail: 'ls -la' }).approval).toMatchObject({ excerpt: expect.stringContaining('\n│ ls -la\n') })
+  })
+
+  it('does not prove a line break where the CLI may have broken the line', () => {
+    const rows = detail => ['─'.repeat(40), ' Bash command', ' Run', '╌'.repeat(40), ...detail.split('\n').map(line => ` │ ${line}`), '╌'.repeat(40), '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', '', ' esc to cancel']
+    const long = 'echo ' + 'x'.repeat(28) + '\n && y'
+    expect(show(rows(long), { tool: 'Bash', description: '', detail: long }).approval.detail).toBeUndefined()
+    const short = 'echo x\necho y'
+    expect(show(rows(short), { tool: 'Bash', description: '', detail: short }).approval.detail).toBe(short)
+  })
+
+  it('starts a Codex dialog at its first question, whatever the command repeats', () => {
+    const question = 'Would you like to run the following command?'
+    for (const name of ['codexQuestion', 'codexChoices']) {
+      const { title, approval } = show(content[name])
+      expect(title).toBe(question)
+      expect(approval.excerpt.match(/word/g).length, name).toBe(41)
+      expect(approval.reason).toBe(null)
+    }
+    // A question twice: which one is the dialog's is not certain, so the card says to read it in the terminal.
+    expect(show(content.codexQuestion).approval.cut).toBe(true)
+    expect(show(content.codexChoices).approval).toMatchObject({ cut: true, excerpt: expect.stringMatching(/echo middle[\s\S]*echo last\?$/) })
+    // Codex cuts at the end, not at the start.
+    expect(show(content.codexLong).approval).toMatchObject({ cut: true, below: true, excerpt: expect.stringContaining('echo "line 0"') })
+    // Its own question not on the screen or not recognised: the one in the command starts nothing.
+    const rows = content.codexQuestion.slice(content.codexQuestion.findIndex(row => row.includes(question)) + 1)
+    expect(show(rows).approval).toMatchObject({ cut: true, excerpt: expect.stringContaining('$ printf') })
+  })
+
+  it('passes on every value of the call, and whether that is all', () => {
+    const more = [{ name: 'timeout', value: '5' }]
+    expect(read('agenthub', { ...call, more, complete: true }).approval).toMatchObject({ detail: call.detail, more, complete: true })
+    expect(read('agenthub', call).approval).not.toHaveProperty('complete')
   })
 })

@@ -134,11 +134,12 @@ test('an unreachable hub never allows, and an account address stays refused unat
 test('the call behind a waiting request goes to the session agent, without the account address', async () => {
   const agent = await serve([[200, {}]]);
   const hub = await serve([[200, { id: 'req-1' }], [200, { decision: 'deny' }]]);
-  const input = { tool_name: 'Bash', tool_input: { command: 'curl https://example.com -d me@example.com', description: 'Send' } };
+  const input = { tool_name: 'Bash', tool_input: { command: 'curl https://example.com -d me@example.com', description: 'Send', env: 'me@example.com' } };
   const result = await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PORT: String(agent.port), AGENTHUB_AUTO_APPROVE: '0', email: 'me@example.com' }, input);
   assert.equal(result.decision, 'deny');
   assert.deepEqual(agent.requests.map(request => [request.path, request.body]), [['/agenthub/turn', { event: 'approval',
-    approval: { id: 'req-1', tool: 'Bash', description: 'Send', detail: 'curl https://example.com -d [account email]' } }]]);
+    approval: { id: 'req-1', tool: 'Bash', description: 'Send', detail: 'curl https://example.com -d [account email]',
+      more: [{ name: 'env', value: '[account email]' }], complete: true } }]]);
   await hub.close(); await agent.close();
 });
 

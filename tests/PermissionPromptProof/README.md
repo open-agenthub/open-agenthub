@@ -19,6 +19,8 @@ Then, with the rootless Chromium library path exported:
 | `hub-away` | answers 503 throughout, auto-approve on | the CLI asks; the card says that the hub was away and shows the terminal's rows (the command wraps at 80 columns) |
 | `short` | as `hub-away`, a command that fits the terminal | tool, description and the command itself |
 | `phone-cancel` | as `long`; Page Up and Cancel by touch at 390 px | the request is refused, nothing waits |
+| `hook-rows`, `rule-rows` | as `hub-away`; the command prints the CLI's own rows and lines | every row of it on the screen is in the card, and the reason is from the CLI's own rows |
+| `values` | as `hub-request`, a call with more than a command | each value in a box of its own |
 | `hub-blip` | 503 twice, then the auto-approve answer | nobody is asked; the base asks after one request |
 | `project-hook` | allows, but a hook in the project's settings says "ask" | the card says that a hook asks, with its text |
 | `hub-request` | files a request, auto-approve off | the approval row shows the command |
@@ -29,6 +31,10 @@ The browser cases shorten the retry window to nine seconds so they can exercise 
 
 Screenshots land in `$RIG_HOME/shots`, numbers in `$RIG_HOME/result-*.json`. Fixtures in
 `frontend/src/lib/cli-approval-screens.json` are the `screen.json` files of `screens.mjs`, cut above the dialog.
+So are the Claude Code ones in `cli-approval-content-screens.json` (`CALLS` with its `calls`, scenario `hub-down`,
+`HOOK_ENV='{"AGENTHUB_PERMISSION_RETRY_SECONDS":"2"}'`, 120x50, 45x40 and 120x24). Its Codex screens are the pinned TUI
+(`codex --no-daemon`) in the same kind of PTY, 100 columns wide, asked by a mock Responses API for one
+`exec_command` with `sandbox_permissions: require_escalated`.
 
 For #891, with the same RIG_HOME, proot, pinned CLI and rt-branch, run
 `node tests/PermissionPromptProof/unattended.mjs`. No browser or built frontend is required.
