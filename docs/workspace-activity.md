@@ -4,6 +4,13 @@ A running session can be idle for hours. Deriving a spinner from its phase was r
 it would claim work while the agent waits at its prompt. The session agent already tracks turn
 hooks for next-turn delivery, so Workspace reads that same coordinator's state.
 
+Only the hub adds `details: true` to the standard writable terminal subscription.
+The browser keeps sending the same message so tabs opened before the update
+still work. The hub keeps `readonly: true` for viewers on older pods. A new pod
+receiving neither flag sends status without command details. Treating every
+subscription as detailed by default would make the result depend on which hub
+version opened the connection.
+
 Terminal viewers opt in with a subscribe/activity message on the existing WebSocket. The server
 returns a current snapshot and sends changed activity frames to subscribed readers only. Older
 viewers retain their raw PTY transport. Read-only agent terminals add activity=1 to the socket URL.

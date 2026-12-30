@@ -137,6 +137,9 @@ therefore opens one wait while an approval is visible and renews it every ten se
 consecutive checks without a dialog close it, so a redraw or an immediate second dialog can
 keep the notice. Returning from the transcript view can open a fresh wait. A delayed close
 only affects its own ID and retries for the lease lifetime.
+A session can keep 16 live waits. Renewing one still works at the limit. A new wait
+then has to try again after a place opens, because replacing a live wait could
+close a notice before its dialog was answered.
 The database expires a wait after 30 seconds without renewal, so an unannounced pod loss can
 leave a notice for up to that interval plus a list refresh. Changing owner or callback token
 or stopping the session clears the leases. Keeping them on the session row also makes deletion

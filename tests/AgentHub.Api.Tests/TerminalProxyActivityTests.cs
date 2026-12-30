@@ -17,7 +17,8 @@ public class TerminalProxyActivityTests
     [InlineData("?activity=1", "/", true)]
     [InlineData("", "/", false)]
     [InlineData("?activity=1", "/shell", false)]
-    public async Task ViewerReceivesOptedInActivityButCannotSendInput(string query, string path, bool subscribed)
+    [InlineData("", "/", false, true)]
+    public async Task ViewerReceivesOptedInActivityButCannotSendInput(string query, string path, bool subscribed, bool writable = false)
     {
         var received = Channel.CreateUnbounded<string>();
         var builder = WebApplication.CreateBuilder();
@@ -57,7 +58,7 @@ public class TerminalProxyActivityTests
         {
             Id = "s1", Title = "Session", Owner = "owner", Mode = SessionMode.Interactive,
             Phase = "Running", PodIp = "127.0.0.1"
-        }, false, TestPods.Live(new HttpClient()), app.Services.GetRequiredService<ILoggerFactory>(),
+        }, writable, TestPods.Live(new HttpClient()), app.Services.GetRequiredService<ILoggerFactory>(),
             new Uri(app.Urls.Single()).Port, path == "/" ? "/" : path));
         await app.StartAsync();
         using var browser = new ClientWebSocket();
@@ -66,6 +67,14 @@ public class TerminalProxyActivityTests
         var buffer = new byte[4096];
         var ready = await browser.ReceiveAsync(buffer, timeout.Token);
         Assert.Equal("terminal ready", Encoding.UTF8.GetString(buffer, 0, ready.Count));
+        if (writable)
+        {
+            await browser.SendAsync(Encoding.UTF8.GetBytes("""{"type":"subscribe","channel":"activity"}"""), WebSocketMessageType.Text, true, timeout.Token);
+            Assert.Equal("""{"type":"subscribe","channel":"activity","details":true}""", await received.Reader.ReadAsync(timeout.Token));
+            browser.Abort();
+            await app.StopAsync(timeout.Token);
+            return;
+        }
         if (subscribed)
         {
             Assert.Equal("{\"type\":\"subscribe\",\"channel\":\"activity\",\"readonly\":true}", await received.Reader.ReadAsync(timeout.Token));

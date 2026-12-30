@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createHarness, requestHttp, FakeSocket } = require('./common-server-harness');
 const headers = { 'X-Agent-Token': 'activity-token', 'Content-Type': 'application/json' };
-const subscribe = socket => socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity' }));
+const subscribe = socket => socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', details: true }));
 const frames = socket => socket.sent.map(data => { try { return JSON.parse(data); } catch { return null; } }).filter(f => f?.subtype === 'activity');
 const turn = (h, event) => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event }), '127.0.0.1');
 test('terminal approvals follow the screen across parallel calls, redraws and hidden dialogs', async () => {
@@ -356,20 +356,20 @@ test('the tool call behind an approval goes out while it waits, bounded and mask
 // lie beyond what a viewer reads there.
 test('a read-only viewer gets no approval details, whenever they join (#835)', async () => {
   const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
-  const join = readonly => { const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/');
-    socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', ...(readonly ? { readonly } : {}) })); return socket; };
+  const join = options => { const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/');
+    socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', ...options })); return socket; };
   const post = body => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify(body), '127.0.0.1');
   const { approvalOf } = require('../../common/agent-approvals');
   const approval = approvalOf({ tool_name: 'Bash', tool_input: { padding: 'x'.repeat(2500), description: 'BEYOND-1', command: 'echo BEYOND-2' } });
   assert.ok(approval.detail.length < 100);
-  const writer = join(), viewer = join(true);
+  const writer = join({ details: true }), viewer = join({ readonly: true }), legacy = join();
   await turn(h, 'prompt');
   await post({ event: 'approval', approval: { ...approval, id: 'req-1' } });
   await post({ event: 'permission', approval });
-  const late = join(true);
+  const late = join({ readonly: true }), lateLegacy = join(), both = join({ details: true, readonly: true });
   assert.equal(frames(writer).at(-1).approval.detail, 'echo BEYOND-2');
   assert.equal(frames(writer).at(-1).approvals.length, 1);
-  for (const socket of [viewer, late]) {
+  for (const socket of [viewer, late, legacy, lateLegacy, both]) {
     assert.equal(frames(socket).at(-1).reason, 'approval');
     assert.doesNotMatch(JSON.stringify(frames(socket)), /BEYOND|req-1/);
   }

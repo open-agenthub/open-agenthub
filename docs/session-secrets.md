@@ -402,6 +402,10 @@ non-inheritable grant. Checked against the real backend in API-key mode
   - **The value goes to the session owner's store**, granted to this session only, like the owner's own
     answer. The session reads its secrets from there, and the owner can rename, reuse or delete it.
     *Rejected: the collaborator's store.* The session would depend on somebody who can lose access to it.
+  - **The owner keeps eight places free for their own use.** A collaborator can add a new
+    entry while the store has fewer than 24 entries. Owners can use all 32. The locked write
+    checks the count because two sessions can answer at once. The refusal gives the same
+    advice as a name conflict, keeping the owner's other entries private.
   - **It is always a new secret.** An id is refused with `403`: it would hand the session a secret the
     owner stored for something else, or replace a value other sessions use. Name and delivery come from the
     request, not from the caller. A name conflict is told without the ids and titles the owner would read.
