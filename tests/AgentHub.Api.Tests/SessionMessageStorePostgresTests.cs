@@ -1,4 +1,5 @@
 using AgentHub.Api.Models;
+using AgentHub.Api.Services;
 using AgentHub.Api.Persistence;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
@@ -8,6 +9,62 @@ namespace AgentHub.Api.Tests;
 
 public class SessionMessageStorePostgresTests
 {
+    [PostgreSqlFact]
+    public async Task TwentySlowPushesLeaveFiveConnectionPoolAvailableToInbox()
+    {
+        await using var db = await PostgresMessageDatabase.CreateAsync();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Postgres:MaxPoolSize"] = "5",
+            ["ConnectionStrings:Postgres"] = new NpgsqlConnectionStringBuilder(db.ConnectionString) { MaxPoolSize = 5 }.ConnectionString
+        }).Build();
+        var store = new PostgresSessionMessageStore(config);
+        var all = Enumerable.Range(1, 20).Select(i => Message("held-" + i)).ToArray();
+        foreach (var row in all) await store.AddAsync(row);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int count = 0;
+        var sends = all.Select(row => store.DeliverPendingAsync(row, async token =>
+        {
+            if (Interlocked.Increment(ref count) == all.Length) entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return new MessageDelivery(MessageDeliveryVia.Injected);
+        }, default)).ToArray();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await store.AddAsync(Message("other"), timeout.Token);
+            var taken = await store.TakeUndeliveredAsync("target", 50, MessageDeliveryVia.NextTurn, timeout.Token);
+            Assert.Equal("other", Assert.Single(taken).Id);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Task.WhenAll(sends);
+        }
+        Assert.Empty(await store.TakeUndeliveredAsync("target", 50, MessageDeliveryVia.Inbox));
+    }
+
+    [PostgreSqlFact]
+    public async Task ExpiredClaimIsRecoverableAndALateReplyCannotOverwriteTheWinner()
+    {
+        await using var db = await PostgresMessageDatabase.CreateAsync();
+        var row = Message("expired");
+        await db.Messages.AddAsync(row);
+        var result = await db.Messages.DeliverPendingAsync(row, async token =>
+        {
+            await using var connection = new NpgsqlConnection(db.ConnectionString);
+            await connection.OpenAsync(token);
+            await using var expire = new NpgsqlCommand("UPDATE session_messages SET claimed_until=now()-interval '1 second'", connection);
+            await expire.ExecuteNonQueryAsync(token);
+            Assert.Single(await db.Messages.TakeUndeliveredAsync("target", 1, MessageDeliveryVia.Inbox, token));
+            return new MessageDelivery(MessageDeliveryVia.Injected);
+        }, default);
+        Assert.Equal("delivery_changed", result.Reason);
+        Assert.Equal(MessageDeliveryVia.Inbox, Assert.Single(await db.Messages.ListRecentAsync("target", 1)).DeliveredVia);
+    }
+
     [PostgreSqlFact]
     public async Task Take_ReturnsOldestFirst_AndMarksDelivered()
     {
