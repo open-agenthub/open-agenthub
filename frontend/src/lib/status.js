@@ -30,11 +30,11 @@ export function tabLabel(kind) {
 }
 
 /** Display status for a session row: phases mapped to the design's vocabulary, an open
- *  question dialog as "Question open" and a pending reply ("your turn", #343) as "Waiting". */
+ *  question dialog as "Question open" and a pending reply (#343) as "Your turn". */
 export function sessionStatus(session) {
   if (!session) return 'Unknown'
   if (session.questionOpen) return QUESTION_OPEN
-  if (session.questionPending) return 'Waiting'
+  if (session.questionPending) return YOUR_TURN
   // The hub is bringing it back after the platform lost its pod (#621); its phase meanwhile is
   // whatever the dead or new pod says, which read as "Failed" or "Starting" for no reason of its own.
   if (session.interruption?.state === 'restarting') return RESTARTING
@@ -42,6 +42,7 @@ export function sessionStatus(session) {
 }
 
 export const QUESTION_OPEN = 'Question open'
+export const YOUR_TURN = 'Your turn'
 export const RESTARTING = 'Restarting'
 
 /** One line about an interruption (#621) for the Workspace, or '' when there is none. */
@@ -69,12 +70,18 @@ export function questionTooltip(session) {
   return session.questionTitle ? `Question open: ${session.questionTitle}` : 'Question open: the agent asks you to choose an answer'
 }
 
+/** The status as a person reads it. Someone who can only watch never has a turn. */
+export function statusLabel(session) {
+  const status = sessionStatus(session)
+  return status === YOUR_TURN && session.accessRole === 'Viewer' ? 'Waiting for an answer' : status
+}
+
 /** Badge foreground/background per display status. */
 export const STATUS_STYLES = {
   Running:   { color: 'var(--running)', bg: 'color-mix(in srgb, var(--running) 10%, transparent)' },
   Starting:  { color: 'var(--accent)', bg: 'color-mix(in srgb, var(--accent) 10%, transparent)' },
   [RESTARTING]: { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
-  Waiting:   { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
+  [YOUR_TURN]: { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
   [QUESTION_OPEN]: { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
   Scheduled: { color: 'var(--sched)', bg: 'color-mix(in srgb, var(--sched) 10%, transparent)' },
   Paused:    { color: 'var(--paused)', bg: 'color-mix(in srgb, var(--muted) 10%, transparent)' },
@@ -106,7 +113,7 @@ export function sessionMark(session) {
 export function sessionLine(session, now = new Date(), asking = false) {
   if (!session) return ''
   if (session.questionOpen || asking) return 'Waiting for your answer'
-  if (session.questionPending) return session.accessRole === 'Viewer' ? 'Waiting for an answer' : 'Your turn'
+  if (session.questionPending) return statusLabel(session)
   if (session.phase === 'Scheduled') {
     const next = session.nextRunAt && new Date(session.nextRunAt)
     // The weekday alone would be ambiguous from a week ahead on; then the date replaces it.
@@ -124,7 +131,7 @@ export function modeLabel(mode) {
 
 /** The status, and for a running session the agent it runs with (#826): "Running · Claude". */
 export function statusWithAgent(session) {
-  const status = sessionStatus(session)
+  const status = statusLabel(session)
   return status === 'Running' && session.agent ? `${status} · ${session.agent}` : status
 }
 

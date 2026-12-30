@@ -6,6 +6,7 @@ import SessionList from './SessionList.vue'
 import SessionsView from './SessionsView.vue'
 import HomeView from './HomeView.vue'
 import TerminalView from './TerminalView.vue'
+import { statusWithAgent } from '../lib/status.js'
 
 enableAutoUnmount(afterEach)
 vi.mock('../api.js', () => ({
@@ -56,19 +57,29 @@ describe('open question dialog', () => {
 
   it('filters and counts open questions on the sessions page', async () => {
     const wrapper = mount(SessionsView, { props: { sessions: [asking, yourTurn, idle], projects: [] } })
-    expect(wrapper.text()).toContain('2 waiting on you')
+    expect(wrapper.text()).toContain('2 your turn')
     await wrapper.findAll('.chip.filter').find(chip => chip.text() === 'Question open').trigger('click')
     expect(wrapper.findAll('.row-title').map(title => title.text())).toEqual(['Asks'])
+    // The count and the filter of the same name find the same sessions.
+    await wrapper.findAll('.chip.filter').find(chip => chip.text() === 'Your turn').trigger('click')
+    expect(wrapper.findAll('.row-title').map(title => title.text())).toEqual(['Asks', 'Your turn'])
   })
 
   it('says so too on the sessions page when the agent asked through the hub', async () => {
     const wrapper = mount(SessionsView, { props: { sessions: [yourTurn, idle], projects: [] }, global: { provide: { sessionsAsking: ref(new Set(['i'])) } } })
-    expect(wrapper.text()).toContain('2 waiting on you')
+    expect(wrapper.text()).toContain('2 your turn')
     expect(wrapper.get('[data-session-item="i"] .st').text()).toBe('Question open')
     await wrapper.findAll('.chip.filter').find(chip => chip.text() === 'Question open').trigger('click')
     expect(wrapper.findAll('.row-title').map(title => title.text())).toEqual(['Idle'])
     await wrapper.findAll('.chip.filter').find(chip => chip.text() === 'Running').trigger('click')
     expect(wrapper.findAll('.row-title')).toHaveLength(0)
+  })
+
+  it('never tells a viewer that it is their turn', () => {
+    const wrapper = mount(SessionsView, { props: { sessions: [{ ...yourTurn, accessRole: 'Viewer' }], projects: [] } })
+    expect(wrapper.get('.st').text()).toBe('Waiting for an answer')
+    expect(wrapper.get('.sub').text()).not.toContain('your turn')
+    expect(statusWithAgent({ ...yourTurn, accessRole: 'Viewer' })).toBe('Waiting for an answer')
   })
 
   it('lists an open question under NEEDS YOU with its question', async () => {

@@ -13,8 +13,10 @@ const REPORT_MS = 30_000;
 // A turn that does nothing for this long hangs, and must not keep its session for ever.
 const MAX_WITHOUT_PROGRESS_MS = 24 * 60 * 60_000;
 const SEND_TIMEOUT_MS = 10_000;
-// How long the last report of a turn is repeated while the hub does not take it.
-const MAX_END_REPEAT_MS = 60 * 60_000;
+// How long the last report of a turn is repeated while the hub does not take it: a whole night, because what
+// is lost otherwise is a session. Never less often than REPORT_MS: after an outage the hub deletes nothing for
+// only two minutes (SessionActivity.ReportGrace), and the report has to arrive within them.
+const MAX_END_REPEAT_MS = 24 * 60 * 60_000;
 
 /**
  * send(state) posts one report and says what became of it: 'taken', 'refused' (this pod is replaced, or the

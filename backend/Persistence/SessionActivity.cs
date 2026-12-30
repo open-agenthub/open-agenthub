@@ -37,6 +37,9 @@ public static class SessionActivity
             cmd.Parameters.AddWithValue("id", sessionId);
             await cmd.ExecuteNonQueryAsync(ct);
         }
-        catch (Exception e) when (e is NpgsqlException or OperationCanceledException) { }
+        catch (Exception e) when (e is NpgsqlException or OperationCanceledException)
+        {
+            // Only the deadline misses this one use. The answer is stored and must not look failed.
+        }
     }
 }
