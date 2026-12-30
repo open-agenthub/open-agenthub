@@ -46,7 +46,7 @@ const LICENSE_NAME = /^(licen[cs]e|copying|copyright|notice|third[-_]?party)/i
 // The file with the package's own licence. NOTICE, THIRD_PARTY_NOTICES or LICENSE-THIRD-PARTY can
 // hold nothing but the terms of other people's code, so they are collected but prove nothing here.
 // A name this does not know fails the build, which costs a look; guessing would hide a missing text.
-const OWN_LICENSE_NAME = /^(licen[cs]e|copying)([-_.](apache|bsd|isc|mit|mpl|ofl)([-_.]?\d+)*)?(\.(md|markdown|txt))?$/i
+const OWN_LICENSE_NAME = /^(licen[cs]e|copying)([-_.](apache|bsd|isc|mit|mpl|ofl)[-_.\d]*)?(\.(md|markdown|txt))?$/i
 const CODE_NAME = /\.(?:[cm]?[jt]sx?|json|map|css)$/i
 const read = path => readFileSync(path, 'utf8').replace(/\r\n/g, '\n').trim()
 
