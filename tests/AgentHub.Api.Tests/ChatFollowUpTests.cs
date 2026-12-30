@@ -45,7 +45,12 @@ public class ChatFollowUpTests
         var followUps = new ChatFollowUps(
             RuntimeProofProxy.Make<ISessionService>((method, _) => method.Name == "ConvertSessionAsync"
                 ? Task.FromException<SessionInfo>(new ProjectDeletingException()) : null),
-            RuntimeProofProxy.Make<ISessionStore>((method, _) => method.Name == "GetAsync" ? Task.FromResult<SessionRecord?>(record) : null),
+            RuntimeProofProxy.Make<ISessionStore>((method, _) => method.Name switch
+            {
+                "GetAsync" => Task.FromResult<SessionRecord?>(record),
+                "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>([record]),
+                _ => null
+            }),
             RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(new MemoryStream())),
             null!, null!, new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
         var said = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
