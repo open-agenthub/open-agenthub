@@ -116,6 +116,11 @@ public sealed partial class KubernetesSessionService
     public async Task<CreateSessionRequest> LimitChildMcpAsync(SessionRecord parent, CreateSessionRequest child, CancellationToken ct = default)
     {
         var blocked = await BlockedMcpServersAsync(parent.Id, ct);
+        var effective = (await EffectiveLibraryServersAsync(parent, ct)).Select(s => s.Id).ToList();
+        // Refused, not left out: a child without a server it was meant to have would fail later with nothing pointing
+        // here. The parent's own stay as they are, also when unusable: creating the child names what is wrong with them.
+        if (child.McpServerIds?.Except(effective).Except(ParseMcpServerIds(parent)).Any() == true)
+            throw new CredentialScopeException(CredentialScopeException.McpServerNotAllowed);
         if (blocked.Count > 0)
         {
             var named = await _library.ResolveMcpServersAsync(parent.Owner, child.McpServerIds ?? [], strict: false, ct);
@@ -125,7 +130,7 @@ public sealed partial class KubernetesSessionService
         }
         // In the parent's own project the child follows the project like the parent, as long as nothing limits that one.
         if (child.ProjectId == parent.ProjectId && parent.McpCeilingJson is null && blocked.Count == 0) return child;
-        return child with { McpCeiling = (await EffectiveLibraryServersAsync(parent, ct)).Select(s => s.Id).ToList() };
+        return child with { McpCeiling = effective };
     }
 
     private static HashSet<string>? McpCeiling(SessionRecord rec)

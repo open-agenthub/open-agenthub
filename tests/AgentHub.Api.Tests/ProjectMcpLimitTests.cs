@@ -108,6 +108,22 @@ public class ProjectMcpLimitTests
     }
 
     [Fact]
+    public async Task AnAgentNamesOnlyServersItsOwnSessionHas()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        var (own, project, foreign) = (rig.McpServers.Add("owner", "own"), rig.McpServers.Add("owner", "project"), rig.McpServers.Add("owner", "foreign"));
+        var blocked = rig.McpServers.Add("owner", "blocked");
+        Select(rig, "source", project, blocked);
+        Select(rig, "target", foreign);
+        var service = rig.CreateService(policies: new Policy(["blocked"]));
+
+        Assert.Equal([own.Id, project.Id], (await service.LimitChildMcpAsync(Parent("source", own), Child("target", own, project))).McpServerIds);
+        foreach (var refused in new[] { foreign, blocked, new McpServerRecord { Id = "unknown", Owner = "owner", Name = "unknown" } })
+            Assert.Equal("mcp_server_not_allowed", (await Assert.ThrowsAsync<CredentialScopeException>(() =>
+                service.LimitChildMcpAsync(Parent("source", own), Child("target", own, refused)))).Code);
+    }
+
+    [Fact]
     public async Task OnlyTheOwnersMove_EndsTheLimit()
     {
         await using var rig = await ScheduleClusterRig.Start();
@@ -370,6 +386,22 @@ public class ProjectMcpLimitTests
         Assert.Equal(0, await rig.Service.RepairRoutineMcpAsync(default));
         Assert.False(rig.Service.RoutineMcpPending);
         Assert.Empty(Names(rig));
+    }
+
+    [Fact]
+    public async Task ARoutinesExpiredTokenForAnApiServer_IsRenewedByTheRegularCheck()
+    {
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var server = rig.McpServers.Add("owner", "tickets", kind: "api", configJson: """{"specType":"openapi","specUrl":"https://api.example.com/openapi.json"}""");
+        rig.Record.McpServerIdsJson = JsonSerializer.Serialize(new[] { server.Id });
+        await rig.Service.SyncMcpServerAsync(server.Id);
+        string Token() => JsonNode.Parse(rig.McpConfig!)!["mcpServers"]!["tickets"]!["headers"]![McpGatewayTokenService.HeaderName]!.GetValue<string>();
+        bool Valid() => rig.McpTokens.TryValidate(Token(), server.Id, out _);
+        rig.ReplaceInMcpConfig(Token(), rig.McpTokens.Issue("sid", server.Id, "owner", TimeSpan.FromHours(-1)));
+        Assert.False(Valid());
+
+        Assert.Equal(0, await rig.Service.RepairRoutineMcpAsync(default));
+        Assert.True(Valid());
     }
 
     [PostgreSqlFact]

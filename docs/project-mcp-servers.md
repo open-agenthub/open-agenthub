@@ -41,6 +41,10 @@ other project's servers, would make the choice of a project by an agent a choice
 holds when the session is resumed or copied within the project, and passes on to sessions it starts itself. Servers the
 sharing settings block for the parent are left out of the list, and out of what the child takes over from its parent.
 
+An agent that names library servers for the child can name only those its own session has; any other id is refused with
+`mcp_server_not_allowed`. Leaving it out instead would start a child that lacks a tool with nothing saying why. The
+owner's own requests in the web app and the API are not held to this.
+
 Only the owner ends the limit, by moving the session to another project. A project's servers that are left out this
 way are named behind ⚠.
 
@@ -74,7 +78,8 @@ servers too, and to routines of every owner.
 It does so under the lock of the session and reads the project inside it, so with two replicas the newer selection
 stays. If a routine cannot be written, the request answers 503 with `routine_mcp_pending` and can be repeated. The
 hub also keeps trying by itself: a deleted library entry cannot be deleted again to finish the work. Every 30 minutes it
-writes all routines that select a server, for access that ends without a change to an entry, such as a group somebody left.
+writes all routines that select a server, for access that ends without a change to an entry, such as a group somebody left. This also renews the access
+tokens of API servers, which are valid for 12 hours.
 
 An own server a routine cannot use is left out and named behind ⚠, where any other session refuses to start: nobody is
 there to read the refusal, and the stored configuration would stay as it was, with the server that was taken away.

@@ -98,6 +98,9 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public readonly FakeLibraryShareReader McpShares = new();
     public readonly InMemoryEphemeralApiMcpStore EphemeralMcps = new();
     public string? McpConfig => _secrets.TryGetValue("mcp-sid", out var secret) ? Encoding.UTF8.GetString((secret.Data ?? new Dictionary<string, byte[]>()).Values.Single()) : null;
+    internal readonly McpGatewayTokenService McpTokens = new(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
+    public void ReplaceInMcpConfig(string old, string replacement) { var data = _secrets["mcp-sid"].Data; var key = data.Keys.Single();
+        data[key] = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(data[key]).Replace(old, replacement)); }
     /// <summary>Writes of the MCP configuration are refused.</summary>
     public bool RefuseMcpWrites;
 
@@ -299,7 +302,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         }).Build();
         return new(config, database?.Sessions ?? store, projectStore ?? projects, RuntimeProofProxy.Make<IArtifactStore>((method, _) => method.Name == "get_IsConfigured" ? false : null), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
             new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []),
-            new AllowAllAgentsProvider(), new LibraryAccessService(McpServers, new InMemorySkillStore(), McpShares, new FakeEnterpriseLicense(true)), McpServers, EphemeralMcps, new McpGatewayTokenService(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider()),
+            new AllowAllAgentsProvider(), new LibraryAccessService(McpServers, new InMemorySkillStore(), McpShares, new FakeEnterpriseLicense(true)), McpServers, EphemeralMcps, McpTokens,
             log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster);
     }
 
