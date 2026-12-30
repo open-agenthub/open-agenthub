@@ -13,7 +13,8 @@ public sealed record SessionInterruption(
 {
     public const string Restarting = "restarting";
     public const string GaveUp = "gave_up";
-    /// <summary>Its owner is pausing or deleting it. Only seen by others when that ended before it was done.</summary>
+    /// <summary>Its owner is pausing or deleting it. Only seen by others when that ended before it was done;
+    /// <see cref="LastAttemptAt"/> is then when the recovery first saw it.</summary>
     public const string Pausing = "pausing", Deleting = "deleting";
 }
 

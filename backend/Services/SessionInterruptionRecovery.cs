@@ -188,8 +188,11 @@ public sealed class SessionInterruptionRecoveryService(
                 await sessions.SetFailureReasonAsync(id, decision.Reason, true, ct);
                 logger.LogInformation("Session {SessionId} ended on its own (out of memory); not restarted", id);
                 return true;
+            case RecoveryAction.WatchStop:
+                await interruptions.UpsertAsync(row! with { LastAttemptAt = Now }, ct);
+                return false;
             case RecoveryAction.ForgetStop:
-                // It ended before the pod was removed: the session simply runs on.
+                // It ended before it asked for the pod's removal: the session simply runs on.
                 await interruptions.DeleteAsync(id, ct);
                 return false;
             case RecoveryAction.FinishStop:

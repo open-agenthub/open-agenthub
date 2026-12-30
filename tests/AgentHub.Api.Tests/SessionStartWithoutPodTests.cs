@@ -264,6 +264,41 @@ public class SessionStartWithoutPodTests
         await Record.ExceptionAsync(() => stop);
     }
 
+    /// <summary>The API server carries out the removal only after a check has seen the pod alive.</summary>
+    [PostgreSqlTheory]
+    [InlineData(false), InlineData(true)]
+    public async Task ARemovalThatArrivesAfterTheFirstCheck_IsNotTakenForALoss(bool resumed)
+    {
+        await using var scene = await Scene.StartAsync("Running");
+        scene.Rig.LivePod = true;
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Rig.BeforePodDelete = async () => { arrived.TrySetResult(); await release.Task; };
+        using var caller = new CancellationTokenSource();
+        var stop = scene.Service.DeleteSessionAsync("owner", "sid", caller.Token);
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        caller.Cancel();
+        Assert.NotNull(await Record.ExceptionAsync(() => stop.WaitAsync(TimeSpan.FromSeconds(20))));
+        await scene.CheckAsync();
+        await scene.CheckAsync();
+        Assert.Equal("Running", (await scene.RowAsync()).Status);
+        release.SetResult();
+        for (var i = 0; i < 200 && scene.Rig.LivePod; i++) await Task.Delay(20);
+        Assert.False(scene.Rig.LivePod);
+        if (resumed)
+        {
+            // Its owner wants it back: a loss after that is one.
+            await scene.Service.ResumeSessionAsync("owner", "sid");
+            Assert.Null(await new PostgresSessionInterruptionStore(scene.Database.Configuration).GetAsync("sid"));
+            await scene.Database.Sessions.UpdateStatusAsync("sid", "Running");
+            await scene.CheckAsync();
+            Assert.Equal(["pod", "pod"], scene.Rig.Started);
+            return;
+        }
+        await scene.CheckAsync();
+        Assert.Empty(scene.Rig.Started);
+        Assert.Equal(("Failed", SessionInterruptionPolicy.DeletionPending), ((await scene.RowAsync()).Status, (await scene.RowAsync()).FailureReason));
+    }
+
     [PostgreSqlTheory]
     [InlineData(SessionInterruption.Pausing), InlineData(SessionInterruption.Deleting)]
     public async Task AStopThatEndedBeforeThePod_IsForgotten_AndALaterLossIsALoss(string state)
@@ -272,6 +307,10 @@ public class SessionStartWithoutPodTests
         var rows = new PostgresSessionInterruptionStore(scene.Database.Configuration);
         await rows.UpsertAsync(new("sid", state, 0, DateTime.UtcNow, null, null, null));
         scene.Rig.LivePod = true;
+        await scene.CheckAsync();
+        await scene.CheckAsync();
+        Assert.Equal(state, (await rows.GetAsync("sid"))?.State);
+        await scene.SqlAsync("UPDATE session_interruptions SET last_attempt_at = last_attempt_at - interval '6 minutes'");
         await scene.CheckAsync();
         Assert.Null(await rows.GetAsync("sid"));
         Assert.Equal("Running", (await scene.RowAsync()).Status);

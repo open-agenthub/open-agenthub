@@ -15,7 +15,7 @@ public enum PodCondition
     AgentFailure
 }
 
-public enum RecoveryAction { None, Recovered, Wait, Restart, GiveUp, AgentFailure, FinishStop, ForgetStop }
+public enum RecoveryAction { None, Recovered, Wait, Restart, GiveUp, AgentFailure, FinishStop, WatchStop, ForgetStop }
 
 public sealed record RecoveryDecision(RecoveryAction Action, string? Reason = null);
 
@@ -116,8 +116,14 @@ public static class SessionInterruptionPolicy
         if (record.ProviderSwitchPending) return new(RecoveryAction.None);
         // Read under the lock, so whoever was stopping it is gone.
         if (row?.State is SessionInterruption.Pausing or SessionInterruption.Deleting)
-            return pod != PodCondition.Healthy ? new(RecoveryAction.FinishStop)
-                : livePod?.Metadata?.DeletionTimestamp is null ? new(RecoveryAction.ForgetStop) : new(RecoveryAction.None);
+        {
+            if (pod != PodCondition.Healthy) return new(RecoveryAction.FinishStop);
+            if (livePod?.Metadata?.DeletionTimestamp is not null) return new(RecoveryAction.None);
+            // It may have asked for the pod's removal, and the API server carries that out later. Counted from the first
+            // pass that finds nobody at it, because a delete can take minutes before it gets to the pod.
+            return row.LastAttemptAt is not { } seen ? new(RecoveryAction.WatchStop)
+                : now - seen > Persistence.PostgresSessionStartMarker.Settled ? new(RecoveryAction.ForgetStop) : new(RecoveryAction.None);
+        }
         var restarting = row?.State == SessionInterruption.Restarting;
         // Without a recorded interruption only an agent that said Running and never said it ended counts.
         if (!restarting && record.Status != SessionStatus.Running) return new(RecoveryAction.None);

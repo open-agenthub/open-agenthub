@@ -102,7 +102,9 @@ which is what a platform loss looks like. Both therefore note what they are doin
 remove anything. A pass that finds such a note under the lock knows that nobody works on it any more:
 
 - The pod is gone: the session becomes `Paused`, or "deletion pending". It is not started.
-- The pod still runs: the pause or delete did not get that far. The note is removed and the session runs on.
+- The pod still runs: the session runs on. The note stays for five more minutes, because the API server may still
+  carry out a removal it was asked for. A pod that goes in that time was stopped by its owner. After that the note is
+  removed, and a later loss is a loss again. A resume removes it at once.
 
 A handover moves every session without a pod that says `Running` or `Pending` as `Paused`, whether or not the
 recovery has noticed the loss yet.
