@@ -35,7 +35,9 @@ async function move() {
       return
     }
     if (active.value) {
-      await api.pauseSession(props.session.id)
+      const id = props.session.id
+      const paused = await progress.saveBefore('Pause and move', version => version ? api.pauseSession(id, version) : api.pauseSession(id))
+      if (paused === null) return
       emit('changed')
     }
     await api.moveSessionProject(props.session.id, target.value || null)

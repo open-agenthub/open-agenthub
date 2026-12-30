@@ -148,8 +148,10 @@ async function restartSession() {
   if (!await progress.confirm(granted.value.sessionId, 'Restart')) return
   restartBusy.value = true
   try {
-    await api.pauseSession(granted.value.sessionId)
-    await api.resumeSession(granted.value.sessionId)
+    const id = granted.value.sessionId
+    const paused = await progress.saveBefore('Restart', version => version ? api.pauseSession(id, version) : api.pauseSession(id))
+    if (paused === null) return
+    await api.resumeSession(id)
     granted.value = { ...granted.value, restartRequired: false, restarted: true }
   } catch (e) {
     error.value = String(e.message || e)
