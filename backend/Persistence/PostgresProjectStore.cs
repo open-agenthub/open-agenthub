@@ -11,7 +11,25 @@ public interface IProjectStore
     Task<ProjectInfo?> GetAsync(string owner, string id, CancellationToken ct = default);
     Task<ProjectInfo> CreateAsync(string owner, CreateProjectRequest request, CancellationToken ct = default);
     Task<ProjectInfo?> UpdateAsync(string owner, string id, UpdateProjectRequest request, CancellationToken ct = default);
-    Task<bool> DeleteAsync(string owner, string id, CancellationToken ct = default);
+    /// <summary>Marks the project as being deleted. From then on no session can enter it. Returns the attempt, which
+    /// <see cref="DeleteAsync"/> has to name; a later one takes over. Null when there is no such project.</summary>
+    Task<string?> BeginDeleteAsync(string owner, string id, CancellationToken ct = default);
+    /// <summary>Takes the mark away again. False when there is no such project.</summary>
+    Task<bool> KeepAsync(string owner, string id, CancellationToken ct = default);
+    /// <summary>Deletes the project, unless it was kept or another attempt took over since; false then.</summary>
+    Task<bool> DeleteAsync(string owner, string id, string attempt, CancellationToken ct = default);
+}
+
+public static class ProjectSelection
+{
+    /// <summary>Refuses a selection made from an older one, and any for a project that is being deleted.</summary>
+    public static void EnsureCurrent(ProjectInfo stored, UpdateProjectRequest request)
+    {
+        if (stored.Deleting) throw new ProjectDeletingException();
+        if (request.SecretIds is not null && request.SecretsVersion is { } secrets && secrets != stored.SecretsVersion ||
+            request.McpServers is not null && request.McpVersion is { } mcp && mcp != stored.McpVersion)
+            throw new ProjectChangedException();
+    }
 }
 
 public sealed class PostgresProjectStore : IProjectStore
@@ -23,31 +41,31 @@ public sealed class PostgresProjectStore : IProjectStore
         _db = PostgresDataSources.Shared(cfg);
     }
 
-    public async Task InitializeAsync(CancellationToken ct = default)
-    {
-        const string ddl = """
-            CREATE TABLE IF NOT EXISTS projects (
-                id TEXT PRIMARY KEY,
-                owner TEXT NOT NULL,
-                name TEXT NOT NULL,
-                color TEXT,
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            );
-            CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner);
-            CREATE UNIQUE INDEX IF NOT EXISTS uq_projects_owner_name ON projects(owner, lower(name));
-            ALTER TABLE projects ADD COLUMN IF NOT EXISTS secret_ids TEXT;
-            ALTER TABLE projects ADD COLUMN IF NOT EXISTS mcp_servers TEXT;
-            """;
-        await SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), ddl, ct);
-    }
+    internal const string Ddl = """
+        CREATE TABLE IF NOT EXISTS projects (
+            id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            name TEXT NOT NULL,
+            color TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner);
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_projects_owner_name ON projects(owner, lower(name));
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS secret_ids TEXT;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS mcp_servers TEXT;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS deletion TEXT;
+        """;
+
+    public Task InitializeAsync(CancellationToken ct = default) =>
+        SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), Ddl, ct);
 
     public async Task<IReadOnlyList<ProjectInfo>> ListAsync(string owner, CancellationToken ct = default)
     {
         var projects = new List<ProjectInfo>();
         await using var cmd = _db.CreateCommand("""
-            SELECT id, name, color, sort_order, secret_ids, mcp_servers FROM projects
+            SELECT id, name, color, sort_order, secret_ids, mcp_servers, deletion FROM projects
             WHERE owner = @owner ORDER BY sort_order, name, id
             """);
         cmd.Parameters.AddWithValue("owner", owner);
@@ -59,7 +77,7 @@ public sealed class PostgresProjectStore : IProjectStore
     public async Task<ProjectInfo?> GetAsync(string owner, string id, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("""
-            SELECT id, name, color, sort_order, secret_ids, mcp_servers FROM projects WHERE owner = @owner AND id = @id
+            SELECT id, name, color, sort_order, secret_ids, mcp_servers, deletion FROM projects WHERE owner = @owner AND id = @id
             """);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("id", id);
@@ -78,7 +96,7 @@ public sealed class PostgresProjectStore : IProjectStore
             INSERT INTO projects (id, owner, name, color, sort_order, secret_ids, mcp_servers)
             VALUES (@id, @owner, @name, @color,
                 (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM projects WHERE owner = @owner), @secretIds, @mcpServers)
-            RETURNING id, name, color, sort_order, secret_ids, mcp_servers
+            RETURNING id, name, color, sort_order, secret_ids, mcp_servers, deletion
             """, connection, transaction);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
@@ -101,6 +119,19 @@ public sealed class PostgresProjectStore : IProjectStore
         await using var connection = await _db.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await RemovedAnswerSecrets.EnsurePresentAsync(transaction, request.SecretIds ?? [], ct);
+        if (request.SecretIds is not null || request.McpServers is not null)
+        {
+            // Compared under the row's lock: of two windows saving at once, the second has to find the first's change.
+            await using var read = new NpgsqlCommand("""
+                SELECT id, name, color, sort_order, secret_ids, mcp_servers, deletion FROM projects
+                WHERE owner = @owner AND id = @id FOR UPDATE
+                """, connection, transaction);
+            read.Parameters.AddWithValue("owner", owner);
+            read.Parameters.AddWithValue("id", id);
+            await using var stored = await read.ExecuteReaderAsync(ct);
+            if (!await stored.ReadAsync(ct)) return null;
+            ProjectSelection.EnsureCurrent(Map(stored), request);
+        }
         await using var cmd = new NpgsqlCommand("""
             UPDATE projects SET
                 name = COALESCE(@name, name),
@@ -110,7 +141,7 @@ public sealed class PostgresProjectStore : IProjectStore
                 mcp_servers = COALESCE(@mcpServers, mcp_servers),
                 updated_at = now()
             WHERE owner = @owner AND id = @id
-            RETURNING id, name, color, sort_order, secret_ids, mcp_servers
+            RETURNING id, name, color, sort_order, secret_ids, mcp_servers, deletion
             """, connection, transaction);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("id", id);
@@ -125,10 +156,35 @@ public sealed class PostgresProjectStore : IProjectStore
         return updated;
     }
 
-    public async Task<bool> DeleteAsync(string owner, string id, CancellationToken ct = default)
+    public async Task<string?> BeginDeleteAsync(string owner, string id, CancellationToken ct = default)
+    {
+        var attempt = Guid.NewGuid().ToString("n");
+        return await MarkAsync(owner, id, attempt, ct) ? attempt : null;
+    }
+
+    public Task<bool> KeepAsync(string owner, string id, CancellationToken ct = default) => MarkAsync(owner, id, null, ct);
+
+    private async Task<bool> MarkAsync(string owner, string id, string? attempt, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE projects SET deletion = @attempt, updated_at = now() WHERE owner = @owner AND id = @id");
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("attempt", NpgsqlTypes.NpgsqlDbType.Text, (object?)attempt ?? DBNull.Value);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    public async Task<bool> DeleteAsync(string owner, string id, string attempt, CancellationToken ct = default)
     {
         await using var connection = await _db.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
+        // First the project, as storing a session does: the other order could lock both against each other.
+        await using (var delete = new NpgsqlCommand("DELETE FROM projects WHERE owner = @owner AND id = @id AND deletion = @attempt", connection, transaction))
+        {
+            delete.Parameters.AddWithValue("owner", owner);
+            delete.Parameters.AddWithValue("id", id);
+            delete.Parameters.AddWithValue("attempt", attempt);
+            if (await delete.ExecuteNonQueryAsync(ct) == 0) return false;
+        }
         await using (var clear = new NpgsqlCommand("""
             UPDATE sessions SET project_id = NULL, updated_at = now()
             WHERE owner = @owner AND project_id = @id
@@ -138,13 +194,8 @@ public sealed class PostgresProjectStore : IProjectStore
             clear.Parameters.AddWithValue("id", id);
             await clear.ExecuteNonQueryAsync(ct);
         }
-
-        await using var delete = new NpgsqlCommand("DELETE FROM projects WHERE owner = @owner AND id = @id", connection, transaction);
-        delete.Parameters.AddWithValue("owner", owner);
-        delete.Parameters.AddWithValue("id", id);
-        var deleted = await delete.ExecuteNonQueryAsync(ct) == 1;
         await transaction.CommitAsync(ct);
-        return deleted;
+        return true;
     }
 
     private static ProjectInfo Map(NpgsqlDataReader reader) => new(
@@ -153,5 +204,6 @@ public sealed class PostgresProjectStore : IProjectStore
         reader.IsDBNull(2) ? null : reader.GetString(2),
         reader.GetInt32(3),
         Services.SessionSecretSelection.ParseProject(reader.IsDBNull(4) ? null : reader.GetString(4)),
-        reader.IsDBNull(5) ? [] : JsonSerializer.Deserialize<List<ProjectMcpServer>>(reader.GetString(5)) ?? []);
+        reader.IsDBNull(5) ? [] : JsonSerializer.Deserialize<List<ProjectMcpServer>>(reader.GetString(5)) ?? [],
+        !reader.IsDBNull(6));
 }

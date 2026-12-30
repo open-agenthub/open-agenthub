@@ -68,7 +68,8 @@ public sealed partial class KubernetesSessionService
             + $"\n\nReplacement request: {selection.RequestId:D}";
         if (framed.Length > HandoverPreviewBuilder.MaxCharacters) throw new ArgumentException("Handover including request marker exceeds 16000 characters.");
         var capacity = await TargetCapacityAsync(owner, target, framed, ct);
-        var digest = ReviewDigest(record, pod.Metadata.Uid, workspace?.ClaimUid ?? repositories!.ReviewHash, target, selection.RequestId, framed);
+        var digest = ReviewDigest(record, pod.Metadata.Uid, workspace?.ClaimUid ?? repositories!.ReviewHash, target, selection.RequestId, framed,
+            await ReviewedMcpAsync(record, ct));
         return new(framed, digest, target, capacity,
             "The session's approval mode, tool restrictions, MCP access, secret selection and network policy are preserved. Previous approvals are not transferred. Only the reviewed text enters fresh native context; visible history is not model context.", repositories);
     }
@@ -166,10 +167,17 @@ public sealed partial class KubernetesSessionService
         _runtimeUpdateLock is null ? throw new ProviderReplacementRefusedException("Session lifecycle lock is unavailable.")
             : await _runtimeUpdateLock.TryAcquireAsync(id, ct) ?? throw new ProviderReplacementRefusedException("Session maintenance is already in progress.");
 
-    private static string ReviewDigest(SessionRecord record, string podUid, string claimUid, ProviderSwitchTarget target, Guid request, string text) =>
+    /// <summary>The library servers the replacement would start with. The session's record names only its own, so a
+    /// project that gained or lost one after the review would otherwise go unnoticed.</summary>
+    private async Task<string> ReviewedMcpAsync(SessionRecord record, CancellationToken ct) =>
+        JsonSerializer.Serialize((await EffectiveLibraryServersAsync(record, ct)).OrderBy(s => s.Id, StringComparer.Ordinal)
+            .Select(s => new { s.Id, s.Name, s.Kind, s.ConfigJson, s.UpdatedAt }));
+
+    private static string ReviewDigest(SessionRecord record, string podUid, string claimUid, ProviderSwitchTarget target, Guid request, string text, string mcp) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
             { record.Id, record.ExecutionGeneration, record.AgentPolicyJson, record.AllowedToolsJson, record.AutoApprove,
                 record.McpConfigJson, record.McpServerIdsJson, record.SecretIdsJson, record.SecretGrantIdsJson, record.SecretCeilingJson,
+                record.McpCeilingJson, Mcp = mcp,
                 record.GitPatIdsJson, record.SystemPrompt, Pod = podUid, Claim = claimUid, Target = target, Request = request, Text = text }))));
 }
 

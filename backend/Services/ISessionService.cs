@@ -72,8 +72,14 @@ public interface ISessionService
         => Task.FromResult<IReadOnlyList<string>>([]);
     /// <summary>Writes the MCP configuration the next runs of these routines mount. A run in progress goes on.
     /// Throws <see cref="RoutineMcpPendingException"/> when one could not be written.</summary>
-    /// <param name="leaving">A project about to be deleted: its servers are left out already.</param>
-    Task SyncRoutineMcpAsync(string owner, IReadOnlyCollection<string> sessionIds, CancellationToken ct = default, string? leaving = null) => Task.CompletedTask;
+    Task SyncRoutineMcpAsync(string owner, IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>The same for every routine, whoever owns it, that has this library MCP server, after the entry was
+    /// changed, deleted or shared with fewer people.</summary>
+    Task SyncMcpServerAsync(string serverId, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>The request of a session another one starts, held to the MCP servers <paramref name="parent"/> has
+    /// (docs/project-mcp-servers.md, "Child sessions").</summary>
+    Task<CreateSessionRequest> LimitChildMcpAsync(Persistence.SessionRecord parent, CreateSessionRequest child, CancellationToken ct = default)
+        => Task.FromResult(child);
     /// <summary>Refuses a project selection under which the project, or one of its sessions, would
     /// receive two secrets landing in the same place (#253). <paramref name="projectId"/> is null
     /// for a project being created. Default no-op, for test doubles without secrets.</summary>

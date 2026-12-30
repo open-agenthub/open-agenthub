@@ -1255,7 +1255,7 @@ function interruptWorkspaceAgent() {
           <button type="button" class="menu-item" data-git-sign-in-button @click="gitSignIn.signIn(p)">Sign in to {{ p.displayName }} again</button>
           <small v-if="gitSignIn.error.value" class="problem-error" role="alert">{{ gitSignIn.error.value }}</small>
         </div>
-        <ProjectMcpNote v-if="projectMcpProblems.length" :problems="projectMcpProblems" />
+        <ProjectMcpNote v-if="projectMcpProblems.length" :problems="projectMcpProblems" :routine="session.mode === 'Scheduled'" />
         <div v-if="saveWarning" class="menu-info" data-save-warning>
           <strong>Conversation save</strong>
           {{ saveWarning }}

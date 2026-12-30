@@ -107,7 +107,7 @@ public sealed class SessionsController : ControllerBase
     {
         try
         {
-            var info = await _svc.UpdateSessionAsync(Owner, id, req, ct);
+            var info = await _svc.UpdateSessionAsync(Owner, id, req with { OwnerMoves = true }, ct);
             // Auto-approve only short-circuits *new* requests. Requests raised before the
             // switch was flipped would keep the agent waiting until they expire, so clear
             // them out here — whoever turned it on has already said yes to all of them.

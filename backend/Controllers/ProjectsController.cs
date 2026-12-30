@@ -93,24 +93,31 @@ public sealed class ProjectsController : ControllerBase
         }
         catch (ArgumentException e) { return BadRequest(e.Message); }
         catch (RoutineMcpPendingException e) { return RoutinesPending(e); }
+        catch (ProjectChangedException e) { return Conflict(new { code = "project_changed", error = e.Message }); }
+        catch (ProjectDeletingException e) { return Conflict(new { code = "project_deleting", error = e.Message }); }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
         {
             return Conflict("A project with this name already exists.");
         }
     }
 
+    /// <summary>
+    /// Three steps: the project is marked, so that nothing enters it any more; its routines give up its MCP servers,
+    /// because once it is deleted nothing says which routines were in it; then it goes. A step that fails leaves the
+    /// mark: deleting again starts over, <see cref="Keep"/> undoes it.
+    /// </summary>
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(string id, CancellationToken ct)
     {
-        // The routines give up the project's MCP servers before it goes: once it is deleted nothing says
-        // any more which routines were in it, so one that could not be written would keep them for good.
-        // The selection stays until then, so that a second attempt does all of this again.
-        if (_sessions is not null && await _store.GetAsync(Owner, id, ct) is { McpServers.Count: > 0 })
+        if (await _store.BeginDeleteAsync(Owner, id, ct) is not { } attempt) return NotFound();
+        if (_sessions is not null)
         {
-            try { await _sessions.SyncRoutineMcpAsync(Owner, await _sessions.ListProjectRoutinesAsync(Owner, id, ct), ct, leaving: id); }
+            try { await _sessions.SyncRoutineMcpAsync(Owner, await _sessions.ListProjectRoutinesAsync(Owner, id, ct), ct); }
             catch (RoutineMcpPendingException e) { return RoutinesPending(e); }
         }
-        if (!await _store.DeleteAsync(Owner, id, ct)) return NotFound();
+        if (!await _store.DeleteAsync(Owner, id, attempt, ct))
+            return await _store.GetAsync(Owner, id, ct) is null ? NoContent()
+                : Conflict(new { code = "project_kept", error = "The project was kept or deleted again in another window. Nothing was deleted here." });
         // Its sessions are now outside any project, where following the project means nothing.
         try
         {
@@ -121,6 +128,19 @@ public sealed class ProjectsController : ControllerBase
         return NoContent();
     }
 
+    /// <summary>Undoes a deletion that did not finish. Its routines get the project's MCP servers back.</summary>
+    [HttpPost("{id}/keep")]
+    public async Task<ActionResult<ProjectInfo>> Keep(string id, CancellationToken ct)
+    {
+        if (!await _store.KeepAsync(Owner, id, ct) || await _store.GetAsync(Owner, id, ct) is not { } project) return NotFound();
+        if (_sessions is not null)
+        {
+            try { await _sessions.SyncRoutineMcpAsync(Owner, await _sessions.ListProjectRoutinesAsync(Owner, id, ct), ct); }
+            catch (RoutineMcpPendingException e) { return RoutinesPending(e); }
+        }
+        return Ok(await WithMcpProblemsAsync(project, ct));
+    }
+
     // The project change is stored; a narrowed selection must not look finished while a session's
     // copy may still hold a value it no longer allows (#303). Saving the project again retries.
     private ObjectResult CopiesPending(SessionSecretCopiesPendingException e) =>
@@ -128,7 +148,7 @@ public sealed class ProjectsController : ControllerBase
 
     // The same for the MCP servers of routines: the next run would still have a server the owner took away.
     private ObjectResult RoutinesPending(RoutineMcpPendingException e) =>
-        StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = "routine_mcp_pending", error = e.Message, sessions = e.Sessions });
+        StatusCode(StatusCodes.Status503ServiceUnavailable, e.Body);
 
     private async Task<IReadOnlyList<ProjectMcpServer>?> SelectMcpServersAsync(List<string>? requested, string? projectId, CancellationToken ct)
     {

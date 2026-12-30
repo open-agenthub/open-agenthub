@@ -270,6 +270,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         {
             "GetAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Owner && args[1] as string == Record.Id ? Copy(Record) : null),
             "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>(_ready && !RecordDeleted ? [Copy(Record)] : []),
+            "ListRoutinesUsingMcpServerAsync" or "ListRoutinesWithMcpServersAsync" =>
+                Task.FromResult<IReadOnlyList<(string, string)>>([(Record.Owner, Record.Id)]),
             "DeleteAsync" => Task.FromResult(RecordDeleted = true),
             "TryUpdateSecretGrantsAsync" => args![4] is SecretAnswerClaim claim && ClaimHeld?.Invoke(claim) == false
                 ? Task.FromException<bool>(new SecretAnswerClaimLostException())

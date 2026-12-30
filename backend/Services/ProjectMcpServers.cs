@@ -37,7 +37,7 @@ public sealed partial class KubernetesSessionService
     public async Task<IReadOnlyList<ProjectInfo>> WithMcpProblemsAsync(string owner, IReadOnlyList<ProjectInfo> projects,
         CancellationToken ct = default)
     {
-        var state = await ProjectMcpStateAsync(owner, projects.SelectMany(p => p.McpServers ?? []), ct);
+        var state = await ProjectMcpStateAsync(owner, McpIdsOf([], projects), ct);
         return state.Count == 0 ? projects : projects.Select(p => p with {
             McpServers = (p.McpServers ?? []).Select(s => s with { Problem = state[s.Id].Problem }).ToList() }).ToList();
     }
@@ -48,9 +48,9 @@ public sealed partial class KubernetesSessionService
     /// server that somebody else may have deleted.
     /// </summary>
     private async Task<IReadOnlyDictionary<string, (McpServerRecord? Server, string? Problem)>> ProjectMcpStateAsync(
-        string owner, IEnumerable<ProjectMcpServer> selected, CancellationToken ct)
+        string owner, IEnumerable<string> selected, CancellationToken ct)
     {
-        var ids = selected.Select(s => s.Id).Distinct(StringComparer.Ordinal).ToList();
+        var ids = selected.Distinct(StringComparer.Ordinal).ToList();
         var state = new Dictionary<string, (McpServerRecord?, string?)>(StringComparer.Ordinal);
         if (ids.Count == 0) return state;
         var usable = (await _library.ResolveMcpServersAsync(owner, ids, strict: false, ct)).ToDictionary(s => s.Id, StringComparer.Ordinal);
@@ -81,9 +81,12 @@ public sealed partial class KubernetesSessionService
         IReadOnlyList<McpServerRecord> own, IEnumerable<EphemeralApiMcpEntry> ephemeral, CancellationToken ct)
     {
         if (rec.ProjectId is null) return own;
-        var selected = (await _projects.GetAsync(owner, rec.ProjectId, ct))?.McpServers ?? [];
+        // One being deleted gives nothing any more, whoever asks: a session that starts now would keep it for good.
+        if (await _projects.GetAsync(owner, rec.ProjectId, ct) is not { Deleting: false } project) return own;
+        var ceiling = McpCeiling(rec);
+        var selected = (project.McpServers ?? []).Where(s => ceiling?.Contains(s.Id) != false).ToList();
         if (selected.Count == 0) return own;
-        var state = await ProjectMcpStateAsync(owner, selected, ct);
+        var state = await ProjectMcpStateAsync(owner, selected.Select(s => s.Id), ct);
         var names = own.Select(s => s.Name).Concat(ephemeral.Select(e => e.Name)).ToHashSet(StringComparer.Ordinal);
         var result = own.ToList();
         foreach (var server in selected)
@@ -97,27 +100,103 @@ public sealed partial class KubernetesSessionService
         return result;
     }
 
-    private static IReadOnlyList<ProjectMcpProblem> ProjectMcpProblems(SessionRecord rec, IReadOnlyList<ProjectMcpServer> selected,
+    /// <summary>What a session may start another one with: the library servers it has itself, its own and its project's,
+    /// without those its sharing settings block.</summary>
+    private async Task<IReadOnlyList<McpServerRecord>> EffectiveLibraryServersAsync(SessionRecord rec, CancellationToken ct)
+    {
+        var own = (await _library.ResolveMcpServersAsync(rec.Owner, ParseMcpServerIds(rec), strict: false, ct)).Where(s => !s.NeedsReentry).ToList();
+        var servers = await WithProjectMcpServersAsync(rec.Owner, rec, own, await _ephemeralApiMcps.ListBySessionAsync(rec.Id, ct), ct);
+        var blocked = await BlockedMcpServersAsync(rec.Id, ct);
+        return servers.Where(s => !blocked.Contains(s.Name)).ToList();
+    }
+
+    private async Task<IReadOnlyList<string>> BlockedMcpServersAsync(string sessionId, CancellationToken ct) =>
+        (_mcpPolicies is null ? null : await _mcpPolicies.GetMcpPolicyAsync(sessionId, ct))?.BlockedServers ?? [];
+
+    public async Task<CreateSessionRequest> LimitChildMcpAsync(SessionRecord parent, CreateSessionRequest child, CancellationToken ct = default)
+    {
+        var blocked = await BlockedMcpServersAsync(parent.Id, ct);
+        if (blocked.Count > 0)
+        {
+            var named = await _library.ResolveMcpServersAsync(parent.Owner, child.McpServerIds ?? [], strict: false, ct);
+            var refused = named.Where(s => blocked.Contains(s.Name)).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+            child = child with { McpServerIds = child.McpServerIds?.Where(id => !refused.Contains(id)).ToList(),
+                McpConfigJson = McpConfigAssembler.Merge(child.McpConfigJson, [], blockedServers: blocked) };
+        }
+        // In the parent's own project the child follows the project like the parent, as long as nothing limits that one.
+        if (child.ProjectId == parent.ProjectId && parent.McpCeilingJson is null && blocked.Count == 0) return child;
+        return child with { McpCeiling = (await EffectiveLibraryServersAsync(parent, ct)).Select(s => s.Id).ToList() };
+    }
+
+    private static HashSet<string>? McpCeiling(SessionRecord rec)
+    {
+        if (rec.McpCeilingJson is null) return null;
+        try { return (JsonSerializer.Deserialize<List<string>>(rec.McpCeilingJson) ?? []).ToHashSet(StringComparer.Ordinal); }
+        catch (JsonException) { return []; } // A limit that cannot be read must not become none.
+    }
+
+    private static IReadOnlyList<ProjectMcpProblem> ProjectMcpProblems(SessionRecord rec, ProjectInfo? project,
         IReadOnlyDictionary<string, (McpServerRecord? Server, string? Problem)> state, V1PodSpec? scheduled)
     {
-        if (selected.Count == 0) return [];
+        var problems = new List<ProjectMcpProblem>();
+        // Any other session refuses to start without a server it selected itself. A routine's runs start on their own.
+        if (rec.Mode == SessionMode.Scheduled)
+            problems.AddRange(ParseMcpServerIds(rec).Select(id => state.GetValueOrDefault(id).Problem).OfType<string>()
+                .Select(problem => new ProjectMcpProblem("", problem, Own: true)));
+        if (project is null or { Deleting: true }) return problems;
+        var ceiling = McpCeiling(rec);
         var withoutPlace = rec.Mode == SessionMode.Scheduled && scheduled is not null && !MountsMcp(scheduled);
-        return selected.Select(s => state[s.Id] is var found && found.Problem is { } problem ? new ProjectMcpProblem(s.Name, problem)
-            : withoutPlace ? new ProjectMcpProblem(s.Name, ProjectMcpProblem.Schedule) : null).OfType<ProjectMcpProblem>().ToList();
+        problems.AddRange((project.McpServers ?? []).Select(s => ceiling?.Contains(s.Id) == false ? new ProjectMcpProblem(s.Name, ProjectMcpProblem.Limited)
+            : state[s.Id].Problem is { } problem ? new ProjectMcpProblem(s.Name, problem)
+            : withoutPlace ? new ProjectMcpProblem(s.Name, ProjectMcpProblem.Schedule) : null).OfType<ProjectMcpProblem>());
+        return problems;
     }
+
+    /// <summary>The servers a list of sessions is checked against: their projects' and what the routines selected.</summary>
+    private static IEnumerable<string> McpIdsOf(IEnumerable<SessionRecord> records, IEnumerable<ProjectInfo> projects) =>
+        projects.SelectMany(p => p.McpServers ?? []).Select(s => s.Id)
+            .Concat(records.Where(r => r.Mode == SessionMode.Scheduled).SelectMany(ParseMcpServerIds));
 
     private static bool MountsMcp(V1PodSpec spec) => spec.Volumes?.Any(v => v.Name == "mcp") == true;
 
     public async Task<IReadOnlyList<string>> ListProjectRoutinesAsync(string owner, string projectId, CancellationToken ct = default) =>
         (await _store.ListAsync(owner, ct)).Where(s => s.Mode == SessionMode.Scheduled && s.ProjectId == projectId).Select(s => s.Id).ToList();
 
-    public async Task SyncRoutineMcpAsync(string owner, IReadOnlyCollection<string> sessionIds, CancellationToken ct = default,
-        string? leaving = null)
+    public async Task SyncRoutineMcpAsync(string owner, IReadOnlyCollection<string> sessionIds, CancellationToken ct = default)
+    {
+        if (await WriteRoutinesMcpAsync(sessionIds.Select(id => (owner, id)), ct) is not (> 0 and var pending)) return;
+        _routineMcpPending = true;
+        throw new RoutineMcpPendingException(pending);
+    }
+
+    public async Task SyncMcpServerAsync(string serverId, CancellationToken ct = default)
+    {
+        if (await WriteRoutinesMcpAsync(await _store.ListRoutinesUsingMcpServerAsync(serverId, ct), ct) is not (> 0 and var pending)) return;
+        _routineMcpPending = true;
+        throw new RoutineMcpPendingException(pending, library: true);
+    }
+
+    // Set when a change did not reach every routine: nobody can repeat the deletion of an entry that is gone.
+    private volatile bool _routineMcpPending;
+    public bool RoutineMcpPending => _routineMcpPending;
+
+    /// <summary>Writes the configuration of every routine that selects a server. Besides what
+    /// <see cref="SyncMcpServerAsync"/> could not write this covers access that ends without a change to the library:
+    /// a group somebody left, a licence that ran out, an account that was removed.</summary>
+    public async Task<int> RepairRoutineMcpAsync(CancellationToken ct)
+    {
+        _routineMcpPending = false;
+        var pending = await WriteRoutinesMcpAsync(await _store.ListRoutinesWithMcpServersAsync(ct), ct);
+        if (pending > 0) _routineMcpPending = true;
+        return pending;
+    }
+
+    private async Task<int> WriteRoutinesMcpAsync(IEnumerable<(string Owner, string Id)> routines, CancellationToken ct)
     {
         var pending = 0;
-        foreach (var id in sessionIds)
+        foreach (var (owner, id) in routines)
         {
-            try { if (!await SyncRoutineMcpAsync(owner, id, leaving, ct)) pending++; }
+            try { if (!await WriteRoutineMcpAsync(owner, id, ct)) pending++; }
             // One routine that cannot be written must not keep the others from it.
             catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
             {
@@ -125,10 +204,10 @@ public sealed partial class KubernetesSessionService
                 _log.LogWarning("Could not write the MCP servers of routine {Id} ({Failure})", id, FailureKind(e));
             }
         }
-        if (pending > 0) throw new RoutineMcpPendingException(pending);
+        return pending;
     }
 
-    private async Task<bool> SyncRoutineMcpAsync(string owner, string id, string? leaving, CancellationToken ct)
+    private async Task<bool> WriteRoutineMcpAsync(string owner, string id, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -137,7 +216,6 @@ public sealed partial class KubernetesSessionService
             if (_runtimeUpdateLock is null || held is not null)
             {
                 if (await _store.GetAsync(owner, id, ct) is not { } rec) return true;
-                if (leaving is not null && rec.ProjectId == leaving) rec.ProjectId = null; // Read for this only, not stored.
                 try
                 {
                     var cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{id}", _opts.Namespace, cancellationToken: ct);

@@ -6,11 +6,12 @@
 // secret away from its running sessions as well. Since #329 it is the same segmented control as a
 // session's, with the two levels a project has: a selection is all or nothing per secret, and what
 // a project selects already passes to child sessions in it, so there is no "this session" level.
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api.js'
 import { deliveryLabel, hasNamesake, secretConflicts } from '../lib/secrets.js'
 import { mcpBadgeLabel } from '../lib/agent.js'
-import { mcpProblemLabel } from '../lib/project-mcp.js'
+import { focusableIn, trapKeydown } from '../lib/focus-trap.js'
+import { MCP_CUT_OFF, mcpProblemLabel } from '../lib/project-mcp.js'
 import SecretConflictNote from './SecretConflictNote.vue'
 import SecretLevels from './SecretLevels.vue'
 
@@ -23,58 +24,123 @@ const props = defineProps({ project: { type: Object, required: true } })
 const emit = defineEmits(['close', 'saved'])
 
 const secrets = ref([])
-const selected = ref([...(props.project.secretIds || [])])
+const library = ref([])
 const loaded = ref(false)
 const busy = ref(false)
 const error = ref('')
+
+// The stored state this dialog works from, and apart from it what the person changed. Sending the whole selection
+// put back what another window had withdrawn since; a change is kept as "this one on" or "this one off" instead,
+// so it can be laid over a newer state too.
+const base = ref(props.project)
+const secretChoices = ref({})
+const serverChoices = ref({})
+const secretIds = project => project.secretIds || []
+const serverIds = project => (project.mcpServers || []).map(s => s.id)
+const apply = (stored, choices) => [...stored.filter(id => choices[id] !== false),
+  ...Object.keys(choices).filter(id => choices[id] && !stored.includes(id))]
+const selected = computed(() => apply(secretIds(base.value), secretChoices.value))
+const chosenServers = computed(() => apply(serverIds(base.value), serverChoices.value))
+/** Without the choices the stored state already has. */
+const open = (stored, choices) => Object.fromEntries(Object.entries(choices).filter(([id, on]) => on !== stored.includes(id)))
+function choose(id, level) { secretChoices.value = open(secretIds(base.value), { ...secretChoices.value, [id]: level === 'project' }) }
+function chooseServer(id, on) { serverChoices.value = open(serverIds(base.value), { ...serverChoices.value, [id]: on }) }
+// Stored, but not everywhere yet: the next save repeats that part although nothing in it is left to change.
+const unfinished = ref({ secrets: false, servers: false })
+const secretsTouched = computed(() => unfinished.value.secrets || Object.keys(secretChoices.value).length > 0)
+const serversTouched = computed(() => unfinished.value.servers || Object.keys(serverChoices.value).length > 0)
+const withdrawing = computed(() => Object.values(serverChoices.value).includes(false))
+// Rows another window changed while this one was open.
+const changedElsewhere = ref(new Set())
+const notice = ref('')
+
 // A project selecting two secrets that land in the same place would hand both to every session in
 // it; the hub refuses that, and the dialog says so before Save (#253).
 const ticked = computed(() => secrets.value.filter(s => selected.value.includes(s.id)))
 const clash = computed(() => secretConflicts(ticked.value).length > 0)
 
-const library = ref([])
-const chosenServers = ref((props.project.mcpServers || []).map(s => s.id))
-const serversChanged = ref(false)
 // A server that is selected but no longer in the library still has its row, or nobody could take it out.
 const servers = computed(() => {
-  const selectedBefore = new Map((props.project.mcpServers || []).map(s => [s.id, s]))
-  return [...library.value.map(s => ({ ...s, problem: selectedBefore.get(s.id)?.problem })),
-    ...[...selectedBefore.values()].filter(s => !library.value.some(known => known.id === s.id))]
+  const stored = new Map([...(props.project.mcpServers || []), ...(base.value.mcpServers || [])].map(s => [s.id, s]))
+  return [...library.value.map(s => ({ ...s, problem: stored.get(s.id)?.problem })),
+    ...[...stored.values()].filter(s => !library.value.some(known => known.id === s.id)).map(s => ({ ...s, withdrawn: true }))]
 })
 
+const modal = ref(null)
+const saveButton = ref(null)
+const opener = document.activeElement
+// On the document: while saving, the focused button is disabled and the focus falls back to the page behind.
+const onKeydown = event => trapKeydown(event, modal.value, () => emit('close'))
+
 onMounted(async () => {
+  document.addEventListener('keydown', onKeydown)
+  modal.value.focus()
   const [stored, saved] = await Promise.allSettled([api.listSecrets(), api.mcpServers()])
   if (stored.status === 'fulfilled') { secrets.value = stored.value || []; loaded.value = true }
   if (saved.status === 'fulfilled') library.value = saved.value || []
   const failed = [stored, saved].find(result => result.status === 'rejected')
   if (failed) error.value = String(failed.reason?.message || failed.reason)
 })
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKeydown)
+  // Opened from a ⋯ menu that has closed since: its button is where the person was.
+  const menu = document.querySelector(`[data-project-menu="${CSS.escape(props.project.id)}"]`)
+  const usable = opener?.isConnected && opener !== document.body && (opener.checkVisibility?.({ visibilityProperty: true }) ?? true)
+  ;(usable ? opener : focusableIn(menu)[0])?.focus()
+})
 
-function choose(id, level) {
-  selected.value = level === 'project' ? [...selected.value, id] : selected.value.filter(item => item !== id)
+/** Takes over the stored state and lays the person's own changes over it. False when the project is gone. */
+async function reload() {
+  const now = (await api.listProjects()).find(p => p.id === props.project.id)
+  if (!now) return false
+  const before = new Set([...secretIds(base.value), ...serverIds(base.value)])
+  const after = new Set([...secretIds(now), ...serverIds(now)])
+  changedElsewhere.value = new Set([...before, ...after].filter(id => before.has(id) !== after.has(id)))
+  base.value = now
+  secretChoices.value = open(secretIds(now), secretChoices.value)
+  serverChoices.value = open(serverIds(now), serverChoices.value)
+  return true
 }
 
 async function save() {
+  if (!secretsTouched.value && !serversTouched.value) { emit('close'); return }
   busy.value = true
   error.value = ''
+  notice.value = ''
+  const changes = {}
+  // Only ids that are still stored: one removed since the project was loaded would be a 400.
+  if (secretsTouched.value) Object.assign(changes, { secretIds: secrets.value.map(s => s.id).filter(id => selected.value.includes(id)),
+    secretsVersion: base.value.secretsVersion })
+  if (serversTouched.value) Object.assign(changes, { mcpServerIds: chosenServers.value, mcpVersion: base.value.mcpVersion })
   try {
-    // Only ids that are still stored: one removed since the project was loaded would be a 400.
-    const ids = secrets.value.map(s => s.id).filter(id => selected.value.includes(id))
-    const changes = { secretIds: ids }
-    // Left out when nobody touched it: another window may have changed it since this one was opened.
-    if (serversChanged.value) changes.mcpServerIds = chosenServers.value
     emit('saved', await api.updateProject(props.project.id, changes))
   } catch (e) {
     error.value = String(e.message || e)
+    try { await recover(e, changes) } catch { /* The first failure is the one to show. */ }
   } finally {
     busy.value = false
+    await nextTick()
+    if (document.activeElement === document.body) saveButton.value?.focus()
+  }
+}
+
+async function recover(e, changes) {
+  if (e.code === 'project_changed') {
+    if (!await reload()) { error.value = 'This project was deleted in another window.'; return }
+    error.value = ''
+    notice.value = 'Nothing was saved: this project was changed in another window. The current selection is shown now, with your own changes on top. Check it and save again.'
+  } else if (e.code === 'routine_mcp_pending' || e.code === 'secret_copies_pending') {
+    // The selection itself is stored, so its version moved on.
+    await reload()
+    changedElsewhere.value = new Set()
+    unfinished.value = { secrets: 'secretIds' in changes, servers: 'mcpServerIds' in changes }
   }
 }
 </script>
 
 <template>
   <div class="overlay" data-project-secrets @click.self="$emit('close')">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="project-settings-title">
+    <div ref="modal" class="modal" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="project-settings-title">
       <h3 id="project-settings-title">Settings of “{{ project.name }}”</h3>
       <h4>Secrets</h4>
       <p class="note">Sessions in this project, and the child sessions they start in it, receive what is
@@ -83,7 +149,8 @@ async function save() {
       <p v-if="loaded && !secrets.length && !error" class="note" data-project-secrets-empty>No secrets stored yet —
         add them under Settings → Secrets.</p>
       <div v-for="secret in secrets" :key="secret.id" class="secret-row">
-        <span :id="`project-secret-${secret.id}`" class="name"><code>{{ secret.name }}</code> <small v-if="hasNamesake(secrets, secret)" class="dim" :data-secret-id="secret.id">{{ secret.id }}</small> <span class="kind">{{ deliveryLabel(secret.delivery) }}</span><span v-if="secret.description" class="dim desc">{{ secret.description }}</span></span>
+        <span :id="`project-secret-${secret.id}`" class="name"><code>{{ secret.name }}</code> <small v-if="hasNamesake(secrets, secret)" class="dim" :data-secret-id="secret.id">{{ secret.id }}</small> <span class="kind">{{ deliveryLabel(secret.delivery) }}</span><span v-if="secret.description" class="dim desc">{{ secret.description }}</span>
+          <span v-if="changedElsewhere.has(secret.id)" class="elsewhere" data-changed-elsewhere>Changed in another window</span></span>
         <SecretLevels :levels="LEVELS" :model-value="selected.includes(secret.id) ? 'project' : 'none'"
           :labelledby="`project-secret-${secret.id}`" :data-project-secret="secret.id" @update:model-value="choose(secret.id, $event)" />
       </div>
@@ -94,14 +161,17 @@ async function save() {
       <p v-if="loaded && !servers.length && !error" class="note" data-project-mcp-empty>No MCP servers saved yet —
         add them under Settings → MCP servers.</p>
       <label v-for="server in servers" :key="server.id" class="server">
-        <input v-model="chosenServers" type="checkbox" :value="server.id" :data-project-mcp="server.id" @change="serversChanged = true" />
-        <span>{{ server.name }} <span v-if="server.kind" class="kind">{{ mcpBadgeLabel(server) }}</span>
-          <span v-if="server.problem" class="problem" :data-project-mcp-problem="server.problem">⚠ Not added to sessions: {{ mcpProblemLabel(server.problem) }}</span></span>
+        <input type="checkbox" :checked="chosenServers.includes(server.id)" :data-project-mcp="server.id" @change="chooseServer(server.id, $event.target.checked)" />
+        <span>{{ server.name }} <small v-if="server.withdrawn" class="dim" data-last-known-name>last known name</small> <span v-if="server.kind" class="kind">{{ mcpBadgeLabel(server) }}</span>
+          <span v-if="server.problem" class="problem" :data-project-mcp-problem="server.problem">⚠ Not added to sessions: {{ mcpProblemLabel(server.problem) }}</span>
+          <span v-if="changedElsewhere.has(server.id)" class="elsewhere" data-changed-elsewhere>Changed in another window</span></span>
       </label>
-      <p class="note applies" data-project-mcp-applies>Applies to sessions of this project at their next start. Running sessions keep their servers.</p>
-      <p v-if="error" class="err" data-project-secrets-error>{{ error }}</p>
+      <p class="note applies" data-project-mcp-applies>Applies to sessions of this project at their next start.
+        <template v-if="!withdrawing">Running sessions keep their servers.</template><span v-else data-project-mcp-cut-off>{{ MCP_CUT_OFF }}</span></p>
+      <p v-if="notice" class="notice" role="status" data-project-changed>{{ notice }}</p>
+      <p v-if="error" class="err" role="alert" data-project-secrets-error>{{ error }}</p>
       <div class="row">
-        <button class="primary" data-project-secrets-save :disabled="busy || !loaded || clash" @click="save">{{ busy ? 'Saving…' : 'Save' }}</button>
+        <button ref="saveButton" class="primary" data-project-secrets-save :disabled="busy || !loaded || clash" @click="save">{{ busy ? 'Saving…' : 'Save' }}</button>
         <button @click="$emit('close')">Cancel</button>
       </div>
     </div>
@@ -117,7 +187,10 @@ h4 { margin: 18px 0 4px; color: var(--strong); font: 600 15px/1.4 var(--ui); }
 .server input { flex: none; width: auto; }
 .problem { display: block; color: var(--warn-text, var(--text)); font-size: 12px; }
 .applies { margin-top: 8px; }
-@media (pointer: coarse), (max-width: 760px) { .server { min-height: 44px; } }
+.elsewhere { display: block; color: var(--warn-text, var(--text)); font-size: 12px; font-weight: 400; }
+.notice { margin: 0 0 14px; padding: 8px 10px; border: 1px solid var(--border-2); border-radius: var(--radius); color: var(--text); font-size: 13px; line-height: 1.5; }
+.modal:focus { outline: none; }
+@media (hover: none), (pointer: coarse), (max-width: 760px) { .server, .row button { min-height: 44px; } }
 .note { margin: 0 0 14px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
 .secret-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 8px 0; font-size: 13px; color: var(--text); }
 .name { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }

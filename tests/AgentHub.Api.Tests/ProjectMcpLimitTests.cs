@@ -1,0 +1,425 @@
+using System.Reflection;
+using System.Security.Claims;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using AgentHub.Api.Controllers;
+using AgentHub.Api.Ee.Library;
+using AgentHub.Api.Ee.Sharing;
+using AgentHub.Api.Library;
+using AgentHub.Api.Models;
+using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Xunit;
+
+namespace AgentHub.Api.Tests;
+
+/// <summary>Which of a project's MCP servers a session gets when another session started it, when the project is being
+/// deleted, and when the library entry changes (docs/project-mcp-servers.md).</summary>
+public class ProjectMcpLimitTests
+{
+    private static string Url(string host) => $$"""{"type":"http","url":"https://{{host}}.example.com/mcp"}""";
+
+    private static void Select(ScheduleClusterRig rig, string project, params McpServerRecord[] servers) =>
+        rig.SetProject(rig.Project(project) with { McpServers = servers.Select(s => new ProjectMcpServer(s.Id, s.Name)).ToList() });
+
+    private static string[] Names(ScheduleClusterRig rig) =>
+        JsonNode.Parse(rig.McpConfig!)!["mcpServers"]!.AsObject().Select(s => s.Key).Order().ToArray();
+
+    private static SessionRecord Parent(string? project, params McpServerRecord[] own) => new()
+    {
+        Id = "parent", Owner = "owner", CallbackToken = "p", ProjectId = project,
+        McpServerIdsJson = own.Length == 0 ? null : JsonSerializer.Serialize(own.Select(s => s.Id))
+    };
+
+    private static CreateSessionRequest Child(string? project, params McpServerRecord[] own) =>
+        new() { Title = "child", ProjectId = project, McpServerIds = own.Select(s => s.Id).ToList() };
+
+    // ------------------------------------------------------------------ Child sessions
+
+    [Fact]
+    public async Task AChildInAnotherProject_GetsOnlyWhatItsParentHas()
+    {
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var (common, own, foreign) = (rig.McpServers.Add("owner", "common"), rig.McpServers.Add("owner", "own"), rig.McpServers.Add("owner", "foreign"));
+        Select(rig, "source", common);
+        Select(rig, "target", common, own, foreign);
+
+        var child = await rig.Service.LimitChildMcpAsync(Parent("source", own), Child("target"));
+
+        Assert.Equal(new[] { common.Id, own.Id }.Order(), child.McpCeiling!.Order());
+        (rig.Record.ProjectId, rig.Record.McpCeilingJson) = ("target", JsonSerializer.Serialize(child.McpCeiling));
+        await rig.Service.SyncRoutineMcpAsync("owner", ["sid"]);
+        Assert.Equal(["common", "own"], Names(rig));
+        Assert.Equal([new ProjectMcpProblem("foreign", "limited")], (await rig.Service.GetSessionAsync("owner", "sid"))!.ProjectMcpProblems);
+
+        // One added to the project later does not come in either.
+        Select(rig, "target", common, own, foreign, rig.McpServers.Add("owner", "later"));
+        await rig.Service.SyncRoutineMcpAsync("owner", ["sid"]);
+        Assert.Equal(["common", "own"], Names(rig));
+    }
+
+    [Fact]
+    public async Task AChildInTheSameProject_FollowsItLikeItsParent()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        Select(rig, "source", rig.McpServers.Add("owner", "docs"));
+        Assert.Null((await rig.Service.LimitChildMcpAsync(Parent("source"), Child("source"))).McpCeiling);
+        Assert.Null((await rig.Service.LimitChildMcpAsync(Parent(null), Child(null))).McpCeiling);
+    }
+
+    [Fact]
+    public async Task AParentOutsideAnyProject_HandsOnNoneOfAProject()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        Select(rig, "target", rig.McpServers.Add("owner", "docs"));
+        Assert.Empty((await rig.Service.LimitChildMcpAsync(Parent(null), Child("target"))).McpCeiling!);
+    }
+
+    [Fact]
+    public async Task TheLimit_PassesToGrandchildren_AndToAnUnreadableOneCountsAsNothing()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        var (allowed, foreign) = (rig.McpServers.Add("owner", "allowed"), rig.McpServers.Add("owner", "foreign"));
+        Select(rig, "source", allowed, foreign);
+        var child = Parent("source");
+        child.McpCeilingJson = JsonSerializer.Serialize(new[] { allowed.Id });
+
+        Assert.Equal([allowed.Id], (await rig.Service.LimitChildMcpAsync(child, Child("source"))).McpCeiling);
+        child.McpCeilingJson = "broken";
+        Assert.Empty((await rig.Service.LimitChildMcpAsync(child, Child("source"))).McpCeiling!);
+    }
+
+    [Fact]
+    public async Task AServerBlockedForTheParent_DoesNotComeBackThroughAChild()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        var (blockedOwn, fine) = (rig.McpServers.Add("owner", "own-blocked"), rig.McpServers.Add("owner", "fine"));
+        Select(rig, "source", rig.McpServers.Add("owner", "blocked"), fine);
+        var service = rig.CreateService(policies: new Policy(["blocked", "own-blocked", "inline"]));
+
+        var child = await service.LimitChildMcpAsync(Parent("source", blockedOwn), Child("source", blockedOwn, fine) with
+            { McpConfigJson = """{"mcpServers":{"inline":{"command":"a"},"kept":{"command":"b"}}}""" });
+
+        Assert.Equal([fine.Id], child.McpCeiling);
+        Assert.Equal([fine.Id], child.McpServerIds);
+        Assert.Equal("""{"mcpServers":{"kept":{"command":"b"}}}""", child.McpConfigJson);
+    }
+
+    [Fact]
+    public async Task OnlyTheOwnersMove_EndsTheLimit()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        (rig.Record.Mode, rig.Record.Status, rig.Record.McpCeilingJson) = (SessionMode.Interactive, "Succeeded", "[]");
+
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { Title = "Renamed", ProjectId = "source", OwnerMoves = true });
+        Assert.Equal("[]", rig.Record.McpCeilingJson); // The project it is in already: the edit dialog sends it back.
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { ProjectId = "target" });
+        Assert.Equal(("target", "[]"), (rig.Record.ProjectId, rig.Record.McpCeilingJson));
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { ProjectId = "source", OwnerMoves = true });
+        Assert.Null(rig.Record.McpCeilingJson);
+    }
+
+    [Fact]
+    public async Task ARoutineTheOwnerMoves_LosesTheLimit()
+    {
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        Select(rig, "target", rig.McpServers.Add("owner", "docs"));
+        rig.Record.McpCeilingJson = "[]";
+        await rig.Service.MoveScheduledSessionAsync("owner", "sid", "target", false);
+        Assert.Null(rig.Record.McpCeilingJson);
+        Assert.Equal(["docs"], Names(rig));
+    }
+
+    [Fact]
+    public void ACopy_KeepsTheLimit_UntilItGoesIntoAnotherProject()
+    {
+        var source = Parent("source");
+        source.McpCeilingJson = """["a"]""";
+        Assert.Equal(["a"], SessionDuplication.CopyableRequest(source, new("Copy", "source", IncludeMcp: true)).McpCeiling);
+        Assert.Null(SessionDuplication.CopyableRequest(source, new("Copy", "target", IncludeMcp: true)).McpCeiling);
+    }
+
+    [Fact]
+    public void TheLimitAndTheOwnersMove_CannotComeFromARequest()
+    {
+        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        Assert.Null(JsonSerializer.Deserialize<CreateSessionRequest>("""{"title":"a","mcpCeiling":["x"]}""", web)!.McpCeiling);
+        Assert.False(JsonSerializer.Deserialize<UpdateSessionRequest>("""{"ownerMoves":true}""", web)!.OwnerMoves);
+    }
+
+    [PostgreSqlFact]
+    public async Task TheLimitIsStored_AndAnEditKeepsIt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var record = new SessionRecord { Id = "s", Owner = "owner", CallbackToken = "t", McpCeilingJson = """["a"]""" };
+        await db.Sessions.UpsertAsync(record);
+        record = (await db.Sessions.GetAsync("owner", "s"))!;
+        record.Title = "Renamed";
+        await db.Sessions.UpsertAsync(record);
+        Assert.Equal("""["a"]""", (await db.Sessions.GetAsync("owner", "s"))!.McpCeilingJson);
+    }
+
+    // ------------------------------------------------------------------ Deleting a project
+
+    [PostgreSqlFact]
+    public async Task NothingEntersAProjectThatIsBeingDeleted_UntilItIsKept()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var project = await db.Projects.CreateAsync("owner", new("P", null));
+        var inside = new SessionRecord { Id = "inside", Owner = "owner", CallbackToken = "1", ProjectId = project.Id };
+        var outside = new SessionRecord { Id = "outside", Owner = "owner", CallbackToken = "2" };
+        await db.Sessions.UpsertAsync(inside);
+        await db.Sessions.UpsertAsync(outside);
+        var attempt = await db.Projects.BeginDeleteAsync("owner", project.Id);
+
+        Assert.True((await db.Projects.GetAsync("owner", project.Id))!.Deleting);
+        outside.ProjectId = project.Id;
+        await Assert.ThrowsAsync<ProjectDeletingException>(() => db.Sessions.UpsertAsync(outside));
+        await Assert.ThrowsAsync<ProjectDeletingException>(() => db.Sessions.UpsertAsync(
+            new() { Id = "new", Owner = "owner", CallbackToken = "3", ProjectId = project.Id }));
+        Assert.Null((await db.Sessions.GetAsync("owner", "outside"))!.ProjectId);
+        Assert.Null(await db.Sessions.GetAsync("owner", "new"));
+        inside.Title = "Still editable";
+        await db.Sessions.UpsertAsync(inside);
+        await Assert.ThrowsAsync<ProjectDeletingException>(() => db.Projects.UpdateAsync("owner", project.Id, new(null, null, null) { McpServers = [] }));
+
+        Assert.True(await db.Projects.KeepAsync("owner", project.Id));
+        await db.Sessions.UpsertAsync(outside);
+        // The attempt that was undone cannot finish any more, and neither can one a later one took over from.
+        Assert.False(await db.Projects.DeleteAsync("owner", project.Id, attempt!));
+        var (first, second) = (await db.Projects.BeginDeleteAsync("owner", project.Id), await db.Projects.BeginDeleteAsync("owner", project.Id));
+        Assert.False(await db.Projects.DeleteAsync("owner", project.Id, first!));
+        Assert.True(await db.Projects.DeleteAsync("owner", project.Id, second!));
+        Assert.Null((await db.Sessions.GetAsync("owner", "inside"))!.ProjectId);
+        // A record read before the deletion does not put the session back into a project that is gone.
+        await Assert.ThrowsAsync<ProjectDeletingException>(() => db.Sessions.UpsertAsync(inside));
+    }
+
+    [PostgreSqlFact]
+    public async Task AMoveAtTheSameTimeAsTheDeletion_IsRefusedOrFoundByIt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var (refused, found) = (0, 0);
+        for (var i = 0; i < 60; i++)
+        {
+            var project = await db.Projects.CreateAsync("owner", new($"P{i}", null));
+            var session = new SessionRecord { Id = $"s{i}", Owner = "owner", CallbackToken = $"t{i}", ProjectId = null };
+            await db.Sessions.UpsertAsync(session);
+            session.ProjectId = project.Id;
+            using var start = new Barrier(2);
+            var move = Task.Run(async () =>
+            {
+                start.SignalAndWait();
+                if (i % 3 == 1) await Task.Delay(1);
+                try { await db.Sessions.UpsertAsync(session); return true; }
+                catch (ProjectDeletingException) { return false; }
+            });
+            var delete = Task.Run(async () =>
+            {
+                start.SignalAndWait();
+                if (i % 3 == 2) await Task.Delay(1);
+                await db.Projects.BeginDeleteAsync("owner", project.Id);
+                // What the routines to rewrite are taken from.
+                return (await db.Sessions.ListAsync("owner")).Any(s => s.ProjectId == project.Id);
+            });
+            var (moved, listed) = (await move, await delete);
+            Assert.Equal(moved, listed);
+            if (moved) found++; else refused++;
+        }
+        Assert.True(refused > 0 && found > 0, $"Both orders have to occur: {refused} refused, {found} found.");
+    }
+
+    [PostgreSqlFact]
+    public async Task ADeletionWaits_ForAMoveThatFoundTheProjectOpen()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var project = await db.Projects.CreateAsync("owner", new("P", null));
+        var session = new SessionRecord { Id = "s", Owner = "owner", CallbackToken = "t" };
+        await db.Sessions.UpsertAsync(session);
+        session.ProjectId = project.Id;
+        await using var source = Npgsql.NpgsqlDataSource.Create(db.Configuration["ConnectionStrings:Postgres"]!);
+        await using var connection = await source.OpenConnectionAsync();
+        await using var held = await connection.BeginTransactionAsync();
+        await using (var hold = new Npgsql.NpgsqlCommand("SELECT 1 FROM sessions WHERE id = 's' FOR UPDATE", connection, held)) await hold.ExecuteScalarAsync();
+
+        // The move has read the project and now waits for the session's row.
+        var move = db.Sessions.UpsertAsync(session);
+        await Task.Delay(500);
+        Assert.False(move.IsCompleted);
+        var delete = db.Projects.BeginDeleteAsync("owner", project.Id);
+        await Task.Delay(500);
+        // Without the wait the deletion would list its routines before the session is in the project.
+        Assert.False(delete.IsCompleted);
+        await held.CommitAsync();
+        await move;
+        await delete;
+        Assert.Equal(project.Id, (await db.Sessions.GetAsync("owner", "s"))!.ProjectId);
+    }
+
+    [Fact]
+    public async Task ADeletionThatFailed_TakesTheServersAway_AndCanBeUndoneOrRepeated()
+    {
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var projects = new InMemoryProjectStore();
+        var project = projects.Add("owner");
+        rig.Record.ProjectId = project.Id;
+        var server = rig.McpServers.Add("owner", "docs");
+        var service = rig.CreateService(projectStore: projects);
+        var controller = Signed(new ProjectsController(projects, service), "owner");
+        await controller.Update(project.Id, new(null, null, null, McpServerIds: [server.Id]), default);
+
+        rig.RefuseMcpWrites = true;
+        Assert.Equal(503, Assert.IsType<ObjectResult>(await controller.Delete(project.Id, default)).StatusCode);
+        rig.RefuseMcpWrites = false;
+        Assert.True((await controller.List(default)).Single().Deleting);
+        Assert.IsType<ConflictObjectResult>((await controller.Update(project.Id, new(null, null, null, McpServerIds: []), default)).Result);
+        await Assert.ThrowsAsync<ProjectDeletingException>(() => service.CreateSessionAsync("owner", new() { Title = "t", ProjectId = project.Id }));
+        await service.SyncRoutineMcpAsync("owner", ["sid"]);
+        Assert.Empty(Names(rig));
+
+        Assert.False(Assert.IsType<ProjectInfo>(Assert.IsType<OkObjectResult>((await controller.Keep(project.Id, default)).Result).Value).Deleting);
+        Assert.Equal(["docs"], Names(rig));
+        Assert.IsType<NoContentResult>(await controller.Delete(project.Id, default));
+        Assert.Empty(Names(rig));
+        Assert.IsType<NotFoundResult>((await controller.Keep(project.Id, default)).Result);
+    }
+
+    // ------------------------------------------------------------------ Two windows
+
+    [PostgreSqlFact]
+    public async Task ASelectionMadeFromAnOlderOne_IsRefused_AndTheOtherPartIsNotTouched()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var opened = await db.Projects.CreateAsync("owner", new("P", null, ["a", "b"]) { McpServers = [new("m", "docs")] });
+        // Window B withdraws "a"; window A, opened before, then changes the servers.
+        var withdrawn = (await db.Projects.UpdateAsync("owner", opened.Id, new(null, null, null, ["b"], SecretsVersion: opened.SecretsVersion)))!;
+        var servers = (await db.Projects.UpdateAsync("owner", opened.Id, new(null, null, null, McpVersion: opened.McpVersion) { McpServers = [] }))!;
+        Assert.Equal(["b"], servers.SecretIds);
+
+        await Assert.ThrowsAsync<ProjectChangedException>(() => db.Projects.UpdateAsync("owner", opened.Id,
+            new(null, null, null, ["a", "b", "c"], SecretsVersion: opened.SecretsVersion)));
+        await Assert.ThrowsAsync<ProjectChangedException>(() => db.Projects.UpdateAsync("owner", opened.Id,
+            new(null, null, null, McpVersion: opened.McpVersion) { McpServers = [new("m", "docs")] }));
+        Assert.Equal(["b", "c"], (await db.Projects.UpdateAsync("owner", opened.Id,
+            new(null, null, null, ["b", "c"], SecretsVersion: withdrawn.SecretsVersion)))!.SecretIds);
+    }
+
+    // ------------------------------------------------------------------ Library entries
+
+    [Fact]
+    public async Task ADeletedUnsharedOrChangedEntry_ReachesTheRoutine_ItsOwnAndItsProjects()
+    {
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var own = rig.McpServers.Add("owner", "own", configJson: Url("own"));
+        var shared = rig.McpServers.Add("somebody-else", "shared", configJson: Url("shared"));
+        var organisation = rig.McpServers.Add(McpServerRecord.OrgOwner, "organisation", configJson: Url("organisation"));
+        rig.McpShares.Ids.Add(shared.Id);
+        rig.McpShares.Ids.Add(organisation.Id);
+        rig.Record.McpServerIdsJson = JsonSerializer.Serialize(new[] { own.Id, shared.Id });
+        Select(rig, "source", organisation);
+        var controller = Signed(new McpServersController(rig.McpServers, new LibraryAccessService(rig.McpServers, new InMemorySkillStore(),
+            rig.McpShares, new FakeEnterpriseLicense(true)), RuntimeProofProxy.Make<ILibraryShareStore>(), rig.Service), "owner");
+        await rig.Service.SyncMcpServerAsync(own.Id);
+        Assert.Equal(["organisation", "own", "shared"], Names(rig));
+
+        await controller.Update(own.Id, new("own", null, "raw", Url("moved"), null), default);
+        Assert.Contains("https://moved.example.com/mcp", rig.McpConfig);
+
+        Assert.IsType<NoContentResult>(await controller.Delete(own.Id, default));
+        Assert.Equal(["organisation", "shared"], Names(rig));
+        rig.McpShares.Ids.Clear();
+        await rig.Service.SyncMcpServerAsync(shared.Id);
+        Assert.Empty(Names(rig));
+
+        ProjectMcpProblem[] expected = [new("", "deleted", true), new("", "unshared", true), new("organisation", "unshared")];
+        Assert.Equal(expected, (await rig.Service.GetSessionAsync("owner", "sid"))!.ProjectMcpProblems);
+        Assert.Equal(expected, (await rig.Service.ListSessionsAsync("owner")).Single().ProjectMcpProblems);
+    }
+
+    [Fact]
+    public async Task AnUnreadableOwnServer_DoesNotKeepTheOthersInARoutine()
+    {
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var (unreadable, gone) = (rig.McpServers.Add("owner", "unreadable"), rig.McpServers.Add("owner", "gone"));
+        rig.Record.McpServerIdsJson = JsonSerializer.Serialize(new[] { unreadable.Id, gone.Id });
+        await rig.Service.SyncMcpServerAsync(gone.Id);
+        unreadable.NeedsReentry = true;
+        await rig.McpServers.DeleteAsync("owner", gone.Id);
+        await rig.Service.SyncMcpServerAsync(gone.Id);
+        Assert.Empty(Names(rig));
+    }
+
+    [Fact]
+    public async Task ARoutineThatCouldNotBeWritten_IsSaidAndTriedAgain()
+    {
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var server = rig.McpServers.Add("owner", "docs");
+        rig.Record.McpServerIdsJson = JsonSerializer.Serialize(new[] { server.Id });
+        await rig.Service.SyncMcpServerAsync(server.Id);
+        var controller = Signed(new McpServersController(rig.McpServers, RuntimeProofProxy.Make<ILibraryAccess>(),
+            RuntimeProofProxy.Make<ILibraryShareStore>(), rig.Service), "owner");
+
+        rig.RefuseMcpWrites = true;
+        Assert.Equal(503, Assert.IsType<ObjectResult>(await controller.Delete(server.Id, default)).StatusCode);
+        Assert.True(rig.Service.RoutineMcpPending);
+        Assert.Equal(1, await rig.Service.RepairRoutineMcpAsync(default));
+        Assert.True(rig.Service.RoutineMcpPending);
+        rig.RefuseMcpWrites = false;
+        Assert.Equal(0, await rig.Service.RepairRoutineMcpAsync(default));
+        Assert.False(rig.Service.RoutineMcpPending);
+        Assert.Empty(Names(rig));
+    }
+
+    [PostgreSqlFact]
+    public async Task TheRoutinesOfAnEntry_AreFoundForEveryOwner_ThroughThemselvesOrTheirProject()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var project = await db.Projects.CreateAsync("bob", new("P", null) { McpServers = [new("abc", "docs")] });
+        async Task Add(string owner, string id, SessionMode mode, string? servers, string? projectId = null) => await db.Sessions.UpsertAsync(
+            new() { Id = id, Owner = owner, CallbackToken = id, Mode = mode, McpServerIdsJson = servers, ProjectId = projectId });
+        await Add("alice", "own", SessionMode.Scheduled, """["x","abc"]""");
+        await Add("bob", "project", SessionMode.Scheduled, null, project.Id);
+        await Add("bob", "interactive", SessionMode.Interactive, """["abc"]""", project.Id);
+        await Add("bob", "other", SessionMode.Scheduled, """["abcd"]""");
+        await Add("bob", "none", SessionMode.Scheduled, null);
+
+        Assert.Equal([("alice", "own"), ("bob", "project")], await db.Sessions.ListRoutinesUsingMcpServerAsync("abc"));
+        Assert.Equal(["other", "own", "project"], (await db.Sessions.ListRoutinesWithMcpServersAsync()).Select(r => r.Id));
+    }
+
+    // ------------------------------------------------------------------ Provider replacement
+
+    [Fact]
+    public async Task WhatWasReviewedBeforeAReplacement_ChangesWithTheProjectsServers()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        var (docs, tickets) = (rig.McpServers.Add("owner", "docs"), rig.McpServers.Add("owner", "tickets"));
+        Select(rig, "source", docs);
+        var reviewed = typeof(KubernetesSessionService).GetMethod("ReviewedMcpAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Task<string> Review() => (Task<string>)reviewed.Invoke(rig.Service, [Parent("source"), CancellationToken.None])!;
+
+        var before = await Review();
+        Assert.Equal(before, await Review());
+        Select(rig, "source", docs, tickets);
+        Assert.NotEqual(before, await Review());
+        Select(rig, "source", docs);
+        Assert.Equal(before, await Review());
+        await rig.McpServers.DeleteAsync("owner", docs.Id);
+        Assert.NotEqual(before, await Review());
+    }
+
+    private static T Signed<T>(T controller, string user) where T : ControllerBase
+    {
+        controller.ControllerContext = new() { HttpContext = new DefaultHttpContext {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("preferred_username", user)], "test")) } };
+        return controller;
+    }
+
+    private sealed class Policy(IReadOnlyList<string> blocked) : ISessionMcpPolicyReader
+    {
+        public Task<SessionMcpPolicy?> GetMcpPolicyAsync(string sessionId, CancellationToken ct = default) =>
+            Task.FromResult<SessionMcpPolicy?>(new(blocked, [], DateTime.UtcNow));
+    }
+}
