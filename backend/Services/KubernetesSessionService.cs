@@ -416,7 +416,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         Pending
     }
 
-    private sealed record WrittenSecretCopies(IReadOnlyList<string> EnvNames, string? EnvVersion);
+    private sealed record WrittenSecretCopies(string Owner, IReadOnlyList<string> EnvNames, string? EnvVersion);
 
     /// <summary>Writers that do not take the lock (a replica of the previous version during an
     /// update) are the only ones who can still make a conditional write fail.</summary>
@@ -515,7 +515,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 await lease.EnsureHeldAsync();
                 var written = await WriteSecretCopyAsync(delivery.Env, env);
                 await lease.EnsureHeldAsync();
-                return (SecretCopyOutcome.Written, new(delivery.EnvNames, written.Metadata?.ResourceVersion));
+                // A handover changes the owner without this lock. One that committed since the read above
+                // is followed here; one that commits later finds these copies when it updates them.
+                if ((await _store.GetByIdAsync(sessionId, CancellationToken.None))?.Owner == owner)
+                    return (SecretCopyOutcome.Written, new(owner, delivery.EnvNames, written.Metadata?.ResourceVersion));
+                if (attempt < MaxCopyWriteAttempts) continue;
+                return (await TryDeleteSecretCopiesAsync(sessionId, lease) ? SecretCopyOutcome.Withdrawn : SecretCopyOutcome.Pending, null);
             }
             catch (k8s.Autorest.HttpOperationException e) when (attempt < MaxCopyWriteAttempts
                 && e.Response.StatusCode is System.Net.HttpStatusCode.Conflict or System.Net.HttpStatusCode.NotFound)
@@ -550,10 +555,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     /// <summary>The copies of a session that is about to start or whose schedule is being rebuilt.</summary>
-    private async Task<WrittenSecretCopies> WriteSessionSecretsAsync(string sessionId, CancellationToken ct) =>
+    /// <param name="owner">Whom the caller prepares the start for. Its pod mounts that owner's logins, so
+    /// it must not be combined with the copies of an owner the session was handed to meanwhile.</param>
+    private async Task<WrittenSecretCopies> WriteSessionSecretsAsync(string owner, string sessionId, CancellationToken ct) =>
         await UpdateSecretCopiesAsync(sessionId, onlyIfDelivered: false, ct) switch
         {
-            (SecretCopyOutcome.Written, { } copies) => copies,
+            (SecretCopyOutcome.Written, { } copies) when copies.Owner == owner => copies,
+            (SecretCopyOutcome.Written, _) => throw new InvalidOperationException("This session now belongs to another owner."),
             (SecretCopyOutcome.Gone, _) => throw new InvalidOperationException("The session was deleted."),
             _ => throw SecretCopiesNotWritten()
         };
@@ -2336,7 +2344,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // From here the record names the destination. A failure leaves the schedule suspended and
         // annotated: no run starts with a mixed template, the session reports ScheduleMoveUnfinished,
         // and a retry finishes the move.
-        var (envNames, _) = await WriteSessionSecretsAsync(rec.Id, ct);
+        var (_, envNames, _) = await WriteSessionSecretsAsync(owner, rec.Id, ct);
         cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync(name, _opts.Namespace, cancellationToken: ct);
         var (container, env) = ScheduledTemplateSecrets.Replace(cron.Spec.JobTemplate.Spec.Template.Spec, id, envNames);
         var operations = new List<object> {
@@ -2863,7 +2871,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             ct);
         if (!preparation.ShouldSpawn) return;
 
-        var (envNames, envVersion) = await WriteSessionSecretsAsync(rec.Id, ct);
+        var (_, envNames, envVersion) = await WriteSessionSecretsAsync(owner, rec.Id, ct);
         context = context with { HasGitCredentials = preparation.HasGitCredentials,
             HasSessionSecrets = true, SecretEnvNames = envNames };
         context = context with { Workspace = _workspaceVolumes is null ? null : await _workspaceVolumes.EnsureAsync(rec, ct) };

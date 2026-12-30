@@ -169,7 +169,9 @@ are written before it is released. Deleting a session removes its copies and its
 - **The stored owner decides.** Under the lock the session is read by its id, and its copies are written for
   the owner it has then, whoever's sync found them. An owner handover (docs/apikey-handover.md) moves
   only the database row, so it also rewrites the moved sessions' copies, and the regular pass does so for any
-  that still carry another owner's label. *Rejected: leaving it to the next resume.*
+  that still carry another owner's label. A writer reads the owner once more before it gives the lock back and
+  writes again if it changed. *Rejected: holding the locks of all moved sessions over the handover's
+  commit*, which would make it wait for every one of them and hold them for as long. *Rejected: leaving it to the next resume.*
 - **Deleting an account** waits for running writers after the rows are gone, before the secrets are deleted by label.
 - **Grants have a write of their own** (`TryUpdateSecretGrantsAsync`), conditional on what was read; saving
   the whole session record leaves them alone.

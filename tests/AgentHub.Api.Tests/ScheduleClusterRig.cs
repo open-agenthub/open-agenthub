@@ -56,6 +56,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public readonly List<string> Deleted = [];
     private JsonObject _cron = null!;
     private bool _cronDeleted;
+    /// <summary>Pods and CronJobs the service asked for.</summary>
+    public readonly System.Collections.Concurrent.ConcurrentQueue<string> Started = new();
     private int _version = 1;
     // Apart from the CronJob's, and well above the version SeedCopies gives.
     private int _secretVersion = 1000;
@@ -152,9 +154,16 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         app.MapPost("/api/v1/namespaces/{ns}/pods", async (HttpRequest request) =>
         {
             using var reader = new StreamReader(request.Body);
+            Started.Enqueue("pod");
             return Results.Text(await reader.ReadToEndAsync(), "application/json", statusCode: EchoRefusedWrites ? 422 : 201);
         });
         app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => LivePod && name == "session-sid" ? Results.Json(SessionPod()) : Results.NotFound());
+        app.MapPost("/apis/batch/v1/namespaces/{ns}/cronjobs", async (HttpRequest request) =>
+        {
+            using var reader = new StreamReader(request.Body);
+            Started.Enqueue("cronjob");
+            return Results.Text(await reader.ReadToEndAsync(), "application/json", statusCode: 201);
+        });
         app.MapDelete(cronPath, () => { _cronDeleted = true; return Results.Json(new V1Status { Code = 200 }); });
         app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => _secrets.TryGetValue(name, out var s) ? Results.Json(s) : Results.NotFound());
         app.MapGet("/api/v1/namespaces/{ns}/secrets", (string? labelSelector) => Results.Json(new V1SecretList { ApiVersion = "v1", Kind = "SecretList",

@@ -248,6 +248,24 @@ public class OwnerHandoverPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task Copies_that_could_not_be_updated_leave_the_handover_open_for_a_repeat()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var runtime = new FakeRuntime { FailCopies = true };
+        var service = db.Service(runtime, new MemoryStorage());
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await service.ApplyAsync("root", token, default);
+        Assert.Equal("committed", (await db.Store().ListAsync(1))[0].State);
+
+        runtime.FailCopies = false;
+        await service.FinishPendingAsync(default);
+        var entry = (await db.Store().ListAsync(1))[0];
+        Assert.Equal("completed", entry.State);
+        Assert.Equal(entry.SessionIds.Order(), runtime.CopiesUpdated.Order());
+    }
+
+    [PostgreSqlFact]
     public async Task The_token_is_bound_to_the_admin_who_previewed()
     {
         await using var db = await HandoverDatabase.CreateAsync();
