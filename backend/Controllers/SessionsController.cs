@@ -132,7 +132,7 @@ public sealed class SessionsController : ControllerBase
             if (await _permissions.ResolveAsync(pending.Id, "allow", id, ct) is not { } resolved) continue;
             if (resolved.Platform is { } platform)
                 foreach (var e in _promptEditors.Where(e => e.Platform == platform))
-                    await e.MarkDecidedAsync(resolved, "allow", ct);
+                    await e.MarkDecidedAsync(resolved, resolved.Decision!, ct);
         }
     }
 
@@ -482,7 +482,7 @@ public sealed class SessionsController : ControllerBase
         // Defuse the messenger prompt (if one was posted) so it doesn't look alive.
         if (resolved.Platform is { } platform)
             foreach (var e in _promptEditors.Where(e => e.Platform == platform))
-                await e.MarkDecidedAsync(resolved, body.Decision, ct);
-        return Ok(new { decision = body.Decision });
+                await e.MarkDecidedAsync(resolved, resolved.Decision!, ct);
+        return Ok(new { decision = resolved.Decision });
     }
 }

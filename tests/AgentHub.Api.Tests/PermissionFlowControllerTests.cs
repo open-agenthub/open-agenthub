@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using AgentHub.Api.Controllers;
+using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Models;
 using AgentHub.Api.Permissions;
 using AgentHub.Api.Persistence;
@@ -185,7 +186,7 @@ public class PermissionFlowControllerTests
             Mode = mode, AutoApprove = autoApprove, Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey
         };
         var controller = new InternalController(
-            new SingleSessionStore(session), [], null!, store, [], [], null!, null!)
+            new SingleSessionStore(session), [], null!, store, [], [], new NoSharingPolicy(), null!)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -202,6 +203,12 @@ public class PermissionFlowControllerTests
         controller.HttpContext.User = new ClaimsPrincipal(
             new ClaimsIdentity([new Claim("preferred_username", "alice")], "test"));
         return controller;
+    }
+
+    private sealed class NoSharingPolicy : ISessionMcpPolicyReader
+    {
+        public Task<SessionMcpPolicy?> GetMcpPolicyAsync(string sessionId, CancellationToken ct = default) =>
+            Task.FromResult<SessionMcpPolicy?>(null);
     }
 
     private sealed class SingleSessionStore(SessionRecord session) : ISessionStore

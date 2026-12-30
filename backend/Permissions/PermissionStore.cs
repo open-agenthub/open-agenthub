@@ -11,6 +11,9 @@ public sealed class PermissionRequest
     public required string Owner { get; init; }
     public required string Tool { get; init; }
     public string? Summary { get; init; }
+    /// <summary>The MCP server an MCP resource tool names; null for every other tool, whose name
+    /// carries its server.</summary>
+    public string? McpServer { get; init; }
     /// <summary>null = pending; otherwise "allow" | "allowAlways" | "deny" | "expired".</summary>
     public string? Decision { get; set; }
     // Where the chat prompt was posted (platform + conversation + message ref),
@@ -27,11 +30,18 @@ public sealed class PermissionRequest
 /// </summary>
 public sealed class PermissionStore
 {
-    private readonly NpgsqlDataSource _db;
+    private const string Columns = "id, session_id, owner, tool, summary, decision, channel, message_ts, platform, mcp_server";
 
-    public PermissionStore(IConfiguration cfg)
+    private readonly NpgsqlDataSource _db;
+    private readonly ApprovalSharingPolicy? _sharing;
+
+    /// <summary>A store over the hub's database.</summary>
+    /// <param name="sharing">Null only in fixtures that hold no sharing policies; the endpoints the
+    /// agent reads a decision from check the policy on their own.</param>
+    public PermissionStore(IConfiguration cfg, ApprovalSharingPolicy? sharing = null)
     {
         _db = PostgresDataSources.Shared(cfg);
+        _sharing = sharing;
     }
 
     public async Task InitializeAsync(CancellationToken ct = default)
@@ -51,6 +61,7 @@ public sealed class PermissionStore
             );
             CREATE INDEX IF NOT EXISTS idx_permreq_created ON permission_requests(created_at);
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS platform TEXT;
+            ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS mcp_server TEXT;
             -- Prompt-message lookup for reaction/quote-based deciders (Signal).
             CREATE INDEX IF NOT EXISTS idx_permreq_prompt ON permission_requests(platform, channel, message_ts);
             -- "Allow (don't ask again)" rules: once a tool is always-allowed for a
@@ -68,12 +79,13 @@ public sealed class PermissionStore
     public async Task CreateAsync(PermissionRequest r, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            "INSERT INTO permission_requests (id, session_id, owner, tool, summary) VALUES (@id,@s,@o,@t,@sum)");
+            "INSERT INTO permission_requests (id, session_id, owner, tool, summary, mcp_server) VALUES (@id,@s,@o,@t,@sum,@server)");
         cmd.Parameters.AddWithValue("id", r.Id);
         cmd.Parameters.AddWithValue("s", r.SessionId);
         cmd.Parameters.AddWithValue("o", r.Owner);
         cmd.Parameters.AddWithValue("t", r.Tool);
         cmd.Parameters.AddWithValue("sum", (object?)r.Summary ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("server", (object?)r.McpServer ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -106,7 +118,7 @@ public sealed class PermissionStore
     public async Task<PermissionRequest?> GetAsync(string id, string? sessionId = null, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand($"""
-            SELECT id, session_id, owner, tool, summary, decision, channel, message_ts, platform
+            SELECT {Columns}
             FROM permission_requests WHERE id=@id{SessionFilter(sessionId)}
             """);
         cmd.Parameters.AddWithValue("id", id);
@@ -121,8 +133,8 @@ public sealed class PermissionStore
     /// which message was reacted to, not the request id.</summary>
     public async Task<PermissionRequest?> GetByPromptMessageAsync(string platform, string channel, string messageRef, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("""
-            SELECT id, session_id, owner, tool, summary, decision, channel, message_ts, platform
+        await using var cmd = _db.CreateCommand($"""
+            SELECT {Columns}
             FROM permission_requests WHERE platform=@p AND channel=@c AND message_ts=@m
             """);
         cmd.Parameters.AddWithValue("p", platform);
@@ -133,13 +145,20 @@ public sealed class PermissionStore
     }
 
     /// <summary>Sets the decision if still pending (and, when given, belonging to the session);
-    /// returns the request (for updating the chat prompt) or null.</summary>
+    /// returns the request (for updating the chat prompt) or null. An allow of a tool the session's
+    /// MCP sharing policy blocks is stored as "deny", so show the returned request's decision,
+    /// not the one passed in.</summary>
     public async Task<PermissionRequest?> ResolveAsync(string id, string decision, string? sessionId = null, CancellationToken ct = default)
     {
+        // Here and not at each surface: web app, chat buttons, reactions and switching auto-approve on
+        // all decide through this method.
+        if (decision is "allow" or "allowAlways" && _sharing is not null
+            && await GetAsync(id, sessionId, ct) is { } pending && await _sharing.BlocksAsync(pending, ct))
+            decision = "deny";
         await using var cmd = _db.CreateCommand($"""
             UPDATE permission_requests SET decision=@d, decided_at=now()
             WHERE id=@id AND decision IS NULL{SessionFilter(sessionId)}
-            RETURNING id, session_id, owner, tool, summary, decision, channel, message_ts, platform
+            RETURNING {Columns}
             """);
         cmd.Parameters.AddWithValue("d", decision);
         cmd.Parameters.AddWithValue("id", id);
@@ -181,8 +200,8 @@ public sealed class PermissionStore
     /// approval UI polls this.</summary>
     public async Task<IReadOnlyList<PermissionRequest>> GetPendingRequestsAsync(string sessionId, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("""
-            SELECT id, session_id, owner, tool, summary, decision, channel, message_ts, platform
+        await using var cmd = _db.CreateCommand($"""
+            SELECT {Columns}
             FROM permission_requests WHERE session_id=@s AND decision IS NULL ORDER BY created_at
             """);
         cmd.Parameters.AddWithValue("s", sessionId);
@@ -200,14 +219,14 @@ public sealed class PermissionStore
     public async Task<IReadOnlyList<(PermissionRequest Request, DateTime CreatedAt)>> ListPendingForOwnerAsync(string owner,
         CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("""
-            SELECT id, session_id, owner, tool, summary, decision, channel, message_ts, platform, created_at
+        await using var cmd = _db.CreateCommand($"""
+            SELECT {Columns}, created_at
             FROM permission_requests WHERE owner=@o AND decision IS NULL ORDER BY created_at LIMIT 200
             """);
         cmd.Parameters.AddWithValue("o", owner);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         var list = new List<(PermissionRequest, DateTime)>();
-        while (await r.ReadAsync(ct)) list.Add((Map(r), r.GetDateTime(9)));
+        while (await r.ReadAsync(ct)) list.Add((Map(r), r.GetDateTime(10)));
         return list;
     }
 
@@ -227,10 +246,10 @@ public sealed class PermissionStore
     /// </summary>
     public async Task<IReadOnlyList<PermissionRequest>> ExpireStaleAsync(TimeSpan olderThan, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("""
+        await using var cmd = _db.CreateCommand($"""
             UPDATE permission_requests SET decision='expired', decided_at=now()
             WHERE decision IS NULL AND created_at < now() - @age
-            RETURNING id, session_id, owner, tool, summary, decision, channel, message_ts, platform
+            RETURNING {Columns}
             """);
         cmd.Parameters.Add(new NpgsqlParameter("age", NpgsqlTypes.NpgsqlDbType.Interval) { Value = olderThan });
         await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -253,7 +272,8 @@ public sealed class PermissionStore
         Decision = r.IsDBNull(5) ? null : r.GetString(5),
         Channel = r.IsDBNull(6) ? null : r.GetString(6),
         MessageTs = r.IsDBNull(7) ? null : r.GetString(7),
-        Platform = r.IsDBNull(8) ? null : r.GetString(8)
+        Platform = r.IsDBNull(8) ? null : r.GetString(8),
+        McpServer = r.IsDBNull(9) ? null : r.GetString(9)
     };
 
     public async Task DeleteAsync(string id, CancellationToken ct = default)
