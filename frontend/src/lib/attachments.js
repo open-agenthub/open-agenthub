@@ -109,11 +109,12 @@ let nextKey = 0
 
 export function createAttachmentQueue({ sessionId, api, onChange = () => {} }) {
   const items = []
-  const changed = () => onChange(items)
+  const listeners = new Set([onChange])
+  const changed = () => { for (const listener of listeners) listener(items) }
   // A queue can outlive the composer that shows it; the next one listens in its place.
   function listen(next) {
-    onChange = next
-    return () => { if (onChange === next) onChange = () => {} }
+    listeners.add(next)
+    return () => { listeners.delete(next) }
   }
 
   // The backend keeps cancelling an upload apart from deleting a file. A composer row removed
@@ -211,7 +212,8 @@ export function createAttachmentQueue({ sessionId, api, onChange = () => {} }) {
       items.push({
         key: `attachment-${++nextKey}`,
         fingerprint: error.file ? attachmentFingerprint(error.file) : '',
-        file: error.file,
+        // Without the file: it is never uploaded, and the kept draft would hold its bytes in the tab.
+        file: null,
         name: error.file?.name || 'Attachments',
         mimeType: error.file?.type || '',
         size: error.file?.size || 0,

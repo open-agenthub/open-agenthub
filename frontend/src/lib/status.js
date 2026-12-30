@@ -114,7 +114,12 @@ export function sessionLine(session, now = new Date(), asking = false) {
     return next ? `Next run ${next.toLocaleString([], { ...(near ? { weekday: 'short' } : { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' })}` : 'No upcoming run'
   }
   if (session.phase === 'Succeeded') return session.lastActivityAt ? `Finished ${dayLabel(session.lastActivityAt, now)}` : 'Finished'
-  return statusWithAgent(session)
+  return sessionStatus(session)
+}
+
+/** How a session works, in the words of New task: with the person, on its own, or as a routine. */
+export function modeLabel(mode) {
+  return { Autonomous: 'On its own', Scheduled: 'Routine' }[mode] || mode || ''
 }
 
 /** The status, and for a running session the agent it runs with (#826): "Running · Claude". */

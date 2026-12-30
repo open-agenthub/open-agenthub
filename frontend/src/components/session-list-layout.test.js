@@ -55,6 +55,20 @@ describe('session list row layout', () => {
     wrapper.unmount()
   })
 
+  it('puts status, mode and agent on the second line, and the mode also beside a problem (#872)', () => {
+    const rows = [
+      { ...owner, id: 'a', title: 'A' }, { ...owner, id: 'b', title: 'B', phase: 'Scheduled', mode: 'Scheduled' },
+      { ...owner, id: 'c', title: 'C', mode: 'Autonomous', failureReason: 'Clone failed' },
+      { ...owner, id: 'd', title: 'D', accessRole: 'Viewer', sharedBy: 'bob' }
+    ]
+    const wrapper = mount(SessionList, { props: { sessions: rows } })
+    expect(wrapper.findAll('.meta').map(line => line.text())).toEqual([
+      'Running · Interactive · Codex', 'No upcoming run · Routine', 'On its own', 'Viewer · Running · Interactive · Codex · by bob'])
+    // The button is what a screen reader stops at; its description names the mode too.
+    expect(wrapper.findAll('[data-session-pick]')[1].attributes('title')).toContain('Routine · Codex')
+    wrapper.unmount()
+  })
+
   it('lets clicks through actions while they are hidden', () => {
     const wrapper = render()
     const hidden = getComputedStyle(wrapper.findAll('li')[1].get('.acts').element)

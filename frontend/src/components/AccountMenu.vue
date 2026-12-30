@@ -1,10 +1,10 @@
 <script setup>
-// The person's own corner of the shell (#783): profile, signing out and the version. They stood as separate rows in the sidebar, above the sessions a person opens it for.
+// The person's own corner of the shell (#783): profile and signing out. They stood as separate rows in the sidebar, above the sessions a person opens it for.
 // Getting started and Usage & cost are rows of the navigation: the owner missed both here (#826).
 import NavIcon from './NavIcon.vue'
 import SessionMenu from './workspace/SessionMenu.vue'
-import { auth, config } from '../api.js'
-import { REPO_URL, versionLabel } from '../lib/docs.js'
+import AppVersion from './AppVersion.vue'
+import { auth } from '../api.js'
 import { initials } from '../lib/text.js'
 
 defineProps({
@@ -18,7 +18,7 @@ defineEmits(['profile'])
     <template #trigger><span class="avatar" aria-hidden="true">{{ initials(auth.user) }}</span><span v-if="!compact" class="name">{{ auth.user }}<small>Your account</small></span><NavIcon v-if="!compact" class="chevron" name="up" /></template>
     <button type="button" class="item" data-menu-closes data-open-profile @click="$emit('profile')">Profile</button>
     <button v-if="auth.enabled" type="button" class="item" data-menu-closes data-sign-out @click="auth.logout()">Sign out</button>
-    <div class="version" data-app-version>Open AgentHub {{ versionLabel(config.version) }} · <a :href="config.repoUrl || REPO_URL" target="_blank" rel="noopener" data-repo-link>GitHub ↗</a></div>
+    <AppVersion v-if="compact" class="version" />
   </SessionMenu>
 </template>
 <style scoped>
@@ -34,7 +34,6 @@ defineEmits(['profile'])
 .name small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }
 .item { min-height: 36px; padding: 6px 12px; border: 0; background: none; color: var(--text); font-size: 14px; font-weight: 500; text-align: left; }
 .item:is(:hover, :focus-visible) { background: var(--panel-2); }
-.version { padding: 8px 12px 6px; margin-top: 4px; border-top: 1px solid var(--border); color: var(--faint); font-size: 12px; white-space: nowrap; }
-.version a { display: inline-block; padding-block: 5px; }
-@media (pointer: coarse), (max-width: 760px) { .item, .version a { min-height: 44px; } .version a { display: inline-flex; align-items: center; } }
+.version { padding: 8px 12px 6px; margin-top: 4px; border-top: 1px solid var(--border); }
+@media (pointer: coarse), (max-width: 760px) { .item { min-height: 44px; } }
 </style>

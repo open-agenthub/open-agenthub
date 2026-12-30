@@ -2,8 +2,8 @@
 import { mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import WorkspaceComposer from './WorkspaceComposer.vue'
-import { workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
-beforeEach(() => { workspaceDrafts.clear(); workspaceQueues.clear() })
+import { sendErrors, sending, workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
+beforeEach(() => { workspaceDrafts.clear(); sending.clear(); sendErrors.clear(); workspaceQueues.clear() })
 function composer() {
   return mount(WorkspaceComposer, { props: { sessionId: 'prediction', enabled: true,
     suggestion: 'run the tests', send: vi.fn().mockResolvedValue() } })

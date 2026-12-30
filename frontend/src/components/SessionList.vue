@@ -2,7 +2,7 @@
 import SessionMenu from './workspace/SessionMenu.vue'
 import SessionIcon from './SessionIcon.vue'
 import SessionMark from './SessionMark.vue'
-import { canPause, sessionLine } from '../lib/status.js'
+import { canPause, modeLabel, sessionLine } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { authLabel } from '../lib/agent.js'
 import { formatRemaining, isExpiringSoon } from '../lib/expiry.js'
@@ -24,7 +24,7 @@ function access(s) {
   return [`${s.accessRole}, shared by ${s.sharedBy}`, s.sharedViaProject ? `via project ${s.sharedViaProject}` : s.sharedViaGroup && `via group ${groupLabel(s.sharedViaGroup)}`].filter(Boolean).join(' ')
 }
 function details(s) {
-  return [s.title, access(s), s.description, [s.mode, s.agent && (s.authMode ? `${s.agent} / ${authLabel(s.authMode)}` : s.agent)].filter(Boolean).join(' · '),
+  return [s.title, access(s), s.description, [modeLabel(s.mode), s.agent && (s.authMode ? `${s.agent} / ${authLabel(s.authMode)}` : s.agent)].filter(Boolean).join(' · '),
     s.schedule && `${s.schedule} ${s.timeZone || 'Etc/UTC'}`].filter(Boolean).join('\n')
 }
 
@@ -48,11 +48,12 @@ watch(() => props.active, id => {
       <div v-if="s.secretsWithdrawn" class="startup-failure" data-secrets-withdrawn>Secrets withdrawn · open to retry</div>
       <div v-if="s.scheduleSecretsOutdated" class="startup-failure" data-schedule-secrets-outdated>Schedule secrets outdated · open to update</div>
       <div v-if="s.scheduleMoveUnfinished" class="startup-failure" data-schedule-move-unfinished>Move unfinished · schedule paused</div>
-      <!-- One line (#783). Agent, mode, schedule and description stood here too and made a list of six
-           sessions fill the sidebar; All sessions shows them, and the row's tooltip names them. -->
+      <!-- One line (#783): schedule and description made a list of six sessions fill the sidebar; All sessions
+           shows them, and the row's tooltip names them. The status comes first and the mode (#872) next, so a
+           narrow sidebar cuts the agent, then the mode. -->
       <!-- The role comes first and also next to a problem: it decides what the person may do about it, and
            the end of the line is what a long group name cuts off. -->
-      <div v-if="!hasProblem(s) || isShared(s)" class="meta"><span v-if="isShared(s)" data-session-role>{{ s.accessRole }}</span><span v-if="!hasProblem(s)" data-session-line>{{ isShared(s) ? ' · ' : '' }}{{ sessionLine(s, undefined, asking.has(s.id)) }}</span><span v-if="s.sharedBy"> · by {{ s.sharedBy }}</span><span v-if="s.sharedViaProject" data-shared-via-project> · via project {{ s.sharedViaProject }}</span><span v-else-if="s.sharedViaGroup" data-shared-via-group> · via group {{ groupLabel(s.sharedViaGroup) }}</span><span v-if="s.parentTitle" :title="'Child of ' + s.parentTitle" data-child-marker> · child of {{ s.parentTitle }}</span></div>
+      <div class="meta"><span v-if="isShared(s)" data-session-role>{{ s.accessRole }}</span><span v-if="!hasProblem(s)" data-session-line>{{ isShared(s) ? ' · ' : '' }}{{ sessionLine(s, undefined, asking.has(s.id)) }}</span><span v-if="s.mode" data-session-mode>{{ isShared(s) || !hasProblem(s) ? ' · ' : '' }}{{ modeLabel(s.mode) }}</span><span v-if="s.agent && s.phase === 'Running' && !hasProblem(s)" data-session-agent> · {{ s.agent }}</span><span v-if="s.sharedBy"> · by {{ s.sharedBy }}</span><span v-if="s.sharedViaProject" data-shared-via-project> · via project {{ s.sharedViaProject }}</span><span v-else-if="s.sharedViaGroup" data-shared-via-group> · via group {{ groupLabel(s.sharedViaGroup) }}</span><span v-if="s.parentTitle" :title="'Child of ' + s.parentTitle" data-child-marker> · child of {{ s.parentTitle }}</span></div>
       <!-- Auto-delete takes the session away, so it stays visible, on a line that is not cut off. -->
       <div v-if="s.expiresAt" class="meta expires" :class="{ soon: isExpiringSoon(s.expiresAt) }" data-expires-at><SessionIcon name="expiry" /> {{ formatRemaining(s.expiresAt) }}</div>
     </div>

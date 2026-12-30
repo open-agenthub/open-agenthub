@@ -92,7 +92,7 @@ for (const dialog of ['new', 'edit']) {
 }
 if (!before) {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await toggle.click()
+  // MCP has a section of its own, so the check above left this one closed.
   await toggle.click()
   await page.goto('/')
   await newTask.openNewTask(page, { details: true })
