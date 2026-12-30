@@ -22,9 +22,9 @@ const error = ref('')
 const hint = computed(() => conversionHint(props.session?.agent))
 // The saved interface preference decides which button is the primary one.
 const preferred = preferredUi()
-// A run that could not start has neither finished nor a conversation to keep.
-const neverRan = computed(() => Boolean(props.session?.failureReason))
-const finished = computed(() => neverRan.value ? 'could not start' : { Paused: 'is paused', Failed: 'has failed' }[props.session?.phase] || 'has finished')
+// Not "could not start" when there is a failureReason: the hub also stores one for a run that ended after
+// hours, for example out of memory, and its conversation is kept.
+const finished = computed(() => ({ Paused: 'is paused', Failed: 'has failed' }[props.session?.phase] || 'has finished'))
 
 watch(() => props.session?.id, () => { keepAutoApprove.value = false; busy.value = ''; error.value = '' })
 
@@ -55,7 +55,7 @@ async function convert(surface) {
     <span class="dot"></span>
     <div class="text">
       <strong>This autonomous run {{ finished }}. Continue it interactively?</strong>
-      <span v-if="!neverRan" class="hint" data-convert-hint>{{ hint }}</span>
+      <span class="hint" data-convert-hint>{{ hint }}</span>
       <span v-if="error" class="error" data-convert-error>{{ error }}</span>
     </div>
     <label class="keep">
