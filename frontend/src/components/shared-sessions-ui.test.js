@@ -93,7 +93,7 @@ describe('roles in counters and alerts', () => {
     expect(needsYou(viewerAsking)).toBe(false)
     expect(needsYou(collaboratorAsking)).toBe(true)
     const wrapper = mount(SessionsView, { props: { sessions: [viewerAsking, collaboratorAsking] } })
-    expect(wrapper.find('.sub').text()).toBe('2 total · 2 running · 1 waiting on you')
+    expect(wrapper.find('.sub').text()).toBe('2 total · 2 running · 1 your turn')
   })
 
   it('still finds a viewer session under its status filter', async () => {

@@ -4,7 +4,7 @@ import SessionMenu from './workspace/SessionMenu.vue'
 import NavIcon from './NavIcon.vue'
 import { computed, inject, ref } from 'vue'
 import ConvertSessionCard from './ConvertSessionCard.vue'
-import { QUESTION_OPEN, canPause, needsYou, questionTooltip, sessionStatus, statusStyle, modeLabel } from '../lib/status.js'
+import { QUESTION_OPEN, YOUR_TURN, canPause, needsYou, questionTooltip, sessionStatus, statusLabel, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { repoShortName, sessionMatches, sessionRepoUrl } from '../lib/text.js'
 import { authLabel } from '../lib/agent.js'
@@ -36,7 +36,7 @@ function converted(id, surface) { convertingId.value = null; emit('converted', i
 
 const SHARED_GROUP = 'Shared with me'
 const GROUP_BYS = ['Project', 'Repository', 'Status', 'None']
-const FILTERS = ['All', 'Running', QUESTION_OPEN, 'Waiting', 'Scheduled', 'Paused', 'Done', 'Failed']
+const FILTERS = ['All', 'Running', YOUR_TURN, QUESTION_OPEN, 'Scheduled', 'Paused', 'Done', 'Failed']
 const groupBy = ref('Project')
 const filter = ref(props.initialFilter)
 
@@ -45,7 +45,7 @@ const projectName = computed(() => Object.fromEntries(props.projects.map(p => [p
 function groupKey(s) {
   switch (groupBy.value) {
     case 'Repository': return repoShortName(sessionRepoUrl(s)) || 'No repository'
-    case 'Status': return sessionStatus(s)
+    case 'Status': return statusLabel(s)
     case 'None': return 'All sessions'
     default:
       if (s.accessRole && s.accessRole !== 'Owner') return SHARED_GROUP
@@ -60,7 +60,9 @@ const known = computed(() => props.sessions.map(s => asking.value.has(s.id) && !
 const own = computed(() => props.routines ? known.value.filter(s => s.mode === 'Scheduled') : known.value)
 const filtered = computed(() => own.value
   .filter(s => sessionMatches(s, props.query))
-  .filter(s => props.routines || filter.value === 'All' || sessionStatus(s) === filter.value))
+  .filter(s => props.routines || filter.value === 'All' || sessionStatus(s) === filter.value
+    // An open question is the person's turn as well, and the count above includes it.
+    || filter.value === YOUR_TURN && s.questionOpen))
 
 const groups = computed(() => {
   const names = [...new Set(filtered.value.map(groupKey))]
@@ -86,7 +88,7 @@ function repoLine(s) {
     <div class="head">
       <div>
         <h2>{{ routines ? 'Routines' : 'All sessions' }}</h2>
-        <div class="sub">{{ counts.total }} total · {{ counts.running }} running<template v-if="counts.waiting"> · {{ counts.waiting }} waiting on you</template></div>
+        <div class="sub">{{ counts.total }} total · {{ counts.running }} running<template v-if="counts.waiting"> · {{ counts.waiting }} your turn</template></div>
       </div>
       <button v-if="routines" type="button" class="primary new" data-new-routine @click="$emit('new')"><NavIcon name="plus" />New routine</button>
     </div>
@@ -115,7 +117,7 @@ function repoLine(s) {
               <!-- The row takes the pointer; this button is what a keyboard and a screen reader open it with. -->
               <button type="button" class="row-title" data-session-open>{{ s.title }}</button>
               <div class="row-status">
-                <span class="st" :style="{ color: statusStyle(s).color }" :title="questionTooltip(s) || null">{{ sessionStatus(s) }}</span>
+                <span class="st" :style="{ color: statusStyle(s).color }" :title="questionTooltip(s) || null">{{ statusLabel(s) }}</span>
                 <span v-if="s.failureReason" class="startup-failure" data-session-failure-marker>{{ s.phase === 'Failed' ? 'open for details' : 'Cannot start' }}</span>
                 <span v-if="s.accessRole && s.accessRole !== 'Owner'" class="shared-by" data-shared-role>{{ s.accessRole }}<template v-if="s.sharedBy"> · by {{ s.sharedBy }}</template></span>
                 <span v-if="s.sharedViaProject" class="shared-by" data-shared-via-project>via project {{ s.sharedViaProject }}</span>

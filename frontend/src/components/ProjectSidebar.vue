@@ -33,7 +33,7 @@ const shareFor = ref(null)
 function openShare(group) { shareFor.value = (props.projects || []).find(project => project.id === group.id) || null }
 const groups = computed(() => {
   const result = groupSessions(props.projects, props.sessions, props.query)
-  if (!props.query && !result.some(g => g.id === 'ungrouped')) result.push({ id: 'ungrouped', name: 'Ungrouped', sessions: [] })
+  if (!props.query && !result.some(g => g.id === 'ungrouped')) result.push({ id: 'ungrouped', name: 'No project', sessions: [] })
   return result
 })
 const organizing = ref(null)
@@ -100,7 +100,7 @@ async function reorder(project, direction) {
 }
 async function removeProject(project) {
   const servers = props.projects.find(p => p.id === project.id)?.mcpServers?.length
-  if (!confirm(`Delete project “${project.name}”? Its sessions will remain ungrouped.${servers ? ` They lose its MCP servers. ${MCP_CUT_OFF}` : ''}`)) return
+  if (!confirm(`Delete project “${project.name}”? Its sessions stay, without a project.${servers ? ` They lose its MCP servers. ${MCP_CUT_OFF}` : ''}`)) return
   await finishDeletion(project)
 }
 async function finishDeletion(project) {

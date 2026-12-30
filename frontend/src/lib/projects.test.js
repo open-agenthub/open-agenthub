@@ -20,7 +20,7 @@ describe('groupSessions', () => {
       ['Core', ['s1']],
       ['Later', ['s4']],
       ['Shared with me', ['s3']],
-      ['Ungrouped', ['s2']]
+      ['No project', ['s2']]
     ])
   })
 
@@ -37,7 +37,7 @@ describe('groupSessions', () => {
     const groups = groupSessions(projects, sessions, 'notes')
 
     expect(groups.map(group => [group.name, group.sessions.map(session => session.id)])).toEqual([
-      ['Ungrouped', ['s2']]
+      ['No project', ['s2']]
     ])
   })
 
@@ -45,7 +45,7 @@ describe('groupSessions', () => {
     const groups = groupSessions([], [{ id: 's1', title: 'Orphan', projectId: 'deleted' }], '')
 
     expect(groups.map(group => [group.name, group.sessions.map(session => session.id)])).toEqual([
-      ['Ungrouped', ['s1']]
+      ['No project', ['s1']]
     ])
   })
 })
