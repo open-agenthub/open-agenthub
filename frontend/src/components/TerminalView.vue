@@ -1282,7 +1282,7 @@ function interruptWorkspaceAgent() {
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
           <span class="menu-meta">
             <span class="st" :style="{ color: statusStyle(session).color }" :title="questionTooltip(session) || null" data-session-status>{{ sessionStatus(session) }}</span>
-            <span v-if="session.mode && session.mode !== sessionStatus(session)" data-menu-mode> · {{ modeLabel(session.mode) }}</span>
+            <span v-if="session.mode && modeLabel(session.mode) !== sessionStatus(session)" data-menu-mode> · {{ modeLabel(session.mode) }}</span>
             <span v-if="converted" class="converted" data-converted-from> ({{ converted }})</span>
             <span v-if="session.agent"> · {{ session.agent }}<template v-if="session.authMode"> / {{ authLabel(session.authMode) }}</template></span>
           </span>
@@ -1560,6 +1560,10 @@ function interruptWorkspaceAgent() {
 .terminal-stack .said-below { position: absolute; padding: 0; border: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .session-input-state { flex: none; min-width: 0; }
 .terminal-stack { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; container: chat / inline-size; }
+/* Above an open phone keyboard, waiting messages and their notice can be higher than the whole view.
+   Not a height query: the keyboard need not change the viewport. Only while something waits, because
+   a scrolling box cuts off the menus that open out of the composer. */
+.terminal-stack:has(.composer-queue, .composer-held) { overflow-y: auto; }
 .terminal-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); }
 .terminal-tabs { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px; }
 .terminal-tabs > button[data-terminal-tab] { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--text); font-size: 15px; font-weight: 600; }
