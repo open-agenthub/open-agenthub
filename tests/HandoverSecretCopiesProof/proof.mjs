@@ -86,6 +86,25 @@ async function refuseSchedules(on) {
   }
 }
 const identity = run(process.execPath, [new URL('../ApiKeyHandoverProof/identity.mjs', import.meta.url).pathname], { env: { ...process.env, PROOF_ISSUER: ISSUER, UI: API } })
+/** Refuses to create a pod; a dry run passes, so a start gets as far as its request. */
+async function refusePods(on) {
+  const kubectl = (args, input) => execFileSync(KUBECTL, ['--kubeconfig', KUBECONFIG_ADMIN, ...args], { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
+  if (!on) kubectl(['delete', 'validatingadmissionpolicy,validatingadmissionpolicybinding', 'proof-pods', '--ignore-not-found'])
+  else kubectl(['apply', '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'List', items: [
+    { apiVersion: 'admissionregistration.k8s.io/v1', kind: 'ValidatingAdmissionPolicy', metadata: { name: 'proof-pods' }, spec: { failurePolicy: 'Fail',
+      matchConstraints: { resourceRules: [{ apiGroups: [''], apiVersions: ['v1'], resources: ['pods'], operations: ['CREATE'] }] },
+      validations: [{ expression: "request.dryRun && object.metadata.name != 'probe'" }] } },
+    { apiVersion: 'admissionregistration.k8s.io/v1', kind: 'ValidatingAdmissionPolicyBinding', metadata: { name: 'proof-pods' }, spec: { policyName: 'proof-pods', validationActions: ['Deny'] } }] }))
+  for (let i = 0; ; i++) {
+    let refused = false
+    try { raw(['create', '--dry-run=server', '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'Pod', metadata: { name: 'probe' }, spec: { serviceAccountName: 'agenthub-agent', containers: [{ name: 'c', image: 'proof' }] } })) }
+    catch (e) { refused = /proof-pods/.test(e.stderr); if (!refused) throw e }
+    if (refused === on) return
+    if (i > 40) throw new Error('the policy did not change')
+    await sleep(250)
+  }
+}
+
 if (process.argv[2] === 'held') {
   // Backend A (API-key mode) asks for a pod and ends before the answer; the request is held by a proxy in
   // this script and arrives later. Backend B (team login, same database) hands the data over meanwhile.
@@ -113,6 +132,17 @@ if (process.argv[2] === 'held') {
   hold = true
   const resume = must(KEY, 'POST', `/api/sessions/${s.id}/resume`).catch(() => null)
   await here
+  if (process.argv[3] === 'again') {
+    // Another backend in A's mode starts the session once more and gets a definite no. That says nothing
+    // about the request still on its way.
+    await start({ Auth__ApiKey: KEY })
+    await refusePods(true)
+    const again = await fetch(API + `/api/sessions/${s.id}/resume`, { method: 'POST', headers: { Authorization: 'Bearer ' + KEY } })
+    await refusePods(false)
+    const after = (await must(KEY, 'GET', '/api/sessions')).find(x => x.id === s.id)
+    const pod = raw(['get', 'pod', 'session-' + s.id, '-o', 'name', '--ignore-not-found']).trim()
+    check(after?.phase === 'Failed' && after.failureReason.includes('422') && !pod, 'held: a second start is refused by the API server', JSON.stringify([again.status, after?.phase, after?.failureReason, pod]))
+  }
   // Ends A by force, then starts B.
   await start({ Oidc__Authority: ISSUER, Oidc__RequireHttpsMetadata: 'false', Oidc__ClientId: 'proof501', Oidc__Audience: 'proof501' })
   await resume

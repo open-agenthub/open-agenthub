@@ -119,19 +119,73 @@ public class SessionStartMarkerTests
         Assert.False(await scene.MarkedAsync());
     }
 
-    [PostgreSqlFact]
-    public async Task AnOlderAttempt_DoesNotClearTheMarkerOfANewerOne()
+    [PostgreSqlTheory]
+    // Which outcome becomes known first makes no difference.
+    [InlineData(0, 1), InlineData(1, 0), InlineData(0, 1, 2), InlineData(2, 1, 0), InlineData(1, 2, 0)]
+    public async Task StartsThatOverlap_AreSettledTogether_ByTimeOnly(params int[] order)
     {
         await using var scene = await Scene.StartAsync();
         var marker = new PostgresSessionStartMarker(scene.Database.Configuration);
-        var first = await marker.SetAsync("owner", "sid");
-        var second = await marker.SetAsync("owner", "sid");
-        Assert.NotEqual(first, second);
-        await marker.ClearAsync("sid", first!.Value);
-        Assert.True(await scene.MarkedAsync());
-        await marker.ClearAsync("sid", second!.Value);
+        var starts = new List<SessionStart>();
+        foreach (var _ in order) starts.Add((await marker.SetAsync("owner", "sid"))!);
+        Assert.Equal([true, .. Enumerable.Repeat(false, order.Length - 1)], starts.Select(s => s.Alone));
+        Assert.Equal(starts.Select(s => s.Since).Order(), starts.Select(s => s.Since));
+        foreach (var index in order)
+        {
+            await marker.ClearAsync("sid", starts[index]);
+            Assert.True(await scene.MarkedAsync());
+        }
+        await Assert.ThrowsAsync<HandoverBusyException>(scene.HandOverAsync);
+        await scene.SqlAsync("UPDATE sessions SET starting_since = starting_since - interval '5 minutes' WHERE id = 'sid'");
+        await scene.HandOverAsync();
+        Assert.Null(await marker.SetAsync("owner", "sid"));
+    }
+
+    [PostgreSqlFact]
+    public async Task AMarkerThatRanOut_CountsAsNone()
+    {
+        await using var scene = await Scene.StartAsync();
+        await scene.SqlAsync("UPDATE sessions SET starting_since = clock_timestamp() - interval '6 minutes' WHERE id = 'sid'");
+        await scene.Service.ResumeSessionAsync("owner", "sid");
+        Assert.Equal(["pod"], scene.Rig.Started);
         Assert.False(await scene.MarkedAsync());
-        Assert.Null(await marker.SetAsync("somebody", "sid"));
+    }
+
+    [PostgreSqlFact]
+    public async Task StartsAtTheSameMoment_LeaveOneAlone()
+    {
+        await using var scene = await Scene.StartAsync();
+        var marker = new PostgresSessionStartMarker(scene.Database.Configuration);
+        for (var round = 0; round < 10; round++)
+        {
+            await scene.SqlAsync("UPDATE sessions SET starting_since = NULL WHERE id = 'sid'");
+            var starts = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => marker.SetAsync("owner", "sid")));
+            var alone = Assert.Single(starts, s => s!.Alone)!;
+            Assert.Equal(starts.Min(s => s!.Since), alone.Since);
+        }
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(409), InlineData(null)]
+    public async Task ASecondStartWithAnAnswer_DoesNotSettleTheFirst(int? answer)
+    {
+        await using var scene = await Scene.StartAsync();
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Rig.HoldCreate = (arrived, release);
+        var first = scene.Service.ResumeSessionAsync("owner", "sid");
+        await arrived.Task.WaitAsync(Soon);
+        await scene.SqlAsync("SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('sid', 1)");
+
+        scene.Rig.CreateStatus = answer;
+        try { await scene.Service.ResumeSessionAsync("owner", "sid").WaitAsync(Soon); }
+        catch (k8s.Autorest.HttpOperationException e) { Assert.Equal(answer, (int)e.Response.StatusCode); }
+
+        Assert.Equal("sid", Assert.Single((await Assert.ThrowsAsync<HandoverBusyException>(scene.HandOverAsync)).Sessions).Id);
+        scene.Rig.CreateStatus = null;
+        release.SetResult();
+        await first.WaitAsync(Soon);
+        // Neither knew about the other when it ended.
+        await Assert.ThrowsAsync<HandoverBusyException>(scene.HandOverAsync);
     }
 
     [PostgreSqlFact]
@@ -243,12 +297,12 @@ public class SessionStartMarkerTests
         public ISessionStartMarker Inner = null!;
         public Func<Task>? Before;
         public bool FailClear;
-        public async Task<DateTime?> SetAsync(string owner, string sessionId, CancellationToken ct = default)
+        public async Task<SessionStart?> SetAsync(string owner, string sessionId, CancellationToken ct = default)
         {
             if (Before is not null) await Before();
             return await Inner.SetAsync(owner, sessionId, ct);
         }
-        public Task ClearAsync(string sessionId, DateTime marker, CancellationToken ct = default) =>
+        public Task ClearAsync(string sessionId, SessionStart marker, CancellationToken ct = default) =>
             FailClear ? Task.FromException(new NpgsqlException("connection lost")) : Inner.ClearAsync(sessionId, marker, ct);
     }
 }

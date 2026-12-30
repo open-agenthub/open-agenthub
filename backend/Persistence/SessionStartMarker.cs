@@ -12,12 +12,16 @@ public interface ISessionStartMarker
 {
     /// <summary>Sets the marker for this attempt. Null when the session does not belong to
     /// <paramref name="owner"/> any more: nothing may be asked for then.</summary>
-    Task<DateTime?> SetAsync(string owner, string sessionId, CancellationToken ct = default);
+    Task<SessionStart?> SetAsync(string owner, string sessionId, CancellationToken ct = default);
 
-    /// <summary>The outcome of the attempt that set <paramref name="marker"/> is known. A newer attempt's
-    /// marker stays.</summary>
-    Task ClearAsync(string sessionId, DateTime marker, CancellationToken ct = default);
+    /// <summary>The outcome of <paramref name="start"/> is known. Leaves the marker when it also stands for
+    /// another attempt: an earlier one without an outcome, or a newer one.</summary>
+    Task ClearAsync(string sessionId, SessionStart start, CancellationToken ct = default);
 }
+
+/// <param name="Alone">False when an earlier attempt was still without an outcome. The row has room for one
+/// time, so the marker then stands for both and only runs out.</param>
+public sealed record SessionStart(DateTime Since, bool Alone);
 
 public sealed class PostgresSessionStartMarker(IConfiguration configuration) : ISessionStartMarker
 {
@@ -36,27 +40,36 @@ public sealed class PostgresSessionStartMarker(IConfiguration configuration) : I
 
     private readonly NpgsqlDataSource _db = PostgresDataSources.Shared(configuration);
 
-    public async Task<DateTime?> SetAsync(string owner, string sessionId, CancellationToken ct = default)
+    public async Task<SessionStart?> SetAsync(string owner, string sessionId, CancellationToken ct = default)
     {
         await using var connection = await _db.OpenConnectionAsync(ct);
         // One round trip and one transaction: a handover that has closed the gate is waited for, and the
         // owner read after that. clock_timestamp(), because now() is from before the wait.
         await using var batch = new NpgsqlBatch(connection);
         batch.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT pg_advisory_xact_lock_shared({PostgresSessionExpiryLock.HandoverGateKey})"));
+        // Locks the row, so of two attempts the later one sees the earlier one's marker.
+        var earlier = new NpgsqlBatchCommand($"SELECT coalesce({Unsettled}, false) FROM sessions WHERE id = $1 AND owner = $2 FOR UPDATE");
+        earlier.Parameters.Add(new NpgsqlParameter { Value = sessionId });
+        earlier.Parameters.Add(new NpgsqlParameter { Value = owner });
+        batch.BatchCommands.Add(earlier);
         var set = new NpgsqlBatchCommand("UPDATE sessions SET starting_since = clock_timestamp() WHERE id = $1 AND owner = $2 RETURNING starting_since");
         set.Parameters.Add(new NpgsqlParameter { Value = sessionId });
         set.Parameters.Add(new NpgsqlParameter { Value = owner });
         batch.BatchCommands.Add(set);
         await using var reader = await batch.ExecuteReaderAsync(ct);
         await reader.NextResultAsync(ct);
-        return await reader.ReadAsync(ct) ? reader.GetDateTime(0) : null;
+        if (!await reader.ReadAsync(ct)) return null;
+        var alone = !reader.GetBoolean(0);
+        await reader.NextResultAsync(ct);
+        return await reader.ReadAsync(ct) ? new(reader.GetDateTime(0), alone) : null;
     }
 
-    public async Task ClearAsync(string sessionId, DateTime marker, CancellationToken ct = default)
+    public async Task ClearAsync(string sessionId, SessionStart start, CancellationToken ct = default)
     {
+        if (!start.Alone) return;
         await using var command = _db.CreateCommand("UPDATE sessions SET starting_since = NULL WHERE id = @id AND starting_since = @marker");
         command.Parameters.AddWithValue("id", sessionId);
-        command.Parameters.AddWithValue("marker", marker);
+        command.Parameters.AddWithValue("marker", start.Since);
         await command.ExecuteNonQueryAsync(ct);
     }
 }

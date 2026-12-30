@@ -2995,7 +2995,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await ClearStartMarkerAsync(sessionId, marker);
     }
 
-    private async Task ClearStartMarkerAsync(string sessionId, DateTime marker)
+    private async Task ClearStartMarkerAsync(string sessionId, SessionStart marker)
     {
         try { await _startMarker!.ClearAsync(sessionId, marker, CancellationToken.None); }
         catch (Exception e) when (e is Npgsql.NpgsqlException or TimeoutException)

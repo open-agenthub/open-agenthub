@@ -95,7 +95,9 @@ used most of it and 20,000 failed. *Rejected: waiting for busy sessions*, becaus
 request for the pod or CronJob may still be on its way. So the start is noted on the session's row (`starting_since`)
 right before that request and cleared once the API server has said what became of it. Without an answer the
 note stops counting after five minutes: the API server gives up on a request after its `--request-timeout`, 60 s
-by default. **Keep that below five minutes, and put no proxy in front of the API server that repeats requests.** An unfinished
+by default. A start that finds the note of an earlier one still counting renews it and does not clear it, because it cannot
+know what became of the other; the note then ends five minutes after the latest start. *Rejected: a note per
+start*, a table for a case that needs a lost lock or an ended backend. **Keep that below five minutes, and put no proxy in front of the API server that repeats requests.** An unfinished
 run counts as a running session, also before its pod exists.
 
 **What is added meanwhile.** A new session waits at the gate and is then created for the user who asked for it, or
