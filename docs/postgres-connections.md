@@ -109,11 +109,24 @@ session locks of a replica now share one (`SharedAdvisoryLocks`).
 - **A connection in doubt is replaced, and the held locks are taken back.** While a lock is held, the connection is
   tried every 2 seconds. The new connection first ends the old one on the server. Over a dead network
   the server would keep it, and our own locks would look like another replica's.
+- **Only the very same old connection is ended.** Process id and start time have to match, and the process has to hold a
+  random marker lock of that connection. Id and start time are not enough behind a pooler, which gives the
+  same server process to its next client.
+- **If the server refuses to end it, its locks wait.** Some managed servers keep that right to themselves. The locks stay on
+  the old connection until the server gives it up, and until then nobody gets them, on any replica. All other
+  sessions go on with the new connection. The refusal is logged once.
+- **A pooler has to keep sessions.** In transaction mode, consecutive statements reach different server
+  processes, and no advisory lock held longer than a transaction works, these or the older ones.
 - **A lock another replica got in between is lost.** That is logged with the session. Its holder is stopped before it
   creates or removes a pod: after a long save, the pod of that name can already be the other replica's new
   one. Until the holder ends, nobody else in the process gets the lock.
-  Not noticed: another replica that took the lock *and* released it within those seconds. The start
-  marker (`ISessionStartMarker`) covers a handover in that time.
+- **Not noticed: another replica that took the lock *and* released it within those seconds.** What still holds then:
+  - No second pod. Its name is fixed (`session-<id>`), so the API server refuses one while the other exists.
+  - A newer pod is not deleted by a pause or update that had been saving the old one. The delete names the UID of
+    the saved pod, and the request is refused with "The running session changed during the save".
+  - No start for a previous owner. The start marker (`ISessionStartMarker`) makes a handover wait.
+  - Not covered: a resume, delete or pause without a save removes the pod by name, as if it had been
+    clicked after the other one. These take seconds, not minutes.
 - **A replica that dies** frees all its locks at once, as before.
 - **No connection free is a plain answer.** A request that gets no database connection is answered with 503 and
   `Retry-After` (`DatabaseBusy`). A statement that ran out of time stays an error 500: it may have

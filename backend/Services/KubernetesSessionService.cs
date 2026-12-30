@@ -1935,8 +1935,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
         async Task<SessionInfo> Complete()
         {
-            return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, ct)
-                : await PauseSessionCoreAsync(owner, id, ct);
+            return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, pod.Metadata.Uid, ct)
+                : await PauseSessionCoreAsync(owner, id, ct, pod.Metadata.Uid);
         }
         if (accepted is not null)
         {
@@ -2160,11 +2160,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await Task.Delay(250, deadline.Token);
     }
 
-    private async Task<SessionInfo> PauseAndResumeRuntimeCoreAsync(string owner, string id, CancellationToken ct)
+    private async Task<SessionInfo> PauseAndResumeRuntimeCoreAsync(string owner, string id, string uid, CancellationToken ct)
     {
         var before = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
         await RequireExecutionRepositoryCheckpointAsync(before, ct);
-        await PauseSessionCoreAsync(owner, id, ct);
+        await PauseSessionCoreAsync(owner, id, ct, uid);
         // The old runtime uploads on termination; starting sooner can restore stale state.
         await WaitForPodGoneCoreAsync(id, ct);
         var record = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
@@ -2316,7 +2316,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         throw new KeyNotFoundException($"Session {rec.Id} not found.");
     }
 
-    private async Task<SessionInfo> PauseSessionCoreAsync(string owner, string id, CancellationToken ct)
+    /// <param name="savedPod">Uid of the pod whose conversation was saved. The save can take minutes; a newer
+    /// pod of the same name carries work nobody saved, and stays.</param>
+    private async Task<SessionInfo> PauseSessionCoreAsync(string owner, string id, CancellationToken ct, string? savedPod = null)
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
@@ -2325,6 +2327,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new ArgumentException("Scheduled sessions cannot be paused; they run on their schedule.");
 
         EnsureLockKept(id);
+        if (savedPod is not null && await TryReadPodAsync($"session-{id}", ct) is { } now && now.Metadata.Uid != savedPod)
+            throw new InvalidOperationException("The running session changed during the save.");
         await _browsers.StopAsync(id, ct);
         // Helpers do not survive a pause: their storage is emptyDir, and a paused session holding
         // a database's quota would keep it from every session that runs.
@@ -2334,7 +2338,18 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // before the container is killed (the k8s default of 30s is plenty; the
         // agent uploads state, then exits).
         EnsureLockKept(id);
-        await TryDeletePodAsync($"session-{id}", ct, _opts.PauseGracePeriodSeconds);
+        if (savedPod is null) await TryDeletePodAsync($"session-{id}", ct, _opts.PauseGracePeriodSeconds);
+        else
+        {
+            try
+            {
+                await _k8s.CoreV1.DeleteNamespacedPodAsync($"session-{id}", _opts.Namespace, OnlyThis(savedPod),
+                    gracePeriodSeconds: _opts.PauseGracePeriodSeconds, cancellationToken: ct);
+            }
+            catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict)
+            { throw new InvalidOperationException("The running session changed during the save.", e); }
+            catch { }
+        }
         if (_fileCleanup is not null)
         {
             await _fileCleanup.ExpirePodFilesAsync(id, ct);

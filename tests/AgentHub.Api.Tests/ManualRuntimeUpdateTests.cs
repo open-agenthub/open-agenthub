@@ -109,6 +109,24 @@ public class ManualRuntimeUpdateTests
         Assert.Equal(37, rig.DeleteGrace);
     }
 
+    /// <summary>Another replica paused and started the session again while this one lost sight of its lock.</summary>
+    [Theory]
+    [InlineData("pause", true), InlineData("pause", false)]
+    [InlineData("pause-and-resume-runtime", true), InlineData("pause-and-resume-runtime", false)]
+    public async Task ANewerPodThanTheSavedOneIsNotDeleted(string action, bool rightBeforeTheDelete)
+    {
+        await using var rig = await Rig.Start(AgentKind.Claude, "chat", false, 200);
+        if (rightBeforeTheDelete) rig.ReplacedAtDelete = true;
+        else rig.ReplacedOnceSaved = true;
+        using var response = await rig.Http.PostAsync($"/api/sessions/session/{action}", null);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("changed during the save", await response.Content.ReadAsStringAsync());
+        Assert.Equal("new", rig.PodUid);
+        Assert.False(rig.Deleting);
+        Assert.Null(rig.CreatedPod);
+        Assert.Equal("Running", rig.Record.Status);
+    }
+
     [Fact]
     public async Task MissingArchiveLeavesRunningAndDoesNotSpawn()
     {
@@ -268,7 +286,8 @@ public class ManualRuntimeUpdateTests
         public RepositoryCheckpoint? Checkpoint;
         public DateTime SaveTime = new(2026, 12, 16, 0, 0, 0, DateTimeKind.Utc);
         public volatile bool Deleting, OldPodGone, Saved, Released;
-        public bool Legacy, Stale, HoldSave, Quota, ResourceChange;
+        public bool Legacy, Stale, HoldSave, Quota, ResourceChange, ReplacedOnceSaved, ReplacedAtDelete;
+        public volatile string PodUid = "old";
         public readonly TaskCompletionSource Saving = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource FinishSave = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Spawned = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -304,9 +323,15 @@ public class ManualRuntimeUpdateTests
             });
             rig._app.MapDelete("/agenthub/runtime-drain", () => { rig.Released = true; return Results.Ok(); });
             rig._app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", () => rig.OldPodGone
-                ? Results.NotFound() : Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-session", Uid = "old" },
+                ? Results.NotFound() : Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-session", Uid = rig.PodUid },
                     Spec = new() { Containers = [new() { Name = "agent", Image = "old", Resources = rig.ResourceChange ? new V1ResourceRequirements() : null }] }, Status = new() { Phase = "Running", PodIP = "127.0.0.1" } }));
-            rig._app.MapDelete("/api/v1/namespaces/{ns}/pods/{name}", (HttpRequest request) => {
+            rig._app.MapDelete("/api/v1/namespaces/{ns}/pods/{name}", async (HttpRequest request) => {
+                if (rig.ReplacedAtDelete) rig.PodUid = "new";
+                using var reader = new StreamReader(request.Body);
+                var body = await reader.ReadToEndAsync();
+                // As the API server does with a precondition that does not hold.
+                if (body.Length > 0 && KubernetesJson.Deserialize<V1DeleteOptions>(body).Preconditions?.Uid is { } uid && uid != rig.PodUid)
+                    return Results.Json(new { kind = "Status", apiVersion = "v1", reason = "Conflict", code = 409 }, statusCode: 409);
                 if (!rig.OldPodGone) { rig.Deleting = true; rig.DeleteGrace = int.Parse(request.Query["gracePeriodSeconds"]!); rig.DeleteStarted.TrySetResult(); }
                 return Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod" });
             });
@@ -361,6 +386,7 @@ public class ManualRuntimeUpdateTests
         // name, for instance) finds nothing, as it would against real object storage.
         private Task<ArtifactObjectInfo?> Head(string key) {
             ArchiveCheckedAfterDeletion = OldPodGone;
+            if (Saved && ReplacedOnceSaved) PodUid = "new";
             var uploaded = Record.ExecutionGeneration == 0
                 ? IArtifactStore.StateKey(KubernetesSessionService.OwnerKey(Record.Owner), Record.Id, Record.Agent)
                 : IArtifactStore.ExecutionStateKey(KubernetesSessionService.OwnerKey(Record.Owner), Record.Id, Record.ExecutionGeneration, Record.Agent);
