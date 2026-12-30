@@ -157,3 +157,28 @@ reads, and the mask now also takes every `AGENTHUB_MCP_VALUE_*` variable.
 Existing archives still hold the old files until the session next saves: the restore brings them
 back, the entrypoint rewrites them (Codex, Cursor) or replaces the managed entries with references
 (OpenClaw), and the next archive contains no value.
+
+## Saving after sign-in (#862)
+
+A mention of a login control in ordinary output could suspend every later save, including
+the final save. Match introduction rows as dialogs. During sign-in the runtime still withholds
+state. Afterwards, when authorization values remain, it extracts the already filtered archive
+into private scratch space, masks affected text copies, validates rewritten JSON records,
+scans the snapshot and repacks it. A changing live file can prevent forgetting a value but
+cannot invalidate the snapshot scan. Editing the originals would change the running agent's
+conversation. Discarding unknown binary files might discard a required database, so an
+unresolved match or an incomplete check still prevents upload.
+
+The native key is fixed by owner, session, provider and current execution generation. History
+windows limit readable transcript copies independently of that key. When the hub window and
+restored conversation have no common suffix and prefix, guessing the missing turns would
+splice unrelated histories. Keep the hub window followed by a gap boundary in the archived
+history file. The boundary records how many native bytes predate the gap. Only later records
+follow it in the live view and both uploads, because replaying a large older file would push
+all recent messages out of the window immediately. The native CLI resumes the uncut file.
+A failed history write suspends both transcript destinations for that run.
+
+Structured chat records do not represent terminal login screens. Native prompt and stop
+hooks or structured assistant results release a stale screen independently of its wording.
+A late stop cannot dismiss an input dialog or release typed values. Only an accepted native prompt or a visible composer clears that guard. Observed values remain subject to snapshot masking. Rewrites have a 120 second budget and
+preserve rollout times because selecting the newest file must survive redaction.

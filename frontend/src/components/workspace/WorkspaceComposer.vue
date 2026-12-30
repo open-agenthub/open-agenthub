@@ -456,7 +456,7 @@ textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: el
 .composer-controls > .controls-gap { flex: 1 1 0; min-width: 0; }
 button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
 /* A long queue scrolls in itself: at full height it pushed the field and "Continue with the rest" off a phone. */
-.composer-queue { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: min(30dvh, 260px); overflow-y: auto; overscroll-behavior: contain; }
+.composer-queue { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: min(30dvh, 260px); overflow-y: auto; }
 .composer-queue li { flex: none; }
 .composer-queue li { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px dashed var(--border-2); border-radius: 12px; background: var(--panel-2); font-size: 12px; }
 .file-input { display: none; }

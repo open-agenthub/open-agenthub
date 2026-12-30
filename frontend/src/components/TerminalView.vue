@@ -1,5 +1,5 @@
 <script setup>
-import { useProgressWarnings } from '../lib/progress-warning.js'
+import { saveTime, useProgressWarnings } from '../lib/progress-warning.js'
 import SessionIcon from './SessionIcon.vue'
 import SessionMark from './SessionMark.vue'
 import NavIcon from './NavIcon.vue'
@@ -67,25 +67,27 @@ const providerPending = ref(false)
 const replacementPending = computed(() => providerPending.value || props.session.providerSwitchPending === true)
 const runtimeUpdateConfirmation = ref(false)
 async function updateRuntime() {
-  if (!await progress.confirm(props.session.id, 'Update')) return
+  if (runtimeUpdating.value) return
   runtimeUpdating.value = true
   runtimeUpdateError.value = ''
   runtimeUpdateConfirmation.value = false
   try { await api.updateRuntimeImage(props.session.id); emit('runtime-updated') }
   catch (error) {
-    runtimeUpdateError.value = error.message || 'Update deferred'
     runtimeUpdateConfirmation.value = error.code === 'runtime_update_confirmation_required'
+    runtimeUpdateError.value = runtimeUpdateConfirmation.value ? '' : error.message || 'Update deferred'
   }
   finally { runtimeUpdating.value = false }
 }
 async function pauseAndResumeRuntime() {
-  if (!await progress.confirm(props.session.id, 'Restart')) return
+  if (runtimeUpdating.value) return
+  const id = props.session.id
+  runtimeUpdateConfirmation.value = false
   runtimeUpdating.value = true
   runtimeUpdateError.value = ''
   try {
-    await api.pauseAndResumeRuntimeImage(props.session.id)
-    runtimeUpdateConfirmation.value = false
-    emit('runtime-updated')
+    const updated = await progress.saveBefore('Update', version => version
+      ? api.pauseAndResumeRuntimeImage(id, version) : api.pauseAndResumeRuntimeImage(id))
+    if (updated) emit('runtime-updated')
   } catch (error) { runtimeUpdateError.value = error.message || 'Pause and resume failed' }
   finally { runtimeUpdating.value = false }
 }
@@ -114,14 +116,17 @@ const conversationVisible = computed(() => !isChat.value)
 // Menu detection does not depend on the terminal pane, so answering never requires opening it.
 const cliMenu = ref(null)
 const managesSession = computed(() => capabilities.value.canManage && !props.sharedToken)
+const saveWarning = computed(() => managesSession.value && props.session.saveWarning)
 const stateWithheld = computed(() => managesSession.value && progress.withheld.has(props.session.id))
-function onPersistence({ withheld }) {
+const historyGap = ref(false)
+function onPersistence({ withheld, historyGap: gap }) {
+  historyGap.value = managesSession.value && gap === true
   if (!managesSession.value) return
   if (withheld) progress.withheld.add(props.session.id)
   else progress.withheld.delete(props.session.id)
 }
 const handoverProblem = ref(null)
-watch(() => props.session.id, () => { handoverProblem.value = null; providerPending.value = false })
+watch(() => props.session.id, () => { historyGap.value = false; handoverProblem.value = null; providerPending.value = false })
 // #684: what used to stand as lines above the conversation — the startup failure, a secret change
 // waiting for a restart, a refused git sign-in — is listed here instead, each with its action, so
 // the conversation keeps that height for as long as the state lasts.
@@ -129,7 +134,7 @@ const gitSignIn = useRefusedGitProviders(() => props.session, () => managesSessi
 const secretProblems = computed(() => !managesSession.value ? 0
   : (props.session.secretsWithdrawn ? 1 : 0) + (props.session.scheduleSecretsOutdated || props.session.secretsPendingRestart ? 1 : 0))
 const startupFailure = computed(() => props.session.failureReason || '')
-const problemCount = computed(() => [startupFailure.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
+const problemCount = computed(() => [startupFailure.value, saveWarning.value, historyGap.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
   + secretProblems.value + gitSignIn.refused.value.length)
 const problemsMenu = ref(null)
 const secretNote = ref(null)
@@ -907,11 +912,12 @@ function interruptWorkspaceAgent() {
       <template v-else><SessionMark :session="session" /><span class="title">{{ session.title }}</span></template>
       <span v-if="!capabilities.canWrite" class="head-role" data-head-role>{{ session.accessRole || 'Read-only' }}</span>
     </header>
-    <p v-if="runtimeUpdateError" role="alert">{{ runtimeUpdateError }}</p>
+    <div v-if="runtimeUpdating || session.maintenanceInProgress" class="perm" role="status">Updating…</div>
+    <p v-if="runtimeUpdateError && !runtimeUpdateConfirmation" role="alert">{{ runtimeUpdateError }}</p>
     <div v-if="runtimeUpdateConfirmation && capabilities.canManage && !sharedToken" role="alertdialog" aria-label="Confirm runtime update" class="perm">
       <div class="perm-text">
         <strong>Pause and resume on the current runtime image?</strong>
-        <span>The hub cannot tell whether the agent is mid-turn. Pausing may interrupt its work or a pending question. The runtime saves its state before resuming the conversation.</span>
+        <span>The hub cannot tell whether the agent is mid-turn. Pausing may interrupt its work or a pending question. The hub will check for a new save before pausing.</span>
       </div>
       <div class="perm-actions">
         <button class="bar-btn primary" :disabled="runtimeUpdating" @click="pauseAndResumeRuntime">Pause and resume now</button>
@@ -1196,6 +1202,15 @@ function interruptWorkspaceAgent() {
           <button type="button" class="menu-item" data-git-sign-in-button @click="gitSignIn.signIn(p)">Sign in to {{ p.displayName }} again</button>
           <small v-if="gitSignIn.error.value" class="problem-error" role="alert">{{ gitSignIn.error.value }}</small>
         </div>
+        <div v-if="saveWarning" class="menu-info" data-save-warning>
+          <strong>Conversation save</strong>
+          {{ saveWarning }}
+          <span v-if="session.warningSaveTime">Last saved {{ saveTime(session.warningSaveTime) }}</span>
+        </div>
+        <div v-if="historyGap" class="menu-info" data-history-gap>
+          <strong>Conversation history has a gap</strong>
+          The restored conversation does not overlap the saved history. Earlier messages could not be joined. The agent may be missing context.
+        </div>
         <div v-if="stateWithheld" class="menu-info" data-state-withheld>
           <strong>State not saved</strong>
           The privacy check found sign-in data or could not finish. Wait for the next successful save before restarting.
@@ -1217,7 +1232,7 @@ function interruptWorkspaceAgent() {
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
           <span class="menu-meta">
             <span class="st" :style="{ color: statusStyle(session).color }" :title="questionTooltip(session) || null" data-session-status>{{ sessionStatus(session) }}</span>
-            <span v-if="session.mode && session.mode !== sessionStatus(session)" data-menu-mode> · {{ modeLabel(session.mode) }}</span>
+            <span v-if="session.mode && modeLabel(session.mode) !== sessionStatus(session)" data-menu-mode> · {{ modeLabel(session.mode) }}</span>
             <span v-if="converted" class="converted" data-converted-from> ({{ converted }})</span>
             <span v-if="session.agent"> · {{ session.agent }}<template v-if="session.authMode"> / {{ authLabel(session.authMode) }}</template></span>
           </span>
@@ -1289,7 +1304,7 @@ function interruptWorkspaceAgent() {
         </template>
         <div v-if="session.outdatedImage" class="menu-outdated">
           <span class="menu-hint" data-outdated-image>outdated image</span>
-          <button v-if="capabilities.canManage && !sharedToken" type="button" class="menu-item" data-menu-closes :disabled="runtimeUpdating" @click="updateRuntime">Update now</button>
+          <button v-if="capabilities.canManage && !sharedToken" type="button" class="menu-item" data-menu-closes :disabled="runtimeUpdating || session.maintenanceInProgress" @click="updateRuntime">Update now</button>
         </div>
       </SessionMenu>
       <MessageQueueDialog v-if="queueOpen" :items="queue" :phase="session.phase" :working="agentActivity.state === 'working'"
@@ -1502,6 +1517,10 @@ function interruptWorkspaceAgent() {
 .terminal-stack .said-below { position: absolute; padding: 0; border: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .session-input-state { flex: none; min-width: 0; }
 .terminal-stack { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; container: chat / inline-size; }
+/* Above an open phone keyboard, waiting messages and their notice can be higher than the whole view.
+   Not a height query: the keyboard need not change the viewport. Only while something waits, because
+   a scrolling box cuts off the menus that open out of the composer. */
+.terminal-stack:has(.composer-queue, .composer-held) { overflow-y: auto; }
 .terminal-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); }
 .terminal-tabs { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px; }
 .terminal-tabs > button[data-terminal-tab] { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; background: none; color: var(--text); font-size: 15px; font-weight: 600; }

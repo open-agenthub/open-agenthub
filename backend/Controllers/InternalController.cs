@@ -228,6 +228,7 @@ public sealed class InternalController : ControllerBase
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
         if (_completions is not null) await _completions.ResetAsync(id, false, ct);
+        await _store.RecordTurnAsync(id, ct);
         // A reply can start another turn without reattaching the terminal. The old question
         // would otherwise keep overriding live activity until the next socket connection. What
         // the agent still waits for, a secret or a decision, stays (SessionQuestionFlag).
@@ -243,6 +244,7 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
 
         var stop = body.Event == "turn-ended";
+        if (stop) await _store.RecordTurnAsync(id, ct);
         var completion = rec.Mode == SessionMode.Interactive && _completions is not null && (stop || body.Idle == true || rec.Agent == AgentKind.Cursor)
             && await _completions.TrackedAsync(id, ct);
         if (completion)

@@ -195,7 +195,14 @@ public sealed class SessionsController : ControllerBase
     [HttpPost("{id}/pause-and-resume-runtime")]
     public async Task<ActionResult<SessionInfo>> PauseAndResumeRuntime(string id, CancellationToken ct)
     {
-        try { return Ok(await _svc.PauseAndResumeRuntimeImageAsync(Owner, id, ct)); }
+        try
+        {
+            if (Request.Query["acceptSave"].ToString() is { Length: > 0 } version)
+                return Ok(await _svc.AcceptSavedStateAsync(Owner, id, version, true, ct));
+            return Ok(await _svc.PauseAndResumeRuntimeImageAsync(Owner, id, ct));
+        }
+        catch (SaveConfirmationRequiredException e)
+        { return Conflict(new { code = "save_confirmation_required", error = e.Message, version = e.Version, saved = e.Saved, reason = e.Reason, legacy = e.Legacy }); }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (SessionLimitExceededException e) { return StatusCode(StatusCodes.Status429TooManyRequests, e.Message); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
@@ -211,7 +218,14 @@ public sealed class SessionsController : ControllerBase
     [HttpPost("{id}/apply-resources")]
     public async Task<ActionResult<SessionInfo>> ApplyResources(string id, CancellationToken ct)
     {
-        try { return Ok(await _svc.ApplyResourcesAsync(Owner, id, ct)); }
+        try
+        {
+            if (Request.Query["acceptSave"].ToString() is { Length: > 0 } version)
+                return Ok(await _svc.ApplyResourcesWithSaveAsync(Owner, id, version, ct));
+            return Ok(await _svc.ApplyResourcesAsync(Owner, id, ct));
+        }
+        catch (SaveConfirmationRequiredException e)
+        { return Conflict(new { code = "save_confirmation_required", error = e.Message, version = e.Version, saved = e.Saved, reason = e.Reason, legacy = e.Legacy }); }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (SessionLimitExceededException e) { return StatusCode(StatusCodes.Status429TooManyRequests, e.Message); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
@@ -258,7 +272,14 @@ public sealed class SessionsController : ControllerBase
     [HttpPost("{id}/pause")]
     public async Task<ActionResult<SessionInfo>> Pause(string id, CancellationToken ct)
     {
-        try { return Ok(await _svc.PauseSessionAsync(Owner, id, ct)); }
+        try
+        {
+            if (Request.Query["acceptSave"].ToString() is { Length: > 0 } version)
+                return Ok(await _svc.AcceptSavedStateAsync(Owner, id, version, false, ct));
+            return Ok(await _svc.PauseSessionAsync(Owner, id, ct));
+        }
+        catch (SaveConfirmationRequiredException e)
+        { return Conflict(new { code = "save_confirmation_required", error = e.Message, version = e.Version, saved = e.Saved, reason = e.Reason, legacy = e.Legacy }); }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
