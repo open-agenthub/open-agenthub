@@ -53,6 +53,9 @@ with the design. Generated images and JSON go to the session's Files, never into
     only the frontend, not the rig.
 20. `save-focus.mjs` refuses "Recent progress may not be saved" with Escape and with Enter after Pause, Restart, Update and
     Move, and checks that the focus is on the button that asked. It needs only the frontend, not the rig.
+21. `token-conflict.mjs` has another tab store or remove a Git token between the page's last look and its write, in
+    Connections and in Credentials. It checks the hub's refusal, the words, that the input stays and that the typed token
+    is nowhere else in the page or its storage.
 
 The pods run no agent, so a session page shows "Session starting". `SIDE=before` takes the shared
 pages from `main` served on the same port.

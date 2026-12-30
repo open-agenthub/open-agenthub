@@ -48,12 +48,14 @@ public sealed class ClaudeStateCleanup(IArtifactStore artifacts, ISessionStore s
                     using var output = await RewriteAsync(input, agent, removeLogins, ct);
                     if (output is null) { clean++; continue; }
                     if (!apply) { rewritten++; continue; }
+                    await locks.EnsureKeptAsync(id, ct);
                     if (!await artifacts.TryPutStreamAsync(key, output, "application/gzip", output.Length, ct))
                         throw new IOException("Object storage is unavailable.");
                     rewritten++;
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or Amazon.Runtime.AmazonServiceException or
-                    Amazon.Runtime.AmazonClientException or HttpRequestException or k8s.Autorest.HttpOperationException)
+                    Amazon.Runtime.AmazonClientException or HttpRequestException or k8s.Autorest.HttpOperationException
+                    or SessionLockLostException or DatabaseBusyException)
                 {
                     // Counts keep malformed tar names and storage error messages from exposing credentials.
                     failed++;

@@ -106,15 +106,27 @@ async function addServer(event) {
   busy.value = true
   const announced = replaces.value?.id
   let field = 'host'
+  const changed = () => {
+    if (replaces.value?.id === announced) return false
+    serverError.value = replaces.value ? `A token for ${host} has been stored in the meantime, so yours was not. Press Replace token if yours should take its place.`
+      : `The token for ${host} has been removed in the meantime, so nothing was replaced. Check the type and press Add server to store yours.`
+    return true
+  }
   try {
     // Another tab or a settings page may have stored a token since this page was loaded.
     if (!await readStatus()) { field = 'retry'; return }
-    if (replaces.value?.id !== announced) {
-      serverError.value = replaces.value ? `A token for ${host} has been stored in the meantime. Press Replace token if the new one should take its place.`
-        : `The token for ${host} has been removed in the meantime. Check the type and press Add server.`
+    if (changed()) return
+    try {
+      // One can still be stored between that answer and this request. The hub then refuses, instead of
+      // overwriting a token nobody was asked about.
+      await api.addGitPat({ kind: kind.value, host, token, expectedId: announced ?? 'none' })
+    } catch (e) {
+      if (e?.status !== 409) throw e
+      if (!await readStatus()) { serverError.value = 'Your stored credentials changed at the same moment, so the token was not stored.'; field = 'retry'; return }
+      // The hub also refuses when something else in the stored credentials changed at that moment.
+      if (!changed()) serverError.value = `Your stored credentials changed at the same moment, so the token was not stored. Press ${announced ? 'Replace token' : 'Add server'} to try again.`
       return
     }
-    await api.addGitPat({ kind: kind.value, host, token })
     added.value = `${announced ? 'Token replaced' : 'Token stored'} for ${host}. The hub has not tried it yet.`
     server.value = { kind: kind.value, host: '', token: '' }
     // The token is stored from here on; a failed refresh must not read as a failed save.

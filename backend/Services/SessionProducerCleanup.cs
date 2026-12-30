@@ -4,8 +4,12 @@ using k8s;
 namespace AgentHub.Api.Services;
 
 public sealed class SessionProducerCleanup(Kubernetes cluster, string ns,
-    TimeSpan? timeout = null, TimeSpan? pollInterval = null)
+    TimeSpan? timeout = null, TimeSpan? pollInterval = null, Func<CancellationToken, Task>? ensureKept = null)
 {
+    // Asked again before each round of deletes: this goes by name for up to two minutes, and a pod another
+    // replica started meanwhile would have the same one.
+    private Task EnsureKeptAsync(CancellationToken ct) => ensureKept?.Invoke(ct) ?? Task.CompletedTask;
+
     public async Task DeleteAsync(string id, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -16,6 +20,7 @@ public sealed class SessionProducerCleanup(Kubernetes cluster, string ns,
         {
             // Foreground deletion prevents scheduling successors, but returns before dependents
             // exit. A final state upload on SIGTERM must finish before storage is swept.
+            await EnsureKeptAsync(token);
             await IgnoreMissingAsync(() => cluster.BatchV1.DeleteNamespacedCronJobAsync(name, ns,
                 propagationPolicy: "Foreground", cancellationToken: token));
             while (true)
@@ -29,6 +34,7 @@ public sealed class SessionProducerCleanup(Kubernetes cluster, string ns,
                 // The named lookup also covers old pods that did not carry the session label.
                 var named = await ReadIfPresentAsync(() => cluster.CoreV1.ReadNamespacedPodAsync(name, ns, cancellationToken: token));
                 if (cron is null && jobs.Length == 0 && pods.Count == 0 && named is null) return;
+                await EnsureKeptAsync(token);
                 foreach (var job in jobs)
                     await IgnoreMissingAsync(() => cluster.BatchV1.DeleteNamespacedJobAsync(job.Metadata.Name, ns,
                         propagationPolicy: "Foreground", cancellationToken: token));
