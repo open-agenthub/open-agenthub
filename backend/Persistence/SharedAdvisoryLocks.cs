@@ -284,11 +284,35 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
         if (held.Length == 0) return;
         var back = new HashSet<string>(StringComparer.Ordinal);
         var elsewhere = new Dictionary<string, int>(StringComparer.Ordinal);
-        await using (var take = Command(connection, $"SELECT id FROM unnest($1::text[]) AS id WHERE pg_try_advisory_lock(hashtextextended(id, {keySpace}))"))
+        bool open;
+        // The gate as well, and with the locks held, as for a new lock: a handover that closed it while the
+        // connection was down found these sessions free and may be moving them right now.
+        await using (var take = new NpgsqlBatch(connection) { Timeout = Seconds(times.Statement) })
         {
-            take.Parameters.Add(new NpgsqlParameter { Value = held.Select(e => e.Id).ToArray() });
+            take.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT id FROM unnest($1::text[]) AS id WHERE pg_try_advisory_lock(hashtextextended(id, {keySpace}))")
+            { Parameters = { new NpgsqlParameter { Value = held.Select(e => e.Id).ToArray() } } });
+            take.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT pg_try_advisory_xact_lock_shared({gateKey})"));
             await using var reader = await take.ExecuteReaderAsync(CancellationToken.None);
             while (await reader.ReadAsync(CancellationToken.None)) back.Add(reader.GetString(0));
+            await reader.NextResultAsync(CancellationToken.None);
+            await reader.ReadAsync(CancellationToken.None);
+            open = reader.GetBoolean(0);
+        }
+        if (!open && back.Count > 0)
+        {
+            // Whose sessions move is not known here, so all of these count as lost. Noted before the
+            // unlock: should that fail, the connection is dropped, and nobody takes them back.
+            foreach (var entry in held.Where(e => back.Contains(e.Id)))
+            {
+                entry.Lost = true;
+                log.LogWarning("Lost the lock of session {Session}: an owner handover is running that began while the database connection was down",
+                    Auth.ApiKeyFailureLimiter.LogSafe(entry.Id));
+            }
+            await using var unlock = Command(connection, $"SELECT count(pg_advisory_unlock(hashtextextended(id, {keySpace}))) FROM unnest($1::text[]) AS id");
+            unlock.Parameters.Add(new NpgsqlParameter { Value = back.ToArray() });
+            await unlock.ExecuteNonQueryAsync(CancellationToken.None);
+            held = [.. held.Where(e => !e.Lost)];
+            back.Clear();
         }
         if (back.Count < held.Length)
         {

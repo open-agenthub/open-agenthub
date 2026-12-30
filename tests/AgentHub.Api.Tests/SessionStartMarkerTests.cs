@@ -273,11 +273,24 @@ public class SessionStartMarkerTests
         Assert.False(await scene.MarkedAsync());
     }
 
+    /// <summary>The row goes by the session's id alone: with a new owner it would be theirs.</summary>
+    [PostgreSqlFact]
+    public async Task ALockLostDuringADelete_KeepsTheSession()
+    {
+        await using var scene = await Scene.StartAsync();
+        var service = scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(scene.Database.Configuration),
+            startMarker: new PostgresSessionStartMarker(scene.Database.Configuration), lifecycle: new LostLock { Kept = 1 });
+        await Assert.ThrowsAsync<SessionLockLostException>(() => service.DeleteSessionAsync("owner", "sid"));
+        Assert.NotNull(await scene.Database.Sessions.GetAsync("owner", "sid"));
+    }
+
     private sealed class LostLock : ISessionExpiryLock
     {
         public bool Lost { get; set; } = true;
+        /// <summary>How often it is still held when asked, before it is lost.</summary>
+        public int Kept { get; set; }
         public Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default) => Task.FromResult<IAsyncDisposable?>(new Nothing());
-        public bool IsLost(string sessionId) => Lost;
+        public bool IsLost(string sessionId) => Kept-- <= 0 && Lost;
         private sealed class Nothing : IAsyncDisposable { public ValueTask DisposeAsync() => ValueTask.CompletedTask; }
     }
 

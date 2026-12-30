@@ -3588,6 +3588,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // kept a deleted session as the chat's active one (#365). Before the registry row goes,
         // so a failed delete that is retried runs this again.
         if (_chatCleanup is not null) await _chatCleanup.RemoveSessionAsync(id, rec.Title, ct);
+        // Storage and the row go by the session alone, whoever owns it by now.
+        EnsureLockKept(id);
         // Keep the registry row until storage confirms deletion: expiry retries it next pass,
         // and a failed manual delete can be retried without losing the owner/prefix mapping.
         if (_workspaceVolumes is not null) await _workspaceVolumes.DeleteAsync(rec, ct);

@@ -120,6 +120,9 @@ session locks of a replica now share one (`SharedAdvisoryLocks`).
 - **A lock another replica got in between is lost.** That is logged with the session. Its holder is stopped before it
   creates or removes a pod: after a long save, the pod of that name can already be the other replica's new
   one. Until the holder ends, nobody else in the process gets the lock.
+- **No lock is taken back while an owner handover is running.** Taking back looks at the gate like taking a new
+  lock does. If it is closed, all locks that would have come back count as lost, because it is not known here
+  whose sessions move. Waiting for the gate instead would leave the holders working without a lock.
 - **Not noticed: another replica that took the lock *and* released it within those seconds.** What still holds then:
   - No second pod. Its name is fixed (`session-<id>`), so the API server refuses one while the other exists.
   - A newer pod is not deleted by a pause or update that had been saving the old one. The delete names the UID of
