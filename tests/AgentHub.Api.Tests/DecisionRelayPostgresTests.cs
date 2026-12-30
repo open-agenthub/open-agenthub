@@ -82,6 +82,26 @@ public class DecisionRelayPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task TelegramApprovalButtonsFollowTheSharingPolicy()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.Permissions.CreateAsync(new PermissionRequest { Id = "req1", SessionId = "s1", Owner = "alice", Tool = "mcp__docs__search" });
+        await rig.Db.Shares.SetMcpPolicyAsync("alice", "s1", ["docs"], []);
+
+        await rig.TelegramAsync(new { update_id = 3, callback_query = new
+        {
+            id = "cb", data = PermissionAction.Id("allowAlways", "req1"), from = new { id = 1, is_bot = false },
+            message = new { message_id = 901, chat = new { id = 5, type = "private" } }
+        } });
+
+        Assert.Equal("deny", await rig.Permissions.GetDecisionAsync("req1"));
+        Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", "mcp__docs__search"));
+        var edit = Assert.Single(rig.Telegram.Calls, c => c.Method == "editMessageText");
+        Assert.Contains("Denied — mcp__docs__search", edit.Text);
+        Assert.DoesNotContain("ask again", edit.Text);
+    }
+
+    [PostgreSqlFact]
     public async Task AReplyToTheTelegramPromptIsATypedAnswer_NotTerminalInput()
     {
         await using var rig = await Rig.CreateAsync();
@@ -267,6 +287,7 @@ public class DecisionRelayPostgresTests
     private sealed class Rig : IAsyncDisposable
     {
         public required PostgresSharingDatabase Db { get; init; }
+        public required PermissionStore Permissions { get; init; }
         public required PostgresDecisionRequestStore Requests { get; init; }
         public required DecisionRequestService Decisions { get; init; }
         public required RecordingTelegram Telegram { get; init; }
@@ -290,7 +311,7 @@ public class DecisionRelayPostgresTests
             var threads = new SlackThreadStore(cfg);
             await threads.InitializeAsync();
             if (sessionThread) await threads.UpsertAsync(new SlackThread("s1", "alice", SlackChannel, ThreadTs));
-            var permissions = new PermissionStore(cfg);
+            var permissions = new PermissionStore(cfg, new ApprovalSharingPolicy(db.Shares, db.Sessions));
             await permissions.InitializeAsync();
             var codes = new ChatLinkCodeStore(cfg);
             await codes.InitializeAsync();
@@ -331,7 +352,7 @@ public class DecisionRelayPostgresTests
                 new SlackSenderGate(slackClient, users, access), empty, NullLogger<SlackSocketModeService>.Instance, decisions, requests);
             return new Rig
             {
-                Db = db, Requests = requests, Decisions = decisions, Telegram = telegram, Slack = slack, Pods = pods,
+                Db = db, Permissions = permissions, Requests = requests, Decisions = decisions, Telegram = telegram, Slack = slack, Pods = pods,
                 Notifier = notifier, TelegramService = telegramService, SlackService = slackService
             };
         }

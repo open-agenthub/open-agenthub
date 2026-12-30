@@ -28,7 +28,8 @@ field() { # extract a top-level string field from JSON on stdin
 # readable body, and a redirect has a body too; neither is an answer, so resp is set for a complete 2xx only.
 hub() { # hub <max seconds> <curl arguments…>
   local out max="$1"; shift
-  out="$(curl -sS --connect-timeout 2 --max-time "$max" -w '\n%{http_code}' -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" "$@" 2>/dev/null)" || { status=000; resp=; return; }
+  curl_exit=0
+  out="$(curl -sS --connect-timeout 2 --max-time "$max" -w '\n%{http_code}' -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" "$@" 2>/dev/null)" || { curl_exit=$?; status=000; resp=; return; }
   status="${out##*$'\n'}"
   case "$status" in 2??) resp="${out%$'\n'*}" ;; *) resp= ;; esac
 }
@@ -71,12 +72,26 @@ fi
 # auto-approve was on (#835): the hub is away for some seconds whenever it is updated. Repeat what
 # can pass (no connection, a timeout, 408, 429, 5xx) and stop at a refusal, which stays one. Not
 # answered from the pod's own AGENTHUB_AUTO_APPROVE: that is the flag's value at pod start, and
-# would allow what the owner has switched off since. Ten seconds in all, the last request included:
-# the person sees nothing meanwhile, and a prompt they can answer beats a longer silence.
-retry="${AGENTHUB_PERMISSION_RETRY_SECONDS:-10}"
-case "$retry" in [0-9]) ;; *) retry=10;; esac
+# would allow what the owner has switched off since. A replacement can take minutes (#891).
+retry="${AGENTHUB_PERMISSION_RETRY_SECONDS:-300}"
+[[ "$retry" =~ ^(0|[1-9][0-9]{0,2})$ ]] && ((retry <= 300)) || retry=300
 pause=1
 limit=5
+started=$SECONDS
+waiting=
+# The CLI captures hook stderr. Report just the wait to the agent that writes the pod log.
+report_wait() {
+  local elapsed=$((SECONDS - started)) port="${AGENTHUB_PORT:-7681}"
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 0
+  curl -s --max-time 1 -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" -H "Content-Type: application/json" \
+    -d "{\"event\":\"permission-retry\",\"waiting\":$1,\"seconds\":$elapsed,\"curlExit\":$curl_exit}" \
+    "http://127.0.0.1:$port/agenthub/turn" >/dev/null || true
+}
+end_wait() {
+  if [ -n "$waiting" ]; then waiting=; report_wait false; fi
+}
+trap end_wait EXIT
+trap 'exit 130' INT TERM HUP
 while :; do
   hub "$limit" -X POST -H "Content-Type: application/json" -d "$req" "$AGENTHUB_CALLBACK_URL/permission"
   why=
@@ -84,11 +99,13 @@ while :; do
     2??) [ -n "$resp" ] && break
       why='Open AgentHub sent no usable answer. Please decide here.' ;;
     ''|000|408|429|5??)
-      if [ $((SECONDS + pause)) -lt "$retry" ]; then
+      if ((SECONDS - started + pause < retry)); then
+        if [ -z "$waiting" ]; then waiting=1; report_wait true; fi
         sleep "$pause"
-        [ "$pause" -lt 4 ] && pause=$((pause * 2))
-        limit=$((retry - SECONDS)); [ "$limit" -gt 5 ] && limit=5; [ "$limit" -lt 1 ] && limit=1
-        continue
+        pause=$((pause < 5 ? pause * 2 : 10))
+        limit=$((started + retry - SECONDS))
+        ((limit > 5)) && limit=5
+        ((limit > 0)) && continue
       fi
       why='Open AgentHub could not be reached, so auto-approve and its other approval settings could not answer. Please decide here.' ;;
     *) why="Open AgentHub refused this approval request (HTTP $status). Please decide here." ;;
@@ -97,6 +114,7 @@ while :; do
   emit ask "$why"
 done
 
+end_wait
 dec="$(printf '%s' "$resp" | field decision)"
 if [ -n "$account_email" ]; then
   [ "$dec" = deny ] && deny_email
@@ -113,7 +131,8 @@ printf '%s' "$payload" | node "$(dirname -- "$email_module")/report-approval.mjs
 # below the 1900s hook 'timeout' in settings.json, which is the hard cap.
 poll="${AGENTHUB_PERMISSION_POLL_SECONDS:-1740}"
 case "$poll" in ''|*[!0-9]*) poll=1740;; esac
-# Its own clock: the seconds spent on reaching the hub are not taken from the person's time.
+# Leave room for the final poll and expiry under the CLI's 1900 s hook timeout even after a long outage.
+((poll > 1850 - SECONDS)) && poll=$((1850 - SECONDS))
 asked=$SECONDS
 while [ $((SECONDS - asked)) -lt "$poll" ]; do
   if [ $((SECONDS - asked)) -lt 60 ]; then sleep 2; else sleep 5; fi

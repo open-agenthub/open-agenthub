@@ -157,8 +157,8 @@ public sealed class TelegramUpdateService : BackgroundService
         {
             var origin = ChatFormatting.Header(resolved.SessionId,
                 (await _sessions.GetSessionAsync(resolved.Owner, resolved.SessionId, ct))?.Title);
-            var verb = decision == "deny" ? "⛔ Denied" : "✅ Allowed";
-            var suffix = decision == "allowAlways" ? " (won't ask again this run)" : "";
+            var verb = resolved.Decision == "deny" ? "⛔ Denied" : "✅ Allowed";
+            var suffix = resolved.Decision == "allowAlways" ? " (won't ask again this run)" : "";
             var by = u.FromUsername is not null ? $" · by @{u.FromUsername}" : "";
             await _tg.EditMessageTextAsync(u.ChatId, u.MessageId, $"{origin}\n{verb} — {resolved.Tool}{suffix}{by}", null, ct);
         }

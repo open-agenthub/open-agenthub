@@ -304,21 +304,22 @@ public class ChatSessionDeletionPostgresTests
         Assert.Equal("s3", (await db.Bindings.GetActiveAsync("telegram", "chat-1"))?.SessionId);
     }
 
-    private sealed class SignalRig
+    internal sealed class SignalRig
     {
         public const string Number = "+15550100";
         /// <summary>Every message text the client sent, in order.</summary>
         public required List<string> Sent { get; init; }
         public required SignalReceiveService Receiver { get; init; }
         public required SignalNotifier Notifier { get; init; }
+        public required PermissionStore Permissions { get; init; }
 
-        public static async Task<SignalRig> CreateAsync(PostgresPurgeDatabase db)
+        public static async Task<SignalRig> CreateAsync(PostgresPurgeDatabase db, ApprovalSharingPolicy? sharing = null)
         {
             await db.Users.RecordLoginAsync("alice", null, null);
             await db.Users.SetSignalNumberAsync("alice", Number);
             await db.Users.SetSignalVerifiedAsync("alice", true);
             await db.Users.SetSignalEnabledAsync("alice", true);
-            var permissions = new PermissionStore(db.Config);
+            var permissions = new PermissionStore(db.Config, sharing);
             await permissions.InitializeAsync();
             var opts = new SignalOptions { Enabled = true, ApiUrl = "http://signal.example.com", Number = "+15550000" };
             var sent = new List<string>();
@@ -330,12 +331,14 @@ public class ChatSessionDeletionPostgresTests
                 new ChatRepoService(null!, NullLogger<ChatRepoService>.Instance), indicator, null!, db.Config,
                 NullLogger<SignalReceiveService>.Instance);
             var notifier = new SignalNotifier(opts, client, db.Bindings, db.Users, indicator, db.Config, NullLogger<SignalNotifier>.Instance);
-            return new SignalRig { Sent = sent, Receiver = receiver, Notifier = notifier };
+            return new SignalRig { Sent = sent, Receiver = receiver, Notifier = notifier, Permissions = permissions };
         }
 
-        public async Task SendAsync(string text)
+        public Task SendAsync(string text) => DispatchAsync(new { message = text });
+
+        public async Task DispatchAsync(object dataMessage)
         {
-            var json = JsonSerializer.Serialize(new { envelope = new { sourceNumber = Number, timestamp = 1, dataMessage = new { message = text } } });
+            var json = JsonSerializer.Serialize(new { envelope = new { sourceNumber = Number, timestamp = 1, dataMessage } });
             await (Task)typeof(SignalReceiveService).GetMethod("DispatchAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .Invoke(Receiver, [SignalEnvelope.Parse(json)!, CancellationToken.None])!;
         }
