@@ -181,6 +181,7 @@ const newKey = ref('own-0')
 const newEntry = ref({ projectId: '', routine: false })
 let newCount = 0, newTouched = false
 function emptyNewTask() { newKey.value = `own-${++newCount}`; newTouched = false }
+function markNewTouched() { newTouched = true }
 // The task the guide has filled in is a page of its own beside the person's, empty while theirs shows.
 const guideKey = ref('')
 function openPage(name, projectId = '', routine = false) {
@@ -528,7 +529,7 @@ onBeforeUnmount(() => {
       <section class="content">
         <!-- Only the person's own page is kept: beside it, the second task from the guide pushed it out. -->
         <div v-show="page === 'new'" class="page">
-          <KeepAlive :max="1"><NewSessionDialog v-if="page === 'new' && !guideKey" :key="newKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" @touched="newTouched = true" @close="closeNew" @created="newCreated" /></KeepAlive>
+          <KeepAlive :max="1"><NewSessionDialog v-if="page === 'new' && !guideKey" :key="newKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" @touched="markNewTouched" @close="closeNew" @created="newCreated" /></KeepAlive>
           <NewSessionDialog v-if="page === 'new' && guideKey" :key="guideKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" :initial-prompt="newPrompt" :initial-mode="newMode" :initial-schedule="newSchedule" :initial-title="newTitle" :initial-schedule-hint="newScheduleHint" @close="closeNew" @created="created" />
         </div>
         <template v-if="page === 'new'"></template>

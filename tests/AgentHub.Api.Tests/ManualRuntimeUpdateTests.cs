@@ -385,8 +385,11 @@ public class RuntimeProofProxy : DispatchProxy
     public static T Make<T>(Func<MethodInfo, object?[]?, object?>? handler = null) where T : class {
         var proxy = Create<T, RuntimeProofProxy>(); ((RuntimeProofProxy)(object)proxy).Handler = handler; return proxy;
     }
+    private static async Task<bool> Upserted(ISessionStore store, SessionRecord record) { await store.UpsertAsync(record); return true; }
     protected override object? Invoke(MethodInfo? method, object?[]? args) {
         var result = Handler?.Invoke(method!, args); if (result is not null) return result;
+        // The interface's default, which a proxy does not run.
+        if (method!.Name == nameof(ISessionStore.UpdateFieldsAsync)) return Upserted((ISessionStore)this, (SessionRecord)args![0]!);
         if (method!.ReturnType == typeof(Task)) return Task.CompletedTask;
         if (method.ReturnType.IsGenericType && method.ReturnType.GetGenericTypeDefinition() == typeof(Task<>)) {
             var type = method.ReturnType.GenericTypeArguments[0];

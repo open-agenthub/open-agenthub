@@ -43,7 +43,7 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
         ct.ThrowIfCancellationRequested();
         // From here on the caller's connection has no say: a closed tab must not leave a value
         // delivered with the request still open.
-        if (!await requests.ClaimAsync(request.Id, claim, principal, id, undo, CancellationToken.None)) return new(Result.Closed);
+        if (!await requests.ClaimAsync(request.Id, request.Owner, claim, principal, id, undo, CancellationToken.None)) return new(Result.Closed);
         SessionSecretGrant grant;
         var replaced = false;
         using (var limit = new CancellationTokenSource(WriteLimit))
@@ -79,7 +79,7 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
             }
         }
         // If this one fails nobody knows whether it was written: the sweep finds the claim if not.
-        if (!await requests.CompleteAsync(request.Id, claim, CancellationToken.None))
+        if (!await requests.CompleteAsync(request.Id, request.Owner, claim, CancellationToken.None))
         {
             return new(Result.Closed, Replaced: replaced, Cleanup: await TakeBackAsync(request, claim, id, undo));
         }
@@ -114,6 +114,9 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
     // nobody can refuse a value that is still in the session, and the sweep tries again.
     // Whoever lost the claim runs this too, for a secret it stored after the new holder had looked. It
     // cannot touch another answer.
+    // Everything here is for the owner the request was read with. An owner handover waits until no answer is
+    // in progress (OwnerHandoverStore). Should the session have moved nonetheless, the withdrawal says so and
+    // the request stays claimed; the sweep reads it with its new owner and finishes.
     private async Task<Cleanup> TakeBackAsync(SecretRequest request, string claim, string secretId, SecretAnswerUndo undo)
     {
         using var limit = new CancellationTokenSource(UndoLimit);
@@ -134,7 +137,7 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
             }
             // Stays claimed: the sweep withdraws the grant for the owner the request has by then.
             if (moved is not null) throw moved;
-            var released = await requests.ReleaseAsync(request.Id, own, limit.Token);
+            var released = await requests.ReleaseAsync(request.Id, request.Owner, own, limit.Token);
             await sessions.ClearQuestionAsync(request.Owner, request.SessionId, limit.Token);
             // Without the claim, the new holder may have taken it back before.
             return withdrew || undo.Delete || !released ? Cleanup.Done : Cleanup.None;

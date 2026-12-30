@@ -77,7 +77,8 @@ public interface ISessionService
     /// changed, deleted or shared with fewer people.</summary>
     Task SyncMcpServerAsync(string serverId, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>The request of a session another one starts, held to the MCP servers <paramref name="parent"/> has
-    /// (docs/project-mcp-servers.md, "Child sessions").</summary>
+    /// (docs/project-mcp-servers.md, "Child sessions"). Naming another library server is refused with
+    /// <see cref="CredentialScopeException.McpServerNotAllowed"/>.</summary>
     Task<CreateSessionRequest> LimitChildMcpAsync(Persistence.SessionRecord parent, CreateSessionRequest child, CancellationToken ct = default)
         => Task.FromResult(child);
     /// <summary>Refuses a project selection under which the project, or one of its sessions, would

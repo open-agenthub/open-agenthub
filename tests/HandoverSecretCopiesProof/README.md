@@ -13,4 +13,7 @@ backend, and start `proof.mjs` with the variables listed there (`BACKEND_DLL`, `
 `proof.mjs held` instead ends a backend while its request for a pod is on its way: another backend refuses the handover
 until the outcome is known. With `proof.mjs held again` the session is also started a second time in between, which the API server refuses.
 
+`proof.mjs answer` instead covers an answer to a secret request that is stuck when its backend ends: the handover is
+refused until the answer has been taken back. It takes three to five minutes, because that clean-up waits as long.
+
 The script first empties the namespace `agenthub-sessions`: use a disposable API server only.
