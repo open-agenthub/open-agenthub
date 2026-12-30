@@ -47,6 +47,11 @@ public class SessionColumnsPostgresTests
 
         var expected = new Dictionary<PropertyInfo, object>();
         var flags = new Dictionary<PropertyInfo, string>();
+        // The shared read selects fewer columns. Which ones is taken from its own SQL, so that none it does select
+        // can pass by being left at the record's default.
+        var sharedSql = (string)typeof(SessionShareStore).GetField("SessionColumns", BindingFlags.NonPublic | BindingFlags.Static)!.GetRawConstantValue()!;
+        var sharedColumns = Regex.Matches(sharedSql, @"sessions\.(\w+)").Select(m => m.Groups[1].Value).ToHashSet();
+        var inShared = new HashSet<PropertyInfo>();
         foreach (var property in typeof(SessionRecord).GetProperties().Where(p => p.CanWrite && !NotRead.Contains(p.Name)))
         {
             var name = Regex.Replace(property.Name, "(?<=[a-z])(?=[A-Z])", "_").ToLowerInvariant().Replace("open_claw", "openclaw");
@@ -56,6 +61,7 @@ public class SessionColumnsPostgresTests
             Assert.True(columns.ContainsKey(column), $"No column for {property.Name}: name it here if it is read another way.");
             var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
             if (type == typeof(bool)) flags[property] = column;
+            if (sharedColumns.Remove(column)) inShared.Add(property);
             if (column is "id" or "owner") continue;
             var at = expected.Count + 1;
             var value = type == typeof(bool) ? false
@@ -66,6 +72,8 @@ public class SessionColumnsPostgresTests
             expected[property] = value;
             await SetAsync(column, value is Enum ? value.ToString()! : value, columns[column] == "jsonb");
         }
+
+        Assert.Empty(sharedColumns);
 
         // A flag has only two values, so each is the only one that is set once.
         await CheckAsync("no flag");
@@ -90,14 +98,13 @@ public class SessionColumnsPostgresTests
         {
             var own = (await database.Sessions.GetAsync("alice", "s"))!;
             var shared = (await database.Shares.FindUserAccessAsync("bob", "s"))!.Session;
-            var untouched = new SessionRecord { Id = "", Owner = "", CallbackToken = "" };
             var wrong = expected.Where(e => !Equals(e.Key.GetValue(own), e.Value))
                 .Select(e => $"own {e.Key.Name}: {e.Key.GetValue(own)} instead of {e.Value}")
-                // The shared read selects fewer columns. One it leaves out keeps the record's default,
-                // and the two times that default to "now" are not told apart from a wrong one.
-                .Concat(expected.Where(e => !Equals(e.Key.GetValue(shared), e.Value) && !Equals(e.Key.GetValue(shared), e.Key.GetValue(untouched))
-                        && e.Key.Name != nameof(SessionRecord.LastActivityAt))
+                .Concat(expected.Where(e => inShared.Contains(e.Key) && !Equals(e.Key.GetValue(shared), e.Value))
                     .Select(e => $"shared {e.Key.Name}: {e.Key.GetValue(shared)} instead of {e.Value}"))
+                // A column it does not select must not be filled from another one either.
+                .Concat(expected.Where(e => !inShared.Contains(e.Key) && e.Value is not false && Equals(e.Key.GetValue(shared), e.Value))
+                    .Select(e => $"shared {e.Key.Name} is read but not selected"))
                 .ToList();
             Assert.True(wrong.Count == 0, $"With {step}: {string.Join("; ", wrong)}");
         }

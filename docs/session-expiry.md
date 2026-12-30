@@ -77,6 +77,10 @@ this and `last_activity_at` (`SessionActivity`, once in C# and once in SQL, side
 - **Repeated, not one report at each end of a turn.** One lost report would then delete a working session, or keep
   an idle one for ever. A pod that is gone stops reporting, and its session goes when the time is up.
   A lost report or two shorten nothing that matters: the smallest setting is 5 minutes.
+- **The end of the work is repeated until the hub takes it,** every 30 seconds for up to an hour. If the agent asks
+  while the hub is away, the hub otherwise counts from the last report before the outage, and deletes the session
+  with a question nobody could see. The time of arrival counts, so a late report only keeps the session longer.
+  After an hour without a hub the pod gives up. It stops at once if the hub refuses it (the pod was replaced, or the hub is an older version).
 - **An idle agent reports nothing.** Most sessions are idle most of the time, and silence says the same.
 - **Working is what the Workspace shows.** For Claude Code, Codex and OpenCode that is from the prompt to the end of
   the turn, so a tool that runs for hours without a word counts. OpenClaw and Cursor have no turn hooks. For
@@ -130,7 +134,8 @@ For each hit the service:
 1. takes `pg_try_advisory_lock` on the session id (a different key space than the browser lock,
    which uses the blocking `pg_advisory_lock` on the same id text);
 2. re-reads the row and re-checks the deadline, once more right before the deletion — a touch, a report
-   or an edit may have arrived since the listing;
+   or an edit may have arrived since the listing. One that arrives after this last check is too late: that
+   moment is the deadline;
 3. calls `ISessionService.DeleteSessionAsync(owner, id)`, the same path the delete button uses, so
    files, browser, network policies, pod, CronJob, secrets, MCP registrations and the row all go
    together;

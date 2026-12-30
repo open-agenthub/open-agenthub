@@ -276,6 +276,7 @@ public sealed class InternalController : ControllerBase
     /// <c>idle</c> once when that ends. Each counts as activity at the time it arrives.
     /// </summary>
     [HttpPost("agent-state")]
+    [RequestSizeLimit(1024)]
     public async Task<IActionResult> AgentState(string id, [FromBody] AgentStateBody body, CancellationToken ct)
     {
         var rec = await AuthAsync(id, ct);
@@ -289,6 +290,7 @@ public sealed class InternalController : ControllerBase
 
     // All the hub needs is that someone must return to the terminal. The command stays there.
     [HttpPost("terminal-approval")]
+    [RequestSizeLimit(1024)]
     public async Task<IActionResult> TerminalApproval(string id, [FromBody] TerminalApprovalBody body, CancellationToken ct)
     {
         if (await AuthAsync(id, ct) is not { } session) return Unauthorized();

@@ -13,13 +13,18 @@ const REPORT_MS = 30_000;
 // A turn that does nothing for this long hangs, and must not keep its session for ever.
 const MAX_WITHOUT_PROGRESS_MS = 24 * 60 * 60_000;
 const SEND_TIMEOUT_MS = 10_000;
+// How long the last report of a turn is repeated while the hub does not take it.
+const MAX_END_REPEAT_MS = 60 * 60_000;
 
 /**
- * send(state) posts one report. sample() returns { state, mark }: what the agent does as the
+ * send(state) posts one report and says what became of it: 'taken', 'refused' (this pod is replaced, or the
+ * hub is an older one: asking again changes nothing) or 'lost'. sample() returns { state, mark }: what the agent does as the
  * Workspace shows it, and a text that changes only when the agent got something done.
  */
 function createWorkReport({ now, send, sample }) {
-  let reported = false;
+  // The hub was told that the agent works, and has not yet taken the report that it stopped.
+  let owed = false;
+  let endedAt = null;
   let lastSentAt = 0;
   let mark = null;
   let progressAt = 0;
@@ -29,8 +34,11 @@ function createWorkReport({ now, send, sample }) {
   async function deliver(state) {
     // One at a time. What changed meanwhile is looked at again afterwards.
     sending = true;
-    try { await send(state); } catch {}
+    lastSentAt = now();
+    let result = 'lost';
+    try { result = await send(state); } catch {}
     sending = false;
+    if (state !== 'working' && result !== 'lost') owed = false;
     if (again) { again = false; check(); }
   }
 
@@ -40,20 +48,24 @@ function createWorkReport({ now, send, sample }) {
     const current = sample();
     if (current.state !== 'working') {
       mark = null;
-      if (!reported) return;
-      reported = false;
+      if (!owed) return;
+      // Repeated until the hub takes it. If the agent asked while the hub was away, the hub otherwise counts from
+      // the last report before the outage and deletes the session with a question nobody could see.
+      if (endedAt === null) endedAt = now();
+      else if (now() - lastSentAt < REPORT_MS) return;
+      if (now() - endedAt > MAX_END_REPEAT_MS) { owed = false; return; }
       void deliver(current.state === 'waiting' ? 'waiting' : 'idle');
       return;
     }
     if (mark === null || current.mark !== mark) { mark = current.mark; progressAt = now(); }
-    if (now() - progressAt >= MAX_WITHOUT_PROGRESS_MS) { reported = false; return; }
-    if (reported && now() - lastSentAt < REPORT_MS) return;
-    reported = true;
-    lastSentAt = now();
+    if (now() - progressAt >= MAX_WITHOUT_PROGRESS_MS) { owed = false; return; }
+    if (owed && endedAt === null && now() - lastSentAt < REPORT_MS) return;
+    owed = true;
+    endedAt = null;
     void deliver('working');
   }
 
   return { check };
 }
 
-module.exports = { createWorkReport, REPORT_MS, MAX_WITHOUT_PROGRESS_MS, SEND_TIMEOUT_MS };
+module.exports = { createWorkReport, REPORT_MS, MAX_WITHOUT_PROGRESS_MS, SEND_TIMEOUT_MS, MAX_END_REPEAT_MS };

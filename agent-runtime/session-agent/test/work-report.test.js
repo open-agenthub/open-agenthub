@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { createHarness, requestHttp } = require('./common-server-harness');
-const { createWorkReport, REPORT_MS, MAX_WITHOUT_PROGRESS_MS } = require('../../common/work-report');
+const { createWorkReport, REPORT_MS, MAX_WITHOUT_PROGRESS_MS, MAX_END_REPEAT_MS } = require('../../common/work-report');
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -13,7 +13,7 @@ function rig({ fail = () => false } = {}) {
   r.report = createWorkReport({
     now: () => r.clock,
     sample: () => ({ state: r.state, mark: r.mark }),
-    send: async state => { r.tries++; if (fail(r.tries)) throw new Error('hub away'); r.sent.push([r.clock, state]); }
+    send: async state => { r.tries++; if (fail(r.tries)) throw new Error('hub away'); r.sent.push([r.clock, state]); return r.answer ?? 'taken'; }
   });
   /** The pod's timer: every 5 s. */
   r.pass = async ms => { for (const end = r.clock + ms; r.clock < end;) { r.clock += 5_000; r.report.check(); await settle(); } };
@@ -51,11 +51,58 @@ test('a turn that ends while a report is on its way is still reported', async ()
   const sent = [];
   let state = 'working';
   const report = createWorkReport({ now: () => 1, sample: () => ({ state, mark: '' }),
-    send: s => { sent.push(s); return sent.length === 1 ? new Promise(resolve => { release = resolve; }) : Promise.resolve(); } });
+    send: s => { sent.push(s); return sent.length === 1 ? new Promise(resolve => { release = resolve; }) : Promise.resolve('taken'); } });
   report.check(); state = 'idle'; report.check();
   assert.deepEqual(sent, ['working']);
   release(); await settle();
   assert.deepEqual(sent, ['working', 'idle']);
+});
+
+test('the end of a turn during an outage is repeated until the hub takes it', async () => {
+  let away = false;
+  const r = rig({ fail: () => away });
+  r.state = 'working'; r.report.check(); await settle();
+  away = true;
+  await r.pass(350_000);
+  r.state = 'waiting';
+  await r.pass(40_000);
+  away = false;
+  await r.pass(REPORT_MS);
+  assert.deepEqual(r.sent.map(s => s[1]), ['working', 'waiting']);
+  await r.pass(10 * 60_000);
+  assert.equal(r.sent.length, 2);
+});
+
+test('work that goes on after an outage and ends before the next report is reported at once', async () => {
+  let away = false;
+  const r = rig({ fail: () => away });
+  r.state = 'working'; r.report.check(); await settle();
+  away = true;
+  await r.pass(350_000);
+  r.state = 'waiting'; await r.pass(5_000);
+  away = false;
+  r.state = 'working'; await r.pass(5_000);
+  r.state = 'waiting'; await r.pass(5_000);
+  assert.deepEqual(r.sent.slice(1).map(s => s[1]), ['working', 'waiting']);
+  assert.equal(r.sent.at(-1)[0], r.clock);
+  await r.pass(5 * 60_000);
+  assert.equal(r.sent.length, 3);
+});
+
+test('the end is not repeated to a hub that refuses it, nor for ever', async () => {
+  const refused = rig();
+  refused.state = 'working'; refused.report.check(); await settle();
+  refused.answer = 'refused';
+  refused.state = 'idle'; await refused.pass(10 * 60_000);
+  assert.deepEqual(refused.sent.map(s => s[1]), ['working', 'idle']);
+
+  const lost = rig({ fail: n => n > 1 });
+  lost.state = 'working'; lost.report.check(); await settle();
+  lost.state = 'idle'; await lost.pass(MAX_END_REPEAT_MS + 60_000);
+  const tries = lost.tries;
+  assert.ok(tries >= MAX_END_REPEAT_MS / REPORT_MS);
+  await lost.pass(10 * 60_000);
+  assert.equal(lost.tries, tries);
 });
 
 test('24 h without progress stop the reports, and progress brings them back', async () => {
@@ -83,12 +130,12 @@ const env = { AGENTHUB_CALLBACK_TOKEN: 'work-token', AGENTHUB_CALLBACK_URL: 'htt
 const headers = { 'X-Agent-Token': 'work-token', 'Content-Type': 'application/json' };
 function server(extraEnv, driver) {
   const states = [];
-  const s = { clock: 10_000_000, states };
+  const s = { clock: 10_000_000, states, status: 204 };
   s.h = createHarness({ ...env, ...extraEnv }, driver, { now: () => s.clock, fetchResponse: (url, options) => {
     if (!url.endsWith('/agent-state')) return undefined;
     assert.equal(options.headers['X-Agent-Token'], 'work-token');
     states.push(JSON.parse(options.body).state);
-    return { ok: true, status: 204 };
+    return { ok: s.status < 300, status: s.status };
   } });
   s.turn = event => requestHttp(s.h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event }), '127.0.0.1');
   s.pass = async ms => { for (const end = s.clock + ms; s.clock < end;) { s.clock += 5_000;
@@ -108,6 +155,20 @@ test('with turn hooks the turn decides, not the output, and nobody has to watch'
   await s.turn('answered'); await s.pass(5_000);
   await s.turn('stop'); await s.pass(60_000);
   assert.deepEqual(s.states.slice(21), ['waiting', 'working', 'idle']);
+});
+
+test('a hub that is restarting gets the question again, one that refuses it does not', async () => {
+  for (const [status, times] of [[503, 3], [401, 1], [404, 1]]) {
+    const s = server({}, { turnHooks: true });
+    await s.turn('prompt'); await settle();
+    s.status = status;
+    await s.turn('question'); await settle();
+    await s.pass(2 * REPORT_MS);
+    assert.deepEqual(s.states.slice(1), Array(times).fill('waiting'), String(status));
+    s.status = 204;
+    await s.pass(5 * 60_000);
+    assert.equal(s.states.length, 1 + times + (status === 503 ? 1 : 0), String(status));
+  }
 });
 
 test('a spinner is no progress where the turn is known', async () => {
