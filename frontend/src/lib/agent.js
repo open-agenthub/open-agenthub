@@ -28,7 +28,7 @@ export const openClawApiKeySourceOptions = [
 
 const PUBLIC_AUTH_OPTIONS = [
   { value: 'Subscription', label: 'Subscription', hint: 'Use your provider plan login' },
-  { value: 'ApiKey', label: 'API key', hint: 'Use provider API billing' }
+  { value: 'ApiKey', label: 'API key', hint: 'The provider charges for each use' }
 ]
 
 // A self-hosted model server instead of a provider (docs/custom-model-endpoints.md). Only the
@@ -322,7 +322,7 @@ export function credentialReadiness(agent, authMode, mode, status = {}, openClaw
     ]
     if (ready) return { ready, text: `${agent} subscription login is stored.` }
     if (mode === 'Interactive') return { ready, text: `No stored ${agent} subscription login. You can start now and sign in inside the session.` }
-    return { ready, text: `No ${agent} subscription login is stored. Sign in during an Interactive session before starting this automation.` }
+    return { ready, text: `No ${agent} subscription login is stored. Nobody can sign in during this run: start a task yourself and sign in there first.` }
   }
   if (agent === 'OpenClaw') {
     const source = openClawApiKeySource || 'Anthropic'
@@ -334,6 +334,19 @@ export function credentialReadiness(agent, authMode, mode, status = {}, openClaw
   const provider = agent === 'Codex' ? 'OpenAI' : agent === 'Cursor' ? 'Cursor' : 'Anthropic'
   const statusKey = agent === 'Codex' ? 'openAiApiKey' : agent === 'Cursor' ? 'cursorApiKey' : 'anthropicApiKey'
   return apiKeyReadiness(provider, statusKey, status)
+}
+
+/**
+ * What New task selects until the person chooses: the plan login, or the API key when that is the only
+ * thing stored for the agent. A stored login always wins, also one at its limit: a key costs money for
+ * each use, and nobody asked for that.
+ */
+export function defaultBilling(agent, status = {}) {
+  const ready = (mode, source) => credentialReadiness(agent, mode, 'Interactive', status, source).ready
+  if (ready('Subscription')) return { authMode: 'Subscription' }
+  if (agent !== 'OpenClaw') return { authMode: ready('ApiKey') ? 'ApiKey' : 'Subscription' }
+  const source = openClawApiKeySourceOptions.find(option => ready('ApiKey', option.value))?.value
+  return source ? { authMode: 'ApiKey', openClawApiKeySource: source } : { authMode: 'Subscription' }
 }
 
 /** Org catalog entries use this owner id (see backend McpServerRecord.OrgOwner). */

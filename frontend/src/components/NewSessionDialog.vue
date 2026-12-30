@@ -11,7 +11,7 @@ import { watchResume } from '../lib/reconnect.js'
 import {
   agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
   filterAgentOptions, gitPatIdsPayload, gitPatOptions, gitPatSelectionFor, policyFromForm,
-  policyPayload, toolsPlaceholder, commandsPlaceholder, authLabel, authOptions, credentialReadiness
+  policyPayload, toolsPlaceholder, commandsPlaceholder, authLabel, authOptions, credentialReadiness, defaultBilling, supportsCustomEndpoint
 } from '../lib/agent.js'
 import { autoDeleteForm, autoDeletePayload } from '../lib/expiry.js'
 import McpSection from './McpSection.vue'
@@ -157,7 +157,7 @@ const rulesSummary = computed(() => {
   const tools = form.value.autoApprove ? 'Auto approve' : needsPrompt.value ? 'Only allowed tools' : 'Asks for every new tool'
   return `${tools} · ${n || 'no'} ${needsSchedule.value ? 'do-not' : 'ask-first'} rule${n === 1 ? '' : 's'}`
 })
-const agentSummary = computed(() => `${agentChoices.value.find(o => o.value === form.value.agent)?.label || form.value.agent}, ${form.value.authMode === 'CustomEndpoint' ? 'own endpoint' : authLabel(form.value.authMode).replace('Subscription', 'subscription')}`)
+const agentSummary = computed(() => `${agentChoices.value.find(o => o.value === form.value.agent)?.label || form.value.agent}, ${form.value.authMode === 'CustomEndpoint' ? 'own endpoint' : authLabel(form.value.authMode).replace('Subscription', 'subscription')}${form.value.authMode === 'ApiKey' ? ', charged per use' : ''}`)
 const page = ref(null)
 // Several selectors are tried in turn: one list would find whichever stands first on the page.
 async function jump(to) {
@@ -262,6 +262,17 @@ const unattendedBlocked = computed(() => statusKnown.value && form.value.mode !=
 const readyAlternative = computed(() => authOptions(form.value.agent)
   .filter(o => o.value !== form.value.authMode && o.value !== 'CustomEndpoint')
   .find(o => credentialReadiness(form.value.agent, o.value, form.value.mode, credentialStatus.value, form.value.openClawApiKeySource).ready) || null)
+// Until the person picks a billing, the agent and what is stored for it decide: with only an API key stored,
+// "Subscription" led into a sign-in they do not need.
+const billingChosen = ref(false)
+watch([() => form.value.agent, credentialStatus, statusKnown], () => {
+  if (statusKnown.value && !billingChosen.value && !busy.value) Object.assign(form.value, defaultBilling(form.value.agent, credentialStatus.value))
+})
+function chooseBilling(authMode) {
+  // The card also calls this by itself, when the newly chosen agent has no own endpoint.
+  billingChosen.value = !(form.value.authMode === 'CustomEndpoint' && !supportsCustomEndpoint(form.value.agent))
+  Object.assign(form.value, billingChosen.value || !statusKnown.value ? { authMode } : defaultBilling(form.value.agent, credentialStatus.value))
+}
 function sourceName(option) { return option.value === 'Subscription' ? 'plan sign-in' : option.label }
 
 // The guide's tasks come with [placeholders]. The cursor starts on the first one, and starting
@@ -419,8 +430,8 @@ async function submit() {
       <div class="columns">
         <div class="left">
           <h2 class="part">Agent, billing and model</h2>
-        <AgentDecisionCard v-model:agent="form.agent" v-model:auth-mode="form.authMode"
-          v-model:open-claw-api-key-source="form.openClawApiKeySource" v-model:credential-id="form.credentialId"
+        <AgentDecisionCard v-model:agent="form.agent" :auth-mode="form.authMode" @update:auth-mode="chooseBilling"
+          :open-claw-api-key-source="form.openClawApiKeySource" @update:open-claw-api-key-source="billingChosen = true; form.openClawApiKeySource = $event" v-model:credential-id="form.credentialId"
           v-model:model-endpoint-url="form.modelEndpointUrl" v-model:model-name="form.modelName"
           :accounts="providerAccounts"
           :mode="form.mode" :credential-status="credentialStatus" :options="agentChoices" />
@@ -437,7 +448,7 @@ async function submit() {
               <small v-if="initialScheduleHint && form.schedule === initialSchedule && form.timeZone === browserZone()" class="hint" data-new-schedule-local>{{ initialScheduleHint }}</small>
             </RoutineFields>
           </fieldset>
-        <p v-if="unattendedBlocked" class="warn unattended" data-new-unattended-login>{{ readiness.text }}<template v-if="readyAlternative"> Your saved {{ sourceName(readyAlternative) }} would work: choose it under the agent’s billing.</template>
+        <p v-if="unattendedBlocked" class="warn unattended" data-new-unattended-login>{{ needsSchedule ? 'This routine' : 'A task on its own' }} cannot start with the billing chosen here.<template v-if="readyAlternative"> Your saved {{ sourceName(readyAlternative) }} would work: choose it under the agent’s billing.</template>
           <button type="button" class="to-billing" data-open-billing @click="toBilling">Choose agent and billing</button></p>
           <fieldset data-new-rules tabindex="-1">
             <legend>{{ needsSchedule ? 'Tell the agent not to' : 'Tell the agent to ask before it' }}</legend>
