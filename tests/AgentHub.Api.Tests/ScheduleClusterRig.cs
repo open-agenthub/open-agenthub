@@ -247,6 +247,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch
         {
             "GetAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Owner && args[1] as string == Record.Id ? Copy(Record) : null),
+            "GetByIdAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Id ? Copy(Record) : null),
             "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>(_ready && !RecordDeleted ? [Copy(Record)] : []),
             "DeleteAsync" => Task.FromResult(RecordDeleted = true),
             "TryUpdateSecretGrantsAsync" => Task.FromResult(UpdateGrants((SecretGrantColumns)args![2]!, (SecretGrantColumns)args[3]!)),
@@ -312,6 +313,13 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             Metadata = new() { Name = SessionSecretDeliveryFactory.EnvSecretName("sid"), ResourceVersion = "1",
                 Labels = new Dictionary<string, string>(labels) { ["agenthub.dev/component"] = SessionSecretDeliveryFactory.EnvComponent } },
             Data = envNames.ToDictionary(n => n, _ => Encoding.UTF8.GetBytes("seeded")) };
+    }
+
+    public string? CopyOwner(string delivery) => _secrets[CopyName(delivery)].Metadata.Labels["agenthub.dev/owner"];
+    public void SetCopyOwner(string owner)
+    {
+        foreach (var delivery in new[] { "env", "file" })
+            _secrets[CopyName(delivery)].Metadata.Labels["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(owner);
     }
 
     public void Annotate(string key, string value) =>

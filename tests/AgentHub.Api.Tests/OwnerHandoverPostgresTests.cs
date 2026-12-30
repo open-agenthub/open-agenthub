@@ -181,6 +181,9 @@ public class OwnerHandoverPostgresTests
         var preview = await service.PreviewAsync("root", From, To, includeCredentials: true, default);
         await service.ApplyAsync("root", preview.Token!, default);
         Assert.Equal(["suspend:s3", "copy:admin->alice", "rebuild:alice:s3", "delete:admin"], runtime.Calls);
+        // Every moved session's copies follow, the scheduled one's as well.
+        Assert.Equal((await db.Store().ListAsync(1))[0].SessionIds.Order(), runtime.CopiesUpdated.Order());
+        Assert.Contains("s3", runtime.CopiesUpdated);
         Assert.True((await db.Store().ListAsync(1))[0].Credentials);
     }
 
@@ -289,6 +292,14 @@ public class OwnerHandoverPostgresTests
         public Task DeleteCredentialsAsync(string owner, CancellationToken ct = default) { Calls.Add($"delete:{owner}"); return Task.CompletedTask; }
         public Task SuspendSchedulesAsync(IReadOnlyCollection<string> ids, bool suspend, CancellationToken ct = default)
         { Calls.AddRange(ids.Select(id => $"{(suspend ? "suspend" : "restore")}:{id}")); return Task.CompletedTask; }
+        public List<string> CopiesUpdated { get; } = [];
+        public bool FailCopies { get; set; }
+        public Task UpdateSecretCopiesAsync(string id, CancellationToken ct = default)
+        {
+            if (FailCopies) throw new SessionSecretCopiesPendingException(1);
+            CopiesUpdated.Add(id);
+            return Task.CompletedTask;
+        }
         public Task RebuildScheduleAsync(string owner, string id, CancellationToken ct = default)
         {
             if (FailRebuild) throw new InvalidOperationException("apiserver unavailable");

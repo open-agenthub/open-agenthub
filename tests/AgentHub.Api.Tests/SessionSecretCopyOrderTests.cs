@@ -270,6 +270,39 @@ public class SessionSecretCopyOrderTests
         Assert.Equal(1, await service.RepairSecretCopiesAsync(default));
     }
 
+    [PostgreSqlTheory]
+    [InlineData("env", true), InlineData("file", true), InlineData("env", false), InlineData("file", false)]
+    public async Task CopiesFollowTheOwnerOfAPausedSession(string delivery, bool atTheHandover)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var (rig, id) = await InteractiveAsync(delivery, grant: true);
+        await using var _ = rig;
+        await database.Sessions.UpsertAsync(rig.Record);
+        var service = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+
+        // What a handover does: the stored secrets first, then the owner column.
+        await service.CopyCredentialsAsync("owner", "next");
+        await using (var connection = new NpgsqlConnection(database.Configuration.GetConnectionString("Postgres")))
+        {
+            await connection.OpenAsync();
+            await using var move = new NpgsqlCommand("UPDATE sessions SET owner = 'next' WHERE id = 'sid'", connection);
+            Assert.Equal(1, await move.ExecuteNonQueryAsync());
+        }
+        // A sync of the previous owner finds the copies by their label and leaves them usable.
+        await service.SyncSessionSecretsAsync("owner");
+        Assert.Equal(One, rig.Copy(delivery)[Name]);
+
+        // Labelled again by the handover itself, or by the regular pass when an earlier one did not.
+        rig.SetCopyOwner("owner");
+        if (atTheHandover) await service.UpdateSecretCopiesAsync("sid");
+        else Assert.Equal(0, await service.RepairSecretCopiesAsync(default));
+        Assert.Equal(KubernetesSessionService.OwnerKey("next"), rig.CopyOwner(delivery));
+
+        // The session is still paused: no pod, no resume.
+        await service.DeleteSessionSecretAsync("next", id);
+        Assert.Empty(rig.Copy(delivery));
+    }
+
     private sealed class RecordingLog : ILogger<KubernetesSessionService>
     {
         public readonly ConcurrentQueue<string> Lines = new();

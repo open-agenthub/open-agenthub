@@ -166,6 +166,10 @@ are written before it is released. Deleting a session removes its copies and its
   the middle of a write, also when another replica carries on alone. Nothing has to be done by hand. The delay is `AgentHub:SecretCopyRepairDelaySeconds`; the second pass
   comes five times as late. *Rejected: an upgrade step in the release notes*, which would be skipped. *Rejected:
   detecting the last old replica*: the backend has no access to its own namespace's pods.
+- **The stored owner decides.** Under the lock the session is read by its id, and its copies are written for
+  the owner it has then, whoever's sync found them. An owner handover (docs/apikey-handover.md) moves
+  only the database row, so it also rewrites the moved sessions' copies, and the regular pass does so for any
+  that still carry another owner's label. *Rejected: leaving it to the next resume.*
 - **Deleting an account** waits for running writers after the rows are gone, before the secrets are deleted by label.
 - **Grants have a write of their own** (`TryUpdateSecretGrantsAsync`), conditional on what was read; saving
   the whole session record leaves them alone.
