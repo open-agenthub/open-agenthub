@@ -501,6 +501,8 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
 
         var tool = string.IsNullOrWhiteSpace(body.Tool) ? "a tool" : body.Tool.Trim();
+        // From the plain name: the account-email suffix below is no part of the tool.
+        var resourceServer = McpPolicyMatcher.IsResourceTool(rec.Agent, tool) ? body.Server : null;
         // Before every shortcut below: neither auto-approve nor an earlier "always" lifts what the
         // owner blocked for the session.
         if (await ApprovalSharingPolicy.BlocksAsync(_shares, rec, tool, body.Server, ct))
@@ -513,7 +515,7 @@ public sealed class InternalController : ControllerBase
             if (rec.AutoApprove || rec.Mode != SessionMode.Interactive) return Ok(new { decision = "deny" });
             // Its own rule key: an earlier "always allow" for Bash must not cover sending the
             // address, and "always" on this request must not allow every later Bash command.
-            tool += " (account email)";
+            tool += ApprovalSharingPolicy.AccountEmailSuffix;
         }
         // Auto-approve is read off the session record on every request, so switching it on
         // (or off) applies to the running session without a restart. No request row is
@@ -532,7 +534,7 @@ public sealed class InternalController : ControllerBase
             Id = Guid.NewGuid().ToString("n")[..12],
             SessionId = id, Owner = rec.Owner,
             Tool = tool,
-            McpServer = McpPolicyMatcher.IsResourceTool(rec.Agent, tool) ? body.Server : null,
+            McpServer = resourceServer,
             Summary = accountEmail ? "Sends the signed-in account's email address" : PermissionRequestDescriptor.ForTool(body.Tool)
         };
         await _permissions.CreateAsync(req, ct);

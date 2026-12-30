@@ -91,3 +91,9 @@ test('the approval request names the server of an MCP resource tool, and of no o
     { tool_name: 'mcp__docs__read', tool_input: { server: 'docs' } }, { tool_name: 'Bash', tool_input: { server: 'docs' } }])
     assert.equal('server' in approvalRequest(payload, env), false);
 });
+
+// Resource tools do not count as sending the address today; the branch must not lose the server if they do.
+test('both kinds of approval request are built with the server', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../claude/hooks/account-email.mjs'), 'utf8');
+  assert.equal((source.match(/return \{ tool, input: .*\.\.\.server \};/g) || []).length, 2);
+});

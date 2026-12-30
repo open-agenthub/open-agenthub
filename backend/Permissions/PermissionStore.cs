@@ -35,6 +35,7 @@ public sealed class PermissionStore
     private readonly NpgsqlDataSource _db;
     private readonly ApprovalSharingPolicy? _sharing;
 
+    /// <summary>A store over the hub's database.</summary>
     /// <param name="sharing">Null only in fixtures that hold no sharing policies; the endpoints the
     /// agent reads a decision from check the policy on their own.</param>
     public PermissionStore(IConfiguration cfg, ApprovalSharingPolicy? sharing = null)

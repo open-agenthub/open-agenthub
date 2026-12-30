@@ -126,6 +126,36 @@ public sealed class ApprovalSharingPolicyTests
         Assert.Equal("deny", Decision(await rig.Web.DecidePermission("s1", docs, new("allow"), default)));
     }
 
+    [PostgreSqlTheory]
+    [InlineData("mcp__docs__search", null, null, "mcp__docs__search")]
+    [InlineData("mcp__docs__search", null, "docs", null)]
+    [InlineData("ReadMcpResourceTool", "docs", "docs", null)]
+    public async Task AnAccountEmailRequestFollowsThePolicyOfItsTool(string tool, string? server, string? blockedServer, string? blockedTool)
+    {
+        await using var rig = await Rig.CreateAsync();
+        async Task<string> File() => Json(await rig.Agent.RequestPermission("s1", new(tool, null, "account-email", server), default)).GetProperty("id").GetString()!;
+        var decided = await File();
+        Assert.Equal("allow", Decision(await rig.Web.DecidePermission("s1", decided, new("allow"), default)));
+        Assert.Equal("allow", await rig.PollAsync(decided));
+        var waiting = await File();
+
+        await rig.Db.Shares.SetMcpPolicyAsync("alice", "s1", blockedServer is null ? [] : [blockedServer], blockedTool is null ? [] : [blockedTool]);
+
+        Assert.Equal("deny", await rig.PollAsync(decided));
+        Assert.Equal("deny", Decision(await rig.Web.DecidePermission("s1", waiting, new("allowAlways"), default)));
+        Assert.Equal("deny", await rig.PollAsync(waiting));
+    }
+
+    [PostgreSqlFact]
+    public async Task AnAccountEmailRequestForAResourceKeepsItsServer()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var id = Json(await rig.Agent.RequestPermission("s1", new("ReadMcpResourceTool", null, "account-email", "wiki"), default)).GetProperty("id").GetString()!;
+        await rig.BlockAsync("docs");
+        Assert.Equal("allow", Decision(await rig.Web.DecidePermission("s1", id, new("allow"), default)));
+        Assert.Equal("allow", await rig.PollAsync(id));
+    }
+
     [PostgreSqlFact]
     public async Task AnUnreadablePolicyNeverBecomesAnAllow()
     {

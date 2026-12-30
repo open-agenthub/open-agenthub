@@ -48,7 +48,7 @@ export function approvalRequest(payload, env = process.env) {
   const named = payload?.tool_input?.server;
   const server = /^(ListMcpResources|ReadMcpResource)/.test(tool) && typeof named === 'string' ? { server: named } : {};
   if (!sendsAccountEmail(payload?.tool_name, payload?.tool_input, email)) return { tool, input: input.slice(0, 800), ...server };
-  return { tool, input: redactAccountEmail(input, email).slice(0, 800), kind: 'account-email' };
+  return { tool, input: redactAccountEmail(input, email).slice(0, 800), kind: 'account-email', ...server };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
