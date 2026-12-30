@@ -393,9 +393,10 @@ describe('CredentialsDialog git hint', () => {
     expect(wrapper.emitted('accounts')).toBeTruthy()
   })
 
-  it('explains the Helm values when git OAuth is not configured', () => {
+  it('explains the Helm values to an administrator only when git OAuth is not configured', () => {
     mocks.config.gitEnabled = false
-    const wrapper = mount(CredentialsDialog, { props: { embedded: true } })
+    const wrapper = mount(CredentialsDialog, { props: { embedded: true }, global: { provide: { isAdmin: { value: true, __v_isRef: true } } } })
     expect(wrapper.find('[data-git-hint="helm"]').text()).toContain('git.providers')
+    expect(mount(CredentialsDialog, { props: { embedded: true } }).find('[data-git-hint]').exists()).toBe(false)
   })
 })

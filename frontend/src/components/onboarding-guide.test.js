@@ -154,6 +154,12 @@ describe('the guide', () => {
     expect(wrapper.find('[data-guide-demo]').exists()).toBe(false)
   })
 
+  it('says that a scheduled run has no browser before it offers one', async () => {
+    const wrapper = open()
+    await toStep(wrapper, 'browser', 'Make it regular')
+    expect(wrapper.get('[data-guide-routine-browser]').text()).toContain('A scheduled run has no browser')
+  })
+
   it('starts a demo only after the cost note, with the chosen account, billing and auto-approve', async () => {
     vi.mocked(api.getCredentialStatus).mockResolvedValue({ openAiApiKey: true, codexSubscription: true })
     vi.mocked(api.getAllowedAgents).mockResolvedValue({ agents: ['Codex'] })

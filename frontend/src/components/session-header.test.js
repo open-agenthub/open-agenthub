@@ -575,6 +575,15 @@ describe('session bar at the bottom (#648) and the terminal without a composer (
     expect(wrapper.get('[data-connection-status]').text()).toBe('Reconnecting…')
   })
 
+  it('calls the refused connection of a session that is still starting no loss', async () => {
+    wrapper = mountView({ initialUi: 'terminal', session: session({ phase: 'Pending' }) })
+    await flushPromises()
+    wrapper.findComponent(TerminalPaneStub).vm.$emit('status', 'disconnected')
+    await flushPromises()
+    expect(wrapper.get('[data-connection-status]').text()).toBe('Connecting…')
+    expect(wrapper.get('[data-connection-status]').classes()).toContain('pending')
+  })
+
   it('names who shared a share link and as what next to Read-only (S4)', async () => {
     wrapper = mountView({ sharedToken: 'tok', session: session({ accessRole: 'Viewer', sharedBy: 'alice' }) })
     await flushPromises()

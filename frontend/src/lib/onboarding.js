@@ -20,8 +20,8 @@ export const PATHS = [
     text: 'For people who already have code: an agent works on your app and shows you what it changed.'
   },
   {
-    key: 'browser', icon: '◎', title: 'Get a recurring browser task done',
-    text: 'An agent uses a real browser for research or data collection — once, or on a schedule.'
+    key: 'browser', icon: '◎', title: 'Get recurring web research done',
+    text: 'An agent collects offers, prices or data from web pages — once, or on a schedule.'
   },
 ]
 

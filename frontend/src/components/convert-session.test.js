@@ -62,6 +62,15 @@ describe('continuing an autonomous session interactively', () => {
     expect(mountTerminal(finished(), { sharedToken: 'tok' }).find('[data-convert-card]').exists()).toBe(false)
   })
 
+  it('does not call a failed run finished, nor promise a conversation where none began', () => {
+    const failed = mountTerminal(finished({ phase: 'Failed' })).get('[data-convert-card]')
+    expect(failed.text()).toContain('This autonomous run has failed.')
+    expect(failed.find('[data-convert-hint]').exists()).toBe(true)
+    const never = mountTerminal(finished({ phase: 'Failed', failureReason: 'The image cannot be pulled.' })).get('[data-convert-card]')
+    expect(never.text()).toContain('This autonomous run could not start.')
+    expect(never.find('[data-convert-hint]').exists()).toBe(false)
+  })
+
   it('keeps the plain Resume next to the card, since resuming as autonomous stays valid', () => {
     const wrapper = mountTerminal(finished())
     expect(wrapper.text()).toContain('▶ Resume')

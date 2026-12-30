@@ -63,6 +63,15 @@ describe('UsageView', () => {
     expect(sub).not.toContain('$')
   })
 
+  it('shows no empty table where nothing was used', async () => {
+    mocks.api.usagePeriods.mockResolvedValue([])
+    mocks.api.usageSessions.mockResolvedValue([])
+    const wrapper = mount(UsageView)
+    await flushPromises()
+    expect(wrapper.text()).toContain('No usage recorded in this range.')
+    expect(wrapper.text()).not.toContain('Cost by session')
+  })
+
   it('shows money only on API rows, with the CLI the numbers come from', async () => {
     const wrapper = mount(UsageView)
     await flushPromises()
