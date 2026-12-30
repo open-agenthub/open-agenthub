@@ -93,10 +93,11 @@ watch(() => props.active, id => {
 /* Children of a shared session sit under it (#410); capped so a deep chain keeps its title. */
 .list li.nested { padding-left: calc(12px + min(var(--nest), 4) * 12px); }
 .expires { color: var(--warn); font-weight: 700; }
-/* Idle rows need the full title width (#179). Bring the controls into flow before revealing
+/* Idle rows need the full width (#179), the selected one too: room kept for controls nobody sees
+   cut the agent off its line. Bring the controls into flow before revealing
    them, and hide them immediately on exit so they never fade over the expanding text (#678). */
 .acts { position: absolute; right: 6px; display: flex; gap: 1px; opacity: 0; pointer-events: none; }
-li.active .acts, li:hover .acts, li:focus-within .acts { position: static; }
+li:hover .acts, li:focus-within .acts { position: static; }
 .acts .touch { display: none; }
 .more :deep(.menu-btn) { width: 24px; height: 24px; border-radius: 6px; border: 0; background: none; color: var(--muted-3); }
 .more :deep(.menu-btn:hover) { background: var(--border-2); color: var(--text); }
@@ -125,7 +126,7 @@ li:hover .acts, li:focus-within .acts { opacity: 1; pointer-events: auto; transi
   .acts .more { display: none; }
   .acts .touch { display: flex; }
   li:not(.active) .acts { display: none; }
-  li.active .acts { opacity: 1; pointer-events: auto; }
+  li.active .acts { position: static; opacity: 1; pointer-events: auto; }
   .act { width: 44px; height: 44px; font-size: 13px; }
 }
 .none { color: var(--muted-3); font-size: 12px; padding: 8px; cursor: default; }
