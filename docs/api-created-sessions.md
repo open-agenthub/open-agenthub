@@ -336,7 +336,8 @@ string, so a poller cannot loop forever on a phase name it does not recognise.
 A caller that creates sessions by the dozen never comes back to delete them, so a create request
 can carry a deadline: `autoDeleteAfterSeconds` (300 to 31 536 000) and `autoDeleteFrom` (`start`,
 or `lastActivity`, the default). `SessionInfo` reports both plus the computed `expiresAt` and
-`lastActivityAt`. The deadline can be changed or switched off later with
+`lastActivityAt`. With `lastActivity` a session is not deleted while its agent works, an approval waiting at the
+hub included; with `start` it is ([session-expiry.md](session-expiry.md)). The deadline can be changed or switched off later with
 `PATCH /api/remote/sessions/{id}` — `{ "autoDeleteAfterSeconds": 0 }` switches it off, `null` leaves
 it alone — which takes only `title`, `description` and the two deadline fields: a token is for
 driving sessions, and letting it rewrite the image, root mode or repositories of one would widen

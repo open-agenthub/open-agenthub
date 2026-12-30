@@ -147,6 +147,7 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
         cmd.Parameters.AddWithValue("interrupt", m.Interrupt);
         cmd.Parameters.AddWithValue("via", (object?)m.DeliveredVia ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync(ct);
+        await SessionActivity.TryTouchAsync(_db, m.ToSessionId, ct);
     }
 
     public async Task<IReadOnlyList<SessionMessageRecord>> TakeUndeliveredAsync(string toSessionId, int limit, string via,

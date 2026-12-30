@@ -1,11 +1,15 @@
 # Sessions that delete themselves
 
 A session can be told to go away on its own: after a fixed time **since it started**, or after a
-period **without anyone using it**. The setting lives on the session (web app, `PATCH
+period **without anyone using it and without its agent working**. The setting lives on the session (web app, `PATCH
 /api/sessions/{id}`, `PATCH /api/remote/sessions/{id}`, and the `session_create` tool of all three
 MCP servers), the remaining time is visible wherever the session is listed, and a background sweep
 in the backend performs the deletion. This file records the decisions and the alternatives each one
 rejected.
+
+In short: with "after last activity", a session is not deleted while its agent works, and an approval that waits
+in the web app or a chat counts as work until it is decided or runs out. When the agent asks a question or
+finishes, the time starts to run. With "after start" it is deleted at that time, also in the middle of its work.
 
 ## The problem
 
@@ -17,7 +21,7 @@ are exactly the ones that never come back to do that.
 
 ## What a session knows
 
-Three columns on `sessions`, appended at the end of the select list like every column before them
+Four columns on `sessions`, appended at the end of the select list like every column before them
 (the store maps by ordinal, and a column inserted in the middle would silently shift every field
 behind it):
 
@@ -26,8 +30,9 @@ behind it):
 | `auto_delete_after_seconds INT` | null = never. 300 s minimum, 365 days maximum. |
 | `auto_delete_from TEXT` | `start` or `lastActivity`. The point the countdown is measured from. |
 | `last_activity_at TIMESTAMPTZ` | When a person or a caller last did something with the session. Null for rows older than the column, which read as `created_at`. |
+| `agent_working_at TIMESTAMPTZ` | When the pod last reported that its agent works. Null until the first report. |
 
-`SessionInfo` reports all three plus the derived `expiresAt`, so a client never has to repeat the
+`SessionInfo` reports the setting, the last activity (the later of the two timestamps) plus the derived `expiresAt`, so a client never has to repeat the
 arithmetic and the two MCP allowlists only had to name the fields.
 
 ### Why `updated_at` could not be "last activity"
@@ -51,12 +56,59 @@ It is called from:
   session alive without one write per keystroke;
 - replies relayed from Telegram, Signal and Slack (`AgentTerminal.SendInputAsync` callers);
 - `POST /api/remote/sessions/{id}/messages`;
+- the start and the end of a turn, and a question the agent asks;
+- a message from another agent;
+- an answered decision, approval or secret request, a refusal included. One that ran out does not count;
 - the pod's own status transitions (`UpdateStatusAsync` sets the timestamp in the same statement),
   so a session that just finished its task is not deleted a minute later by a short idle window.
 
 Deliberately **not** counted: the scrollback and transcript uploads. They are the pod talking to the
 backend, not anyone talking to the session, and counting them would recreate the `updated_at`
 problem under a new name.
+
+### An agent at work
+
+A session set to 12 hours whose agent worked alone for longer used to be deleted in the middle of its
+work, conversation and files included (#916). Now the pod reports every 30 seconds while the agent works
+(`POST /internal/sessions/{id}/agent-state`), and once more when it stops, because it finished or because it
+waits for a person. The hub writes the time of arrival to `agent_working_at`. The countdown runs from the later of
+this and `last_activity_at` (`SessionActivity`, once in C# and once in SQL, side by side).
+
+- **Repeated, not one report at each end of a turn.** One lost report would then delete a working session, or keep
+  an idle one for ever. A pod that is gone stops reporting, and its session goes when the time is up.
+  A lost report or two shorten nothing that matters: the smallest setting is 5 minutes.
+- **The end of the work is repeated until the hub takes it,** every 30 seconds for up to an hour. If the agent asks
+  while the hub is away, the hub otherwise counts from the last report before the outage, and deletes the session
+  with a question nobody could see. The time of arrival counts, so a late report only keeps the session longer.
+  After an hour without a hub the pod gives up. It stops at once if the hub refuses it (the pod was replaced, or the hub is an older version).
+- **An idle agent reports nothing.** Most sessions are idle most of the time, and silence says the same.
+- **Working is what the Workspace shows.** For Claude Code, Codex and OpenCode that is from the prompt to the end of
+  the turn, so a tool that runs for hours without a word counts. OpenClaw and Cursor have no turn hooks. For
+  them any output of the last 30 seconds counts. OpenClaw 2026.7.1-2 redraws its "running" line for the whole turn, also
+  while the model is silent, and prints nothing at all when idle. Cursor was not measured, because it needs an
+  account. Its output counts as work all the same: a session kept too long is the smaller mistake. An unattended run works until it exits.
+- **Waiting for a person is not working.** The countdown starts with the question. An answer
+  within the set time starts it again. An approval that Claude Code or Codex requests from the hub is the exception:
+  the CLI is in the middle of a tool call, so it counts as working until the request is decided or runs out.
+- **24 hours without progress end it.** Then the turn hangs, and it must not keep its session for ever.
+  Progress is a turn event, a transcript that grew, or for Codex a screen that changed apart from
+  its timer. A CLI's spinner is not, or no turn would ever hang. OpenClaw and Cursor offer nothing
+  but their output, so for them the limit does not work.
+- **A report writes this one column.** Not `updated_at`, not through the upsert, and not
+  `last_agent_activity_at`, from which a resume decides whether the saved conversation is too old.
+- **"Since it started" deletes a working session too.** That setting is a fixed end, for example for a task
+  that must not run longer.
+- **A paused session has no agent.** Its countdown runs on.
+- **After an outage the sweep waits two minutes.** While the hub was away, no pod could report. The last report of a
+  working agent is then as old as the outage. The wait starts again if the database fails or the
+  process stands still. Not covered: a hub that runs but that the pods cannot reach, for longer than the time set.
+
+Pods started before this version do not report. For them the start and the end of each turn count, so a single turn longer
+than the time set still ends in a deletion. Resuming the session or updating its runtime image gives it a pod that reports.
+
+*Rejected: asking the pod right before the delete.* It would need no reports. But a pod that cannot be
+reached for a moment would lose its session or keep it for ever, and the countdown people see would be wrong all along.
+*Rejected: counting a changed transcript.* It misses exactly the long silent tool call.
 
 `UpsertAsync` keeps the stored `last_activity_at` on conflict (`COALESCE(existing, new)`). The edit
 dialog reads a record, changes a field and writes the whole record back; between the read and the
@@ -73,7 +125,7 @@ dedicated method (`ListExpiredAsync`) with its own `WHERE` rather than a filter 
 ```sql
 WHERE auto_delete_after_seconds IS NOT NULL
   AND (CASE auto_delete_from WHEN 'start' THEN created_at
-       ELSE COALESCE(last_activity_at, created_at) END)
+       ELSE GREATEST(COALESCE(last_activity_at, created_at), agent_working_at) END)
       + auto_delete_after_seconds * interval '1 second' < @now
 ```
 
@@ -81,8 +133,9 @@ For each hit the service:
 
 1. takes `pg_try_advisory_lock` on the session id (a different key space than the browser lock,
    which uses the blocking `pg_advisory_lock` on the same id text);
-2. re-reads the row and re-checks the deadline — a touch or an edit may have arrived between the
-   listing and the lock;
+2. re-reads the row and re-checks the deadline, once more right before the deletion — a touch, a report
+   or an edit may have arrived since the listing. One that arrives after this last check is too late: that
+   moment is the deadline;
 3. calls `ISessionService.DeleteSessionAsync(owner, id)`, the same path the delete button uses, so
    files, browser, network policies, pod, CronJob, secrets, MCP registrations and the row all go
    together;

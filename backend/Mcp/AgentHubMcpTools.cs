@@ -98,7 +98,7 @@ public sealed class AgentHubMcpTools(
                      + "somebody deletes it. The response's expiresAt says when it will go.")]
         string? autoDeleteAfter = null,
         [Description("What autoDeleteAfter counts from: \"lastActivity\" (default — anyone "
-                     + "attaching, typing or messaging restarts the countdown) or \"start\". A "
+                     + "use restarts the countdown, and it does not run while the agent works) or \"start\" (deletes even while it works). A "
                      + "Scheduled session only accepts \"start\".")]
         string? autoDeleteFrom = null,
         [Description("Id of the stored provider login (see credentials_list → accounts) a "

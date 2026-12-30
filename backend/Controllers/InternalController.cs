@@ -245,6 +245,8 @@ public sealed class InternalController : ControllerBase
 
         var stop = body.Event == "turn-ended";
         if (stop) await _store.RecordTurnAsync(id, ct);
+        // The end of a turn for the CLIs that report it only here, or a question. Sent once for each.
+        else await _store.TouchActivityAsync(id, ct);
         var completion = rec.Mode == SessionMode.Interactive && _completions is not null && (stop || body.Idle == true || rec.Agent == AgentKind.Cursor)
             && await _completions.TrackedAsync(id, ct);
         if (completion)
@@ -266,10 +268,29 @@ public sealed class InternalController : ControllerBase
         return NoContent();
     }
 
+    public record AgentStateBody(string? State);
+
+    /// <summary>
+    /// What the agent is doing, as the Workspace shows it (docs/session-expiry.md). The pod sends <c>working</c>
+    /// every <see cref="SessionActivity.ReportInterval"/> for as long as it does, and <c>waiting</c> or
+    /// <c>idle</c> once when that ends. Each counts as activity at the time it arrives.
+    /// </summary>
+    [HttpPost("agent-state")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> AgentState(string id, [FromBody] AgentStateBody body, CancellationToken ct)
+    {
+        var rec = await AuthAsync(id, ct);
+        if (rec is null) return Unauthorized();
+        if (body.State is not ("working" or "waiting" or "idle")) return BadRequest();
+        await _store.SetAgentWorkingAsync(id, rec.CallbackToken, ct);
+        return NoContent();
+    }
+
     public record TerminalApprovalBody(Guid WaitId, bool Open);
 
     // All the hub needs is that someone must return to the terminal. The command stays there.
     [HttpPost("terminal-approval")]
+    [RequestSizeLimit(1024)]
     public async Task<IActionResult> TerminalApproval(string id, [FromBody] TerminalApprovalBody body, CancellationToken ct)
     {
         if (await AuthAsync(id, ct) is not { } session) return Unauthorized();

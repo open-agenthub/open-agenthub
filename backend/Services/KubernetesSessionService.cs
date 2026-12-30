@@ -3958,7 +3958,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         Resources = EffectiveResources(r.Cpu, r.CpuLimit, r.Memory, r.MemoryLimit),
         Browser = browser ?? BrowserSummary.Stopped,
         AutoDeleteAfterSeconds = r.AutoDeleteAfterSeconds, AutoDeleteFrom = r.AutoDeleteFrom,
-        ExpiresAt = SessionExpiry.ExpiresAt(r), LastActivityAt = r.LastActivityAt,
+        ExpiresAt = SessionExpiry.ExpiresAt(r), LastActivityAt = SessionActivity.Last(r),
         AccountFailover = AccountFailoverMode.Display(r.AccountFailover)
     };
 
