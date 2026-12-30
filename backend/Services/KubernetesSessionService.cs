@@ -1385,6 +1385,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         {
             await using var creation = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
             if (_runtimeUpdateLock is not null && creation is null) throw new InvalidOperationException("Session maintenance is already in progress.");
+            // The row is visible before the lock is taken; a handover in between has moved it.
+            if (await _store.GetAsync(owner, id, ct) is null) throw new InvalidOperationException("This session now belongs to another owner.");
             if (_opts.WorkspaceVolumePersistent && _workspaceVolumes is not null && SessionWorkspaceVolumes.Supported(rec))
                 await _workspaceVolumes.CreateAsync(rec, _opts.WorkspaceVolumeSize, _opts.WorkspaceVolumeStorageClass, ct);
             await RegisterEphemeralSourcesAsync(owner, id, preparedEphemeral, ct);
@@ -3371,8 +3373,31 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var owned = await _k8s.CoreV1.ListNamespacedSecretAsync(_opts.Namespace,
             labelSelector: $"{OwnerLabel}={Sanitize(owner)}", cancellationToken: ct);
         foreach (var secret in owned.Items)
-            await DeleteSecretIfPresentAsync(secret.Metadata.Name, ct);
+            await DeleteOwnedSecretAsync(secret, Sanitize(owner), ct);
         _log.LogInformation("Deleted per-user secrets for an account purge");
+    }
+
+    /// <summary>Deletes the secret only while it is labelled for this owner: a session's copies keep
+    /// their name when an owner handover moves the session.</summary>
+    private async Task DeleteOwnedSecretAsync(V1Secret? secret, string ownerLabel, CancellationToken ct)
+    {
+        for (var attempt = 1; secret?.Metadata.Labels?.TryGetValue(OwnerLabel, out var label) == true && label == ownerLabel; attempt++)
+        {
+            try
+            {
+                await _k8s.CoreV1.DeleteNamespacedSecretAsync(secret.Metadata.Name, _opts.Namespace, new V1DeleteOptions
+                {
+                    Preconditions = new V1Preconditions { Uid = secret.Metadata.Uid, ResourceVersion = secret.Metadata.ResourceVersion }
+                }, cancellationToken: ct);
+                return;
+            }
+            catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound) { return; }
+            catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict && attempt < MaxStoreWriteAttempts)
+            {
+                // Written meanwhile: decided again on what it is now.
+                secret = await ReadSecretOrNullAsync(secret.Metadata.Name, ct);
+            }
+        }
     }
 
     /// <summary>Deletes a secret; one that is already gone is what was asked for. Any other failure

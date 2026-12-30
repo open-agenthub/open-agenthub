@@ -47,6 +47,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     /// <summary>Awaited once, before the next write to this secret is applied: a request on its way
     /// while others go on.</summary>
     public (string Secret, TaskCompletionSource Arrived, TaskCompletionSource Release)? HoldNext;
+    /// <summary>Runs once before the next secret is deleted: a write that got in first.</summary>
+    public Action? BeforeSecretDelete;
     /// <summary>The session's row was deleted.</summary>
     public bool RecordDeleted;
     /// <summary>The session's own pod is running.</summary>
@@ -170,8 +172,14 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             Items = SecretList().Where(secret => Matches(secret.Metadata.Labels, labelSelector)).ToList() }));
         app.MapPost("/api/v1/namespaces/{ns}/secrets", async (V1Secret secret) => { await HoldAsync(secret); return Write(secret, create: true); });
         app.MapPut("/api/v1/namespaces/{ns}/secrets/{name}", async (V1Secret secret) => { await HoldAsync(secret); return Write(secret, create: false); });
-        app.MapDelete("/api/v1/namespaces/{ns}/secrets/{name}", (string name) =>
+        app.MapDelete("/api/v1/namespaces/{ns}/secrets/{name}", async (string name, HttpRequest request) =>
         {
+            using var reader = new StreamReader(request.Body);
+            var body = await reader.ReadToEndAsync();
+            if (BeforeSecretDelete is { } change) { BeforeSecretDelete = null; change(); }
+            var expected = body.Length == 0 ? null : KubernetesJson.Deserialize<V1DeleteOptions>(body).Preconditions?.ResourceVersion;
+            if (expected is not null && SecretVersion(name) is { } version && version != expected)
+                return Results.Json(new V1Status { Code = 409, Reason = "Conflict" }, statusCode: 409);
             if (RefuseCopyDeletes && name.StartsWith("session")) return Results.Json(new V1Status { Code = 403, Reason = "Forbidden" }, statusCode: 403);
             lock (_secrets) return _secrets.Remove(name) ? Results.Json(new V1Status { Code = 200 }) : Results.Json(new V1Status { Code = 404 }, statusCode: 404);
         });
@@ -328,7 +336,11 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public void SetCopyOwner(string owner)
     {
         foreach (var delivery in new[] { "env", "file" })
-            _secrets[CopyName(delivery)].Metadata.Labels["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(owner);
+        {
+            var copy = _secrets[CopyName(delivery)];
+            copy.Metadata.Labels["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(owner);
+            copy.Metadata.ResourceVersion = Interlocked.Increment(ref _secretVersion).ToString();
+        }
     }
 
     public void Annotate(string key, string value) =>

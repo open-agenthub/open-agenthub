@@ -266,6 +266,250 @@ public class OwnerHandoverPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task A_session_that_is_being_changed_refuses_the_handover_and_is_named()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var runtime = new FakeRuntime();
+        var service = db.Service(runtime, new MemoryStorage());
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await using (var held = await new PostgresSessionExpiryLock(db.Config).TryAcquireAsync("s1"))
+        {
+            Assert.NotNull(held);
+            var refused = await Assert.ThrowsAsync<HandoverRefusedException>(() => service.ApplyAsync("root", token, default)).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal((409, "sessions_busy"), (refused.Status, refused.Code));
+            Assert.Equal(["s1"], refused.Sessions);
+            Assert.StartsWith("1 session is being started, paused or changed right now: “", refused.Message);
+        }
+        Assert.Contains("restore:s3", runtime.Calls);
+        Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
+        // The same preview applies once the session is free again.
+        await service.ApplyAsync("root", token, default);
+        Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(To, "s1"));
+    }
+
+    [PostgreSqlFact]
+    public async Task No_session_can_be_changed_during_the_switch()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var locks = PostgresSessionExpiryLock.WithGateWait(db.Config, TimeSpan.FromMilliseconds(200));
+        bool? during = null;
+        var service = db.Service(new FakeRuntime(), new MemoryStorage(), beforeStep: async (_, _) =>
+        {
+            if (during is not null) return;
+            await using var got = await locks.TryAcquireAsync("s1");
+            during = got is not null;
+        });
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await service.ApplyAsync("root", token, default);
+        Assert.False(during);
+        await using var after = await locks.TryAcquireAsync("s1");
+        Assert.NotNull(after);
+    }
+
+    [PostgreSqlTheory]
+    // Written after the look at the rows and finished before the switch; or already written before that
+    // look and still at work then. The cluster is asked in between and sees no pod in either case.
+    [InlineData(true), InlineData(false)]
+    public async Task A_start_around_the_last_live_check_is_noticed(bool begunAfter)
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var sessions = new PostgresSessionStore(db.Config);
+        var locks = new PostgresSessionExpiryLock(db.Config);
+        async Task WriteAsync()
+        {
+            var record = (await sessions.GetAsync(From, "s1"))!;
+            record.Status = "Pending";
+            await sessions.UpsertAsync(record);
+        }
+        var runtime = new FakeRuntime();
+        var service = db.Service(runtime, new MemoryStorage());
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        IAsyncDisposable? start = null;
+        if (!begunAfter) { start = await locks.TryAcquireAsync("s1"); await WriteAsync(); }
+        runtime.OnLiveCheck = async check =>
+        {
+            // Set after the preview: 1 is the start of the apply, 2 the check right before the switch.
+            if (check < 2) return;
+            if (begunAfter) { await using var held = await locks.TryAcquireAsync("s1"); await WriteAsync(); }
+        };
+        var refused = await Assert.ThrowsAsync<HandoverRefusedException>(() => service.ApplyAsync("root", token, default));
+        Assert.Equal(begunAfter ? "preview_stale" : "sessions_busy", refused.Code);
+        if (start is not null) await start.DisposeAsync();
+        Assert.NotNull(await sessions.GetAsync(From, "s1"));
+    }
+
+    [PostgreSqlFact]
+    public async Task A_row_somebody_keeps_locked_ends_the_switch_with_a_clear_refusal()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var service = db.Service(new FakeRuntime(), new MemoryStorage());
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await using var connection = new NpgsqlConnection(db.Config.GetConnectionString("Postgres"));
+        await connection.OpenAsync();
+        await using var other = await connection.BeginTransactionAsync();
+        await using (var hold = new NpgsqlCommand("SELECT 1 FROM sessions WHERE id = 's1' FOR UPDATE", connection, other)) await hold.ExecuteScalarAsync();
+
+        var refused = await Assert.ThrowsAsync<HandoverRefusedException>(() => service.ApplyAsync("root", token, default)).WaitAsync(TimeSpan.FromSeconds(9));
+        Assert.Equal((409, "data_busy"), (refused.Status, refused.Code));
+        await other.RollbackAsync();
+        Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
+        await service.ApplyAsync("root", token, default);
+    }
+
+    [PostgreSqlFact]
+    public async Task A_backend_that_dies_during_the_switch_opens_the_gate_and_moves_nothing()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var steps = 0;
+        var service = db.Service(new FakeRuntime(), new MemoryStorage(), beforeStep: async (_, _) =>
+        {
+            if (++steps != 5) return;
+            // As when the process ends: the server drops the connection that holds the gate.
+            Assert.Equal(1, await db.ScalarAsync($"SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND ((classid::bigint << 32) | objid::bigint) = {PostgresSessionExpiryLock.HandoverGateKey}"));
+        });
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await Assert.ThrowsAnyAsync<NpgsqlException>(() => service.ApplyAsync("root", token, default));
+        await using var held = await PostgresSessionExpiryLock.WithGateWait(db.Config, TimeSpan.FromSeconds(1)).TryAcquireAsync("s1");
+        Assert.NotNull(held);
+        Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
+        Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM owner_handovers"));
+    }
+
+    [PostgreSqlFact]
+    public async Task A_session_created_before_the_switch_makes_the_preview_stale()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var runtime = new FakeRuntime();
+        runtime.OnLiveCheck = check => check < 3 ? Task.CompletedTask : new PostgresSessionStore(db.Config).UpsertAsync(
+            new SessionRecord { Id = "late", Owner = From, Title = "late", CallbackToken = "late" });
+        var service = db.Service(runtime, new MemoryStorage());
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        Assert.Equal("preview_stale", (await Assert.ThrowsAsync<HandoverRefusedException>(() => service.ApplyAsync("root", token, default))).Code);
+        Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
+        Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "late"));
+    }
+
+    [PostgreSqlFact]
+    public async Task An_open_handover_is_finished_by_one_backend_at_a_time()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var locks = new PostgresSessionExpiryLock(db.Config);
+        var runtime = new FakeRuntime { FailRebuild = true };
+        var service = db.Service(runtime, new MemoryStorage(), locks: locks);
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await service.ApplyAsync("root", token, default);
+        var id = (await db.Store().ListAsync(1))[0].Id;
+        runtime.FailRebuild = false;
+        runtime.Calls.Clear();
+        await using (var other = await locks.TryAcquireAsync($"handover:{id}"))
+        {
+            Assert.Equal(1, await service.FinishPendingAsync(default));
+            Assert.Empty(runtime.Calls);
+        }
+        // What the regular pass of any backend does, without a preview or apply.
+        Assert.Equal(0, await service.FinishPendingAsync(default));
+        Assert.Equal("completed", (await db.Store().ListAsync(1))[0].State);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(5_000), InlineData(20_000)]
+    public async Task An_owner_with_very_many_sessions_is_handed_over_with_few_locks(int count)
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        await db.ExecuteAsync($"INSERT INTO sessions (id, owner, title, mode, agent_session_id, callback_token) SELECT 'many-' || i, 'admin', 'many ' || i, 'Interactive', 'a', 'many-' || i FROM generate_series(1, {count}) AS i");
+        long held = 0;
+        var service = db.Service(new FakeRuntime(), new MemoryStorage(), beforeStep: async (_, _) =>
+            held = Math.Max(held, await db.ScalarAsync("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")));
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await service.ApplyAsync("root", token, default);
+        Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM sessions WHERE owner = 'admin'"));
+        // Other tests on the same server hold some as well.
+        Assert.True(held < 200, $"{held} advisory locks at once");
+    }
+
+    [PostgreSqlFact]
+    public async Task An_action_on_another_session_waits_for_the_switch_instead_of_failing()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var locks = new PostgresSessionExpiryLock(db.Config);
+        Task<IAsyncDisposable?>? action = null;
+        var inventory = await db.Store().InventoryAsync(From, To);
+        await db.Store(async (_, _) =>
+        {
+            if (action is not null) return;
+            action = locks.TryAcquireAsync("somebody-elses");
+            await Task.Delay(300);
+            Assert.False(action.IsCompleted);
+        }).ApplyAsync("root", From, To, false, inventory.Moves);
+        await using var held = await action!.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(held);
+    }
+
+    [Fact]
+    public void Busy_sessions_are_counted_and_only_the_first_few_named()
+    {
+        static string Message(params string[] titles) => new HandoverBusyException(titles.Select((t, i) => new BusySession($"id{i}", t)).ToList()).Message;
+        Assert.Equal("1 session is being started, paused or changed right now: “Report”. Try again in a moment.", Message("Report"));
+        Assert.Equal("5 sessions are being started, paused or changed right now: “A”, “id1”, “C d” and 2 more. Try again in a moment.", Message("A", " ", "C\n d", "D", "E"));
+        Assert.True(Message(Enumerable.Range(0, 5000).Select(_ => new string('x', 500)).ToArray()).Length < 350);
+    }
+
+    [PostgreSqlFact]
+    public async Task Starts_and_handovers_racing_never_both_go_ahead()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var locks = new PostgresSessionExpiryLock(db.Config);
+        int busy = 0, switched = 0, started = 0;
+        for (var round = 0; round < 80; round++)
+        {
+            var working = 0;
+            var overlaps = 0;
+            // Seen from inside the switch, at each of its steps.
+            void Look() { if (Volatile.Read(ref working) == 1) overlaps++; }
+            var inventory = await db.Store().InventoryAsync(From, To);
+            using var stop = new CancellationTokenSource();
+            var starts = Task.Run(async () =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    await using (var held = await locks.TryAcquireAsync("s1"))
+                    {
+                        if (held is null) continue;
+                        Interlocked.Increment(ref started);
+                        Volatile.Write(ref working, 1);
+                        await Task.Delay(1);
+                        Volatile.Write(ref working, 0);
+                    }
+                    await Task.Delay(Random.Shared.Next(0, 6));
+                }
+            });
+            await Task.Delay(Random.Shared.Next(0, 6));
+            try
+            {
+                await db.Store(async (_, _) => { Look(); await Task.Delay(1); Look(); })
+                    .ApplyAsync("root", From, To, false, inventory.Moves);
+                switched++;
+                await db.ExecuteAsync("UPDATE sessions SET owner = 'admin' WHERE owner = 'alice' AND id IN ('s1', 's2', 's3')");
+            }
+            catch (HandoverBusyException) { busy++; }
+            finally { await stop.CancelAsync(); await starts; }
+            Assert.Equal(0, overlaps);
+        }
+        // Both outcomes came up, or the rounds prove nothing.
+        Assert.True(switched > 5 && busy > 5 && started > 80, $"{switched} switched, {busy} busy, {started} started");
+    }
+
+    [PostgreSqlFact]
     public async Task The_token_is_bound_to_the_admin_who_previewed()
     {
         await using var db = await HandoverDatabase.CreateAsync();
@@ -299,11 +543,19 @@ public class OwnerHandoverPostgresTests
     {
         public List<string> Calls { get; } = [];
         public IReadOnlyList<string> Live { get; set; } = [];
+        /// <summary>Runs with the number of the live check, which the handover makes at apply and again before the switch.</summary>
+        public Func<int, Task>? OnLiveCheck { get; set; }
+        private int _liveChecks;
         public bool FailRebuild { get; set; }
         public int Copies => Calls.Count(c => c.StartsWith("copy:"));
         public int Deletes => Calls.Count(c => c.StartsWith("delete:"));
 
-        public Task<IReadOnlyList<string>> LiveSessionIdsAsync(string owner, CancellationToken ct = default) => Task.FromResult(Live);
+        public Task<IReadOnlyList<string>> LiveSessionIdsAsync(string owner, CancellationToken ct = default) => LiveAsync();
+        private async Task<IReadOnlyList<string>> LiveAsync()
+        {
+            if (OnLiveCheck is not null) await OnLiveCheck(++_liveChecks);
+            return Live;
+        }
         public Task<IReadOnlyList<CredentialKindPreview>> CredentialPreviewAsync(string from, string to, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<CredentialKindPreview>>([new(OwnerHandoverCredentials.GitPats, 2, 0)]);
         public Task CopyCredentialsAsync(string from, string to, CancellationToken ct = default) { Calls.Add($"copy:{from}->{to}"); return Task.CompletedTask; }
@@ -372,11 +624,15 @@ public class OwnerHandoverPostgresTests
 
         public OwnerHandoverStore Store(Func<string, CancellationToken, Task>? beforeStep = null) => new(Config, beforeStep);
 
-        public OwnerHandoverService Service(IOwnerHandoverRuntime runtime, IArtifactStore storage, HubAuthOptions? auth = null) =>
-            new(Store(), new SingleUserOwnerStore(Config), new UserDirectory(Config), storage,
+        public OwnerHandoverService Service(IOwnerHandoverRuntime runtime, IArtifactStore storage, HubAuthOptions? auth = null,
+            ISessionExpiryLock? locks = null, Func<string, CancellationToken, Task>? beforeStep = null) =>
+            new(Store(beforeStep), new SingleUserOwnerStore(Config), new UserDirectory(Config), storage,
                 new EphemeralDataProtectionProvider(), auth ?? HubAuthOptions.Resolve(new ConfigurationBuilder()
                     .AddInMemoryCollection(new Dictionary<string, string?> { ["Oidc:Authority"] = "https://sso.example.com" }).Build()),
-                NullLogger<OwnerHandoverService>.Instance, runtime);
+                NullLogger<OwnerHandoverService>.Instance, runtime, locks);
+
+        public async Task ExecuteAsync(string sql) { await using var cmd = _raw.CreateCommand(sql); await cmd.ExecuteNonQueryAsync(); }
+        public async Task<long> ScalarAsync(string sql) { await using var cmd = _raw.CreateCommand(sql); return (long)(await cmd.ExecuteScalarAsync())!; }
 
         public static async Task<HandoverDatabase> CreateAsync()
         {

@@ -29,6 +29,29 @@ public sealed record HandoverAuditEntry(
     IReadOnlyDictionary<string, long> Counts, IReadOnlyList<string> SessionIds,
     IReadOnlyList<string> ScheduledIds, string State, DateTime CreatedAt, DateTime? CompletedAt);
 
+public sealed record BusySession(string Id, string Title);
+
+/// <summary>Somebody holds the lifecycle lock of these sessions.</summary>
+public sealed class HandoverBusyException(IReadOnlyList<BusySession> sessions) : Exception(Describe(sessions))
+{
+    private const int Named = 3, TitleLength = 60;
+    public IReadOnlyList<BusySession> Sessions { get; } = sessions;
+
+    /// <summary>The count and the first few by title: a long list tells nobody more.</summary>
+    private static string Describe(IReadOnlyList<BusySession> sessions)
+    {
+        var names = string.Join(", ", sessions.Take(Named).Select(s => $"“{Short(s)}”"));
+        var more = sessions.Count > Named ? $" and {sessions.Count - Named} more" : "";
+        return $"{sessions.Count} {(sessions.Count == 1 ? "session is" : "sessions are")} being started, paused or changed right now: {names}{more}. Try again in a moment.";
+    }
+
+    private static string Short(BusySession session)
+    {
+        var title = string.Join(' ', session.Title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return title.Length == 0 ? session.Id : title.Length <= TitleLength ? title : title[..TitleLength].TrimEnd() + "…";
+    }
+}
+
 /// <summary>The counts changed between preview and apply.</summary>
 public sealed class HandoverStaleException() : Exception("The data changed since the preview. Preview again.");
 
@@ -110,12 +133,70 @@ public sealed class OwnerHandoverStore
     }
 
     /// <summary>
+    /// Closes the gate (<see cref="Services.PostgresSessionExpiryLock.HandoverGateKey"/>) for the rest of the
+    /// transaction, so no session is started, paused, edited or deleted until the owner has changed, and
+    /// returns the owner's sessions somebody was already doing that with. Those are named, never
+    /// waited for; the gate itself is only ever held by others for one statement. In the transaction and
+    /// not on a connection of its own: it then lasts exactly as long as the switch can still commit.
+    /// </summary>
+    private static async Task<IReadOnlyList<BusySession>> CloseGateAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string owner, CancellationToken ct)
+    {
+        await using (var gate = new NpgsqlCommand($"SELECT pg_advisory_xact_lock({Services.PostgresSessionExpiryLock.HandoverGateKey})", conn, tx))
+            await gate.ExecuteNonQueryAsync(ct);
+        // Everybody waits at the gate now, up to ten seconds: do not wait longer for a row than that.
+        await using (var limit = new NpgsqlCommand("SET LOCAL lock_timeout = '5s'", conn, tx)) await limit.ExecuteNonQueryAsync(ct);
+        return await BusyAsync(conn, tx, owner, ct);
+    }
+
+    private static async Task<IReadOnlyList<BusySession>> BusyAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, string owner, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("""
+            SELECT s.id, s.title FROM sessions s WHERE s.owner = @f AND hashtextextended(s.id, 1) IN (
+                SELECT (l.classid::bigint << 32) | l.objid::bigint FROM pg_locks l
+                WHERE l.locktype = 'advisory' AND l.objsubid = 1 AND l.granted
+                  AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))
+            ORDER BY s.title, s.id
+            """, conn, tx);
+        cmd.Parameters.AddWithValue("f", owner);
+        var busy = new List<BusySession>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) busy.Add(new BusySession(reader.GetString(0), reader.GetString(1)));
+        return busy;
+    }
+
+    /// <summary>
+    /// The state of the owner's sessions, to be passed to <see cref="ApplyAsync"/>. The caller asks the
+    /// cluster afterwards whether anything runs, which is too slow to do behind the closed gate. No
+    /// start gets past the three together: one that wrote its row after this shows in the row, one
+    /// still at work now is found here, and one still at work at the switch is found there.
+    /// </summary>
+    public async Task<string> ObserveAsync(string from, CancellationToken ct = default)
+    {
+        await using var conn = await _db.OpenConnectionAsync(ct);
+        var state = await FingerprintAsync(conn, null, from, ct);
+        // After the rows, not before: see above.
+        var busy = await BusyAsync(conn, null, from, ct);
+        return busy.Count == 0 ? state : throw new HandoverBusyException(busy);
+    }
+
+    private static async Task<string> FingerprintAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, string owner, CancellationToken ct)
+    {
+        // updated_at changes with every write of the row, which each start does before its pod.
+        await using var cmd = new NpgsqlCommand(
+            "SELECT count(*) || ':' || coalesce(md5(string_agg(id || '|' || status || '|' || extract(epoch FROM updated_at), ',' ORDER BY id)), '') FROM sessions WHERE owner = @f", conn, tx);
+        cmd.Parameters.AddWithValue("f", owner);
+        return (string)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>
     /// Switches every owner column from <paramref name="from"/> to <paramref name="to"/> and records
     /// the audit row, all in one transaction, after checking that the counts are still
     /// <paramref name="expected"/>. Returns the audit entry.
     /// </summary>
+    /// <param name="observed">What <see cref="ObserveAsync"/> returned before the caller checked that
+    /// nothing runs. Refused when a session was started or changed since.</param>
     public async Task<HandoverAuditEntry> ApplyAsync(string admin, string from, string to, bool credentials,
-        IReadOnlyDictionary<string, long> expected, CancellationToken ct = default)
+        IReadOnlyDictionary<string, long> expected, CancellationToken ct = default, string? observed = null)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -126,6 +207,14 @@ public sealed class OwnerHandoverStore
 
         var inventory = await InventoryAsync(conn, tx, from, to, ct);
         if (!SameCounts(inventory.Moves, expected)) throw new HandoverStaleException();
+        var fenced = inventory.Sessions.Select(s => s.Id).ToArray();
+        var busy = await CloseGateAsync(conn, tx, from, ct);
+        if (busy.Count > 0) throw new HandoverBusyException(busy);
+        if (observed is not null && observed != await FingerprintAsync(conn, tx, from, ct)) throw new HandoverStaleException();
+        // Counted again: a session may have been created or deleted before its lock was taken.
+        inventory = await InventoryAsync(conn, tx, from, to, ct);
+        if (!SameCounts(inventory.Moves, expected) || !inventory.Sessions.Select(s => s.Id).ToHashSet().SetEquals(fenced))
+            throw new HandoverStaleException();
 
         var tables = await ExistingTablesAsync(conn, tx, ct);
         var ids = inventory.Sessions.Select(s => s.Id).ToArray();

@@ -67,7 +67,9 @@ makes a failure safe:
    `sessions/<owner hash>/<id>/` and `sessions/<owner name>/<id>/` to the target's prefixes. Page
    by page, an object whose copy already has the same size is skipped, progress goes to the log
    every 10 s; objects over 5 GiB are copied in parts.
-3. Check again that nothing runs, then the transaction: recount, renames, owner columns, audit
+3. Note the state of the sessions and check once more that nothing runs. Then the transaction: close the
+   gate for session starts and changes, check that no session is in the middle of one or was
+   changed since that note, recount, renames, owner columns, audit
    row `committed`.
 4. Rebuild each scheduled session's CronJob for the target (its template mounts the old owner's
    secrets by name), delete the source's prefixes and (with the tick) its credential secrets,
@@ -76,7 +78,18 @@ makes a failure safe:
 A failure before 3 restores the schedules and changes no ownership; the copies are additive and
 a rerun skips what is there. A failure in 3 rolls back everything, the audit row included. A
 failure in 4 leaves the data with the target and the row `committed`; every preview and apply
-first finishes such rows. A second apply after a completed one finds nothing to move.
+first finishes such rows, and so does every backend two and ten minutes after its start and then
+every 30 minutes, one backend at a time. A second apply after a completed one finds nothing to move.
+
+A session that is being started, paused, edited or deleted when step 3 begins refuses the handover
+(409 `sessions_busy`, with a count and the first titles); the same preview applies once it is done. The gate is one
+lock that belongs to the transaction, so it lasts exactly until the switch. Starting or changing
+any session of the instance waits for that moment, up to ten seconds. Only database statements run behind the closed gate, and none waits longer
+than five seconds for a row (409 `data_busy`): 20,000 sessions took about a second on a local server.
+**All backends must run a version with this gate before a handover**; an older one does not look at it. *Rejected: the lifecycle lock of every
+moved session.* PostgreSQL keeps them in a table all connections share; with its default settings 5,000 sessions
+used most of it and 20,000 failed. *Rejected: waiting for busy sessions*, because a pause can take minutes.
+*Rejected: a lock on a connection of its own*, which can be lost while the transaction still commits.
 
 ## Alternatives considered
 

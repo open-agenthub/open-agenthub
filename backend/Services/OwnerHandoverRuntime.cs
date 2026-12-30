@@ -141,6 +141,9 @@ public sealed partial class KubernetesSessionService : IOwnerHandoverRuntime
 
     public async Task RebuildScheduleAsync(string owner, string sessionId, CancellationToken ct = default)
     {
+        // Its new owner can already edit or delete it. Busy leaves the handover open for the next try.
+        await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(sessionId, ct);
+        if (_runtimeUpdateLock is not null && held is null) throw new InvalidOperationException("Session maintenance is already in progress.");
         var rec = await _store.GetAsync(owner, sessionId, ct) ?? throw new KeyNotFoundException($"Session {sessionId} not found.");
         if (rec.Mode != SessionMode.Scheduled) return;
         var name = $"session-{sessionId}";
