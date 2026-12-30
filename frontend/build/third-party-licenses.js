@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 
 export const NOTICE_FILE = 'licenses/third-party.txt'
 
@@ -31,6 +31,10 @@ const EXTRA_TEXTS = {
   '@xterm/xterm': [{ file: 'css/xterm.css', header: true }]
 }
 
+// Packages that ship no licence text of their own, as 'name@version': 'why it may ship anyway'. The
+// reason goes into the notice. Bound to the version, because the next one can have other contents.
+export const LICENSE_TEXT_EXCEPTIONS = {}
+
 // Modules a build tool generates have no path on disk, but their code is in the bundle as well.
 const VIRTUAL_MODULES = [
   ['\0vite/', 'vite'],
@@ -39,6 +43,10 @@ const VIRTUAL_MODULES = [
 ]
 
 const LICENSE_NAME = /^(licen[cs]e|copying|copyright|notice|third[-_]?party)/i
+// The file with the package's own licence. NOTICE, THIRD_PARTY_NOTICES or LICENSE-THIRD-PARTY can
+// hold nothing but the terms of other people's code, so they are collected but prove nothing here.
+// A name this does not know fails the build, which costs a look; guessing would hide a missing text.
+const OWN_LICENSE_NAME = /^(licen[cs]e|copying)([-_.](apache|bsd|isc|mit|mpl|ofl)([-_.]?\d+)*)?(\.(md|markdown|txt))?$/i
 const CODE_NAME = /\.(?:[cm]?[jt]sx?|json|map|css)$/i
 const read = path => readFileSync(path, 'utf8').replace(/\r\n/g, '\n').trim()
 
@@ -129,7 +137,7 @@ function textsOf({ dir, manifest, files }, problems) {
 }
 
 /** The notice for a set of module ids. Throws with every problem at once, not only the first. */
-export function createNotice(ids, root) {
+export function createNotice(ids, root, exceptions = LICENSE_TEXT_EXCEPTIONS) {
   const { packages, problems } = collectPackages(ids, root)
   const byText = new Map()
   const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
@@ -147,9 +155,12 @@ export function createNotice(ids, root) {
     if (!ALLOWED_LICENSES.includes(license)) {
       problems.push(`${name}: licence ${JSON.stringify(license) ?? 'missing'} is not in ALLOWED_LICENSES`)
     }
-    // Counted before the extras: a header of one file is no licence for the package.
-    if (!licenseFiles(entry.dir).some(file => read(file))) problems.push(`${name}: no licence text in the package`)
-    list.push(`${name}\n  Licence: ${license}\n  Source: ${sourceOf(entry.manifest)}`)
+    const hasOwnText = licenseFiles(entry.dir).some(file => OWN_LICENSE_NAME.test(basename(file)) && read(file))
+    const reason = Object.hasOwn(exceptions, name) ? exceptions[name].trim() : ''
+    if (!hasOwnText && !reason) problems.push(`${name}: no licence text of its own in the package`)
+    // An exception nobody needs would silently cover the text going missing later.
+    if (hasOwnText && reason) problems.push(`${name}: has a licence text, remove it from LICENSE_TEXT_EXCEPTIONS`)
+    list.push(`${name}\n  Licence: ${license}\n  Source: ${sourceOf(entry.manifest)}${reason && `\n  No licence text in the package: ${reason}`}`)
     // Thirty packages of one project share one text; repeating it would bury the others.
     for (const { label, text } of textsOf(entry, problems)) {
       if (!byText.has(text)) byText.set(text, [])
@@ -174,10 +185,10 @@ export function createNotice(ids, root) {
 }
 
 /**
- * Writes the notice into the build, and fails the build when a package has no licence text or a
- * licence nobody has approved.
+ * Writes the notice into the build, and fails the build when a package has no licence text of its
+ * own or a licence nobody has approved.
  */
-export function thirdPartyLicenses() {
+export function thirdPartyLicenses({ exceptions } = {}) {
   let root
   return {
     name: 'third-party-licenses',
@@ -192,7 +203,7 @@ export function thirdPartyLicenses() {
       }
       let source
       try {
-        source = createNotice(ids, root)
+        source = createNotice(ids, root, exceptions)
       } catch (error) {
         this.error(error.message)
       }
