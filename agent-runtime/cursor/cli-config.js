@@ -28,7 +28,9 @@ function allowFromPolicy(policy) {
     }
     allow.push('Shell(' + command + ')');
   }
-  for (const tool of parseList(policy.allowedMcpTools, 'MCP')) {
+  for (const entry of parseList(policy.allowedMcpTools, 'MCP')) {
+    // The session editor shows full MCP names. Keep Cursor's native server:tool spelling too.
+    const tool = entry.replace(/^mcp__agenthub_browser__/, 'agenthub_browser:');
     if (!MCP_TOOL.test(tool)) throw new Error('Invalid Cursor MCP policy entry: ' + tool);
     allow.push('Mcp(' + tool + ')');
   }

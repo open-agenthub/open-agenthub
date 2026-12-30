@@ -47,7 +47,7 @@ interactive sessions:
 
 Exactly what decides whether the entrypoints register them: the server's enabling flag after
 `mcp-startup-policy.js` has turned off the ones the MCP sharing policy blocks (#516), and its module
-being present in the image (the Cursor image has no `browser/`). The block also checks
+being present in the image (a custom image may omit `browser/`). The block also checks
 `AGENTHUB_BLOCKED_MCP_SERVERS` itself, so a future entrypoint that sets a flag after the policy ran
 cannot bring a blocked server back into the text. `container_run` is named only when containers are
 enabled.
@@ -67,3 +67,13 @@ looking for it, or tells the user it will use something that is not there.
   image and every session whose owner blocked a server.
 - **Longer, per-tool guidance in the block.** Every line is paid for in tokens on every turn of
   every session; the tool descriptions already carry the details.
+
+## Cursor browser (#960)
+
+Cursor rebuilds its own MCP file on every start. Reserve `agenthub_browser` even when
+disabled, then use the shared browser writer after Cursor has converted user servers.
+Using the common merged file directly would skip Cursor's transport validation.
+If either browser module is missing, clear the flag before writing the workspace rule.
+An unattended session approves loading the server even without user MCP. Invoking a
+tool still follows Cursor's existing permissions and auto-approve setting. Chromium
+runs in the separate browser pod, so the image needs only the browser scripts.

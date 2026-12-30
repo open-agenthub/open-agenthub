@@ -250,8 +250,7 @@ Three things about OpenClaw forced decisions the other runtimes did not:
 The image ships all four builtins (`browser/`, `sessions/`, `files/`, `network/`) since #439, and
 all four are rendered — each still only when its flag is on and its module exists, because a custom
 image may leave one out. Before that only files and network were shipped, so OpenClaw sessions had
-no `agent_send`, no orchestration and no browser, unlike every other runtime but Cursor (no
-browser). Documenting OpenClaw as the runtime without them was the alternative; it was rejected
+no `agent_send`, no orchestration and no browser. Documenting OpenClaw as the runtime without them was the alternative; it was rejected
 because nothing in OpenClaw prevents it — the servers are plain stdio processes, and the pinned CLI
 lists, probes and calls them like any other.
 

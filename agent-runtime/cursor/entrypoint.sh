@@ -57,12 +57,22 @@ chmod 600 "$CURSOR_CONFIG_DIR/hooks.json"
 
 # Always omit runtime-owned server names from user MCP so they cannot be spoofed.
 if [ "${AGENTHUB_HAS_MCP:-0}" = "1" ] && [ -f /secrets/mcp/mcp.json ]; then
-  node "$RUNTIME/cursor/mcp-config.js" /secrets/mcp/mcp.json agenthub_sessions agenthub_files agenthub_network > "$CURSOR_CONFIG_DIR/mcp.json"
+  node "$RUNTIME/cursor/mcp-config.js" /secrets/mcp/mcp.json agenthub_browser agenthub_sessions agenthub_files agenthub_network > "$CURSOR_CONFIG_DIR/mcp.json"
   chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
 else
   # A restored configuration must also be replaced when every server is omitted.
   printf '%s\n' '{"mcpServers":{}}' > "$CURSOR_CONFIG_DIR/mcp.json"
   chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
+fi
+if [ "${AGENTHUB_BROWSER_ENABLED:-0}" = "1" ]; then
+  if [ -f "$RUNTIME/browser/configure-claude.mjs" ] && [ -f "$RUNTIME/browser/server.mjs" ]; then
+    node "$RUNTIME/cursor/browser-config.mjs" "$CURSOR_CONFIG_DIR/mcp.json"
+    # Unattended starts need server approval even without user MCP. Tool permissions stay in cli-config.json.
+    export AGENTHUB_HAS_MCP=1
+  else
+    # A custom image may omit the browser even when the hub enables it.
+    export AGENTHUB_BROWSER_ENABLED=0
+  fi
 fi
 if [ "${AGENTHUB_SPAWN_MCP_ENABLED:-0}" = "1" ]; then
   node "$RUNTIME/sessions/configure.mjs" "$CURSOR_CONFIG_DIR/mcp.json" "$CURSOR_CONFIG_DIR/mcp.json"

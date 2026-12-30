@@ -46,7 +46,7 @@ AgentHub does not need a public address. Telegram polling and Slack Socket Mode
 use outgoing connections; they still require access to their services. A fully
 air-gapped deployment has not been tested end to end. Internal tools need a reachable
 network path and the access you grant; AgentHub does not provide a built-in VPN.
-The packaged Claude Code, Codex, OpenCode and OpenClaw runtimes support the integrated browser
+The packaged Claude Code, Codex, Cursor, OpenCode and OpenClaw runtimes support the integrated browser
 when it is enabled and allowed. An interactive session can receive the next task;
 an autonomous session handles one task and ends. **Scheduled runs work without the
 integrated browser for now.**

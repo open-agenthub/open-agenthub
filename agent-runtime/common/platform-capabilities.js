@@ -16,8 +16,8 @@ const path = require('node:path');
  * A server is listed only when this session really has it, decided exactly the way the
  * entrypoints decide whether to register it: its enabling flag (which mcp-startup-policy.js has
  * already turned off for a server the MCP sharing policy blocks, #516) and its module being
- * shipped in this image — the Cursor image has no browser/, and a custom image may leave out
- * more. Naming a tool the agent cannot call would send it looking for one, which is worse than
+ * shipped in this image. A custom image may omit a server.
+ * Naming a tool the agent cannot call would send it looking for one, which is worse than
  * the silence this replaces. The blocked list is checked here as well, so a server blocked by
  * policy stays out even if a future entrypoint sets its flag after the policy ran.
  *
