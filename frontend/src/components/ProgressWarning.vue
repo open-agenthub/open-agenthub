@@ -5,9 +5,11 @@ import { trapKeydown } from '../lib/focus-trap.js'
 const dialog = ref(null)
 const action = ref('')
 let answer
-function ask(label) {
+const reason = ref('')
+function ask(label, detail = '') {
   if (answer) return false
   action.value = label
+  reason.value = detail
   dialog.value.showModal()
   return new Promise(resolve => { answer = resolve })
 }
@@ -23,10 +25,11 @@ defineExpose({ ask })
   <dialog ref="dialog" aria-labelledby="progress-title" aria-describedby="progress-detail"
     @cancel.prevent="finish(false)" @keydown="trapKeydown($event, dialog, () => finish(false))" @pointerdown.stop>
     <h3 id="progress-title">Recent progress may not be saved</h3>
-    <p id="progress-detail">The privacy check found sign-in data or could not finish. If the session restarts, you may lose work since the last save. Cancel to wait for the warning to clear.</p>
+    <p v-if="reason" id="progress-detail">{{ reason }}</p>
+    <p v-else id="progress-detail">The privacy check found sign-in data or could not finish. If the session restarts, you may lose work since the last save. Cancel to wait for the warning to clear.</p>
     <div class="actions">
-      <button autofocus @click="finish(false)">Cancel</button>
-      <button class="primary" @click="finish(true)">{{ action }} anyway</button>
+      <button autofocus @click="finish(false)">{{ reason ? 'Keep running' : 'Cancel' }}</button>
+      <button v-if="action" class="primary" @click="finish(true)">{{ action }} anyway</button>
     </div>
   </dialog>
 </template>

@@ -78,7 +78,8 @@ public static partial class NativeTranscript
                 if (root.TryGetProperty("type", out var kind) && kind.ValueKind == JsonValueKind.String && kind.GetString() == "agenthub_conversation")
                 {
                     var id = root.TryGetProperty("id", out var identity) ? identity.GetString() : null;
-                    entries.Add(new TranscriptEntry("boundary", "Conversation cleared", null, id));
+                    var gap = root.TryGetProperty("gap", out var flag) && flag.ValueKind == JsonValueKind.True;
+                    entries.Add(new TranscriptEntry("boundary", gap ? "Earlier messages could not be joined" : "Conversation cleared", null, id));
                 }
                 else if (root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object)
                     ParseCodexLine(root, payload, entries);

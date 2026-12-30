@@ -69,6 +69,10 @@ public sealed class SessionRecord
     /// <summary>Pending | Running | Succeeded | Failed | Scheduled.</summary>
     public string Status { get; set; } = "Pending";
     public string? FailureReason { get; set; }
+    public string? SaveWarning { get; set; }
+    public DateTime? WarningSaveTime { get; set; }
+    public DateTime? LastAgentActivityAt { get; set; }
+    public DateTime? MaintenanceUntil { get; set; }
     public bool QuestionPending { get; set; }
     /// <summary>
     /// A question dialog (a question with choices) is open in the agent CLI (#361). Apart from
@@ -133,6 +137,8 @@ public interface ISessionStore
     Task<SessionRecord?> GetByCallbackTokenAsync(string token, CancellationToken ct = default);
     Task<IReadOnlyList<SessionRecord>> ListAsync(string owner, CancellationToken ct = default);
     Task UpdateStatusAsync(string id, string status, CancellationToken ct = default);
+    Task SetSaveStatusAsync(string id, string? warning, DateTime? saved, DateTime? until, CancellationToken ct)
+        => Task.CompletedTask;
     Task SetFailureReasonAsync(string id, string? reason, bool terminal, CancellationToken ct = default) => Task.CompletedTask;
     Task SetQuestionPendingAsync(string id, bool pending, CancellationToken ct = default);
     /// <summary>Records whether a question dialog is open, and its question (#361).</summary>
@@ -167,6 +173,7 @@ public interface ISessionStore
     /// conversation works without S3 too. Default no-ops for the many test doubles that never
     /// see a transcript.
     /// </summary>
+    Task RecordTurnAsync(string id, CancellationToken ct = default) => Task.CompletedTask;
     Task SetTranscriptAsync(string id, string jsonl, CancellationToken ct = default) => Task.CompletedTask;
     Task<string?> GetTranscriptAsync(string id, CancellationToken ct = default) => Task.FromResult<string?>(null);
     /// <summary>
@@ -288,6 +295,10 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS usage_billing TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS account_failover TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS failure_reason TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS save_warning TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS warning_save_time TIMESTAMPTZ;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_agent_activity_at TIMESTAMPTZ;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS maintenance_until TIMESTAMPTZ;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS secret_ids TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS auto_update_runtime_images BOOLEAN;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS secret_grant_ids TEXT;
@@ -387,6 +398,21 @@ public sealed class PostgresSessionStore : ISessionStore
         return list;
     }
 
+    // Separate from UpsertAsync so an unrelated settings write cannot erase an in-flight
+    // restart or restore the warning that a later save already cleared.
+    public async Task SetSaveStatusAsync(string id, string? warning, DateTime? saved, DateTime? until, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE sessions SET save_warning=@warning, warning_save_time=@saved, maintenance_until=@until
+            WHERE id=@id
+            """);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("warning", NpgsqlTypes.NpgsqlDbType.Text, (object?)warning ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("saved", NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)saved?.ToUniversalTime() ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("until", NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)until ?? DBNull.Value);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task SetFailureReasonAsync(string id, string? reason, bool terminal, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("UPDATE sessions SET failure_reason=@reason, status=CASE WHEN @terminal THEN 'Failed' ELSE status END WHERE id=@id");
@@ -473,9 +499,17 @@ public sealed class PostgresSessionStore : ISessionStore
         return v is string s ? s : null;
     }
 
+    // Viewer activity drives expiry. Unattended turns must inform restore warnings without extending that timer.
+    public async Task RecordTurnAsync(string id, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET last_agent_activity_at=now() WHERE id=@id");
+        cmd.Parameters.AddWithValue("id", id);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task SetTranscriptAsync(string id, string jsonl, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("UPDATE sessions SET transcript=@t, updated_at=now() WHERE id=@id");
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET transcript=@t, updated_at=now(), last_agent_activity_at=now() WHERE id=@id AND transcript IS DISTINCT FROM @t");
         cmd.Parameters.AddWithValue("t", jsonl);
         cmd.Parameters.AddWithValue("id", id);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -559,7 +593,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -676,6 +710,10 @@ public sealed class PostgresSessionStore : ISessionStore
         MemoryLimit = r.IsDBNull(47) ? null : r.GetString(47),
         QuestionOpen = r.GetBoolean(48),
         QuestionTitle = r.IsDBNull(49) ? null : r.GetString(49),
-        ExecutionGeneration = r.GetInt64(50), ProviderSwitchPending = r.GetBoolean(51), WorkspacePersistent = r.GetBoolean(52)
+        ExecutionGeneration = r.GetInt64(50), ProviderSwitchPending = r.GetBoolean(51), WorkspacePersistent = r.GetBoolean(52),
+        SaveWarning = r.IsDBNull(55) ? null : r.GetString(55),
+        WarningSaveTime = r.IsDBNull(56) ? null : r.GetDateTime(56),
+        LastAgentActivityAt = r.IsDBNull(58) ? null : r.GetDateTime(58),
+        MaintenanceUntil = r.IsDBNull(57) ? null : r.GetDateTime(57)
     };
 }

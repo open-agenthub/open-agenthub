@@ -54,7 +54,11 @@ async function restart() {
   try {
     // apply-resources restarts for changed variables too, with the same checks: interactive,
     // running, state saved first so the conversation continues.
-    emit('restarted', await api.applySessionResources(props.session.id))
+    const id = props.session.id
+    const result = await progress.saveBefore('Restart', version => version
+      ? api.applySessionResources(id, version) : api.applySessionResources(id))
+    if (result === null) return
+    emit('restarted', result)
     if (props.menu) notify({ kind: 'ok', text: props.session.scheduleSecretsOutdated
       ? 'Schedule updated: the next run starts with the current secrets.'
       : 'Restarting to apply the secret changes. The conversation continues after the restart.' })
