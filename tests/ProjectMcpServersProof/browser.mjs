@@ -19,6 +19,7 @@ async function walk(width, theme) {
   const docs = server(`docs-${tag}`), old = server(`old-${tag}`)
   const project = api('POST', '/api/projects', { name: `Proof ${tag}`, color: null })
   const session = api('POST', '/api/sessions', { title: `Proof session ${tag}`, agent: 'Claude', authMode: 'ApiKey', mode: 'Interactive', projectId: project.id })
+  const secrets = []
   let page
   try {
     const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 900 }, ignoreHTTPSErrors: true, hasTouch: phone, isMobile: phone, colorScheme: theme, reducedMotion: 'reduce' })
@@ -85,6 +86,21 @@ async function walk(width, theme) {
     await page.click('[data-project-secrets-save]')
     await page.waitForSelector('[data-project-secrets]', { state: 'detached' })
     assert.deepEqual(selected().sort(), [docs.id, old.id].sort())
+    // The same with secrets: another window adds a new one after this dialog has read the list.
+    const secret = name => { const made = api('POST', '/api/secrets', { name, delivery: 'env', value: 'proof' }); secrets.push(made.id); return made.id }
+    const granted = () => api('GET', '/api/projects').find(p => p.id === project.id).secretIds
+    const x = secret(`X_${width}`)
+    await settings(page)
+    const y = secret(`Y_${width}`)
+    api('PATCH', `/api/projects/${project.id}`, { secretIds: [y] })
+    await page.click(`[data-project-secret="${x}"] [data-grant-level="project"]`)
+    await page.click('[data-project-secrets-save]')
+    await page.waitForSelector('[data-project-changed]')
+    assert.deepEqual(granted(), [y])
+    assert.equal(await page.locator(`[data-project-secret="${y}"] [aria-checked="true"]`).getAttribute('data-grant-level'), 'project')
+    await page.click('[data-project-secrets-save]')
+    await page.waitForSelector('[data-project-secrets]', { state: 'detached' })
+    assert.deepEqual(granted().sort(), [x, y].sort())
     await settings(page)
     await page.keyboard.press('Escape')
     await page.waitForSelector('[data-project-secrets]', { state: 'detached' })
@@ -111,6 +127,7 @@ async function walk(width, theme) {
     console.log(tag, 'ok')
   } catch (e) { await page?.screenshot({ path: `${OUT}/failed-${tag}.png` }); throw e } finally {
     api('DELETE', `/api/sessions/${session.id}`); api('DELETE', `/api/projects/${project.id}`)
+    for (const id of secrets) api('DELETE', `/api/secrets/${id}`)
     for (const s of [docs, old]) if (!s.gone) api('DELETE', `/api/mcp-servers/${s.id}`)
   }
 }
