@@ -1,6 +1,5 @@
 <script setup>
 import { saveTime, useProgressWarnings } from '../lib/progress-warning.js'
-import SessionIcon from './SessionIcon.vue'
 import SessionMark from './SessionMark.vue'
 import NavIcon from './NavIcon.vue'
 import { readingBars } from '../lib/reading-bars.js'
@@ -40,7 +39,8 @@ import { useMessageQueue } from '../lib/message-queue.js'
 import { FLEET_WAITING, sentEntry, stillPending, trackable } from '../lib/pending-messages.js'
 import { workspaceSent } from '../lib/session-drafts.js'
 import { permissionTitle } from '../lib/permissions.js'
-import { formatRemaining, isExpiringSoon } from '../lib/expiry.js'
+import { deletesSoon, deletesWhen } from '../lib/expiry.js'
+import { useClock } from '../lib/clock.js'
 import { preferredUi } from '../lib/ui-preference.js'
 import SecretRequestCard from './SecretRequestCard.vue'
 import DecisionBanner from './DecisionBanner.vue'
@@ -57,6 +57,7 @@ import { busyReason } from '../lib/model-switch.js'
 import { focusableIn, trapKeydown } from '../lib/focus-trap.js'
 
 const progress = useProgressWarnings()
+const now = useClock()
 const props = defineProps({ session: Object, sharedToken: { type: String, default: null }, initialUi: { type: String, default: null },
   // No sidebar shows the session's title (collapsed to its rail), so the session bar does.
   showTitle: { type: Boolean, default: false },
@@ -1257,8 +1258,7 @@ function interruptWorkspaceAgent() {
             <button v-if="session.mode === 'Scheduled' && capabilities.canManage" type="button" data-menu-closes data-task-edit
               @click="$emit('edit', session.id)">Edit task</button>
           </SessionTask>
-          <span v-if="session.expiresAt" class="menu-meta expires" :class="{ soon: isExpiringSoon(session.expiresAt) }" data-expires-at
-            :title="`Auto-delete ${session.autoDeleteFrom === 'start' ? 'after start' : 'after last activity'}`"><SessionIcon name="expiry" /> expires in {{ formatRemaining(session.expiresAt) }}</span>
+          <span v-if="session.expiresAt" class="menu-meta expires" :class="{ soon: deletesSoon(session, now) }" data-expires-at>{{ deletesWhen(session, now) }}</span>
           <span v-if="sharedToken" class="menu-meta shared" data-shared-info>Shared session<template v-if="session.accessRole"> · {{ session.accessRole }}</template><template v-if="session.sharedBy"> · shared by {{ session.sharedBy }}</template></span>
           <span v-else-if="session.sharedBy" class="menu-meta shared" data-shared-info>shared by {{ session.sharedBy }}</span>
           <!-- What the toolbar's label said (#712): this conversation is recovered from the terminal,

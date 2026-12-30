@@ -1,5 +1,4 @@
 <script setup>
-import SessionIcon from './SessionIcon.vue'
 import SessionMark from './SessionMark.vue'
 import SessionMenu from './workspace/SessionMenu.vue'
 import NavIcon from './NavIcon.vue'
@@ -9,7 +8,8 @@ import { QUESTION_OPEN, canPause, needsYou, questionTooltip, sessionStatus, stat
 import { sessionCapabilities } from '../lib/access.js'
 import { repoShortName, sessionMatches, sessionRepoUrl } from '../lib/text.js'
 import { authLabel } from '../lib/agent.js'
-import { formatRemaining, isExpiringSoon } from '../lib/expiry.js'
+import { deletesSoon, deletesWhen } from '../lib/expiry.js'
+import { useClock } from '../lib/clock.js'
 import { canConvert } from '../lib/conversion.js'
 import { resourceSummary } from '../lib/resources.js'
 import { nestShared } from '../lib/projects.js'
@@ -17,6 +17,7 @@ import { groupLabel } from '../lib/groups.js'
 import { formatNextRun } from '../lib/schedule.js'
 import { scheduleWords } from '../lib/new-task.js'
 
+const now = useClock()
 const props = defineProps({
   sessions: { type: Array, default: () => [] },
   projects: { type: Array, default: () => [] },
@@ -117,7 +118,7 @@ function repoLine(s) {
                 <span v-else-if="s.sharedViaGroup" class="shared-by" data-shared-via-group>via group {{ groupLabel(s.sharedViaGroup) }}</span>
                 <span v-if="s.parentTitle" class="shared-by" data-child-marker>child of {{ s.parentTitle }}</span>
                 <span class="mode">{{ modeLabel(s.mode) }}<template v-if="s.agent"> · {{ s.agent }}<template v-if="s.authMode"> / {{ authLabel(s.authMode) }}</template></template></span>
-                <span v-if="s.expiresAt" class="expires" :class="{ soon: isExpiringSoon(s.expiresAt) }" data-expires-at><SessionIcon name="expiry" /> expires in {{ formatRemaining(s.expiresAt) }}</span>
+                <span v-if="s.expiresAt" class="expires" :class="{ soon: deletesSoon(s, now) }" data-expires-at>{{ deletesWhen(s, now) }}</span>
               </div>
               <div v-if="s.description" class="row-desc" data-session-description>{{ s.description }}</div>
               <div v-if="repoLine(s)" class="row-repo">{{ repoLine(s) }}</div>

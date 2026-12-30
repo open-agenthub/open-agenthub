@@ -1,7 +1,7 @@
 import { browserZone } from '../lib/schedule.js'
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import NewSessionDialog from './NewSessionDialog.vue'
 import EditSessionDialog from './EditSessionDialog.vue'
 import DuplicateSessionDialog from './DuplicateSessionDialog.vue'
@@ -132,7 +132,7 @@ describe('auto-delete in the session dialogs', () => {
     expect(wrapper.get('[data-auto-delete-amount]').element.value).toBe('2')
     expect(wrapper.get('[data-auto-delete-unit="days"]').classes()).toContain('on')
     expect(wrapper.get('[data-auto-delete-from="start"]').classes()).toContain('on')
-    expect(wrapper.get('[data-auto-delete-expires]').text()).toContain('Expires in 2 d 3 h')
+    expect(wrapper.get('[data-auto-delete-expires]').text()).toBe('Deletes in 2 d 3 h (2 days after the start)')
 
     await wrapper.get('[data-auto-delete-amount]').setValue('12')
     await wrapper.get('[data-auto-delete-unit="hours"]').trigger('click')
@@ -175,41 +175,50 @@ describe('auto-delete in the session dialogs', () => {
   })
 })
 
-describe('the expiry badge', () => {
-  beforeEach(() => vi.useFakeTimers({ now: NOW, toFake: ['Date'] }))
+// The page's one clock starts with the first user and stops with the last.
+enableAutoUnmount(afterEach)
+
+describe('the deadline of a session', () => {
+  beforeEach(() => vi.useFakeTimers({ now: NOW, toFake: ['Date', 'setInterval', 'clearInterval'] }))
   afterEach(() => vi.useRealTimers())
 
   const stubs = { TerminalPane: true, ShareSessionDialog: true, SessionWorkspace: SessionWorkspaceStub }
+  const deadline = (left, days = 3) => ({ autoDeleteAfterSeconds: days * 86400, autoDeleteFrom: 'lastActivity', expiresAt: inMs(left) })
 
-  it('shows the remaining time in the session header, in the warning colour under an hour', () => {
-    const far = mount(TerminalView, { props: { session: { ...baseSession, expiresAt: inMs(5 * 3600e3), autoDeleteFrom: 'lastActivity' } }, global: { stubs } })
-    expect(far.get('[data-expires-at]').text()).toContain('expires in 5 h')
+  it('is in the session\'s menu, marked once it is near', () => {
+    const far = mount(TerminalView, { props: { session: { ...baseSession, ...deadline(71 * 3600e3) } }, global: { stubs } })
+    expect(far.get('[data-expires-at]').text()).toBe('Deletes in 2 d 23 h (3 days after the last activity)')
     expect(far.get('[data-expires-at]').classes()).not.toContain('soon')
-
-    const near = mount(TerminalView, { props: { session: { ...baseSession, expiresAt: inMs(20 * 60e3) } }, global: { stubs } })
-    expect(near.get('[data-expires-at]').text()).toContain('expires in 20 min')
+    const near = mount(TerminalView, { props: { session: { ...baseSession, ...deadline(5 * 3600e3) } }, global: { stubs } })
     expect(near.get('[data-expires-at]').classes()).toContain('soon')
-
     const kept = mount(TerminalView, { props: { session: baseSession }, global: { stubs } })
     expect(kept.find('[data-expires-at]').exists()).toBe(false)
   })
 
-  it('shows it in the sidebar list and the sessions page', () => {
+  it('takes a line in the sidebar only when it is near; the tooltip and All sessions always name it', () => {
     const sessions = [
-      { ...baseSession, id: 'a', title: 'Soon', phase: 'Running', expiresAt: inMs(30 * 60e3) },
-      { ...baseSession, id: 'b', title: 'Later', phase: 'Running', expiresAt: inMs(3 * 86400e3) },
+      { ...baseSession, id: 'a', title: 'Soon', phase: 'Running', ...deadline(5.5 * 3600e3) },
+      { ...baseSession, id: 'b', title: 'Later', phase: 'Running', ...deadline(71 * 3600e3) },
       { ...baseSession, id: 'c', title: 'Kept', phase: 'Running' }
     ]
     const list = mount(SessionList, { props: { sessions, active: null } })
-    const listBadges = list.findAll('[data-expires-at]')
-    expect(listBadges).toHaveLength(2)
-    expect(listBadges[0].text()).toContain('30 min')
-    expect(listBadges[0].classes()).toContain('soon')
-    expect(listBadges[1].text()).toContain('3 d')
+    expect(list.findAll('[data-expires-at]').map(line => line.text())).toEqual(['Deletes in 5 h'])
+    const tooltips = list.findAll('[data-session-pick]').map(button => button.attributes('title'))
+    expect(tooltips[1]).toContain('Deletes in 2 d 23 h (3 days after the last activity)')
+    expect(tooltips[2]).not.toContain('Deletes')
 
     const view = mount(SessionsView, { props: { sessions, projects: [] } })
-    const viewBadges = view.findAll('[data-expires-at]')
-    expect(viewBadges).toHaveLength(2)
-    expect(viewBadges.map(b => b.classes().includes('soon'))).toEqual([true, false])
+    expect(view.findAll('[data-expires-at]').map(b => [b.text(), b.classes().includes('soon')])).toEqual([
+      ['Deletes in 5 h (3 days after the last activity)', true], ['Deletes in 2 d 23 h (3 days after the last activity)', false]])
+  })
+
+  it('appears by itself when the time comes, and goes away when the session is used', async () => {
+    const session = { ...baseSession, id: 'a', phase: 'Running', ...deadline(18 * 3600e3 + 20e3) }
+    const list = mount(SessionList, { props: { sessions: [session], active: null } })
+    expect(list.find('[data-expires-at]').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(list.get('[data-expires-at]').text()).toBe('Deletes in 17 h')
+    await list.setProps({ sessions: [{ ...session, ...deadline(72 * 3600e3) }] })
+    expect(list.find('[data-expires-at]').exists()).toBe(false)
   })
 })

@@ -132,7 +132,15 @@ reason malformed `repos` JSON is.
 ## What the web app shows
 
 A card "Auto-delete" in the New, Edit and Duplicate dialogs: a switch, a number with a unit (hours or
-days) and the basis. The edit dialog also shows the computed "expires in 2 d 3 h". The session header
-and both session lists carry a badge with the remaining time, switching to the warning colour under
-one hour. A deleted session disappears through the list poll that already runs; no extra push was
-needed.
+days) and the basis. The deadline has one wording everywhere, "Deletes in 2 d 23 h (3 days after the last
+activity)": in the row's tooltip, the session's menu, All sessions and the edit dialog.
+
+The sidebar gives it a line, "Deletes in 5 h", only when less than a quarter of the set time and less than
+24 hours are left. It used to stand there always, as an hourglass and a number. Counted from the last
+activity the countdown starts over with every use, so a session in use showed almost its full time for
+good, and nobody knew what the number meant (#913). A fixed limit alone, such as the last hour or the
+last day, was rejected: a day is the whole life of a session set to 12 hours, and an hour is too late for
+one that was meant to stay for three months.
+
+The line follows the clock and the list poll that already runs, so it comes and goes without a reload. A
+deleted session disappears the same way; no extra push was needed.

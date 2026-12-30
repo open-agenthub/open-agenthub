@@ -357,7 +357,7 @@ async function save() {
           </p>
         </div>
       </div>
-      <AutoDeleteCard v-model="autoDelete" :scheduled="scheduled" :expires-at="session.expiresAt || null" />
+      <AutoDeleteCard v-model="autoDelete" :scheduled="scheduled" :session="session" />
       <template v-if="!scheduled">
         <AgentDecisionCard v-model:agent="f.agent" v-model:auth-mode="f.authMode"
           v-model:open-claw-api-key-source="f.openClawApiKeySource" v-model:credential-id="f.credentialId"
