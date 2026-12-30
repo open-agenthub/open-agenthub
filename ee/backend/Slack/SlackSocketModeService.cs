@@ -420,8 +420,8 @@ public sealed class SlackSocketModeService : BackgroundService
         // Update the original message to reflect the decision and drop the buttons.
         channel ??= resolved.Channel;
         ts ??= resolved.MessageTs;
-        var verb = decision == "deny" ? ":no_entry: *Denied*" : ":white_check_mark: *Allowed*";
-        var suffix = decision == "allowAlways" ? " (won't ask again this run)" : "";
+        var verb = resolved.Decision == "deny" ? ":no_entry: *Denied*" : ":white_check_mark: *Allowed*";
+        var suffix = resolved.Decision == "allowAlways" ? " (won't ask again this run)" : "";
         if (channel is not null && ts is not null)
             await _slack.UpdateMessageAsync(channel, ts,
                 $"{verb} — *{Escape(resolved.Tool)}*{suffix}" + (user is null ? "" : $" · by {user}"), null, ct);

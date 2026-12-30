@@ -49,6 +49,8 @@ const TOOL_NAMES = Object.freeze({
   batch: 'Batch'
 });
 
+const RESOURCE_TOOLS = ['read_mcp_resource', 'list_mcp_resources', 'list_mcp_resource_templates'];
+
 function isInteractive(env) {
   return (env.AGENTHUB_MODE || 'interactive').toLowerCase() === 'interactive';
 }
@@ -71,7 +73,7 @@ export function mcpServerNames(env = process.env, fsImpl = fs) {
  * allow list match them exactly as they do for Claude.
  */
 export function hubTool(tool, args, servers = []) {
-  if (['read_mcp_resource', 'list_mcp_resources', 'list_mcp_resource_templates'].includes(tool)) {
+  if (RESOURCE_TOOLS.includes(tool)) {
     return { name: tool, input: args || {} };
   }
   if (tool === 'bash') {
@@ -86,6 +88,11 @@ export function hubTool(tool, args, servers = []) {
     }
   }
   return { name: tool, input: {} };
+}
+
+/** The server an MCP resource tool names, for the hub's sharing policy; nothing for other tools. */
+function resourceServer(name, input) {
+  return RESOURCE_TOOLS.includes(name) && typeof input?.server === 'string' ? { server: input.server } : {};
 }
 
 function approvalDescriptor(name) {
@@ -149,7 +156,7 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
 
   async function askPermission(name, input) {
     const initial = await request('/permission', {
-      method: 'POST', body: { tool: name, input: approvalDescriptor(name) }
+      method: 'POST', body: { tool: name, input: approvalDescriptor(name), ...resourceServer(name, input) }
     });
     if (typeof initial.decision === 'string') {
       const answer = decision(initial, ['allow', 'allowAlways', 'deny', 'ask']);
