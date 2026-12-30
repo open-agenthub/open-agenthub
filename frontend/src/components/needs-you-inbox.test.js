@@ -121,6 +121,23 @@ describe('NeedsYouInbox', () => {
     expect(card.text()).toContain('the owner or a collaborator answers it')
   })
 
+  it('does not answer a request that just arrived on the empty page with a key already on its way', async () => {
+    const clock = vi.spyOn(Date, 'now'), start = Date.now()
+    clock.mockReturnValue(start)
+    const wrapper = mount(NeedsYouInbox, { props: { sessions: [], needsYou: { decisions: [], approvals: [] } }, attachTo: document.body })
+    await wrapper.setProps({ needsYou: { decisions: [], approvals: [approval()] } })
+    await flushPromises()
+    const inbox = wrapper.get('[data-needs-you]')
+    for (const key of ['a', 'A', 'd']) await inbox.trigger('keydown', { key })
+    await flushPromises()
+    expect(mocks.api.decidePermission).not.toHaveBeenCalled()
+    clock.mockReturnValue(start + 1000)
+    await inbox.trigger('keydown', { key: 'a' })
+    await flushPromises()
+    expect(mocks.api.decidePermission).toHaveBeenCalledTimes(1)
+    clock.mockRestore()
+  })
+
   it('is driven by the keyboard: move, choose an option, approve, open', async () => {
     const clock = vi.spyOn(Date, 'now')
     const start = Date.now()

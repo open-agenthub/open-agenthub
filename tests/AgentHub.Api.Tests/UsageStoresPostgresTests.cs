@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
-using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
+using HeaderUser = AgentHub.Api.Tests.SessionFileDeleteHttpPostgresTests.HeaderUser;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -25,6 +26,28 @@ namespace AgentHub.Api.Tests;
 /// </summary>
 public class UsageStoresPostgresTests
 {
+    [PostgreSqlFact]
+    public async Task QuarterHourUsageCombinesMatchingChangesAndKeepsThePeak()
+    {
+        await using var db = await PostgresUsageDatabase.CreateAsync();
+        await db.AddSessionAsync("s", "alice", AgentAuthMode.ApiKey);
+        await db.Usage.AddDeltaAsync(new SessionUsageDelta { SessionId = "s", CostUsd = 2, InputTokens = 100 });
+        await db.ExecuteAsync("""
+            UPDATE usage_events SET recorded_at = clock_timestamp() - interval '15 minutes';
+            UPDATE session_usage SET input_tokens = input_tokens + 3, memory_bytes = 700;
+            UPDATE session_usage SET input_tokens = input_tokens + 4, memory_bytes = 200;
+            UPDATE sessions SET model_name = 'second';
+            UPDATE session_usage SET input_tokens = input_tokens + 5;
+            DO $$ BEGIN
+                IF (SELECT count(*) FROM usage_events) <> 3 OR
+                    NOT EXISTS (SELECT FROM usage_events WHERE input_tokens = 7 AND peak_memory_bytes = 700) OR
+                    NOT EXISTS (SELECT FROM usage_events WHERE input_tokens = 5 AND model = 'second') OR
+                    (SELECT sum(input_tokens) FROM usage_events) <> 112
+                THEN RAISE EXCEPTION 'Unexpected quarter-hour usage totals'; END IF;
+            END $$;
+            """);
+    }
+
     [PostgreSqlFact]
     public async Task RecordedPeriodsFollowLocalMidnightAcrossSessionUpdates()
     {
@@ -62,19 +85,22 @@ public class UsageStoresPostgresTests
         builder.Services.AddSingleton<IUsageStore>(db.Usage);
         builder.Services.AddSingleton(db.Users);
         builder.Services.AddSingleton(new UsageLimitService(db.Usage, db.Users, []));
-        builder.Services.AddAuthentication();
+        builder.Services.AddAuthentication(HeaderUser.Scheme)
+            .AddScheme<AuthenticationSchemeOptions, HeaderUser>(HeaderUser.Scheme, null);
         await using var app = builder.Build();
-        app.Use(async (context, next) =>
-        {
-            context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("preferred_username", "alice")], "test"));
-            await next();
-        });
+        app.UseAuthentication();
         app.UseAuthorization();
         app.MapControllers();
         await app.StartAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         const string url = "/api/usage/periods?start=2026-03-01&end=2026-04-01&zone=Europe/Berlin&unit=";
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, (await client.GetAsync(url + "day")).StatusCode);
+        client.DefaultRequestHeaders.Add(HeaderUser.Header, "alice");
         Assert.Equal(System.Net.HttpStatusCode.BadRequest, (await client.GetAsync(url + "hour")).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest,
+            (await client.GetAsync(url.Replace("2026-04-01", "2026-02-01") + "day")).StatusCode);
+        Assert.Equal(System.Net.HttpStatusCode.BadRequest,
+            (await client.GetAsync(url.Replace("Europe/Berlin", "Unknown/Place") + "day")).StatusCode);
         var days = await client.GetFromJsonAsync<UsagePeriod[]>(url + "day&owner=bob");
         Assert.Equal(3, days!.Length);
         var sub = Assert.Single(days, r => r.Billing == UsageBilling.Subscription);

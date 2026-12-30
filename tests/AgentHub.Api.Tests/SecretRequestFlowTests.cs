@@ -558,6 +558,51 @@ public class SecretRequestFlowTests
     }
 
     [Fact]
+    public async Task CollaboratorLeavesEightEntriesForTheOwner()
+    {
+        var world = new World();
+        var data = world.Sessions.SecretData = new Dictionary<string, byte[]>();
+        for (var i = 0; i < 23; i++)
+            SessionSecretStore.Upsert(data, new($"KEY_{i}", "env", "test", null), DateTime.UtcNow);
+        var first = await AskAsync(world);
+        Assert.IsType<OkObjectResult>((await world.OwnerApi("bob").Provide(first, Typed("test"), default)).Result);
+        var next = await AskAsync(world, "NEXT_KEY");
+        var refusal = Assert.IsType<BadRequestObjectResult>((await world.OwnerApi("bob").Provide(next, Typed("test"), default)).Result);
+        Assert.Equal("The session cannot receive another secret as NEXT_KEY. Its owner can sort this out.", refusal.Value);
+        Assert.Equal(24, SessionSecretStore.Read(data).Count);
+        Assert.IsType<OkObjectResult>((await world.OwnerApi().Provide(next, Typed("test", "NEXT_KEY"), default)).Result);
+        for (var i = 25; i < 32; i++)
+            SessionSecretStore.Upsert(data, new($"KEY_{i}", "env", "test", null), DateTime.UtcNow);
+        Assert.Equal(32, SessionSecretStore.Read(data).Count);
+        Assert.Throws<ArgumentException>(() => SessionSecretStore.Upsert(data, new("EXTRA", "env", "test", null), DateTime.UtcNow));
+    }
+
+    [PostgreSqlFact]
+    public async Task ALinkAloneGivesNoNamedHistoryOrRefusal()
+    {
+        var world = new World();
+        var id = await AskAsync(world);
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await db.AddSessionAsync(Owner, "s1");
+        await db.AddUserAsync("reader");
+        var license = new FakeEnterpriseLicense(true);
+        var sharing = new SessionSharingService(db.Shares, license, "https://hub.example.com/");
+        var link = await sharing.CreateLinkAsync(Owner, "s1", ShareRole.Collaborator, DateTime.UtcNow.AddHours(1));
+        var access = new SessionAccessService(db.Shares, license);
+        var token = link.Url["https://hub.example.com/shared/".Length..];
+        Assert.Equal(SessionAccessLevel.Collaborator, (await access.ResolveTokenAsync(token))!.Level);
+
+        // The same person has a usable link but no grant under their own name.
+        var reader = new SecretRequestsController(world.Requests, world.Sessions, db.Sessions, access: access)
+        {
+            ControllerContext = world.OwnerApi("reader").ControllerContext
+        };
+        Assert.IsType<NotFoundResult>((await reader.History("s1", default)).Result);
+        Assert.IsType<NotFoundResult>(await reader.Refuse(id, default));
+        Assert.Equal(SecretRequest.Pending, (await world.Requests.GetAsync(id))!.Status);
+    }
+
+    [Fact]
     public async Task ACollaborator_CanRefuse_AndIsRecorded()
     {
         var world = new World();
@@ -638,8 +683,10 @@ public class SecretRequestFlowTests
         public List<string> Owners { get; } = [];
         public Func<CancellationToken, Task>? OnGrant { get; set; }
 
+        public Dictionary<string, byte[]>? SecretData { get; set; }
         public Task<SessionSecretInfo> UpsertSessionSecretAsync(string owner, UpsertSessionSecretRequest request, CancellationToken ct = default)
         {
+            if (SecretData is not null) SessionSecretStore.Upsert(SecretData, request, DateTime.UtcNow);
             Calls.Add(request.Id is null ? "store" : $"update {request.Id}");
             Owners.Add(owner);
             var info = new SessionSecretInfo(request.Id ?? request.NewId ?? $"new{Stored.Count}", request.Name!, request.Delivery ?? "env", request.Description, DateTime.UtcNow);

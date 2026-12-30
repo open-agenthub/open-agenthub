@@ -242,6 +242,9 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
 
             -- The locked lifetime counters already incorporate retries and execution resets.
             CREATE OR REPLACE FUNCTION record_usage_change() RETURNS trigger LANGUAGE plpgsql AS $$
+            DECLARE
+                delta usage_events%ROWTYPE;
+                bucket timestamptz;
             BEGIN
                 IF NEW.input_tokens <> coalesce(OLD.input_tokens, 0)
                    OR NEW.output_tokens <> coalesce(OLD.output_tokens, 0)
@@ -254,23 +257,55 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
                    OR NEW.cpu_seconds <> coalesce(OLD.cpu_seconds, 0)
                    OR NEW.rx_bytes <> coalesce(OLD.rx_bytes, 0)
                    OR NEW.tx_bytes <> coalesce(OLD.tx_bytes, 0) THEN
-                    INSERT INTO usage_events (session_id, billing, source, agent, model, project_id, reported,
-                        peak_memory_bytes, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                        reasoning_tokens, turns, api_cost_usd, estimated_cost_usd, cpu_seconds, rx_bytes, tx_bytes)
-                    SELECT NEW.session_id, NEW.billing, NEW.usage_source, s.agent, s.model_name, s.project_id, NEW.cost_reported,
-                        NEW.memory_bytes,
-                        NEW.input_tokens - coalesce(OLD.input_tokens, 0),
-                        NEW.output_tokens - coalesce(OLD.output_tokens, 0),
-                        NEW.cache_read_tokens - coalesce(OLD.cache_read_tokens, 0),
-                        NEW.cache_creation_tokens - coalesce(OLD.cache_creation_tokens, 0),
-                        NEW.reasoning_tokens - coalesce(OLD.reasoning_tokens, 0),
-                        NEW.turns - coalesce(OLD.turns, 0),
-                        NEW.api_cost_usd - coalesce(OLD.api_cost_usd, 0),
-                        NEW.estimated_cost_usd - coalesce(OLD.estimated_cost_usd, 0),
-                        NEW.cpu_seconds - coalesce(OLD.cpu_seconds, 0),
-                        NEW.rx_bytes - coalesce(OLD.rx_bytes, 0),
-                        NEW.tx_bytes - coalesce(OLD.tx_bytes, 0)
-                    FROM (VALUES (1)) seed(n) LEFT JOIN sessions s ON s.id=NEW.session_id AND s.owner=NEW.owner;
+                    -- The session_usage row orders writers. Keep the actual first report time
+                    -- so older rows need neither a rewrite nor a new unique index.
+                    delta.session_id := NEW.session_id;
+                    delta.recorded_at := clock_timestamp();
+                    bucket := date_bin(interval '15 minutes', delta.recorded_at, timestamptz '2000-01-01 00:00:00+00');
+                    delta.billing := NEW.billing;
+                    delta.source := NEW.usage_source;
+                    delta.reported := NEW.cost_reported;
+                    delta.peak_memory_bytes := NEW.memory_bytes;
+                    SELECT agent, model_name, project_id INTO delta.agent, delta.model, delta.project_id
+                        FROM sessions WHERE id = NEW.session_id AND owner = NEW.owner;
+                    delta.input_tokens := NEW.input_tokens - coalesce(OLD.input_tokens, 0);
+                    delta.output_tokens := NEW.output_tokens - coalesce(OLD.output_tokens, 0);
+                    delta.cache_read_tokens := NEW.cache_read_tokens - coalesce(OLD.cache_read_tokens, 0);
+                    delta.cache_creation_tokens := NEW.cache_creation_tokens - coalesce(OLD.cache_creation_tokens, 0);
+                    delta.reasoning_tokens := NEW.reasoning_tokens - coalesce(OLD.reasoning_tokens, 0);
+                    delta.turns := NEW.turns - coalesce(OLD.turns, 0);
+                    delta.api_cost_usd := NEW.api_cost_usd - coalesce(OLD.api_cost_usd, 0);
+                    delta.estimated_cost_usd := NEW.estimated_cost_usd - coalesce(OLD.estimated_cost_usd, 0);
+                    delta.cpu_seconds := NEW.cpu_seconds - coalesce(OLD.cpu_seconds, 0);
+                    delta.rx_bytes := NEW.rx_bytes - coalesce(OLD.rx_bytes, 0);
+                    delta.tx_bytes := NEW.tx_bytes - coalesce(OLD.tx_bytes, 0);
+
+                    -- Several pre-release rows can match. Add to exactly one in this statement.
+                    UPDATE usage_events e SET
+                        input_tokens = e.input_tokens + delta.input_tokens,
+                        output_tokens = e.output_tokens + delta.output_tokens,
+                        cache_read_tokens = e.cache_read_tokens + delta.cache_read_tokens,
+                        cache_creation_tokens = e.cache_creation_tokens + delta.cache_creation_tokens,
+                        reasoning_tokens = e.reasoning_tokens + delta.reasoning_tokens,
+                        turns = e.turns + delta.turns,
+                        api_cost_usd = e.api_cost_usd + delta.api_cost_usd,
+                        estimated_cost_usd = e.estimated_cost_usd + delta.estimated_cost_usd,
+                        cpu_seconds = e.cpu_seconds + delta.cpu_seconds,
+                        rx_bytes = e.rx_bytes + delta.rx_bytes,
+                        tx_bytes = e.tx_bytes + delta.tx_bytes,
+                        peak_memory_bytes = greatest(e.peak_memory_bytes, delta.peak_memory_bytes)
+                    WHERE e.ctid = (
+                        SELECT u.ctid FROM usage_events u
+                        WHERE u.session_id = delta.session_id
+                          AND u.recorded_at >= bucket AND u.recorded_at < bucket + interval '15 minutes'
+                          AND (u.billing, u.source, u.agent, u.model, u.project_id, u.reported)
+                              IS NOT DISTINCT FROM
+                              (delta.billing, delta.source, delta.agent, delta.model, delta.project_id, delta.reported)
+                        ORDER BY u.recorded_at DESC LIMIT 1
+                    );
+                    IF NOT FOUND THEN
+                        INSERT INTO usage_events SELECT delta.*;
+                    END IF;
                 END IF;
                 RETURN NEW;
             END;

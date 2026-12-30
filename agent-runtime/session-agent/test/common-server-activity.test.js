@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createHarness, requestHttp, FakeSocket } = require('./common-server-harness');
 const headers = { 'X-Agent-Token': 'activity-token', 'Content-Type': 'application/json' };
-const subscribe = socket => socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity' }));
+const subscribe = socket => socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', details: true }));
 const frames = socket => socket.sent.map(data => { try { return JSON.parse(data); } catch { return null; } }).filter(f => f?.subtype === 'activity');
 const turn = (h, event) => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event }), '127.0.0.1');
 test('terminal approvals follow the screen across parallel calls, redraws and hidden dialogs', async () => {
@@ -332,14 +332,16 @@ test('the tool call behind an approval goes out while it waits, bounded and mask
   const post = body => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify(body), '127.0.0.1');
   await post({ event: 'prompt' });
 
-  await post({ event: 'approval', approval: { id: 'req-1', tool: 'Bash', description: 'Deploy', detail: 'deploy sekrit-value-1234' } });
+  await post({ event: 'approval', approval: { id: 'req-1', tool: 'Bash', description: 'Deploy', detail: 'deploy sekrit-value-1234', more: [{ name: 'body', value: 'a\nsekrit-value-1234\nb' }], complete: true } });
   let frame = frames(socket).at(-1);
   assert.equal(frame.state, 'working', 'a request at the hub does not change the turn');
   assert.equal(frame.approvals.length, 1);
   assert.equal(frame.approvals[0].id, 'req-1');
+  assert.equal(frame.approvals[0].complete, true);
+  assert.match(frame.approvals[0].more[0].value, /^a\n.*\nb$/);
   assert.doesNotMatch(JSON.stringify(frame), /sekrit-value-1234/);
 
-  await post({ event: 'permission', approval: { tool: 'Bash', description: 'List', detail: 'x'.repeat(30_000), other: 1 } });
+  await post({ event: 'permission', approval: { tool: 'Bash', description: 'List', detail: 'x'.repeat(30_000), other: 1, complete: true } });
   frame = frames(socket).at(-1);
   assert.equal(frame.reason, 'approval');
   assert.deepEqual(Object.keys(frame.approval), ['tool', 'description', 'detail', 'truncated']);
@@ -352,24 +354,53 @@ test('the tool call behind an approval goes out while it waits, bounded and mask
   assert.equal(frames(socket).at(-1).approvals, undefined);
 });
 
+test('a call is relayed with every value, or without the word that it is complete', () => {
+  const { approvalOf, normalizeApproval } = require('../../common/agent-approvals');
+  assert.deepEqual(approvalOf({ tool_name: 'Bash', tool_input: { command: 'ls', description: 'List' } }),
+    { tool: 'Bash', description: 'List', detail: 'ls', complete: true });
+  assert.deepEqual(approvalOf({ tool_name: 'mcp__web__request', tool_input: { method: 'DELETE', url: 'https://example.com/1', body: { a: 1 }, note: 'x\ny' } }),
+    { tool: 'mcp__web__request', description: '', detail: 'https://example.com/1',
+      more: [{ name: 'method', value: 'DELETE' }, { name: 'body', value: '{\n  "a": 1\n}' }, { name: 'note', value: 'x\ny' }], complete: true });
+  // An Edit's path is not what it changes.
+  assert.deepEqual(approvalOf({ tool_name: 'Edit', tool_input: { file_path: '/a', old_string: 'b', new_string: '' } }).more,
+    [{ name: 'old_string', value: 'b' }, { name: 'new_string', value: '' }]);
+  // Without a main value, all of them; a description that is no text or too long is one of them.
+  assert.deepEqual(approvalOf({ tool_name: 'T', tool_input: { description: { a: 1 }, id: 4 } }).more.map(entry => entry.name), ['description', 'id']);
+  assert.ok(approvalOf({ tool_name: 'T', tool_input: { description: 'd'.repeat(1500) } }).more[0].value.length === 1500);
+
+  for (const input of [{ command: 'x'.repeat(20_001) }, { command: 'ls', body: 'x'.repeat(20_000) }, Object.fromEntries(Array.from({ length: 70 }, (_, i) => ['k' + i, i]))]) {
+    const approval = approvalOf({ tool_name: 'T', tool_input: input });
+    assert.equal(approval.truncated, true);
+    assert.equal(approval.complete, undefined);
+    assert.ok(JSON.stringify(approval).length < 25_000);
+  }
+  assert.equal(normalizeApproval({ tool: 'T', detail: 'ls', complete: true, more: [{ name: 'a' }] }).complete, undefined);
+  assert.deepEqual(approvalOf({ tool_name: 'T', tool_input: { command: 'ls', '': 'x', b: '' } }),
+    { tool: 'T', description: '', detail: 'ls', more: [{ name: '', value: 'x' }, { name: 'b', value: '' }], complete: true });
+  // No object: its content is not shown, and nothing says otherwise.
+  for (const tool_input of ['ls', 1, null, undefined]) assert.equal(approvalOf({ tool_name: 'T', tool_input }).complete, undefined);
+  // What a pod from an older image sends.
+  assert.equal(normalizeApproval({ tool: 'T', detail: 'https://example.com' }).complete, undefined);
+});
+
 // Review of #837: the conversation cuts the raw input at 2,000 characters, so even short fields can
 // lie beyond what a viewer reads there.
 test('a read-only viewer gets no approval details, whenever they join (#835)', async () => {
   const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
-  const join = readonly => { const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/');
-    socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', ...(readonly ? { readonly } : {}) })); return socket; };
+  const join = options => { const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/');
+    socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', ...options })); return socket; };
   const post = body => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify(body), '127.0.0.1');
   const { approvalOf } = require('../../common/agent-approvals');
   const approval = approvalOf({ tool_name: 'Bash', tool_input: { padding: 'x'.repeat(2500), description: 'BEYOND-1', command: 'echo BEYOND-2' } });
   assert.ok(approval.detail.length < 100);
-  const writer = join(), viewer = join(true);
+  const writer = join({ details: true }), viewer = join({ readonly: true }), legacy = join();
   await turn(h, 'prompt');
   await post({ event: 'approval', approval: { ...approval, id: 'req-1' } });
   await post({ event: 'permission', approval });
-  const late = join(true);
+  const late = join({ readonly: true }), lateLegacy = join(), both = join({ details: true, readonly: true });
   assert.equal(frames(writer).at(-1).approval.detail, 'echo BEYOND-2');
   assert.equal(frames(writer).at(-1).approvals.length, 1);
-  for (const socket of [viewer, late]) {
+  for (const socket of [viewer, late, legacy, lateLegacy, both]) {
     assert.equal(frames(socket).at(-1).reason, 'approval');
     assert.doesNotMatch(JSON.stringify(frames(socket)), /BEYOND|req-1/);
   }
