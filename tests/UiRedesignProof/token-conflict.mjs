@@ -68,6 +68,7 @@ async function walk(width, theme) {
     await page.fill('[data-git-pat-host]', host); await page.fill('[data-git-pat-token]', typed); await page.fill('[data-git-pat-label-input]', 'work')
     meanwhile = store('Work'); await page.click('[data-git-pat-add]')
     await refused('credentials-stored', '[data-git-pat-error]', '[data-git-pat-token]', /with the label “work” has been stored in the meantime/)
+    assert.match(await page.innerText('[data-git-pat-replaces]'), /A Forgejo token .* the kind stays the same/)
     await page.click('[data-git-pat-add]')
     await page.waitForFunction(() => !document.querySelector('[data-git-pat-token]').value)
     assert.equal((await list()).length, 1, 'replaced after the second press')

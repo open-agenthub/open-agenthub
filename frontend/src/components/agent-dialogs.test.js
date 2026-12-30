@@ -937,6 +937,17 @@ describe('Git tokens sharing a host', () => {
     expect(mocks.api.addGitPat.mock.calls.map(([sent]) => sent.expectedId)).toEqual([id(before), id(after)])
   })
 
+  it('says before saving that a token is replaced and keeps its kind', async () => {
+    const wrapper = mount(CredentialsDialog, { props: { embedded: true } })
+    await flushPromises()
+    await wrapper.get('[data-git-pat-kind]').setValue('forgejo')
+    await wrapper.get('[data-git-pat-host]').setValue('GitLab.example.com')
+    expect(wrapper.find('[data-git-pat-replaces]').exists()).toBe(false)
+    await wrapper.get('[data-git-pat-label-input]').setValue('Personal')
+    expect(wrapper.get('[data-git-pat-replaces]').text())
+      .toBe('A GitLab token for gitlab.example.com with the label “personal” is stored. The new one replaces it and the kind stays the same.')
+  })
+
   it('says that a token was removed before it could become the default', async () => {
     const wrapper = mount(CredentialsDialog, { props: { embedded: true } })
     await flushPromises()

@@ -54,6 +54,8 @@ const patBusy = ref(false)
 const patError = ref('')
 // Inline two-step remove (no confirm() popup): the first click arms, the second removes.
 const confirmingPat = ref('')
+// The hub keeps the kind of the token it replaces and ignores another one without a word.
+const replaces = computed(() => replacedToken(stored.value, newPat.value.host, newPat.value.label))
 const canAddPat = computed(() => !patBusy.value && newPat.value.host.trim() && newPat.value.token.trim())
 const kindLabel = (kind) => ({ github: 'GitHub', gitlab: 'GitLab', forgejo: 'Forgejo' })[kind]
 // "Default" only means something on a host with a second token; on its own a token is simply used.
@@ -299,6 +301,8 @@ async function save() {
           <small>Hostname with an optional port, no scheme or path. Stored immediately; write-only. The commit
             author applies to repositories on this host in sessions using this token, in place of the git identity
             above.</small>
+          <!-- The status element stays in the page, so that a change in it is read out. -->
+          <div role="status"><small v-if="replaces" data-git-pat-replaces>A {{ kindLabel(replaces.kind) || 'Git' }} token for {{ replaces.host }}{{ replaces.label ? ` with the label “${replaces.label}”` : '' }} is stored. The new one replaces it and the kind stays the same.</small></div>
           <p v-if="patError" class="err" role="alert" data-git-pat-error>{{ patError }}</p>
         </div>
       </section>
