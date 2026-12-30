@@ -95,8 +95,9 @@ upload address. An upload already under way when a node is lost can still land l
 checkpoint replaces it.
 
 **A failed restore must not erase a login.** Only "not found" counts as an empty jar. After any other
-failure the supervisor retries, then runs without checkpoints, and `browser_start` reports
-`cookies: "unavailable"`. This also helps interactive sessions.
+failure the supervisor retries, then runs without checkpoints. This is a fix for every session and
+ships on its own (part A). Part B adds `cookies: "unavailable"` to the answer of `browser_start`, so
+that a run can name the reason.
 
 **Limits to state in the documentation.** Only cookies are kept. A site that stores its login in
 local storage asks again on every run, and so does one that ends sessions early or binds them to an
@@ -120,9 +121,7 @@ Rejected: signing in during the first run (the person must be there at 07:00, an
 wait); copying cookies from another session (it moves logins the person did not choose); taking the
 browser from the person when a run starts (it breaks the sign-in and then the run).
 
-An owner handover copies the whole session prefix, cookies included. A routine would then go on
-acting as the previous owner on websites. For scheduled sessions the handover should leave the
-cookie object out, and the new owner signs in again.
+A routine that changes its owner starts without cookies, and the new owner signs in again.
 
 ## 4. Nobody is watching
 
@@ -185,11 +184,12 @@ names, and a check in the tool would not bind redirects or scripts. It would loo
 - **New task, As a routine:** the sentence "A routine has no browser…" becomes the switch *Let this
   routine use the browser*, with "It works without you. If a site asks for a code or a captcha, the
   run stops and tells you." Examples that need a browser are offered again and turn it on.
-- **Routine page:** the switch, *Sign in to websites*, *Forget sign-ins*, and the live browser pane
-  during a run, which already follows the lease.
+- **Routine page:** the switch and the live browser pane during a run, which already follows the
+  lease. Part C adds *Sign in to websites* and *Forget sign-ins*.
 - **Getting-started guide:** its "no browser" sentence goes; the weekly comparison turns the switch on.
-- **Off or not possible:** if the administrator turned it off, or the agent is Cursor (its image has
-  no browser server), the switch is disabled with that reason.
+- **Off or not possible:** if the administrator turned it off, or the agent's runtime does not
+  report the browser as a capability, the switch is disabled with that reason. The form keeps no
+  list of agents of its own, because runtimes gain the browser at different times.
 - **API and MCP:** `browser` on create and update, scheduled sessions only.
 - **Docs:** `browser-security.md`, `session-schedule.md`, `design/ui-redesign.md`, README, Helm values
   and the website.
@@ -199,8 +199,17 @@ Existing routines keep the image in their template. An older image works, but ha
 
 ## Building and proving it
 
-One pull request, in this order: run identity and lease, lifetime, cookie restore, `browser_blocked`,
-switches, sign-in browser, web app, docs. Each step is proven before the next, without a real cluster:
+Three pull requests:
+
+- **A: cookie restore.** A failed restore no longer erases the stored cookies. Useful today, for
+  every session.
+- **B: the browser in runs.** Run identity and lease, lifetime, `browser_blocked`, both switches, web
+  app and docs. Without C, a run can use pages that need no sign-in, a login the agent types from a
+  session secret, and a login a person makes in the live view during a run, which the cookies then
+  carry on.
+- **C: sign-in browser.** *Sign in to websites* and *Forget sign-ins*.
+
+Each step is proven before the next, without a real cluster:
 
 - identity against a local API server: foreign pod, older run, hand-made Job, reused address;
 - lifetime with a real CronJob controller and the real lease store: a killed run, a backend stopped
@@ -210,9 +219,10 @@ switches, sign-in browser, web app, docs. Each step is proven before the next, w
 - `browser_blocked` with the pinned agent CLIs against a page that asks for a code;
 - the sign-in browser with two accounts: the share must not see it.
 
-## Open for the owner
+## Decided
 
-1. Is the switch per routine off by default (recommended), or on for new routines?
-2. Is the sign-in browser part of this change (recommended)? Without it, routines can use only pages
-   that need no sign-in, or logins the agent types from a session secret.
-3. Should a handover drop a routine's cookies (recommended)?
+1. The switch per routine is off by default.
+2. The sign-in browser is built, as part C.
+3. A routine that changes its owner does not keep its cookies.
+4. The app has no "run now" for a routine. A Job made by hand gets no browser; a future "run now"
+   has to register its Job as a current run.
