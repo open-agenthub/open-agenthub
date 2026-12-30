@@ -190,6 +190,7 @@ h5 { margin: 14px 0 6px; font-size: 13px; }
 .form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .form label.check { flex-direction: row; align-items: center; gap: 6px; color: inherit; white-space: nowrap; }
 .form label.check input { width: auto; margin: 0; }
+.form label.check input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .form select { min-width: 200px; max-width: 100%; }
 .form .check, .form select, button { min-height: var(--composer-hit); }
 @media (max-width: 600px) {
