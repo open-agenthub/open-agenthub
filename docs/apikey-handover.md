@@ -91,6 +91,25 @@ moved session.* PostgreSQL keeps them in a table all connections share; with its
 used most of it and 20,000 failed. *Rejected: waiting for busy sessions*, because a pause can take minutes.
 *Rejected: a lock on a connection of its own*, which can be lost while the transaction still commits.
 
+**A start counts until its outcome is known.** The lifecycle lock ends with its connection or its process, while the
+request for the pod or CronJob may still be on its way. So the start is noted on the session's row (`starting_since`)
+right before that request and cleared once the API server has said what became of it. Without an answer the
+note stops counting after five minutes: the API server gives up on a request after its `--request-timeout`, 60 s
+by default. **Keep that below five minutes, and put no proxy in front of the API server that repeats requests.** An unfinished
+run counts as a running session, also before its pod exists.
+
+**What is added meanwhile.** A new session waits at the gate and is then created for the user who asked for it, or
+refused as a whole when its project or parent session has moved. A handover that moves anything other than what it
+counted is undone (`preview_stale`). Files and messages for a moved session are checked against its owner when they are stored.
+
+**Should a pod of the previous owner turn up nonetheless**, its callback token is no longer valid, because every moved
+session gets a new one, and the regular pass removes the pod or replaces the schedule.
+
+*Rejected: asking only whether the lock is still held before the request.* It can be lost right after. *Rejected: a
+placeholder pod under the session's name*, which makes a late request fail for certain but blocks the next start until
+somebody removes it. *Rejected: only comparing the owner label when a pod is used.* The pod mounts the session's
+secret copies by name before anybody uses it.
+
 ## Alternatives considered
 
 - **Move by name equality** (the OIDC user called `admin` gets it). That is what happens without

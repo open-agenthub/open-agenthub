@@ -23,7 +23,7 @@ public sealed class PostgresSessionExpiryLock : ISessionExpiryLock
     /// the other. One lock instead of one per moved session: those come out of a table all connections
     /// share, which by default is full at about 6,400.
     /// </summary>
-    public const string HandoverGateKey = "hashtextextended('owner-handover-gate', 5)";
+    public const string HandoverGateKey = "hashtextextended('owner-handover-gate', 6)";
 
     /// <summary>How long a closed gate is waited for: far longer than a switch takes, short enough for a request.</summary>
     private static readonly TimeSpan DefaultGateWait = TimeSpan.FromSeconds(10);
@@ -62,7 +62,7 @@ public sealed class PostgresSessionExpiryLock : ISessionExpiryLock
         var connection = await _database.OpenConnectionAsync(ct);
         try
         {
-            var taken = new AdvisoryLock(connection, sessionId);
+            var taken = new AdvisoryLock(connection, _database);
             // Key space 1, not 0: the browser lock hashes the same session id with 0, and the
             // two must not contend — a browser reconcile holding its lock is no reason to skip
             // an expiry, and vice versa.
@@ -84,29 +84,19 @@ public sealed class PostgresSessionExpiryLock : ISessionExpiryLock
         }
         catch
         {
-            await connection.DisposeAsync();
+            await AdvisoryLockConnection.ReleaseAsync(connection, _database);
             throw;
         }
     }
 
-    private sealed class AdvisoryLock(NpgsqlConnection connection, string sessionId) : IAsyncDisposable
+    private sealed class AdvisoryLock(NpgsqlConnection connection, NpgsqlDataSource pool) : IAsyncDisposable
     {
         private int _disposed;
 
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            try
-            {
-                await using var command = new NpgsqlCommand(
-                    "SELECT pg_advisory_unlock(hashtextextended(@session, 1))", connection);
-                command.Parameters.AddWithValue("session", sessionId);
-                await command.ExecuteNonQueryAsync();
-            }
-            finally
-            {
-                await connection.DisposeAsync();
-            }
+            await AdvisoryLockConnection.ReleaseAsync(connection, pool);
         }
     }
 }

@@ -49,7 +49,20 @@ public sealed partial class KubernetesSessionService : IOwnerHandoverRuntime
         return pods.Items
             .Where(p => p.Status?.Phase is not ("Succeeded" or "Failed") || p.Metadata.DeletionTimestamp is not null)
             .Select(p => p.Metadata.Labels?.TryGetValue(SessionLabel, out var id) == true ? id : null)
-            .OfType<string>().Distinct().Order(StringComparer.Ordinal).ToList();
+            .OfType<string>().Concat(await UnfinishedRunsAsync(owner, ct)).Distinct().Order(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>The scheduled sessions with a run that has not ended, also one whose pod does not exist yet:
+    /// suspending a schedule stops no Job that is already there, and its controller creates the pod later.</summary>
+    private async Task<IEnumerable<string>> UnfinishedRunsAsync(string owner, CancellationToken ct)
+    {
+        var schedules = (await _store.ListAsync(owner, ct)).Where(s => s.Mode == SessionMode.Scheduled).ToDictionary(s => $"session-{s.Id}", s => s.Id);
+        if (schedules.Count == 0) return [];
+        return (await _k8s.BatchV1.ListNamespacedJobAsync(_opts.Namespace, cancellationToken: ct)).Items
+            .Where(job => job.Status?.Conditions?.Any(c => c.Type is "Complete" or "Failed" && c.Status == "True") != true)
+            .SelectMany(job => job.Metadata.OwnerReferences ?? [])
+            .Where(reference => reference.Kind == "CronJob" && schedules.ContainsKey(reference.Name))
+            .Select(reference => schedules[reference.Name]);
     }
 
     public async Task<IReadOnlyList<CredentialKindPreview>> CredentialPreviewAsync(string from, string to, CancellationToken ct = default)

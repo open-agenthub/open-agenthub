@@ -36,6 +36,9 @@ public sealed class SessionSecretCopyRepairService(ISessionService sessions, ICo
                 // First, so the pass over the copies already sees what an interrupted handover left to do.
                 if (handover is not null && await handover.FinishPendingAsync(stoppingToken) is > 0 and var open)
                     logger.LogWarning("{Open} owner handovers are not finished yet", open);
+                // Before the copies: what is removed here would still be handed the new owner's.
+                if (await cluster.RemoveMisplacedAsync(stoppingToken) is > 0 and var left)
+                    logger.LogWarning("{Left} pods or schedules of previous owners could not be removed yet", left);
                 var unfinished = await cluster.RepairSecretCopiesAsync(stoppingToken);
                 logger.Log(unfinished > 0 ? LogLevel.Warning : LogLevel.Debug,
                     "Checked the secret copies of all sessions ({Unfinished} unfinished)", unfinished);

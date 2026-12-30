@@ -458,9 +458,9 @@ public class OwnerHandoverPostgresTests
     public void Busy_sessions_are_counted_and_only_the_first_few_named()
     {
         static string Message(params string[] titles) => new HandoverBusyException(titles.Select((t, i) => new BusySession($"id{i}", t)).ToList()).Message;
-        Assert.Equal("1 session is being started, paused or changed right now: “Report”. Try again in a moment.", Message("Report"));
-        Assert.Equal("5 sessions are being started, paused or changed right now: “A”, “id1”, “C d” and 2 more. Try again in a moment.", Message("A", " ", "C\n d", "D", "E"));
-        Assert.True(Message(Enumerable.Range(0, 5000).Select(_ => new string('x', 500)).ToArray()).Length < 350);
+        Assert.Equal("1 session is being started, paused or changed right now: “Report”. Try again in a moment; if a start was interrupted, this clears by itself within 5 minutes.", Message("Report"));
+        Assert.Equal("5 sessions are being started, paused or changed right now: “A”, “id1”, “C d” and 2 more. Try again in a moment; if a start was interrupted, this clears by itself within 5 minutes.", Message("A", " ", "C\n d", "D", "E"));
+        Assert.True(Message(Enumerable.Range(0, 5000).Select(_ => new string('x', 500)).ToArray()).Length < 450);
     }
 
     [PostgreSqlFact]
@@ -470,7 +470,9 @@ public class OwnerHandoverPostgresTests
         await db.SeedAsync();
         var locks = new PostgresSessionExpiryLock(db.Config);
         int busy = 0, switched = 0, started = 0;
-        for (var round = 0; round < 80; round++)
+        // Until each outcome came up often enough, whatever the speed of the machine. Every third round
+        // begins while a session is held, so that a busy one does not depend on luck.
+        for (var round = 0; round < 400 && (round < 60 || busy < 10 || switched < 10); round++)
         {
             var working = 0;
             var overlaps = 0;
@@ -478,6 +480,7 @@ public class OwnerHandoverPostgresTests
             void Look() { if (Volatile.Read(ref working) == 1) overlaps++; }
             var inventory = await db.Store().InventoryAsync(From, To);
             using var stop = new CancellationTokenSource();
+            var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var starts = Task.Run(async () =>
             {
                 while (!stop.IsCancellationRequested)
@@ -487,13 +490,13 @@ public class OwnerHandoverPostgresTests
                         if (held is null) continue;
                         Interlocked.Increment(ref started);
                         Volatile.Write(ref working, 1);
-                        await Task.Delay(1);
+                        await Task.Delay(first.TrySetResult() && round % 3 == 0 ? 40 : 1);
                         Volatile.Write(ref working, 0);
                     }
                     await Task.Delay(Random.Shared.Next(0, 6));
                 }
             });
-            await Task.Delay(Random.Shared.Next(0, 6));
+            if (round % 3 == 0) await first.Task; else await Task.Delay(Random.Shared.Next(0, 6));
             try
             {
                 await db.Store(async (_, _) => { Look(); await Task.Delay(1); Look(); })
@@ -506,7 +509,93 @@ public class OwnerHandoverPostgresTests
             Assert.Equal(0, overlaps);
         }
         // Both outcomes came up, or the rounds prove nothing.
-        Assert.True(switched > 5 && busy > 5 && started > 80, $"{switched} switched, {busy} busy, {started} started");
+        Assert.True(switched >= 10 && busy >= 10 && started >= 20, $"{switched} switched, {busy} busy, {started} started");
+    }
+
+    [PostgreSqlTheory]
+    // Rows that appear once the switch has counted, by whatever way: right before their table is moved.
+    [InlineData("sessions", "INSERT INTO sessions (id, owner, title, mode, agent_session_id, callback_token, schedule) VALUES ('late', 'admin', 'late', 'Scheduled', 'a', 'late', '0 3 * * *')")]
+    [InlineData("projects", "INSERT INTO projects (id, owner, name) VALUES ('late', 'admin', 'late')")]
+    public async Task A_row_that_appears_during_the_switch_undoes_it(string table, string insert)
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var inserted = false;
+        var service = db.Service(new FakeRuntime(), new MemoryStorage(), beforeStep: async (step, _) =>
+        {
+            if (inserted || step != table) return;
+            inserted = true;
+            await db.ExecuteAsync(insert);
+        });
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+
+        var refused = await Assert.ThrowsAsync<HandoverRefusedException>(() => service.ApplyAsync("root", token, default));
+
+        Assert.True(inserted);
+        Assert.Equal("preview_stale", refused.Code);
+        Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM sessions WHERE owner = 'alice' AND id IN ('s1', 's2', 's3', 'late')"));
+        Assert.Equal(1, await db.ScalarAsync($"SELECT count(*) FROM {table} WHERE owner = 'admin' AND id = 'late'"));
+        Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM owner_handovers"));
+    }
+
+    [PostgreSqlFact]
+    public async Task A_session_written_during_the_switch_waits_and_stays_with_its_owner()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var sessions = new PostgresSessionStore(db.Config);
+        Task? write = null;
+        var service = db.Service(new FakeRuntime(), new MemoryStorage(), beforeStep: async (step, _) =>
+        {
+            if (write is not null || step != "sessions") return;
+            write = sessions.UpsertAsync(new SessionRecord { Id = "late", Owner = From, Title = "late", CallbackToken = "late", Mode = AgentHub.Api.Models.SessionMode.Scheduled });
+            await Task.Delay(300);
+            Assert.False(write.IsCompleted);
+        });
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await service.ApplyAsync("root", token, default);
+        await write!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.NotNull(await sessions.GetAsync(From, "late"));
+        Assert.DoesNotContain("late", (await db.Store().ListAsync(1))[0].SessionIds);
+        Assert.NotNull(await sessions.GetAsync(To, "s1"));
+    }
+
+    [PostgreSqlFact]
+    public async Task A_backend_that_waited_with_an_old_list_repeats_nothing()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var runtime = new FakeRuntime { FailRebuild = true };
+        var first = db.Service(runtime, new MemoryStorage());
+        await first.ApplyAsync("root", (await first.PreviewAsync("root", From, To, false, default)).Token!, default);
+        runtime.FailRebuild = false;
+        runtime.Calls.Clear();
+        // It has read the list; before it gets the lock, another backend finishes the handover.
+        var locks = RuntimeProofProxy.Make<ISessionExpiryLock>((_, args) => LateAsync((string)args![0]!));
+        async Task<IAsyncDisposable?> LateAsync(string key)
+        {
+            await db.ExecuteAsync("UPDATE owner_handovers SET state = 'completed', completed_at = now()");
+            return await new PostgresSessionExpiryLock(db.Config).TryAcquireAsync(key);
+        }
+        Assert.Equal(0, await db.Service(runtime, new MemoryStorage(), locks: locks).FinishPendingAsync(default));
+        Assert.Empty(runtime.Calls);
+        Assert.Empty(runtime.CopiesUpdated);
+    }
+
+    [PostgreSqlFact]
+    public async Task Moved_sessions_get_a_new_callback_token()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var sessions = new PostgresSessionStore(db.Config);
+        var before = (await sessions.ListAsync(From)).ToDictionary(s => s.Id, s => s.CallbackToken);
+        var service = db.Service(new FakeRuntime(), new MemoryStorage());
+        await service.ApplyAsync("root", (await service.PreviewAsync("root", From, To, false, default)).Token!, default);
+        var after = (await sessions.ListAsync(To)).Where(s => before.ContainsKey(s.Id)).ToList();
+        Assert.Equal(before.Count, after.Count);
+        Assert.All(after, s => { Assert.Matches("^[0-9a-f]{64}$", s.CallbackToken); Assert.NotEqual(before[s.Id], s.CallbackToken); });
+        Assert.Equal(after.Count, after.Select(s => s.CallbackToken).Distinct().Count());
+        foreach (var token in before.Values) Assert.Null(await sessions.GetByCallbackTokenAsync(token));
     }
 
     [PostgreSqlFact]

@@ -58,6 +58,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private readonly IDecisionRequestStore? _decisionRequests;
     private readonly Chat.IChatSessionCleanup? _chatCleanup;
     private readonly ISessionSecretCopyLock _secretCopyLock;
+    private readonly ISessionStartMarker? _startMarker;
     private readonly ILogger<KubernetesSessionService> _log;
     private readonly AgentHubOptions _opts;
     private readonly string _callbackBaseUrl;
@@ -93,8 +94,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         Ee.Sharing.ISessionMcpPolicyReader? mcpPolicies = null, SessionDefaultsStore? defaults = null,
         ISessionInterruptionStore? interruptions = null,
         IDecisionRequestStore? decisionRequests = null,
-        ISessionSecretCopyLock? secretCopyLock = null)
+        ISessionSecretCopyLock? secretCopyLock = null,
+        ISessionStartMarker? startMarker = null)
     {
+        _startMarker = startMarker;
         _secretCopyLock = secretCopyLock ?? new LocalSessionSecretCopyLock();
         _interruptions = interruptions;
         _decisionRequests = decisionRequests;
@@ -1377,16 +1380,23 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             AccountFailover = AccountFailoverMode.Normalize(req.AccountFailover)
         };
         await EnsureNoSecretConflictAsync(owner, rec, ct);
+        // Before the row exists: from the moment it can be seen until the pod is there, an owner handover
+        // finds the session busy.
+        await using var creation = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
+        if (_runtimeUpdateLock is not null && creation is null) throw new InvalidOperationException("Session maintenance is already in progress.");
         // Persist session row before registering ephemerals so a failed Upsert
         // cannot leave orphaned session-scoped API sources.
         await _store.UpsertAsync(rec, ct);
+        // Both were checked before the write, which may have waited for a handover that moved them.
+        if ((rec.ProjectId is not null && await _projects.GetAsync(owner, rec.ProjectId, ct) is null)
+            || (rec.ParentSessionId is not null && await _store.GetByIdAsync(rec.ParentSessionId, ct) is { } parent && parent.Owner != owner))
+        {
+            await _store.DeleteAsync(id, CancellationToken.None);
+            throw new ArgumentException("The project or the parent session now belongs to another owner. The session was not created.");
+        }
 
         try
         {
-            await using var creation = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
-            if (_runtimeUpdateLock is not null && creation is null) throw new InvalidOperationException("Session maintenance is already in progress.");
-            // The row is visible before the lock is taken; a handover in between has moved it.
-            if (await _store.GetAsync(owner, id, ct) is null) throw new InvalidOperationException("This session now belongs to another owner.");
             if (_opts.WorkspaceVolumePersistent && _workspaceVolumes is not null && SessionWorkspaceVolumes.Supported(rec))
                 await _workspaceVolumes.CreateAsync(rec, _opts.WorkspaceVolumeSize, _opts.WorkspaceVolumeStorageClass, ct);
             await RegisterEphemeralSourcesAsync(owner, id, preparedEphemeral, ct);
@@ -2889,7 +2899,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
         if (rec.Mode == SessionMode.Scheduled)
         {
-            await _k8s.BatchV1.CreateNamespacedCronJobAsync(new V1CronJob
+            var schedule = new V1CronJob
             {
                 Metadata = Meta($"session-{rec.Id}", owner, rec.Id, "cronjob", rec.Title),
                 Spec = new V1CronJobSpec
@@ -2911,7 +2921,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                         }
                     }
                 }
-            }, _opts.Namespace, cancellationToken: ct);
+            };
+            await CreateMarkedAsync(owner, rec.Id, token => _k8s.BatchV1.CreateNamespacedCronJobAsync(schedule, _opts.Namespace, cancellationToken: token),
+                created => _k8s.BatchV1.DeleteNamespacedCronJobAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid), propagationPolicy: "Background"), ct);
         }
         else
         {
@@ -2925,8 +2937,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 }
                 if (envVersion is not null)
                     (meta.Annotations ??= new Dictionary<string, string>())[SecretEnvVersionAnnotation] = envVersion;
-                await _k8s.CoreV1.CreateNamespacedPodAsync(new V1Pod { Metadata = meta, Spec = podSpec },
-                    _opts.Namespace, cancellationToken: ct);
+                await CreateMarkedAsync(owner, rec.Id, token => _k8s.CoreV1.CreateNamespacedPodAsync(new V1Pod { Metadata = meta, Spec = podSpec },
+                        _opts.Namespace, cancellationToken: token),
+                    created => _k8s.CoreV1.DeleteNamespacedPodAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid)), ct);
             }
             catch (k8s.Autorest.HttpOperationException ex) when ((int)ex.Response.StatusCode is 400 or 403 or 422)
             {
@@ -2935,6 +2948,98 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 await _store.SetFailureReasonAsync(rec.Id, rec.FailureReason, true, ct);
             }
         }
+    }
+
+    private static V1DeleteOptions OnlyThis(string uid) => new() { Preconditions = new V1Preconditions { Uid = uid } };
+
+    /// <summary>As long as the API server works on one request by default.</summary>
+    private static readonly TimeSpan CreateLimit = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Asks for the session's pod or CronJob with the start noted on its row (<see cref="ISessionStartMarker"/>).
+    /// An owner handover waits for the outcome, whatever becomes of this process or its lock.
+    /// </summary>
+    /// <param name="remove">Deletes exactly the object that was created.</param>
+    private async Task CreateMarkedAsync<T>(string owner, string sessionId, Func<CancellationToken, Task<T>> create, Func<T, Task> remove, CancellationToken ct)
+    {
+        if (_startMarker is null) { await create(ct); return; }
+        var marked = System.Diagnostics.Stopwatch.StartNew();
+        var marker = await _startMarker.SetAsync(owner, sessionId, ct)
+            ?? throw new InvalidOperationException("This session now belongs to another owner.");
+        // A process that stood still in between must not send what the marker no longer covers.
+        if (marked.Elapsed > CreateLimit)
+        {
+            await ClearStartMarkerAsync(sessionId, marker);
+            throw new InvalidOperationException("The session could not be started in time. Try again.");
+        }
+        T created;
+        using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            limit.CancelAfter(CreateLimit);
+            try { created = await create(limit.Token); }
+            // These say that this request created nothing. After anything else, no answer included, it may
+            // still be admitted, and the marker stays until that is over.
+            catch (k8s.Autorest.HttpOperationException e) when ((int)e.Response.StatusCode is 400 or 403 or 404 or 409 or 422 or 429)
+            {
+                await ClearStartMarkerAsync(sessionId, marker);
+                throw;
+            }
+        }
+        // Not expected while the marker holds. The object carries the previous owner's logins.
+        if (await _store.GetByIdAsync(sessionId, CancellationToken.None) is { } current && current.Owner != owner)
+        {
+            await remove(created);
+            await ClearStartMarkerAsync(sessionId, marker);
+            throw new InvalidOperationException("This session now belongs to another owner.");
+        }
+        await ClearStartMarkerAsync(sessionId, marker);
+    }
+
+    private async Task ClearStartMarkerAsync(string sessionId, DateTime marker)
+    {
+        try { await _startMarker!.ClearAsync(sessionId, marker, CancellationToken.None); }
+        catch (Exception e) when (e is Npgsql.NpgsqlException or TimeoutException)
+        {
+            // The start itself is decided. The marker stops counting by itself after a few minutes.
+            _log.LogWarning("Could not clear the start marker of a session ({Failure})", FailureKind(e));
+        }
+    }
+
+    /// <summary>
+    /// Deletes agent pods and schedules made for an owner the session no longer has: a request that was
+    /// admitted although its process was gone. Returns how many could not be dealt with.
+    /// </summary>
+    public async Task<int> RemoveMisplacedAsync(CancellationToken ct)
+    {
+        static (string? Session, string? Owner) Of(V1ObjectMeta meta) => (
+            meta.Labels?.TryGetValue(SessionLabel, out var id) == true ? id : null, meta.Labels?.TryGetValue(OwnerLabel, out var label) == true ? label : null);
+        async Task<SessionRecord?> MisplacedAsync(V1ObjectMeta meta) =>
+            Of(meta) is ({ } id, { } label) && await _store.GetByIdAsync(id, ct) is { } record && Sanitize(record.Owner) != label ? record : null;
+
+        var unfinished = 0;
+        foreach (var cron in (await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace, labelSelector: $"{ComponentLabel}=cronjob", cancellationToken: ct)).Items)
+        {
+            if (await MisplacedAsync(cron.Metadata) is not { } record) continue;
+            try
+            {
+                // Replaces it, or only removes it when the owner has no login for a new one.
+                await RebuildScheduleAsync(record.Owner, record.Id, ct);
+                _log.LogWarning("Replaced a schedule that was made for a previous owner of its session");
+            }
+            catch (Exception e) when (e is InvalidOperationException or KeyNotFoundException || IsSecretCopyFailure(e, ct)) { unfinished++; }
+        }
+        foreach (var pod in (await _k8s.CoreV1.ListNamespacedPodAsync(_opts.Namespace, labelSelector: $"{ComponentLabel}=agent", cancellationToken: ct)).Items)
+        {
+            if (pod.Metadata.DeletionTimestamp is not null || await MisplacedAsync(pod.Metadata) is null) continue;
+            try
+            {
+                await _k8s.CoreV1.DeleteNamespacedPodAsync(pod.Metadata.Name, _opts.Namespace, OnlyThis(pod.Metadata.Uid), cancellationToken: ct);
+                _log.LogWarning("Removed a pod that was started for a previous owner of its session");
+            }
+            catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Conflict) { continue; }
+            catch (Exception e) when (IsSecretCopyFailure(e, ct)) { unfinished++; }
+        }
+        return unfinished;
     }
 
     // ---------------------------------------------------------------- List / Get / Transcript / Delete

@@ -159,6 +159,8 @@ public sealed class OwnerHandoverService(
         // would delete each other's. The prefix keeps the key apart from every session id.
         await using var held = locks is null ? null : await locks.TryAcquireAsync($"handover:{entry.Id}", ct);
         if (locks is not null && held is null) return false;
+        // Another backend may have finished it while this one waited with its older list.
+        if (!await store.IsPendingAsync(entry.Id, ct)) return true;
         try
         {
             if (runtime is not null)

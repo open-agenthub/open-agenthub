@@ -10,4 +10,7 @@ Bring up the API server, the chart's roles and an empty Postgres database as for
 backend, and start `proof.mjs` with the variables listed there (`BACKEND_DLL`, `WORK`, `KUBECONFIG_ADMIN`, `KUBE_CA`,
 `KUBE_TOKEN`, `PG`). Port 8090 has to be free for the issuer.
 
+`proof.mjs held` instead ends a backend while its request for a pod is on its way: another backend refuses the handover
+until the outcome is known.
+
 The script first empties the namespace `agenthub-sessions`: use a disposable API server only.

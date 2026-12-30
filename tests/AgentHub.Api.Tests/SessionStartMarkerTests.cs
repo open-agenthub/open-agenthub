@@ -1,0 +1,295 @@
+using AgentHub.Api.Admin;
+using AgentHub.Api.Models;
+using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
+using Microsoft.Extensions.Configuration;
+using Npgsql;
+using Xunit;
+
+namespace AgentHub.Api.Tests;
+
+/// <summary>A session's start and an owner handover do not pass each other while the request for the pod is
+/// on its way (docs/apikey-handover.md).</summary>
+[Collection("ScheduleClusterRig on Postgres")]
+public class SessionStartMarkerTests
+{
+    private static readonly TimeSpan Soon = TimeSpan.FromSeconds(20);
+
+    private sealed record Scene(PostgresSharingDatabase Database, ScheduleClusterRig Rig, KubernetesSessionService Service, OwnerHandoverStore Handover) : IAsyncDisposable
+    {
+        public static async Task<Scene> StartAsync(SessionMode mode = SessionMode.Interactive, ISessionStartMarker? marker = null)
+        {
+            var database = await PostgresSharingDatabase.CreateAsync();
+            var rig = await ScheduleClusterRig.Start();
+            rig.Record.Mode = mode;
+            rig.Record.ProjectId = null;
+            rig.Record.Prompt = "report";
+            await database.Sessions.UpsertAsync(rig.Record);
+            var handover = new OwnerHandoverStore(database.Configuration);
+            await handover.InitializeAsync();
+            var service = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration),
+                startMarker: marker ?? new PostgresSessionStartMarker(database.Configuration));
+            await service.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
+            return new(database, rig, service, handover);
+        }
+        public async Task<object?> SqlAsync(string sql)
+        {
+            await using var connection = new NpgsqlConnection(Database.Configuration.GetConnectionString("Postgres"));
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(sql, connection);
+            return await command.ExecuteScalarAsync();
+        }
+        public async Task<bool> MarkedAsync() => await SqlAsync("SELECT 1 FROM sessions WHERE id = 'sid' AND starting_since IS NOT NULL") is not null;
+        public async Task<HandoverAuditEntry> HandOverAsync()
+        {
+            var observed = await Handover.ObserveAsync("owner");
+            var inventory = await Handover.InventoryAsync("owner", "next");
+            return await Handover.ApplyAsync("root", "owner", "next", false, inventory.Moves, default, observed);
+        }
+        public async ValueTask DisposeAsync() { await Rig.DisposeAsync(); await Database.DisposeAsync(); }
+    }
+
+    [PostgreSqlFact]
+    public async Task APodOnItsWay_KeepsTheHandoverOut_AlsoWithoutTheLock()
+    {
+        await using var scene = await Scene.StartAsync();
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Rig.HoldCreate = (arrived, release);
+        var start = scene.Service.ResumeSessionAsync("owner", "sid");
+        await arrived.Task.WaitAsync(Soon);
+        // The connection with the lifecycle lock is gone.
+        Assert.Equal(1L, await scene.SqlAsync("SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('sid', 1)"));
+
+        var busy = await Assert.ThrowsAsync<HandoverBusyException>(scene.HandOverAsync);
+        Assert.Equal("sid", Assert.Single(busy.Sessions).Id);
+
+        release.SetResult();
+        await start.WaitAsync(Soon);
+        Assert.Equal(["pod"], scene.Rig.Started);
+        Assert.False(await scene.MarkedAsync());
+        Assert.NotNull(await scene.Database.Sessions.GetAsync("owner", "sid"));
+        // Decided: from here on the pod itself is what the handover looks at.
+        await scene.HandOverAsync();
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(1, true), InlineData(4, true), InlineData(6, false)]
+    public async Task AStartWhoseBackendEnded_CountsUntilTheRequestIsOver(int minutes, bool busy)
+    {
+        await using var scene = await Scene.StartAsync();
+        await scene.SqlAsync($"UPDATE sessions SET starting_since = clock_timestamp() - interval '{minutes} minutes' WHERE id = 'sid'");
+        if (busy)
+        {
+            Assert.Contains("clears by itself within 5 minutes", (await Assert.ThrowsAsync<HandoverBusyException>(scene.HandOverAsync)).Message);
+            return;
+        }
+        await scene.HandOverAsync();
+        Assert.False(await scene.MarkedAsync());
+        Assert.NotNull(await scene.Database.Sessions.GetAsync("next", "sid"));
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(403, false), InlineData(409, false), InlineData(422, false), InlineData(429, false)]
+    [InlineData(408, true), InlineData(500, true), InlineData(504, true)]
+    public async Task OnlyAnAnswerThatRulesThePodOut_SettlesAStart(int status, bool stays)
+    {
+        await using var scene = await Scene.StartAsync();
+        scene.Rig.CreateStatus = status;
+        try { await scene.Service.ResumeSessionAsync("owner", "sid"); }
+        catch (k8s.Autorest.HttpOperationException e) { Assert.Equal(status, (int)e.Response.StatusCode); }
+        Assert.Empty(scene.Rig.Started);
+        Assert.Equal(stays, await scene.MarkedAsync());
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(SessionMode.Interactive), InlineData(SessionMode.Scheduled)]
+    public async Task AStartForThePreviousOwner_AsksForNothing(SessionMode mode)
+    {
+        SwappingMarker marker = null!;
+        await using var scene = await Scene.StartAsync(mode, marker = new SwappingMarker());
+        marker.Inner = new PostgresSessionStartMarker(scene.Database.Configuration);
+        // Everything is prepared; the owner changes right before the marker.
+        marker.Before = () => scene.SqlAsync("UPDATE sessions SET owner = 'next' WHERE id = 'sid'");
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => mode == SessionMode.Scheduled
+            ? scene.Service.RebuildScheduleAsync("owner", "sid") : scene.Service.ResumeSessionAsync("owner", "sid"));
+
+        Assert.Equal("This session now belongs to another owner.", refused.Message);
+        Assert.Empty(scene.Rig.Started);
+        Assert.False(await scene.MarkedAsync());
+    }
+
+    [PostgreSqlFact]
+    public async Task AnOlderAttempt_DoesNotClearTheMarkerOfANewerOne()
+    {
+        await using var scene = await Scene.StartAsync();
+        var marker = new PostgresSessionStartMarker(scene.Database.Configuration);
+        var first = await marker.SetAsync("owner", "sid");
+        var second = await marker.SetAsync("owner", "sid");
+        Assert.NotEqual(first, second);
+        await marker.ClearAsync("sid", first!.Value);
+        Assert.True(await scene.MarkedAsync());
+        await marker.ClearAsync("sid", second!.Value);
+        Assert.False(await scene.MarkedAsync());
+        Assert.Null(await marker.SetAsync("somebody", "sid"));
+    }
+
+    [PostgreSqlFact]
+    public async Task AMarkerThatCannotBeCleared_DoesNotFailTheStart()
+    {
+        SwappingMarker marker;
+        await using var scene = await Scene.StartAsync(marker: marker = new SwappingMarker { FailClear = true });
+        marker.Inner = new PostgresSessionStartMarker(scene.Database.Configuration);
+        await scene.Service.ResumeSessionAsync("owner", "sid");
+        Assert.Equal(["pod"], scene.Rig.Started);
+        Assert.True(await scene.MarkedAsync());
+    }
+
+    [PostgreSqlFact]
+    public async Task ARunWithoutAPodYet_CountsAsLive()
+    {
+        await using var scene = await Scene.StartAsync(SessionMode.Scheduled);
+        Assert.Empty(await scene.Service.LiveSessionIdsAsync("owner"));
+        // A Job with an empty status; the pod in the list carries no session label yet.
+        scene.Rig.ActiveRun = true;
+        Assert.Equal(["sid"], await scene.Service.LiveSessionIdsAsync("owner"));
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(true), InlineData(false)]
+    public async Task APodOfAPreviousOwner_IsRemovedByTheRegularPass(bool handedOver)
+    {
+        await using var scene = await Scene.StartAsync();
+        if (handedOver) await scene.HandOverAsync();
+        // Admitted late, after everything the handover does itself.
+        scene.Rig.LivePod = true;
+
+        Assert.Equal(0, await scene.Service.RemoveMisplacedAsync(default));
+
+        Assert.Equal(!handedOver, scene.Rig.LivePod);
+    }
+
+    [PostgreSqlTheory]
+    // The new owner has a login of its own, so the schedule is set up again, or has none.
+    [InlineData(true), InlineData(false)]
+    public async Task AScheduleOfAPreviousOwner_IsReplacedOrRemovedByTheRegularPass(bool login)
+    {
+        await using var scene = await Scene.StartAsync(SessionMode.Scheduled);
+        scene.Rig.SetScheduleOwner("owner");
+        Assert.Equal(0, await scene.Service.RemoveMisplacedAsync(default));
+        Assert.True(scene.Rig.HasSchedule);
+
+        await scene.HandOverAsync();
+        if (login) await scene.Service.StoreCredentialsAsync("next", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
+        Assert.Equal(0, await scene.Service.RemoveMisplacedAsync(default));
+
+        Assert.False(scene.Rig.HasSchedule);
+        Assert.Equal(login ? ["cronjob"] : Array.Empty<string>(), scene.Rig.Started);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(true), InlineData(false)]
+    public async Task ASessionCreatedDuringTheSwitch_IsRefusedWhole_OrCreatedAsUsual(bool withParent)
+    {
+        await using var scene = await Scene.StartAsync();
+        Task<SessionInfo>? create = null;
+        var handover = new OwnerHandoverStore(scene.Database.Configuration, async (step, _) =>
+        {
+            if (create is not null || step != "sessions") return;
+            create = scene.Service.CreateSessionAsync("owner", new CreateSessionRequest { Mode = SessionMode.Interactive, Agent = AgentKind.Claude,
+                AuthMode = AgentAuthMode.ApiKey, Title = "new", ParentSessionId = withParent ? "sid" : null });
+            await Task.Delay(500);
+            Assert.False(create.IsCompleted);
+        });
+        await handover.ApplyAsync("root", "owner", "next", false, (await handover.InventoryAsync("owner", "next")).Moves);
+
+        if (withParent)
+        {
+            Assert.Contains("was not created", (await Assert.ThrowsAsync<ArgumentException>(() => create!.WaitAsync(Soon))).Message);
+            Assert.Empty(scene.Rig.Started);
+            Assert.Empty(await scene.Database.Sessions.ListAsync("owner"));
+        }
+        else
+        {
+            var created = await create!.WaitAsync(Soon);
+            Assert.Equal(["pod"], scene.Rig.Started);
+            Assert.Equal(created.Id, Assert.Single(await scene.Database.Sessions.ListAsync("owner")).Id);
+        }
+        Assert.Equal("sid", Assert.Single(await scene.Database.Sessions.ListAsync("next")).Id);
+    }
+
+    [PostgreSqlFact]
+    public async Task WhatIsStoredForAPausedSession_IsCheckedAgainstItsOwnerNow()
+    {
+        await using var scene = await Scene.StartAsync();
+        var files = new AgentHub.Api.Files.PostgresSessionFileRegistry(scene.Database.Configuration);
+        await files.InitializeAsync();
+        var messages = new PostgresSessionMessageStore(scene.Database.Configuration);
+        await messages.InitializeAsync();
+        await scene.HandOverAsync();
+        // Both callers had read the session before the handover.
+        Assert.Equal(AgentHub.Api.Files.SessionFileReservationResult.OwnerChanged, await files.TryReserveAsync(File("owner"), 10, 1000));
+        Assert.Equal(AgentHub.Api.Files.SessionFileReservationResult.Inserted, await files.TryReserveAsync(File("next"), 10, 1000));
+        await messages.AddAsync(new SessionMessageRecord { Id = "m", ToSessionId = "sid", Owner = "owner", Body = "hello" });
+        Assert.Equal("next", await scene.SqlAsync("SELECT owner FROM session_messages WHERE id = 'm'"));
+    }
+
+    private static AgentHub.Api.Files.SessionFileRecord File(string owner) => new($"f-{owner}", "sid", owner, "a.txt", ".txt", "text/plain", null, 1,
+        AgentHub.Api.Files.SessionFileStorageKind.S3, "sessions/x", AgentHub.Api.Files.SessionFileState.Reserved,
+        AgentHub.Api.Files.SessionFilePreviewState.None, null, "user", "user", DateTime.UtcNow, null, null);
+
+    private sealed class SwappingMarker : ISessionStartMarker
+    {
+        public ISessionStartMarker Inner = null!;
+        public Func<Task>? Before;
+        public bool FailClear;
+        public async Task<DateTime?> SetAsync(string owner, string sessionId, CancellationToken ct = default)
+        {
+            if (Before is not null) await Before();
+            return await Inner.SetAsync(owner, sessionId, ct);
+        }
+        public Task ClearAsync(string sessionId, DateTime marker, CancellationToken ct = default) =>
+            FailClear ? Task.FromException(new NpgsqlException("connection lost")) : Inner.ClearAsync(sessionId, marker, ct);
+    }
+}
+
+public class AdvisoryLockReleaseTests
+{
+    [PostgreSqlTheory]
+    [InlineData(false), InlineData(true)]
+    public async Task ALockIsNotLeftBehind_WhenTheNextStatementFails(bool unlockFailsToo)
+    {
+        // A database of its own: rights on functions apply to the whole database.
+        var admin = Environment.GetEnvironmentVariable(PostgreSqlFactAttribute.ConnectionStringEnvironmentVariable)!;
+        var name = $"locks_{Guid.NewGuid():N}";
+        async Task RunAsync(string connectionString, string sql)
+        {
+            await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(sql, connection);
+            await command.ExecuteNonQueryAsync();
+        }
+        await RunAsync(admin, $"CREATE DATABASE {name}");
+        await RunAsync(admin, $"CREATE ROLE {name} LOGIN PASSWORD '{name}'");
+        try
+        {
+            var own = new NpgsqlConnectionStringBuilder(admin) { Database = name }.ConnectionString;
+            await RunAsync(own, "REVOKE EXECUTE ON FUNCTION pg_try_advisory_xact_lock_shared(bigint) FROM PUBLIC");
+            if (unlockFailsToo) await RunAsync(own, "REVOKE EXECUTE ON FUNCTION pg_advisory_unlock_all() FROM PUBLIC");
+            var limited = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                { ["ConnectionStrings:Postgres"] = new NpgsqlConnectionStringBuilder(own) { Username = name, Password = name }.ConnectionString }).Build();
+            var free = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Postgres"] = own }).Build();
+
+            var error = await Assert.ThrowsAsync<PostgresException>(() => new PostgresSessionExpiryLock(limited).TryAcquireAsync("s"));
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, error.SqlState);
+
+            await using var next = await new PostgresSessionExpiryLock(free).TryAcquireAsync("s");
+            Assert.NotNull(next);
+        }
+        finally
+        {
+            await RunAsync(admin, $"DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+            await RunAsync(admin, $"DROP ROLE IF EXISTS {name}");
+        }
+    }
+}

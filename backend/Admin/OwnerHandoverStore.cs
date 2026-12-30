@@ -42,7 +42,7 @@ public sealed class HandoverBusyException(IReadOnlyList<BusySession> sessions) :
     {
         var names = string.Join(", ", sessions.Take(Named).Select(s => $"“{Short(s)}”"));
         var more = sessions.Count > Named ? $" and {sessions.Count - Named} more" : "";
-        return $"{sessions.Count} {(sessions.Count == 1 ? "session is" : "sessions are")} being started, paused or changed right now: {names}{more}. Try again in a moment.";
+        return $"{sessions.Count} {(sessions.Count == 1 ? "session is" : "sessions are")} being started, paused or changed right now: {names}{more}. Try again in a moment; if a start was interrupted, this clears by itself within {(int)PostgresSessionStartMarker.Settled.TotalMinutes} minutes.";
     }
 
     private static string Short(BusySession session)
@@ -150,12 +150,17 @@ public sealed class OwnerHandoverStore
 
     private static async Task<IReadOnlyList<BusySession>> BusyAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, string owner, CancellationToken ct)
     {
+        // A browser that is starting or running has its lease in the table; a paused session has none.
+        var browsers = (await ExistingTablesAsync(conn, tx, ct, ["browser_leases"])).Count == 0 ? ""
+            : " OR EXISTS (SELECT 1 FROM browser_leases b WHERE b.session_id = s.id AND b.phase <> 'Failed')";
         await using var cmd = new NpgsqlCommand("""
-            SELECT s.id, s.title FROM sessions s WHERE s.owner = @f AND hashtextextended(s.id, 1) IN (
+            SELECT s.id, s.title FROM sessions s WHERE s.owner = @f AND (hashtextextended(s.id, 1) IN (
                 SELECT (l.classid::bigint << 32) | l.objid::bigint FROM pg_locks l
                 WHERE l.locktype = 'advisory' AND l.objsubid = 1 AND l.granted
                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))
-            ORDER BY s.title, s.id
+              OR s.
+            """ + PostgresSessionStartMarker.Unsettled + browsers + """
+            ) ORDER BY s.title, s.id
             """, conn, tx);
         cmd.Parameters.AddWithValue("f", owner);
         var busy = new List<BusySession>();
@@ -183,7 +188,7 @@ public sealed class OwnerHandoverStore
     {
         // updated_at changes with every write of the row, which each start does before its pod.
         await using var cmd = new NpgsqlCommand(
-            "SELECT count(*) || ':' || coalesce(md5(string_agg(id || '|' || status || '|' || extract(epoch FROM updated_at), ',' ORDER BY id)), '') FROM sessions WHERE owner = @f", conn, tx);
+            "SELECT count(*) || ':' || coalesce(md5(string_agg(id || '|' || status || '|' || extract(epoch FROM updated_at) || '|' || coalesce(extract(epoch FROM starting_since)::text, ''), ',' ORDER BY id)), '') FROM sessions WHERE owner = @f", conn, tx);
         cmd.Parameters.AddWithValue("f", owner);
         return (string)(await cmd.ExecuteScalarAsync(ct))!;
     }
@@ -262,15 +267,23 @@ public sealed class OwnerHandoverStore
                   AND o.subject_type = 'user' AND o.subject = @t)
             """, ct: ct);
 
-        await step.RunAsync("sessions", "UPDATE sessions SET owner = @t WHERE owner = @f", ct: ct);
-        await step.RunAsync("projects", "UPDATE projects SET owner = @t WHERE owner = @f", ct: ct);
+        // Each of these has to move exactly what was counted. A row somebody added since would go along
+        // unseen, a session even without its schedule being set up again.
+        // With a new callback token: a pod of the previous owner that should still turn up can then neither
+        // report to the session nor save into it. Every start reads the token from the row.
+        await step.MoveAsync("sessions", """
+            UPDATE sessions SET owner = @t, starting_since = NULL,
+                callback_token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')
+            WHERE owner = @f
+            """, inventory.Moves[Sessions], ct: ct);
+        await step.MoveAsync("projects", "UPDATE projects SET owner = @t WHERE owner = @f", inventory.Moves[Projects], ct: ct);
         await step.RunAsync("project_shares", "UPDATE project_shares SET subject = @t WHERE subject_type = 'user' AND subject = @f", ct: ct);
-        await step.RunAsync("skills", "UPDATE skills SET owner = @t WHERE owner = @f", ct: ct);
-        await step.RunAsync("mcp_servers", "UPDATE mcp_servers SET owner = @t WHERE owner = @f", ct: ct);
+        await step.MoveAsync("skills", "UPDATE skills SET owner = @t WHERE owner = @f", inventory.Moves[Skills], ct: ct);
+        await step.MoveAsync("mcp_servers", "UPDATE mcp_servers SET owner = @t WHERE owner = @f", inventory.Moves[McpServers], ct: ct);
         await step.RunAsync("library_shares", "UPDATE library_shares SET created_by = @t WHERE created_by = @f", ct: ct);
         await step.RunAsync("library_shares", "UPDATE library_shares SET subject = @t WHERE subject_type = 'user' AND subject = @f", ct: ct);
         await step.RunAsync("session_shares", "UPDATE session_shares SET recipient_owner = @t WHERE recipient_owner = @f", ct: ct);
-        await step.RunAsync("webhook_triggers", "UPDATE webhook_triggers SET owner = @t WHERE owner = @f", ct: ct);
+        await step.MoveAsync("webhook_triggers", "UPDATE webhook_triggers SET owner = @t WHERE owner = @f", inventory.Moves[Webhooks], ct: ct);
         await step.RunAsync("secret_requests", "UPDATE secret_requests SET owner = @t WHERE owner = @f", ct: ct);
         await step.RunAsync("decision_requests", "UPDATE decision_requests SET owner = @t WHERE owner = @f", ct: ct);
         await step.RunAsync("permission_requests", "UPDATE permission_requests SET owner = @t WHERE owner = @f", ct: ct);
@@ -296,12 +309,12 @@ public sealed class OwnerHandoverStore
         // that the cleanup afterwards removes.
         var fromFiles = $"sessions/{Uri.EscapeDataString(from)}/";
         var toFiles = $"sessions/{Uri.EscapeDataString(to)}/";
-        await step.RunAsync("session_files", """
+        await step.MoveAsync("session_files", """
             UPDATE session_files SET owner = @t,
                 storage_locator = CASE WHEN starts_with(storage_locator, @pf)
                     THEN @pt || substr(storage_locator, length(@pf) + 1) ELSE storage_locator END
             WHERE owner = @f
-            """, c => { c.Parameters.AddWithValue("pf", fromFiles); c.Parameters.AddWithValue("pt", toFiles); }, ct);
+            """, inventory.Moves[Files], c => { c.Parameters.AddWithValue("pf", fromFiles); c.Parameters.AddWithValue("pt", toFiles); }, ct);
         var fromKey = $"sessions/{KubernetesSessionService.OwnerKey(from)}/";
         var toKey = $"sessions/{KubernetesSessionService.OwnerKey(to)}/";
         await step.RunAsync("session_executions", """
@@ -346,6 +359,13 @@ public sealed class OwnerHandoverStore
         await tx.CommitAsync(ct);
         return new HandoverAuditEntry(id, admin, from, to, credentials, inventory.Moves, ids, scheduled,
             "committed", at, null);
+    }
+
+    public async Task<bool> IsPendingAsync(long id, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("SELECT 1 FROM owner_handovers WHERE id = @id AND state = 'committed'");
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteScalarAsync(ct) is not null;
     }
 
     public async Task CompleteAsync(long id, CancellationToken ct = default)
@@ -488,10 +508,10 @@ public sealed class OwnerHandoverStore
     private static string Suffixed(string name, string suffix, int max) =>
         name.Length + suffix.Length <= max ? name + suffix : name[..(max - suffix.Length)].TrimEnd('-') + suffix;
 
-    private static async Task<HashSet<string>> ExistingTablesAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, CancellationToken ct)
+    private static async Task<HashSet<string>> ExistingTablesAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, CancellationToken ct, string[]? names = null)
     {
         await using var cmd = new NpgsqlCommand("SELECT t FROM unnest(@names) AS t WHERE to_regclass(t) IS NOT NULL", conn, tx);
-        cmd.Parameters.AddWithValue("names", KnownTables);
+        cmd.Parameters.AddWithValue("names", names ?? KnownTables);
         var set = new HashSet<string>(StringComparer.Ordinal);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct)) set.Add(r.GetString(0));
@@ -507,16 +527,23 @@ public sealed class OwnerHandoverStore
             if (before is not null) await before(table, ct);
         }
 
-        public async Task RunAsync(string table, string sql, Action<NpgsqlCommand>? bind = null, CancellationToken ct = default)
+        /// <summary>Runs the update and refuses, which undoes everything, unless it moved <paramref name="expected"/> rows.</summary>
+        public async Task MoveAsync(string table, string sql, long expected, Action<NpgsqlCommand>? bind = null, CancellationToken ct = default)
         {
-            if (!tables.Contains(table)) return;
+            if (await RunAsync(table, sql, bind, ct) is { } moved && moved != expected) throw new HandoverStaleException();
+        }
+
+        /// <summary>The rows it touched, or null when the table does not exist.</summary>
+        public async Task<int?> RunAsync(string table, string sql, Action<NpgsqlCommand>? bind = null, CancellationToken ct = default)
+        {
+            if (!tables.Contains(table)) return null;
             await BeforeAsync(table, ct);
             await using var cmd = new NpgsqlCommand(sql, conn, tx);
             cmd.Parameters.AddWithValue("f", from);
             cmd.Parameters.AddWithValue("t", to);
             cmd.Parameters.AddWithValue("ids", ids);
             bind?.Invoke(cmd);
-            await cmd.ExecuteNonQueryAsync(ct);
+            return await cmd.ExecuteNonQueryAsync(ct);
         }
     }
 }
