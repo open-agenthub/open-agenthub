@@ -198,19 +198,21 @@ public sealed class OwnerHandoverStore
     }
 
     /// <summary>
-    /// Refuses while an answer to one of the owner's secret requests is being delivered or taken back: it
-    /// works with the owner it began with. The rows stay locked until the switch, so no answer begins in
-    /// between; one that then tries finds the new owner on the request and gets no claim. An answer whose
-    /// backend ended is taken back by another within a few minutes.
+    /// Refuses, which undoes the switch, while an answer to one of the owner's secret requests is being
+    /// delivered or taken back: it works with the owner it began with. Called once the sessions have moved: a
+    /// request stored before is seen here, a later one waits for its session's row and gets the new owner. The
+    /// rows stay locked, so an answer that then begins finds the new owner on the request and gets no claim.
     /// </summary>
+    /// <remarks>Never waits for a request's row. An answer locks it first and then writes the session, which this
+    /// transaction holds: they would block each other. A row somebody holds counts as an answer in progress.</remarks>
     private static async Task RefuseAnswersInProgressAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string owner, CancellationToken ct)
     {
-        await using var cmd = new NpgsqlCommand(
-            "SELECT status FROM secret_requests WHERE owner = @f AND status IN ('pending', 'providing') ORDER BY id FOR UPDATE", conn, tx);
+        await using var cmd = new NpgsqlCommand("""
+            WITH idle AS (SELECT 1 FROM secret_requests WHERE owner = @f AND status = 'pending' FOR UPDATE SKIP LOCKED)
+            SELECT (SELECT count(*) FROM secret_requests WHERE owner = @f AND status IN ('pending', 'providing')) - (SELECT count(*) FROM idle)
+            """, conn, tx);
         cmd.Parameters.AddWithValue("f", owner);
-        var busy = 0;
-        await using (var reader = await cmd.ExecuteReaderAsync(ct))
-            while (await reader.ReadAsync(ct)) if (reader.GetString(0) == SecretRequest.Providing) busy++;
+        var busy = (int)(long)(await cmd.ExecuteScalarAsync(ct))!;
         if (busy > 0) throw new HandoverAnswersInProgressException(busy);
     }
 
@@ -243,7 +245,6 @@ public sealed class OwnerHandoverStore
             throw new HandoverStaleException();
 
         var tables = await ExistingTablesAsync(conn, tx, ct);
-        if (tables.Contains("secret_requests")) await RefuseAnswersInProgressAsync(conn, tx, from, ct);
         var ids = inventory.Sessions.Select(s => s.Id).ToArray();
         var step = new Step(conn, tx, tables, from, to, ids, _beforeStep);
 
@@ -298,6 +299,11 @@ public sealed class OwnerHandoverStore
                 callback_token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')
             WHERE owner = @f
             """, inventory.Moves[Sessions], ct: ct);
+        if (tables.Contains("secret_requests"))
+        {
+            await step.BeforeAsync("answers", ct);
+            await RefuseAnswersInProgressAsync(conn, tx, from, ct);
+        }
         await step.MoveAsync("projects", "UPDATE projects SET owner = @t WHERE owner = @f", inventory.Moves[Projects], ct: ct);
         await step.RunAsync("project_shares", "UPDATE project_shares SET subject = @t WHERE subject_type = 'user' AND subject = @f", ct: ct);
         await step.MoveAsync("skills", "UPDATE skills SET owner = @t WHERE owner = @f", inventory.Moves[Skills], ct: ct);
