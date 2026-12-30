@@ -327,7 +327,7 @@ function saveSent() {
 }
 function onComposerSent(text, { fileIds = [] } = {}) {
   if (!trackable(text, conversation.value?.source)) return
-  sentMessages.value = [...sentMessages.value, { ...sentEntry(`sent-${++sentCounter}`, text, transcriptItems.value, fileIds), at: new Date().toISOString() }]
+  sentMessages.value = [...sentMessages.value, { ...sentEntry(`sent-${Date.now()}-${++sentCounter}`, text, transcriptItems.value, fileIds), at: new Date().toISOString() }]
   saveSent()
 }
 watch(transcriptItems, items => {
@@ -338,7 +338,7 @@ watch(transcriptItems, items => {
 const showMessages = managesSession
 const { queue, open: queueOpen, count: queueCount, closeQueue, offset: queueOffset, total: hubTotal, pageSize, pendingItems, visibleMessages, refreshMessages, sendPendingNow,
   dismissPending, dismissMessage, error: queueError, loaded: queueLoaded } = useMessageQueue({
-  session: () => props.session, manages: showMessages, sent: sentMessages, canCompose,
+  session: () => props.session, manages: showMessages, sent: sentMessages, canCompose, composer,
   interrupt: () => agentTerminal.value.interruptQueue()
 })
 function openQueue() {
@@ -1311,7 +1311,7 @@ function interruptWorkspaceAgent() {
       <MessageQueueDialog v-if="queueOpen" :items="queue" :phase="session.phase" :working="agentActivity.state === 'working'"
         :loading="showMessages && !queueLoaded" :error="queueError" :owner="showMessages"
         :count="queueCount" :total="hubTotal" :offset="queueOffset" :page-size="pageSize"
-        @page="refreshMessages" @send="sendPendingNow" @close="closeQueue" />
+        @resolve-draft="(draft, discard) => composer?.resolveDraft(draft, discard)" @page="refreshMessages" @send="sendPendingNow" @close="closeQueue" />
       <button v-if="canAskForPullRequest" type="button" class="bar-btn primary wide-bar" data-ask-pull-request :disabled="askingForPullRequest"
         title="Sends the agent a message; it opens the pull request with your git access" @click="askForPullRequest">Ask for a pull request</button>
       <ProviderSwitch v-if="capabilities.canManage && !sharedToken" ref="providerSwitch" :trigger="false" :session="session"

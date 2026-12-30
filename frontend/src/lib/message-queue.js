@@ -1,25 +1,35 @@
 import { computed, ref, watch } from 'vue'
-import { sending, sendErrors, workspaceQueues } from './session-drafts.js'
+import { heldQueues, sending, sendErrors, workspaceQueues } from './session-drafts.js'
 import { api } from '../api.js'
 import { FLEET_WAITING, fleetLabel, pendingFleetMessages } from './pending-messages.js'
 
 // The conversation, panel and queue share a single poll and one in-flight action per row.
 // Dismissing a reminder is local. It cannot remove a message from the agent's real inbox.
-function composerItems(id, sent, canCompose) {
+function composerItems(id, sent, canCompose, draft) {
   const flight = sending.get(id)
   const waiting = workspaceQueues.get(id) || []
   const local = waiting.map(item => ({
     key: 'local-' + item.id, kind: flight?.item === item ? 'sending' : 'queued',
-    label: 'You', text: item.text || 'Attachment only', attachments: item.attachments?.length
+    held: heldQueues.has(id), at: item.at, label: 'You', text: item.text || 'Attachment only', attachments: item.attachments?.length
   }))
   if (flight && !flight.item) local.unshift({
-    key: 'direct', kind: 'sending', label: 'You', text: flight.text || 'Attachment only', attachments: flight.keys?.length
+    key: 'direct', at: flight.at, kind: 'sending', label: 'You', text: flight.text || 'Attachment only', attachments: flight.keys?.length
+  })
+  if (draft && !flight) local.unshift({
+    key: 'restored', kind: 'failed', label: 'You · Current draft', draft,
+    text: draft.text || (draft.attachments ? 'Attachment only' : 'Empty draft'),
+    attachments: draft.attachments, retry: canCompose && draft.ready && draft.hasContent
   })
   return sent.map(entry => ({ key: entry.id, kind: 'sent', label: 'You', state: 'sent, waiting for the agent to take it',
     text: entry.text || 'Attachment only', attachments: entry.fileIds?.length, at: entry.at, interruptSend: canCompose })).concat(local)
 }
 
-export function useMessageQueue({ session, manages, sent, canCompose, interrupt }) {
+function order(item) {
+  if (item.kind === 'failed' || item.kind === 'sending') return -Infinity
+  return item.at ? Date.parse(item.at) : Infinity
+}
+
+export function useMessageQueue({ session, manages, sent, canCompose, composer, interrupt }) {
   const messages = ref([])
   const dismissed = ref(new Set())
   const busy = ref({})
@@ -68,11 +78,11 @@ export function useMessageQueue({ session, manages, sent, canCompose, interrupt 
   const queue = computed(() => {
     const push = manages.value && session().phase === 'Running'
     return [
-      ...composerItems(session().id, sent.value, canCompose.value && session().phase === 'Running'),
+      ...composerItems(session().id, sent.value, canCompose.value && session().phase === 'Running', composer.value?.failedDraft),
       ...messages.value.map(m => ({ key: 'fleet-' + m.id, kind: 'fleet', label: fleetLabel(m), state: FLEET_WAITING,
         text: m.body, at: m.createdAt, sendNow: push, interruptSend: push }))
     ].map(entry => ({ ...entry, dismissible: true, busy: busy.value[entry.key], note: notes.value[entry.key] }))
-      .sort((a, b) => (a.at ? Date.parse(a.at) : Infinity) - (b.at ? Date.parse(b.at) : Infinity))
+      .sort((a, b) => order(a) - order(b))
   })
   const pendingItems = computed(() => queue.value.filter(row => (row.kind === 'sent' || row.kind === 'fleet') && !dismissed.value.has(row.key)))
   const visibleMessages = computed(() => messages.value.filter(m => !dismissed.value.has('fleet-' + m.id)))
@@ -115,5 +125,5 @@ export function useMessageQueue({ session, manages, sent, canCompose, interrupt 
     open.value = false
     if (offset.value) refreshMessages(0)
   }
-  return { open, queue, count, closeQueue, offset, total, pageSize, pendingItems, visibleMessages, refreshMessages, sendPendingNow, dismissPending, dismissMessage, error: computed(() => error.value || sendErrors.get(session().id)), loaded }
+  return { open, queue, count, closeQueue, offset, total, pageSize, pendingItems, visibleMessages, refreshMessages, sendPendingNow, dismissPending, dismissMessage, error: computed(() => error.value || (!composer.value?.failedDraft && !sending.has(session().id) ? sendErrors.get(session().id) : '')), loaded }
 }

@@ -1,15 +1,16 @@
 <script setup>
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { fullMessageTime, shortMessageTime } from '../../lib/message-time.js'
 import { trapKeydown } from '../../lib/focus-trap.js'
 import PendingActions from './PendingActions.vue'
 
 const props = defineProps({ items: Array, count: Number, offset: Number, total: Number, pageSize: Number, phase: String, working: Boolean, loading: Boolean, error: String, owner: Boolean })
-const emit = defineEmits(['close', 'send', 'page'])
+const emit = defineEmits(['close', 'send', 'page', 'resolve-draft'])
 const dialog = ref(null)
 const closeButton = ref(null)
 const expanded = ref(new Set())
 const delivered = ref('')
+const confirming = shallowRef(null)
 onMounted(() => dialog.value.showModal())
 function close() {
   dialog.value.close()
@@ -18,6 +19,8 @@ function close() {
 function long(text) { return text.length > 120 || text.split('\n').length > 3 }
 function reason(item) {
   if (item.kind === 'sending') return 'Sending…'
+  if (item.kind === 'failed') return item.draft.reason
+  if (item.held) return 'Waits because the message before it was not sent'
   if (props.phase === 'Pending') return 'Waits until the session has started'
   if (props.phase !== 'Running') return props.phase === 'Paused' ? 'Waits until the session is resumed' : 'Waits until the session has started'
   if (item.kind === 'queued') return 'Waiting for a connection'
@@ -62,6 +65,18 @@ watch([() => props.items, () => props.offset], async ([items, offset], [before, 
           :aria-expanded="expanded.has(item.key)" @click="expanded.has(item.key) ? expanded.delete(item.key) : expanded.add(item.key)">
           {{ expanded.has(item.key) ? 'Show less' : 'Show more' }}
         </button>
+        <div v-if="item.draft" class="recovery">
+          <template v-if="confirming === item.draft">
+            <p>Discard the entire current draft, including edits and attachments, and continue the queue?</p>
+            <button type="button" @click="confirming = null">Cancel</button>
+            <button type="button" @click="emit('resolve-draft', item.draft, true)">Discard draft</button>
+          </template>
+          <template v-else>
+            <p>Check whether it arrived before sending the current draft again.</p>
+            <button type="button" :disabled="!item.retry" @click="emit('resolve-draft', item.draft, false)">Send again</button>
+            <button type="button" :disabled="!item.draft.ready" @click="confirming = item.draft">Discard</button>
+          </template>
+        </div>
         <PendingActions :entry="item" @send="emit('send', item.key, $event)" />
       </li>
     </ol>
@@ -82,7 +97,10 @@ h3, p, ol { margin: 0; }
 p, time { color: var(--muted); font-size: 13px; }
 p:empty { display: none; }
 time { flex-shrink: 0; }
-ol { list-style: none; padding: 0; overflow-y: auto; overscroll-behavior: contain; }
+.recovery { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.recovery p { width: 100%; }
+dialog > :not(ol) { flex-shrink: 0; }
+ol { min-height: 0; list-style: none; padding: 0; overflow-y: auto; overscroll-behavior: contain; }
 li { padding: 12px; background: var(--panel-2); overflow-wrap: anywhere; }
 li + li { margin-top: 12px; }
 .body { margin-top: 8px; white-space: pre-wrap; }

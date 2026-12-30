@@ -4,7 +4,7 @@ import { defineComponent, onMounted } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { SessionWorkspaceStub } from './session-workspace-stub.js'
 import TerminalView from '../TerminalView.vue'
-import { beginSend, endSend, workspaceQueues, sendErrors, sending, workspaceDrafts, workspaceSent } from '../../lib/session-drafts.js'
+import { draftAttachments, failSend, heldQueues, setQueue, beginSend, endSend, workspaceQueues, sendErrors, sending, workspaceDrafts, workspaceSent } from '../../lib/session-drafts.js'
 
 // #153: sent and fleet messages the agent has not taken yet are shown below the conversation.
 const mocks = vi.hoisted(() => ({
@@ -43,6 +43,8 @@ async function send(wrapper, text) {
   await flushPromises()
 }
 beforeEach(() => {
+  heldQueues.clear()
+  draftAttachments.clear()
   workspaceQueues.clear()
   workspaceDrafts.clear()
   sending.clear()
@@ -191,9 +193,9 @@ describe('message queue dialog', () => {
 
   it('shows the in-flight queue entry once and leaves both sessions untouched', async () => {
     const item = { id: 1, text: 'Upload', attachments: [{}, {}] }
-    workspaceQueues.set('s2', [{ id: 1, text: 'Other session' }])
+    setQueue('s2', [{ id: 1, text: 'Other session' }])
     const flight = beginSend('s1', { item })
-    workspaceQueues.set('s1', [item, { id: 2, text: 'Later' }])
+    setQueue('s1', [item, { id: 2, text: 'Later' }])
     const dialog = await open(view())
     expect(dialog.text()).toContain('Message queue (2)')
     expect(dialog.text()).not.toContain('Other session')
@@ -201,7 +203,10 @@ describe('message queue dialog', () => {
     expect(row.text()).toContain('Sending… · 2 attachments')
     expect(row.find('button').exists()).toBe(false)
     expect(workspaceQueues.get('s1')[0]).toBe(item)
-    endSend('s1', flight, 'Disconnected')
+    endSend('s1', flight)
+    setQueue('s1', workspaceQueues.get('s1').slice(1))
+    workspaceDrafts.set('s1', item.text)
+    failSend('s1', 'Disconnected')
     await flushPromises()
     expect(dialog.text()).toContain('Disconnected')
     expect(dialog.text()).not.toContain('was delivered')
@@ -217,6 +222,38 @@ describe('message queue dialog', () => {
     await flushPromises()
     expect(dialog.text()).toContain('Upload failed')
     expect(dialog.text()).not.toContain('was delivered')
+  })
+
+  it('retries the restored draft through the composer before releasing later messages', async () => {
+    workspaceDrafts.set('s1', 'First')
+    setQueue('s1', [{ id: 2, text: 'Second' }])
+    failSend('s1', 'Connection lost')
+    const dialog = await open(view())
+    expect(dialog.text()).toContain('Connection lost')
+    expect(dialog.text()).toContain('Waits because the message before it was not sent')
+    expect(mocks.send).not.toHaveBeenCalled()
+    await dialog.get('.recovery button').trigger('click')
+    await flushPromises()
+    expect(mocks.send.mock.calls.map(args => args[0])).toEqual(['First', 'Second'])
+    expect(heldQueues.has('s1')).toBe(false)
+  })
+
+  it('confirms discard again if the draft changes and only sends the remaining queue', async () => {
+    workspaceDrafts.set('s1', 'Original')
+    setQueue('s1', [{ id: 2, text: 'Second' }])
+    failSend('s1', 'Connection lost')
+    const dialog = await open(view())
+    const discard = () => dialog.findAll('.recovery button')[1].trigger('click')
+    await discard()
+    workspaceDrafts.set('s1', 'Edited')
+    await flushPromises()
+    await discard()
+    expect(workspaceDrafts.get('s1')).toBe('Edited')
+    expect(dialog.text()).toContain('Discard draft')
+    await discard()
+    await flushPromises()
+    expect(workspaceDrafts.has('s1')).toBe(false)
+    expect(mocks.send.mock.calls.map(args => args[0])).toEqual(['Second'])
   })
 
   it('counts hidden reminders, filters delivered messages and reports a concurrent delivery', async () => {

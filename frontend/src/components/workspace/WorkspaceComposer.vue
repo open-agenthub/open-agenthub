@@ -167,7 +167,7 @@ async function submit() {
     if (!props.queueable) return
     // Ids only key the list; they are unique within the session's queue, which outlives a mount.
     const id = Math.max(0, ...queued.value.map(item => item.id)) + 1
-    const item = { id, text: text.value, ...(files.length ? { attachments: files } : {}) }
+    const item = { id, at: new Date().toISOString(), text: text.value, ...(files.length ? { attachments: files } : {}) }
     // The message a held queue waits for keeps its place before the others.
     setQueue(props.sessionId, held.value ? [item, ...queued.value] : [...queued.value, item])
     releaseQueue(props.sessionId)
@@ -177,7 +177,7 @@ async function submit() {
     return
   }
   const id = props.sessionId, value = text.value, current = generation
-  const sent = beginSend(id, { owner, text: value, keys: readyAttachments.value.map(item => item.key) })
+  const sent = beginSend(id, { owner, at: new Date().toISOString(), text: value, keys: readyAttachments.value.map(item => item.key) })
   try {
     await handOver(value, files, current)
   } catch (e) {
@@ -312,7 +312,26 @@ function quote(value) {
   input.value?.focus()
 }
 function clearError() { error.value = '' }
-defineExpose({ quote, clearError })
+// A restored message can share the draft with later edits. Only act on the preview
+// the person reviewed, even if an upload finishes while the dialog is open.
+const failedDraft = computed(() => {
+  const reason = held.value?.error || error.value
+  if (!reason || pending.value || (!held.value && !hasContent.value)) return null
+  return {
+    reason, text: text.value, attachments: attachmentItems.value.length,
+    ready: !dictating.value && attachmentsSettled.value, hasContent: hasContent.value
+  }
+})
+function resolveDraft(preview, discard) {
+  if (!preview?.ready || preview !== failedDraft.value) return
+  if (!discard) return submit()
+  text.value = ''
+  attachments.clearReady()
+  releaseQueue(props.sessionId)
+  clearError()
+  void flush()
+}
+defineExpose({ quote, clearError, failedDraft, resolveDraft })
 onBeforeUnmount(() => { generation += 1; leaveAttachments() })
 </script>
 <template>
