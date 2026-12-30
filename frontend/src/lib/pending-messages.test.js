@@ -102,6 +102,6 @@ describe('fleet messages', () => {
     expect(pendingFleetMessages(messages).map(m => m.id)).toEqual(['1', '3'])
     expect(FLEET_WAITING).toBe('not yet received by the agent')
     expect(fleetLabel({ from: 'abc', fromTitle: null })).toBe('Message from agent “abc”')
-    expect(fleetLabel({ from: null })).toBe('Message from outside the fleet')
+    expect(fleetLabel({ from: null })).toBe('Message from outside this project')
   })
 })

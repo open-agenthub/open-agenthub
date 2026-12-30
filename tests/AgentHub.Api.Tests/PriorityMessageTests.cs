@@ -443,6 +443,42 @@ public class PriorityMessageTests
         Assert.Null(legacy.DeliveredVia);
     }
 
+    [PostgreSqlFact]
+    public async Task PushAndSecondTabAndNextTurnOnlyHandOverOneCopy()
+    {
+        await using var db = await PostgresMessageDatabase.CreateAsync();
+        var message = Message("race");
+        await db.Messages.AddAsync(message);
+        var target = Info("coder", "Running", "127.0.0.1");
+        var pod = new FakePod(HttpStatusCode.OK, """{"delivered":"pty"}""") { Hold = true };
+        var first = new DeliveryWorld(pod, db.Messages).Delivery.TryInjectAsync(target, message, null, default);
+        await pod.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var second = new DeliveryWorld(pod, db.Messages).Delivery.TryInjectAsync(target, message, null, default);
+        var take = await db.Messages.TakeUndeliveredAsync("coder", 10, MessageDeliveryVia.NextTurn);
+        pod.Release.TrySetResult();
+        await Task.WhenAll(first, second);
+        Assert.Empty(take);
+        Assert.Equal(1, pod.Calls);
+        await new DeliveryWorld(pod, db.Messages).Delivery.TryInjectAsync(target, message, null, default);
+        Assert.Equal(1, pod.Calls);
+        Assert.Equal(MessageDeliveryVia.Injected, Assert.Single(await db.Messages.ListRecentAsync("coder", 1)).DeliveredVia);
+    }
+
+    [PostgreSqlFact]
+    public async Task PushAfterTurnDeliverySkipsPodAndRefusedPushKeepsRow()
+    {
+        await using var db = await PostgresMessageDatabase.CreateAsync();
+        var message = Message("race");
+        await db.Messages.AddAsync(message);
+        var target = Info("coder", "Running", "127.0.0.1");
+        var pod = new FakePod(HttpStatusCode.ServiceUnavailable, null);
+        var delivery = new DeliveryWorld(pod, db.Messages).Delivery;
+        await delivery.TryInjectAsync(target, message, null, default);
+        Assert.Single(await db.Messages.TakeUndeliveredAsync("coder", 10, MessageDeliveryVia.NextTurn));
+        await delivery.TryInjectAsync(target, message, null, default);
+        Assert.Equal(1, pod.Calls);
+    }
+
     // ------------------------------------------------------------------ fixtures
 
     private static SessionInfo Info(string id, string phase, string? podIp) => new()
@@ -459,11 +495,18 @@ public class PriorityMessageTests
     /// <summary>One canned answer from a session pod; a null status means the pod is unreachable.</summary>
     private sealed class FakePod(HttpStatusCode? status, string? body) : HttpMessageHandler
     {
+        public bool Hold { get; init; }
+        public int Calls;
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public HttpRequestMessage? Request { get; private set; }
         public string? Body { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            Interlocked.Increment(ref Calls);
+            Entered.TrySetResult();
+            if (Hold) await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
             Request = request;
             Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
             if (status is null) throw new HttpRequestException("connection refused");
@@ -473,7 +516,7 @@ public class PriorityMessageTests
 
     private sealed class DeliveryWorld
     {
-        public DeliveryWorld(FakePod pod)
+        public DeliveryWorld(FakePod pod, ISessionMessageStore? messages = null)
         {
             var config = new ConfigurationBuilder().Build();
             var store = new OneSessionStore(new SessionRecord
@@ -481,7 +524,7 @@ public class PriorityMessageTests
                 Id = "coder", Owner = Owner, Title = "Coder", Mode = SessionMode.Interactive,
                 AgentSessionId = "a", CallbackToken = "token-coder"
             });
-            Delivery = new SessionMessageDelivery(TestPods.Live(new HttpClient(pod)), store, Messages, config,
+            Delivery = new SessionMessageDelivery(TestPods.Live(new HttpClient(pod)), store, messages ?? Messages, config,
                 NullLogger<SessionMessageDelivery>.Instance);
         }
 
