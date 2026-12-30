@@ -270,7 +270,10 @@ dialog that draws a hook's text above the content (a file edit) gets none, and o
 with a sentence our own hook uses. Codex frames nothing and indents the command like its question, but
 keeps the question on top, so the first one starts the dialog; a second one, or its "[… N lines]" row,
 means the card says to read the request in the terminal. The terminal's rows are shown without leaving
-any out but the CLI's rules, so a hook's text stands there as well as below. Where one of these marks is
+any out but the CLI's rules, so a hook's text stands there as well as below. One row that the terminal
+wrapped itself is enough for the note that there may be more: the CLIs break lines themselves, and xterm
+can lose that mark. Look at this again when a CLI is updated, with the screens of
+`tests/PermissionPromptProof`. Where one of these marks is
 missing, everything on the screen is shown, with the note that there may be more and without a reason.
 Rejected: removing the hook's rows from the excerpt by their wording, and taking any row of dashes for a
 rule. Both leave out part of a command that contains such rows.
@@ -279,7 +282,7 @@ Characters that are not seen or change the reading order are written out (`<U+20
 does in its dialog, and the box shows letters in the order in which they are run.
 
 The command is shown only when it is provably the one on the screen: all of it between the dashed
-rules, each line on a row of its own and equal to it, and no row so long that the CLI may have broken it there. A subagent can ask while the main thread waits at its own
+rules, each line on a row of its own and equal to it, below the tool and the description of the same call, and no row so long that the CLI may have broken it there. A subagent can ask while the main thread waits at its own
 dialog, and a card with the other one's command would have the person allow what they never read.
 Otherwise (a command longer or wider than the terminal, a tab in it, a file edit, a fetch, a pod on an older
 image, a masked secret) the card shows the dialog's own lines, labelled as the terminal's. If the

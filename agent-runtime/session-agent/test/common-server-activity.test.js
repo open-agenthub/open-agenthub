@@ -375,6 +375,10 @@ test('a call is relayed with every value, or without the word that it is complet
     assert.ok(JSON.stringify(approval).length < 25_000);
   }
   assert.equal(normalizeApproval({ tool: 'T', detail: 'ls', complete: true, more: [{ name: 'a' }] }).complete, undefined);
+  assert.deepEqual(approvalOf({ tool_name: 'T', tool_input: { command: 'ls', '': 'x', b: '' } }),
+    { tool: 'T', description: '', detail: 'ls', more: [{ name: '', value: 'x' }, { name: 'b', value: '' }], complete: true });
+  // No object: its content is not shown, and nothing says otherwise.
+  for (const tool_input of ['ls', 1, null, undefined]) assert.equal(approvalOf({ tool_name: 'T', tool_input }).complete, undefined);
   // What a pod from an older image sends.
   assert.equal(normalizeApproval({ tool: 'T', detail: 'https://example.com' }).complete, undefined);
 });

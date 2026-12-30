@@ -40,9 +40,11 @@ function questionsOf(list) {
 function approvalOf(value) {
   const text = entry => typeof entry === 'string' ? entry : ''
   if (!value || !text(value.tool).trim()) return null
-  const more = (Array.isArray(value.more) ? value.more : []).filter(entry => text(entry?.name) && typeof entry.value === 'string')
+  const given = Array.isArray(value.more) ? value.more : []
+  // A value without a name is still a value of the call; one that is no text is left out, and then it is not all.
+  const more = given.filter(entry => typeof entry?.name === 'string' && typeof entry.value === 'string')
   return { ...(text(value.id) ? { id: value.id } : {}), tool: value.tool, description: text(value.description), detail: text(value.detail),
-    ...(more.length ? { more: more.map(({ name, value }) => ({ name, value })) } : {}), ...(value.complete === true && value.truncated !== true ? { complete: true } : {}),
+    ...(more.length ? { more: more.map(({ name, value }) => ({ name, value })) } : {}), ...(value.complete === true && value.truncated !== true && more.length === given.length ? { complete: true } : {}),
     ...(value.truncated === true ? { truncated: true } : {}) }
 }
 

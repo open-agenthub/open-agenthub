@@ -67,6 +67,11 @@ describe('the approval card of a CLI permission dialog (#835)', () => {
     expect(long.find('[data-approval-partial]').exists()).toBe(false)
   })
 
+  it('labels a value without a name', () => {
+    const wrapper = mount(ApprovalDetails, { props: { approval: { tool: 'T', detail: 'x', complete: true, more: [{ name: '', value: 'y' }] } } })
+    expect(wrapper.get('[data-approval-value]').text()).toBe('(no name)y')
+  })
+
   it('writes out characters that are not seen', () => {
     const wrapper = mount(ApprovalDetails, { props: { approval: { tool: 'Bash', description: 'a\u200b', detail: 'ls a\u202eb', complete: true, more: [{ name: 'n\u2066', value: 'v\u00a0' }] } } })
     expect(wrapper.text()).not.toMatch(/[\u200b\u202e\u2066\u00a0]/)
@@ -82,8 +87,11 @@ describe('the approval card of a CLI permission dialog (#835)', () => {
   it('takes only text from the activity frame', () => {
     const frame = extra => parseActivityFrame(JSON.stringify({ type: 'agenthub', subtype: 'activity', state: 'waiting', source: 'hooks', reason: 'approval', ...extra }))
     expect(frame({ approval: { tool: 'Bash', description: 1, detail: 'ls', more: true } }).approval).toEqual({ tool: 'Bash', description: '', detail: 'ls' })
-    expect(frame({ approval: { tool: 'T', detail: '', complete: true, more: [{ name: 'a', value: 'b', c: 1 }, { name: 'x', value: 1 }, null] } }).approval)
-      .toEqual({ tool: 'T', description: '', detail: '', more: [{ name: 'a', value: 'b' }], complete: true })
+    expect(frame({ approval: { tool: 'T', detail: '', complete: true, more: [{ name: 'a', value: 'b', c: 1 }, { name: '', value: 'c' }] } }).approval)
+      .toEqual({ tool: 'T', description: '', detail: '', more: [{ name: 'a', value: 'b' }, { name: '', value: 'c' }], complete: true })
+    // Something is left out here, so it is not all of the call.
+    for (const entry of [{ name: 'x', value: 1 }, { value: 'x' }, null])
+      expect(frame({ approval: { tool: 'T', detail: '', complete: true, more: [{ name: 'a', value: 'b' }, entry] } }).approval).toEqual({ tool: 'T', description: '', detail: '', more: [{ name: 'a', value: 'b' }] })
     expect(frame({ approval: { tool: 'T', complete: true, truncated: true } }).approval).not.toHaveProperty('complete')
     expect(frame({ approval: { detail: 'ls' } })).not.toHaveProperty('approval')
     expect(frame({ reason: 'answer', approval: { tool: 'Bash' } })).not.toHaveProperty('approval')

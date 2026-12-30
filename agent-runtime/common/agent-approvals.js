@@ -27,13 +27,16 @@ function text(value, max) {
 function approvalOf(payload) {
   const tool = text(payload?.tool_name, MAX_TOOL).trim();
   if (!tool) return null;
-  const input = payload.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : {};
+  const known = payload.tool_input !== null && typeof payload.tool_input === 'object';
+  const input = known ? payload.tool_input : {};
   const field = DETAIL_FIELDS.find(name => typeof input[name] === 'string' && input[name].trim());
   const described = typeof input.description === 'string' && input.description.length <= MAX_DESCRIPTION;
   const more = Object.entries(input).filter(([name]) => name !== field && !(described && name === 'description'))
     // A string as it is, so that session secrets with line breaks are still recognised and masked.
     .map(([name, value]) => ({ name, value: typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '' }));
-  return normalizeApproval({ tool, description: input.description, detail: field ? input[field] : '', more, complete: payload.tool_name.length <= MAX_TOOL });
+  return normalizeApproval({ tool, description: input.description, detail: field ? input[field] : '', more,
+    // An input of another shape is not shown at all, so nothing may say that this is all of it.
+    complete: known && payload.tool_name.length <= MAX_TOOL });
 }
 
 /** The same bounds for what arrives at the session agent, which cannot trust the sender. */
@@ -52,7 +55,7 @@ function normalizeApproval(value) {
     const name = text(entry.name, Math.min(room, MAX_TOOL)), content = text(entry.value, room - name.length);
     if (name !== entry.name || content !== entry.value) truncated = true;
     room -= name.length + content.length;
-    if (name || content) more.push({ name, value: content });
+    more.push({ name, value: content });
   }
   return { ...(id ? { id } : {}), tool, description: text(value.description, MAX_DESCRIPTION), detail, ...(more.length ? { more } : {}),
     ...(truncated ? { truncated: true } : value.complete === true ? { complete: true } : {}) };

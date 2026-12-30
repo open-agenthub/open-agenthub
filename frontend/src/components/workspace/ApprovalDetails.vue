@@ -30,8 +30,8 @@ const reason = computed(() => {
       data-approval-command>{{ visibleText(approval.detail || approval.excerpt) }}</pre>
     <!-- Each value in a box of its own: in one text, the command could imitate the values after it. -->
     <div v-for="(entry, index) in more" :key="index" class="value" data-approval-value>
-      <p class="note">{{ visibleText(entry.name) }}</p>
-      <pre tabindex="0" role="group" :aria-label="visibleText(entry.name)">{{ visibleText(entry.value) }}</pre>
+      <p class="note">{{ visibleText(entry.name) || '(no name)' }}</p>
+      <pre tabindex="0" role="group" :aria-label="visibleText(entry.name) || '(no name)'">{{ visibleText(entry.value) }}</pre>
     </div>
     <p v-if="approval.truncated" class="check">Shortened. The whole request is longer than this.</p>
     <p v-if="reason" class="reason" data-approval-reason>{{ visibleText(reason) }}</p>

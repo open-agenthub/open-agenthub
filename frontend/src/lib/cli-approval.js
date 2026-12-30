@@ -92,6 +92,9 @@ export function withDialog(menu, lines, screen = {}) {
   // Codex's question stands above the command, whose last lines the menu detector took for the title.
   if (!ASKS.test(menu.title || '') && !(codex && /^Yes\b/.test(menu.options[0].label))) return menu
   const { width, solid, dashed } = ownRules(rows, screen)
+  // The CLIs break their lines themselves. A row the terminal broke means that they draw for another
+  // width, and xterm forgets the mark once a line feed moves onto such a row: then nothing is certain.
+  const torn = Boolean(screen.wrapped?.some(Boolean))
   let title = menu.title, start = 0, end = at, cut = true, below = false
   if (codex) {
     const found = codexStart(rows, at)
@@ -116,7 +119,7 @@ export function withDialog(menu, lines, screen = {}) {
   while (end > start && !rows[end - 1]) end -= 1
   if (start >= end) return menu
   const hidden = rows.slice(at).map(line => Number(HIDDEN.exec(line)?.[1] || 0)).find(Boolean) || 0
-  return { ...menu, title, dialog: { lines: rows.slice(start, end), width, hidden, cut: cut || below || hidden > 0, ...(below ? { below } : {}),
+  return { ...menu, title, dialog: { lines: rows.slice(start, end), width, hidden, cut: cut || below || torn || hidden > 0, ...(below ? { below } : {}),
     ...(codex ? { codex } : {}), rules: dashed.filter(index => index >= start && index < end).map(index => index - start) } }
 }
 
@@ -129,7 +132,8 @@ function commandBlock({ lines, rules }) {
   const from = rules.length > 1 ? rules.at(-2) + 1 : 0
   const rows = lines.slice(from, last)
   const barred = rows.length > 1 && rows.every(row => /^ [│┃](?: |$)/.test(row))
-  return { rows: rows.map(row => barred ? row.slice(3) : row.replace(/^ /, '')), whole: rules.length > 1, from, last }
+  const above = rules.length > 1 ? lines.slice(rules.length > 2 ? rules.at(-3) + 1 : 0, rules.at(-2)) : []
+  return { rows: rows.map(row => barred ? row.slice(3) : row.replace(/^ /, '')), above, whole: rules.length > 1, from, last }
 }
 
 // Whether the CLI may have broken a line between these rows for want of room: then the screen does not
@@ -146,14 +150,16 @@ function mayWrap(rows, width) {
 // ends inside a line is no proof: the CLI wraps long lines without a mark, and a line break in that
 // place is another command. Nor is a shared end, or that nobody else was reported to be asking: a
 // report can be late or lost.
-function onScreen({ detail }, dialog) {
+// The rows above it have to be the tool and the description of the same call: "Bash command
+// (unsandboxed)" says something the card would not.
+function onScreen({ tool, description, detail }, dialog) {
   if (!detail.trim()) return false
   const text = detail.replace(/\n+$/, '')
   const block = commandBlock(dialog)
-  if (block) return block.whole && !dialog.cut && block.rows.join('\n') === text && !mayWrap(block.rows, dialog.width)
-  // Codex: one row "  $ command", and nothing after it.
-  const at = dialog.lines.findIndex(line => /^\s*\$ /.test(line))
-  return !dialog.cut && at >= 0 && at === dialog.lines.length - 1 && dialog.lines[at].replace(/^\s*\$ /, '') === text
+  if (block) return block.whole && !dialog.cut && squash(block.above.map(inner).join('')) === squash(`${tool} command${description || ''}`) && block.rows.join('\n') === text && !mayWrap(block.rows, dialog.width)
+  // Codex: one row "  $ command" and nothing else. The environment or reason it may draw above says more
+  // than the call does, so those rows are shown as they are.
+  return !dialog.cut && dialog.lines.length === 1 && /^\s*\$ /.test(dialog.lines[0]) && dialog.lines[0].replace(/^\s*\$ /, '') === text
 }
 
 // Why the person is asked. Read only below the CLI's own lower rule, where nothing of the command can

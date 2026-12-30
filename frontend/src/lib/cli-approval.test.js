@@ -93,15 +93,15 @@ describe('permission dialogs (#835)', () => {
   it('tells commands apart by the spaces on the screen', () => {
     const detail = 'node -e "console.log(1)"   --flag="a  b"\n\n\techo tab ünïcode 日本語 │ x'
     for (const other of [detail.replace('a  b', 'a b'), detail.replace('a  b', 'a   b'), detail.replace('   --', ' --'), detail.replace('\n\n', '\n')])
-      expect(read('odd', { tool: 'Bash', description: '', detail: other, sole: true }).approval.detail, other).toBeUndefined()
+      expect(read('odd', { tool: 'Bash', description: 'Odd characters', detail: other, sole: true }).approval.detail, other).toBeUndefined()
     expect(read('agenthub80', { ...call, detail: call.detail.replace('sed -n ', 'sed -n  '), sole: true }).approval.detail).toBeUndefined()
   })
 
   it('compares through wide characters and bars, and proves nothing by a tab', () => {
     const detail = 'node -e "console.log(1)"   --flag="a  b"\n\n        echo tab ünïcode 日本語 │ x'
-    expect(read('odd', { tool: 'Bash', description: '', detail }).approval.detail).toBe(detail)
-    expect(read('odd', { tool: 'Bash', description: '', detail: detail.replace('        ', '\t') }).approval.detail).toBeUndefined()
-    expect(read('odd', { tool: 'Bash', description: '', detail: detail + '  ' }).approval.detail).toBeUndefined()
+    expect(read('odd', { tool: 'Bash', description: 'Odd characters', detail }).approval.detail).toBe(detail)
+    expect(read('odd', { tool: 'Bash', description: 'Odd characters', detail: detail.replace('        ', '\t') }).approval.detail).toBeUndefined()
+    expect(read('odd', { tool: 'Bash', description: 'Odd characters', detail: detail + '  ' }).approval.detail).toBeUndefined()
   })
 
   it('shows file and fetch dialogs with their lines', () => {
@@ -210,6 +210,29 @@ describe('commands that contain what a dialog looks like', () => {
     expect(withDialog(detectMenu(scrolled), scrolled).text).toContain('word word')
   })
 
+  it('says that there may be more where the terminal wrapped any row', () => {
+    const call = { tool: 'Bash', description: 'Print words', detail: '│ ls -la' }
+    const wrapped = content.bar.map((_, index) => index === content.bar.length - 1)
+    const { approval } = show(content.bar, call, { cols: 120, wrapped })
+    expect(approval).toMatchObject({ cut: true, excerpt: expect.stringContaining('│ ls -la') })
+    expect(show(content.bar, call, { cols: 120, wrapped: wrapped.map(() => false) }).approval.detail).toBe('│ ls -la')
+    expect(show(content.codexChoices, undefined, { cols: 100, wrapped: content.codexChoices.map((_, index) => index === 0) }).approval.cut).toBe(true)
+  })
+
+  it('shows what the dialog says above the command, unless the call says it too', () => {
+    const rows = screens.agenthub.map(row => row.replace(/^ Bash command$/, ' Bash command (unsandboxed)'))
+    const { approval } = show(rows, { ...call, complete: true })
+    expect(approval.detail).toBeUndefined()
+    expect(approval.excerpt).toMatch(/^Bash command \(unsandboxed\)\n/)
+    expect(read('agenthub', { ...call, description: 'Something else' }).approval.detail).toBeUndefined()
+    expect(read('agenthub', { ...call, tool: 'Other' }).approval.detail).toBeUndefined()
+  })
+
+  it("keeps Codex's environment and reason on the card", () => {
+    const rows = ['  Would you like to run the following command?', '', '  Environment: local', '', '  Reason: Print words', '', '  $ ls', '', '› 1. Yes, proceed (y)', '  2. No (esc)']
+    expect(show(rows, { tool: 'Bash', description: '', detail: 'ls', complete: true }).approval).toMatchObject({ cut: false, excerpt: expect.stringMatching(/Environment: local[\s\S]*Reason: Print words[\s\S]*\$ ls$/) })
+  })
+
   it('keeps a bar that belongs to the command', () => {
     const call = { tool: 'Bash', description: 'Print words', detail: '│ ls -la' }
     expect(show(content.bar, call).approval.detail).toBe('│ ls -la')
@@ -219,9 +242,9 @@ describe('commands that contain what a dialog looks like', () => {
   it('does not prove a line break where the CLI may have broken the line', () => {
     const rows = detail => ['─'.repeat(40), ' Bash command', ' Run', '╌'.repeat(40), ...detail.split('\n').map(line => ` │ ${line}`), '╌'.repeat(40), '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', '', ' esc to cancel']
     const long = 'echo ' + 'x'.repeat(28) + '\n && y'
-    expect(show(rows(long), { tool: 'Bash', description: '', detail: long }).approval.detail).toBeUndefined()
+    expect(show(rows(long), { tool: 'Bash', description: 'Run', detail: long }).approval.detail).toBeUndefined()
     const short = 'echo x\necho y'
-    expect(show(rows(short), { tool: 'Bash', description: '', detail: short }).approval.detail).toBe(short)
+    expect(show(rows(short), { tool: 'Bash', description: 'Run', detail: short }).approval.detail).toBe(short)
   })
 
   it('starts a Codex dialog at its first question, whatever the command repeats', () => {
