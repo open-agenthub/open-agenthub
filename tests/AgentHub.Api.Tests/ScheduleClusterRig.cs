@@ -56,6 +56,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public readonly List<string> Deleted = [];
     private JsonObject _cron = null!;
     private bool _cronDeleted;
+    /// <summary>Pods and CronJobs the service asked for.</summary>
+    public readonly System.Collections.Concurrent.ConcurrentQueue<string> Started = new();
     private int _version = 1;
     // Apart from the CronJob's, and well above the version SeedCopies gives.
     private int _secretVersion = 1000;
@@ -152,9 +154,16 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         app.MapPost("/api/v1/namespaces/{ns}/pods", async (HttpRequest request) =>
         {
             using var reader = new StreamReader(request.Body);
+            Started.Enqueue("pod");
             return Results.Text(await reader.ReadToEndAsync(), "application/json", statusCode: EchoRefusedWrites ? 422 : 201);
         });
         app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => LivePod && name == "session-sid" ? Results.Json(SessionPod()) : Results.NotFound());
+        app.MapPost("/apis/batch/v1/namespaces/{ns}/cronjobs", async (HttpRequest request) =>
+        {
+            using var reader = new StreamReader(request.Body);
+            Started.Enqueue("cronjob");
+            return Results.Text(await reader.ReadToEndAsync(), "application/json", statusCode: 201);
+        });
         app.MapDelete(cronPath, () => { _cronDeleted = true; return Results.Json(new V1Status { Code = 200 }); });
         app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => _secrets.TryGetValue(name, out var s) ? Results.Json(s) : Results.NotFound());
         app.MapGet("/api/v1/namespaces/{ns}/secrets", (string? labelSelector) => Results.Json(new V1SecretList { ApiVersion = "v1", Kind = "SecretList",
@@ -247,6 +256,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch
         {
             "GetAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Owner && args[1] as string == Record.Id ? Copy(Record) : null),
+            "GetByIdAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Id ? Copy(Record) : null),
             "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>(_ready && !RecordDeleted ? [Copy(Record)] : []),
             "DeleteAsync" => Task.FromResult(RecordDeleted = true),
             "TryUpdateSecretGrantsAsync" => Task.FromResult(UpdateGrants((SecretGrantColumns)args![2]!, (SecretGrantColumns)args[3]!)),
@@ -312,6 +322,13 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             Metadata = new() { Name = SessionSecretDeliveryFactory.EnvSecretName("sid"), ResourceVersion = "1",
                 Labels = new Dictionary<string, string>(labels) { ["agenthub.dev/component"] = SessionSecretDeliveryFactory.EnvComponent } },
             Data = envNames.ToDictionary(n => n, _ => Encoding.UTF8.GetBytes("seeded")) };
+    }
+
+    public string? CopyOwner(string delivery) => _secrets[CopyName(delivery)].Metadata.Labels["agenthub.dev/owner"];
+    public void SetCopyOwner(string owner)
+    {
+        foreach (var delivery in new[] { "env", "file" })
+            _secrets[CopyName(delivery)].Metadata.Labels["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(owner);
     }
 
     public void Annotate(string key, string value) =>

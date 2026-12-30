@@ -62,6 +62,9 @@ public class ApplySessionResourcesTests
         Assert.Equal("2Gi", agent.Resources.Requests["memory"].ToString());
         Assert.Contains(agent.Env, e => e.Name == "AGENTHUB_RESUME" && e.Value == "1");
         Assert.Equal("conversation", rig.Record.AgentSessionId);
+        // The start after the verified save wrote both secret copies, for the session's stored owner.
+        var owner = KubernetesSessionService.OwnerKey(rig.Record.Owner);
+        Assert.Equal([("sessionenv-session", owner), ("sessionsecrets-session", owner)], rig.CopiesWritten.Distinct().Order());
     }
 
     [Fact]
@@ -194,6 +197,7 @@ public class ApplySessionResourcesTests
         public volatile bool Deleting, OldPodGone;
         public bool StorageConfigured = true;
         public (HttpStatusCode Status, string Message)? DryRunRefusal;
+        public readonly System.Collections.Concurrent.ConcurrentQueue<(string Name, string Owner)> CopiesWritten = new();
         public readonly List<V1Pod> DryRuns = [];
         public V1Pod? CreatedPod;
         private bool _saved;
@@ -250,7 +254,11 @@ public class ApplySessionResourcesTests
             rig._app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret", Metadata = new() { Name = name, ResourceVersion = "1" },
                 Data = new Dictionary<string, byte[]> { ["openai_api_key"] = Encoding.UTF8.GetBytes("proof-key") } }));
             rig._app.MapPost("/api/v1/namespaces/{ns}/secrets", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret" }));
-            rig._app.MapPut("/api/v1/namespaces/{ns}/secrets/{name}", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret" }));
+            rig._app.MapPut("/api/v1/namespaces/{ns}/secrets/{name}", (string name, V1Secret secret) =>
+            {
+                if (name.StartsWith("session")) rig.CopiesWritten.Enqueue((name, secret.Metadata.Labels["agenthub.dev/owner"]));
+                return Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret" });
+            });
             rig._app.MapDelete("/api/v1/namespaces/{ns}/secrets/{name}", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret" }));
             await rig._app.StartAsync();
             rig.Http = new HttpClient { BaseAddress = new Uri(rig._app.Urls.Single()) };
@@ -262,6 +270,7 @@ public class ApplySessionResourcesTests
         {
             var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch {
                 "GetAsync" => Task.FromResult(args![0] as string == Record.Owner ? Record : null),
+                "GetByIdAsync" => Task.FromResult(args![0] as string == Record.Id ? Record : null),
                 "UpsertAsync" => Task.CompletedTask,
                 "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>([Record]),
                 _ => null
