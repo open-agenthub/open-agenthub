@@ -180,11 +180,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             try
             {
                 if (existing is null)
-                    await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _opts.Namespace, cancellationToken: ct);
+                    await _k8s.CreateSecretAsync(secret, _opts.Namespace, ct);
                 else
                 {
                     secret.Metadata.ResourceVersion = existing.Metadata.ResourceVersion;
-                    await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, name, _opts.Namespace, cancellationToken: ct);
+                    await _k8s.ReplaceSecretAsync(secret, _opts.Namespace, ct);
                 }
             }
             catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict
