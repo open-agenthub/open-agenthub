@@ -44,7 +44,8 @@ public sealed class UsageController : ControllerBase
 
     /// <summary>
     /// Owner totals. Optional <c>from</c>/<c>to</c> (ISO-8601) restrict to usage recorded
-    /// in the window.
+    /// in the window. Usage is stored per quarter hour (UTC), so a window is exact to 15 minutes: it
+    /// starts with the quarter hour that <c>from</c> lies in.
     /// </summary>
     [HttpGet("summary")]
     public async Task<UsageSummary> Summary([FromQuery] DateTime? from, [FromQuery] DateTime? to, CancellationToken ct)

@@ -221,6 +221,14 @@ per report would grow even when only the counters change. The lifetime row
 orders writers. Earlier releases could store several matching rows, so we add
 to just one and still sum all of them. A unique index would require rewriting
 old data during startup.
+A period contains what its local dates say. Its rows are chosen by local date, the
+same rule that puts them into a day, week or month. Comparing with local midnight
+as an instant failed where clocks go back at midnight, as in the Azores: that
+midnight comes twice, PostgreSQL takes the later one, and the hour between went to
+the day before. A UTC range one day wider on both sides keeps the index in use.
+The totals of `/api/usage/summary` with `from` or `to` are exact to 15 minutes,
+because a row holds its whole quarter hour. The window starts with the quarter
+hour that `from` lies in. A row whose first report is not after `to` counts whole.
 Weeks start Monday and split at month boundaries internally so a monthly table
 can use the same snapshot. No backfill guesses dates for legacy totals.
 The separate monthly enforcement ledger retains its existing budget calendar.

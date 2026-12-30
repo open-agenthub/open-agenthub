@@ -587,8 +587,12 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
             FROM session_usage u JOIN usage_events e USING (session_id)
             LEFT JOIN sessions s ON s.id=u.session_id AND s.owner=u.owner
             LEFT JOIN projects p ON p.id=e.project_id AND p.owner=u.owner
-            WHERE u.owner=@owner AND e.recorded_at >= (@start::timestamp AT TIME ZONE @zone)
-              AND e.recorded_at < ((@end + 1)::timestamp AT TIME ZONE @zone)
+            WHERE u.owner=@owner
+              -- The local date decides, as in the buckets above. Local midnight as an instant does not: where clocks go
+              -- back at midnight it comes twice. The days around it in UTC are for the index.
+              AND (e.recorded_at AT TIME ZONE @zone)::date BETWEEN @start AND @end
+              AND e.recorded_at >= ((@start - 1)::timestamp AT TIME ZONE 'UTC')
+              AND e.recorded_at < ((@end + 2)::timestamp AT TIME ZONE 'UTC')
             GROUP BY 1,2,3,4,5,6,7,8 ORDER BY 1,2
             """);
         cmd.Parameters.AddWithValue("owner", owner);
@@ -612,7 +616,8 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
         var source = from is null && to is null ? "session_usage" :
             "(SELECT e.*, u.owner FROM usage_events e JOIN session_usage u USING (session_id)) history";
         var where = "WHERE owner = @owner";
-        if (from is not null) where += " AND recorded_at >= @from";
+        // A row holds a whole quarter hour under the time of its first report, so its start counts.
+        if (from is not null) where += " AND recorded_at >= date_bin(interval '15 minutes', @from, timestamptz '2000-01-01 00:00:00+00')";
         if (to is not null) where += " AND recorded_at <= @to";
         var sql = $"""
             SELECT COUNT(DISTINCT session_id),
