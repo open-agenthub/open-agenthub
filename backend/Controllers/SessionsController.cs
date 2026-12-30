@@ -164,6 +164,7 @@ public sealed class SessionsController : ControllerBase
         try { return Ok(await _svc.SwitchSessionGitPatsAsync(Owner, id, body.GitPatIds, ct)); }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
+        catch (InvalidOperationException e) { return Conflict(e.Message); }
     }
 
     [HttpPost("{id}/duplicate")]

@@ -30,8 +30,8 @@ access at once, change the credential at the provider. The settings say this whe
 **A save sends only what was changed, with the version it was made from.** Sending the whole selection
 would let a window opened earlier bring back what another one has withdrawn since. An outdated selection is refused (409 `project_changed`), the dialog takes over the stored one with
 the person's own changes on top, marks the rows changed elsewhere, and saves only when asked again. Secrets and MCP
-servers have a version each: changing one part is no reason to refuse the other. An API client that sends no version
-is not checked.
+servers have a version each: changing one part is no reason to refuse the other. The web app always
+sends the version. An API client that sends none is not checked, so that clients written before it keep working.
 
 ## Child sessions
 

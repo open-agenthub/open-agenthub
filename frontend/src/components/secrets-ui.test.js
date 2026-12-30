@@ -13,7 +13,7 @@ import { emptyScopeDraft, scopeFromDraft, scopeSummary, draftFromScope } from '.
 // project selection and the token scope. Values are typed in and never come back.
 const mocks = vi.hoisted(() => ({
   api: {
-    listSecrets: vi.fn(), upsertSecret: vi.fn(), deleteSecret: vi.fn(), updateProject: vi.fn(),
+    listSecrets: vi.fn(), upsertSecret: vi.fn(), deleteSecret: vi.fn(), updateProject: vi.fn(), listProjects: vi.fn(),
     createSession: vi.fn(), updateSession: vi.fn(), getCredentialStatus: vi.fn(), getAllowedAgents: vi.fn(),
     listSessionShares: vi.fn(), mcpServers: vi.fn()
   },
@@ -342,6 +342,21 @@ describe('inline secret creation', () => {
     expect(payload.secretIds).toEqual([])
     expect(payload.secretGrants).toEqual([{ secretId: 's3', inheritToChildren: false }])
     expect(JSON.stringify(payload)).not.toContain('typed-only-here')
+  })
+
+  it('adds the new secret to the selection another window saved meanwhile', async () => {
+    mocks.api.updateProject.mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'project_changed' }))
+    mocks.api.listProjects.mockResolvedValueOnce([{ ...project, secretIds: ['s2'], secretsVersion: 'v2' }])
+    const wrapper = mount(NewSessionDialog, { props: { projects: [{ ...project, secretsVersion: 'v1' }] }, ...mountOptions })
+    await flushPromises()
+    await wrapper.get('[aria-label="Project"]').setValue('p1')
+    await fill(wrapper)
+    await wrapper.findAll('.inline-secret select')[1].setValue('true')
+    await wrapper.get('.inline-secret form').trigger('submit')
+    await flushPromises()
+    expect(mocks.api.updateProject.mock.calls.slice(-2)).toEqual([
+      ['p1', { secretIds: ['s1', 's3'], secretsVersion: 'v1' }], ['p1', { secretIds: ['s2', 's3'], secretsVersion: 'v2' }]])
+    expect(wrapper.find('.inline-secret [role=alert]').exists()).toBe(false)
   })
 
   it('keeps one saved entry and warns if the project update fails', async () => {

@@ -230,6 +230,22 @@ public class SessionInterruptionRecoveryTests
     }
 
     [Fact]
+    public async Task AProjectDeletedDuringTheRestart_IsRetried()
+    {
+        var world = new World();
+        world.Add(Record(id: "a"));
+        world.Runtime.OnRestart = _ => throw new AgentHub.Api.Models.ProjectDeletingException();
+        var service = world.Service();
+
+        await service.RunOnceAsync(CancellationToken.None);
+        Assert.NotEqual(SessionInterruption.GaveUp, world.Interruptions.Rows["a"].State);
+        world.Clock.Advance(Options.MaxDelay);
+        await service.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(2, world.Runtime.Restarted.Count);
+    }
+
+    [Fact]
     public async Task ATransientFailure_IsRetriedAfterTheBackoff_AndGivenUpAtTheLimit()
     {
         var world = new World();
