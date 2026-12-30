@@ -5,6 +5,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('../api.js', () => ({ api: { moveSessionProject: vi.fn(), pauseSession: vi.fn() } }))
 import { api } from '../api.js'
 import MoveSessionDialog from './MoveSessionDialog.vue'
+import ProgressWarning from './ProgressWarning.vue'
+import { provideProgressWarnings } from '../lib/progress-warning.js'
 
 const projects = [{ id: 'source', name: 'Source', secretIds: ['old'] }, { id: 'target', name: 'Target', secretIds: ['new'] }]
 const open = session => mount(MoveSessionDialog, { attachTo: document.body,
@@ -57,5 +59,41 @@ describe('moving a scheduled session', () => {
     expect(confirm(wrapper).text()).toBe('Stop run and move')
     await confirm(wrapper).trigger('click'); await flushPromises()
     expect(vi.mocked(api.moveSessionProject).mock.calls.map(c => c[2])).toEqual([{ stopActiveRun: false }, { stopActiveRun: true }])
+  })
+})
+
+describe('a running session whose runtime cannot confirm a save', () => {
+  const refusal = version => Object.assign(new Error('raw'), { code: 'save_confirmation_required', version,
+    legacy: true, reason: 'Cannot confirm a save.', saved: new Date().toISOString() })
+  const render = () => mount({
+    components: { ProgressWarning, MoveSessionDialog },
+    setup: () => ({ dialog: provideProgressWarnings().dialog, projects, session: { id: 's', title: 'Chat', projectId: 'source', mode: 'Interactive', phase: 'Running' } }),
+    template: '<ProgressWarning ref="dialog" /><MoveSessionDialog :session="session" :projects="projects" :sessions="[]" target="target" />'
+  }, { attachTo: document.body })
+
+  it('asks first, then pauses with the confirmed version and moves', async () => {
+    vi.mocked(api.pauseSession).mockRejectedValueOnce(refusal('v1')).mockResolvedValueOnce({})
+    vi.mocked(api.moveSessionProject).mockResolvedValue({})
+    const wrapper = render()
+    await confirm(wrapper).trigger('click'); await flushPromises()
+    expect(wrapper.get('#progress-detail').text()).toContain('Cannot confirm a save.')
+    expect(api.moveSessionProject).not.toHaveBeenCalled()
+    await wrapper.findComponent(ProgressWarning).get('.primary').trigger('click'); await flushPromises()
+    expect(vi.mocked(api.pauseSession).mock.calls).toEqual([['s'], ['s', 'v1']])
+    expect(api.moveSessionProject).toHaveBeenCalledWith('s', 'target')
+    wrapper.unmount()
+  })
+
+  it('keeps the session running and the dialog open when the owner declines', async () => {
+    vi.mocked(api.pauseSession).mockRejectedValueOnce(refusal('v1'))
+    const wrapper = render()
+    await confirm(wrapper).trigger('click'); await flushPromises()
+    await wrapper.findComponent(ProgressWarning).get('.actions button').trigger('click'); await flushPromises()
+    expect(api.pauseSession).toHaveBeenCalledTimes(1)
+    expect(api.moveSessionProject).not.toHaveBeenCalled()
+    expect(wrapper.findComponent(MoveSessionDialog).emitted('close')).toBeFalsy()
+    expect(wrapper.findComponent(MoveSessionDialog).find('[role="alert"]').exists()).toBe(false)
+    expect(confirm(wrapper).attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
   })
 })

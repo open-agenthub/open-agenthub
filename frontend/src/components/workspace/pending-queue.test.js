@@ -4,7 +4,7 @@ import { defineComponent, onMounted } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { SessionWorkspaceStub } from './session-workspace-stub.js'
 import TerminalView from '../TerminalView.vue'
-import { sendErrors, sending, workspaceDrafts, workspaceSent } from '../../lib/session-drafts.js'
+import { draftAttachments, failSend, heldQueues, setQueue, beginSend, endSend, workspaceQueues, sendErrors, sending, workspaceDrafts, workspaceSent } from '../../lib/session-drafts.js'
 
 // #153: sent and fleet messages the agent has not taken yet are shown below the conversation.
 const mocks = vi.hoisted(() => ({
@@ -43,6 +43,9 @@ async function send(wrapper, text) {
   await flushPromises()
 }
 beforeEach(() => {
+  heldQueues.clear()
+  draftAttachments.clear()
+  workspaceQueues.clear()
   workspaceDrafts.clear()
   sending.clear()
   sendErrors.clear()
@@ -115,6 +118,11 @@ describe('pending queue below the conversation', () => {
     expect(second.get('[data-pending-message]').text()).toContain('Keep me')
     await second.get('[data-pending-dismiss]').trigger('click')
     expect(second.find('[data-pending-message]').exists()).toBe(false)
+    expect(workspaceSent.has('s1')).toBe(false)
+    second.unmount()
+    const third = view()
+    await flushPromises()
+    expect(third.get('[data-message-queue]').text()).toContain('0')
   })
 
   it('shows an undelivered fleet message as pending and a delivered one as a received message (#186)', async () => {
@@ -175,5 +183,139 @@ describe('pending queue below the conversation', () => {
     expect(mocks.interruptQueue).toHaveBeenCalledTimes(1)
     expect(mocks.api.pushSessionMessage).not.toHaveBeenCalled()
     expect(mocks.send).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('message queue dialog', () => {
+  const waiting = { id: 'one', body: 'Review the migration', createdAt: '2025-01-03T11:00:00Z' }
+  async function open(wrapper) {
+    await flushPromises()
+    await wrapper.get('[data-session-menu-toggle]').trigger('click')
+    await wrapper.get('[data-message-queue]').trigger('click')
+    await flushPromises()
+    return wrapper.get('[data-queue-dialog]')
+  }
+
+  it('shows the in-flight queue entry once and leaves both sessions untouched', async () => {
+    const item = { id: 1, text: 'Upload', attachments: [{}, {}] }
+    setQueue('s2', [{ id: 1, text: 'Other session' }])
+    const flight = beginSend('s1', { item })
+    setQueue('s1', [item, { id: 2, text: 'Later' }])
+    const dialog = await open(view())
+    expect(dialog.text()).toContain('Message queue (2)')
+    expect(dialog.text()).not.toContain('Other session')
+    const row = dialog.get('[data-queue-item]')
+    expect(row.text()).toContain('Sending… · 2 attachments')
+    expect(row.find('button').exists()).toBe(false)
+    expect(workspaceQueues.get('s1')[0]).toBe(item)
+    endSend('s1', flight)
+    setQueue('s1', workspaceQueues.get('s1').slice(1))
+    workspaceDrafts.set('s1', item.text)
+    failSend('s1', 'Disconnected')
+    await flushPromises()
+    expect(dialog.text()).toContain('Disconnected')
+    expect(dialog.text()).not.toContain('was delivered')
+  })
+
+  it('tracks a direct send without offering a second submission', async () => {
+    const dialog = await open(view())
+    const flight = beginSend('s1', { text: '', keys: ['a'] })
+    await flushPromises()
+    expect(dialog.text()).toContain('Sending… · 1 attachment')
+    expect(dialog.get('[data-queue-item]').find('button').exists()).toBe(false)
+    endSend('s1', flight, 'Upload failed')
+    await flushPromises()
+    expect(dialog.text()).toContain('Upload failed')
+    expect(dialog.text()).not.toContain('was delivered')
+  })
+
+  it('retries the restored draft through the composer before releasing later messages', async () => {
+    workspaceDrafts.set('s1', 'First')
+    setQueue('s1', [{ id: 2, text: 'Second' }])
+    failSend('s1', 'Connection lost')
+    const dialog = await open(view())
+    expect(dialog.text()).toContain('Connection lost')
+    expect(dialog.text()).toContain('Waits because the message before it was not sent')
+    expect(mocks.send).not.toHaveBeenCalled()
+    await dialog.get('.recovery button').trigger('click')
+    await flushPromises()
+    expect(mocks.send.mock.calls.map(args => args[0])).toEqual(['First', 'Second'])
+    expect(heldQueues.has('s1')).toBe(false)
+  })
+
+  it('confirms discard again if the draft changes and only sends the remaining queue', async () => {
+    workspaceDrafts.set('s1', 'Original')
+    setQueue('s1', [{ id: 2, text: 'Second' }])
+    failSend('s1', 'Connection lost')
+    const dialog = await open(view())
+    const discard = () => dialog.findAll('.recovery button')[1].trigger('click')
+    await discard()
+    workspaceDrafts.set('s1', 'Edited')
+    await flushPromises()
+    await discard()
+    expect(workspaceDrafts.get('s1')).toBe('Edited')
+    expect(dialog.text()).toContain('Discard draft')
+    await discard()
+    await flushPromises()
+    expect(workspaceDrafts.has('s1')).toBe(false)
+    expect(mocks.send.mock.calls.map(args => args[0])).toEqual(['Second'])
+  })
+
+  it('counts hidden reminders, filters delivered messages and reports a concurrent delivery', async () => {
+    mocks.api.listSessionMessages.mockResolvedValue([waiting, { ...waiting, id: 'gone', deliveredAt: waiting.createdAt }])
+    const wrapper = view()
+    await flushPromises()
+    await wrapper.get('[data-pending-dismiss]').trigger('click')
+    const dialog = await open(wrapper)
+    expect(dialog.findAll('[data-queue-item]')).toHaveLength(1)
+    expect(dialog.text()).toContain('Message queue (1)')
+    expect(dialog.get('time').text()).toContain('2025')
+    mocks.api.pushSessionMessage.mockRejectedValueOnce(Object.assign(new Error('Conflict'), { status: 409 }))
+    mocks.api.listSessionMessages.mockResolvedValue([])
+    await dialog.get('[data-pending-send-now]').trigger('click')
+    await flushPromises()
+    expect(dialog.get('[role=status]').text()).toContain('delivered')
+    expect(dialog.find('[data-queue-empty]').exists()).toBe(true)
+  })
+
+  it('shares row actions with the conversation and keeps errors on the affected message', async () => {
+    mocks.api.listSessionMessages.mockResolvedValue([waiting, { ...waiting, id: 'two', body: 'Follow up' }])
+    const wrapper = view()
+    const dialog = await open(wrapper)
+    let reject
+    mocks.api.pushSessionMessage.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+    await dialog.get('[data-pending-interrupt]').trigger('click')
+    expect(wrapper.get('[data-pending-message] [data-pending-send-now]').element.disabled).toBe(true)
+    expect(mocks.api.pushSessionMessage).toHaveBeenCalledWith('s1', 'one', { interrupt: true })
+    reject(new Error('Agent disconnected'))
+    await flushPromises()
+    const rows = dialog.findAll('[data-queue-item]')
+    expect(rows[0].text()).toContain('Agent disconnected')
+    expect(rows[1].text()).not.toContain('Agent disconnected')
+  })
+
+  it('uses the full hub count and loads a later page without claiming delivery', async () => {
+    mocks.api.listSessionMessages.mockResolvedValue({ items: [waiting], total: 201, pageSize: 200 })
+    const wrapper = view()
+    const dialog = await open(wrapper)
+    expect(dialog.text()).toContain('Message queue (201)')
+    mocks.api.listSessionMessages.mockResolvedValue({ items: [{ ...waiting, id: 'last', body: 'Last message' }], total: 201, pageSize: 200 })
+    await dialog.findAll('footer button')[1].trigger('click')
+    await flushPromises()
+    expect(mocks.api.listSessionMessages).toHaveBeenLastCalledWith('s1', 200)
+    expect(dialog.text()).toContain('Last message')
+    expect(dialog.get('[role=status]').text()).toBe('')
+  })
+
+  it('does not retype a composer message already held by the agent', async () => {
+    const wrapper = view()
+    await flushPromises()
+    await send(wrapper, 'Once only')
+    const dialog = await open(wrapper)
+    expect(dialog.find('[data-pending-send-now]').exists()).toBe(false)
+    await dialog.get('[data-pending-interrupt]').trigger('click')
+    expect(mocks.interruptQueue).toHaveBeenCalledOnce()
+    expect(mocks.send).toHaveBeenCalledOnce()
+    expect(mocks.api.pushSessionMessage).not.toHaveBeenCalled()
   })
 })

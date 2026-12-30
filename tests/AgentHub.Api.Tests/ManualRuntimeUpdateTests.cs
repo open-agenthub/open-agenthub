@@ -333,6 +333,7 @@ public class ManualRuntimeUpdateTests
         {
             var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch {
                 "GetAsync" => Task.FromResult(args![0] as string == Record.Owner ? Record : null),
+                "GetByIdAsync" => Task.FromResult(args![0] as string == Record.Id ? Record : null),
                 "UpsertAsync" => Task.CompletedTask,
                 "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>([Record]),
                 _ => null

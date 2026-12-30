@@ -78,7 +78,7 @@ describe('fleet messages panel in the session view', () => {
     await flushPromises()
     await openPanel(wrapper)
 
-    expect(wrapper.get('[data-agent-message]').text()).toContain('Message from outside the fleet')
+    expect(wrapper.get('[data-agent-message]').text()).toContain('Message from outside this project')
   })
 
   it('hides messages the agent already picked up from its inbox', async () => {

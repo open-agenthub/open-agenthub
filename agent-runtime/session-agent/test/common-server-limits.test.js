@@ -143,3 +143,25 @@ test('without a mod token the limit route does not exist, and without a callback
   harness.terminals[0].emitData('You\'ve hit your usage limit\r\n');
   assert.equal(limitReports(harness).length, 0);
 });
+
+test('a push receipt outlives the hub claim and a provider restart inside this pod', async () => {
+  let clock = 1000;
+  const harness = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'correct-token' }, {}, {
+    now: () => clock, setTimeout(callback) { callback(); return 1; }
+  });
+  const headers = { 'X-Agent-Token': 'correct-token', 'Content-Type': 'application/json' };
+  const body = JSON.stringify({ id: 'retry', from: null, body: 'Run once', priority: true });
+  const push = () => requestHttp(harness, 'POST', '/agenthub/messages', headers, body);
+  const first = await push();
+  assert.equal(JSON.parse(first.body).delivered, 'pty');
+  const before = [...harness.terminals[0].writes];
+  clock += 61000;
+  assert.equal((await push()).body, first.body);
+  assert.deepEqual(harness.terminals[0].writes, before);
+  await requestHttp(harness, 'PUT', '/agenthub/credentials', credentialHeaders, '{"token":"t"}');
+  harness.terminals[0].emitExit({ exitCode: 0, signal: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  clock += 61000;
+  assert.equal((await push()).body, first.body);
+  assert.deepEqual(harness.terminals[1].writes, []);
+});

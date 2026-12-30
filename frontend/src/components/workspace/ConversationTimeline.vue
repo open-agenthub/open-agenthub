@@ -1,4 +1,5 @@
 <script setup>
+import PendingActions from './PendingActions.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onShownAgain } from '../../lib/shown-again.js'
 import { renderMarkdown } from '../../lib/markdown.js'
@@ -280,15 +281,7 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
             <span class="message-label">{{ entry.label }} <span class="pending-state">· {{ entry.state }}</span><time v-if="entry.at" class="message-time"
               :datetime="isoMessageTime(entry.at)" :title="fullMessageTime(entry.at)" data-message-time>{{ shortMessageTime(entry.at) }}</time></span>
             <pre>{{ entry.text }}</pre>
-            <p v-if="entry.sendNow || entry.interruptSend || entry.note" class="pending-actions">
-              <button v-if="entry.sendNow" type="button" :disabled="entry.busy" data-pending-send-now
-                title="Deliver it into the agent's running prompt now, as a priority message"
-                @click="$emit('send-pending', entry.key, { interrupt: false })">Send now</button>
-              <button v-if="entry.interruptSend" type="button" :disabled="entry.busy" data-pending-interrupt
-                :title="entry.kind === 'sent' ? 'Stop the agent\'s turn; it then takes this message at once' : 'Stop the agent\'s turn and deliver this message now'"
-                @click="$emit('send-pending', entry.key, { interrupt: true })">Interrupt and send</button>
-              <span v-if="entry.note" class="pending-note" role="status">{{ entry.note }}</span>
-            </p>
+            <PendingActions :entry="entry" @send="$emit('send-pending', entry.key, $event)" />
             <button v-if="entry.dismissible" type="button" class="pending-dismiss" aria-label="Stop showing as pending" title="Stop showing as pending"
               data-pending-dismiss @click="$emit('dismiss-pending', entry.key)">✕</button>
           </li>
@@ -342,10 +335,7 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
 .message-pending pre { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .pending-dismiss { position: absolute; top: 4px; right: 4px; min-width: 28px; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--muted-3); font-size: 11px; }
 .pending-dismiss:hover { color: var(--text); }
-.pending-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; }
-.pending-actions button { min-height: 32px; padding: 0 12px; border-radius: 10px; font-size: 14px; }
-@media (pointer: coarse) { .pending-actions button { min-height: 44px; } .message-pending { padding-right: 50px; } .message-pending .pending-dismiss { top: 0; right: 0; min-width: 44px; min-height: 44px; } }
-.pending-note { color: var(--muted); font-size: 14px; }
+@media (pointer: coarse) { .message-pending { padding-right: 50px; } .message-pending .pending-dismiss { top: 0; right: 0; min-width: 44px; min-height: 44px; } }
 .message-time { margin-left: 8px; font-weight: 400; color: var(--muted-3); cursor: default; }
 .message > pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .message-terminal pre { font: 12px/1.6 var(--mono); }

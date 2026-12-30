@@ -188,7 +188,10 @@ public class AgentPodRequestsTests
         }
 
         protected override object? Invoke(MethodInfo? method, object?[]? args) =>
-            Answers.TryGetValue(method!.Name, out var answer) ? answer() : throw new NotSupportedException(method.Name);
+            // DispatchProxy skips default interface methods. Exercise the real pod address check.
+            method!.Name == nameof(ISessionMessageStore.DeliverPendingAsync)
+                ? ((Func<CancellationToken, Task<MessageDelivery>>)args![1]!)((CancellationToken)args[2]!)
+                : Answers.TryGetValue(method.Name, out var answer) ? answer() : throw new NotSupportedException(method.Name);
     }
 
     private static readonly SessionInfo Stale = new()
