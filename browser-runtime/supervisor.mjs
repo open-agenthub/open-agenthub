@@ -12,6 +12,10 @@ export const MAX_VIEWPORT = { width: 2560, height: 1600 };
 const DEFAULT_MAX_BYTES = 1_048_576;
 const REQUEST_TIMEOUT_MS = 10_000;
 const SHUTDOWN_TIMEOUT_MS = 45_000;
+// The hub waits 90 seconds by default for the whole start, Chromium's included. A browser without
+// its cookies is worth more than one that never becomes ready.
+const RESTORE_BUDGET_MS = 20_000;
+const RESTORE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 const VIEWPORT_WINDOW_RETRY_ATTEMPTS = 40;
 const VIEWPORT_WINDOW_RETRY_DELAY_MS = 100;
 const ALLOWED_SAME_SITE = new Set(['Strict', 'Lax', 'None']);
@@ -20,6 +24,7 @@ const ALLOWED_SAME_SITE = new Set(['Strict', 'Lax', 'None']);
 export const MAX_CLIPBOARD_CHARS = 262_144;
 const MAX_CLIPBOARD_REQUEST_BYTES = 2 * 1024 * 1024;
 class ViewportRequestError extends Error {}
+class SizeLimitError extends Error {}
 class ClipboardRequestError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
@@ -69,13 +74,18 @@ export function openPopupsAsTabs() {
 }
 
 export function decodeCookieState(input, maxBytes = DEFAULT_MAX_BYTES) {
+  return readCookieState(input, maxBytes) ?? [];
+}
+
+// Null for state that cannot be read, which is not the same as a state without cookies.
+function readCookieState(input, maxBytes) {
   try {
     const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input);
-    if (bytes.byteLength > maxBytes) return [];
+    if (bytes.byteLength > maxBytes) return null;
     const state = JSON.parse(bytes.toString('utf8'));
-    if (!state || state.version !== COOKIE_STATE_VERSION || !Array.isArray(state.cookies)) return [];
+    if (!state || state.version !== COOKIE_STATE_VERSION || !Array.isArray(state.cookies)) return null;
     return state.cookies.slice(0, 10_000).map(normalizeCookie).filter(Boolean);
-  } catch { return []; }
+  } catch { return null; }
 }
 
 export function encodeCookieState(cookies, maxBytes = DEFAULT_MAX_BYTES) {
@@ -117,6 +127,9 @@ export function dialogOrigin(url) {
 export class BrowserSupervisor {
   dialogs = new Map();
   dialogOrigins = new WeakMap();
+  // Whether the stored cookies are in the browser, or known not to exist. Until then a checkpoint
+  // would replace them with whatever the jar holds, an empty one after a failed restore.
+  mayCheckpoint = false;
 
   constructor(options = {}) {
     this.callbackUrl = options.callbackUrl ?? process.env.AGENTHUB_BROWSER_CALLBACK_URL ?? '';
@@ -131,6 +144,7 @@ export class BrowserSupervisor {
     this.setInterval = options.setInterval ?? globalThis.setInterval;
     this.clearInterval = options.clearInterval ?? globalThis.clearInterval;
     this.execFile = options.execFile ?? execFile;
+    this.restoreBudgetMs = options.restoreBudgetMs ?? RESTORE_BUDGET_MS;
     this.sleep = options.sleep ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
     this.resizeTail = Promise.resolve();
     this.windowTail = Promise.resolve();
@@ -464,17 +478,63 @@ export class BrowserSupervisor {
 
   async restore() {
     if (!this.context) return false;
+    const deadline = Date.now() + this.restoreBudgetMs;
+    for (let attempt = 0; ; attempt++) {
+      const last = attempt === RESTORE_RETRY_DELAYS_MS.length;
+      try {
+        const restored = await within(this.restoreOnce(last), deadline - Date.now());
+        this.mayCheckpoint = true;
+        return restored;
+      } catch (error) {
+        const delay = RESTORE_RETRY_DELAYS_MS[attempt];
+        if (last || Date.now() + delay >= deadline) {
+          diagnostic('cookie restore failed; the stored cookies are kept and this browser saves none', error);
+          return false;
+        }
+        diagnostic('cookie restore failed, trying again', error);
+        await this.sleep(delay);
+      }
+    }
+  }
+
+  // Throws when it cannot tell what is stored. False: nothing is stored, or nothing usable.
+  async restoreOnce(last) {
+    if (!this.callbackUrl || !this.token) return false;
     const urls = await this.stateUrls();
-    if (!urls?.getUrl) return false;
-    try {
-      const response = await fetchWithTimeout(this.fetch, urls.getUrl);
-      if (response.status === 404) return false;
-      if (!response.ok) throw new Error(`storage returned ${response.status}`);
-      const cookies = decodeCookieState(await readBytesBounded(response, this.maxBytes), this.maxBytes);
-      if (cookies.length === 0) return false;
-      await this.context.addCookies(cookies);
-      return true;
-    } catch (error) { diagnostic('cookie restore ignored', error); return false; }
+    if (!urls) throw new Error('state URLs unavailable');
+    // Object storage is not configured.
+    if (!urls.getUrl) return false;
+    const response = await fetchWithTimeout(this.fetch, urls.getUrl);
+    if (response.status === 404) return false;
+    if (!response.ok) throw new Error(`storage returned ${response.status}`);
+    const cookies = readCookieState(await readBytesBounded(response, this.maxBytes)
+      .catch(error => { if (error instanceof SizeLimitError) return ''; throw error; }), this.maxBytes);
+    if (!cookies) {
+      // A proxy's error page can come with status 200, so it is read again first. State that stays
+      // unreadable is given up: kept, it would stop every later browser from saving.
+      if (!last) throw new Error('stored cookie state is not readable');
+      diagnostic('starting without the stored cookies', new Error('state is not readable'));
+      return false;
+    }
+    if (cookies.length === 0) return false;
+    await this.addStoredCookies(cookies);
+    return true;
+  }
+
+  // Chromium refuses the whole list for one cookie it does not accept.
+  async addStoredCookies(cookies) {
+    try { await this.context.addCookies(cookies); return; }
+    catch (error) { diagnostic('stored cookies refused as a list, adding them one by one', error); }
+    let refused = 0;
+    let failure;
+    for (const cookie of cookies) {
+      try { await this.context.addCookies([cookie]); }
+      catch (error) { refused += 1; failure = error; }
+    }
+    // Cookies refused by a browser that answers will be refused again. One that does not answer
+    // says nothing about them.
+    if (refused === cookies.length) await this.context.cookies();
+    if (refused > 0) diagnostic(`${refused} of ${cookies.length} stored cookies refused`, failure);
   }
 
   checkpoint() {
@@ -484,7 +544,7 @@ export class BrowserSupervisor {
   }
 
   async checkpointOnce() {
-    if (!this.context) return false;
+    if (!this.context || !this.mayCheckpoint) return false;
     try {
       const urls = await this.stateUrls();
       if (!urls?.putUrl) return false;
@@ -535,9 +595,18 @@ async function fetchWithTimeout(fetchImpl, url, options = {}, timeoutMs = REQUES
   try { return await fetchImpl(url, { ...options, signal: controller.signal }); }
   finally { clearTimeout(timer); }
 }
+// A response whose body never ends has no timeout of its own.
+async function within(promise, milliseconds) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('cookie restore timed out')), Math.max(0, milliseconds));
+    })]);
+  } finally { clearTimeout(timer); }
+}
 async function readBytesBounded(response, maxBytes) {
   const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) throw new Error('response exceeds configured size limit');
+  if (Number.isFinite(declared) && declared > maxBytes) throw new SizeLimitError('response exceeds configured size limit');
   const reader = response.body?.getReader();
   if (!reader) return Buffer.alloc(0);
   const chunks = []; let total = 0;
@@ -545,7 +614,7 @@ async function readBytesBounded(response, maxBytes) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > maxBytes) { await reader.cancel(); throw new Error('response exceeds configured size limit'); }
+    if (total > maxBytes) { await reader.cancel(); throw new SizeLimitError('response exceeds configured size limit'); }
     chunks.push(Buffer.from(value));
   }
   return Buffer.concat(chunks, total);

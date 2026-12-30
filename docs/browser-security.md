@@ -189,8 +189,25 @@ sessions/{owner-hash}/{sessionId}/browser-cookies.json
 The versioned JSON object contains only a cookie array with Playwright cookie fields such
 as name, value, domain, path, expiry, HTTP-only, secure, and same-site attributes. It does
 not contain browsing history, cache, downloads, local/session storage, passwords, or a
-Chromium profile. The backend enforces a 1 MiB default maximum. Invalid, oversized, or
-corrupt state is ignored and Chromium starts clean.
+Chromium profile. The backend enforces a 1 MiB default maximum.
+
+The browser saves cookies only once it knows what was stored. If the hub or the storage does not
+answer during the restore, or answers with an error, the supervisor tries again for up to 20
+seconds. After that the browser starts without the cookies and saves none until it is stopped, so
+the stored sign-ins are still there for the next start. The pod log says so. Before, such a
+browser started with an empty jar and its first checkpoint replaced the stored one: a short
+outage signed the session out everywhere. The cost is that a sign-in made in that browser is not
+kept; `browser_stop` and `browser_start` try the restore again.
+
+Rejected: restoring late, once the storage answers. By then pages have set cookies of their own,
+and mixing two states of one site can break both. Also rejected: not starting the browser, because
+many pages need no sign-in.
+
+State that is there but invalid, oversized or corrupt is read again in the same way, then given up:
+Chromium starts clean and the next checkpoint replaces it. Kept, it would stop every later browser
+from saving. A single cookie Chromium refuses is left out; the others are restored. The storage has
+to answer 404 for a missing object, which S3 does only with permission to list the bucket; the hub
+needs that permission anyway.
 
 The browser pod receives short-lived presigned GET/PUT URLs, not S3 credentials. Cookie
 state survives browser stop, session pause, and resume. Deleting the session removes the
