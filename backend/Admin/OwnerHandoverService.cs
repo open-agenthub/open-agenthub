@@ -125,6 +125,11 @@ public sealed class OwnerHandoverService(
             await RestoreSchedulesAsync(scheduled);
             throw new HandoverRefusedException(409, "data_busy", "The data is being changed right now. Nothing was handed over. Try again in a moment.");
         }
+        catch (HandoverAnswersInProgressException e)
+        {
+            await RestoreSchedulesAsync(scheduled);
+            throw new HandoverRefusedException(409, "answers_in_progress", e.Message);
+        }
         catch (HandoverStaleException e)
         {
             await RestoreSchedulesAsync(scheduled);

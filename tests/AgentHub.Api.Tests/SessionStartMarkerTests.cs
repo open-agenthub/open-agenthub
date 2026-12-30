@@ -173,7 +173,8 @@ public class SessionStartMarkerTests
         marker.Inner = new PostgresSessionStartMarker(scene.Database.Configuration);
         if (earlier) Assert.True((await marker.Inner.SetAsync("owner", "sid"))!.Alone);
         if (end == "refused") scene.Rig.CreateStatus = 409;
-        if (end == "late") scene.Service.CreateLimit = TimeSpan.Zero;
+        if (end == "late") typeof(KubernetesSessionService).GetField("_createLimit", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .SetValue(scene.Service, TimeSpan.Zero);
         if (end == "moved") marker.After = () => scene.SqlAsync("UPDATE sessions SET owner = 'next' WHERE id = 'sid'");
 
         var error = await Record.ExceptionAsync(() => scene.Service.ResumeSessionAsync("owner", "sid"));
@@ -331,6 +332,15 @@ public class SessionStartMarkerTests
         Assert.Equal(AgentHub.Api.Files.SessionFileReservationResult.Inserted, await files.TryReserveAsync(File("next"), 10, 1000));
         await messages.AddAsync(new SessionMessageRecord { Id = "m", ToSessionId = "sid", Owner = "owner", Body = "hello" });
         Assert.Equal("next", await scene.SqlAsync("SELECT owner FROM session_messages WHERE id = 'm'"));
+
+        var decisions = new PostgresDecisionRequestStore(scene.Database.Configuration);
+        var secrets = new PostgresSecretRequestStore(scene.Database.Configuration);
+        await decisions.InitializeAsync();
+        await secrets.InitializeAsync();
+        await decisions.CreateAsync(new DecisionRequest { Id = "d", SessionId = "sid", Owner = "owner", Question = "Go on?" });
+        await secrets.CreateAsync(new SecretRequest { Id = "s", SessionId = "sid", Owner = "owner", Name = "TOKEN", Delivery = "env" });
+        foreach (var table in new[] { "decision_requests", "secret_requests" })
+            Assert.Equal("next", await scene.SqlAsync($"SELECT owner FROM {table}"));
     }
 
     // Storing a session with secrets takes the handover's gate first and the secrets after it.

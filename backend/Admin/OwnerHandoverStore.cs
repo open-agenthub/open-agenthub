@@ -52,6 +52,10 @@ public sealed class HandoverBusyException(IReadOnlyList<BusySession> sessions) :
     }
 }
 
+/// <summary>Answers to the source owner's secret requests are in progress.</summary>
+public sealed class HandoverAnswersInProgressException(int answers) : Exception(
+    $"{(answers == 1 ? "An answer to a secret request is" : $"{answers} answers to secret requests are")} being delivered or taken back right now. This normally clears within a few minutes; then try again. Nothing was handed over.");
+
 /// <summary>The counts changed between preview and apply.</summary>
 public sealed class HandoverStaleException() : Exception("The data changed since the preview. Preview again.");
 
@@ -194,6 +198,25 @@ public sealed class OwnerHandoverStore
     }
 
     /// <summary>
+    /// Refuses, which undoes the switch, while an answer to one of the owner's secret requests is being
+    /// delivered or taken back: it works with the owner it began with. Called once the sessions have moved: a
+    /// request stored before is seen here, a later one waits for its session's row and gets the new owner. The
+    /// rows stay locked, so an answer that then begins finds the new owner on the request and gets no claim.
+    /// </summary>
+    /// <remarks>Never waits for a request's row. An answer locks it first and then writes the session, which this
+    /// transaction holds: they would block each other. A row somebody holds counts as an answer in progress.</remarks>
+    private static async Task RefuseAnswersInProgressAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string owner, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("""
+            WITH idle AS (SELECT 1 FROM secret_requests WHERE owner = @f AND status = 'pending' FOR UPDATE SKIP LOCKED)
+            SELECT (SELECT count(*) FROM secret_requests WHERE owner = @f AND status IN ('pending', 'providing')) - (SELECT count(*) FROM idle)
+            """, conn, tx);
+        cmd.Parameters.AddWithValue("f", owner);
+        var busy = (int)(long)(await cmd.ExecuteScalarAsync(ct))!;
+        if (busy > 0) throw new HandoverAnswersInProgressException(busy);
+    }
+
+    /// <summary>
     /// Switches every owner column from <paramref name="from"/> to <paramref name="to"/> and records
     /// the audit row, all in one transaction, after checking that the counts are still
     /// <paramref name="expected"/>. Returns the audit entry.
@@ -276,6 +299,11 @@ public sealed class OwnerHandoverStore
                 callback_token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')
             WHERE owner = @f
             """, inventory.Moves[Sessions], ct: ct);
+        if (tables.Contains("secret_requests"))
+        {
+            await step.BeforeAsync("answers", ct);
+            await RefuseAnswersInProgressAsync(conn, tx, from, ct);
+        }
         await step.MoveAsync("projects", "UPDATE projects SET owner = @t WHERE owner = @f", inventory.Moves[Projects], ct: ct);
         await step.RunAsync("project_shares", "UPDATE project_shares SET subject = @t WHERE subject_type = 'user' AND subject = @f", ct: ct);
         await step.MoveAsync("skills", "UPDATE skills SET owner = @t WHERE owner = @f", inventory.Moves[Skills], ct: ct);

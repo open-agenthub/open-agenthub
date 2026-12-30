@@ -416,7 +416,7 @@ public class SecretRequestDeliveryTests
             var id = $"s{i}";
             await database.Sessions.UpsertAsync(new SessionRecord { Id = id, Owner = "owner", Title = "t", AgentSessionId = "a", CallbackToken = "x" });
             await one.CreateAsync(new SecretRequest { Id = id, SessionId = id, Owner = "owner", Name = "A", Delivery = "env" });
-            Assert.True(await one.ClaimAsync(id, "mine", "owner", "k", new(false, "mine")));
+            Assert.True(await one.ClaimAsync(id, "owner", "mine", "owner", "k", new(false, "mine")));
             // Mostly at once; one round of each fixed order, so that both are always covered.
             TaskCompletionSource takenOver = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var grant = Task.Run(async () =>
@@ -436,12 +436,12 @@ public class SecretRequestDeliveryTests
             Assert.Equal(await grant, await seen);
             Assert.Equal(await grant, (await database.Sessions.GetAsync("owner", id))!.SecretGrantIdsJson is not null);
             if (await grant) written++; else refused++;
-            Assert.True(await two.ReleaseAsync(id, "other"));
+            Assert.True(await two.ReleaseAsync(id, "owner", "other"));
         }
         Assert.True(written > 0 && refused > 0, $"both orders happened: {written} written, {refused} refused");
 
         await one.CreateAsync(new SecretRequest { Id = "gone", SessionId = "s0", Owner = "owner", Name = "A", Delivery = "env" });
-        Assert.True(await one.ClaimAsync("gone", "mine", "owner", "k", new(false, "mine")));
+        Assert.True(await one.ClaimAsync("gone", "owner", "mine", "owner", "k", new(false, "mine")));
         await Assert.ThrowsAsync<SecretAnswerClaimLostException>(() => database.Sessions.TryUpdateSecretGrantsAsync("owner", "s1", new(null, null), new("[]", null), new("gone", "mine")));
         await two.GiveUpAsync("gone");
         await Assert.ThrowsAsync<SecretAnswerClaimLostException>(() => database.Sessions.TryUpdateSecretGrantsAsync("owner", "s0", new(null, null), new("[]", null), new("gone", "mine")));
@@ -466,16 +466,16 @@ public class SecretRequestDeliveryTests
         await requests.CreateAsync(new SecretRequest { Id = "b", SessionId = "s", Owner = "owner", Name = "B", Delivery = "env" });
         var removed = 0;
         Task<bool> Remove() { removed++; return Task.FromResult(true); }
-        Assert.True(await requests.ClaimAsync("a", "one", "owner", "k", new(true, "one")));
-        Assert.True(await requests.ClaimAsync("b", "two", "owner", "k", new(false, "two")));
+        Assert.True(await requests.ClaimAsync("a", "owner", "one", "owner", "k", new(true, "one")));
+        Assert.True(await requests.ClaimAsync("b", "owner", "two", "owner", "k", new(false, "two")));
         await requests.RemoveSecretAsync("k", "one", Remove);
-        Assert.True(await requests.CompleteAsync("b", "two"));
+        Assert.True(await requests.CompleteAsync("b", "owner", "two"));
         await requests.RemoveSecretAsync("k", "one", Remove);
         Assert.Equal(0, removed);
 
         // The same request, answered again with the secret the first answer had stored.
-        Assert.True(await requests.ReleaseAsync("a", "one"));
-        Assert.True(await requests.ClaimAsync("a", "three", "owner", "n", new(false, "three")));
+        Assert.True(await requests.ReleaseAsync("a", "owner", "one"));
+        Assert.True(await requests.ClaimAsync("a", "owner", "three", "owner", "n", new(false, "three")));
         await requests.RemoveSecretAsync("n", "one", Remove);
         Assert.Equal(0, removed);
 
@@ -484,7 +484,7 @@ public class SecretRequestDeliveryTests
         TaskCompletionSource removing = new(TaskCreationOptions.RunContinuationsAsynchronously), go = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var removal = requests.RemoveSecretAsync("m", "one", async () => { removing.SetResult(); await go.Task; return true; });
         await removing.Task.WaitAsync(TimeSpan.FromSeconds(20));
-        var claim = requests.ClaimAsync("c", "four", "owner", "m", new(false, "four"));
+        var claim = requests.ClaimAsync("c", "owner", "four", "owner", "m", new(false, "four"));
         await Task.Delay(200);
         Assert.False(claim.IsCompleted);
         go.SetResult();
@@ -529,6 +529,101 @@ public class SecretRequestDeliveryTests
     }
 
     private static readonly TimeSpan Soon = TimeSpan.FromSeconds(20);
+
+    /// <summary>A session with a live request, everything in Postgres but the cluster.</summary>
+    private sealed record Moved(PostgresSharingDatabase Database, ScheduleClusterRig Rig, PostgresSecretRequestStore Requests,
+        KubernetesSessionService Service, string SecretId) : IAsyncDisposable
+    {
+        public static async Task<Moved> StartAsync()
+        {
+            var database = await PostgresSharingDatabase.CreateAsync();
+            var c = await SecretRequestDeliveryTests.StartAsync("file");
+            await database.Sessions.UpsertAsync(c.Rig.Record);
+            var requests = new PostgresSecretRequestStore(database.Configuration);
+            await requests.InitializeAsync();
+            await requests.CreateAsync(c.Request);
+            var service = c.Rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
+            // As after a handover with stored credentials: the next owner has the secret under the same id.
+            await service.CopyCredentialsAsync("owner", "next");
+            return new(database, c.Rig, requests, service, c.SecretId);
+        }
+        /// <summary>What an answer had written when its backend ended: claimed and granted, not completed.</summary>
+        public async Task DeliverAsync()
+        {
+            Assert.True(await Requests.ClaimAsync("r1", "owner", "one", "owner", SecretId, new(false, "one")));
+            await Service.GrantSessionSecretAsync("owner", "sid", SecretId, new("r1", "one"));
+            Assert.Equal(Before, Rig.Copy("file")["THE_SECRET"]);
+        }
+        /// <summary>The two rows alone, as a backend of an earlier version moves them.</summary>
+        public async Task HandOverAsync()
+        {
+            await using var connection = new Npgsql.NpgsqlConnection(Database.Configuration["ConnectionStrings:Postgres"]);
+            await connection.OpenAsync();
+            await using var move = new Npgsql.NpgsqlCommand("UPDATE sessions SET owner = 'next'; UPDATE secret_requests SET owner = 'next'", connection);
+            Assert.Equal(2, await move.ExecuteNonQueryAsync());
+        }
+        public SecretRequestAnswers Answers(ISecretRequestStore? requests = null) => new(requests ?? Requests, Service, Database.Sessions);
+        public async Task<IReadOnlyList<string>> GrantsAsync() => SessionSecretGrants.Ids((await Database.Sessions.GetByIdAsync("sid"))!.SecretGrantIdsJson);
+        public async Task AssertTakenBackAsync(string owner)
+        {
+            Assert.Empty(await GrantsAsync());
+            Assert.False(Rig.Copy("file").ContainsKey("THE_SECRET"));
+            var request = (await Requests.GetAsync("r1"))!;
+            Assert.Equal((SecretRequest.Pending, owner, null), (request.Status, request.Owner, request.Undo));
+        }
+        public async ValueTask DisposeAsync() { await Rig.DisposeAsync(); await Database.DisposeAsync(); }
+    }
+
+    private static DateTime Later => DateTime.UtcNow.AddMinutes(1);
+
+    [PostgreSqlTheory]
+    [InlineData(false), InlineData(true)]
+    public async Task OnPostgres_AnInterruptedAnswer_IsTakenBackForTheOwnerTheSessionHasThen(bool handedOver)
+    {
+        await using var c = await Moved.StartAsync();
+        await c.DeliverAsync();
+        if (handedOver) await c.HandOverAsync();
+
+        Assert.Equal(1, await c.Answers().RecoverAsync(Later, default));
+
+        await c.AssertTakenBackAsync(handedOver ? "next" : "owner");
+    }
+
+    [PostgreSqlTheory]
+    // After the sweep has read the request, or after it withdrew the grant and before it closed the request.
+    [InlineData("RenewAsync", true), InlineData("ReleaseAsync", false)]
+    public async Task OnPostgres_AHandoverDuringTheWithdrawal_LeavesItToTheNextSweep(string before, bool grantLeft)
+    {
+        await using var c = await Moved.StartAsync();
+        await c.DeliverAsync();
+
+        await c.Answers(Around<ISecretRequestStore>(c.Requests, before, c.HandOverAsync)).RecoverAsync(Later, default);
+
+        var request = (await c.Requests.GetAsync("r1"))!;
+        Assert.Equal((SecretRequest.Providing, "next"), (request.Status, request.Owner));
+        Assert.NotNull(request.Undo);
+        Assert.Equal(grantLeft, (await c.GrantsAsync()).Contains(c.SecretId));
+
+        await c.Answers().RecoverAsync(Later, default);
+        await c.AssertTakenBackAsync("next");
+    }
+
+    [PostgreSqlFact]
+    public async Task OnPostgres_AnAnswerForThePreviousOwner_GetsNoClaim()
+    {
+        await using var c = await Moved.StartAsync();
+        var request = (await c.Requests.GetAsync("r1"))!;
+        await c.HandOverAsync();
+
+        Assert.False(await c.Requests.ClaimAsync("r1", request.Owner, "one", "owner", c.SecretId, new(false, "one")));
+
+        Assert.Equal(SecretRequest.Pending, (await c.Requests.GetAsync("r1"))!.Status);
+        Assert.Empty(await c.GrantsAsync());
+        // The new owner answers as usual.
+        var outcome = await c.Answers().ProvideAsync((await c.Requests.GetAsync("r1"))!, "next", c.SecretId, null, default);
+        Assert.Equal(SecretRequestAnswers.Result.Provided, outcome.Result);
+        Assert.Equal([c.SecretId], await c.GrantsAsync());
+    }
 
     // Settings are saved while the secret of an answer that did not stand is being removed: the save had
     // found the secret, the removal had found it unused.

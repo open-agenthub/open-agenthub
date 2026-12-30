@@ -258,6 +258,18 @@ servers away from unrestricted sessions for every backend blip, for no protectio
 Also rejected: the environment variable alone. It goes stale the moment the owner adds a block to
 a running session, which is the usual order (start, then share, then restrict).
 
+### Approvals
+
+Approvals apply the session's MCP sharing policy as well. The backend reads it when the agent asks,
+when a person decides (web app, chat, or switching auto-approve on) and when the agent reads the
+decision, because the owner can change it at any time in between. A block comes before auto-approve,
+the self-service built-ins and an earlier "allow always". An "allow" for a blocked tool is stored
+and shown as "deny" and adds no "allow always" rule. When the policy cannot be read, the approval gets
+no answer instead of an "allow". Tools that reach no MCP server skip the read.
+
+Rejected: checking at the surfaces where people decide. There are five of them, and each new one would
+have to remember it.
+
 ### MCP resource tools
 
 Claude Code reads MCP resources through built-in tools (`ListMcpResourcesTool`,
@@ -265,7 +277,8 @@ Claude Code reads MCP resources through built-in tools (`ListMcpResourcesTool`,
 the same policy hook, which passes the `server` argument along, and the backend decides them as
 a server-level block (`McpPolicyMatcher.IsResourceTool`, `IsBlocked(agent, tool, server, policy)`).
 A call without a server lists every server's resources, so it is denied whenever any server is
-blocked. Tool-level blocks do not reach resources: a resource is not a tool, and the dialog asks
+blocked. Approval requests name the server the same way (`server`); a runtime image that does not send
+it yet has these tools denied in a session that blocks a server, until the session restarts on a newer image. Tool-level blocks do not reach resources: a resource is not a tool, and the dialog asks
 for tool names. Rejected: letting the listing run and filtering its result per server. The
 blocked server would be contacted all the same, and the filter would act after the fact.
 

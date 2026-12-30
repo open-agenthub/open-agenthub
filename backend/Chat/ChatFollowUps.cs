@@ -51,6 +51,7 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
             try { refusal = await DeliverAsync(work, timeout.Token); }
             catch (AgentNotAllowedException) { refusal = "This agent is disabled. Ask an administrator to enable it."; }
             catch (SessionLimitExceededException) { refusal = "Running session limit reached. Stop a session and try again."; }
+            catch (ProjectDeletingException) { refusal = "The project of this session was just deleted. Send your message again to continue without it."; }
             catch (UsageLimitExceededException) { refusal = "Usage limit reached. Check your usage before trying again."; }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             { refusal = "Session startup timed out. Check the session before sending again."; }
@@ -85,7 +86,7 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
             if (record.Status is not ("Succeeded" or "Failed")) return "Wait for the autonomous run to finish.";
             await SessionSoftLimit.EnsureCanCreateAsync(store, source.Owner,
                 cfg.GetValue("AgentHub:MaxRunningSessionsPerOwner", SessionSoftLimit.DefaultMax), ct);
-            await sessions.ConvertSessionAsync(source.Owner, id, new ConvertSessionRequest { Resume = true }, ct);
+            await sessions.ConvertHeldSessionAsync(source.Owner, id, new ConvertSessionRequest { Resume = true }, held, ct);
             await notice("Session restarted interactively. Waiting for the agent to accept your message.", ct);
         }
         else if (record.Mode == SessionMode.Scheduled)
