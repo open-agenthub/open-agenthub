@@ -110,6 +110,52 @@ public class UsageStoresPostgresTests
             await File.WriteAllTextAsync(path, System.Text.Json.JsonSerializer.Serialize(days, System.Text.Json.JsonSerializerOptions.Web));
     }
 
+    /// <summary>Midnight comes twice in the Azores, and not at all in Santiago and Cairo, on the second day.</summary>
+    /// <param name="before">In the last quarter hour of the first day; the other two are on the second.</param>
+    [PostgreSqlTheory]
+    [InlineData("Atlantic/Azores", "2026-10-24", "2026-10-24 23:45Z", "2026-10-25 00:30Z", "2026-10-25 01:30Z")]
+    [InlineData("America/Santiago", "2026-09-05", "2026-09-06 03:45Z", "2026-09-06 04:00Z", "2026-09-06 04:15Z")]
+    [InlineData("Africa/Cairo", "2026-04-23", "2026-04-23 21:45Z", "2026-04-23 22:00Z", "2026-04-23 22:15Z")]
+    public async Task ADayWhoseMidnightIsRepeatedOrSkipped_HasExactlyItsOwnUsage(string zone, string day, string before, string first, string second)
+    {
+        await using var db = await PostgresUsageDatabase.CreateAsync();
+        var times = new[] { before, first, second };
+        for (var i = 0; i < times.Length; i++)
+        {
+            await db.AddSessionAsync($"s{i}", "alice", AgentAuthMode.ApiKey);
+            await db.Usage.AddDeltaAsync(new SessionUsageDelta { SessionId = $"s{i}", CostUsd = 0.25, InputTokens = 1 });
+            await db.ExecuteAsync($"UPDATE usage_events SET recorded_at='{times[i]}' WHERE session_id='s{i}'");
+        }
+        var (one, two) = (DateOnly.Parse(day), DateOnly.Parse(day).AddDays(1));
+
+        var firstDay = await db.Usage.PeriodsAsync("alice", one, one, zone, "day", default);
+        var secondDay = await db.Usage.PeriodsAsync("alice", two, two, zone, "day", default);
+        var both = await db.Usage.PeriodsAsync("alice", one, two, zone, "day", default);
+
+        Assert.Equal(["s0"], firstDay.Select(r => r.SessionId));
+        Assert.All(firstDay, r => Assert.Equal(one, r.Bucket));
+        Assert.Equal(["s1", "s2"], secondDay.Select(r => r.SessionId).Order());
+        Assert.All(secondDay, r => Assert.Equal(two, r.Bucket));
+        Assert.Equal(0.75, both.Sum(r => r.ApiCostUsd));
+        Assert.Empty(await db.Usage.PeriodsAsync("alice", one.AddDays(-1), one.AddDays(-1), zone, "day", default));
+        Assert.Empty(await db.Usage.PeriodsAsync("alice", two.AddDays(1), two.AddDays(1), zone, "day", default));
+    }
+
+    [PostgreSqlFact]
+    public async Task ASummaryThatStartsWithinAQuarterHour_HasAllOfIt()
+    {
+        await using var db = await PostgresUsageDatabase.CreateAsync();
+        await db.AddSessionAsync("s", "alice", AgentAuthMode.ApiKey);
+        await db.Usage.AddDeltaAsync(new SessionUsageDelta { SessionId = "s", CostUsd = 1, InputTokens = 1 });
+        // One row for the whole quarter, with the time of its first report.
+        await db.ExecuteAsync("UPDATE usage_events SET recorded_at='2026-03-31 10:01Z'");
+        async Task<double> From(string time) => (await db.Usage.SummaryAsync("alice", DateTime.Parse(time).ToUniversalTime(), null)).CostUsd;
+
+        Assert.Equal(1, await From("2026-03-31T10:00Z"));
+        Assert.Equal(1, await From("2026-03-31T10:14:59Z"));
+        Assert.Equal(0, await From("2026-03-31T10:15Z"));
+    }
+
     [PostgreSqlFact]
     public async Task DeletePreservesLastTitleAndSpend()
     {
