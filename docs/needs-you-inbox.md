@@ -129,8 +129,13 @@ an open flag. We reuse the question indicator and Inbox link with a fixed title.
 second actionable permission request could authorize a different invocation. We never replay
 a decision or send keystrokes.
 
-The agent renews each open wait every ten seconds, even after a failed callback. Closing one
-wait leaves parallel waits and ordinary questions alone. A close retries for the lease lifetime.
+The permission hook starts watching the live terminal for the rest of the turn. The dialog
+can appear after the hook. One answer can also settle several calls, and some answers have no
+following hook. Counting keystrokes or waiting for Stop would leave a stale notice. The agent
+therefore opens one wait while an approval is visible and renews it every ten seconds. Two
+consecutive checks without a dialog close it, so a redraw or an immediate second dialog can
+keep the notice. Returning from the transcript view can open a fresh wait. A delayed close
+only affects its own ID and retries for the lease lifetime.
 The database expires a wait after 30 seconds without renewal, so an unannounced pod loss can
 leave a notice for up to that interval plus a list refresh. Changing owner or callback token
 or stopping the session clears the leases. Keeping them on the session row also makes deletion

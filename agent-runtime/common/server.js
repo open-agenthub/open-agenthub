@@ -552,7 +552,30 @@ function createCommonServer(options = {}) {
   // The calls whose approval requests wait at the hub, by request id. The hub does not say here
   // when one is decided, so they go with the turn; the Workspace reads only those still pending.
   let pendingApprovals = [];
-  // Only a random identifier leaves the terminal. Parallel tools may ask independently.
+  // Parallel hooks can lead to just one dialog. Track the visible wait, not the number
+  // of tool calls or keystrokes. Keep watching until the turn ends: the dialog can
+  // appear late or come back after the person closes the transcript view.
+  let watchingApproval = false, missingScreens = 0;
+  function checkApprovalScreen() {
+    if (!watchingApproval || !terminalScreen) return;
+    if (driver.terminalApprovals(detectMenu(terminalRows()))) {
+      missingScreens = 0;
+      if (!terminalWaits.size) openTerminalWait();
+      if (activityWaitingFor !== 'approval') {
+        activityWaitingFor = 'approval';
+        publishActivity();
+      }
+    } else if (++missingScreens === 2) {
+      // Ignore a blank frame while the CLI redraws or advances to the next dialog.
+      for (const close of terminalWaits) close();
+      if (activityWaitingFor === 'approval') {
+        activityWaitingFor = null;
+        activityApproval = null;
+        publishActivity();
+      }
+    }
+  }
+  if (driver.terminalApprovals && nextTurn) setIntervalImpl(checkApprovalScreen, 300).unref?.();
   // Serialize each wait's reports so a reconnect cannot overtake its own close.
   const terminalWaits = new Set();
   function openTerminalWait() {
@@ -588,6 +611,7 @@ function createCommonServer(options = {}) {
     void report();
   }
   function closeTerminalWaits() {
+    watchingApproval = false;
     for (const close of terminalWaits) close();
   }
 
@@ -679,11 +703,11 @@ function createCommonServer(options = {}) {
   // scrollback's tail is not that: with a CLI that redraws a timer every second, the replayed
   // window no longer reaches back to a full draw after a few minutes. The fragment it renders
   // then differs at every check, which read as progress, so a stalled turn was never reported.
-  let stallScreen = null;
-  function stallScreenRows() {
-    const buffer = stallScreen.buffer.active;
+  let terminalScreen = null;
+  function terminalRows() {
+    const buffer = terminalScreen.buffer.active;
     const rows = [];
-    for (let i = 0; i < stallScreen.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? '');
+    for (let i = 0; i < terminalScreen.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? '');
     return rows;
   }
   function stallBusy() {
@@ -1644,12 +1668,12 @@ function createCommonServer(options = {}) {
       cwd, env: agentEnv
     });
 
-    if (stallWatch) {
-      try { stallScreen?.dispose(); } catch {}
+    if (stallWatch || (driver.terminalApprovals && nextTurn)) {
+      try { terminalScreen?.dispose(); } catch {}
       const size = lastSize || { cols: 120, rows: 32 };
-      stallScreen = new (headlessTerminal())({ cols: size.cols, rows: size.rows, allowProposedApi: true, scrollback: 0 });
+      terminalScreen = new (headlessTerminal())({ cols: size.cols, rows: size.rows, allowProposedApi: true, scrollback: 0 });
       const ptyWrite = term.write.bind(term);
-      term.write = data => { stallWatch.input(); return ptyWrite(data); };
+      if (stallWatch) term.write = data => { stallWatch.input(); return ptyWrite(data); };
     }
     // A restored scrollback can already contain an empty prompt before this process draws
     // anything. A fresh CLI with a launch task can also draw one before submitting that task.
@@ -1658,7 +1682,7 @@ function createCommonServer(options = {}) {
     if (contextClear) contextClear.resume();
     term.onData(data => {
       activityLastOutput = now();
-      stallScreen?.write(data);
+      terminalScreen?.write(data);
       if (nextTurn) nextTurn.agentOutput();
       attemptOutput += data;
       remember(data);
@@ -1773,7 +1797,7 @@ function createCommonServer(options = {}) {
             lastSize = { cols: message.cols, rows: message.rows };
             signInPrivacy.resize(message.cols, message.rows);
             try { term?.resize(message.cols, message.rows); } catch {}
-            try { stallScreen?.resize(message.cols, message.rows); } catch {}
+            try { terminalScreen?.resize(message.cols, message.rows); } catch {}
             return;
           }
           if (message.type === 'input' && typeof message.data === 'string' && isTerminalReply(message.data)) {
@@ -1812,16 +1836,9 @@ function createCommonServer(options = {}) {
           closeHubQuestion();
           publishActivity();
         }
-        // An approval selected in the terminal resumes the same turn, so there is no new prompt
-        // hook. The client still gives a visible menu precedence until its screen clears. A
-        // question is not over at the first Enter — a CLI steps through several questions and a
-        // multi-select list with it — so it waits for the hook that says it was answered.
-        // A CLI with terminalApprovals accepts a single option digit immediately. Pasted numbers and cursor keys
-        // must not dismiss a wait. Each selection answers only the frontmost dialog.
-        if (activityWaitingFor === 'approval' && (/[\r\n]|^[yYnN]$/.test(message.data) ||
-            (driver.terminalApprovals && /^[123]$/.test(message.data)))) {
-          terminalWaits.values().next().value?.();
-          if (!terminalWaits.size) activityWaitingFor = null;
+        // Drivers without a screen detector still signal selection through their input.
+        if (!driver.terminalApprovals && activityWaitingFor === 'approval' && /[\r\n]|^[yYnN]$/.test(message.data)) {
+          activityWaitingFor = null;
           publishActivity();
         }
         trackPromptDraft(message.data);
@@ -1850,7 +1867,7 @@ function createCommonServer(options = {}) {
         lastSize = { cols: message.cols, rows: message.rows };
         signInPrivacy.resize(message.cols, message.rows);
         try { term.resize(message.cols, message.rows); } catch {}
-        try { stallScreen?.resize(message.cols, message.rows); } catch {}
+        try { terminalScreen?.resize(message.cols, message.rows); } catch {}
       }
     });
     socket.on('close', () => { clients.delete(socket); removeActivityClient(socket); });
@@ -2343,10 +2360,13 @@ function createCommonServer(options = {}) {
         await hubCall('/turn-started');
       }
     }
-    if (event === 'permission') openTerminalWait();
+    if (event === 'permission' && driver.terminalApprovals) {
+      watchingApproval = true;
+      missingScreens = 0;
+    }
     if (['prompt', 'stop', 'idle'].includes(event)) closeTerminalWaits();
     activityIdleOverride = event === 'idle';
-    activityWaitingFor = event === 'permission' ? 'approval' : event === 'question' ? 'answer' : null;
+    activityWaitingFor = event === 'permission' ? (driver.terminalApprovals && !terminalWaits.size ? null : 'approval') : event === 'question' ? 'answer' : null;
     activityQuestions = event === 'question' ? normalizeQuestions(body.questions) : [];
     activityApproval = event === 'permission' ? normalizeApproval(body.approval) : null;
     if (['prompt', 'stop', 'idle'].includes(event)) pendingApprovals = [];
@@ -3146,12 +3166,12 @@ function createCommonServer(options = {}) {
     setIntervalImpl(() => {
       const busy = stallBusy();
       stallWatch.busy(busy);
-      if (!busy || checkingStall || !stallScreen) return;
+      if (!busy || checkingStall || !terminalScreen) return;
       checkingStall = true;
       // Through the write queue, so the rows include everything the PTY has sent so far.
-      new Promise(resolve => stallScreen.write('', resolve))
+      new Promise(resolve => terminalScreen.write('', resolve))
         .then(() => {
-          const rows = stallScreenRows();
+          const rows = terminalRows();
           const screen = driver.progressScreen(rows);
           stallWatch.observe(screen && { key: screen.key + '\n' + transcriptMark(), reconnecting: screen.reconnecting });
           const minutes = mode === 'interactive' ? null : stallWatch.takeInterrupt();

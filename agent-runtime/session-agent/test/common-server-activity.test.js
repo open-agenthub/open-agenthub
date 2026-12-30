@@ -6,11 +6,11 @@ const headers = { 'X-Agent-Token': 'activity-token', 'Content-Type': 'applicatio
 const subscribe = socket => socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity' }));
 const frames = socket => socket.sent.map(data => { try { return JSON.parse(data); } catch { return null; } }).filter(f => f?.subtype === 'activity');
 const turn = (h, event) => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event }), '127.0.0.1');
-test('terminal approvals renew independently without tool details and retry a lost close', async () => {
+test('terminal approvals follow the screen across parallel calls, redraws and hidden dialogs', async () => {
   const calls = [];
   let online = false;
   const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_CALLBACK_URL: 'https://example.com' },
-    { turnHooks: true, terminalApprovals: true }, { fetchResponse(url, options) {
+    { turnHooks: true, terminalApprovals: require('../../claude/driver').terminalApprovals }, { fetchResponse(url, options) {
       if (!url.endsWith('/terminal-approval')) return;
       calls.push(JSON.parse(options.body));
       return { ok: online };
@@ -21,7 +21,17 @@ test('terminal approvals renew independently without tool details and retry a lo
   const ask = () => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({
     event: 'permission', approval: { tool: 'Bash', detail: 'private' }
   }), '127.0.0.1');
+  const check = h.intervals.find(i => i.ms === 300).callback;
+  const draw = async (rows = '') => {
+    h.terminals[0].emitData('\x1b[2J\x1b[H' + rows);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    check();
+  };
+  const dialog = 'Do you want to proceed?\r\n❯ 1. Yes\r\n  2. Yes, always\r\n  3. Auto mode\r\n  4. No\r\nEsc to cancel';
   await ask();
+  check(); check();
+  assert.equal(calls.length, 0);
+  await draw(dialog);
   const first = calls[0];
   assert.deepEqual(first, { waitId: first.waitId, open: true });
   const renew = h.intervals.filter(i => i.ms === 10000).at(-1);
@@ -29,19 +39,31 @@ test('terminal approvals renew independently without tool details and retry a lo
   await renew.callback();
   assert.deepEqual(calls.at(-1), first);
   await ask();
-  const second = calls.at(-1);
-  assert.notEqual(first.waitId, second.waitId);
+  for (const data of ['2', '4', '\x1b[Z']) {
+    viewer.emit('message', JSON.stringify({ type: 'input', data }));
+    check();
+  }
+  await draw();
+  await draw(dialog.replace('proceed', 'continue'));
+  assert.deepEqual(calls, [first, first]);
   online = false;
-  viewer.emit('message', JSON.stringify({ type: 'input', data: '123' }));
-  assert.deepEqual(calls.at(-1), second);
-  viewer.emit('message', JSON.stringify({ type: 'input', data: '2' }));
+  await draw('Transcript');
+  check();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls.at(-1), { ...first, open: false });
   online = true;
   await renew.callback();
   assert.deepEqual(calls.at(-1), { ...first, open: false });
-  await turn(h, 'stop');
+  await draw(dialog);
+  const second = calls.at(-1);
+  assert.equal(second.open, true);
+  assert.notEqual(first.waitId, second.waitId);
+  await draw('Done');
+  check();
   assert.deepEqual(calls.at(-1), { ...second, open: false });
+  await turn(h, 'stop');
+  await draw(dialog);
+  assert.equal(calls.at(-1).open, false);
 });
 
 test('activity is opt-in, follows hooks, and is never mixed into legacy replay', async () => {
