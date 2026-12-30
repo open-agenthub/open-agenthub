@@ -212,6 +212,16 @@ public interface ISessionStore
         => Task.FromResult<IReadOnlyList<SessionRecord>>(Array.Empty<SessionRecord>());
     Task DeleteAsync(string id, CancellationToken ct = default);
     /// <summary>
+    /// Deletes the session if it is still the one that was read: same owner, same callback token, which an
+    /// owner handover replaces. False when it is not; a session already gone counts as deleted. The default
+    /// is for test doubles.
+    /// </summary>
+    async Task<bool> DeleteAsync(SessionRecord read, CancellationToken ct = default)
+    {
+        await DeleteAsync(read.Id, ct);
+        return true;
+    }
+    /// <summary>
     /// Replaces the session's secret grants and ceiling if they are still <paramref name="expected"/>;
     /// false when they changed or the session is gone. The only way to change them on a stored
     /// session: a full Upsert leaves both alone, since its record may have been read earlier. The
@@ -703,6 +713,15 @@ public sealed class PostgresSessionStore : ISessionStore
         await using var cmd = _db.CreateCommand("DELETE FROM sessions WHERE id=@id");
         cmd.Parameters.AddWithValue("id", id);
         await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<bool> DeleteAsync(SessionRecord read, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("DELETE FROM sessions WHERE id=@id AND owner=@owner AND callback_token=@token");
+        cmd.Parameters.AddWithValue("id", read.Id);
+        cmd.Parameters.AddWithValue("owner", read.Owner);
+        cmd.Parameters.AddWithValue("token", read.CallbackToken);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0 || await GetByIdAsync(read.Id, ct) is null;
     }
 
     // ---- helpers ----
