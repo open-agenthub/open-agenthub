@@ -5,7 +5,8 @@ import SessionMark from './SessionMark.vue'
 import { canPause, modeLabel, sessionLine } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { authLabel } from '../lib/agent.js'
-import { formatRemaining, isExpiringSoon } from '../lib/expiry.js'
+import { deletesIn, deletesSoon, deletesWhen } from '../lib/expiry.js'
+import { useClock } from '../lib/clock.js'
 import { groupLabel } from '../lib/groups.js'
 import { inject, nextTick, ref, watch } from 'vue'
 
@@ -16,6 +17,7 @@ const moreActions = [
 const props = defineProps({ sessions: Array, active: String })
 defineEmits(['select', 'remove', 'resume', 'pause', 'edit', 'duplicate', 'share', 'organize', 'drag-session', 'drop-session'])
 
+const now = useClock()
 const asking = inject('sessionsAsking', ref(new Set()))
 function hasProblem(s) { return Boolean(s.failureReason || s.secretsWithdrawn || s.scheduleSecretsOutdated || s.scheduleMoveUnfinished) }
 const isShared = s => Boolean(s.accessRole) && s.accessRole !== 'Owner'
@@ -25,7 +27,7 @@ function access(s) {
 }
 function details(s) {
   return [s.title, access(s), s.description, [modeLabel(s.mode), s.agent && (s.authMode ? `${s.agent} / ${authLabel(s.authMode)}` : s.agent)].filter(Boolean).join(' · '),
-    s.schedule && `${s.schedule} ${s.timeZone || 'Etc/UTC'}`].filter(Boolean).join('\n')
+    s.schedule && `${s.schedule} ${s.timeZone || 'Etc/UTC'}`, deletesWhen(s, now.value)].filter(Boolean).join('\n')
 }
 
 // A session picked near the bottom of the sidebar grows by its actions on a touch screen; without
@@ -54,8 +56,8 @@ watch(() => props.active, id => {
       <!-- The role comes first and also next to a problem: it decides what the person may do about it, and
            the end of the line is what a long group name cuts off. -->
       <div class="meta"><span v-if="isShared(s)" data-session-role>{{ s.accessRole }}</span><span v-if="!hasProblem(s)" data-session-line>{{ isShared(s) ? ' · ' : '' }}{{ sessionLine(s, undefined, asking.has(s.id)) }}</span><span v-if="s.mode" data-session-mode>{{ isShared(s) || !hasProblem(s) ? ' · ' : '' }}{{ modeLabel(s.mode) }}</span><span v-if="s.agent && s.phase === 'Running' && !hasProblem(s)" data-session-agent> · {{ s.agent }}</span><span v-if="s.sharedBy"> · by {{ s.sharedBy }}</span><span v-if="s.sharedViaProject" data-shared-via-project> · via project {{ s.sharedViaProject }}</span><span v-else-if="s.sharedViaGroup" data-shared-via-group> · via group {{ groupLabel(s.sharedViaGroup) }}</span><span v-if="s.parentTitle" :title="'Child of ' + s.parentTitle" data-child-marker> · child of {{ s.parentTitle }}</span></div>
-      <!-- Auto-delete takes the session away, so it stays visible, on a line that is not cut off. -->
-      <div v-if="s.expiresAt" class="meta expires" :class="{ soon: isExpiringSoon(s.expiresAt) }" data-expires-at><SessionIcon name="expiry" /> {{ formatRemaining(s.expiresAt) }}</div>
+      <!-- Auto-delete takes the session away, so near its end it has a line of its own that is not cut off. -->
+      <div v-if="deletesSoon(s, now)" class="meta expires" data-expires-at>{{ deletesIn(s, now) }}</div>
     </div>
     <span v-if="sessionCapabilities(s).canManage" class="acts">
       <button class="act touch" title="Organize session" aria-label="Organize session" @click.stop="$emit('organize', s.id)">⋮</button>
@@ -90,8 +92,7 @@ watch(() => props.active, id => {
 .meta { font-size: 13px; color: var(--muted); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Children of a shared session sit under it (#410); capped so a deep chain keeps its title. */
 .list li.nested { padding-left: calc(12px + min(var(--nest), 4) * 12px); }
-.expires { color: var(--muted); }
-.expires.soon { color: var(--warn); font-weight: 700; }
+.expires { color: var(--warn); font-weight: 700; }
 /* Idle rows need the full title width (#179). Bring the controls into flow before revealing
    them, and hide them immediately on exit so they never fade over the expanding text (#678). */
 .acts { position: absolute; right: 6px; display: flex; gap: 1px; opacity: 0; pointer-events: none; }
