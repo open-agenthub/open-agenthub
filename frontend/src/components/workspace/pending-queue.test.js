@@ -118,6 +118,11 @@ describe('pending queue below the conversation', () => {
     expect(second.get('[data-pending-message]').text()).toContain('Keep me')
     await second.get('[data-pending-dismiss]').trigger('click')
     expect(second.find('[data-pending-message]').exists()).toBe(false)
+    expect(workspaceSent.has('s1')).toBe(false)
+    second.unmount()
+    const third = view()
+    await flushPromises()
+    expect(third.get('[data-message-queue]').text()).toContain('0')
   })
 
   it('shows an undelivered fleet message as pending and a delivered one as a received message (#186)', async () => {

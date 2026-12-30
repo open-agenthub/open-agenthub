@@ -145,15 +145,8 @@ function createNextTurnDelivery(options) {
 
   async function takeAll() {
     // Cleared before the take, so a message accepted while it runs is not forgotten.
-    const announced = pending;
     pending = false;
     const messages = held.concat(await takeFromHub());
-    // An idle take can reach the hub before it releases the push claim on a next-turn
-    // acknowledgement. Retry an empty announced take once, never a normal empty Stop.
-    if (announced && !messages.length) {
-      await wait(SUBMIT_PAUSE_MS);
-      messages.push(...await takeFromHub());
-    }
     held = [];
     return messages;
   }

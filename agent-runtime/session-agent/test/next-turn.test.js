@@ -538,13 +538,3 @@ test('OpenCode mode reports leave a resumed empty composer available', async () 
   w.delivery.accept();
   assert.equal(await w.deliver(), true);
 });
-
-test('an announced message can still be claimed while the hub processes the next-turn response', async () => {
-  const w = await idleWorld();
-  w.delivery.accept();
-  w.hub.onTake = () => {
-    if (w.hub.takes.length === 2) w.hub.waiting.push(message('released', 'just released'));
-  };
-  assert.equal(await w.deliver(), true);
-  assert.equal(w.terminal.writes.filter(value => value.includes('just released')).length, 1);
-});

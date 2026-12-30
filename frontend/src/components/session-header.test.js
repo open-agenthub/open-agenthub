@@ -162,7 +162,7 @@ describe('session bar (#551)', () => {
     expect(wrapper.find('[data-session-problems]').exists()).toBe(true)
   })
 
-  it('gives a viewer the view switch, the read-only model and Files only', async () => {
+  it('keeps the viewer’s model and message queue read-only', async () => {
     // Twice: the bar's chip, then the one in ⋯ once the bar is phone-sized.
     mocks.api.sessionModels.mockResolvedValueOnce({ selected: 'model-a', switchMode: 'live', canSwitch: false, models: [] })
       .mockResolvedValueOnce({ selected: 'model-a', switchMode: 'live', canSwitch: false, models: [] })
@@ -178,7 +178,7 @@ describe('session bar (#551)', () => {
     expect(wrapper.find('[data-model-switch-toggle]').exists()).toBe(false)
     expect(wrapper.find('[data-auto-approve-toggle]').exists()).toBe(false)
     expect(bar.textContent).toContain('Read-only')
-    expect(wrapper.get('[data-session-menu-panel]').findAll('button').map(b => b.text())).toEqual(['Changes'])
+    expect(wrapper.get('[data-session-menu-panel]').findAll('button').map(b => b.text())).toEqual(['Message queue 0', 'Changes'])
     // A phone: find, the model and the billing type move into ⋯; one model chip, not two.
     await barWidth(wrapper, 390)
     expect(barOnly(wrapper).querySelector('[data-model-readonly], [data-find-toggle]')).toBeNull()
@@ -186,7 +186,13 @@ describe('session bar (#551)', () => {
     expect(controls.find('[data-model-readonly]').exists()).toBe(true)
     expect(controls.get('[data-menu-account]').text()).toBe('Subscription')
     expect(wrapper.findAll('[data-model-switch]')).toHaveLength(1)
-    expect(wrapper.get('[data-session-menu-panel]').findAll('button').map(b => b.text())).toEqual(['Find in conversation', 'Changes'])
+    expect(wrapper.get('[data-session-menu-panel]').findAll('button').map(b => b.text())).toEqual(['Message queue 0', 'Find in conversation', 'Changes'])
+    await wrapper.get('[data-session-menu-toggle]').trigger('click')
+    await wrapper.get('[data-message-queue]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.listSessionMessages).not.toHaveBeenCalled()
+    const dialog = wrapper.get('[data-queue-dialog]')
+    expect(dialog.findAll('button').map(b => b.attributes('aria-label'))).toEqual(['Close message queue'])
   })
 
   it('moves find and the composer-less controls into ⋯ when the wide bar would overflow, and back with room (#712)', async () => {
@@ -343,7 +349,13 @@ describe('session bar (#551)', () => {
     await flushPromises()
     expect(wrapper.find('[data-model-switch]').exists()).toBe(false)
     expect(wrapper.find('[data-share-toggle]').exists()).toBe(false)
-    expect(wrapper.get('[data-session-menu-panel]').findAll('button').map(b => b.text())).toEqual(['Changes'])
+    expect(wrapper.get('[data-session-menu-panel]').findAll('button').map(b => b.text())).toEqual(['Message queue 0', 'Changes'])
+    await wrapper.get('[data-session-menu-toggle]').trigger('click')
+    await wrapper.get('[data-message-queue]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.listSessionMessages).not.toHaveBeenCalled()
+    const dialog = wrapper.get('[data-queue-dialog]')
+    expect(dialog.findAll('button').map(b => b.attributes('aria-label'))).toEqual(['Close message queue'])
   })
 
   it('shows the connection as a dot whose words are its accessible name', async () => {

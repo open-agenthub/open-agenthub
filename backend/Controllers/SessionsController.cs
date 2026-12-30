@@ -391,7 +391,7 @@ public sealed class SessionsController : ControllerBase
             Id = Guid.NewGuid().ToString("n")[..12],
             ProjectId = target.ProjectId,
             FromSessionId = null,
-            FromTitle = "You",
+            FromTitle = "session owner",
             ToSessionId = target.Id,
             Owner = Owner,
             Body = text,

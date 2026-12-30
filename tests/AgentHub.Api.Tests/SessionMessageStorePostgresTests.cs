@@ -65,6 +65,23 @@ public class SessionMessageStorePostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task IdleRuntimeTakesOnceBeforeNextTurnClaimIsReleased()
+    {
+        await using var db = await PostgresMessageDatabase.CreateAsync();
+        var row = Message("idle");
+        await db.Messages.AddAsync(row);
+        Task<IReadOnlyList<SessionMessageRecord>>? take = null;
+        await db.Messages.DeliverPendingAsync(row, async token =>
+        {
+            take = db.Messages.TakeUndeliveredAsync("target", 10, MessageDeliveryVia.NextTurn);
+            await Task.Delay(300, token);
+            return new MessageDelivery(MessageDeliveryVia.NextTurn);
+        }, default);
+        Assert.Equal(row.Id, Assert.Single(await take!).Id);
+        Assert.Empty(await db.Messages.TakeUndeliveredAsync("target", 10, MessageDeliveryVia.Inbox));
+    }
+
+    [PostgreSqlFact]
     public async Task ExpiredClaimIsRecoverableAndALateReplyCannotOverwriteTheWinner()
     {
         await using var db = await PostgresMessageDatabase.CreateAsync();

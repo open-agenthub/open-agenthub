@@ -26,7 +26,6 @@ export function parseFleetMessage(text) {
 
 export function fleetLabel(message) {
   if (message.from) return `Message from agent “${message.fromTitle || message.from}”`
-  if (message.fromTitle === 'You') return 'You'
   return `Message from ${message.fromTitle || 'outside this project'}`
 }
 

@@ -29,7 +29,7 @@ function order(item) {
   return item.at ? Date.parse(item.at) : Infinity
 }
 
-export function useMessageQueue({ session, manages, sent, canCompose, composer, interrupt }) {
+export function useMessageQueue({ session, manages, sent, saveSent, canCompose, composer, interrupt }) {
   const messages = ref([])
   const dismissed = ref(new Set())
   const busy = ref({})
@@ -86,7 +86,12 @@ export function useMessageQueue({ session, manages, sent, canCompose, composer, 
   })
   const pendingItems = computed(() => queue.value.filter(row => (row.kind === 'sent' || row.kind === 'fleet') && !dismissed.value.has(row.key)))
   const visibleMessages = computed(() => messages.value.filter(m => !dismissed.value.has('fleet-' + m.id)))
-  function dismissPending(key) { dismissed.value.add(key) }
+  function dismissPending(key) {
+    // The local reminder can outlive a transcript match. Hub rows still await real delivery.
+    if (!sent.value.some(entry => entry.id === key)) return dismissed.value.add(key)
+    sent.value = sent.value.filter(entry => entry.id !== key)
+    saveSent()
+  }
   function dismissMessage(id) { dismissPending('fleet-' + id) }
 
   async function sendPendingNow(key, { interrupt: stop = false } = {}) {

@@ -338,7 +338,7 @@ watch(transcriptItems, items => {
 const showMessages = managesSession
 const { queue, open: queueOpen, count: queueCount, closeQueue, offset: queueOffset, total: hubTotal, pageSize, pendingItems, visibleMessages, refreshMessages, sendPendingNow,
   dismissPending, dismissMessage, error: queueError, loaded: queueLoaded } = useMessageQueue({
-  session: () => props.session, manages: showMessages, sent: sentMessages, canCompose, composer,
+  session: () => props.session, manages: showMessages, sent: sentMessages, saveSent, canCompose, composer,
   interrupt: () => agentTerminal.value.interruptQueue()
 })
 function openQueue() {

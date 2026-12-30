@@ -163,12 +163,29 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
             )
             RETURNING {Columns};
             """;
-        await using var cmd = _db.CreateCommand(sql);
-        cmd.Parameters.AddWithValue("to", toSessionId);
-        cmd.Parameters.AddWithValue("limit", limit);
-        cmd.Parameters.AddWithValue("via", via);
-        var taken = await ReadAllAsync(cmd, ct);
-        return taken.OrderBy(m => m.CreatedAt).ToList();
+        for (var attempt = 0; ; attempt++)
+        {
+            await using (var cmd = _db.CreateCommand(sql))
+            {
+                cmd.Parameters.AddWithValue("to", toSessionId);
+                cmd.Parameters.AddWithValue("limit", limit);
+                cmd.Parameters.AddWithValue("via", via);
+                var taken = await ReadAllAsync(cmd, ct);
+                if (taken.Count > 0 || via != MessageDeliveryVia.NextTurn || attempt >= 10)
+                    return taken.OrderBy(m => m.CreatedAt).ToList();
+            }
+
+            // An idle runtime can make its only take before the next-turn reply releases
+            // the claim. Include rows just released between queries. Never hold a pooled
+            // connection during the wait or delay an empty inbox with no pending rows.
+            await using (var pending = _db.CreateCommand(
+                "SELECT EXISTS(SELECT 1 FROM session_messages WHERE to_session_id=@to AND delivered_at IS NULL)"))
+            {
+                pending.Parameters.AddWithValue("to", toSessionId);
+                if (await pending.ExecuteScalarAsync(ct) is not true) return [];
+            }
+            await Task.Delay(100, ct);
+        }
     }
 
     public async Task<IReadOnlyList<SessionMessageRecord>> ReadUndeliveredAsync(string toSessionId, int limit, CancellationToken ct = default)
