@@ -15,7 +15,8 @@ public sealed class SessionStorageCleanup(
     public sealed record Preview(int Scanned, int Existing, string[] Prefixes, string Token, bool LimitReached);
     public sealed record Result(int Candidates, int Deleted, int Skipped, int Failed);
 
-    public static async Task DeleteAsync(IArtifactStore store, string owner, string id, CancellationToken ct)
+    public static async Task DeleteAsync(IArtifactStore store, string owner, string id, CancellationToken ct,
+        Func<CancellationToken, Task>? ensureKept = null)
     {
         // Without object storage the hub keeps nothing of the session's outside the database,
         // so there is nothing to remove here. Refusing instead would make sessions undeletable
@@ -25,7 +26,10 @@ public sealed class SessionStorageCleanup(
         foreach (var prefix in new[] {
             $"sessions/{KubernetesSessionService.OwnerKey(owner)}/{id}/",
             $"sessions/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(id)}/" }.Distinct())
+        {
+            if (ensureKept is not null) await ensureKept(ct);
             await store.DeleteByPrefixAsync(prefix, ct);
+        }
     }
 
     private IDataProtector Protector(string admin) => protection.CreateProtector("session-storage-cleanup-v1", admin);
@@ -73,6 +77,7 @@ public sealed class SessionStorageCleanup(
             if (held is null || await sessions.GetByIdAsync(id, ct) is not null) { skipped++; continue; }
             try
             {
+                await locks.EnsureKeptAsync(id, ct);
                 await artifacts.DeleteByPrefixAsync(prefix, ct);
                 deleted++;
             }
@@ -80,7 +85,7 @@ public sealed class SessionStorageCleanup(
             // Transport/storage failures can be retried; programming errors must surface.
             catch (Exception ex) when (ex is Amazon.Runtime.AmazonServiceException or
                 Amazon.Runtime.AmazonClientException or IOException or HttpRequestException or
-                TimeoutException or OperationCanceledException)
+                TimeoutException or OperationCanceledException or SessionLockLostException or DatabaseBusyException)
             {
                 failed++;
                 logger.LogWarning(ex, "Orphan session storage deletion failed; rerun the dry run to retry");
