@@ -3,7 +3,7 @@ import ComposerIconButton from './ComposerIconButton.vue'
 import ComposerSendButton from './ComposerSendButton.vue'
 import ComposerStopButton from './ComposerStopButton.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { beginSend, clearSent, endSend, openDraftAttachments, sendErrors, sending, setText, workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
+import { beginSend, clearSent, endSend, failSend, heldQueues, openDraftAttachments, releaseQueue, sendErrors, sending, setQueue, setText, workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
 import { completeCommand, leadingCommand, rankCommands, slashQuery } from '../../lib/slash-commands.js'
 import { api } from '../../api.js'
 import { terminalSafeFile } from '../../lib/attachments.js'
@@ -48,6 +48,7 @@ function appendSpeech(words) {
 }
 const error = computed({ get: () => sendErrors.get(props.sessionId) || '', set: value => setText(sendErrors, props.sessionId, value) })
 const queued = computed(() => queues.get(props.sessionId) || [])
+const held = computed(() => heldQueues.get(props.sessionId))
 const accepting = computed(() => props.enabled || props.queueable)
 const sendLabel = computed(() => pending.value ? 'Sending…' : props.enabled ? 'Send' : 'Queue')
 const fileInput = ref(null)
@@ -66,13 +67,8 @@ function attachmentRecord(item) {
   return { id: item.id, name: item.name, mimeType: item.mimeType, size: item.size }
 }
 let generation = 0
-function setQueue(id, items) {
-  if (items.length) queues.set(id, items)
-  else queues.delete(id)
-}
 function dequeue(id, item) { setQueue(id, (queues.get(id) || []).filter(entry => entry !== item)) }
 watch(() => props.sessionId, (id, previous) => {
-  sendErrors.delete(previous)
   generation += 1
   dismissedSuggestion.value = ''
   commands.value = []
@@ -88,11 +84,12 @@ watch(() => props.sessionId, (id, previous) => {
 // a reconnect in between retries it rather than losing it — and never sends it twice, because
 // a send that failed before writing anything says so (`retryable`). A send that failed after
 // it may have reached the terminal goes back to the draft with the reason instead: a person can
-// check the terminal, a retry here could not tell whether it would be the second copy. All of that
-// also when the composer is gone by the time the send ends.
+// check the terminal, a retry here could not tell whether it would be the second copy. What was queued
+// after it is held until the person has sent that draft again or chosen to continue. All of that also
+// when the composer is gone by the time the send ends.
 async function flush() {
   const id = props.sessionId, current = generation
-  while (props.enabled && generation === current && !sending.has(id) && queues.get(id)?.length) {
+  while (props.enabled && generation === current && !sending.has(id) && !heldQueues.has(id) && queues.get(id)?.length) {
     const [next] = queues.get(id)
     const files = next.attachments || []
     const sent = beginSend(id, { owner, item: next })
@@ -103,7 +100,7 @@ async function flush() {
       if (e?.retryable && (generation !== current || accepting.value)) return
       dequeue(id, next)
       restoreToDraft(id, [next])
-      sendErrors.set(id, e?.message || 'Message could not be sent. It is back in your draft.')
+      failSend(id, e?.message || 'Message could not be sent. It is back in your draft.')
       return
     }
     if (!endSend(id, sent)) return
@@ -134,11 +131,13 @@ watch(accepting, (now, before) => {
   // The one on its way is not over yet; flush() decides about it.
   const waiting = queued.value.filter(item => item !== message.value?.item)
   if (!waiting.length) return
-  setQueue(props.sessionId, queued.value.filter(item => !waiting.includes(item)))
   restoreToDraft(props.sessionId, waiting)
+  setQueue(props.sessionId, queued.value.filter(item => !waiting.includes(item)))
 })
 function restoreToDraft(id, items) {
-  const parts = [...items.map(item => item.text), drafts.get(id) || ''].filter(part => part.trim())
+  const texts = items.map(item => item.text), draft = drafts.get(id) || ''
+  // While the queue is held, the draft is the message that came before it.
+  const parts = (heldQueues.has(id) ? [draft, ...texts] : [...texts, draft]).filter(part => part.trim())
   setText(drafts, id, parts.join('\n\n'))
   const files = items.flatMap(item => item.attachments || [])
   if (!files.length) return
@@ -148,8 +147,13 @@ function restoreToDraft(id, items) {
 }
 function withdraw(item) { dequeue(props.sessionId, item) }
 function editQueued(item) {
-  withdraw(item)
   restoreToDraft(props.sessionId, [item])
+  withdraw(item)
+  input.value?.focus()
+}
+function continueQueue() {
+  releaseQueue(props.sessionId)
+  void flush()
   input.value?.focus()
 }
 function emitSent(value, files) {
@@ -163,7 +167,10 @@ async function submit() {
     if (!props.queueable) return
     // Ids only key the list; they are unique within the session's queue, which outlives a mount.
     const id = Math.max(0, ...queued.value.map(item => item.id)) + 1
-    setQueue(props.sessionId, [...queued.value, { id, text: text.value, ...(files.length ? { attachments: files } : {}) }])
+    const item = { id, text: text.value, ...(files.length ? { attachments: files } : {}) }
+    // The message a held queue waits for keeps its place before the others.
+    setQueue(props.sessionId, held.value ? [item, ...queued.value] : [...queued.value, item])
+    releaseQueue(props.sessionId)
     text.value = ''
     attachments.clearReady()
     error.value = ''
@@ -175,7 +182,7 @@ async function submit() {
     await handOver(value, files, current)
   } catch (e) {
     // Written nothing and nobody here: the draft says enough.
-    if (endSend(id, sent) && (generation === current || !e.retryable)) sendErrors.set(id, e.message || (files.length
+    if (endSend(id, sent) && (generation === current || !e.retryable)) failSend(id, e.message || (files.length
       ? 'Message could not be sent. Your draft and attachments are still here.'
       : 'Message could not be sent. Your draft is still here.'))
     return
@@ -184,6 +191,10 @@ async function submit() {
   // Also when the person has left meanwhile: the kept draft would bring back a message that was sent.
   clearSent(drafts, id, sent)
   if (generation === current) emitSent(value, files)
+  releaseQueue(id)
+  sendErrors.delete(id)
+  // Gone meanwhile, the composer now on screen goes on (watch(message) above).
+  if (generation === current) void flush()
 }
 function addFiles(list, pasted = false) {
   const files = Array.from(list || [])
@@ -302,13 +313,13 @@ function quote(value) {
 }
 function clearError() { error.value = '' }
 defineExpose({ quote, clearError })
-onBeforeUnmount(() => { sendErrors.delete(props.sessionId); generation += 1; leaveAttachments() })
+onBeforeUnmount(() => { generation += 1; leaveAttachments() })
 </script>
 <template>
   <form class="workspace-composer message-composer" @submit.prevent="submit" data-workspace-composer>
     <ol v-if="queued.length" class="composer-queue" aria-label="Queued messages" data-composer-queue>
       <li v-for="item in queued" :key="item.id" data-queued-message>
-        <span class="queued-label">Queued · will be sent when the agent is ready</span>
+        <span class="queued-label">{{ held ? 'Queued · waits for the message before it' : 'Queued · will be sent when the agent is ready' }}</span>
         <span class="queued-text">{{ item.text }}<span v-if="item.attachments?.length" class="queued-files"> · {{ item.attachments.length === 1 ? item.attachments[0].name : `${item.attachments.length} files` }}</span></span>
         <button type="button" data-queued-edit :disabled="item === message?.item" @click="editQueued(item)">Edit</button>
         <button type="button" data-queued-withdraw :disabled="item === message?.item" @click="withdraw(item)">Withdraw</button>
@@ -375,6 +386,11 @@ onBeforeUnmount(() => { sendErrors.delete(props.sessionId); generation += 1; lea
           :disabled="dictating || !accepting || pending || !hasContent || !attachmentsSettled" />
       </div>
     </div>
+    <!-- Said in every state of the session: nothing goes out until the person has decided. -->
+    <div v-if="held" class="composer-held" data-queue-held>
+      <p class="composer-error" role="alert">{{ held.error }} The queued messages wait until you send your draft or continue.</p>
+      <button type="button" data-queue-continue :disabled="pending" @click="continueQueue">Continue with the rest</button>
+    </div>
     <p v-if="disabledHint" class="composer-hint">{{ disabledHint }}</p>
     <p v-else-if="error" class="composer-error" role="alert">{{ error }}</p>
     <p v-else-if="draftCommand?.effect === 'new-conversation'" class="composer-hint warn" data-slash-warning>
@@ -437,6 +453,10 @@ button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
 .composer-hint.warn { color: var(--warn); }
 .composer-hint, .composer-error { margin: 8px 0 0; text-align: center; color: var(--muted-3); font-size: 10px; line-height: 1.5; }
 .composer-error { color: var(--danger); }
+.composer-held { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 12px; margin-top: 8px; }
+.composer-held .composer-error { margin: 0; font-size: 12px; }
+.composer-held button { padding: 0 12px; font-size: 12px; }
+@media (pointer: coarse) { .workspace-composer :is(.composer-held, .composer-queue) button { min-width: 44px; min-height: 44px; } }
 /* A phone keeps the composer short (#648): one line of input that grows as you type, tighter
    padding and gaps, so the conversation keeps the height and the controls stay 44 px targets. */
 @media(max-width: 640px) {
