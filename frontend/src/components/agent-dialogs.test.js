@@ -793,7 +793,7 @@ describe('Git personal access tokens', () => {
     await wrapper.get('[data-git-pat-add]').trigger('click')
     await flushPromises()
 
-    expect(mocks.api.addGitPat).toHaveBeenCalledWith({ kind: 'github', host: 'github.com', token: 'ghp_secret' })
+    expect(mocks.api.addGitPat).toHaveBeenCalledWith({ kind: 'github', host: 'github.com', token: 'ghp_secret', expectedId: 'none' })
     expect(wrapper.findAll('[data-git-pat]')).toHaveLength(1)
     // The token field is emptied so it cannot be re-submitted or left on screen.
     expect(wrapper.get('[data-git-pat-token]').element.value).toBe('')
@@ -889,7 +889,7 @@ describe('Git tokens sharing a host', () => {
 
     await group.get('[data-git-pat-make-default]').trigger('click')
     await flushPromises()
-    expect(mocks.api.addGitPat).toHaveBeenCalledWith({ id: 'g', default: true })
+    expect(mocks.api.addGitPat).toHaveBeenCalledWith({ id: 'g', default: true, expectedId: 'g' })
   })
 
   it('adds a labelled token with its author, and leaves empty optional fields out', async () => {
@@ -903,8 +903,59 @@ describe('Git tokens sharing a host', () => {
     await wrapper.get('[data-git-pat-add]').trigger('click')
     await flushPromises()
     expect(mocks.api.addGitPat).toHaveBeenCalledWith({
-      kind: 'gitlab', host: 'gitlab.example.com', token: 'glpat-bot', label: 'project bot', authorEmail: 'bot@example.com'
+      kind: 'gitlab', host: 'gitlab.example.com', token: 'glpat-bot', label: 'project bot', authorEmail: 'bot@example.com', expectedId: 'none'
     })
+  })
+
+  const refusal = () => Object.assign(new Error('409 {"title":"Stored credentials changed"}'), { status: 409 })
+  const bot = { id: 'b', kind: 'gitlab', host: 'gitlab.example.com', label: 'Project bot' }
+  it.each([
+    ['stored', sameHost, [...sameHost, bot], 'A token for gitlab.example.com with the label “project bot” has been stored in the meantime'],
+    ['removed', [...sameHost, bot], sameHost, 'has been removed in the meantime'],
+    ['left alone', sameHost, sameHost, 'changed at the same moment, so the token was not stored']
+  ])('explains a refused token, keeps the input and can be sent again: it was %s', async (_, before, after, text) => {
+    mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: before })
+    const wrapper = mount(CredentialsDialog, { props: { embedded: true } })
+    await flushPromises()
+    mocks.api.addGitPat.mockReset()
+    mocks.api.addGitPat.mockImplementationOnce(async () => { mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: after }); throw refusal() })
+    await wrapper.get('[data-git-pat-host]').setValue('gitlab.example.com')
+    await wrapper.get('[data-git-pat-token]').setValue('glpat-bot')
+    await wrapper.get('[data-git-pat-label-input]').setValue('project bot')
+    await wrapper.get('[data-git-pat-add]').trigger('click')
+    await flushPromises()
+    const error = wrapper.get('[data-git-pat-error]')
+    expect(error.text()).toContain(text)
+    expect(error.text()).not.toMatch(/409|[{}]|glpat-bot/)
+    expect(wrapper.findAll('[data-git-pat]')).toHaveLength(after.length)
+    expect(wrapper.get('[data-git-pat-token]').element.value).toBe('glpat-bot')
+    expect(wrapper.get('[data-git-pat-label-input]').element.value).toBe('project bot')
+    mocks.api.addGitPat.mockResolvedValue({})
+    await wrapper.get('[data-git-pat-add]').trigger('click')
+    await flushPromises()
+    const id = list => list.includes(bot) ? 'b' : 'none'
+    expect(mocks.api.addGitPat.mock.calls.map(([sent]) => sent.expectedId)).toEqual([id(before), id(after)])
+  })
+
+  it('says before saving that a token is replaced and keeps its kind', async () => {
+    const wrapper = mount(CredentialsDialog, { props: { embedded: true } })
+    await flushPromises()
+    await wrapper.get('[data-git-pat-kind]').setValue('forgejo')
+    await wrapper.get('[data-git-pat-host]').setValue('GitLab.example.com')
+    expect(wrapper.find('[data-git-pat-replaces]').exists()).toBe(false)
+    await wrapper.get('[data-git-pat-label-input]').setValue('Personal')
+    expect(wrapper.get('[data-git-pat-replaces]').text())
+      .toBe('A GitLab token for gitlab.example.com with the label “personal” is stored. The new one replaces it and the kind stays the same.')
+  })
+
+  it('says that a token was removed before it could become the default', async () => {
+    const wrapper = mount(CredentialsDialog, { props: { embedded: true } })
+    await flushPromises()
+    mocks.api.addGitPat.mockImplementationOnce(async () => { mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: [sameHost[0]] }); throw refusal() })
+    await wrapper.get('[data-git-pat-id="g"] [data-git-pat-make-default]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-git-pat-error]').text()).toBe('This token for gitlab.example.com has been removed in the meantime.')
+    expect(wrapper.find('[data-git-pat-id="g"]').exists()).toBe(false)
   })
 
   it('offers one choice per host in a new session, starting on the default', async () => {
