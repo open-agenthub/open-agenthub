@@ -166,6 +166,60 @@ if (process.argv[2] === 'held') {
   console.log(`${results.filter(Boolean).length}/${results.length} passed`)
   process.exit(results.every(Boolean) ? 0 : 1)
 }
+
+/** Refuses every write and delete of a session's secret copies, so an answer can neither be delivered nor taken back. */
+async function refuseCopies(on) {
+  const kubectl = (args, input) => execFileSync(KUBECTL, ['--kubeconfig', KUBECONFIG_ADMIN, ...args], { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] })
+  if (!on) kubectl(['delete', 'validatingadmissionpolicy,validatingadmissionpolicybinding', 'proof-copies', '--ignore-not-found'])
+  else kubectl(['apply', '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'List', items: [
+    { apiVersion: 'admissionregistration.k8s.io/v1', kind: 'ValidatingAdmissionPolicy', metadata: { name: 'proof-copies' }, spec: { failurePolicy: 'Fail',
+      matchConstraints: { resourceRules: [{ apiGroups: [''], apiVersions: ['v1'], resources: ['secrets'], operations: ['CREATE', 'UPDATE', 'DELETE'] }] },
+      matchConditions: [{ name: 'copies', expression: "(request.operation == 'DELETE' ? oldObject : object).metadata.name.startsWith('session')" }], validations: [{ expression: 'false' }] } },
+    { apiVersion: 'admissionregistration.k8s.io/v1', kind: 'ValidatingAdmissionPolicyBinding', metadata: { name: 'proof-copies' }, spec: { policyName: 'proof-copies', validationActions: ['Deny'] } }] }))
+  for (let i = 0; ; i++) {
+    let refused = false
+    try { kubectl(['-n', NS, 'create', '--dry-run=server', '-f', '-'], JSON.stringify({ apiVersion: 'v1', kind: 'Secret', metadata: { name: 'session-probe' } })) } catch { refused = true }
+    if (refused === on) return
+    if (i > 40) throw new Error('the policy did not change')
+    await sleep(250)
+  }
+}
+const ask = async (token, method, route, body, headers = {}) => {
+  const r = await fetch(API + route, { method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', ...headers }, body: body && JSON.stringify(body) })
+  return { status: r.status, text: await r.text() }
+}
+
+if (process.argv[2] === 'answer') {
+  // An answer is stuck half-way when its backend ends. The handover waits for its clean-up, which a
+  // backend starts three minutes after the answer began at the earliest.
+  await start({ Auth__ApiKey: KEY })
+  await must(KEY, 'PUT', '/api/credentials', { anthropicApiKey: 'sk-test-proof' })
+  const held = await must(KEY, 'POST', '/api/secrets', { name: 'ANSWERED', delivery: 'env', value: 'synthetic-answer' })
+  const s = await must(KEY, 'POST', '/api/sessions', { mode: 'Interactive', agent: 'Claude', authMode: 'ApiKey', title: 'answer' })
+  const pod = JSON.parse(execFileSync(KUBECTL, ['--kubeconfig', KUBECONFIG_ADMIN, '-n', NS, 'get', 'pod', 'session-' + s.id, '-o', 'json'], { encoding: 'utf8' }))
+  const token = pod.spec.containers[0].env.find(e => e.name === 'AGENTHUB_CALLBACK_TOKEN').value
+  const asked = JSON.parse((await ask(KEY, 'POST', `/internal/sessions/${s.id}/secret-requests`, { name: 'ANSWERED', delivery: 'env', purpose: 'proof' }, { 'X-Agent-Token': token })).text)
+  await must(KEY, 'POST', `/api/sessions/${s.id}/pause`)
+  await refuseCopies(true)
+  const answered = await ask(KEY, 'POST', `/api/secret-requests/${asked.id}/provide`, { secretId: held.id })
+  check(answered.status === 503, 'answer: not delivered', answered.status + ' ' + answered.text.slice(0, 200))
+  await start({ Oidc__Authority: ISSUER, Oidc__RequireHttpsMetadata: 'false', Oidc__ClientId: 'proof501', Oidc__Audience: 'proof501' })
+  await refuseCopies(false)
+  const root = await signIn('root'), next = await signIn('alice')
+  for (const t of [root, next]) await must(t, 'GET', '/api/admin/access')
+  const from = Date.now()
+  const attempt = async () => ask(root, 'POST', '/api/admin/handover/apply', { token: (await must(root, 'POST', '/api/admin/handover/preview', { from: 'admin', to: 'alice', includeCredentials: true })).token })
+  let answer = await attempt()
+  check(answer.status === 409 && answer.text.includes('answers_in_progress') && answer.text.includes('within a few minutes'), 'answer: the handover is refused and says so', answer.status + ' ' + answer.text.slice(0, 200))
+  check((await must(next, 'GET', '/api/sessions')).length === 0, 'answer: nothing was handed over')
+  while (answer.status === 409 && Date.now() - from < 330000) { await sleep(5000); answer = await attempt() }
+  check(answer.status === 200, `answer: handed over once it was taken back (${Math.round((Date.now() - from) / 1000)} s)`, answer.status + ' ' + answer.text.slice(0, 200))
+  const now = (await must(next, 'GET', '/api/sessions')).find(x => x.id === s.id)
+  check((now?.secretGrants ?? ['?']).length === 0 && copy(s.id).values.length === 0, 'answer: the session does not have the secret', JSON.stringify(now?.secretGrants) + ' ' + copy(s.id).values.length)
+  identity.kill()
+  console.log(`${results.filter(Boolean).length}/${results.length} passed`)
+  process.exit(results.every(Boolean) ? 0 : 1)
+}
 for (const credentials of [true, false]) {
   const how = credentials ? 'with credentials' : 'without credentials', to = credentials ? 'alice' : 'bob', from = credentials ? 'admin' : 'dev'
   await start(credentials ? { Auth__ApiKey: KEY } : { Auth__InsecureDevMode: 'true' })
