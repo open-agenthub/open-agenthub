@@ -50,6 +50,9 @@ read the report: 40 high findings in `tar` were open on `main` for two weeks (#8
 - The list means "known, no fix yet". It dismisses nothing: the alerts stay open in code scanning.
 - A scan that is missing, failed, belongs to another commit or is older than its image also stops. The images are
   taken from the build itself, so a new one cannot be forgotten.
+- An image that was built but not published stops it too, and so does a list GitHub did not hand out in full.
+- After a re-run, the start of the newest publishing job decides whether a scan is recent enough. The digest of the
+  image is not compared.
 - `--continue-anyway "<reason>"` releases nonetheless and prints the reason with everything that is open.
 - `scripts/check-image-findings.py main` looks ahead before a release is cut.
 
@@ -70,7 +73,7 @@ package as a whole.* The next advisory for it would pass unseen.
   as the last push to `main` or the last release.
 - **Making the Trivy scan a gate for builds.** Unrelated pull requests would fail whenever a new CVE is
   published for a base image. The scan stays informational there; the pull-request upload makes the
-  delta visible instead. A release is stopped, see below.
+  delta visible instead. A release is stopped, see above.
 
 ## Proof
 

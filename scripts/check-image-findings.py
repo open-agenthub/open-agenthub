@@ -38,40 +38,66 @@ def gh(path, *headers):
     return json.loads(done.stdout)
 
 
+def every(path, key=None):
+    """All pages of a list. What a page left out would otherwise count as not there."""
+    entries, page = [], 1
+    while True:
+        answer = gh(f"{path}&per_page=100&page={page}")
+        batch = answer[key] if key else answer
+        entries += batch
+        if len(batch) < 100:
+            break
+        page += 1
+    if key and answer["total_count"] != len(entries):
+        raise CannotTell(f"gh api {path}: read {len(entries)} of {answer['total_count']} {key}")
+    return entries
+
+
 def time(text):
     return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
 def published_images(ref, sha):
     """The images the newest build of this ref published, each with the start of the job that did."""
-    runs = [r for r in gh(f"actions/workflows/{WORKFLOW}/runs?head_sha={sha}&event=push&per_page=100")["workflow_runs"]
+    runs = [r for r in every(f"actions/workflows/{WORKFLOW}/runs?head_sha={sha}&event=push", "workflow_runs")
             if r["head_branch"] == ref]
     if not runs:
         raise CannotTell(f"no image build for {ref} at {sha[:8]}")
     run = max(runs, key=lambda r: r["created_at"])
     if run["status"] != "completed" or run["conclusion"] != "success":
         raise CannotTell(f"the image build of {ref} is {run['conclusion'] or run['status']}")
-    images = {}
-    for job in gh(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]:
+    images, built = {}, set()
+    for job in every(f"actions/runs/{run['id']}/jobs?filter=latest", "jobs"):
         if match := re.fullmatch(r"merge \((.+)\)", job["name"]):
             images[match[1]] = time(job["started_at"])
+        elif job["name"].startswith("build ("):
+            # build (platform, runner, image, context, Dockerfile); GitHub cuts long names at the end.
+            match = re.match(r"build \([^,]+, [^,]+, ([^,]+), ", job["name"])
+            if not match:
+                raise CannotTell(f"no image in the name of the job {job['name']}")
+            built.add(match[1])
     # From the build and not from a list here: a new image would otherwise go unscanned unnoticed.
     if not images:
         raise CannotTell(f"the image build of {ref} published nothing")
+    if built != set(images):
+        raise CannotTell(f"built and published images differ: {', '.join(sorted(built ^ set(images)))}")
     return images
 
 
 def findings(image, scan):
-    run = gh(f"code-scanning/analyses/{scan['id']}", "Accept: application/sarif+json")["runs"][0]
-    rules = {rule["id"]: rule for rule in run["tool"]["driver"].get("rules", [])}
-    for result in run.get("results", []):
-        properties = rules[result["ruleId"]]["properties"]
-        # Trivy's own word and the score GitHub goes by can differ: either one counts.
-        if not {"HIGH", "CRITICAL"} & set(properties.get("tags", [])) and float(properties.get("security-severity", 0)) < 7:
-            continue
-        package = re.search(r"^Package: (.+)$", result["message"]["text"], re.M)
-        path = result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
-        yield result["ruleId"], package[1].strip() if package else "?", image, path
+    runs = gh(f"code-scanning/analyses/{scan['id']}", "Accept: application/sarif+json")["runs"]
+    if not runs:
+        raise CannotTell(f"the scan of {image} holds no run")
+    for run in runs:
+        rules = {rule["id"]: rule for rule in run["tool"]["driver"].get("rules", [])}
+        for result in run.get("results", []):
+            properties = rules[result["ruleId"]]["properties"]
+            # Trivy's own word and the score GitHub goes by can differ: either one counts.
+            if not {"HIGH", "CRITICAL"} & set(properties.get("tags", [])) and float(properties.get("security-severity", 0)) < 7:
+                continue
+            package = re.search(r"^Package: (.+)$", result["message"]["text"], re.M)
+            path = result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+            yield result["ruleId"], package[1].strip() if package else "?", image, path
 
 
 def read_accepted(today):
@@ -93,7 +119,7 @@ def check(ref, today):
     accepted, problems = read_accepted(today)
     sha = gh(f"commits/{ref}")["sha"]
     kind = "tags" if re.match(r"v\d", ref) else "heads"
-    scans = gh(f"code-scanning/analyses?ref=refs/{kind}/{ref}&tool_name=Trivy&per_page=100")
+    scans = every(f"code-scanning/analyses?ref=refs/{kind}/{ref}&tool_name=Trivy")
     seen = set()
     for image, published in sorted(published_images(ref, sha).items()):
         mine = [s for s in scans if s["category"] == f"trivy-{image}" and s["commit_sha"] == sha]
