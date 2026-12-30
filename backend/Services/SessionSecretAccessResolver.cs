@@ -17,29 +17,50 @@ public sealed class SessionSecretAccessResolver(
         return selected.Where(id => storedIds.Contains(id) && (session.ProjectId is null || project.Contains(id))).ToList();
     }
 
-    public IReadOnlyList<string> Effective(SessionRecord session) => Effective(session, []);
-
-    private IReadOnlyList<string> Effective(SessionRecord session, HashSet<string> path)
+    public IReadOnlyList<string> Effective(SessionRecord session)
     {
-        if (!path.Add(session.Id)) return [];
-        var ids = Selected(session).Concat(SessionSecretGrants.Parse(session.SecretGrantIdsJson)
-            .Where(g => g.Source != "inherited" || InheritedAllowed(g, path)).Select(g => g.SecretId));
-        if (SessionSecretSelection.Parse(session.SecretCeilingJson) is { } ceiling) ids = ids.Where(ceiling.Contains);
+        var ids = Selected(session).Concat(ActiveGrants(session).Select(g => g.SecretId));
+        if (Of(session).Ceiling is { } ceiling) ids = ids.Where(ceiling.Contains);
         return ids.Where(storedIds.Contains).Distinct().ToList();
     }
 
-    private bool InheritedAllowed(StoredSessionSecretGrant grant, HashSet<string> path)
+    public IReadOnlyList<StoredSessionSecretGrant> ActiveGrants(SessionRecord session)
+        => Of(session).Grants.Where(g => g.Source != "inherited" || InheritedAllowed(session, g)).ToList();
+
+    /// <summary>
+    /// Whether the grant leads, through inheritable grants only, to one the owner gave directly. That
+    /// an ancestor holds the secret for another reason (its project, a grant without inheritance) is
+    /// not enough. Each ancestor is looked at once; a way that comes back to the session itself does
+    /// not count.
+    /// </summary>
+    private bool InheritedAllowed(SessionRecord session, StoredSessionSecretGrant grant)
     {
-        if (grant.SourceSessionId is not { } id || !sessions.TryGetValue(id, out var parent)) return false;
-        if (!Effective(parent, new HashSet<string>(path)).Contains(grant.SecretId)) return false;
-        // The parent's own inheritable grant has to be active too; that the parent holds the secret for
-        // another reason (its project, a grant without inheritance) is not enough.
-        return SessionSecretGrants.Parse(parent.SecretGrantIdsJson)
-            .Any(g => g.SecretId == grant.SecretId && g.InheritToChildren
-                && (g.Source != "inherited" || InheritedAllowed(g, [.. path, parent.Id])));
+        if (!storedIds.Contains(grant.SecretId)) return false;
+        var seen = new HashSet<string> { session.Id };
+        var open = new Stack<string?>([grant.SourceSessionId]);
+        while (open.TryPop(out var id))
+        {
+            if (id is null || !seen.Add(id) || !sessions.TryGetValue(id, out var ancestor)) continue;
+            var (grants, ceiling) = Of(ancestor);
+            if (ceiling?.Contains(grant.SecretId) == false) continue;
+            foreach (var above in grants.Where(g => g.SecretId == grant.SecretId && g.InheritToChildren))
+            {
+                if (above.Source != "inherited") return true;
+                open.Push(above.SourceSessionId);
+            }
+        }
+        return false;
     }
 
-    public IReadOnlyList<StoredSessionSecretGrant> ActiveGrants(SessionRecord session)
-        => SessionSecretGrants.Parse(session.SecretGrantIdsJson)
-            .Where(g => g.Source != "inherited" || InheritedAllowed(g, [session.Id])).ToList();
+    // Parsed once per record.
+    private readonly Dictionary<SessionRecord, (IReadOnlyList<StoredSessionSecretGrant> Grants, IReadOnlyList<string>? Ceiling, string? Json, string? CeilingJson)> _parsed = [];
+
+    private (IReadOnlyList<StoredSessionSecretGrant> Grants, IReadOnlyList<string>? Ceiling) Of(SessionRecord session)
+    {
+        // The record is mutable, and callers change it before asking again.
+        if (!_parsed.TryGetValue(session, out var parsed) || parsed.Json != session.SecretGrantIdsJson || parsed.CeilingJson != session.SecretCeilingJson)
+            _parsed[session] = parsed = (SessionSecretGrants.Parse(session.SecretGrantIdsJson), SessionSecretSelection.Parse(session.SecretCeilingJson),
+                session.SecretGrantIdsJson, session.SecretCeilingJson);
+        return (parsed.Grants, parsed.Ceiling);
+    }
 }
