@@ -4,7 +4,7 @@ import { defineComponent, onMounted } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { SessionWorkspaceStub } from './session-workspace-stub.js'
 import TerminalView from '../TerminalView.vue'
-import { sendErrors, sending, workspaceDrafts, workspaceSent } from '../../lib/session-drafts.js'
+import { beginSend, endSend, workspaceQueues, sendErrors, sending, workspaceDrafts, workspaceSent } from '../../lib/session-drafts.js'
 
 // #153: sent and fleet messages the agent has not taken yet are shown below the conversation.
 const mocks = vi.hoisted(() => ({
@@ -43,6 +43,7 @@ async function send(wrapper, text) {
   await flushPromises()
 }
 beforeEach(() => {
+  workspaceQueues.clear()
   workspaceDrafts.clear()
   sending.clear()
   sendErrors.clear()
@@ -187,6 +188,36 @@ describe('message queue dialog', () => {
     await flushPromises()
     return wrapper.get('[data-queue-dialog]')
   }
+
+  it('shows the in-flight queue entry once and leaves both sessions untouched', async () => {
+    const item = { id: 1, text: 'Upload', attachments: [{}, {}] }
+    workspaceQueues.set('s2', [{ id: 1, text: 'Other session' }])
+    const flight = beginSend('s1', { item })
+    workspaceQueues.set('s1', [item, { id: 2, text: 'Later' }])
+    const dialog = await open(view())
+    expect(dialog.text()).toContain('Message queue (2)')
+    expect(dialog.text()).not.toContain('Other session')
+    const row = dialog.get('[data-queue-item]')
+    expect(row.text()).toContain('Sending… · 2 attachments')
+    expect(row.find('button').exists()).toBe(false)
+    expect(workspaceQueues.get('s1')[0]).toBe(item)
+    endSend('s1', flight, 'Disconnected')
+    await flushPromises()
+    expect(dialog.text()).toContain('Disconnected')
+    expect(dialog.text()).not.toContain('was delivered')
+  })
+
+  it('tracks a direct send without offering a second submission', async () => {
+    const dialog = await open(view())
+    const flight = beginSend('s1', { text: '', keys: ['a'] })
+    await flushPromises()
+    expect(dialog.text()).toContain('Sending… · 1 attachment')
+    expect(dialog.get('[data-queue-item]').find('button').exists()).toBe(false)
+    endSend('s1', flight, 'Upload failed')
+    await flushPromises()
+    expect(dialog.text()).toContain('Upload failed')
+    expect(dialog.text()).not.toContain('was delivered')
+  })
 
   it('counts hidden reminders, filters delivered messages and reports a concurrent delivery', async () => {
     mocks.api.listSessionMessages.mockResolvedValue([waiting, { ...waiting, id: 'gone', deliveredAt: waiting.createdAt }])

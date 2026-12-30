@@ -9,9 +9,16 @@ The hub reads undelivered messages by owner and session. A recent history window
 cannot answer this question because a burst of delivered messages can hide every
 waiting row. Push looks up the same owner, session and message directly.
 
-The delivery service holds the message row through a bounded pod call. The inbox
-and other pushes skip locked rows. Only an acknowledged handoff marks delivery.
-Marking before sending would lose refused messages. Marking after sending without
-a lock let two tabs contact the pod and let the turn hook take the row during a push.
-A process-local lock would miss other replicas. An acknowledgement lost after a
-pod accepted a message remains ambiguous across failures.
+A short database update claims a message for 60 seconds. Other pushes and the
+inbox skip claimed rows. Holding a row lock during a pod request could exhaust
+the connection pool. A local lock would miss other replicas. Only acknowledged
+handoffs mark delivery, because marking first would lose refused messages.
+Completion checks the claim ID so a late reply cannot settle a newer attempt.
+
+The runtime remembers the last 256 successful push receipts across CLI restarts.
+A lost acknowledgement remains ambiguous after runtime loss, eviction of a
+receipt or a subsequent inbox pull. Durable exactly-once delivery would require
+the consumer to record consumption atomically with the effect of the message.
+
+The dialog reads the composer's per-session maps by identity. Retrying a message
+already in flight would risk sending twice. The composer alone advances its queue.

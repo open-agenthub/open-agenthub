@@ -17,6 +17,7 @@ function close() {
 }
 function long(text) { return text.length > 120 || text.split('\n').length > 3 }
 function reason(item) {
+  if (item.kind === 'sending') return 'Sending…'
   if (props.phase === 'Pending') return 'Waits until the session has started'
   if (props.phase !== 'Running') return props.phase === 'Paused' ? 'Waits until the session is resumed' : 'Waits until the session has started'
   if (item.kind === 'queued') return 'Waiting for a connection'
@@ -29,7 +30,7 @@ watch([() => props.items, () => props.offset], async ([items, offset], [before, 
     return
   }
   const keys = new Set(items.map(item => item.key))
-  const removed = before.filter(item => !keys.has(item.key) && item.kind !== 'queued')
+  const removed = before.filter(item => !keys.has(item.key) && (item.kind === 'sent' || item.kind === 'fleet'))
   if (!removed.length) return
   delivered.value = removed.length === 1 ? 'One message was delivered.' : `${removed.length} messages were delivered.`
   await nextTick()
@@ -55,9 +56,9 @@ watch([() => props.items, () => props.offset], async ([items, offset], [before, 
         <header><strong>{{ item.label }}</strong>
           <time v-if="item.at" :datetime="item.at" :title="fullMessageTime(item.at)">{{ shortMessageTime(item.at) }}</time>
         </header>
-        <p>{{ reason(item) }}</p>
-        <div class="body" :class="{ clamped: long(item.text) && !expanded.has(item.key) }">{{ item.text }}</div>
-        <button v-if="long(item.text)" class="ghost" type="button"
+        <p>{{ reason(item) }}<span v-if="item.attachments"> · {{ item.attachments }} {{ item.attachments === 1 ? 'attachment' : 'attachments' }}</span></p>
+        <div class="body" :class="{ clamped: item.kind !== 'sending' && long(item.text) && !expanded.has(item.key) }">{{ item.text }}</div>
+        <button v-if="item.kind !== 'sending' && long(item.text)" class="ghost" type="button"
           :aria-expanded="expanded.has(item.key)" @click="expanded.has(item.key) ? expanded.delete(item.key) : expanded.add(item.key)">
           {{ expanded.has(item.key) ? 'Show less' : 'Show more' }}
         </button>

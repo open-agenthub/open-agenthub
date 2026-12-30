@@ -1,12 +1,22 @@
 import { computed, ref, watch } from 'vue'
+import { sending, sendErrors, workspaceQueues } from './session-drafts.js'
 import { api } from '../api.js'
 import { FLEET_WAITING, fleetLabel, pendingFleetMessages } from './pending-messages.js'
 
 // The conversation, panel and queue share a single poll and one in-flight action per row.
 // Dismissing a reminder is local. It cannot remove a message from the agent's real inbox.
-function composerItems(sent, canCompose) {
+function composerItems(id, sent, canCompose) {
+  const flight = sending.get(id)
+  const waiting = workspaceQueues.get(id) || []
+  const local = waiting.map(item => ({
+    key: 'local-' + item.id, kind: flight?.item === item ? 'sending' : 'queued',
+    label: 'You', text: item.text || 'Attachment only', attachments: item.attachments?.length
+  }))
+  if (flight && !flight.item) local.unshift({
+    key: 'direct', kind: 'sending', label: 'You', text: flight.text || 'Attachment only', attachments: flight.keys?.length
+  })
   return sent.map(entry => ({ key: entry.id, kind: 'sent', label: 'You', state: 'sent, waiting for the agent to take it',
-    text: entry.text, at: entry.at, interruptSend: canCompose }))
+    text: entry.text || 'Attachment only', attachments: entry.fileIds?.length, at: entry.at, interruptSend: canCompose })).concat(local)
 }
 
 export function useMessageQueue({ session, manages, sent, canCompose, interrupt }) {
@@ -20,7 +30,7 @@ export function useMessageQueue({ session, manages, sent, canCompose, interrupt 
   const offset = ref(0)
   const total = ref(0)
   const pageSize = ref(200)
-  const count = computed(() => total.value + sent.value.length)
+  const count = computed(() => total.value + queue.value.length - messages.value.length)
   let revision = 0
   watch([() => session().id, manages], () => {
     revision++
@@ -58,13 +68,13 @@ export function useMessageQueue({ session, manages, sent, canCompose, interrupt 
   const queue = computed(() => {
     const push = manages.value && session().phase === 'Running'
     return [
-      ...composerItems(sent.value, canCompose.value && session().phase === 'Running'),
+      ...composerItems(session().id, sent.value, canCompose.value && session().phase === 'Running'),
       ...messages.value.map(m => ({ key: 'fleet-' + m.id, kind: 'fleet', label: fleetLabel(m), state: FLEET_WAITING,
         text: m.body, at: m.createdAt, sendNow: push, interruptSend: push }))
     ].map(entry => ({ ...entry, dismissible: true, busy: busy.value[entry.key], note: notes.value[entry.key] }))
-      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+      .sort((a, b) => (a.at ? Date.parse(a.at) : Infinity) - (b.at ? Date.parse(b.at) : Infinity))
   })
-  const pendingItems = computed(() => queue.value.filter(row => !dismissed.value.has(row.key)))
+  const pendingItems = computed(() => queue.value.filter(row => (row.kind === 'sent' || row.kind === 'fleet') && !dismissed.value.has(row.key)))
   const visibleMessages = computed(() => messages.value.filter(m => !dismissed.value.has('fleet-' + m.id)))
   function dismissPending(key) { dismissed.value.add(key) }
   function dismissMessage(id) { dismissPending('fleet-' + id) }
@@ -105,5 +115,5 @@ export function useMessageQueue({ session, manages, sent, canCompose, interrupt 
     open.value = false
     if (offset.value) refreshMessages(0)
   }
-  return { open, queue, count, closeQueue, offset, total, pageSize, pendingItems, visibleMessages, refreshMessages, sendPendingNow, dismissPending, dismissMessage, error, loaded }
+  return { open, queue, count, closeQueue, offset, total, pageSize, pendingItems, visibleMessages, refreshMessages, sendPendingNow, dismissPending, dismissMessage, error: computed(() => error.value || sendErrors.get(session().id)), loaded }
 }
