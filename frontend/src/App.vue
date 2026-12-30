@@ -652,6 +652,7 @@ onBeforeUnmount(() => {
 .icon-btn:hover { background: color-mix(in srgb, var(--soft) 45%, var(--sidebar)); color: var(--text); }
 .icon-btn.on { background: var(--soft); color: var(--text); }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 24px; font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--border); }
+.banner button { flex: none; }
 .banner.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, transparent); }
 .banner.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
 .banner.error { color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }

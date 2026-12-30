@@ -640,7 +640,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .summary button:hover { background: var(--soft); }
 .row { flex: 1 1 340px; display: flex; align-items: center; gap: 10px; }
 .row button { min-height: 52px; border-radius: 14px; font-size: 17px; } .row { justify-content: flex-end; } .row .primary { flex: 0 1 420px; }
-.err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
+.err { color: var(--danger); font-size: 13px; }
 .warn { margin: 0; font-size: 12px; line-height: 1.5; color: var(--warn); }
 /* One row on a phone: two took a sixth of the screen from the text box. */
 @media (max-width: 760px) {
