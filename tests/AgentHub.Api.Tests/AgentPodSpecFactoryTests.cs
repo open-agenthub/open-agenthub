@@ -9,6 +9,17 @@ namespace AgentHub.Api.Tests;
 public class AgentPodSpecFactoryTests
 {
     [Theory]
+    [InlineData(AgentKind.Claude, SessionMode.Interactive, true)]
+    [InlineData(AgentKind.Claude, SessionMode.Autonomous, false)]
+    [InlineData(AgentKind.Codex, SessionMode.Interactive, false)]
+    public void OnlyInteractiveClaudeUsesTheModTake(AgentKind agent, SessionMode mode, bool expected)
+    {
+        var pod = Build(agent, AgentAuthMode.ApiKey, request => request with { Mode = mode });
+        var env = Assert.Single(pod.Containers).Env;
+        Assert.Equal(expected, env.Any(e => e.Name == "AGENTHUB_MOD_NEXT_TURN" && e.Value == "1"));
+    }
+
+    [Theory]
     [InlineData("https://collector.example.com", false)]
     [InlineData("http://callback.example.com/internal/otel", false)]
     [InlineData("http://callback/internal/otel", true)]

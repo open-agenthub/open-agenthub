@@ -346,8 +346,12 @@ function createCommonServer(options = {}) {
   // mod last showed itself. The token is minted by the entrypoint and shared with the CLI
   // process only, so nothing else on the pod's port can read the queue.
   const modToken = env.AGENTHUB_MOD_TOKEN || '';
+  // Only a wake-up lives here. On a fresh process check for work left before restart.
+  const modNextTurn = env.AGENTHUB_MOD_NEXT_TURN === '1' && mode === 'interactive' && env.AGENTHUB_UI_MODE !== 'chat' && !!modToken;
+  let modPending = modNextTurn;
+  let takingForMod = false;
   let modQueue = [];
-  let lastModHeartbeat = 0;
+  let lastModHeartbeat = Number.NEGATIVE_INFINITY;
   // Priority messages whose answer to the hub waits for the mod's acknowledgement, by id.
   const modAcks = new Map();
   // A replica may disappear after the pod accepted a push but before recording it.
@@ -1559,6 +1563,11 @@ function createCommonServer(options = {}) {
   }
 
   function startAgent(allowResume) {
+    if (modNextTurn) {
+      // A replacement CLI must establish its own liveness before we promise a next turn.
+      lastModHeartbeat = Number.NEGATIVE_INFINITY;
+      modPending = true;
+    }
     // A restart may reconcile native state, but must never replay an ambiguously consumed handover.
     if (providerTargetRequest && providerPromptUsed) env.AGENTHUB_PROMPT = '';
     if (providerTargetRequest) providerPromptUsed = true;
@@ -2145,6 +2154,11 @@ function createCommonServer(options = {}) {
       sendJson(response, 200, result);
     }
 
+    if (modNextTurn && !message.priority && nextTurn) {
+      modPending = true;
+      return modAlive() ? acknowledge({ delivered: 'next-turn' }) : unavailable('not_priority');
+    }
+
     // One channel per message. A mod that is alive takes priority messages always and plain
     // ones in interactive sessions, where it can show them and hand them over with the next
     // prompt; in an autonomous run nobody types a next prompt, so a plain message stays in the
@@ -2526,6 +2540,26 @@ function createCommonServer(options = {}) {
       response.end();
       return;
     }
+    if (requestPath === '/agenthub/mod/take') {
+      if (!modNextTurn || !nextTurn) return fileError(response, 404, 'not_found');
+      if (request.method !== 'POST') return fileError(response, 405, 'method_not_allowed');
+      if (runtimeDraining || restartReason !== null || contextClear?.executing || takingForMod)
+        return fileError(response, 409, 'not_ready');
+      if (!modPending && request.headers['x-agenthub-explicit'] !== '1') return sendJson(response, 200, { messages: [] });
+      takingForMod = true;
+      // Clear before the await so a concurrent announcement survives this take.
+      modPending = false;
+      try {
+        const messages = await nextTurn.takeForMod();
+        if (messages.length) modPending = true;
+        return sendJson(response, 200, { messages });
+      } catch {
+        modPending = true;
+        return fileError(response, 503, 'inbox_unavailable');
+      } finally {
+        takingForMod = false;
+      }
+    }
     if (requestPath === '/agenthub/mod/ack') {
       if (request.method !== 'POST') {
         response.setHeader('Allow', 'POST');
@@ -2583,7 +2617,7 @@ function createCommonServer(options = {}) {
     const messages = modQueue;
     if (chatMode) outstandingRuntimeTurns += messages.length;
     modQueue = [];
-    sendJson(response, 200, { messages });
+    sendJson(response, 200, { messages, ...(modPending ? { hubPending: true } : {}) });
   }
 
   function parseLimitReport(raw) {
@@ -2671,7 +2705,7 @@ function createCommonServer(options = {}) {
         return fileError(response, 409, 'switch_already_pending');
       if (!providerSourceRequest) {
         if (runtimeDraining || modelSwitching || providerShells.size || !agentReady || exited || restartReason !== null || persisting || activityWaitingFor ||
-            hubQuestionOpen || contextClear?.pending || modQueue.length || deferredMessages.length ||
+            hubQuestionOpen || contextClear?.pending || takingForMod || modQueue.length || deferredMessages.length ||
             !nextTurn || !await nextTurn.canQuiesce(term, () => scrollback, lastSize)) {
           // Record guard state, never draft text or native screen contents, for held operations.
           console.log('[agent] Provider source safe point held: ' + JSON.stringify({
@@ -2736,7 +2770,7 @@ function createCommonServer(options = {}) {
       const confirmed = request.headers['x-agent-confirmed-pause'] === '1';
       if (exited || restartReason !== null || runtimeDraining || modelSwitching || providerSourceRequest ||
           (!confirmed && (!chatMode || !chat || outstandingRuntimeTurns || pendingChatDeliveries ||
-            modQueue.length || deferredMessages.length || persisting)))
+            takingForMod || modQueue.length || deferredMessages.length || persisting)))
         return fileError(response, 409, 'runtime_busy_or_unsupported');
       runtimeDraining = true;
       // A caller that times out before the upload finishes must not strand input.
@@ -2761,7 +2795,7 @@ function createCommonServer(options = {}) {
     if (requestPath === '/agenthub/context-clear') return handleContextClearRequest(request, response);
     if (requestPath === '/agenthub/model') return handleModelSwitchRequest(request, response);
     if (requestPath === '/agenthub/turn') return handleTurnRequest(request, response);
-    if (requestPath === '/agenthub/mod/inbox' || requestPath === '/agenthub/mod/heartbeat' ||
+    if (requestPath === '/agenthub/mod/inbox' || requestPath === '/agenthub/mod/take' || requestPath === '/agenthub/mod/heartbeat' ||
         requestPath === '/agenthub/mod/ack' || requestPath === '/agenthub/mod/limit') {
       return handleModRequest(request, response, requestPath);
     }

@@ -122,20 +122,21 @@ function createNextTurnDelivery(options) {
   // and handed them over a second time (#222). Bounded: only the latest ones can still race.
   const typedIds = new Set();
 
-  async function takeFromHub() {
-    if (options.takeMessages === false || !callback || !token) return [];
+  async function takeFromHub(forMod = false) {
+    if ((!forMod && options.takeMessages === false) || !callback || !token) return [];
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), HUB_TIMEOUT_MS);
     try {
       const response = await fetchImpl(callback + '/messages?via=next_turn', {
         headers: { 'X-Agent-Token': token }, signal: controller.signal
       });
-      if (!response || !response.ok) return [];
+      if (!response || !response.ok) throw new Error('inbox unavailable');
       const body = await response.json();
       return Array.isArray(body && body.messages)
         ? body.messages.filter(m => m && typeof m.body === 'string' && !typedIds.has(m.id))
         : [];
     } catch (error) {
+      if (forMod) throw error;
       log('next-turn: inbox take failed: ' + (error && error.message || error));
       return [];
     } finally {
@@ -363,6 +364,7 @@ function createNextTurnDelivery(options) {
   return {
     /** A plain message the hub will hear "next-turn" for. */
     accept() { pending = true; },
+    takeForMod: () => takeFromHub(true),
     turnEvent,
     suspend(value) { paused = value === true; },
     async canQuiesce(term, scrollback, screenSize) {
