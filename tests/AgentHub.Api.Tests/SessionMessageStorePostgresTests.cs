@@ -10,6 +10,24 @@ namespace AgentHub.Api.Tests;
 public class SessionMessageStorePostgresTests
 {
     [PostgreSqlFact]
+    public async Task PlainTakeLeavesSharedAndPriorityForInboxAndRacesOnlyOnce()
+    {
+        await using var db = await PostgresMessageDatabase.CreateAsync();
+        await db.Messages.AddAsync(Message("shared") with { FromOwner = "other" });
+        await db.Messages.AddAsync(Message("priority") with { Priority = true });
+        await db.Messages.AddAsync(Message("first"));
+        await db.Messages.AddAsync(Message("second"));
+        var taken = await db.Messages.TakePlainAsync("target", 4, default);
+        Assert.Equal(new[] { "first", "second" }, taken.Select(m => m.Id));
+        Assert.All(taken, m => Assert.Equal(MessageDeliveryVia.NextTurn, m.DeliveredVia));
+        Assert.Empty(await db.Messages.TakePlainAsync("target", 4, default));
+        await db.Messages.AddAsync(Message("race"));
+        var both = await Task.WhenAll(db.Messages.TakePlainAsync("target", 4, default),
+            db.Messages.TakeUndeliveredAsync("target", 4, MessageDeliveryVia.Inbox));
+        Assert.Equal(new[] { "priority", "race", "shared" }, both.SelectMany(x => x).Select(m => m.Id).Order());
+    }
+
+    [PostgreSqlFact]
     public async Task QueueCountsEveryWaitingMessageAndBoundsBodiesByPageAndOwner()
     {
         await using var db = await PostgresMessageDatabase.CreateAsync();

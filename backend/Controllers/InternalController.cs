@@ -1251,7 +1251,9 @@ public sealed class InternalController : ControllerBase
             if (current?.ProviderSwitchPending == true && (_providerSwitches is null ||
                 !await _providerSwitches.CanConsumeInboxAsync(current.Owner, id, current.ExecutionGeneration, ct)))
                 return Ok(new { messages = Array.Empty<AgentMessageInfo>() });
-            taken = await _messages.TakeUndeliveredAsync(id, AgentMessaging.InboxBatchLimit, takenVia, ct);
+            taken = takenVia == MessageDeliveryVia.NextTurn && rec.Agent == AgentKind.Claude
+                ? await _messages.TakePlainAsync(id, AgentMessaging.InboxBatchLimit, ct)
+                : await _messages.TakeUndeliveredAsync(id, AgentMessaging.InboxBatchLimit, takenVia, ct);
             if (taken.Count > 0 || DateTime.UtcNow >= deadline) break;
             await Task.Delay(TimeSpan.FromSeconds(1), ct);
         }

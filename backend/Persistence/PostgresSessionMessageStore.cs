@@ -41,6 +41,9 @@ public interface ISessionMessageStore
     /// <see cref="MessageDeliveryVia.NextTurn"/> when the pod takes them to hand over as a turn.</summary>
     Task<IReadOnlyList<SessionMessageRecord>> TakeUndeliveredAsync(string toSessionId, int limit, string via,
         CancellationToken ct = default);
+    // Shared senders and refused priority pushes remain explicit inbox reads on Claude.
+    Task<IReadOnlyList<SessionMessageRecord>> TakePlainAsync(string toSessionId, int limit, CancellationToken ct)
+        => throw new NotSupportedException();
     /// <summary>Read-only pending snapshot; release uses the acknowledged push path before marking delivery.</summary>
     Task<IReadOnlyList<SessionMessageRecord>> ReadUndeliveredAsync(string toSessionId, int limit, CancellationToken ct = default)
         => throw new NotSupportedException();
@@ -148,16 +151,23 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task<IReadOnlyList<SessionMessageRecord>> TakeUndeliveredAsync(string toSessionId, int limit, string via,
-        CancellationToken ct = default)
+    public Task<IReadOnlyList<SessionMessageRecord>> TakeUndeliveredAsync(string toSessionId, int limit, string via,
+        CancellationToken ct = default) => TakeAsync(toSessionId, limit, via, false, ct);
+
+    public Task<IReadOnlyList<SessionMessageRecord>> TakePlainAsync(string toSessionId, int limit, CancellationToken ct)
+        => TakeAsync(toSessionId, limit, MessageDeliveryVia.NextTurn, true, ct);
+
+    private async Task<IReadOnlyList<SessionMessageRecord>> TakeAsync(string toSessionId, int limit, string via,
+        bool plainOnly, CancellationToken ct)
     {
         const string sql = $"""
             UPDATE session_messages SET delivered_at = now(), delivered_via = @via
             WHERE id IN (
                 SELECT id FROM session_messages
                 WHERE to_session_id = @to AND delivered_at IS NULL
+                  AND (NOT @plain OR (NOT priority AND from_owner IS NULL))
                   AND (claimed_until IS NULL OR claimed_until <= now())
-                ORDER BY created_at
+                ORDER BY created_at, id
                 LIMIT @limit
                 FOR UPDATE SKIP LOCKED
             )
@@ -170,6 +180,7 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
                 cmd.Parameters.AddWithValue("to", toSessionId);
                 cmd.Parameters.AddWithValue("limit", limit);
                 cmd.Parameters.AddWithValue("via", via);
+                cmd.Parameters.AddWithValue("plain", plainOnly);
                 var taken = await ReadAllAsync(cmd, ct);
                 if (taken.Count > 0 || via != MessageDeliveryVia.NextTurn || attempt >= 10)
                     return taken.OrderBy(m => m.CreatedAt).ToList();
@@ -179,9 +190,11 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
             // the claim. Include rows just released between queries. Never hold a pooled
             // connection during the wait or delay an empty inbox with no pending rows.
             await using (var pending = _db.CreateCommand(
-                "SELECT EXISTS(SELECT 1 FROM session_messages WHERE to_session_id=@to AND delivered_at IS NULL)"))
+                "SELECT EXISTS(SELECT 1 FROM session_messages WHERE to_session_id=@to AND delivered_at IS NULL " +
+                "AND (NOT @plain OR (NOT priority AND from_owner IS NULL)))"))
             {
                 pending.Parameters.AddWithValue("to", toSessionId);
+                pending.Parameters.AddWithValue("plain", plainOnly);
                 if (await pending.ExecuteScalarAsync(ct) is not true) return [];
             }
             await Task.Delay(100, ct);

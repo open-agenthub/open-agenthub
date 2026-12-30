@@ -9,6 +9,7 @@ import { formatFleetMessage, inboxStatus, inboxText, limitKey, parseInbox, parse
 
 const POLL_MS = 3000
 const INBOX_URL = 'http://127.0.0.1:7681/agenthub/mod/inbox'
+const TAKE_URL = 'http://127.0.0.1:7681/agenthub/mod/take'
 const HEARTBEAT_URL = 'http://127.0.0.1:7681/agenthub/mod/heartbeat'
 const LIMIT_URL = 'http://127.0.0.1:7681/agenthub/mod/limit'
 const ACK_URL = 'http://127.0.0.1:7681/agenthub/mod/ack'
@@ -22,6 +23,8 @@ let runningTurn = null
 // turn with the count at their append; a message no request followed was never read.
 let mainSteps = 0
 let appended = []
+let hubNextTurn = false
+let taking = false
 let modToken = ''
 // Percent of a window at which it is reported, and the windows already reported this session.
 let limitThreshold = 100
@@ -30,6 +33,7 @@ const reportedLimits = new Set()
 export function register(on) {
   on('session.start', async ($, e, next) => {
     modToken = (await $.env.get('AGENTHUB_MOD_TOKEN')) || ''
+    hubNextTurn = !!modToken && (await $.env.get('AGENTHUB_MOD_NEXT_TURN')) === '1'
     limitThreshold = parseThreshold(await $.env.get('AGENTHUB_LIMIT_THRESHOLD'))
     // Without a token there is no session agent to poll; stay inert rather than hammer
     // localhost in a developer's own Claude session that happens to load this directory.
@@ -96,6 +100,7 @@ export function register(on) {
   // Waiting messages ride along with the next prompt the person sends, as context Claude
   // reads after the prompt. Attached once: the list is cleared here.
   on('prompt.submit', async ($, e, next) => {
+    if (hubNextTurn && runningTurn === null) waiting.push(...await take($))
     if (!waiting.length) return next(e)
     const extra = inboxText(waiting)
     waiting = []
@@ -104,11 +109,29 @@ export function register(on) {
   })
 
   on('command.run', { command: 'inbox' }, async ($) => {
+    if (hubNextTurn) waiting.push(...await take($, true))
     const text = inboxText(waiting)
     waiting = []
     $.ui.status(undefined)
     return { text }
   })
+}
+
+// Only explicit reads and an idle CLI may remove plain rows from the shared inbox.
+// A simultaneous prompt and timer must not take two batches and reverse them.
+async function take($, explicit = false) {
+  if (taking) return []
+  taking = true
+  try {
+    const headers = { Authorization: 'Bearer ' + modToken, 'X-AgentHub-Explicit': explicit ? '1' : '0' }
+    const response = await $.http.fetch(TAKE_URL, { method: 'POST', headers })
+    if (response.ok) return parseInbox(response.text)
+  } catch (error) {
+    $.ui.log('fleet take failed: ' + describe(error), { to: 'debug' })
+  } finally {
+    taking = false
+  }
+  return []
 }
 
 async function heartbeat($) {
@@ -176,6 +199,11 @@ async function poll($) {
       outcomes.push({ message, outcome: 'submitted' })
     }
     if (outcomes.length) await acknowledge($, outcomes)
+    if (hubNextTurn && runningTurn === null && !plan.submit.length && JSON.parse(response.text).hubPending) {
+      const batch = await take($)
+      if (runningTurn === null) plan.release.push(...batch)
+      else waiting.push(...batch)
+    }
     if (plan.release.length) release($, plan.release)
     else if (waiting.length) $.ui.status(inboxStatus(waiting.length))
   } catch (error) {

@@ -476,3 +476,20 @@ test('retrying a direct push after an acknowledgement was lost does not type or 
   assert.equal((await push()).body, first.body);
   assert.deepEqual(harness.terminals[0].writes, writes);
 });
+
+test('the mod is notified without a body and shares one hub take with the inbox', async () => {
+  const { harness, hub } = turnHarness({ AGENTHUB_MOD_TOKEN: 'mod-secret', AGENTHUB_MOD_NEXT_TURN: '1' })
+  const post = (headers = modHeaders) => requestHttp(harness, 'POST', '/agenthub/mod/take', headers, '', '127.0.0.1')
+  await requestHttp(harness, 'POST', '/agenthub/mod/heartbeat', modHeaders, '', '127.0.0.1')
+  const body = fleetMessage({ priority: false })
+  hub.waiting.push(JSON.parse(body))
+  const answer = await requestHttp(harness, 'POST', '/agenthub/messages', messageHeaders, body)
+  assert.equal(JSON.parse(answer.body).delivered, 'next-turn')
+  const poll = await requestHttp(harness, 'GET', '/agenthub/mod/inbox', modHeaders, '', '127.0.0.1')
+  assert.deepEqual(JSON.parse(poll.body), { hubPending: true, messages: [] })
+  assert.equal((await post(messageHeaders)).status, 401)
+  assert.equal(hub.takes.length, 0)
+  assert.deepEqual(JSON.parse((await post()).body).messages, [JSON.parse(body)])
+  assert.deepEqual(JSON.parse((await post()).body).messages, [])
+  assert.equal(hub.takes[0], CALLBACK + '/messages?via=next_turn')
+})

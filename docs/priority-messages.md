@@ -71,7 +71,7 @@ runs. The hub reads one word back:
 
 | Agent runs as | Priority message | Plain message |
 |---|---|---|
-| Claude with the fleet mod alive (`docs/claude-code-mods.md`) | queued for the mod, which appends it to the running turn, where the next model request reads it (#390), or submits it as the next prompt when no turn runs (aborting the running turn on interrupt). The hub hears the answer only after the mod confirms; one it could not place stays in the inbox | interactive: queued for the mod, which submits it as a prompt of its own once no turn runs; during a turn it waits on the status line and goes with the person's prompt if one comes first; autonomous: inbox |
+| Claude with the fleet mod alive (`docs/claude-code-mods.md`) | queued for the mod, which appends it to the running turn, where the next model request reads it (#390), or submits it as the next prompt when no turn runs (aborting the running turn on interrupt). The hub hears the answer only after the mod confirms; one it could not place stays in the inbox | interactive: next turn through the hub inbox (#877), autonomous: inbox |
 | Chat UI (`claude -p --input-format stream-json`) | written as a `user` event, after a `control_request interrupt` when asked | inbox |
 | Interactive Codex or OpenCode terminal (turn hooks, below) | pasted into the PTY like an idle message (optional Escape first); "unavailable" if the CLI does not take it (#222) | its next turn: the end-of-turn hook hands it over when the running turn ends, or it is typed in while the agent waits at its prompt |
 | Interactive terminal, other runtimes | typed into the PTY: optional Escape, 300 ms, text, 300 ms, Enter | inbox |
@@ -113,54 +113,35 @@ heartbeat: the mod polls `GET /agenthub/mod/inbox` every 3 s, and a poll (or a
 Claude session would get the message twice — once typed into its prompt box by the session
 agent and once submitted by the mod — and an interrupt twice. The 15 s window is five polls,
 long enough that a slow turn does not demote the mod, short enough that a crashed CLI does
-not swallow messages: once the heartbeat is stale the session agent types into the PTY again,
-and a plain message still in the mod queue was already answered `queued-for-mod` and marked
-delivered, which is the one window where a message can be lost. A priority message is
-answered only once the mod has confirmed it (#390, above), and one the mod never took stays in
-the inbox. It is the same window the
-PTY has (text written into a process that dies before reading it), so it is accepted rather
-than fenced with acknowledgements.
+not swallow messages: once the heartbeat is stale the session agent types into the PTY again. Priority pushes still use the existing acknowledgement path.
 
-Plain messages reach the mod only in interactive sessions. An autonomous fleet agent looks
-for its tasks with `agent_inbox`, so there they stay in the inbox, where that call finds them;
-the change below leaves this routing as it was.
+### Plain messages stay in the hub until a take (#877)
 
-### A plain message the mod took is shown without anyone typing
+An interactive Claude terminal with the fleet mod and a supporting hub answers
+`next-turn` on a plain push. The session agent keeps a wake-up flag. The body
+stays in the database, available to `agent_inbox` and Send now while the turn
+runs. A fresh pod checks for unfinished work at startup. The hub enables this
+path at pod creation with `AGENTHUB_MOD_NEXT_TURN`. Either older component
+keeps the previous local queue behaviour. Autonomous and chat routing is unchanged.
 
-The first version held plain messages in the mod until the person sent their next prompt and
-attached them to it as context. The session agent had answered `queued-for-mod` the moment
-the mod polled, so the hub marked them delivered, and `agent_inbox` returned nothing — but an
-idle agent nobody typed to never saw them (#98). That is the common case the fleet exists
-for: a coordinator waiting for its children's reports.
+The first idle poll, a submitted prompt or `/inbox` uses the mod's authenticated
+loopback take. The session agent uses the existing next-turn callback with its own
+credential. The same atomic update arbitrates this take, an inbox read and a
+concurrent push claim. Shared senders and refused priority messages stay on
+their existing inbox path. The CLI's ordinary Stop hook still does not inject
+text for Claude, since that would compete with the mod.
 
-The mod now submits them as a prompt of its own as soon as no turn runs: on the poll that
-fetched them when the agent is idle, otherwise on the first poll after the running turn ends
-(at most 3 s later). While a turn runs they stay on the status line, `/inbox` still prints
-them, and a prompt the person sends meanwhile still carries them as context — whichever comes
-first takes them, once. A submit Claude Code refuses puts them back on that list for the next
-idle poll; the same holds for a priority message (#340). A refusal does not reject. It resolves
-to `{ drop: reason }`, for example when a person's `UserPromptSubmit` settings hook blocks the
-prompt or another mod drops it, so the mod checks the result as well as catching a rejection.
-Catching alone lost every dropped message after the hub had marked it delivered. A hook that
-keeps refusing means a retry every 3 s while the session is idle. That is the cost of not
-losing the message: each retry is one hook call and no model turn, and the status line shows
-what is waiting. They are framed as the plugin's message, not as the person's words, so the model
-can tell a peer's report from its owner's instruction.
+Holding the body in the mod through a whole turn made a restart lose it and
+hid it from the hub. Appending it immediately would change normal delivery
+into priority delivery. Pull alone leaves an idle agent waiting indefinitely.
+The wake-up keeps the existing three-second idle poll useful without fetching
+the inbox on every timer tick.
 
-Rejected on the way:
-
-- **Leaving plain messages in the inbox for mod sessions too.** Nothing would be marked
-  delivered early, but an idle agent does not call `agent_inbox` either, so the report would
-  wait just the same — only invisibly, without the status line.
-- **Submitting them at once, also during a turn.** Claude Code would queue the prompt behind
-  the running turn, which works, but costs a turn of its own for a message that can ride along
-  with the person's next prompt when there is one. Holding them only while a turn runs keeps
-  that, and the poll after the turn closes the gap.
-- **An acknowledgement from the mod before the hub marks the row.** The mod cannot know the
-  model read a prompt any better than the engine's `prompt.submit` resolving tells it, and
-  the window this would close — the CLI dying between the poll and the submit — is the one
-  the section above accepts for every channel. It would add a second round trip and a backend
-  state for no case this issue saw.
+Delivery records the atomic take. A process failure after that update and before
+CLI acceptance can still lose the batch, as on other next-turn runtimes. A
+refused submit is retried in the mod while it lives. The push claim cannot undo
+a completed take. Releasing it safely would require a separate reservation and
+acknowledgement protocol, including duplicate handling for lost acknowledgements.
 
 ## A priority message reaches a busy Claude turn (#390)
 
