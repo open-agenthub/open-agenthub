@@ -86,7 +86,7 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
             if (record.Status is not ("Succeeded" or "Failed")) return "Wait for the autonomous run to finish.";
             await SessionSoftLimit.EnsureCanCreateAsync(store, source.Owner,
                 cfg.GetValue("AgentHub:MaxRunningSessionsPerOwner", SessionSoftLimit.DefaultMax), ct);
-            await sessions.ConvertSessionAsync(source.Owner, id, new ConvertSessionRequest { Resume = true }, ct);
+            await sessions.ConvertHeldSessionAsync(source.Owner, id, new ConvertSessionRequest { Resume = true }, held, ct);
             await notice("Session restarted interactively. Waiting for the agent to accept your message.", ct);
         }
         else if (record.Mode == SessionMode.Scheduled)
