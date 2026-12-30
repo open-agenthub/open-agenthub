@@ -1,0 +1,107 @@
+[
+  {
+    "package": "tar",
+    "path": "usr/local/lib/node_modules/npm/node_modules/tar/package.json",
+    "images": [
+      "agent-runtime-claude",
+      "agent-runtime-codex",
+      "agent-runtime-cursor",
+      "agent-runtime-openclaw",
+      "agent-runtime-opencode"
+    ],
+    "advisories": [
+      "CVE-2026-140118",
+      "CVE-2026-140119",
+      "CVE-2026-140229",
+      "CVE-2026-140230",
+      "CVE-2026-140231",
+      "CVE-2026-140234",
+      "CVE-2026-140235",
+      "CVE-2026-140236",
+      "CVE-2026-140238",
+      "CVE-2026-140239",
+      "CVE-2026-140240",
+      "CVE-2026-140241",
+      "CVE-2026-140242",
+      "CVE-2026-140244",
+      "CVE-2026-140245",
+      "CVE-2026-140246",
+      "CVE-2026-140247",
+      "CVE-2026-140248",
+      "CVE-2026-140249",
+      "CVE-2026-140250",
+      "CVE-2026-140251",
+      "CVE-2026-140252"
+    ],
+    "review": "2027-03-30",
+    "reason": "Bundled in npm. No npm release has tar 8 yet, and npm does not work with it (npm/pacote#561). npm runs only when the agent or a person installs something, or for an MCP server configured with npx."
+  },
+  {
+    "package": "tar",
+    "path": "usr/local/lib/node_modules/openclaw/node_modules/tar/package.json",
+    "images": [
+      "agent-runtime-openclaw"
+    ],
+    "advisories": [
+      "CVE-2026-140118",
+      "CVE-2026-140119",
+      "CVE-2026-140229",
+      "CVE-2026-140230",
+      "CVE-2026-140231",
+      "CVE-2026-140234",
+      "CVE-2026-140235",
+      "CVE-2026-140236",
+      "CVE-2026-140238",
+      "CVE-2026-140239",
+      "CVE-2026-140240",
+      "CVE-2026-140242",
+      "CVE-2026-140244",
+      "CVE-2026-140245",
+      "CVE-2026-140246",
+      "CVE-2026-140247",
+      "CVE-2026-140249",
+      "CVE-2026-140250"
+    ],
+    "review": "2027-03-30",
+    "reason": "Fixed only in tar 8, with which `openclaw backup create` fails. Used for plugin and skill installs and for backups. See docs/agent-runtime-updates.md."
+  },
+  {
+    "package": "openclaw",
+    "path": "usr/local/lib/node_modules/openclaw/package.json",
+    "images": [
+      "agent-runtime-openclaw"
+    ],
+    "advisories": [
+      "CVE-2026-100579",
+      "CVE-2026-100580",
+      "CVE-2026-100597"
+    ],
+    "review": "2027-03-30",
+    "reason": "Fixed in 2026.7.1. The image has 2026.7.1-2, published after it; the scanner reads the suffix as a version before 2026.7.1."
+  },
+  {
+    "package": "openclaw",
+    "path": "usr/local/lib/node_modules/openclaw/package.json",
+    "images": [
+      "agent-runtime-openclaw"
+    ],
+    "advisories": [
+      "CVE-2026-100570"
+    ],
+    "review": "2027-03-30",
+    "reason": "Concerns the Gmail setup with gcloud, which the image does not contain. Closes with the next verified OpenClaw version."
+  },
+  {
+    "package": "domutils",
+    "path": "usr/local/lib/node_modules/openclaw/node_modules/domutils/package.json",
+    "images": [
+      "agent-runtime-openclaw"
+    ],
+    "advisories": [
+      "CVE-2026-145164",
+      "CVE-2026-145165"
+    ],
+    "review": "2027-03-30",
+    "reason": "Fixed only in a major version that css-select 5 excludes. Used only to make a fetched web page readable, inside the session that fetched it."
+  }
+]
