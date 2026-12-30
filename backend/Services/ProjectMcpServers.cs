@@ -117,10 +117,18 @@ public sealed partial class KubernetesSessionService
     {
         var blocked = await BlockedMcpServersAsync(parent.Id, ct);
         var effective = (await EffectiveLibraryServersAsync(parent, ct)).Select(s => s.Id).ToList();
-        // Refused, not left out: a child without a server it was meant to have would fail later with nothing pointing
-        // here. The parent's own stay as they are, also when unusable: creating the child names what is wrong with them.
-        if (child.McpServerIds?.Except(effective).Except(ParseMcpServerIds(parent)).Any() == true)
-            throw new CredentialScopeException(CredentialScopeException.McpServerNotAllowed);
+        // The parent's own stay as they are, also when unusable: creating the child names what is wrong with them.
+        var fromProject = child.McpServerIds?.Except(ParseMcpServerIds(parent)).ToList() ?? [];
+        if (fromProject.Count > 0)
+        {
+            // One the parent has only through its project comes to the child through the child's project, or not at all:
+            // as the child's own it would outlast the project's selection. Refused, not left out: a child without a
+            // server it was meant to have would fail later with nothing pointing here.
+            var given = child.ProjectId is null ? null : (await _projects.GetAsync(parent.Owner, child.ProjectId, ct))?.McpServers;
+            if (fromProject.Any(id => !effective.Contains(id) || given?.Any(s => s.Id == id) != true))
+                throw new CredentialScopeException(CredentialScopeException.McpServerNotAllowed);
+            child = child with { McpServerIds = child.McpServerIds!.Except(fromProject).ToList() };
+        }
         if (blocked.Count > 0)
         {
             var named = await _library.ResolveMcpServersAsync(parent.Owner, child.McpServerIds ?? [], strict: false, ct);
@@ -220,11 +228,13 @@ public sealed partial class KubernetesSessionService
             await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
             if (_runtimeUpdateLock is null || held is not null)
             {
+                // Before the selection is read: a change that comes later sets another mark, and that one stays.
+                var mark = await _store.GetRoutineMcpMarkAsync(id, ct);
                 if (await _store.GetAsync(owner, id, ct) is not { } rec) return true;
                 try
                 {
                     var cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{id}", _opts.Namespace, cancellationToken: ct);
-                    await WriteRoutineMcpAsync(owner, rec, cron.Spec.JobTemplate.Spec.Template.Spec, ct);
+                    await WriteRoutineMcpAsync(owner, rec, cron.Spec.JobTemplate.Spec.Template.Spec, mark, ct);
                     return true;
                 }
                 catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound)
@@ -240,9 +250,11 @@ public sealed partial class KubernetesSessionService
 
     /// <summary>Its runs mount the secret by name and read it when they start. An empty configuration is written, not
     /// removed: a run whose secret is missing never starts.</summary>
-    private async Task WriteRoutineMcpAsync(string owner, SessionRecord rec, V1PodSpec template, CancellationToken ct)
+    private async Task WriteRoutineMcpAsync(string owner, SessionRecord rec, V1PodSpec template, string? mark, CancellationToken ct)
     {
-        if (!MountsMcp(template)) return; // Shown as a problem of the session instead.
-        await CreateMcpSecretAsync(owner, rec.Id, await BuildEffectiveMcpConfigAsync(owner, rec, ct) ?? EmptyMcpConfig, ct);
+        // Without a place for it there is nothing to write; that is shown as a problem of the session.
+        if (MountsMcp(template))
+            await CreateMcpSecretAsync(owner, rec.Id, await BuildEffectiveMcpConfigAsync(owner, rec, ct) ?? EmptyMcpConfig, ct);
+        if (mark is not null) await _store.ClearRoutineMcpMarkAsync(rec.Id, mark, ct);
     }
 }

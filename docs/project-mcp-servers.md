@@ -42,7 +42,9 @@ holds when the session is resumed or copied within the project, and passes on to
 sharing settings block for the parent are left out of the list, and out of what the child takes over from its parent.
 
 An agent that names library servers for the child can name only those its own session has; any other id is refused with
-`mcp_server_not_allowed`. Leaving it out instead would start a child that lacks a tool with nothing saying why. The
+`mcp_server_not_allowed`. One the parent has only through its project comes to the child through
+the child's project, and is refused if that does not select it: as the child's own it would outlast the project's
+selection. Leaving a server out instead would start a child that lacks a tool with nothing saying why. The
 owner's own requests in the web app and the API are not held to this.
 
 Only the owner ends the limit, by moving the session to another project. A project's servers that are left out this
@@ -80,6 +82,10 @@ stays. If a routine cannot be written, the request answers 503 with `routine_mcp
 hub also keeps trying by itself: a deleted library entry cannot be deleted again to finish the work. Every 30 minutes it
 writes all routines that select a server, for access that ends without a change to an entry, such as a group somebody left. This also renews the access
 tokens of API servers, which are valid for 12 hours.
+
+What a routine still has to be told is marked on the routine, in the transaction that changes the selection, and the mark
+goes only after its configuration is written. Looking for routines that select a server is not enough: one that missed
+the removal of its last server selects nothing any more, and only its stored configuration still names it.
 
 An own server a routine cannot use is left out and named behind ⚠, where any other session refuses to start: nobody is
 there to read the refusal, and the stored configuration would stay as it was, with the server that was taken away.

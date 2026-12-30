@@ -417,6 +417,7 @@ small { display: block; margin: 0 0 10px; color: var(--muted-3); font-size: 11px
 .restart.armed { border-color: var(--warn); color: var(--warn); }
 .add { border: 0; background: none; color: var(--muted); font-size: 12px; font-weight: 600; padding: 4px 0; }
 .add:hover { color: var(--accent); background: none; }
+@media (hover: none), (pointer: coarse), (max-width: 760px) { .restart { min-height: 44px; } }
 @media (max-width: 760px) {
   .grid { grid-template-columns: 1fr; }
   .buttons button { min-height: 44px; }
