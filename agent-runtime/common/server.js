@@ -539,8 +539,8 @@ function createCommonServer(options = {}) {
   // Activity is opt-in so older terminal viewers keep receiving only PTY bytes. Control frames
   // are never remembered: replaying an old working state would leave a finished turn spinning.
   const activityClients = new Set();
-  // Those the hub subscribed for somebody who may only watch (TerminalProxy).
-  const readonlyClients = new WeakSet();
+  // Older hubs subscribe without a role. Only a positive grant includes command details.
+  const detailClients = new WeakSet();
   let activityTimer = null;
   // What a waiting turn waits for: 'approval' (a permission dialog) or 'answer' (a question), or
   // null while it works.
@@ -763,7 +763,7 @@ function createCommonServer(options = {}) {
     fetchImpl(callback + '/agent-state', { method: 'POST', headers: { 'X-Agent-Token': token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ state }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
       .then(response => response.ok ? 'taken' : [401, 404].includes(response.status) ? 'refused' : 'lost') }) : null;
-  function activityFrame(readonly = false) {
+  function activityFrame(details = false) {
     const source = nextTurn ? 'hooks' : 'output';
     const state = activityState();
     let reason;
@@ -771,9 +771,9 @@ function createCommonServer(options = {}) {
     const questions = reason === 'answer' && activityQuestions.length ? maskQuestions(activityQuestions, text => secretMask.mask(text)) : null;
     // Neither goes to somebody who may only watch. The conversation cuts a tool call's raw input, the
     // terminal shows a part of it, and any field sent beside them can hold more than both.
-    const approval = !readonly && reason === 'approval' && activityApproval
+    const approval = details && reason === 'approval' && activityApproval
       ? maskApproval(activityApproval, text => secretMask.mask(text)) : null;
-    const approvals = !readonly && (state === 'working' || state === 'waiting') ? pendingApprovals.map(entry => maskApproval(entry, text => secretMask.mask(text))) : [];
+    const approvals = details && (state === 'working' || state === 'waiting') ? pendingApprovals.map(entry => maskApproval(entry, text => secretMask.mask(text))) : [];
     // Whether the CLI runs and takes input, apart from what its turn is doing. A hook-driven
     // state stays 'unknown' until the CLI's first hook, which an idle TUI never fires before a
     // person types; the Workspace waited for that and showed "Session starting" over a CLI that
@@ -794,11 +794,11 @@ function createCommonServer(options = {}) {
   function publishActivity() {
     workReport?.check();
     if (!activityClients.size) return;
-    const frame = activityFrame();
+    const frame = activityFrame(true);
     if (frame === activityLastFrame) return;
     activityLastFrame = frame;
-    const watched = activityFrame(true);
-    for (const socket of activityClients) safeSend(socket, readonlyClients.has(socket) ? watched : frame);
+    const watched = activityFrame();
+    for (const socket of activityClients) safeSend(socket, detailClients.has(socket) ? frame : watched);
   }
 
   function broadcast(data) {
@@ -1799,12 +1799,13 @@ function createCommonServer(options = {}) {
       try { message = JSON.parse(raw.toString()); } catch { return; }
       if (message.type === 'subscribe' && message.channel === 'activity') {
         activityClients.add(socket);
-        if (message.readonly === true) readonlyClients.add(socket);
+        if (message.details === true && message.readonly !== true) detailClients.add(socket);
+        else detailClients.delete(socket);
         if (activityTimer === null) {
           activityTimer = setIntervalImpl(publishActivity, 500);
           activityTimer?.unref?.();
         }
-        safeSend(socket, activityFrame(readonlyClients.has(socket)));
+        safeSend(socket, activityFrame(detailClients.has(socket)));
         safeSend(socket, persistenceFrame());
         if (handoverProblem) safeSend(socket, handoverFrame());
         return;
