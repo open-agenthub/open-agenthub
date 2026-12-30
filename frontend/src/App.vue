@@ -44,6 +44,8 @@ const activeId = ref(null)
 const initialUi = ref(null)
 const page = ref(null)
 const editId = ref(null)
+// The setting a link in the session page leads to, opened and focused in Edit session.
+const editField = ref('')
 const sessionsLoaded = ref(false)
 const isAdmin = ref(false)
 // Set to the signed-in username while no admin is designated (docs/admin-bootstrap.md).
@@ -253,7 +255,7 @@ const sessionsFilter = ref('All')
 function openSessions(filter = 'All') { openPage('sessions'); sessionsFilter.value = filter }
 // "New routine" is New task with the schedule already chosen.
 function openRoutine() { openPage('new', '', true) }
-function openEdit(id) { editId.value = id; page.value = 'edit' }
+function openEdit(id, field = '') { editId.value = id; editField.value = field; page.value = 'edit' }
 function openDuplicate(id) { editId.value = id; page.value = 'duplicate' }
 function openShare(id) { editId.value = id; page.value = 'share' }
 function openSettings(tab = SETTINGS_DEFAULT_TAB) { initialUi.value = null; settingsTab.value = tab; page.value = 'settings' }
@@ -594,7 +596,7 @@ onBeforeUnmount(() => {
         <AdminView v-else-if="page === 'admin'" @close="closePage" />
         <div v-else-if="page === 'guide' && guideState" class="page"><OnboardingGuide :state="guideState" :resume="guideResume" :sessions="sessions"
           @update="updateGuide" @step="guideStep = $event" @close="closeGuide" @settings="guideSettings" @home="guideHome" @new="guideNewSession" @open-session="guideOpenSession" @demo-started="guideOpenSession" /></div>
-        <div v-else-if="page === 'edit' && editSession" class="page"><EditSessionDialog @project-updated="projectUpdated" :key="editSession.id" embedded :session="editSession" :projects="projects" @close="closePage" @updated="created" /></div>
+        <div v-else-if="page === 'edit' && editSession" class="page"><EditSessionDialog @project-updated="projectUpdated" :key="editSession.id" :field="editField" embedded :session="editSession" :projects="projects" @close="closePage" @updated="created" /></div>
         <div v-else-if="page === 'duplicate' && editSession" class="page"><DuplicateSessionDialog :key="editSession.id" embedded :session="editSession" :projects="projects" @close="closePage" @duplicated="created" /></div>
         <div v-else-if="page === 'share' && editSession" class="page"><ShareSessionDialog :key="editSession.id" embedded :session="editSession" @close="closePage" /></div>
         <TerminalView @runtime-updated="refresh" @transferred="refresh" v-else-if="activeSession" :key="activeSession.id" :session="activeSession" :initial-ui="initialUi"
