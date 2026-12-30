@@ -34,7 +34,9 @@ import { terminalAttachmentPaths } from '../lib/attachments.js'
 import { accountLimitLabel, accountOptionLabel, accountShortLabel, accountsFor, authLabel, availableAlternatives, defaultAccountId, isAccountExhausted } from '../lib/agent.js'
 import { conversationState, mergeConversationPage, toTranscriptItems } from '../lib/transcript.js'
 import { agentSteps } from '../lib/work-steps.js'
-import { FLEET_WAITING, fleetLabel, pendingFleetMessages, sentEntry, stillPending, trackable } from '../lib/pending-messages.js'
+import MessageQueueDialog from './workspace/MessageQueueDialog.vue'
+import { useMessageQueue } from '../lib/message-queue.js'
+import { FLEET_WAITING, sentEntry, stillPending, trackable } from '../lib/pending-messages.js'
 import { workspaceSent } from '../lib/session-drafts.js'
 import { permissionTitle } from '../lib/permissions.js'
 import { formatRemaining, isExpiringSoon } from '../lib/expiry.js'
@@ -333,42 +335,18 @@ watch(transcriptItems, items => {
   const left = stillPending(sentMessages.value, items)
   if (left.length !== sentMessages.value.length) { sentMessages.value = left; saveSent() }
 })
-// "Send now" for a pending message (#261). A fleet message is pushed by the hub as a priority
-// message, interrupting when asked. A composer message is already in the CLI's own queue — a
-// second copy would be sent twice — so the only faster way is to interrupt the turn, which makes
-// the CLI submit that queue at once; until then it takes the message at its next tool call or at
-// the turn's end.
-const pendingBusy = ref({})
-const pendingNotes = ref({})
-async function sendPendingNow(key, { interrupt = false } = {}) {
-  const note = text => { pendingNotes.value = { ...pendingNotes.value, [key]: text } }
-  if (!key.startsWith('fleet-')) {
-    try { agentTerminal.value?.interruptQueue() } catch (e) { note(e?.message || 'The agent is not connected.') }
-    return
-  }
-  pendingBusy.value = { ...pendingBusy.value, [key]: true }
-  try {
-    const result = await api.pushSessionMessage(props.session.id, key.slice('fleet-'.length), { interrupt })
-    // Delivered, the entry leaves the list with the refresh; only a message that stays says why.
-    if (result?.deliveredVia !== 'injected' && result?.deliveredVia !== 'mod') note('Could not be delivered now; it keeps waiting for the agent.')
-    await refreshMessages()
-  } catch (e) {
-    note(e?.message || 'The message could not be sent.')
-  } finally {
-    pendingBusy.value = { ...pendingBusy.value, [key]: false }
-  }
+const showMessages = computed(() => !props.sharedToken && capabilities.value.canManage)
+const { queue, open: queueOpen, pendingItems, visibleMessages, refreshMessages, sendPendingNow,
+  dismissPending, dismissMessage, error: queueError, loaded: queueLoaded } = useMessageQueue({
+  session: () => props.session, manages: showMessages, sent: sentMessages, canCompose,
+  interrupt: () => agentTerminal.value.interruptQueue()
+})
+function openQueue() {
+  sessionMenu.value.close({ refocus: true })
+  queueOpen.value = true
+  refreshMessages()
+  refreshTranscript()
 }
-function dismissPending(key) {
-  if (key.startsWith('fleet-')) return dismissMessage(key.slice('fleet-'.length))
-  sentMessages.value = sentMessages.value.filter(entry => entry.id !== key)
-  saveSent()
-}
-const pendingItems = computed(() => [
-  ...sentMessages.value.map(entry => ({ key: entry.id, kind: 'sent', label: 'You', state: 'sent, waiting for the agent to take it', text: entry.text, at: entry.at, dismissible: true,
-    interruptSend: canCompose.value, note: pendingNotes.value[entry.id] })),
-  ...visibleMessages.value.map(m => ({ key: 'fleet-' + m.id, kind: 'fleet', label: fleetLabel(m), state: FLEET_WAITING, text: m.body, at: m.createdAt, dismissible: true,
-    sendNow: showSendMessage.value, interruptSend: showSendMessage.value, busy: pendingBusy.value['fleet-' + m.id], note: pendingNotes.value['fleet-' + m.id] }))
-])
 const workspace = ref(null)
 const sessionMenu = ref(null)
 const providerSwitch = ref(null)
@@ -410,18 +388,6 @@ async function refreshPermissions() {
 // stays visible until the agent picks the message up or the user dismisses it. A priority
 // message was pushed into the agent the moment it arrived, so it is shown for a while after
 // delivery too: the person would otherwise never see what interrupted their agent.
-const agentMessages = ref([])
-const dismissedMessages = ref(new Set())
-// Messages live in the ✉ panel, not above the terminal: a fleet of chatty peers used to stack
-// one banner per message over the agent's output until nothing underneath was readable. The
-// button carries a count of the open ones instead, and the panel lists them on demand.
-// Open means not yet delivered (#186). A delivered priority message used to stay for five
-// minutes so the person could see what interrupted their agent; it read as an unread message
-// in an inbox that was already empty, and the conversation now shows what the agent received.
-const visibleMessages = computed(() => pendingFleetMessages(agentMessages.value)
-  .filter(m => !dismissedMessages.value.has(m.id)))
-// The badge counts exactly what the panel lists — a number on the button that does not match
-// the tiles behind it would only make people hunt for the missing one.
 const expandedMessages = ref(new Set())
 const isExpanded = id => expandedMessages.value.has(id)
 function toggleExpanded(id) {
@@ -438,18 +404,6 @@ function messageTime(m) {
   return shortMessageTime(m.createdAt)
 }
 
-async function refreshMessages() {
-  if (props.sharedToken || !capabilities.value.canManage) {
-    agentMessages.value = []
-    return
-  }
-  try { agentMessages.value = await api.listSessionMessages(props.session.id) } catch {}
-}
-
-function dismissMessage(id) {
-  dismissedMessages.value = new Set([...dismissedMessages.value, id])
-}
-
 // "Message this agent": the owner pushes a message into their own session. This is the only
 // way to reach a chat-mode or autonomous session from the app without a terminal to type in,
 // and it is what a fleet peer does with agent_send — same endpoint family, same flags.
@@ -459,8 +413,6 @@ const sendPriority = ref(true)
 const sendInterrupt = ref(false)
 const sendBusy = ref(false)
 const sendNote = ref('')
-// The panel (list + badge) is for every manager of the session; sending needs a live pod.
-const showMessages = computed(() => !props.sharedToken && capabilities.value.canManage)
 const showSendMessage = computed(() => showMessages.value && isLive.value)
 watch(sendInterrupt, stop => { if (stop) sendPriority.value = true })
 watch(sendPriority, urgent => { if (!urgent) sendInterrupt.value = false })
@@ -649,8 +601,6 @@ onMounted(() => {
 onBeforeUnmount(() => { clearInterval(permissionTimer); clearInterval(conversationTimer) })
 watch(() => props.session?.id, () => {
   pendingPermissions.value = []
-  agentMessages.value = []
-  dismissedMessages.value = new Set()
   loadSent(props.session?.id)
   conversation.value = null
   transcriptError.value = ''
@@ -1307,6 +1257,9 @@ function interruptWorkspaceAgent() {
             <span v-for="secret in effectiveSecrets" :key="secret.id" class="menu-meta" :data-session-secret="secret.id"><code>{{ secret.name }}</code> · {{ secret.delivery }} · {{ secret.provenance }} · {{ secret.inheritToChildren ? 'inherits to children' : 'this session only' }}</span>
           </details>
         </div>
+        <button type="button" class="menu-item" data-message-queue aria-haspopup="dialog" @click="openQueue">
+          Message queue <span class="msg-badge">{{ queue.length }}</span>
+        </button>
         <!-- First when the bar has no room for find's own button (#712). -->
         <button v-if="!isChat && barCompact" type="button" class="menu-item" data-find-menu
           @click="sessionMenu.close({ refocus: true }); find()"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none"
@@ -1355,6 +1308,9 @@ function interruptWorkspaceAgent() {
           <button v-if="capabilities.canManage && !sharedToken" type="button" class="menu-item" data-menu-closes :disabled="runtimeUpdating" @click="updateRuntime">Update now</button>
         </div>
       </SessionMenu>
+      <MessageQueueDialog v-if="queueOpen" :items="queue" :phase="session.phase" :working="agentActivity.state === 'working'"
+        :loading="showMessages && !queueLoaded" :error="queueError" :owner="showMessages"
+        @send="sendPendingNow" @close="queueOpen = false" />
       <button v-if="canAskForPullRequest" type="button" class="bar-btn primary wide-bar" data-ask-pull-request :disabled="askingForPullRequest"
         title="Sends the agent a message; it opens the pull request with your git access" @click="askForPullRequest">Ask for a pull request</button>
       <ProviderSwitch v-if="capabilities.canManage && !sharedToken" ref="providerSwitch" :trigger="false" :session="session"

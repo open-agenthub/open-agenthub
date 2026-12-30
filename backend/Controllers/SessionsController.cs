@@ -343,18 +343,19 @@ public sealed class SessionsController : ControllerBase
         catch (InvalidOperationException e) { return Conflict(e.Message); }
     }
 
-    // How many of a session's messages the web app lists, and therefore can offer to push.
+    // The history cap must not hide waiting messages behind newer, delivered ones.
     private const int RecentMessages = 20;
 
     /// <summary>Recent agent messages sent to this session — a read-only view for the web
     /// app; it never marks messages delivered (that flag belongs to the agent's inbox).</summary>
     [HttpGet("{id}/messages")]
-    public async Task<IActionResult> Messages(string id, CancellationToken ct)
+    public async Task<IActionResult> Messages(string id, CancellationToken ct, [FromQuery] bool waiting = false)
     {
         if (await _svc.GetSessionAsync(Owner, id, ct) is null) return NotFound();
         if (_messages is null) return Ok(Array.Empty<AgentMessageInfo>());
 
-        var recent = (await _messages.ListRecentAsync(id, RecentMessages, ct)).Where(m => m.Owner == Owner).ToList();
+        var recent = waiting ? await _messages.ListWaitingAsync(Owner, id, ct)
+            : (await _messages.ListRecentAsync(id, RecentMessages, ct)).Where(m => m.Owner == Owner).ToList();
         var titles = recent.Any(m => m.FromSessionId is not null)
             ? (await _svc.ListSessionsAsync(Owner, ct)).ToDictionary(s => s.Id, s => s.Title)
             : new Dictionary<string, string>();
@@ -410,9 +411,7 @@ public sealed class SessionsController : ControllerBase
     {
         var target = await _svc.GetSessionAsync(Owner, id, ct);
         if (target is null || _messages is null) return NotFound();
-        // Only what the Messages list offers can be pushed: the session's recent messages.
-        var stored = (await _messages.ListRecentAsync(id, RecentMessages, ct))
-            .FirstOrDefault(m => m.Id == messageId && m.Owner == Owner);
+        var stored = await _messages.FindMessageAsync(Owner, id, messageId, ct);
         if (stored is null) return NotFound();
         if (stored.DeliveredAt is not null) return Conflict(new { deliveredVia = stored.DeliveredVia });
 
@@ -423,9 +422,10 @@ public sealed class SessionsController : ControllerBase
             Priority = true,
             Interrupt = req?.Interrupt == true
         };
-        var fromTitle = stored.FromSessionId is null ? null
-            : (await _svc.GetSessionAsync(Owner, stored.FromSessionId, ct))?.Title;
+        var fromTitle = stored.FromTitle ?? (stored.FromSessionId is null ? null
+            : (await _svc.GetSessionAsync(Owner, stored.FromSessionId, ct))?.Title);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery, target, message, fromTitle, ct);
+        if (delivery.Reason == "delivery_changed") return Conflict(new { code = delivery.Reason });
         return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
     }
 

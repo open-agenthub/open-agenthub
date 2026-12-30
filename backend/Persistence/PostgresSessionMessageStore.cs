@@ -1,4 +1,5 @@
 using AgentHub.Api.Models;
+using AgentHub.Api.Services;
 using Npgsql;
 
 namespace AgentHub.Api.Persistence;
@@ -45,6 +46,20 @@ public interface ISessionMessageStore
         => throw new NotSupportedException();
     /// <summary>Recent messages of the session (newest first), delivered or not — read-only view for the UI.</summary>
     Task<IReadOnlyList<SessionMessageRecord>> ListRecentAsync(string toSessionId, int limit, CancellationToken ct = default);
+    async Task<IReadOnlyList<SessionMessageRecord>> ListWaitingAsync(string owner, string id, CancellationToken ct)
+        => (await ListRecentAsync(id, int.MaxValue, ct)).Where(m => m.Owner == owner && m.DeliveredAt is null).ToList();
+    async Task<SessionMessageRecord?> FindMessageAsync(string owner, string id, string messageId, CancellationToken ct)
+        => (await ListRecentAsync(id, int.MaxValue, ct)).FirstOrDefault(m => m.Owner == owner && m.Id == messageId);
+
+    async Task<MessageDelivery> DeliverPendingAsync(SessionMessageRecord message,
+        Func<CancellationToken, Task<MessageDelivery>> send, CancellationToken ct)
+    {
+        var result = await send(ct);
+        if (result.Via is MessageDeliveryVia.Injected or MessageDeliveryVia.Mod)
+            await MarkDeliveredAsync(message.Id, result.Via, ct);
+        return result;
+    }
+
     /// <summary>Owner-bound history uses a timestamp/id keyset so new arrivals do not shift later pages.</summary>
     Task<IReadOnlyList<SessionMessageRecord>> ListPageAsync(string owner, string toSessionId,
         MessagePageCursor? before, int limit, CancellationToken ct = default)
@@ -167,6 +182,63 @@ public sealed class PostgresSessionMessageStore : ISessionMessageStore
         cmd.Parameters.AddWithValue("to", toSessionId);
         cmd.Parameters.AddWithValue("limit", limit);
         return await ReadAllAsync(cmd, ct);
+    }
+
+    public async Task<IReadOnlyList<SessionMessageRecord>> ListWaitingAsync(string owner, string id, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand($"""
+            SELECT {Columns} FROM session_messages
+            WHERE owner=@owner AND to_session_id=@to AND delivered_at IS NULL ORDER BY created_at,id
+            """);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("to", id);
+        return await ReadAllAsync(cmd, ct);
+    }
+
+    public async Task<SessionMessageRecord?> FindMessageAsync(string owner, string id, string messageId, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand($"""
+            SELECT {Columns} FROM session_messages WHERE owner=@owner AND to_session_id=@to AND id=@id
+            """);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("to", id);
+        cmd.Parameters.AddWithValue("id", messageId);
+        return (await ReadAllAsync(cmd, ct)).SingleOrDefault();
+    }
+
+    public async Task<MessageDelivery> DeliverPendingAsync(SessionMessageRecord message,
+        Func<CancellationToken, Task<MessageDelivery>> send, CancellationToken ct)
+    {
+        // A second tab or another replica can pass the controller check while the pod is typing.
+        // Lock the same row the inbox takes. SKIP LOCKED avoids queuing a second network request.
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using var claim = new NpgsqlCommand("""
+            SELECT id FROM session_messages
+            WHERE id=@id AND owner=@owner AND to_session_id=@to AND delivered_at IS NULL
+            FOR UPDATE SKIP LOCKED
+            """, connection, tx);
+        claim.Parameters.AddWithValue("id", message.Id);
+        claim.Parameters.AddWithValue("owner", message.Owner);
+        claim.Parameters.AddWithValue("to", message.ToSessionId);
+        if (await claim.ExecuteScalarAsync(ct) is null)
+            return new MessageDelivery(MessageDeliveryVia.Inbox, "delivery_changed");
+
+        // A closing tab must not roll back a successful submission. The pod request has its
+        // own timeout. A refusal or a next-turn handoff leaves the row for the regular inbox.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var result = await send(deadline.Token);
+        if (result.Via is MessageDeliveryVia.Injected or MessageDeliveryVia.Mod)
+        {
+            await using var mark = new NpgsqlCommand("""
+                UPDATE session_messages SET delivered_at=now(), delivered_via=@via WHERE id=@id
+                """, connection, tx);
+            mark.Parameters.AddWithValue("id", message.Id);
+            mark.Parameters.AddWithValue("via", result.Via);
+            await mark.ExecuteNonQueryAsync(deadline.Token);
+            await tx.CommitAsync(deadline.Token);
+        }
+        return result;
     }
 
     public async Task<IReadOnlyList<SessionMessageRecord>> ListPageAsync(
