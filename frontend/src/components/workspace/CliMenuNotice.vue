@@ -1,6 +1,7 @@
 <script setup>
 import { ref } from 'vue'
 import ApprovalDetails from './ApprovalDetails.vue'
+import { visibleText } from '../../lib/visible-text.js'
 
 // The agent CLI is showing one of its own screens (#112): a menu is offered as buttons that send
 // the keys a person would press in the terminal; a prompt for typed input points at the
@@ -41,7 +42,7 @@ function onKeydown(event, number) {
       <span v-if="menu.header" class="cli-menu-header" data-cli-header>{{ menu.header }}</span>
     </p>
     <ApprovalDetails v-if="menu.approval" :approval="menu.approval" :readonly="readonly" :auto-approve="autoApprove" />
-    <p v-if="menu.title" class="cli-menu-title" data-cli-title>{{ menu.title }}</p>
+    <p v-if="menu.title" class="cli-menu-title" data-cli-title>{{ visibleText(menu.title) }}</p>
     <div v-if="menu.kind === 'question'" class="cli-menu-questions">
       <div v-for="(question, index) in menu.questions" :key="index" class="cli-menu-question" data-cli-question>
         <p v-if="question.header && menu.questions.length > 1" class="cli-menu-header">{{ question.header }}</p>
@@ -65,7 +66,7 @@ function onKeydown(event, number) {
         <button v-else type="button" :class="{ current: option.selected }"
           :data-cli-option="option.number" @click="$emit('choose', option.number)">
           <span class="number">{{ option.number }}</span>
-          <span class="option-text"><span>{{ option.label }}</span><span v-if="option.description" class="option-description" data-cli-option-description>{{ option.description }}</span></span>
+          <span class="option-text"><span>{{ visibleText(option.label) }}</span><span v-if="option.description" class="option-description" data-cli-option-description>{{ option.description }}</span></span>
         </button>
       </template>
       <button v-if="menu.step" type="button" class="step primary" :class="{ current: menu.step.selected }" data-cli-step
@@ -89,7 +90,7 @@ function onKeydown(event, number) {
           : menu.partial ? 'The terminal shows only part of the list; the rest is in the agent terminal.'
             : menu.step ? `Tick what applies, then ${menu.step.label}.` : 'Choose here or in the agent terminal.' }}</span>
       <!-- Reads a request that is longer than the terminal without a keyboard: the CLI pages, the card shows it. -->
-      <button v-if="canAnswer && (menu.kind === 'scrolled' || menu.approval?.cut)" type="button" class="link" data-cli-page-up @click="$emit('page', 'up')">Page Up</button>
+      <button v-if="canAnswer && (menu.kind === 'scrolled' || menu.approval?.cut && !menu.approval.below)" type="button" class="link" data-cli-page-up @click="$emit('page', 'up')">Page Up</button>
       <button v-if="canAnswer && menu.kind === 'scrolled'" type="button" class="link" data-cli-page-down @click="$emit('page', 'down')">Page Down</button>
       <button type="button" class="link" data-cli-open-terminal @click="$emit('open-terminal', $event.currentTarget)">Open terminal</button>
       <button v-if="canAnswer" type="button" class="link" data-cli-cancel @click="$emit('cancel')">Cancel (Esc)</button>

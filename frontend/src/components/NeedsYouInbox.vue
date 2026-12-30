@@ -8,6 +8,7 @@ import { api } from '../api.js'
 import { age, deadlineLabel, inboxKey } from '../lib/needs-you.js'
 import { blockingItems } from '../lib/inbox.js'
 import { permissionTitle } from '../lib/permissions.js'
+import { visibleText } from '../lib/visible-text.js'
 import { vScrollStop } from '../lib/scroll-stop.js'
 import DecisionAnswer from './DecisionAnswer.vue'
 
@@ -38,7 +39,12 @@ let clock
 // A selected card that went away by itself (answered elsewhere) leaves nothing selected: the next key
 // was meant for it, not for whatever took its place.
 watch(items, (list, before) => {
-  if (!before?.length) selectedKey.value = list[0]?.key || ''
+  if (!before?.length) {
+    selectedKey.value = list[0]?.key || ''
+    // Arrived on the open, empty page, which selects and focuses it by itself: a key already on its way
+    // was not meant for it.
+    if (before) movedOn = Date.now()
+  }
   else if (!list.some(item => item.key === selectedKey.value)) selectedKey.value = ''
 }, { immediate: true })
 
@@ -143,7 +149,7 @@ onBeforeUnmount(() => clearInterval(clock))
 
         <template v-else-if="item.kind === 'approval'">
           <div class="question">{{ permissionTitle(item.tool) }}</div>
-          <pre v-if="item.summary" v-scroll-stop class="summary">{{ item.summary }}</pre>
+          <pre v-if="item.summary" v-scroll-stop class="summary">{{ visibleText(item.summary) }}</pre>
           <div class="actions answer-controls">
             <button type="button" class="primary" :disabled="!!busy" data-inbox-allow @click.stop="decideApproval(item, 'allow')"><kbd>a</kbd>Allow once</button>
             <button type="button" :disabled="!!busy" data-inbox-always @click.stop="decideApproval(item, 'allowAlways')"><kbd>A</kbd>Always allow this tool</button>

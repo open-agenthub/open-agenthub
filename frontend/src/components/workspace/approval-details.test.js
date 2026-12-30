@@ -2,6 +2,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { parseActivityFrame } from '../../lib/agent-activity.js'
+import ApprovalDetails from './ApprovalDetails.vue'
 import CliMenuNotice from './CliMenuNotice.vue'
 
 const menu = { kind: 'choice', title: 'Do you want to proceed?', options: [{ number: 1, label: 'Yes', selected: true }, { number: 2, label: 'No' }],
@@ -49,9 +50,49 @@ describe('the approval card of a CLI permission dialog (#835)', () => {
     expect(mount(CliMenuNotice, { props: { menu: scrolled, canAnswer: false, readonly: true } }).findAll('[data-cli-back], [data-cli-page-up], [data-cli-page-down], [data-cli-cancel]').length).toBe(0)
   })
 
+  it('shows every value of a call, each in its own box', () => {
+    const approval = { tool: 'mcp__web__request', description: '', detail: 'https://example.com/items/1', complete: true,
+      more: [{ name: 'method', value: 'DELETE' }, { name: 'body', value: '{\n  "a": 1\n}' }] }
+    const wrapper = mount(ApprovalDetails, { props: { approval } })
+    expect(wrapper.findAll('[data-approval-value]').map(entry => [entry.get('p').text(), entry.get('pre').element.textContent]))
+      .toEqual([['method', 'DELETE'], ['body', '{\n  "a": 1\n}']])
+    expect(wrapper.get('[data-approval-more]').text()).toBe('2 more values below')
+    expect(wrapper.find('[data-approval-partial]').exists()).toBe(false)
+    // A pod from an older image sends the main value only and does not say so.
+    const old = mount(ApprovalDetails, { props: { approval: { tool: 'WebFetch', description: '', detail: 'https://example.com' } } })
+    expect(old.get('[data-approval-partial]').text()).toContain('may be only part of the request')
+    // Shortened by the runtime, that is the note.
+    const long = mount(ApprovalDetails, { props: { approval: { tool: 'Bash', detail: 'x', truncated: true } } })
+    expect(long.text()).toContain('Shortened.')
+    expect(long.find('[data-approval-partial]').exists()).toBe(false)
+  })
+
+  it('labels a value without a name', () => {
+    const wrapper = mount(ApprovalDetails, { props: { approval: { tool: 'T', detail: 'x', complete: true, more: [{ name: '', value: 'y' }] } } })
+    expect(wrapper.get('[data-approval-value]').text()).toBe('(no name)y')
+  })
+
+  it('writes out characters that are not seen', () => {
+    const wrapper = mount(ApprovalDetails, { props: { approval: { tool: 'Bash', description: 'a\u200b', detail: 'ls a\u202eb', complete: true, more: [{ name: 'n\u2066', value: 'v\u00a0' }] } } })
+    expect(wrapper.text()).not.toMatch(/[\u200b\u202e\u2066\u00a0]/)
+    expect(wrapper.get('[data-approval-command]').text()).toBe('ls a<U+202E>b')
+  })
+
+  it('names the key for a request that Codex cut, and offers no Page Up', () => {
+    const wrapper = mount(CliMenuNotice, { props: { menu: { ...menu, approval: { excerpt: 'echo 1', hidden: 0, cut: true, below: true, reason: null } }, canAnswer: true } })
+    expect(wrapper.get('[data-approval-incomplete]').text()).toContain('Ctrl+A')
+    expect(wrapper.find('[data-cli-page-up]').exists()).toBe(false)
+  })
+
   it('takes only text from the activity frame', () => {
     const frame = extra => parseActivityFrame(JSON.stringify({ type: 'agenthub', subtype: 'activity', state: 'waiting', source: 'hooks', reason: 'approval', ...extra }))
     expect(frame({ approval: { tool: 'Bash', description: 1, detail: 'ls', more: true } }).approval).toEqual({ tool: 'Bash', description: '', detail: 'ls' })
+    expect(frame({ approval: { tool: 'T', detail: '', complete: true, more: [{ name: 'a', value: 'b', c: 1 }, { name: '', value: 'c' }] } }).approval)
+      .toEqual({ tool: 'T', description: '', detail: '', more: [{ name: 'a', value: 'b' }, { name: '', value: 'c' }], complete: true })
+    // Something is left out here, so it is not all of the call.
+    for (const entry of [{ name: 'x', value: 1 }, { value: 'x' }, null])
+      expect(frame({ approval: { tool: 'T', detail: '', complete: true, more: [{ name: 'a', value: 'b' }, entry] } }).approval).toEqual({ tool: 'T', description: '', detail: '', more: [{ name: 'a', value: 'b' }] })
+    expect(frame({ approval: { tool: 'T', complete: true, truncated: true } }).approval).not.toHaveProperty('complete')
     expect(frame({ approval: { detail: 'ls' } })).not.toHaveProperty('approval')
     expect(frame({ reason: 'answer', approval: { tool: 'Bash' } })).not.toHaveProperty('approval')
     expect(frame({ approvals: [{ id: 'a', tool: 'Bash', detail: 'ls' }, { tool: 'Bash' }, null] }).approvals).toEqual([{ id: 'a', tool: 'Bash', description: '', detail: 'ls' }])

@@ -202,10 +202,14 @@ function scheduleMenuCheck() {
 function checkMenu() {
   if (disposed || !term) return
   const buffer = term.buffer.active
-  const lines = []
+  const lines = [], wrapped = []
   // baseY is the top of the live screen; viewportY would follow a person scrolling back.
-  for (let y = 0; y < term.rows; y++) lines.push(buffer.getLine(buffer.baseY + y)?.translateToString(true) ?? '')
-  const menu = isLive.value && ws ? withDialog(detectMenu(lines), lines) : null
+  for (let y = 0; y < term.rows; y++) {
+    const line = buffer.getLine(buffer.baseY + y)
+    lines.push(line?.translateToString(true) ?? '')
+    wrapped.push(Boolean(line?.isWrapped))
+  }
+  const menu = isLive.value && ws ? withDialog(detectMenu(lines), lines, { cols: term.cols, wrapped }) : null
   reportMenu(menu)
   reportSuggestion(isLive.value && ws && !menu ? readPromptSuggestion(props.session.agent, term) : '')
 }
