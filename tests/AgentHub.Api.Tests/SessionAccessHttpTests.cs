@@ -1,0 +1,109 @@
+using System.Diagnostics;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using AgentHub.Api.Controllers;
+using AgentHub.Api.Ee.Sharing;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+using HeaderUser = AgentHub.Api.Tests.SessionFileDeleteHttpPostgresTests.HeaderUser;
+
+namespace AgentHub.Api.Tests;
+
+public sealed class SessionAccessHttpTests
+{
+    // Kestrel enforces the request limits before the controller receives the body.
+    private static async Task<WebApplication> StartAsync(PostgresSharingDatabase db)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddAuthentication(HeaderUser.Scheme)
+            .AddScheme<AuthenticationSchemeOptions, HeaderUser>(HeaderUser.Scheme, null);
+        builder.Services.AddControllers().AddApplicationPart(typeof(InternalController).Assembly).AddControllersAsServices();
+        builder.Services.AddSingleton<ISessionSharingService>(
+            new SessionSharingService(db.Shares, new FakeEnterpriseLicense(true), null));
+        builder.Services.AddTransient(_ => new InternalController(db.Sessions, [], new SecretRequestFlowTests.Sessions(),
+            null!, [], [], null!, null!));
+        var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+        return app;
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("terminal-approval", """{"waitId":"b35081de-06fc-4175-a086-55560a3c2012","open":true}""")]
+    [InlineData("agent-state", """{"state":"working"}""")]
+    public async Task CallbackAcceptsExactlyOneKiB(string route, string body)
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await db.AddSessionAsync("owner", "s");
+        await using var app = await StartAsync(db);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Add("X-Agent-Token", "callback-s");
+        // JSON whitespace changes only the byte count, keeping the report valid.
+        foreach (var size in new[] { 1024, 1025 })
+        {
+            using var content = new StringContent(body.PadRight(size), Encoding.UTF8, "application/json");
+            using var answer = await client.PostAsync($"/internal/sessions/s/{route}", content);
+            Assert.Equal(size == 1024 ? HttpStatusCode.NoContent : HttpStatusCode.RequestEntityTooLarge, answer.StatusCode);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task SharedListShowsTheTerminalWaitButOnlyTheCollaboratorCountsIt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await db.AddSessionAsync("owner", "s");
+        await db.AddUserAsync("reader");
+        await db.AddUserAsync("writer");
+        await db.Shares.UpsertDirectAsync("owner", "s", "reader", ShareRole.Viewer);
+        await db.Shares.UpsertDirectAsync("owner", "s", "writer", ShareRole.Collaborator);
+        await using var app = await StartAsync(db);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        await db.Sessions.SetTerminalApprovalAsync("s", "owner", Guid.NewGuid(), true);
+        foreach (var (user, role, count) in new[] { ("reader", "Viewer", 0), ("writer", "Collaborator", 1) })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/sessions/shared");
+            request.Headers.Add(HeaderUser.Header, user);
+            using var response = await client.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            var json = await response.Content.ReadAsStringAsync();
+            var row = Assert.Single(JsonSerializer.Deserialize<JsonElement[]>(json)!);
+            Assert.Equal("s", row.GetProperty("id").GetString());
+            Assert.Equal(role, row.GetProperty("accessRole").GetString());
+            Assert.True(row.GetProperty("questionOpen").GetBoolean());
+            Assert.Equal("Approval waiting in the terminal", row.GetProperty("questionTitle").GetString());
+            Assert.Equal(count, await InboxCountAsync(json));
+        }
+    }
+
+    // Use the web app's own counter. Repeating the role rule here would only test the fixture.
+    private static async Task<int> InboxCountAsync(string json)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "frontend/src/lib/inbox.js")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var start = new ProcessStartInfo("node")
+        {
+            WorkingDirectory = root.FullName,
+            RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false,
+            ArgumentList = { "--input-type=module", "-e", """
+                import { readFileSync } from 'node:fs'
+                import { answerCount } from './frontend/src/lib/inbox.js'
+                console.log(answerCount({ sessions: JSON.parse(readFileSync(0, 'utf8')) }))
+                """ }
+        };
+        using var process = Process.Start(start)!;
+        await process.StandardInput.WriteAsync(json);
+        process.StandardInput.Close();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(0, process.ExitCode);
+        return JsonSerializer.Deserialize<int>(await process.StandardOutput.ReadToEndAsync());
+    }
+}
