@@ -171,7 +171,7 @@ root session gives up the read-only root filesystem; the pod stays unprivileged 
 
 `session_create` also takes `autoDeleteAfter` (`"90m"`, `"12h"`, `"3d"`; 5 minutes to 365 days)
 and `autoDeleteFrom` (`lastActivity`, the default, or `start`), after which the session deletes
-itself; `session_get` and `session_list` report the resulting `expiresAt`. The duration is text
+itself. With `lastActivity` that does not happen while its agent works; `session_get` and `session_list` report the resulting `expiresAt`. The duration is text
 with a unit rather than a number of seconds on purpose: a wrong unit is a session gone twelve
 minutes instead of twelve hours later, and an unreadable value is an error rather than a session
 silently created without its deadline. The in-session `agenthub_sessions` server offers the same

@@ -16,8 +16,8 @@ const emit = defineEmits(['update:modelValue'])
 
 const UNITS = [{ key: 'hours', label: 'hours' }, { key: 'days', label: 'days' }]
 const BASES = [
-  { key: 'lastActivity', label: 'after last activity', hint: 'attaching, typing or messaging restarts the countdown' },
-  { key: 'start', label: 'after start', hint: 'counted from when the session was created' }
+  { key: 'lastActivity', label: 'after last activity', hint: 'counted from the last use, or from when the agent stopped working' },
+  { key: 'start', label: 'after start', hint: 'counted from when the session was created; deletes it even while the agent works' }
 ]
 
 function patch(changes) { emit('update:modelValue', { ...props.modelValue, ...changes }) }

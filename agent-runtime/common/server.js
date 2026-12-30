@@ -14,6 +14,7 @@ const credentials = require('./credential-install');
 const { injectTerminalInput, formatFleetMessage, INTERRUPT_PAUSE_MS, ESCAPE } = require('./terminal-inject');
 const { createNextTurnDelivery, renderScreen, isTerminalReply, IDLE_QUIET_MS } = require('./next-turn');
 const { createStallWatch, stallSettings, CHECK_MS: STALL_CHECK_MS } = require('./stall-watch');
+const { createWorkReport, REPORT_MS: WORK_REPORT_MS, SEND_TIMEOUT_MS: WORK_SEND_TIMEOUT_MS } = require('./work-report');
 // How long a typed handover may take to appear in the CLI's transcript. Both CLIs write the
 // user turn when it is submitted, before the model answers.
 const HANDOVER_VERIFY_MS = 10_000;
@@ -735,18 +736,37 @@ function createCommonServer(options = {}) {
     broadcast(line);
     try { term.write('\x03'); } catch {}
   }
-  function activityFrame(readonly = false) {
+  function activityState(quietMs = IDLE_QUIET_MS) {
     let state = 'idle';
-    const source = nextTurn ? 'hooks' : 'output';
     if (!activityIdleOverride && nextTurn?.state === 'busy' && !activityWaitingFor && driver.failedTurnEnded) {
       try { activityIdleOverride = driver.failedTurnEnded({ file: transcriptFile, after: activityPromptAt, fs }); } catch {}
     }
-    let reason;
     if (!exited && restartReason === null && !runtimeDraining && !activityIdleOverride) {
       if (nextTurn) state = nextTurn.state === 'busy'
         ? (activityWaitingFor ? 'waiting' : 'working') : nextTurn.state;
-      else state = activityLastOutput > 0 && now() - activityLastOutput < IDLE_QUIET_MS ? 'working' : 'idle';
+      else state = activityLastOutput > 0 && now() - activityLastOutput < quietMs ? 'working' : 'idle';
     }
+    return state;
+  }
+  // What the hub is told for the self-deletion (work-report.js). An unattended run is one turn until
+  // it exits. Without turn hooks, any output since the last report counts, not only that of the last moment.
+  function workSample() {
+    const state = mode !== 'interactive' ? (exited ? 'idle' : 'working') : activityState(WORK_REPORT_MS);
+    // A CLI's spinner is output as well and would hide a turn that hangs. So output is progress
+    // only where nothing better is known.
+    const better = nextTurn || typeof driver.findTranscript === 'function';
+    return { state, mark: turnEvents + '|' + stallProgress + '|' + transcriptMark() + '|' + (better ? '' : activityLastOutput) };
+  }
+  let turnEvents = 0;
+  let stallProgress = '';
+  const workReport = callback && token ? createWorkReport({ now, sample: workSample, send: state =>
+    fetchImpl(callback + '/agent-state', { method: 'POST', headers: { 'X-Agent-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
+      .then(response => response.ok ? 'taken' : [401, 404].includes(response.status) ? 'refused' : 'lost') }) : null;
+  function activityFrame(readonly = false) {
+    const source = nextTurn ? 'hooks' : 'output';
+    const state = activityState();
+    let reason;
     if (state === 'waiting') reason = activityWaitingFor;
     const questions = reason === 'answer' && activityQuestions.length ? maskQuestions(activityQuestions, text => secretMask.mask(text)) : null;
     // Neither goes to somebody who may only watch. The conversation cuts a tool call's raw input, the
@@ -772,6 +792,7 @@ function createCommonServer(options = {}) {
     }
   }
   function publishActivity() {
+    workReport?.check();
     if (!activityClients.size) return;
     const frame = activityFrame();
     if (frame === activityLastFrame) return;
@@ -2345,6 +2366,7 @@ function createCommonServer(options = {}) {
     }
     if (!['prompt', 'permission', 'question', 'answered', 'stop', 'idle'].includes(event)) return fileError(response, 400, 'invalid_event');
     stallWatch?.progress();
+    turnEvents++;
     if (event === 'prompt' || event === 'stop') signInPrivacy.turn(event);
     // A Stop during an update or restart is answered with nothing: the agent is about to go.
     // An interrupted/failed plugin turn is idle to viewers but is not a safe point for fleet
@@ -3175,6 +3197,7 @@ function createCommonServer(options = {}) {
         .then(() => {
           const rows = terminalRows();
           const screen = driver.progressScreen(rows);
+          if (screen) stallProgress = screen.key;
           stallWatch.observe(screen && { key: screen.key + '\n' + transcriptMark(), reconnecting: screen.reconnecting });
           const minutes = mode === 'interactive' ? null : stallWatch.takeInterrupt();
           if (minutes !== null) interruptStalledTurn(minutes);
@@ -3237,6 +3260,9 @@ function createCommonServer(options = {}) {
         .finally(() => { pullingSkills = false; });
     }, skillsSyncMs);
   }
+
+  // Of its own and not with the uploads above, which can take long.
+  if (workReport) setIntervalImpl(() => workReport.check(), WORK_REPORT_MS / 6);
 
   const httpServer = http.createServer((request, response) => {
     Promise.resolve(handleHttpRequest(request, response)).catch(() => {
