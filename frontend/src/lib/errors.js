@@ -21,11 +21,15 @@ const BY_STATUS = {
 }
 const REASON_PHRASE = /^(bad request|unauthorized|forbidden|not found|method not allowed|conflict|payload too large|content too large|too many requests|internal server error|bad gateway|service unavailable|gateway time-?out)\.?$/i
 
-// Something written for a person, or ''. Left out: a page of HTML, nested JSON, a bare status phrase, a
+// A URL's query and fragment can carry a signature or a token: a proxy names the address it could not
+// reach. The full stop of the sentence stays.
+const URL_REST = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s?#"'<>]*)[?#][^\s"'<>]*?(?=[.,;:!)\]]*(?:[\s"'<>]|$))/gi
+
+// Something written for a person, or ''. Left out: anything with HTML in it, nested JSON, a bare status phrase, a
 // code such as "file_access_denied" (it stays on the error for the caller), and a stack trace.
 function sentence(value) {
-  const text = typeof value === 'string' ? value.trim() : ''
-  if (!text || /^[<{[]/.test(text) || REASON_PHRASE.test(text)) return ''
+  const text = typeof value === 'string' ? value.trim().replace(URL_REST, '$1') : ''
+  if (!text || /^[<{[]/.test(text) || /<[a-z!/][^>]*>/i.test(text) || REASON_PHRASE.test(text)) return ''
   if (/^[a-z0-9]+(_[a-z0-9]+)+$/.test(text)) return ''
   if (/\n\s*at \S/.test(text) || /^[\w`]+(\.[\w`]+)+(Exception|Error)\b/.test(text)) return ''
   return text.length > MAX_ERROR_LENGTH ? text.slice(0, MAX_ERROR_LENGTH - 1) + '…' : text

@@ -195,6 +195,15 @@ describe('what a failure says', () => {
     expect([err.name, err.status]).toEqual(['TypeError', undefined])
   })
 
+  it('stops the lists that are given up', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => [] }))
+    vi.stubGlobal('fetch', fetch)
+    const { signal } = new AbortController()
+    for (const call of ['listSessions', 'listSessionOrder', 'listProjects', 'needsYou']) await api[call](signal)
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/sessions', '/api/sessions/shared', '/api/session-organization/order', '/api/projects', '/api/needs-you'])
+    expect(fetch.mock.calls.every(([, init]) => init.signal === signal)).toBe(true)
+  })
+
   it('marks an ended sign-in with its status', async () => {
     answer(401, '')
     expect(await api.listProjects().catch(e => e)).toMatchObject({ status: 401, message: 'Your sign-in has expired. Sign in again.' })

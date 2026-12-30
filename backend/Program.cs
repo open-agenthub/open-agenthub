@@ -737,6 +737,7 @@ app.UseApiKeyClientAddress(builder.Configuration);
 
 app.UseCors();
 app.UseWebSockets();
+app.Use(AgentHub.Api.Persistence.DatabaseBusy.AnswerAsync);
 
 // RFC 9728: every 401 on /mcp must point the client at the protected-resource metadata, which
 // is how an MCP client discovers where to authenticate.

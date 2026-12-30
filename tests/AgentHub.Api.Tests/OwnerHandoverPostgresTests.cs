@@ -395,7 +395,11 @@ public class OwnerHandoverPostgresTests
         var runtime = new FakeRuntime();
         var service = db.Service(runtime, new MemoryStorage());
         var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
-        await using (var held = await new PostgresSessionExpiryLock(db.Config).TryAcquireAsync("s1"))
+        // Two hundred locks of sessions that do not move share the connection of the one that does.
+        var locks = PostgresSessionExpiryLock.WithTimes(db.Config, new SharedLockTimes { Statement = TimeSpan.FromMinutes(1), Turn = TimeSpan.FromMinutes(10) });
+        var others = await Task.WhenAll(Enumerable.Range(0, 200).Select(i => locks.TryAcquireAsync("elsewhere" + i)));
+        Assert.DoesNotContain(null, others);
+        await using (var held = await locks.TryAcquireAsync("s1"))
         {
             Assert.NotNull(held);
             var refused = await Assert.ThrowsAsync<HandoverRefusedException>(() => service.ApplyAsync("root", token, default)).WaitAsync(TimeSpan.FromSeconds(10));
@@ -407,7 +411,56 @@ public class OwnerHandoverPostgresTests
         Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
         // The same preview applies once the session is free again.
         await service.ApplyAsync("root", token, default);
+        await Task.WhenAll(others.Select(o => o!.DisposeAsync().AsTask()));
         Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(To, "s1"));
+    }
+
+    /// <summary>The handover finds the session free, because the connection with its lock is gone.</summary>
+    [PostgreSqlTheory]
+    [InlineData("sessions"), InlineData("webhook_triggers")]
+    public async Task A_lock_is_not_taken_back_while_a_handover_is_moving_sessions(string at)
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        // The watch stays out of it: the connection comes back at the step, and not before.
+        // Other tests use the same database: only this connection is to break.
+        var name = "handover-" + Guid.NewGuid().ToString("n")[..12];
+        var config = new ConfigurationBuilder().AddConfiguration(db.Config).AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Postgres"] = new NpgsqlConnectionStringBuilder(db.Config.GetConnectionString("Postgres")) { ApplicationName = name }.ConnectionString
+        }).Build();
+        var locks = PostgresSessionExpiryLock.WithTimes(config, new SharedLockTimes { Check = TimeSpan.FromMinutes(10) });
+        await using var held = await locks.TryAcquireAsync("s1");
+        Assert.NotNull(held);
+        Task<IAsyncDisposable?>? other = null;
+        var lostInside = false;
+        long heldInside = -1;
+        var service = db.Service(new FakeRuntime(), new MemoryStorage(), beforeStep: async (step, _) =>
+        {
+            if (other is not null || step != at) return;
+            other = locks.TryAcquireAsync("elsewhere");
+            for (var i = 0; i < 200 && !locks.IsLost("s1"); i++) await Task.Delay(20);
+            lostInside = locks.IsLost("s1");
+            heldInside = await db.ScalarAsync("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND granted AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('s1', 1) AND database = (SELECT oid FROM pg_database WHERE datname = current_database())");
+        });
+        var own = $"FROM pg_stat_activity WHERE datname = current_database() AND application_name LIKE '{name}%'";
+        Assert.Equal(1, await db.ScalarAsync($"SELECT count(pg_terminate_backend(pid)) {own}"));
+        for (var i = 0; i < 200 && await db.ScalarAsync($"SELECT count(*) {own}") > 0; i++) await Task.Delay(20);
+
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await service.ApplyAsync("root", token, default);
+
+        Assert.NotNull(other);
+        Assert.True(lostInside);
+        Assert.Equal(0, heldInside);
+        Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(To, "s1"));
+        // Whoever only waited at the gate goes on; the one that lost its lock stays stopped.
+        await using (var waited = await other!) Assert.NotNull(waited);
+        Assert.True(locks.IsLost("s1"));
+        await using var next = await new PostgresSessionExpiryLock(db.Config).TryAcquireAsync("s1");
+        Assert.NotNull(next);
+        await held!.DisposeAsync();
+        Assert.Null(await locks.TryAcquireAsync("s1"));
     }
 
     [PostgreSqlFact]
