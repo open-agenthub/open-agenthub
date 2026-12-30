@@ -79,10 +79,10 @@ public sealed class SessionExpiryWorkingPostgresTests
         Assert.IsType<NoContentResult>(await scene.Controller("token-s").AgentState("s", new("working"), default));
 
         var after = (await scene.Db.Sessions.GetByIdAsync("s"))!;
-        Assert.NotNull(after.AgentWorkingAt);
+        var workingAt = Assert.NotNull(after.AgentWorkingAt);
         Assert.Equal((before.UpdatedAt, before.LastActivityAt, before.LastAgentActivityAt), (after.UpdatedAt, after.LastActivityAt, after.LastAgentActivityAt));
         // The countdown people see is the one the sweep goes by.
-        Assert.Equal(after.AgentWorkingAt.Value.AddSeconds(Hour), SessionExpiry.ExpiresAt(after));
+        Assert.Equal(workingAt.AddSeconds(Hour), SessionExpiry.ExpiresAt(after));
 
         // An edit writes back a record it read before the report.
         before.Title = "renamed";

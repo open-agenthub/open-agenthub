@@ -73,6 +73,21 @@ test('the end of a turn during an outage is repeated until the hub takes it', as
   assert.equal(r.sent.length, 2);
 });
 
+test('after a night without a hub the question still arrives before the sweep deletes again', async () => {
+  let away = false;
+  const r = rig({ fail: () => away });
+  r.state = 'working'; r.report.check(); await settle();
+  away = true;
+  r.state = 'waiting'; await r.pass(12 * 60 * 60_000 + 5_000);
+  away = false;
+  const back = r.clock;
+  await r.pass(5 * 60_000);
+  const hub = fs.readFileSync(path.join(__dirname, '../../../backend/Persistence/SessionActivity.cs'), 'utf8');
+  const grace = Number(/ReportGrace = (\d+) \* ReportInterval/.exec(hub)[1]) * REPORT_MS;
+  assert.equal(r.sent.at(-1)[1], 'waiting');
+  assert.ok(r.sent.at(-1)[0] - back < grace / 2);
+});
+
 test('work that goes on after an outage and ends before the next report is reported at once', async () => {
   let away = false;
   const r = rig({ fail: () => away });

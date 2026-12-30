@@ -58,7 +58,7 @@ public class SessionColumnsPostgresTests
             // Kept as leases with an end, one per wait; true while one of them runs.
             if (property.Name == nameof(SessionRecord.TerminalApprovalPending)) name = "terminal_approvals";
             var column = columns.ContainsKey(name) ? name : Regex.Replace(name, "_json$", "");
-            Assert.True(columns.ContainsKey(column), $"No column for {property.Name}: name it here if it is read another way.");
+            Assert.True(columns.TryGetValue(column, out var stored), $"No column for {property.Name}: name it here if it is read another way.");
             var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
             if (type == typeof(bool)) flags[property] = column;
             if (sharedColumns.Remove(column)) inShared.Add(property);
@@ -67,10 +67,10 @@ public class SessionColumnsPostgresTests
             var value = type == typeof(bool) ? false
                 : Parsed.TryGetValue(property.Name, out var parsed) ? parsed
                 : type == typeof(DateTime) ? new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddHours(at)
-                : type == typeof(string) ? columns[column] == "jsonb" ? $"[\"{column}\"]" : column
+                : type == typeof(string) ? stored == "jsonb" ? $"[\"{column}\"]" : column
                 : Convert.ChangeType(1000 + at, type, CultureInfo.InvariantCulture);
             expected[property] = value;
-            await SetAsync(column, value is Enum ? value.ToString()! : value, columns[column] == "jsonb");
+            await SetAsync(column, value is Enum ? value.ToString()! : value, stored == "jsonb");
         }
 
         Assert.Empty(sharedColumns);
