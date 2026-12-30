@@ -606,8 +606,9 @@ public class SecretRequestDeliveryTests
     // The copies follow the stored owner, so without a check the answer would count as delivered although the
     // new owner's store has no such secret. The grant that moved along is taken back by the sweep.
     [PostgreSqlTheory]
-    [InlineData("file", true), InlineData("env", true), InlineData("file", false), InlineData("env", false)]
-    public async Task OnPostgres_AHandoverAfterTheGrant_DoesNotCountAsDelivered(string delivery, bool handedOver)
+    [InlineData("file", true, false), InlineData("env", true, false), InlineData("file", false, false), InlineData("env", false, false)]
+    [InlineData("file", true, true), InlineData("env", true, true)]
+    public async Task OnPostgres_AHandoverAfterTheGrant_DoesNotCountAsDelivered(string delivery, bool handedOver, bool newSecret)
     {
         await using var database = await PostgresSharingDatabase.CreateAsync();
         await using var c = await StartAsync(delivery);
@@ -620,8 +621,9 @@ public class SecretRequestDeliveryTests
         var moved = false;
         var service = c.Rig.CreateService(database, RuntimeProofProxy.Make<ISessionSecretCopyLock>((method, args) =>
         {
-            // The grant is stored and its copies are about to be written.
-            if (handedOver && !moved && method.Name == "AcquireAsync")
+            // The grant is stored and its copies are about to be written. Storing a new secret takes the lock too, before that.
+            if (handedOver && !moved && method.Name == "AcquireAsync"
+                && SessionSecretGrants.Parse(database.Sessions.GetAsync("owner", "sid").Result!.SecretGrantIdsJson).Count > 0)
             {
                 moved = true;
                 using var connection = new Npgsql.NpgsqlConnection(database.Configuration.GetConnectionString("Postgres"));
@@ -632,8 +634,10 @@ public class SecretRequestDeliveryTests
             return method.Invoke(inner, args);
         }));
         var answers = new SecretRequestAnswers(requests, service, database.Sessions);
+        var before = (await service.ListSessionSecretsAsync("owner")).Select(s => s.Id).ToList();
 
-        var outcome = await Task.Run(() => answers.ProvideAsync(c.Request, "owner", c.SecretId, null, CancellationToken.None));
+        var outcome = await Task.Run(() => answers.ProvideAsync(c.Request, "owner",
+            newSecret ? null : c.SecretId, newSecret ? new("THE_SECRET", delivery, After, null) : null, CancellationToken.None));
 
         if (!handedOver)
         {
@@ -645,6 +649,8 @@ public class SecretRequestDeliveryTests
         Assert.Equal((SecretRequestAnswers.Result.NotFound, SecretRequestAnswers.Cleanup.Pending), (outcome.Result, outcome.Cleanup));
         Assert.Equal(SecretRequest.Providing, (await requests.GetAsync("r1"))!.Status);
         Assert.NotEmpty(SessionSecretGrants.Parse((await database.Sessions.GetAsync("next", "sid"))!.SecretGrantIdsJson));
+        // The new value of an answer that does not stand is not kept for the previous owner either.
+        Assert.Equal(before, (await service.ListSessionSecretsAsync("owner")).Select(s => s.Id));
 
         Assert.Equal(1, await answers.RecoverAsync(DateTime.UtcNow.AddMinutes(1), CancellationToken.None));
 

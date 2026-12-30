@@ -798,7 +798,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // Handed to another owner meanwhile, the session still has the grant. The answer stays unfinished,
         // and the sweep takes it back for the owner the request has by then.
         if (stored is null && await _store.GetByIdAsync(sessionId, ct) is not null)
-            throw new InvalidOperationException("This session now belongs to another owner.");
+            throw new SessionOwnerChangedException();
         // Also when the record had no grant any more, or is gone: an earlier try can have stopped between
         // the two. Without copies (#303) the session has nothing of the answer either.
         var (outcome, _) = await UpdateSecretCopiesAsync(sessionId, onlyIfDelivered: true, ct);

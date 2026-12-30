@@ -122,12 +122,18 @@ public sealed class SecretRequestAnswers(ISecretRequestStore requests, ISessionS
             // First of all: a grant whose write is still on its way would otherwise arrive after the look below.
             var own = Guid.NewGuid().ToString("N");
             await requests.RenewAsync(request.Id, claim, own, limit.Token);
-            var withdrew = await sessions.WithdrawAnsweredSecretAsync(request.Owner, request.SessionId, secretId, undo.Answer, limit.Token);
+            var withdrew = false;
+            SessionOwnerChangedException? moved = null;
+            try { withdrew = await sessions.WithdrawAnsweredSecretAsync(request.Owner, request.SessionId, secretId, undo.Answer, limit.Token); }
+            // Only this run still knows the previous owner, whose store has the new secret.
+            catch (SessionOwnerChangedException e) { moved = e; }
             if (undo.Delete)
             {
                 await requests.RemoveSecretAsync(secretId, undo.Answer, () => sessions.RemoveUnusedSecretAsync(request.Owner, secretId), limit.Token);
                 await sessions.SyncSessionSecretsAsync(request.Owner, limit.Token);
             }
+            // Stays claimed: the sweep withdraws the grant for the owner the request has by then.
+            if (moved is not null) throw moved;
             var released = await requests.ReleaseAsync(request.Id, own, limit.Token);
             await sessions.ClearQuestionAsync(request.Owner, request.SessionId, limit.Token);
             // Without the claim, the new holder may have taken it back before.
