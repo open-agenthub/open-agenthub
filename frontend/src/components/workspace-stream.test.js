@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import WorkspaceStream from './workspace/WorkspaceStream.vue'
-import { chatDrafts, draftAttachments } from '../lib/session-drafts.js'
+import { chatDrafts, draftAttachments, sendErrors, sending } from '../lib/session-drafts.js'
 
 const mocks = vi.hoisted(() => ({ sockets: [], transcript: '', uploadError: null }))
 
@@ -26,7 +26,7 @@ class MockSocket {
     queueMicrotask(() => this.onopen?.())
   }
   send(value) { this.sent.push(JSON.parse(value)) }
-  close() {}
+  close() { this.closed = true }
 }
 
 const line = value => JSON.stringify(value) + '\n'
@@ -44,6 +44,8 @@ describe('WorkspaceStream', () => {
   beforeEach(() => {
     chatDrafts.clear()
     draftAttachments.clear()
+    sending.clear()
+    sendErrors.clear()
     mocks.sockets.length = 0
     mocks.transcript = ''
     mocks.uploadError = null
@@ -310,6 +312,78 @@ describe('WorkspaceStream', () => {
     await wrapper.get('textarea').trigger('keydown', { key: 'Enter', isComposing: true })
     expect(mocks.sockets[0].sent).toEqual([])
     wrapper.unmount()
+  })
+
+  // Leaving closed the only socket the answer comes on: delivered, the message was still a draft.
+  describe('left before the delivery is confirmed', () => {
+    async function sendAndLeave() {
+      const session = { id: 's1', phase: 'Running' }
+      const first = mount(WorkspaceStream, { props: { session } })
+      await flushPromises()
+      const file = new File([new Uint8Array(12)], 'shot.png', { type: 'image/png', lastModified: 1 })
+      await first.get('[data-chat-input]').trigger('paste', { clipboardData: { files: [file] } })
+      await flushPromises()
+      await first.get('[data-chat-input]').setValue('Look at this ')
+      await first.get('[data-chat-send]').trigger('click')
+      first.unmount()
+      const [socket] = mocks.sockets
+      return { socket, id: socket.sent[0].clientTurnId, open: async () => { const next = mount(WorkspaceStream, { props: { session } }); await flushPromises(); return next } }
+    }
+    const answer = (socket, event) => socket.onmessage({ data: line({ type: 'agenthub', ...event }) })
+
+    it('a delivered message does not come back', async () => {
+      const { socket, id, open } = await sendAndLeave()
+      expect(socket.closed).toBeUndefined()
+      answer(socket, { subtype: 'chat_delivered', clientTurnId: id })
+      expect(socket.closed).toBe(true)
+      const again = await open()
+      expect(again.get('textarea').element.value).toBe('')
+      expect(again.find('[data-attachment]').exists()).toBe(false)
+      again.unmount()
+    })
+
+    it('cannot be sent again while it is on its way, and is cleared once it arrives', async () => {
+      const { socket, id, open } = await sendAndLeave()
+      const again = await open()
+      expect(again.get('[data-chat-send]').attributes('disabled')).toBeDefined()
+      expect(again.get('[data-chat-send]').attributes('aria-label')).toBe('Sending…')
+      answer(socket, { subtype: 'chat_delivered', clientTurnId: id })
+      await flushPromises()
+      expect(again.get('textarea').element.value).toBe('')
+      expect(again.find('[data-attachment]').exists()).toBe(false)
+      expect(mocks.sockets[1].sent).toEqual([])
+      again.unmount()
+    })
+
+    it('a refused or unanswered message stays, with the reason', async () => {
+      const refused = await sendAndLeave()
+      answer(refused.socket, { subtype: 'error', code: 'runtime_updating', clientTurnId: refused.id })
+      let again = await refused.open()
+      expect(again.get('textarea').element.value).toBe('Look at this ')
+      expect(again.findAll('[data-attachment]')).toHaveLength(1)
+      expect(again.get('[role=alert]').text()).toContain('could not be delivered')
+      again.unmount()
+
+      mocks.sockets.length = 0
+      draftAttachments.clear()
+      const lost = await sendAndLeave()
+      lost.socket.onclose()
+      again = await lost.open()
+      expect(again.get('textarea').element.value).toBe('Look at this ')
+      expect(again.get('[role=alert]').text()).toContain('before delivery was confirmed')
+      expect(again.get('[data-chat-send]').attributes('disabled')).toBeUndefined()
+      again.unmount()
+    })
+
+    it('stops waiting after a while', async () => {
+      vi.useFakeTimers()
+      try {
+        const { socket } = await sendAndLeave()
+        vi.advanceTimersByTime(120000)
+        expect(socket.closed).toBe(true)
+        expect(sending.has('s1')).toBe(false)
+      } finally { vi.useRealTimers() }
+    })
   })
 
   it('keeps an unconfirmed draft after disconnect and isolates drafts when switching sessions', async () => {

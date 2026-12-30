@@ -2,13 +2,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import WorkspaceComposer from './WorkspaceComposer.vue'
-import { workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
+import { sendErrors, sending, workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
 
 // #115: a message written while the session starts is queued and sent once the agent is ready.
 const wrappers = []
 afterEach(() => {
   wrappers.splice(0).forEach(wrapper => wrapper.unmount())
   workspaceDrafts.clear()
+  sending.clear()
+  sendErrors.clear()
   workspaceQueues.clear()
 })
 
@@ -130,6 +132,74 @@ describe('composer queue while the session starts', () => {
     composer({ sessionId: 's1', enabled: true, queueable: false, send })
     await flushPromises()
     expect(send).toHaveBeenCalledWith('for s1')
+  })
+
+  // A send outlives its composer: whoever opens the session meanwhile must neither repeat nor lose it.
+  describe('left while a message is being sent', () => {
+    const deferred = () => { let end; const send = vi.fn(() => new Promise((resolve, reject) => { end = { resolve, reject } })); return { send, end: () => end } }
+
+    it('a composer opened meanwhile waits, and shows an empty field once it is sent', async () => {
+      const { send, end } = deferred()
+      const first = composer({ enabled: true, send })
+      await queue(first, 'only once')
+      first.unmount()
+      const again = composer({ enabled: true, send })
+      expect(again.get('textarea').element.disabled).toBe(true)
+      end().resolve()
+      await flushPromises()
+      expect(again.get('textarea').element.value).toBe('')
+      expect(again.get('textarea').element.disabled).toBe(false)
+      expect(send).toHaveBeenCalledTimes(1)
+    })
+
+    it('sends a queued message once, and the next one from the new composer', async () => {
+      const { send, end } = deferred()
+      const first = composer({ send })
+      await queue(first, 'one')
+      await queue(first, 'two')
+      await first.setProps({ enabled: true })
+      first.unmount()
+      const next = vi.fn().mockResolvedValue()
+      const again = composer({ enabled: true, send: next })
+      await flushPromises()
+      expect(next).not.toHaveBeenCalled()
+      expect(again.get('[data-queued-edit]').element.disabled).toBe(true)
+      end().resolve()
+      await flushPromises()
+      expect(send.mock.calls).toEqual([['one']])
+      expect(next.mock.calls).toEqual([['two']])
+      expect(again.findAll('[data-queued-message]')).toHaveLength(0)
+    })
+
+    it('one that may have reached the terminal comes back as a draft with the reason, not by itself', async () => {
+      const { send, end } = deferred()
+      const first = composer({ send })
+      await queue(first, 'maybe sent')
+      await first.setProps({ enabled: true })
+      first.unmount()
+      end().reject(new Error('Connection changed. Check the agent terminal before retrying your draft.'))
+      await flushPromises()
+      const next = vi.fn().mockResolvedValue()
+      const again = composer({ enabled: true, send: next })
+      await flushPromises()
+      expect(next).not.toHaveBeenCalled()
+      expect(again.get('textarea').element.value).toBe('maybe sent')
+      expect(again.get('[role=alert]').text()).toContain('Check the agent terminal')
+    })
+
+    it('one that was not written is tried again once by the new composer, without a loop', async () => {
+      const { send, end } = deferred()
+      const first = composer({ send })
+      await queue(first, 'later')
+      await first.setProps({ enabled: true })
+      first.unmount()
+      const next = vi.fn().mockRejectedValue(Object.assign(new Error('Agent is disconnected'), { retryable: true }))
+      const again = composer({ enabled: true, send: next })
+      end().reject(Object.assign(new Error('Agent is disconnected'), { retryable: true }))
+      await flushPromises()
+      expect(next).toHaveBeenCalledTimes(1)
+      expect(again.findAll('[data-queued-message]')).toHaveLength(1)
+    })
   })
 
   it('stays closed to input when the session neither runs nor starts', () => {
