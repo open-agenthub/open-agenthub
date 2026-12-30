@@ -38,6 +38,23 @@ describe('HandoverCard', () => {
     mocks.api.adminHandover.mockResolvedValue(overview())
   })
 
+  it.each([false, true])('previews website sign-ins with credentials set to %s', async includeCredentials => {
+    mocks.api.previewHandover.mockResolvedValue(preview({
+      includeCredentials, credentials: [],
+      storage: { configured: true, objects: 0, bytes: 0, browserSignIns: 2, scheduledSignIns: 1 }
+    }))
+    const wrapper = mount(HandoverCard)
+    await flushPromises()
+    await choose(wrapper, includeCredentials)
+    await wrapper.get('[data-handover-preview]').trigger('click')
+    await flushPromises()
+    const result = wrapper.get('[data-handover-result]').text()
+    expect(result).toContain('Website sign-ins in the browser: 2 sessions.')
+    expect(result).toContain(includeCredentials ? 'They are handed over.' : 'They are deleted; the new owner signs in again.')
+    expect(result).toContain('Website sign-ins in 1 scheduled session are always deleted.')
+    expect(result).not.toContain('has no stored credentials')
+  })
+
   it('stays hidden outside team login', async () => {
     mocks.api.adminHandover.mockResolvedValue(overview({ available: false }))
     const wrapper = mount(HandoverCard)

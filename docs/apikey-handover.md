@@ -39,6 +39,20 @@ name, the cross-owner message audit. Chat threads of moved sessions end: they be
 name's linked chat account, and a reply from there would act on the target's session. The
 target's next question opens a thread in the target's own chat.
 
+### Website sign-ins in the integrated browser
+
+The preview counts sessions with saved website sign-ins separately from other stored objects.
+The count for scheduled sessions is separate because their sign-ins are always deleted.
+Interactive and autonomous sessions carry sign-ins only with *Also hand over stored credentials*.
+Otherwise the new owner signs in again. Keeping an excluded copy at the source would leave it
+without a session to manage its lifetime. Source removal therefore uses the same post-commit
+cleanup and retry as other session objects.
+
+Preparing the destination uses the existing lock per source owner so two applies cannot prepare
+different choices at once. Each attempt replaces the destination sign-in or removes a leftover
+copy, even when the source has none. A size comparison cannot determine which sign-in was saved.
+A changed count requires another preview. An active browser lease blocks the switch.
+
 ### Stored credentials: a separate opt-in
 
 Provider logins and API keys, Git PATs, connected Git providers, stored secrets, the SSH key and
@@ -49,7 +63,7 @@ they stay with the old name, and a moved session that needs them starts without 
 shows its own sign-in, a PAT that is gone is skipped (`GitPatSelection.Apply`), a secret that is
 gone is skipped and can be asked for with a secret request.
 
-With the tick they merge into the target's secrets, server-side, secret to secret; no value
+With the tick these credentials merge into the target's secrets, server-side, secret to secret; no value
 reaches the preview, the browser or the log. The target's own always wins: a single slot it has
 filled keeps its value, an id it has is left alone, its defaults stay its defaults. Ids are kept,
 so moved sessions and projects still point at their credential. The preview says per kind how
@@ -63,11 +77,11 @@ makes a failure safe:
 
 1. Suspend the source's scheduled sessions (the CronJob remembers its own `suspend` in an
    annotation).
-2. Copy: credentials into the target's secrets (only with the tick), then every object under
+2. Record session state and check browser leases. Copy credentials with the tick, then process objects under
    `sessions/<owner hash>/<id>/` and `sessions/<owner name>/<id>/` to the target's prefixes. Page
-   by page, an object whose copy already has the same size is skipped, progress goes to the log
+   by page, an ordinary object whose copy already has the same size is skipped, progress goes to the log
    every 10 s; objects over 5 GiB are copied in parts.
-3. Note the state of the sessions and check once more that nothing runs. Then the transaction: close the
+3. Check once more that nothing runs. Then the transaction: close the
    gate for session starts and changes, check that no session is in the middle of one or was
    changed since that note, recount, renames, owner columns, audit
    row `committed`.
@@ -75,8 +89,8 @@ makes a failure safe:
    secrets by name), delete the source's prefixes and (with the tick) its credential secrets,
    mark the audit row `completed`.
 
-A failure before 3 restores the schedules and changes no ownership; the copies are additive and
-a rerun skips what is there. A failure in 3 rolls back everything, the audit row included. A
+A failure before 3 restores the schedules and changes no ownership; the source stays intact. A rerun
+reconciles website sign-ins and reuses ordinary copies. A failure in 3 rolls back everything, the audit row included. A
 failure in 4 leaves the data with the target and the row `committed`; every preview and apply
 first finishes such rows, and so does every backend two and ten minutes after its start and then
 every 30 minutes, one backend at a time. A second apply after a completed one finds nothing to move.

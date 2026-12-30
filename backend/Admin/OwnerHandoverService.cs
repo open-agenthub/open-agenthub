@@ -7,7 +7,8 @@ using Microsoft.AspNetCore.DataProtection;
 namespace AgentHub.Api.Admin;
 
 /// <summary>Object-storage data of the sessions that move.</summary>
-public sealed record HandoverStorage(bool Configured, long Objects, long Bytes);
+public sealed record HandoverStorage(bool Configured, long Objects, long Bytes,
+    int BrowserSignIns = 0, int ScheduledSignIns = 0);
 
 /// <summary>What a handover would do, for the admin to confirm. <see cref="Token"/> fixes the counts;
 /// it is absent while <see cref="LiveSessions"/> blocks the handover.</summary>
@@ -34,7 +35,7 @@ public sealed class HandoverRefusedException(int status, string code, string mes
 /// Hands the data of an owner from API-key mode to a chosen OIDC user (#501,
 /// docs/apikey-handover.md). Preview, then apply with the preview's token.
 ///
-/// The order is what makes a failure safe: everything before the database switch only adds copies
+/// The order is what makes a failure safe: preparing the target before the database switch updates only its copies
 /// (credentials into the target's secrets, objects under the target's prefixes) and leaves the
 /// source untouched; the switch itself is one Postgres transaction; only after it commits are the
 /// source's copies removed. A failure before the commit therefore changes no ownership, and one after
@@ -47,7 +48,8 @@ public sealed class OwnerHandoverService(
     Services.ISessionExpiryLock? locks = null)
 {
     public static readonly TimeSpan TokenLifetime = TimeSpan.FromMinutes(15);
-    private sealed record Plan(string From, string To, bool Credentials, Dictionary<string, long> Moves, DateTime CreatedAt);
+    private sealed record Plan(string From, string To, bool Credentials, Dictionary<string, long> Moves, DateTime CreatedAt,
+        int BrowserSignIns, int ScheduledSignIns);
 
     /// <summary>Only an OIDC install has users to hand data to.</summary>
     public bool Available => hubAuth?.Mode == Auth.HubAuthMode.Oidc;
@@ -69,9 +71,10 @@ public sealed class OwnerHandoverService(
         var inventory = await store.InventoryAsync(from, to, ct);
         var live = runtime is null ? [] : await runtime.LiveSessionIdsAsync(from, ct);
         var credentials = runtime is null ? [] : await runtime.CredentialPreviewAsync(from, to, ct);
-        var storage = await MeasureAsync(from, inventory.Sessions, ct);
+        var storage = await ProcessObjectsAsync(from, inventory.Sessions, ct);
         var token = live.Count > 0 ? null : Protector(admin).Protect(JsonSerializer.Serialize(
-            new Plan(from, to, includeCredentials, new Dictionary<string, long>(inventory.Moves), DateTime.UtcNow)));
+            new Plan(from, to, includeCredentials, new Dictionary<string, long>(inventory.Moves), DateTime.UtcNow,
+                storage.BrowserSignIns, storage.ScheduledSignIns)));
         return new HandoverPreview(from, to, includeCredentials, inventory.Moves, inventory.Stays, inventory.Renames,
             credentials, storage, inventory.Sessions.Count(s => s.Mode == "Scheduled"), live, token);
     }
@@ -90,6 +93,12 @@ public sealed class OwnerHandoverService(
 
         await FinishPendingAsync(ct);
         var (from, to) = await ValidateAsync(plan.From, plan.To, ct);
+        // Two previews can choose different credential options for the same destination.
+        // Serialize preparation too, before either attempt writes the target's objects.
+        var applyKey = $"handover:apply:{from}";
+        await using var applying = locks is null ? null : await locks.TryAcquireAsync(applyKey, ct);
+        if (locks is not null && applying is null)
+            throw new HandoverRefusedException(409, "handover_busy", "A handover is already in progress. Try again shortly.");
         await RefuseLiveAsync(from, ct);
         var inventory = await store.InventoryAsync(from, to, ct);
         if (inventory.Moves.Count != plan.Moves.Count || inventory.Moves.Any(kv => plan.Moves.GetValueOrDefault(kv.Key, -1) != kv.Value))
@@ -107,12 +116,12 @@ public sealed class OwnerHandoverService(
         HandoverAuditEntry entry;
         try
         {
-            if (plan.Credentials && runtime is not null) await runtime.CopyCredentialsAsync(from, to, ct);
-            await CopyObjectsAsync(from, to, inventory.Sessions, ct);
-            // Checked again right before the switch: a session resumed during the copy would keep
-            // writing to the prefix the cleanup removes.
+            // Check browser leases before preparing any copies and recheck under the gate at the switch.
             var observed = await store.ObserveAsync(from, ct);
+            if (plan.Credentials && runtime is not null) await runtime.CopyCredentialsAsync(from, to, ct);
+            await ProcessObjectsAsync(from, inventory.Sessions, ct, plan);
             await RefuseLiveAsync(from, ct);
+            if (locks is not null) await locks.EnsureKeptAsync(applyKey, ct);
             entry = await store.ApplyAsync(admin, from, to, plan.Credentials, plan.Moves, ct, observed);
         }
         catch (HandoverBusyException e)
@@ -246,25 +255,33 @@ public sealed class OwnerHandoverService(
         yield return ($"sessions/{Uri.EscapeDataString(from)}/{Uri.EscapeDataString(id)}/", $"sessions/{Uri.EscapeDataString(to)}/{Uri.EscapeDataString(id)}/");
     }
 
-    private async Task<HandoverStorage> MeasureAsync(string from, IReadOnlyList<HandoverSession> sessions, CancellationToken ct)
+    private static string SignInKey(string owner, string id) =>
+        IArtifactStore.BrowserCookiesKey(KubernetesSessionService.OwnerKey(owner), id);
+
+    // Preview and apply classify the same objects. Website sign-ins are counted separately
+    // because their destination depends on both the choice and the session mode.
+    private async Task<HandoverStorage> ProcessObjectsAsync(string from, IReadOnlyList<HandoverSession> sessions,
+        CancellationToken ct, Plan? plan = null)
     {
         if (!artifacts.IsConfigured) return new HandoverStorage(false, 0, 0);
-        long objects = 0, bytes = 0;
-        foreach (var session in sessions)
-            foreach (var (source, _) in Prefixes(from, from, session.Id))
-                await foreach (var o in artifacts.ListObjectsAsync(source, ct)) { objects++; bytes += o.Size; }
-        return new HandoverStorage(true, objects, bytes);
-    }
-
-    private async Task CopyObjectsAsync(string from, string to, IReadOnlyList<HandoverSession> sessions, CancellationToken ct)
-    {
-        if (!artifacts.IsConfigured) return;
+        var signIns = new Dictionary<string, long>();
+        int scheduled = 0;
+        long objects = 0, totalBytes = 0;
         long copied = 0, skipped = 0, bytes = 0;
         var lastLog = DateTime.UtcNow;
         foreach (var session in sessions)
-            foreach (var (source, target) in Prefixes(from, to, session.Id))
+            foreach (var (source, target) in Prefixes(from, plan?.To ?? from, session.Id))
                 await foreach (var o in artifacts.ListObjectsAsync(source, ct))
                 {
+                    if (o.Key == SignInKey(from, session.Id))
+                    {
+                        if (session.Mode == "Scheduled") scheduled++;
+                        else signIns[session.Id] = o.Size;
+                        continue;
+                    }
+                    objects++;
+                    totalBytes += o.Size;
+                    if (plan is null) continue;
                     var destination = target + o.Key[source.Length..];
                     // An object already copied by an earlier attempt is not copied again, so a
                     // rerun after a failure part-way costs only what is left.
@@ -277,7 +294,23 @@ public sealed class OwnerHandoverService(
                         lastLog = DateTime.UtcNow;
                     }
                 }
+        var storage = new HandoverStorage(true, objects, totalBytes, signIns.Count, scheduled);
+        if (plan is null) return storage;
+        if (plan.BrowserSignIns != signIns.Count || plan.ScheduledSignIns != scheduled)
+            throw new HandoverStaleException();
+
+        // Reconcile even an absent source. An interrupted attempt can have prepared a
+        // different choice, and equal lengths do not mean the same sign-in.
+        foreach (var session in sessions)
+        {
+            var destination = SignInKey(plan.To, session.Id);
+            if (plan.Credentials && signIns.TryGetValue(session.Id, out var size))
+                await artifacts.CopyObjectAsync(SignInKey(from, session.Id), destination, size, ct);
+            else if (await artifacts.HeadAsync(destination, ct) is not null)
+                await artifacts.DeleteAsync(destination, ct);
+        }
         log.LogInformation("Owner handover copy done: {Copied} objects ({Bytes} bytes) copied, {Skipped} already there",
             copied, bytes, skipped);
+        return storage;
     }
 }

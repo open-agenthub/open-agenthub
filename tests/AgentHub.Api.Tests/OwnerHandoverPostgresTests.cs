@@ -138,6 +138,63 @@ public class OwnerHandoverPostgresTests
 
     // ---- service, with the cluster faked and storage in memory ------------------------------
 
+    private static string BrowserKey(string owner, string id) =>
+        IArtifactStore.BrowserCookiesKey(KubernetesSessionService.OwnerKey(owner), id);
+
+    [PostgreSqlFact]
+    public async Task Browser_sign_ins_follow_the_choice_and_scheduled_sessions_always_start_fresh()
+    {
+        foreach (var include in new[] { false, true })
+        {
+            await using var db = await HandoverDatabase.CreateAsync();
+            await db.SeedAsync();
+            var storage = new MemoryStorage();
+            storage.Put(BrowserKey(From, "s1"), 7);
+            storage.Put(BrowserKey(From, "s3"), 7);
+            foreach (var id in new[] { "s1", "s2", "s3" })
+                storage.Put(BrowserKey(To, id), 7);
+            var locks = new PostgresSessionExpiryLock(db.Config);
+            var service = db.Service(new FakeRuntime(), storage, locks: locks);
+            var preview = await service.PreviewAsync("root", From, To, include, default);
+            Assert.Equal(new HandoverStorage(true, 0, 0, 1, 1), preview.Storage);
+            await using (await locks.TryAcquireAsync($"handover:apply:{From}"))
+                Assert.Equal("handover_busy", (await Assert.ThrowsAsync<HandoverRefusedException>(
+                    () => service.ApplyAsync("root", preview.Token!, default))).Code);
+            Assert.False((await service.ApplyAsync("root", preview.Token!, default)).CleanupPending);
+            Assert.Equal(include ? 1 : 0, storage.CopyCount);
+            if (include) Assert.Equal(BrowserKey(To, "s1"), Assert.Single(storage.Keys));
+            else Assert.Empty(storage.Keys);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task Browser_sign_ins_wait_for_commit_and_use_the_pending_cleanup_retry()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var storage = new MemoryStorage { FailCleanup = true };
+        var service = db.Service(new FakeRuntime(), storage);
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        storage.Put(BrowserKey(From, "s2"), 7);
+        Assert.Equal("preview_stale", (await Assert.ThrowsAsync<HandoverRefusedException>(
+            () => service.ApplyAsync("root", token, default))).Code);
+        token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await new AgentHub.Api.Browser.PostgresBrowserLeaseStore(db.Config).InitializeAsync();
+        await db.ExecAsync("""
+            INSERT INTO browser_leases(session_id,lease_id,token_hash,phase,created_at,updated_at)
+            VALUES ('s2','lease','a','Running',now(),now())
+            """);
+        Assert.Equal("sessions_busy", (await Assert.ThrowsAsync<HandoverRefusedException>(
+            () => service.ApplyAsync("root", token, default))).Code);
+        Assert.Equal(BrowserKey(From, "s2"), Assert.Single(storage.Keys));
+        await db.ExecAsync("DELETE FROM browser_leases WHERE session_id='s2'");
+        Assert.True((await service.ApplyAsync("root", token, default)).CleanupPending);
+        Assert.Equal(BrowserKey(From, "s2"), Assert.Single(storage.Keys));
+        storage.FailCleanup = false;
+        Assert.Equal(0, await service.FinishPendingAsync(default));
+        Assert.Empty(storage.Keys);
+    }
+
     [PostgreSqlFact]
     public async Task Without_the_credentials_tick_secrets_stay_and_objects_move()
     {
@@ -845,6 +902,8 @@ public class OwnerHandoverPostgresTests
     internal sealed class MemoryStorage : IArtifactStore
     {
         private readonly SortedDictionary<string, long> _objects = new(StringComparer.Ordinal);
+        public bool FailCleanup { get; set; }
+        public int CopyCount { get; private set; }
         public bool FailCopy { get; set; }
         public IEnumerable<string> Keys => _objects.Keys;
         public void Put(string key, long size) => _objects[key] = size;
@@ -854,6 +913,7 @@ public class OwnerHandoverPostgresTests
         public Task DeleteAsync(string key, CancellationToken ct = default) { _objects.Remove(key); return Task.CompletedTask; }
         public Task DeleteByPrefixAsync(string prefix, CancellationToken ct = default)
         {
+            if (FailCleanup) throw new IOException("cleanup unavailable");
             foreach (var key in _objects.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList()) _objects.Remove(key);
             return Task.CompletedTask;
         }
@@ -868,6 +928,7 @@ public class OwnerHandoverPostgresTests
         public Task CopyObjectAsync(string sourceKey, string destinationKey, long size, CancellationToken ct = default)
         {
             if (FailCopy) throw new IOException("object storage unavailable");
+            CopyCount++;
             _objects[destinationKey] = _objects[sourceKey];
             return Task.CompletedTask;
         }
