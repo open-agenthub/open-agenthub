@@ -127,8 +127,10 @@ keeps the previous local queue behaviour. Autonomous and chat routing is unchang
 The first idle poll, a submitted prompt or `/inbox` uses the mod's authenticated
 loopback take. The session agent uses the existing next-turn callback with its own
 credential. The same atomic update arbitrates this take, an inbox read and a
-concurrent push claim. Shared senders and refused priority messages stay on
-their existing inbox path. The CLI's ordinary Stop hook still does not inject
+concurrent push claim. The mod also checks after each main turn, even without
+a wake-up. A shared sender never pushes directly. Its message and a refused
+priority push are eligible for the same normal take as Codex, as specified
+in `shared-sessions-mcp.md`. The CLI's ordinary Stop hook still does not inject
 text for Claude, since that would compete with the mod.
 
 Holding the body in the mod through a whole turn made a restart lose it and

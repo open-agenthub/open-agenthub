@@ -261,6 +261,15 @@ describe('message queue dialog', () => {
     expect(mocks.send.mock.calls.map(args => args[0])).toEqual(['Second'])
   })
 
+  it('identifies shared and undelivered priority messages as inbox work', async () => {
+    mocks.api.listSessionMessages.mockResolvedValue([{ ...waiting, fromOwner: 'collaborator' },
+      { ...waiting, id: 'priority', priority: true }])
+    const dialog = await open(view())
+    const rows = dialog.findAll('[data-queue-item]')
+    expect(rows).toHaveLength(2)
+    for (const row of rows) expect(row.text()).toContain('Waiting for the agent to check its inbox')
+  })
+
   it('counts hidden reminders, filters delivered messages and reports a concurrent delivery', async () => {
     mocks.api.listSessionMessages.mockResolvedValue([waiting, { ...waiting, id: 'gone', deliveredAt: waiting.createdAt }])
     const wrapper = view()

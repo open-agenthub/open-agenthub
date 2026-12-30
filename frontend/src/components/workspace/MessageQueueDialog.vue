@@ -24,6 +24,7 @@ function reason(item) {
   if (props.phase === 'Pending') return 'Waits until the session has started'
   if (props.phase !== 'Running') return props.phase === 'Paused' ? 'Waits until the session is resumed' : 'Waits until the session has started'
   if (item.kind === 'queued') return 'Waiting for a connection'
+  if (item.inbox) return 'Waiting for the agent to check its inbox'
   if (props.working) return 'Waits until the agent finishes its turn'
   return item.kind === 'sent' ? 'Waiting in the agent’s input queue' : 'Waiting for the agent to check its inbox'
 }

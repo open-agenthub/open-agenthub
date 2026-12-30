@@ -25,6 +25,7 @@ let mainSteps = 0
 let appended = []
 let hubNextTurn = false
 let taking = false
+let checkAfterTurn = false
 let modToken = ''
 // Percent of a window at which it is reported, and the windows already reported this session.
 let limitThreshold = 100
@@ -70,7 +71,11 @@ export function register(on) {
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId !== undefined) return next(e)
-    if (runningTurn === e.turnId) runningTurn = null
+    if (runningTurn === e.turnId) {
+      runningTurn = null
+      // Shared senders and failed pushes can leave rows without a wake-up.
+      checkAfterTurn = hubNextTurn
+    }
     if (appended.length) {
       const unread = unreadAppends(appended, mainSteps)
       appended = []
@@ -120,7 +125,10 @@ export function register(on) {
 // Only explicit reads and an idle CLI may remove plain rows from the shared inbox.
 // A simultaneous prompt and timer must not take two batches and reverse them.
 async function take($, explicit = false) {
-  if (taking) return []
+  if (taking) {
+    checkAfterTurn = true
+    return []
+  }
   taking = true
   try {
     const headers = { Authorization: 'Bearer ' + modToken, 'X-AgentHub-Explicit': explicit ? '1' : '0' }
@@ -131,6 +139,7 @@ async function take($, explicit = false) {
   } finally {
     taking = false
   }
+  checkAfterTurn = true
   return []
 }
 
@@ -199,8 +208,10 @@ async function poll($) {
       outcomes.push({ message, outcome: 'submitted' })
     }
     if (outcomes.length) await acknowledge($, outcomes)
-    if (hubNextTurn && runningTurn === null && !plan.submit.length && JSON.parse(response.text).hubPending) {
-      const batch = await take($)
+    if (hubNextTurn && runningTurn === null && !plan.submit.length && (checkAfterTurn || JSON.parse(response.text).hubPending)) {
+      const force = checkAfterTurn
+      checkAfterTurn = false
+      const batch = await take($, force)
       if (runningTurn === null) plan.release.push(...batch)
       else waiting.push(...batch)
     }

@@ -9,22 +9,20 @@ namespace AgentHub.Api.Tests;
 
 public class SessionMessageStorePostgresTests
 {
-    [PostgreSqlFact]
-    public async Task PlainTakeLeavesSharedAndPriorityForInboxAndRacesOnlyOnce()
+    [PostgreSqlTheory]
+    [InlineData(MessageDeliveryVia.Inbox)]
+    [InlineData(MessageDeliveryVia.NextTurn)]
+    public async Task InboxAndNormalNextTurnBothTakeSharedAndRefusedPriority(string via)
     {
         await using var db = await PostgresMessageDatabase.CreateAsync();
-        await db.Messages.AddAsync(Message("shared") with { FromOwner = "other" });
-        await db.Messages.AddAsync(Message("priority") with { Priority = true });
-        await db.Messages.AddAsync(Message("first"));
-        await db.Messages.AddAsync(Message("second"));
-        var taken = await db.Messages.TakePlainAsync("target", 4, default);
-        Assert.Equal(new[] { "first", "second" }, taken.Select(m => m.Id));
-        Assert.All(taken, m => Assert.Equal(MessageDeliveryVia.NextTurn, m.DeliveredVia));
-        Assert.Empty(await db.Messages.TakePlainAsync("target", 4, default));
-        await db.Messages.AddAsync(Message("race"));
-        var both = await Task.WhenAll(db.Messages.TakePlainAsync("target", 4, default),
-            db.Messages.TakeUndeliveredAsync("target", 4, MessageDeliveryVia.Inbox));
-        Assert.Equal(new[] { "priority", "race", "shared" }, both.SelectMany(x => x).Select(m => m.Id).Order());
+        await db.Messages.AddAsync(Message("shared", fromOwner: "other"));
+        var urgent = Message("priority", priority: true);
+        await db.Messages.AddAsync(urgent);
+        await db.Messages.DeliverPendingAsync(urgent, _ => Task.FromResult(MessageDelivery.Inbox), default);
+        var taken = await db.Messages.TakeUndeliveredAsync("target", 4, via);
+        Assert.Equal(new[] { "shared", "priority" }, taken.Select(m => m.Id));
+        Assert.All(taken, m => Assert.Equal(via, m.DeliveredVia));
+        Assert.Empty(await db.Messages.TakeUndeliveredAsync("target", 4, MessageDeliveryVia.Inbox));
     }
 
     [PostgreSqlFact]
@@ -237,11 +235,13 @@ public class SessionMessageStorePostgresTests
     }
 
     private static SessionMessageRecord Message(string id, string? from = "reviewer",
-        string to = "target", string body = "please review MR 42") => new()
+        string to = "target", string body = "please review MR 42", string? fromOwner = null, bool priority = false) => new()
     {
         Id = id,
         ProjectId = "proj-1",
         FromSessionId = from,
+        FromOwner = fromOwner,
+        Priority = priority,
         ToSessionId = to,
         Owner = "alice",
         Body = body

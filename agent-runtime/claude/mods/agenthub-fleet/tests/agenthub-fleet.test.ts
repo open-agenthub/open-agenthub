@@ -450,3 +450,13 @@ test('a person can collect the next turn with a submitted prompt', async ($, on)
   await $.prompt.submit({ text: 'again' })
   expect(calls.contexts.filter(context => context?.includes(plainText)).length).toBe(1)
 })
+
+test('turn completion checks for shared and refused priority rows without a notification', async ($, on) => {
+  const { clock, calls } = world(on, [{}, { messages: [plain, priority] }], hubEnv)
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await $.turn.start({ text: 'review', turnId: 'running' })
+  await $.turn.complete({ turnId: 'running', answer: 'done', durationMs: 10, isAborted: false, reason: 'answer' })
+  await clock.advance(3000)
+  expect(calls.submits).toEqual([plainText + '\n\n' + priorityText])
+  expect(calls.aborts).toEqual([])
+})
