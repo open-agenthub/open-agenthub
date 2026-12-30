@@ -1982,7 +1982,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (current.ExecutionGeneration != record.ExecutionGeneration || current.CallbackToken != record.CallbackToken ||
                 (await TryReadPodAsync($"session-{id}", ct))?.Metadata.Uid != pod.Metadata.Uid)
                 throw new InvalidOperationException("The running session changed during the save.");
-            if (automatic && current.QuestionPending) throw new RuntimeUpdateConfirmationRequiredException("The agent has a question waiting for an answer.");
+            if (automatic && current.NeedsAnswer) throw new RuntimeUpdateConfirmationRequiredException("The agent has a question waiting for an answer.");
             var saved = await _artifacts.HeadAsync(key, ct);
             if (!ArchiveChanged(previous, saved))
                 throw Refuse("Storage did not confirm a new conversation archive.");
@@ -2206,6 +2206,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await _store.UpsertAsync(rec, ct);
         // The dialog went with the pod; the new one reports a question it asks again.
         rec.QuestionOpen = false;
+        rec.TerminalApprovalPending = false;
         await _store.SetQuestionDialogAsync(id, false, null, ct);
         if (!recovery)
         {
@@ -2321,6 +2322,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // A pause during a recovery ends it: the owner asked for the session to be stopped.
         if (_interruptions is not null) await _interruptions.DeleteAsync(id, ct);
         rec.QuestionOpen = false;
+        rec.TerminalApprovalPending = false;
         await _store.SetQuestionDialogAsync(id, false, null, ct);
         _log.LogInformation("Paused session {Id} (pod removed, state uploaded to S3)", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id));
         return await ToInfoAsync(rec, phase: SessionStatus.Paused, podIp: null, ct: ct);
@@ -3707,9 +3709,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         SecretGrantIds = SessionSecretGrants.Ids(r.SecretGrantIdsJson),
         SecretGrants = SessionSecretGrants.Parse(r.SecretGrantIdsJson).Select(g => g with { Answers = null, WidenedCeiling = false }).ToList(),
         Policy = ParsePolicy(r),
-        QuestionPending = r.QuestionPending,
-        QuestionOpen = r.QuestionOpen,
-        QuestionTitle = r.QuestionOpen ? r.QuestionTitle : null,
+        QuestionPending = r.NeedsAnswer,
+        QuestionOpen = r.DialogOpen,
+        QuestionTitle = r.DialogTitle,
         AutoUpdateRuntimeImages = r.AutoUpdateRuntimeImages,
         CanResume = SessionStatus.CanResume(r.Mode, phase),
         CanConvertToInteractive = SessionStatus.CanConvertToInteractive(r.Mode, phase),

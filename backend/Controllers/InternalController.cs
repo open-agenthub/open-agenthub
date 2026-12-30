@@ -266,6 +266,18 @@ public sealed class InternalController : ControllerBase
         return NoContent();
     }
 
+    public record TerminalApprovalBody(Guid WaitId, bool Open);
+
+    // All the hub needs is that someone must return to the terminal. The command stays there.
+    [HttpPost("terminal-approval")]
+    public async Task<IActionResult> TerminalApproval(string id, [FromBody] TerminalApprovalBody body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (body.WaitId == Guid.Empty) return BadRequest();
+        await _store.SetTerminalApprovalAsync(id, session.Owner, body.WaitId, body.Open, ct);
+        return NoContent();
+    }
+
     /// <summary>Whether a question dialog is open in the agent CLI, and its question (#361).</summary>
     public record QuestionStateBody(bool Open, string? Title);
 
@@ -1074,7 +1086,7 @@ public sealed class InternalController : ControllerBase
                 if (shared is null || shared.Session.Owner == rec.Owner) continue;
                 var session = shared.Session;
                 result.Add(new ProjectAgentInfo(session.Id, session.Title, null, session.Status, session.Mode,
-                    session.Agent, session.QuestionPending, session.CreatedAt, Self: false,
+                    session.Agent, session.NeedsAnswer, session.CreatedAt, Self: false,
                     Owner: session.Owner, AccessRole: shared.Level.ToString()));
             }
         }

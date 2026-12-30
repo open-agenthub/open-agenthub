@@ -60,6 +60,7 @@ public static class SchemaScript
         "PostgresSessionMessageStore",
         "PostgresSessionOrderStore",
         "PostgresSessionStore",
+        "TerminalApproval",
         "PostgresSessionTransferTicketStore",
         "PostgresSessionWorkspaceStore",
         "PostgresUsageStore",

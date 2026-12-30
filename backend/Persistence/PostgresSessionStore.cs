@@ -76,7 +76,13 @@ public sealed class SessionRecord
     public DateTime? WarningSaveTime { get; set; }
     public DateTime? LastAgentActivityAt { get; set; }
     public DateTime? MaintenanceUntil { get; set; }
+    // An edit writes back the ordinary flag only. Otherwise a read during an approval would
+    // turn the temporary wait into a permanent "your turn", even after its lease expires.
     public bool QuestionPending { get; set; }
+    public bool TerminalApprovalPending { get; set; }
+    public bool NeedsAnswer => QuestionPending || TerminalApprovalPending;
+    public bool DialogOpen => QuestionOpen || TerminalApprovalPending;
+    public string? DialogTitle => QuestionOpen ? QuestionTitle : TerminalApprovalPending ? "Approval waiting in the terminal" : null;
     /// <summary>
     /// A question dialog (a question with choices) is open in the agent CLI (#361). Apart from
     /// <see cref="QuestionPending"/>, which also means "your turn" after a finished turn, a secret
@@ -154,6 +160,7 @@ public interface ISessionStore
     Task SetSaveStatusAsync(string id, string? warning, DateTime? saved, DateTime? until, CancellationToken ct)
         => Task.CompletedTask;
     Task SetFailureReasonAsync(string id, string? reason, bool terminal, CancellationToken ct = default) => Task.CompletedTask;
+    Task SetTerminalApprovalAsync(string id, string owner, Guid waitId, bool open, CancellationToken ct = default) => Task.CompletedTask;
     Task SetQuestionPendingAsync(string id, bool pending, CancellationToken ct = default);
     /// <summary>Records whether a question dialog is open, and its question (#361).</summary>
     Task SetQuestionDialogAsync(string id, bool open, string? title, CancellationToken ct = default) => Task.CompletedTask;
@@ -328,6 +335,18 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'Etc/UTC';
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
+        await SchemaScript.ApplyAsync(_db, "TerminalApproval", """
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS terminal_approvals JSONB NOT NULL DEFAULT '{}';
+            CREATE OR REPLACE FUNCTION reset_terminal_approvals() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                NEW.terminal_approvals := '{}';
+                RETURN NEW;
+            END $$;
+            CREATE OR REPLACE TRIGGER reset_terminal_approvals BEFORE UPDATE OF owner, status, callback_token ON sessions
+                FOR EACH ROW WHEN (OLD.owner IS DISTINCT FROM NEW.owner OR OLD.callback_token IS DISTINCT FROM NEW.callback_token
+                    OR NEW.status IN ('Paused','Failed','Completed'))
+                EXECUTE FUNCTION reset_terminal_approvals();
+            """, ct);
         await SchemaScript.ApplyAsync(_db, nameof(RemovedAnswerSecrets), RemovedAnswerSecrets.Ddl, ct);
         // Storing a session reads its project's row.
         await SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), PostgresProjectStore.Ddl, ct);
@@ -512,6 +531,25 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    // A terminal can disappear without a final callback. The agent renews every ten seconds.
+    // An old close cannot dismiss a different dialog, and a heartbeat is not user activity.
+    public async Task SetTerminalApprovalAsync(string id, string owner, Guid waitId, bool open, CancellationToken ct = default)
+    {
+        // Merge on the locked row so concurrent permission hooks retain one another. Discard
+        // abandoned leases on renewal so a long-lived session never accumulates a wait history.
+        await using var cmd = _db.CreateCommand(open ? """
+            UPDATE sessions SET terminal_approvals =
+                coalesce((SELECT jsonb_object_agg(key,value) FROM jsonb_each_text(terminal_approvals)
+                    WHERE value::timestamptz > now()), '{}'::jsonb)
+                || jsonb_build_object(@wait, now()+interval '30 seconds')
+            WHERE id=@id AND owner=@owner AND status NOT IN ('Paused','Failed','Completed')
+            """ : "UPDATE sessions SET terminal_approvals=terminal_approvals - @wait WHERE id=@id AND owner=@owner");
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("wait", waitId.ToString("N"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task SetQuestionPendingAsync(string id, bool pending, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("UPDATE sessions SET question_pending=@p, updated_at=now() WHERE id=@id");
@@ -672,7 +710,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()) FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -753,6 +791,7 @@ public sealed class PostgresSessionStore : ISessionStore
         AgentPolicyJson = r.IsDBNull(10) ? null : r.GetString(10),
         Status = r.GetString(11),
         QuestionPending = r.GetBoolean(12),
+        TerminalApprovalPending = r.GetBoolean(60),
         CallbackToken = r.GetString(13),
         CreatedAt = r.GetDateTime(14),
         UpdatedAt = r.GetDateTime(15),

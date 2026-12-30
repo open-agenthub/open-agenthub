@@ -279,6 +279,7 @@ module.exports = {
   },
   contextClearCommand: '/clear',
   turnHooks: true,
+  terminalApprovals: true,
   // The pinned interactive CLI cancels a running turn on Escape without firing Stop, and on
   // Ctrl+C, which the Workspace composer's Stop sends (#686): with only Escape counted, Stop and
   // "Working…" stayed after the turn was cancelled, until the next prompt.

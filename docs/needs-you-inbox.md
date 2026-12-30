@@ -120,3 +120,19 @@ something happened to these sessions, for example that somebody started one agai
   question left its context in a small box to scroll. On a wide screen the context and a command to
   approve now show up to half the window's height before they scroll. The phone keeps its smaller box, which
   leaves the answers in reach.
+
+## Terminal approvals during a hub outage (#891)
+
+Claude Code can ask in its own terminal when a project hook requires approval or the hub could
+not answer. The person must decide in that session. The hub receives only a random wait ID and
+an open flag. We reuse the question indicator and Inbox link with a fixed title. Creating a
+second actionable permission request could authorize a different invocation. We never replay
+a decision or send keystrokes.
+
+The agent renews each open wait every ten seconds, even after a failed callback. Closing one
+wait leaves parallel waits and ordinary questions alone. A close retries for the lease lifetime.
+The database expires a wait after 30 seconds without renewal, so an unannounced pod loss can
+leave a notice for up to that interval plus a list refresh. Changing owner or callback token
+or stopping the session clears the leases. Keeping them on the session row also makes deletion
+atomic. A single persistent question flag would either disappear on attachment or survive a
+crash indefinitely. During a rolling upgrade either older side simply lacks the indicator.

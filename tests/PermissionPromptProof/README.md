@@ -27,3 +27,8 @@ Then, with the rootless Chromium library path exported:
 
 Screenshots land in `$RIG_HOME/shots`, numbers in `$RIG_HOME/result-*.json`. Fixtures in
 `frontend/src/lib/cli-approval-screens.json` are the `screen.json` files of `screens.mjs`, cut above the dialog.
+
+For #891, with the same RIG_HOME, proot, pinned CLI and rt-branch, run
+`node tests/PermissionPromptProof/unattended.mjs`. No browser or built frontend is required.
+The mock hub drops the first open and first close. A project hook asks for a real approval.
+Only after the retry does the test attach and send Escape, then check the matching close.

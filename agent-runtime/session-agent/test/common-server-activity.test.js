@@ -305,3 +305,39 @@ test('a read-only viewer gets no approval details, whenever they join (#835)', a
     assert.doesNotMatch(JSON.stringify(frames(socket)), /BEYOND|req-1/);
   }
 });
+
+test('terminal approvals renew independently without tool details and retry a lost close', async () => {
+  const calls = [];
+  let online = false;
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_CALLBACK_URL: 'https://example.com' },
+    { turnHooks: true, terminalApprovals: true }, { fetchResponse(url, options) {
+      if (!url.endsWith('/terminal-approval')) return;
+      calls.push(JSON.parse(options.body));
+      return { ok: online };
+    } });
+  const viewer = new FakeSocket();
+  h.runtime.webSocketServer.connect(viewer, '/');
+  await turn(h, 'prompt');
+  const ask = () => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({
+    event: 'permission', approval: { tool: 'Bash', detail: 'private' }
+  }), '127.0.0.1');
+  await ask();
+  const first = calls[0];
+  assert.deepEqual(first, { waitId: first.waitId, open: true });
+  const renew = h.intervals.filter(i => i.ms === 10000).at(-1);
+  online = true;
+  await renew.callback();
+  assert.deepEqual(calls.at(-1), first);
+  await ask();
+  const second = calls.at(-1);
+  assert.notEqual(first.waitId, second.waitId);
+  online = false;
+  viewer.emit('message', JSON.stringify({ type: 'input', data: '\r' }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.at(-1), { ...first, open: false });
+  online = true;
+  await renew.callback();
+  assert.deepEqual(calls.at(-1), { ...first, open: false });
+  await turn(h, 'stop');
+  assert.deepEqual(calls.at(-1), { ...second, open: false });
+});

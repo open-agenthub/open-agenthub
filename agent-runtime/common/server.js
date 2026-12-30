@@ -552,6 +552,45 @@ function createCommonServer(options = {}) {
   // The calls whose approval requests wait at the hub, by request id. The hub does not say here
   // when one is decided, so they go with the turn; the Workspace reads only those still pending.
   let pendingApprovals = [];
+  // Only a random identifier leaves the terminal. Parallel tools may ask independently.
+  // Serialize each wait's reports so a reconnect cannot overtake its own close.
+  const terminalWaits = new Set();
+  function openTerminalWait() {
+    if (!driver.terminalApprovals || !callback || !token) return;
+    const waitId = crypto.randomUUID();
+    let open = true, busy = false, retryUntil = 0;
+    async function report() {
+      if (busy) return;
+      busy = true;
+      const snapshot = open;
+      let delivered = false;
+      try {
+        const response = await fetchImpl(callback + '/terminal-approval', {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+          headers: { 'X-Agent-Token': token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ waitId, open: snapshot })
+        });
+        delivered = response.ok;
+      } catch { /* The next heartbeat also repairs a lost open or close. */ }
+      busy = false;
+      if (snapshot !== open) return report();
+      if (!open && (delivered || now() >= retryUntil)) clearIntervalImpl(timer);
+    }
+    function close() {
+      terminalWaits.delete(close);
+      open = false;
+      retryUntil = now() + 30000;
+      void report();
+    }
+    terminalWaits.add(close);
+    const timer = setIntervalImpl(report, 10000);
+    timer.unref?.();
+    void report();
+  }
+  function closeTerminalWaits() {
+    for (const close of terminalWaits) close();
+  }
+
   // The hub's questionPending follows the question tool too (#343): set with the question's own
   // text when it opens (the chat relays post it), cleared when it is answered, cancelled or the
   // turn ends. The turn-end notifications of these CLIs are idle and no longer set it. One chain,
@@ -1400,6 +1439,7 @@ function createCommonServer(options = {}) {
   }
 
   function handleAgentExit(exitCode, signal) {
+    closeTerminalWaits();
     if (shuttingDown) return;
     if (providerStopping) {
       exited = true; providerNativeStopped = true;
@@ -1763,6 +1803,7 @@ function createCommonServer(options = {}) {
         // pinned CLI, #252). Kept waiting, the Workspace asked for an approval at an idle prompt
         // until the next one.
         if (nextTurn?.state === 'busy' && driver.isTurnInterrupt?.(message.data)) {
+          closeTerminalWaits();
           activityIdleOverride = true;
           activityWaitingFor = null;
           activityQuestions = [];
@@ -1776,7 +1817,8 @@ function createCommonServer(options = {}) {
         // question is not over at the first Enter — a CLI steps through several questions and a
         // multi-select list with it — so it waits for the hook that says it was answered.
         if (activityWaitingFor === 'approval' && /[\r\n]|^[yYnN]$/.test(message.data)) {
-          activityWaitingFor = null;
+          terminalWaits.values().next().value?.();
+          if (!terminalWaits.size) activityWaitingFor = null;
           publishActivity();
         }
         trackPromptDraft(message.data);
@@ -2288,6 +2330,8 @@ function createCommonServer(options = {}) {
         await hubCall('/turn-started');
       }
     }
+    if (event === 'permission') openTerminalWait();
+    if (['prompt', 'stop', 'idle'].includes(event)) closeTerminalWaits();
     activityIdleOverride = event === 'idle';
     activityWaitingFor = event === 'permission' ? 'approval' : event === 'question' ? 'answer' : null;
     activityQuestions = event === 'question' ? normalizeQuestions(body.questions) : [];
@@ -3190,6 +3234,7 @@ function createCommonServer(options = {}) {
   for (const signal of ['SIGTERM', 'SIGINT']) {
     processLike.on(signal, () => {
       shuttingDown = true;
+      closeTerminalWaits();
       beforeExit(() => {
         try { term.kill(); } catch {}
         processLike.exit(0);
