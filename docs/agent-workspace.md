@@ -291,14 +291,19 @@ short field can lie beyond that. Session secrets are masked in what is sent.
 [settings]": our own PreToolUse hook had answered "ask", and `[settings]` is the CLI's label for a
 hook registered in any settings file. The hook asked the hub once, for up to 5 seconds, and fell back to "ask"
 when that failed, which happens while the hub is being updated. It now repeats what can
-pass (no connection, a timeout, 408, 429, 5xx) for up to ten seconds in all (`AGENTHUB_PERMISSION_RETRY_SECONDS`), and
+pass (no connection, a timeout, 408, 429, 5xx) for up to five minutes in all
+(`AGENTHUB_PERMISSION_RETRY_SECONDS` can shorten this), and
 an "ask" says what went wrong. A nonce made once per hook run goes with the request, so its
 repetition is not filed twice. Rejected: the CLI's tool call id, by which a later run could find the
 one-time decision of an earlier one. An answer counts only as a complete 2xx transfer, for the
 request, the poll and the expire call alike.
 
-Rejected: repeating for a minute, which would outlast most updates of the hub. The person sees nothing
-meanwhile. Also rejected: answering from the pod's `AGENTHUB_AUTO_APPROVE` while the hub is away. It holds the flag's
+Changed decision (#891). The old ten-second limit put a dialog in the terminal during longer
+updates and storage outages. Nobody could answer in the web app while the hub was down, and
+recovery did not dismiss that dialog. Keep the original hook waiting instead, with pauses that grow
+to ten seconds. The session agent logs the start and end of the wait without the command. A long
+outage reduces the remaining time to poll for a person's answer under the CLI's 1,900-second limit.
+A refusal or an explicit decision ends the retry immediately. Rejected: answering from the pod's `AGENTHUB_AUTO_APPROVE` while the hub is away. It holds the flag's
 value at pod start, and would allow what the owner has switched off since. Also rejected: overruling
 another hook that says "ask". A project's own check is a decision of that project; Claude Code
 lets "ask" win over our "allow", and the card says that a hook asks. It cannot say whose settings

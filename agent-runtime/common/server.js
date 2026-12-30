@@ -2262,6 +2262,12 @@ function createCommonServer(options = {}) {
     let body = null;
     try { body = raw && JSON.parse(raw.toString('utf8')); } catch {}
     const event = body?.event;
+    if (event === 'permission-retry') {
+      if (typeof body.waiting !== 'boolean' || !Number.isSafeInteger(body.seconds) || body.seconds < 0)
+        return fileError(response, 400, 'invalid_event');
+      console.log('[agent] Permission retry ' + (body.waiting ? 'started' : 'ended') + ' after ' + body.seconds + 's');
+      return sendJson(response, 200, {});
+    }
     // Not a turn event: the call behind an approval request that waits at the hub, while its
     // PreToolUse hook polls and the turn keeps working.
     if (event === 'approval') {

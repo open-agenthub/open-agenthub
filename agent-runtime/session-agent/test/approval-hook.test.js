@@ -45,7 +45,7 @@ async function run(env, input = payload) {
 }
 
 test('auto-approve still answers after the hub was away for a moment', { concurrency: true }, async t => {
-  await Promise.all([[0], [503], [500], [429]].map(([status]) => t.test(`first answer ${status || 'dropped'}`, async () => {
+  await Promise.all([[0], [408], [503], [500], [429]].map(([status]) => t.test(`first answer ${status || 'dropped'}`, async () => {
     const hub = await serve([[status], [200, { decision: 'allow' }]]);
     assert.equal((await run({ AGENTHUB_CALLBACK_URL: hub.url })).decision, 'allow');
     // The same nonce both times, so the hub files one request; another run for the same call has its own.
@@ -107,13 +107,11 @@ test('a broken-off or redirected poll or expire answer decides nothing', async (
   }
 });
 
-test('the person is asked within ten seconds when the hub hangs, whatever limit is set', async () => {
+test('the person is asked within the shorter retry window when the hub hangs', async () => {
   const server = createServer(() => {});
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const started = Date.now();
-  const [result, large] = await Promise.all([{}, { AGENTHUB_PERMISSION_RETRY_SECONDS: '600' }].map(env =>
-    run({ AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${server.address().port}`, ...env })));
-  assert.equal(large.decision, 'ask');
+  const result = await run({ AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${server.address().port}`, AGENTHUB_PERMISSION_RETRY_SECONDS: '10' });
   const seconds = (Date.now() - started) / 1000;
   assert.equal(result.decision, 'ask');
   assert.match(result.reason, /could not be reached/);
@@ -142,4 +140,29 @@ test('the call behind a waiting request goes to the session agent, without the a
   assert.deepEqual(agent.requests.map(request => [request.path, request.body]), [['/agenthub/turn', { event: 'approval',
     approval: { id: 'req-1', tool: 'Bash', description: 'Send', detail: 'curl https://example.com -d [account email]' } }]]);
   await hub.close(); await agent.close();
+});
+
+test('a longer outage keeps one request, logs only timing and respects the live decision', async t => {
+  const agent = await serve([[200, {}]]);
+  const hub = await serve([[503], [503], [503], [503], [200, { decision: 'deny' }]]);
+  t.after(() => Promise.all([hub.close(), agent.close()]));
+  const result = await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PORT: String(agent.port) });
+  assert.equal(result.decision, 'deny');
+  assert.equal(hub.requests.length, 5);
+  assert.equal(new Set(hub.requests.map(r => r.body.nonce)).size, 1);
+  assert.deepEqual(agent.requests.map(r => r.body.waiting), [true, false]);
+  for (const { body } of agent.requests) {
+    assert.deepEqual(body, { event: 'permission-retry', waiting: body.waiting, seconds: body.seconds });
+    assert.ok(Number.isInteger(body.seconds));
+  }
+  assert.ok(agent.requests[1].body.seconds >= 14);
+});
+
+test('a real ask or deny is never retried', async t => {
+  for (const decision of ['ask', 'deny']) {
+    const hub = await serve([[200, { decision }], [200, { decision: 'allow' }]]);
+    t.after(() => hub.close());
+    assert.equal((await run({ AGENTHUB_CALLBACK_URL: hub.url })).decision, decision);
+    assert.equal(hub.requests.length, 1);
+  }
 });

@@ -38,7 +38,7 @@ async function withBackend(answer, fn) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const run = (payload, env = {}) => new Promise((resolve, reject) => {
     const child = spawn('bash', [HOOK], { env: { ...process.env, HOME: home, AGENTHUB_MODE: 'interactive', AGENTHUB_AUTO_APPROVE: '0',
-      AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:' + server.address().port, AGENTHUB_CALLBACK_TOKEN: 'synthetic', ...env } });
+      AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:' + server.address().port, AGENTHUB_CALLBACK_TOKEN: 'synthetic', AGENTHUB_PERMISSION_RETRY_SECONDS: '0', ...env } });
     let stdout = ''; child.stdout.on('data', chunk => { stdout += chunk; });
     child.on('error', reject); child.on('close', code => code === 0 ? resolve(JSON.parse(stdout).hookSpecificOutput) : reject(new Error('hook failed')));
     child.stdin.end(JSON.stringify(payload));
