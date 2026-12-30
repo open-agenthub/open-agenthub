@@ -56,7 +56,7 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
     private readonly List<Backend> _abandoned = [];
     private NpgsqlConnection? _connection;
     private Backend? _backend;
-    private bool _watching;
+    private Task? _watch;
     private DateTime _lastHeld = DateTime.UtcNow;
 
     /// <summary>Whether this process holds the lock in its table while the database gave it to somebody else.</summary>
@@ -245,7 +245,11 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
     {
         if (_connection is { } usable)
         {
-            if (usable.FullState == System.Data.ConnectionState.Open) return usable;
+            if (usable.FullState == System.Data.ConnectionState.Open)
+            {
+                Watch();
+                return usable;
+            }
             await DropAsync(null);
         }
         var connection = new NpgsqlConnection(_connectionString);
@@ -270,12 +274,15 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
             throw;
         }
         _connection = connection;
-        if (!_watching)
-        {
-            _watching = true;
-            _ = Task.Run(WatchAsync);
-        }
+        Watch();
         return connection;
+    }
+
+    /// <summary>Starts the watch unless it runs. The task is asked, not a flag: nobody awaits it, so a watch
+    /// that ended with an exception would otherwise count as running for the rest of the process.</summary>
+    private void Watch()
+    {
+        if (_watch is null or { IsCompleted: true }) _watch = Task.Run(WatchAsync);
     }
 
     /// <summary>
@@ -412,7 +419,8 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
                 else if (_abandoned.Count == 0 && DateTime.UtcNow - _lastHeld >= times.Idle)
                 {
                     if (_connection is { } idle) { _connection = null; _backend = null; await idle.DisposeAsync(); }
-                    _watching = false;
+                    // This task is not complete before the next request may ask.
+                    _watch = null;
                     return;
                 }
                 if (needed || _abandoned.Count > 0)
@@ -431,7 +439,7 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
                 }
                 failing = false;
             }
-            // Everything the process survives: nobody would start the watch again.
+            // Without a lock request nobody would start the watch again, so it ends for lack of memory only.
             catch (Exception e) when (e is not OutOfMemoryException)
             {
                 if (!failing) log.LogWarning("The session lock connection is down ({Type}); trying again until it is back", e.GetType().Name);

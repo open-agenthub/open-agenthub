@@ -115,6 +115,41 @@ public sealed class SharedSessionLockTests : IAsyncLifetime
     }
 
     [PostgreSqlFact]
+    public async Task A_watch_that_ended_for_lack_of_memory_starts_again_with_the_next_request()
+    {
+        // The line the watch writes when it has replaced the connection is where the memory runs out.
+        var log = new OutOfMemoryOnce("connection was replaced");
+        var one = PostgresSessionExpiryLock.WithTimes(Config(_application), Quick, log);
+        await using var a = await one.TryAcquireAsync(Id(1));
+        await KillAsync();
+        await UntilAsync(() => Task.FromResult(log.Thrown), "the watch did not get to replace the connection");
+        // Several checks later nothing has come back: this watch has really ended.
+        await Task.Delay(Quick.Check * 5);
+        Assert.Equal(0, await LocksAsync());
+
+        await using var b = await one.TryAcquireAsync(Id(2));
+        Assert.NotNull(b);
+        Assert.Equal(2, await LocksAsync());
+        await KillAsync();
+        await UntilAsync(async () => await LocksAsync() == 2, "nobody watches the connection any more");
+        Assert.False(one.IsLost(Id(1)) || one.IsLost(Id(2)));
+    }
+
+    private sealed class OutOfMemoryOnce(string at) : ILogger
+    {
+        private volatile bool _thrown;
+        public bool Thrown => _thrown;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (_thrown || !formatter(state, exception).Contains(at, StringComparison.Ordinal)) return;
+            _thrown = true;
+            throw new OutOfMemoryException();
+        }
+    }
+
+    [PostgreSqlFact]
     public async Task A_lock_another_backend_got_meanwhile_is_lost_and_its_new_holder_keeps_it()
     {
         var two = Other();
