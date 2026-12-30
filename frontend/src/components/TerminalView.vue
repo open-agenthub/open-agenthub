@@ -23,7 +23,7 @@ import ConvertSessionCard from './ConvertSessionCard.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SessionStartupFailure from './SessionStartupFailure.vue'
 import { useRefusedGitProviders } from '../lib/git-sign-in.js'
-import { canPause, isSessionStopped, questionTooltip, sessionStatus, statusStyle } from '../lib/status.js'
+import { canPause, isSessionStopped, questionTooltip, sessionStatus, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { canConvert, convertedLabel } from '../lib/conversion.js'
 import { config } from '../auth.js'
@@ -1267,7 +1267,7 @@ function interruptWorkspaceAgent() {
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
           <span class="menu-meta">
             <span class="st" :style="{ color: statusStyle(session).color }" :title="questionTooltip(session) || null" data-session-status>{{ sessionStatus(session) }}</span>
-            <span v-if="session.mode && session.mode !== sessionStatus(session)" data-menu-mode> · {{ session.mode }}</span>
+            <span v-if="session.mode && session.mode !== sessionStatus(session)" data-menu-mode> · {{ modeLabel(session.mode) }}</span>
             <span v-if="converted" class="converted" data-converted-from> ({{ converted }})</span>
             <span v-if="session.agent"> · {{ session.agent }}<template v-if="session.authMode"> / {{ authLabel(session.authMode) }}</template></span>
           </span>

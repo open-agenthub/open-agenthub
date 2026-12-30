@@ -14,7 +14,7 @@ public sealed class OnboardingController(OnboardingStore store) : ControllerBase
     private string Owner => User.FindFirstValue("preferred_username")
         ?? User.FindFirstValue(ClaimTypes.NameIdentifier) ?? throw new UnauthorizedAccessException();
 
-    /// <summary>204 for a user who never opened the guide: the frontend tells "new" from
+    /// <summary>204 for a user who was never shown the guide: the frontend tells "new" from
     /// "dismissed" by that, and an empty default object would erase the difference.</summary>
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken ct) =>

@@ -563,7 +563,8 @@ async function submit() {
 .modal { max-width: 100%; background: var(--panel); border: 1px solid var(--border-2); border-radius: var(--radius-lg); padding: 22px; }
 .modal { width: 1100px; }
 .embed-inner { max-width: 1100px; margin: 0 auto; }
-.form-title { margin: 12px 0 28px; font-size: clamp(30px, 4vw, 46px); font-weight: 600; line-height: 1.1; }
+/* Tight enough that Agent and When begin on the first screen of a desktop, also under a banner. */
+.form-title { margin: 4px 0 18px; font-size: clamp(30px, 4vw, 40px); font-weight: 600; line-height: 1.1; }
 .columns { display: flex; flex-wrap: wrap; margin-top: 18px; gap: 28px 40px; align-items: flex-start; }
 .left { flex: 3 1 440px; min-width: 0; } .right { flex: 2 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 22px; }
 .task-card { padding: 22px; border-radius: 20px; background: var(--panel-2); }
@@ -627,7 +628,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .hint { display: block; margin-top: 8px; color: var(--muted); font-size: 14px; }
 .dim { color: var(--faint); font-weight: 400; }
 .short { width: 200px; }
-.task { min-height: 160px; padding: 14px 16px; border-color: transparent; border-radius: 14px; background: var(--bg); font: 17px/1.55 var(--ui); }
+.task { min-height: 136px; padding: 14px 16px; border-color: transparent; border-radius: 14px; background: var(--bg); font: 17px/1.55 var(--ui); }
 .policy-note { margin: 0 0 12px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
 .check { display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 0; font-size: 13px; color: var(--text); cursor: pointer; }
 .check input { width: auto; margin-top: 2px; }

@@ -37,14 +37,14 @@ describe('open question dialog', () => {
     expect(wrapper.find('[data-session-row="p"] [data-session-mark]').attributes('data-session-mark')).toBe('ask')
     expect(wrapper.find('[data-session-row="p"] [data-session-line]').text()).toBe('Your turn')
     expect(wrapper.find('[data-session-row="i"] [data-session-mark]').attributes('data-session-mark')).toBe('work')
-    expect(wrapper.find('[data-session-row="i"] [data-session-line]').text()).toBe('Running · Codex')
+    expect(wrapper.find('[data-session-row="i"] [data-session-line]').text()).toBe('Running')
   })
 
   it('drops the marker once the dialog is answered', async () => {
     const wrapper = mount(SessionList, { props: { sessions: [asking] } })
     await wrapper.setProps({ sessions: [{ ...asking, questionOpen: false, questionTitle: null }] })
     expect(wrapper.find('[data-session-question]').exists()).toBe(false)
-    expect(wrapper.find('[data-session-line]').text()).toBe('Running · Codex')
+    expect(wrapper.find('[data-session-line]').text()).toBe('Running')
   })
 
   it('says "Question open" in the session status, with the question as tooltip', () => {
