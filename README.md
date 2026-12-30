@@ -4,7 +4,7 @@
   
 # Open AgentHub
 
-**A home for your coding agent. Be your own digital team lead.**
+**Put agents to work on your server—even when your laptop is closed.**
 
 [![Build](https://github.com/open-agenthub/open-agenthub/actions/workflows/build-images.yml/badge.svg)](https://github.com/open-agenthub/open-agenthub/actions/workflows/build-images.yml)
 [![Helm chart](https://github.com/open-agenthub/open-agenthub/actions/workflows/release-chart.yml/badge.svg)](https://github.com/open-agenthub/open-agenthub/actions/workflows/release-chart.yml)
@@ -24,16 +24,37 @@
 
 ---
 
-Everybody uses coding agents — but only while their laptop is open. What about the other
-**16 hours of the day**? The weekend? The time between meetings? Cloud chat AIs can't help
-there: they have no access to your git workspaces, can't commit, can't run your tests,
-can't reach company-internal resources.
+Open AgentHub is a self-hosted workspace for Claude Code and other supported agents.
+Give one agent a task or coordinate a specialised software team. Inspect the work in
+your browser and answer decisions from another device.
 
-Open AgentHub is the missing piece: **a secure place where your agent lives.** Each agent
-runs 24/7 in an isolated Kubernetes pod with access to your work environment — your repos,
-your credentials, your tools. Kick off a research task before you go to bed. Answer your
-agent's questions from your phone between meetings. Schedule recurring jobs for the night
-shift.
+## What would you like to get done?
+
+- **Keep an agent working with internal apps.** Run it on a host independent of your
+  laptop, with the required network access, tools and credentials. Return to a report,
+  files or a code change you can inspect.
+- **Take a software task from brief to announcement.** Coordinate development,
+  independent review, release work and announcement drafts, with you setting direction
+  and deciding what ships. You configure the roles, tools and publishing permissions.
+- **Work in websites without a custom integration.** Use the real integrated browser
+  in a supported running session: open pages, read them, type and fill in forms. Take
+  over for a login, or have an agent build and check a web application in the browser.
+
+Your host and AI provider must remain available. Internal tools need a reachable
+network path and the access you grant; AgentHub does not provide a built-in VPN.
+The packaged Claude Code, Codex, OpenCode and OpenClaw runtimes support the integrated browser
+when it is enabled and allowed. An interactive session can receive the next task;
+an autonomous session handles one task and ends. **Scheduled runs work without the
+integrated browser for now.**
+
+We use AgentHub to work on AgentHub itself, with Maik setting direction and reviewing
+decisions. [Meet our AI leads and inspect selected outputs](https://open-agenthub.github.io/blog/meet-our-ai-leads/).
+The AGPL-3.0 Community core includes agent-to-agent coordination; optional human-team
+sharing and governance features use a paid commercial Enterprise licence.
+
+[Choose a first task](https://open-agenthub.github.io/#use-cases) ·
+[Visual first steps](https://open-agenthub.github.io/docs/walkthrough.html) ·
+[Quick start](#quick-start)
 
 ```
  Browser/Phone ──HTTPS/WSS──► Backend (C# / ASP.NET Core)  ──K8s API──► Agent pod
@@ -52,8 +73,8 @@ shift.
   in this browser. Claude Workspace sessions stream live; terminal sessions show
   their saved native conversation where available. Switch views without restarting the agent.
 - **Interactive, autonomous, or scheduled sessions** — watch and answer live, hand off a
-  prompt for unattended work, or run recurring jobs as CronJobs. Your agent works the
-  night shift.
+  prompt for unattended work, or run recurring jobs as CronJobs. Scheduled sessions do
+  not have the integrated browser.
 - **Claude, Codex, Cursor, OpenClaw, or OpenCode per session** — choose the agent and Subscription or API-key
   billing independently in every mode. OpenCode runs on an OpenCode Go subscription (or Zen) through
   one API key from the opencode.ai console. Cursor, OpenClaw, and OpenCode are peer agents with the same session
