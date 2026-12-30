@@ -297,7 +297,7 @@ public class ProjectMcpLimitTests
 
         Assert.Contains("pod/session-sid", rig.Deleted);
         var stored = (await db.Sessions.GetAsync("owner", "sid"))!;
-        Assert.Equal((SessionStatus.Paused, (string?)null), (stored.Status, stored.ProjectId));
+        Assert.Equal((SessionStatus.Paused, null), (stored.Status, stored.ProjectId));
     }
 
     [PostgreSqlTheory]
@@ -346,7 +346,7 @@ public class ProjectMcpLimitTests
         Assert.True(await db.Sessions.UpdateFieldsAsync(read, [nameof(SessionRecord.GitPatIdsJson)]));
 
         var stored = (await db.Sessions.GetAsync("owner", "sid"))!;
-        Assert.Equal((true, "[]", (string?)null), (stored.QuestionPending, stored.GitPatIdsJson, read.ProjectId));
+        Assert.Equal((true, "[]", null), (stored.QuestionPending, stored.GitPatIdsJson, read.ProjectId));
     }
 
     [Fact]

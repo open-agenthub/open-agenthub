@@ -389,7 +389,7 @@ public class RuntimeProofProxy : DispatchProxy
     protected override object? Invoke(MethodInfo? method, object?[]? args) {
         var result = Handler?.Invoke(method!, args); if (result is not null) return result;
         // The interface's default, which a proxy does not run.
-        if (method!.Name == nameof(ISessionStore.UpdateFieldsAsync)) return Upserted((ISessionStore)(object)this, (SessionRecord)args![0]!);
+        if (method!.Name == nameof(ISessionStore.UpdateFieldsAsync)) return Upserted((ISessionStore)this, (SessionRecord)args![0]!);
         if (method!.ReturnType == typeof(Task)) return Task.CompletedTask;
         if (method.ReturnType.IsGenericType && method.ReturnType.GetGenericTypeDefinition() == typeof(Task<>)) {
             var type = method.ReturnType.GenericTypeArguments[0];
