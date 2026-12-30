@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({ api: {} }))
 vi.mock('../../api.js', () => ({ api: mocks.api }))
 
 import WorkspaceComposer from './WorkspaceComposer.vue'
-import { draftAttachments, workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
+import { draftAttachments, sendErrors, sending, workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
 
 // #148: images pasted or attached in the terminal-transport composer reach the CLI as pasted paths.
 const wrappers = []
@@ -14,6 +14,8 @@ let nextId = 0
 afterEach(() => {
   wrappers.splice(0).forEach(wrapper => wrapper.unmount())
   workspaceDrafts.clear()
+  sending.clear()
+  sendErrors.clear()
   workspaceQueues.clear()
   draftAttachments.clear()
 })
@@ -171,6 +173,15 @@ describe('composer attachments on the terminal transport', () => {
     const again = composer()
     expect(again.get('textarea').element.value).toBe('')
     expect(again.findAll('[data-attachment]')).toHaveLength(0)
+  })
+
+  it('a rejected file is named, and its bytes are not kept', async () => {
+    const wrapper = composer()
+    const file = image('big.png')
+    Object.defineProperty(file, 'size', { value: 24 * 1024 * 1024 })
+    await paste(wrapper, { files: [file] })
+    expect(wrapper.get('[data-attachment-error]').text()).toContain('20 MiB')
+    expect(draftAttachments.get('s1').items[0]).toMatchObject({ name: 'big.png', size: 24 * 1024 * 1024, file: null })
   })
 
   it('without attach (a shared link) the composer offers no attachments', async () => {

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import WorkspaceComposer from './WorkspaceComposer.vue'
-import { workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
+import { sendErrors, sending, workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
 
 // #169: slash commands are completed in the composer and sent to the CLI like any message.
 const commands = [
@@ -15,6 +15,8 @@ const wrappers = []
 afterEach(() => {
   wrappers.splice(0).forEach(wrapper => wrapper.unmount())
   workspaceDrafts.clear()
+  sending.clear()
+  sendErrors.clear()
   workspaceQueues.clear()
 })
 

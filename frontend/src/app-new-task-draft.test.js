@@ -82,6 +82,19 @@ it('a task from the guide neither takes the person’s own place nor stays', asy
   expect(text().element.value).toBe('Mine')
 })
 
+it('two cancelled tasks from the guide leave the person’s own', async () => {
+  await go(newTask)
+  await text().setValue('Mine')
+  for (let i = 0; i < 2; i++) {
+    await go('[data-nav="guide"]')
+    await go('[data-stub-guide]')
+    expect(text().element.value).toBe('From the guide')
+    await go('[data-new-cancel]')
+  }
+  await go(newTask)
+  expect(text().element.value).toBe('Mine')
+})
+
 it('drops a secret and a typed value that are gone or unsaved when the person comes back', async () => {
   await go('[data-stub-project]')
   await text().setValue('Deploy')

@@ -6,7 +6,7 @@ import { SessionWorkspaceStub } from './session-workspace-stub.js'
 import TerminalView from '../TerminalView.vue'
 import WorkspaceComposer from './WorkspaceComposer.vue'
 import ConversationTimeline from './ConversationTimeline.vue'
-import { workspaceDrafts } from '../../lib/session-drafts.js'
+import { sendErrors, sending, workspaceDrafts } from '../../lib/session-drafts.js'
 
 const mocks = vi.hoisted(() => ({
   api: {
@@ -55,6 +55,8 @@ async function workspace(wrapper) {
 beforeEach(() => {
   localStorage.clear()
   workspaceDrafts.clear()
+  sending.clear()
+  sendErrors.clear()
   vi.clearAllMocks()
   mocks.holdConnection = false
   mocks.send.mockResolvedValue(undefined)

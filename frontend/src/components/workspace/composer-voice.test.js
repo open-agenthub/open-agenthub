@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { api } from '../../api.js'
-import { workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
+import { sendErrors, sending, workspaceDrafts, workspaceQueues } from '../../lib/session-drafts.js'
 import WorkspaceComposer from './WorkspaceComposer.vue'
 
 let wrapper
@@ -10,6 +10,8 @@ afterEach(() => {
   wrapper.unmount()
   sessionStorage.clear()
   workspaceDrafts.clear()
+  sending.clear()
+  sendErrors.clear()
   workspaceQueues.clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
