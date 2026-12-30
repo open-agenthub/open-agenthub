@@ -28,6 +28,17 @@ namespace AgentHub.Api.Tests;
 
 public class ManualRuntimeUpdateTests
 {
+    [Fact]
+    public async Task TerminalApprovalStopsAutomaticUpdateBeforeSaving()
+    {
+        await using var rig = await Rig.Start(AgentKind.Claude, "chat", false, 200);
+        rig.Record.TerminalApprovalPending = true;
+        var response = await rig.Http.PostAsync("/api/sessions/session/update-runtime", null);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("approval", await response.Content.ReadAsStringAsync());
+        Assert.False(rig.Saving.Task.IsCompleted);
+    }
+
     [Theory]
     [InlineData(AgentKind.Claude)]
     [InlineData(AgentKind.Codex)]

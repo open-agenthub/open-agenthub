@@ -29,3 +29,22 @@ The browser cases shorten the retry window to nine seconds so they can exercise 
 
 Screenshots land in `$RIG_HOME/shots`, numbers in `$RIG_HOME/result-*.json`. Fixtures in
 `frontend/src/lib/cli-approval-screens.json` are the `screen.json` files of `screens.mjs`, cut above the dialog.
+
+For #891, with the same RIG_HOME, proot, pinned CLI and rt-branch, run
+`node tests/PermissionPromptProof/unattended.mjs`. No browser or built frontend is required.
+The mock hub drops the first open and first close. A project hook asks for a real approval.
+Only after the retry does the test attach and send Escape, then check the matching close.
+
+For the screen checks, capture raw PTY output at 140 columns by 45 rows with the pinned CLI,
+a loopback model and disposable data. Keep captures outside the checkout. Run
+`node tests/PermissionPromptProof/replay.cjs "$RIG_HOME"/{four,shift,web,queue,history}`.
+Each directory contains an events.log with one "HOOK PermissionRequest" per hook, the bytes
+before the first key in `before`, and the bytes after the last key in `after`. For two keys,
+save the intervening bytes in `middle`. Keep the model waiting for at least seven seconds
+after tool results so the turn cannot end the wait. The replay sends no Stop event.
+
+- four uses a Bash command that needs approval and declines with 4.
+- shift creates a disposable file and accepts with Shift+Tab.
+- web and queue request two pages on example.com with external networking blocked.
+  Use 2 once for web and 1 twice for queue.
+- history toggles the transcript twice with Ctrl+O during a Bash approval.
