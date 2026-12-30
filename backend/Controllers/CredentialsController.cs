@@ -42,6 +42,11 @@ public sealed class CredentialsController : ControllerBase
         {
             return Ok(await _svc.UpsertGitPatAsync(Owner, request, ct));
         }
+        catch (GitPatConflictException)
+        {
+            return Problem(statusCode: 409, title: "Stored credentials changed",
+                detail: "Refresh the token list and check which Git token to replace before saving again.");
+        }
         catch (ArgumentException e)
         {
             // The message names the field the user got wrong; a bare 400 would send them guessing.

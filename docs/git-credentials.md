@@ -477,3 +477,18 @@ Multiple slow hosts can still delay acknowledgement of a credential update.
 Unknown configured Git provider types now stop startup. Check the provider ID
 and value in the startup error and choose `github`, `gitlab` or `forgejo`.
 Defaulting unknown values to GitLab could send requests to the wrong endpoint.
+
+## Conditional token writes
+
+A list refresh before saving leaves time for another tab to add or remove a token.
+The optional `expectedId` on a PAT write checks the same entry the store selects
+by id or by host and label. The value `none` requires an empty slot. Omission
+preserves unconditional writes for existing clients.
+
+The check alone cannot protect the interval between reading and writing the
+credential Secret. Guarded creates therefore never fall back to replacement,
+and guarded replacements carry the resource version read with the entry.
+A concurrent Secret edit can cause a 409 even for an unrelated field. Asking
+the caller to refresh avoids replaying a stale copy of all credentials.
+Token ids survive rotation to keep session selections valid, so the id check
+cannot detect a completed rotation of the same entry before the server read.

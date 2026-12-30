@@ -57,6 +57,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public bool RecordDeleted;
     /// <summary>The session's own pod is running.</summary>
     public bool LivePod;
+    /// <summary>Set: a pod that is created runs at once, at this address.</summary>
+    public string? StartedPodIp;
     public void SetScheduleOwner(string owner) => _cron["metadata"]!["labels"]!["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey(owner);
     public bool HasSchedule => !_cronDeleted;
     /// <summary>How many template patches answer 409 while <see cref="ScheduleFault.ReplaceTemplate"/> is set; null = all.</summary>
@@ -167,6 +169,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             if (HoldCreate is { } hold) { HoldCreate = null; hold.Arrived.SetResult(); await hold.Release.Task; }
             if (CreateStatus is { } status) return Results.Json(new V1Status { Code = status }, statusCode: status);
             Started.Enqueue("pod");
+            if (StartedPodIp is not null) LivePod = true;
             return Results.Text(body, "application/json", statusCode: EchoRefusedWrites ? 422 : 201);
         });
         app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => LivePod && name == "session-sid" ? Results.Json(SessionPod()) : Results.NotFound());
@@ -202,7 +205,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
 
     private V1Pod SessionPod() => new() { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-sid",
         Uid = "pod-uid", Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid", ["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey("owner") } },
-        Status = new() { Phase = "Running" } };
+        Status = new() { Phase = "Running", PodIP = StartedPodIp } };
 
     private async Task HoldAsync(V1Secret secret)
     {

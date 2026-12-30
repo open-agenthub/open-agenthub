@@ -136,6 +136,7 @@ public static class GitPatStore
         {
             var id = request.Id.Trim();
             index = entries.FindIndex(e => e.Id == id);
+            if (index < 0 && request.ExpectedId is not null) throw new GitPatConflictException();
             if (index < 0) throw new ArgumentException($"No stored git token with id '{id}'.");
             // A session's selection is judged per host (one token per host). Letting an id move to
             // another host would silently move every session that picked it.
@@ -158,6 +159,9 @@ public static class GitPatStore
             index = entries.FindIndex(e => string.Equals(e.Host, host, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(e.Label ?? "", label ?? "", StringComparison.OrdinalIgnoreCase));
         }
+
+        if (request.ExpectedId is { } expected && expected != (index < 0 ? "none" : entries[index].Id))
+            throw new GitPatConflictException();
 
         var token = request.Token;
         if (token is null ? index < 0 : !ManualGitCredentials.IsValidToken(token))
@@ -256,3 +260,5 @@ public static class GitPatStore
     private static string? Value(IDictionary<string, byte[]> data, string key) =>
         data.TryGetValue(key, out var raw) ? Encoding.UTF8.GetString(raw) : null;
 }
+
+public sealed class GitPatConflictException : Exception;

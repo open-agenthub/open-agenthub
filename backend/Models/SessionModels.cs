@@ -1022,6 +1022,9 @@ public static class GitPatKind
 /// </summary>
 public record UpsertGitPatRequest
 {
+    /// <summary>Require this entry id, or "none" for creation. Omit for unconditional writes.</summary>
+    public string? ExpectedId { get; init; }
+
     /// <summary>Edits this stored entry; kind and host may then be omitted, and so may the token
     /// when only the label, author or default changes.</summary>
     public string? Id { get; init; }
