@@ -2686,10 +2686,14 @@ function createCommonServer(options = {}) {
       }
       if (request.method !== 'POST') return fileError(response, 405, 'method_not_allowed');
       // Only structured chat results prove turn completion; silence in a terminal proves nothing.
-      if (!chatMode || !chat || exited || restartReason !== null || outstandingRuntimeTurns ||
-          pendingChatDeliveries || modQueue.length || deferredMessages.length || runtimeDraining || persisting)
+      const confirmed = request.headers['x-agent-confirmed-pause'] === '1';
+      if (exited || restartReason !== null || runtimeDraining || modelSwitching || providerSourceRequest ||
+          (!confirmed && (!chatMode || !chat || outstandingRuntimeTurns || pendingChatDeliveries ||
+            modQueue.length || deferredMessages.length || persisting)))
         return fileError(response, 409, 'runtime_busy_or_unsupported');
       runtimeDraining = true;
+      // A caller that times out before the upload finishes must not strand input.
+      response.once?.('close', () => { if (!response.writableEnded) runtimeDraining = false; });
       // Confirm the current conversation is durable before the hub removes this process.
       return persistAll(error => {
         if (error) {

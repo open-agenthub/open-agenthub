@@ -195,6 +195,16 @@ public class SessionLocalTransferTests
     }
 
     [Fact]
+    public async Task TransferStopsBeforeReadingWhenSaveIsRefused()
+    {
+        var sessions = new Sessions(SessionStatus.Running) { Refuse = true };
+        var error = await Assert.ThrowsAsync<SessionTransferException>(() =>
+            Service(sessions).TakeLocalAsync(Owner, SessionId, LocalDir, confirm: true, withLink: false));
+        Assert.Contains("Saving timed out", error.Message);
+        Assert.DoesNotContain("read", sessions.Calls);
+    }
+
+    [Fact]
     public async Task Take_local_with_confirmation_pauses_and_waits_for_the_pod_before_reading()
     {
         var sessions = new Sessions(SessionStatus.Running);
@@ -477,6 +487,7 @@ public class SessionLocalTransferTests
         public string Phase { get; private set; } = phase;
         public byte[] State { get; private set; } = PodState().ToArray();
         public List<string> Calls { get; } = [];
+        public bool Refuse { get; init; }
         public int Pauses { get; private set; }
         public int Resumes { get; private set; }
 
@@ -488,6 +499,7 @@ public class SessionLocalTransferTests
         public Task<SessionInfo> PauseSessionAsync(string o, string id, CancellationToken ct = default)
         {
             Calls.Add("pause");
+            if (Refuse) throw new InvalidOperationException("Saving timed out");
             Pauses++;
             Phase = SessionStatus.Paused;
             return Task.FromResult(Info());
