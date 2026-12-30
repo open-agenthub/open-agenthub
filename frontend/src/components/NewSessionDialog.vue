@@ -9,7 +9,7 @@ import { api } from '../api.js'
 import { settingsPath } from '../lib/routes.js'
 import { watchResume } from '../lib/reconnect.js'
 import {
-  agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
+  agentOptions, agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
   filterAgentOptions, gitPatIdsPayload, gitPatOptions, gitPatSelectionFor, policyFromForm,
   policyPayload, toolsPlaceholder, commandsPlaceholder, authLabel, authOptions, credentialReadiness, defaultBilling, supportsCustomEndpoint
 } from '../lib/agent.js'
@@ -209,14 +209,17 @@ onMounted(async () => {
 onMounted(async () => {
   await loadLogins()
   try {
-    const allowed = await api.getAllowedAgents()
-    agentChoices.value = filterAgentOptions(allowed?.agents)
-    if (!agentChoices.value.some(option => option.value === form.value.agent) && agentChoices.value[0]) {
-      form.value.agent = agentChoices.value[0].value
-    }
+    agentChoices.value = filterAgentOptions((await api.getAllowedAgents())?.agents)
+    if (!busy.value) followAllowed()
   } catch { /* keep full catalog if the allowlist endpoint is unavailable */ }
   await loadLibrary()
 })
+// The agent of the page, unless this hub does not allow it. Not while a start is under way: what was
+// next to the button at the click is what starts, or nothing does.
+const allowed = agent => agentChoices.value.some(option => option.value === agent)
+function followAllowed() {
+  if (!allowed(form.value.agent) && agentChoices.value[0]) form.value.agent = agentChoices.value[0].value
+}
 async function loadLibrary() {
   try { savedMcpServers.value = await api.mcpServers() } catch { /* library is optional */ }
   try {
@@ -342,14 +345,10 @@ async function submit() {
   }
   busy.value = true
   try {
-    if (creatingProject.value) {
-      const project = await api.createProject({ name: newProjectName.value.trim(), color: null })
-      createdProjects.value.push(project)
-      await nextTick()
-      form.value.projectId = project.id
-      projectNotice.value = 'Project “' + project.name + '” was created. It stays saved if the session cannot start; retry using this selected project.'
-    }
-    const session = await api.createSession({
+    // Taken whole before the first wait: creating the project takes a while, and a list or a login that
+    // arrives meanwhile must not change the agent or the billing that stood next to the button.
+    const uiMode = form.value.uiMode
+    const request = JSON.parse(JSON.stringify({
       title: form.value.title.trim() || titleFrom(form.value.prompt) || 'Session',
       description: form.value.description.trim() || null,
       mode: form.value.mode,
@@ -368,7 +367,7 @@ async function submit() {
       systemPrompt: withRules(form.value.systemPrompt, rulesText.value) || null,
       timeZone: needsSchedule.value ? form.value.timeZone : null,
       schedule: needsSchedule.value ? form.value.schedule : null,
-      projectId: form.value.projectId || null,
+      projectId: creatingProject.value ? null : form.value.projectId || null,
       mcpConfigJson: form.value.mcpConfigJson || null,
       mcpServerIds: selectedMcpIds.value,
       ephemeralApiSources: buildEphemeralApiSources({
@@ -383,13 +382,27 @@ async function submit() {
       autoApprove: form.value.autoApprove,
       ...resourcePayload(resources.value),
       ...autoDeletePayload(autoDelete.value)
-    })
-    emit('created', session, form.value.uiMode)
+    }))
+    if (creatingProject.value) {
+      const project = await api.createProject({ name: newProjectName.value.trim(), color: null })
+      createdProjects.value.push(project)
+      await nextTick()
+      form.value.projectId = request.projectId = project.id
+      projectNotice.value = 'Project “' + project.name + '” was created. It stays saved if the session cannot start; retry using this selected project.'
+    }
+    if (!allowed(request.agent)) {
+      const label = agentOptions.find(option => option.value === request.agent)?.label || request.agent
+      const next = agentChoices.value[0]
+      throw new Error(`${label} is not available on this hub, so nothing was started.` + (next ? ` ${next.label} is selected now. Check the agent and the billing, then start again.` : ''))
+    }
+    const session = await api.createSession(request)
+    emit('created', session, uiMode)
   } catch (e) {
     error.value = String(e.message || e)
     showError()
   } finally {
     busy.value = false
+    followAllowed()
   }
 }
 </script>
@@ -399,6 +412,8 @@ async function submit() {
     <div :class="embedded ? 'embed-inner' : 'modal'" class="new-task" ref="page"
       @input="emit('touched')" @change="emit('touched')" @click="$event.target.closest('button:not([data-new-cancel])') && emit('touched')">
       <h1 class="form-title">What should get done?</h1>
+      <!-- Nothing here can be changed while it starts; Cancel below stays. -->
+      <div class="fields" :inert="busy" data-new-fields>
           <div class="task-card">
             <label for="new-task-text">Describe it the way you would to a colleague</label>
             <small v-if="placeholders.length" class="hint" data-new-placeholders>Replace the parts in [brackets]: {{ placeholders.join(', ') }}</small>
@@ -555,6 +570,7 @@ async function submit() {
 
             </div>
           </details>
+      </div>
       <p v-if="projectNotice" role="status" data-project-notice>{{ projectNotice }}</p>
 
           <div class="finish">
@@ -593,6 +609,7 @@ async function submit() {
 .task-card { padding: 18px 22px; border-radius: 20px; background: var(--panel-2); }
 .task-card label, legend { margin: 0 0 12px; padding: 0; color: var(--strong); font: 600 16px/1.4 var(--ui); }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.fields { display: contents; }
 .new-task h2 { margin: 0; color: var(--strong); font: 600 16px/44px var(--ui); letter-spacing: 0; }
 .new-task .part { margin-bottom: 8px; line-height: 1.4; }
 .examples { margin-top: 14px; }

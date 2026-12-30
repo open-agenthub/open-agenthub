@@ -702,6 +702,64 @@ describe('agent-aware session dialogs', () => {
     wrapper.unmount()
   })
 
+  describe('while the project of the task is being created', () => {
+    const start = async allowed => {
+      const [slow, release] = late()
+      mocks.api.createProject = vi.fn().mockReturnValue(slow)
+      mocks.api.listProviderAccounts = vi.fn().mockResolvedValue({ Codex: [{ id: 'one', label: 'One' }] })
+      mocks.api.getCredentialStatus.mockResolvedValue({ claudeSubscription: false, anthropicApiKey: true, codexSubscription: true, openAiApiKey: true })
+      if (allowed) mocks.api.getAllowedAgents.mockReturnValue(allowed)
+      const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
+      await flushPromises()
+      await wrapper.get('select[aria-label="Project"]').setValue('__new__')
+      await wrapper.get('#new-project-name').setValue('Project')
+      expect(wrapper.get('[data-summary="agent"]').text()).toBe('Claude, API key, charged per use')
+      expect(wrapper.get('[data-new-fields]').element.inert).toBeFalsy()
+      await wrapper.get('[data-submit]').trigger('click')
+      expect(mocks.api.createProject).toHaveBeenCalledOnce()
+      return [wrapper, async () => { release({ id: 'project', name: 'Project' }); await flushPromises() }]
+    }
+
+    it('starts what stood next to the button, whatever is changed meanwhile', async () => {
+      const [wrapper, created] = await start()
+      expect(wrapper.get('[data-new-fields]').element.inert).toBe(true)
+      expect(wrapper.get('[data-new-fields]').element.contains(wrapper.get('[data-new-cancel]').element)).toBe(false)
+      await wrapper.get('[data-agent-option="Codex"]').trigger('click')
+      await wrapper.get('[data-new-task]').setValue('something else')
+      await created()
+      expect(mocks.api.createSession).toHaveBeenCalledOnce()
+      expect(mocks.api.createSession.mock.lastCall[0]).toMatchObject({ agent: 'Claude', authMode: 'ApiKey', projectId: 'project', prompt: null })
+      wrapper.unmount()
+    })
+
+    it('starts nothing when a late list does not allow that agent, and says so', async () => {
+      const [allowed, allow] = late()
+      const [wrapper, created] = await start(allowed)
+      allow({ agents: ['Codex'] })
+      await flushPromises()
+      expect(wrapper.get('[data-summary="agent"]').text()).toContain('Claude')
+      await created()
+      expect(mocks.api.createSession).not.toHaveBeenCalled()
+      expect(wrapper.get('[data-new-error]').text()).toBe('Claude is not available on this hub, so nothing was started. Codex is selected now. Check the agent and the billing, then start again.')
+      expect(wrapper.get('[data-summary="agent"]').text()).toContain('Codex, subscription')
+      expect(wrapper.get('[data-new-fields]').element.inert).toBe(false)
+      await wrapper.get('[data-submit]').trigger('click')
+      await flushPromises()
+      expect(mocks.api.createProject).toHaveBeenCalledOnce()
+      expect(mocks.api.createSession.mock.lastCall[0]).toMatchObject({ agent: 'Codex', authMode: 'Subscription', projectId: 'project' })
+      wrapper.unmount()
+    })
+
+    it('goes on when a late list allows that agent', async () => {
+      const [allowed, allow] = late()
+      const [wrapper, created] = await start(allowed)
+      allow({ agents: ['Codex', 'Claude'] })
+      await created()
+      expect(mocks.api.createSession.mock.lastCall[0]).toMatchObject({ agent: 'Claude', authMode: 'ApiKey' })
+      wrapper.unmount()
+    })
+  })
+
   it('takes a chosen account as a choice of the billing', async () => {
     mocks.api.getCredentialStatus.mockResolvedValueOnce(both).mockResolvedValue(keyOnly)
     mocks.api.listProviderAccounts = vi.fn().mockResolvedValue(two)
