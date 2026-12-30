@@ -3,6 +3,8 @@ import { onBeforeUnmount, ref } from 'vue'
 
 const props = defineProps({
   reason: { type: String, required: true },
+  // False while its pod still tries: the hub stores that reason too.
+  failed: { type: Boolean, default: false },
   // In the session's ⚠ problems panel (#684), which draws its own entry frame.
   compact: { type: Boolean, default: false }
 })
@@ -24,7 +26,7 @@ onBeforeUnmount(() => clearTimeout(timer))
 <template>
   <section class="startup-failure" :class="{ compact }" role="status" aria-labelledby="startup-failure-title">
     <header>
-      <strong id="startup-failure-title">Session could not start</strong>
+      <strong id="startup-failure-title">{{ failed ? 'Session has failed' : 'Session cannot start' }}</strong>
       <button type="button" class="ghost" data-session-failure-copy :disabled="copied" @click="copy">{{ copied ? 'Copied' : 'Copy' }}</button>
       <span v-if="error" class="copy-error">{{ error }}</span>
     </header>

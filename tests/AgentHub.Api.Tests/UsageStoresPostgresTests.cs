@@ -26,6 +26,28 @@ namespace AgentHub.Api.Tests;
 public class UsageStoresPostgresTests
 {
     [PostgreSqlFact]
+    public async Task QuarterHourUsageCombinesMatchingChangesAndKeepsThePeak()
+    {
+        await using var db = await PostgresUsageDatabase.CreateAsync();
+        await db.AddSessionAsync("s", "alice", AgentAuthMode.ApiKey);
+        await db.Usage.AddDeltaAsync(new SessionUsageDelta { SessionId = "s", CostUsd = 2, InputTokens = 100 });
+        await db.ExecuteAsync("""
+            UPDATE usage_events SET recorded_at = clock_timestamp() - interval '15 minutes';
+            UPDATE session_usage SET input_tokens = input_tokens + 3, memory_bytes = 700;
+            UPDATE session_usage SET input_tokens = input_tokens + 4, memory_bytes = 200;
+            UPDATE sessions SET model_name = 'second';
+            UPDATE session_usage SET input_tokens = input_tokens + 5;
+            DO $$ BEGIN
+                IF (SELECT count(*) FROM usage_events) <> 3 OR
+                    NOT EXISTS (SELECT FROM usage_events WHERE input_tokens = 7 AND peak_memory_bytes = 700) OR
+                    NOT EXISTS (SELECT FROM usage_events WHERE input_tokens = 5 AND model = 'second') OR
+                    (SELECT sum(input_tokens) FROM usage_events) <> 112
+                THEN RAISE EXCEPTION 'Unexpected quarter-hour usage totals'; END IF;
+            END $$;
+            """);
+    }
+
+    [PostgreSqlFact]
     public async Task RecordedPeriodsFollowLocalMidnightAcrossSessionUpdates()
     {
         await using var db = await PostgresUsageDatabase.CreateAsync();

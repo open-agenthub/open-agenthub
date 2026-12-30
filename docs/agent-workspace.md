@@ -257,11 +257,32 @@ the command or the reason. The parts come from two places:
 
 - Tool, description and command come from the PermissionRequest hook, which already reported that a
   dialog opened and now sends the call along (`common/agent-approvals.js`, bounded to 20,000
-  characters).
+  characters). Every other value of the call goes with it, each shown in a box of its own: a url alone
+  does not tell a DELETE from a GET, and a path not what is written there. The runtime says when it left
+  nothing out; without that word (a pod on an older image) the card says that this may be only part.
 - The reason comes from the screen. No hook payload carries it.
 
+**What is the CLI's on the screen, and what is the command's.** A command can print any line, also one
+that looks like part of a dialog. Claude Code draws its own rules from the first column to the last and
+indents everything a command contributes, so only such a rule, on a row the terminal did not wrap, marks
+the start of the dialog, the command and the reason. The reason is read below the lower rule only; a
+dialog that draws a hook's text above the content (a file edit) gets none, and our name is shown only
+with a sentence our own hook uses. Codex frames nothing and indents the command like its question, but
+keeps the question on top, so the first one starts the dialog; a second one, or its "[… N lines]" row,
+means the card says to read the request in the terminal. The terminal's rows are shown without leaving
+any out but the CLI's rules, so a hook's text stands there as well as below. One row that the terminal
+wrapped itself is enough for the note that there may be more: the CLIs break lines themselves, and xterm
+can lose that mark. Look at this again when a CLI is updated, with the screens of
+`tests/PermissionPromptProof`. Where one of these marks is
+missing, everything on the screen is shown, with the note that there may be more and without a reason.
+Rejected: removing the hook's rows from the excerpt by their wording, and taking any row of dashes for a
+rule. Both leave out part of a command that contains such rows.
+
+Characters that are not seen or change the reading order are written out (`<U+202E>`), as Claude Code
+does in its dialog, and the box shows letters in the order in which they are run.
+
 The command is shown only when it is provably the one on the screen: all of it between the dashed
-rules, each line on a row of its own and equal to it. A subagent can ask while the main thread waits at its own
+rules, each line on a row of its own and equal to it, below the tool and the description of the same call, and no row so long that the CLI may have broken it there. A subagent can ask while the main thread waits at its own
 dialog, and a card with the other one's command would have the person allow what they never read.
 Otherwise (a command longer or wider than the terminal, a tab in it, a file edit, a fetch, a pod on an older
 image, a masked secret) the card shows the dialog's own lines, labelled as the terminal's. If the

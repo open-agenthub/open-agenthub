@@ -101,7 +101,7 @@ register('session_create', {
     + 'providerId on a repo to choose one yourself. hasMcp in the result counts '
     + 'only user MCP servers; the built-in agenthub tools are there in every mode except Scheduled. '
     + 'autoDeleteAfter ("90m", "12h", "3d") makes the child delete itself after that long since '
-    + 'its last activity (autoDeleteFrom "lastActivity", the default) or since its start. '
+    + 'its last use or work (autoDeleteFrom "lastActivity", the default) or since its start, even while it works. '
     + 'credentialId picks the stored provider login and gitPatIds (comma-separated, one per host, "none" for no '
     + 'token) the git tokens the child gets. secretIds (comma-separated ids from secrets_list, "none" for none) '
     + 'narrows the secrets it gets; omitted, it gets the project selection this session holds and grants marked inheritToChildren. Non-inheritable grants cannot be requested. accountFailover "off" keeps the child on its account '

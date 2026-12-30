@@ -27,6 +27,7 @@ public static class SessionSecretStore
     /// <summary>How many secrets a user may hold. With <see cref="MaxValueBytes"/> this keeps the
     /// whole secret at half of the 1 MiB Kubernetes allows, so a full store can still be written.</summary>
     public const int MaxEntries = 32;
+    private const int OwnerReserve = 8;
     /// <summary>Enough for a service-account key file or a kubeconfig; a secret bigger than this
     /// is a file that belongs in the workspace, not in an environment variable.</summary>
     public const int MaxValueBytes = 16 * 1024;
@@ -139,6 +140,10 @@ public static class SessionSecretStore
         else
         {
             if (value is null) throw new ArgumentException("A new secret needs a value.");
+            // Other sessions can be answering at the same time. Count the entries in
+            // this locked update so the owner keeps room for eight more.
+            if (request.EnteredByCollaborator && entries.Count >= MaxEntries - OwnerReserve)
+                throw new SessionSecretConflictException("The owner needs room for more secrets.");
             if (entries.Count >= MaxEntries) throw new ArgumentException($"At most {MaxEntries} secrets can be stored.");
             entry = new Entry(request.NewId ?? NewId(), name, delivery!, description, now);
             entries.Add(entry);

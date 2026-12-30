@@ -57,7 +57,7 @@ describe('shared sessions in the list', () => {
   it('shows the role next to a problem, and names the whole share to assistive technology', () => {
     const failed = { ...child, id: 'f', phase: 'Failed', failureReason: 'Clone failed', accessRole: 'Viewer', sharedBy: 'alice', sharedViaGroup: 'agenthub:a-group-with-a-very-long-name' }
     const row = mount(SessionList, { props: { sessions: [failed] } }).get('[data-session-row="f"]')
-    expect(row.text()).toContain('Cannot start')
+    expect(row.text()).toContain('Failed · open for details')
     expect(row.get('.meta').text()).toMatch(/^Viewer · On its own · by alice/)
     expect(row.get('[data-session-pick]').attributes('title')).toMatch(/Viewer, shared by alice via group .*a-group-with-a-very-long-name/)
   })
@@ -93,7 +93,7 @@ describe('roles in counters and alerts', () => {
     expect(needsYou(viewerAsking)).toBe(false)
     expect(needsYou(collaboratorAsking)).toBe(true)
     const wrapper = mount(SessionsView, { props: { sessions: [viewerAsking, collaboratorAsking] } })
-    expect(wrapper.find('.sub').text()).toBe('2 total · 2 running · 1 waiting on you')
+    expect(wrapper.find('.sub').text()).toBe('2 total · 2 running · 1 your turn')
   })
 
   it('still finds a viewer session under its status filter', async () => {

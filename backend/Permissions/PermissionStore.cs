@@ -185,6 +185,7 @@ public sealed class PermissionStore
         // surface (Slack, Telegram, Signal, web app) resolved the request.
         if (decision == "allowAlways")
             await AddAlwaysAllowRuleAsync(resolved.SessionId, resolved.Tool, ct);
+        if (decision != "expired") await SessionActivity.TryTouchAsync(_db, resolved.SessionId, ct);
         return resolved;
     }
 

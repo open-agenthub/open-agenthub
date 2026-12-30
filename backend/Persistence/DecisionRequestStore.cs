@@ -185,7 +185,9 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
         cmd.Parameters.AddWithValue("option", (object?)x.AnswerOption ?? DBNull.Value);
         cmd.Parameters.AddWithValue("by", (object?)x.AnsweredBy ?? DBNull.Value);
         cmd.Parameters.AddWithValue("via", (object?)x.AnsweredVia ?? DBNull.Value);
-        return (await ReadAsync(cmd, ct)).FirstOrDefault();
+        var resolved = (await ReadAsync(cmd, ct)).FirstOrDefault();
+        if (resolved?.Status == DecisionRequest.Answered) await SessionActivity.TryTouchAsync(_db, resolved.SessionId, ct);
+        return resolved;
     }
 
     public async Task<IReadOnlyList<DecisionRequest>> ExpireDueAsync(DateTime now, CancellationToken ct = default)

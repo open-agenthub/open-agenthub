@@ -96,7 +96,7 @@ public static class TerminalProxy
         await activity.SignalAsync(ctx.RequestAborted);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
-        var pumpToAgent = Pump(client, upstream, cts.Token, activity);
+        var pumpToAgent = Pump(client, upstream, cts.Token, activity, grantDetails: upstreamPath == "/");
         var pumpToBrowser = Pump(upstream, client, cts.Token);
 
         await Task.WhenAny(pumpToAgent, pumpToBrowser);
@@ -146,7 +146,7 @@ public static class TerminalProxy
         var toBrowser = Pump(upstream, client, cts.Token);
         if (canWrite)
         {
-            var toAgent = Pump(client, upstream, cts.Token, activity);
+            var toAgent = Pump(client, upstream, cts.Token, activity, grantDetails: upstreamPath == "/");
             await Task.WhenAny(toAgent, toBrowser);
         }
         else await toBrowser;
@@ -174,9 +174,10 @@ public static class TerminalProxy
         }
     }
 
-    private static async Task Pump(WebSocket from, WebSocket to, CancellationToken ct, ActivityThrottle? activity = null)
+    private static async Task Pump(WebSocket from, WebSocket to, CancellationToken ct, ActivityThrottle? activity = null, bool grantDetails = false)
     {
         var buf = new byte[16 * 1024];
+        var atMessageStart = true;
         try
         {
             while (from.State == WebSocketState.Open && !ct.IsCancellationRequested)
@@ -188,8 +189,18 @@ public static class TerminalProxy
                         await to.CloseAsync(WebSocketCloseStatus.NormalClosure, "closed", CancellationToken.None);
                     return;
                 }
+                // Only writable terminals have this pump. Recognize the existing browser
+                // message without interpreting terminal input or fragments of a larger frame.
                 if (to.State == WebSocketState.Open)
-                    await to.SendAsync(new ArraySegment<byte>(buf, 0, msg.Count), msg.MessageType, msg.EndOfMessage, ct);
+                {
+                    if (grantDetails && atMessageStart && msg.EndOfMessage && msg.MessageType == WebSocketMessageType.Text &&
+                        buf.AsSpan(0, msg.Count).SequenceEqual("""{"type":"subscribe","channel":"activity"}"""u8))
+                        await to.SendAsync(Encoding.UTF8.GetBytes("""{"type":"subscribe","channel":"activity","details":true}"""),
+                            WebSocketMessageType.Text, true, ct);
+                    else
+                        await to.SendAsync(new ArraySegment<byte>(buf, 0, msg.Count), msg.MessageType, msg.EndOfMessage, ct);
+                }
+                atMessageStart = msg.EndOfMessage;
                 // After the forward, so a slow touch never delays what was typed. Resize and
                 // keepalive frames count too; distinguishing them would mean parsing every frame
                 // for a timestamp that is renewed once a minute anyway.

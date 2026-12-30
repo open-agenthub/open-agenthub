@@ -2390,7 +2390,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             }
             catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict)
             { throw new InvalidOperationException("The running session changed during the save.", e); }
-            catch { }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // As TryDeletePodAsync above: a pod that is gone already is what is wanted.
+            }
         }
         if (_fileCleanup is not null)
         {
@@ -3955,7 +3958,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         Resources = EffectiveResources(r.Cpu, r.CpuLimit, r.Memory, r.MemoryLimit),
         Browser = browser ?? BrowserSummary.Stopped,
         AutoDeleteAfterSeconds = r.AutoDeleteAfterSeconds, AutoDeleteFrom = r.AutoDeleteFrom,
-        ExpiresAt = SessionExpiry.ExpiresAt(r), LastActivityAt = r.LastActivityAt,
+        ExpiresAt = SessionExpiry.ExpiresAt(r), LastActivityAt = SessionActivity.Last(r),
         AccountFailover = AccountFailoverMode.Display(r.AccountFailover)
     };
 

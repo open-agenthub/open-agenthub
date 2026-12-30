@@ -31,7 +31,9 @@ import SessionResourceFields from './SessionResourceFields.vue'
 import { canApplyNow, resourceForm, resourcePayload, resourcesChanged } from '../lib/resources.js'
 
 const progress = useProgressWarnings()
-const props = defineProps({ session: Object, projects: Array, embedded: { type: Boolean, default: false } })
+const props = defineProps({ session: Object, projects: Array, embedded: { type: Boolean, default: false },
+  // A resource field to open and focus at the start, by its data-resource name.
+  field: { type: String, default: '' } })
 const emit = defineEmits(['project-updated', 'close', 'updated'])
 
 const f = ref({})
@@ -160,6 +162,8 @@ const { secretOpen, secretsLoaded, secretCreated } = useInlineSecret(
   selectedProject, storedSecrets, secrets, selectedSecrets, selectedGrants, () => props.session.secretIds, emit)
 
 onMounted(async () => {
+  const field = props.field && formBox.value?.querySelector(`[data-resource="${props.field}"]`)
+  if (field) void showField(field)
   try { credentialStatus.value = await api.getCredentialStatus() } catch { /* advisory only */ }
   try { providerAccounts.value = (await api.listProviderAccounts()) || {} } catch { /* one login needs no choice */ }
   try {

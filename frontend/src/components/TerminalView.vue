@@ -17,13 +17,14 @@ import CliSignInNotice from './workspace/CliSignInNotice.vue'
 import SessionStoppedNotice from './workspace/SessionStoppedNotice.vue'
 import WorkspaceActivity from './workspace/WorkspaceActivity.vue'
 import { END_KEYS, PAGE_KEYS, withApproval } from '../lib/cli-approval.js'
+import { visibleText } from '../lib/visible-text.js'
 import { CANCEL_KEYS, CONFIRM_KEYS, keysForAnswer, keysForOption, keysForStep, withQuestions } from '../lib/cli-menu.js'
 import ConvertSessionCard from './ConvertSessionCard.vue'
 import ProjectMcpNote from './ProjectMcpNote.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SessionStartupFailure from './SessionStartupFailure.vue'
 import { useRefusedGitProviders } from '../lib/git-sign-in.js'
-import { canPause, isSessionStopped, questionTooltip, sessionStatus, statusStyle, modeLabel } from '../lib/status.js'
+import { canPause, isSessionStopped, questionTooltip, statusLabel, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { canConvert, convertedLabel } from '../lib/conversion.js'
 import { config } from '../auth.js'
@@ -1094,7 +1095,7 @@ function interruptWorkspaceAgent() {
               <strong>{{ permissionTitle(p.tool) }}</strong>
               <ApprovalDetails v-if="requestedCall(p.id)" :approval="{ ...requestedCall(p.id), tool: '' }" />
               <button v-else-if="p.summary" type="button" class="perm-summary" data-approval-details :aria-expanded="expandedPermissions.has(p.id) ? 'true' : 'false'"
-                :title="expandedPermissions.has(p.id) ? 'Show less' : 'Show all'" @click="togglePermissionDetails(p.id)">{{ p.summary }}</button>
+                :title="expandedPermissions.has(p.id) ? 'Show less' : 'Show all'" @click="togglePermissionDetails(p.id)">{{ visibleText(p.summary) }}</button>
             </div>
             <div class="perm-actions">
               <button class="bar-btn primary" @click="decidePermission(p.id, 'allow')">Allow</button>
@@ -1142,7 +1143,7 @@ function interruptWorkspaceAgent() {
         </WorkspaceComposer>
         <p v-if="watching && !isStopped" class="watching" role="status" data-watching>Read-only{{ waitsForOthers ? ' · Waiting for the owner or a collaborator' : '' }}</p>
         <div v-if="isStopped" class="session-input-state" data-session-input-state>
-          <SessionStoppedNotice :session="session" :shared-token="sharedToken" :conversation-empty="conversationEmpty" @resume="$emit('resume', $event)" @failure-details="problemsMenu?.open()" />
+          <SessionStoppedNotice :session="session" :shared-token="sharedToken" :conversation-empty="conversationEmpty" @resume="$emit('resume', $event)" @memory-limit="$emit('edit', session.id, 'memoryLimit')" @failure-details="problemsMenu?.open()" />
           <ConvertSessionCard v-if="showConvert" :session="session" @converted="onConverted" />
         </div>
       </div>
@@ -1166,7 +1167,7 @@ function interruptWorkspaceAgent() {
       <div class="bar-title" :class="{ link: sharedToken }" data-bar-title>
         <SessionMark :session="session" />
         <span class="title" :title="session.title">{{ session.title }}</span>
-        <span class="bar-status" data-bar-status>{{ sessionStatus(session) }}</span>
+        <span class="bar-status" data-bar-status>{{ statusLabel(session) }}</span>
       </div>
       <span class="conn" :class="connectionTone" role="status" :aria-label="connectionLabel" :title="connectionLabel" data-connection-status
         :data-state="connectionText || null"><template v-if="connectionWord"><svg class="conn-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
@@ -1208,7 +1209,7 @@ function interruptWorkspaceAgent() {
         :label="`${problemCount} session problem${problemCount === 1 ? '' : 's'}`">
         <template #trigger><span class="warning" aria-hidden="true">⚠ {{ problemCount }}</span></template>
         <div v-if="startupFailure" class="menu-info" data-startup-failure-problem>
-          <SessionStartupFailure compact :reason="startupFailure" />
+          <SessionStartupFailure compact :reason="startupFailure" :failed="session.phase === 'Failed'" />
         </div>
         <SecretRestartNote v-if="secretProblems" ref="secretNote" menu :session="session" @restarted="emit('runtime-updated')" />
         <div v-for="p in gitSignIn.refused.value" :key="p.id" class="menu-info" :data-git-sign-in="p.id">
@@ -1247,8 +1248,8 @@ function interruptWorkspaceAgent() {
         <div class="menu-info" data-session-info>
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
           <span class="menu-meta">
-            <span class="st" :style="{ color: statusStyle(session).color }" :title="questionTooltip(session) || null" data-session-status>{{ sessionStatus(session) }}</span>
-            <span v-if="session.mode && modeLabel(session.mode) !== sessionStatus(session)" data-menu-mode> · {{ modeLabel(session.mode) }}</span>
+            <span class="st" :style="{ color: statusStyle(session).color }" :title="questionTooltip(session) || null" data-session-status>{{ statusLabel(session) }}</span>
+            <span v-if="session.mode && modeLabel(session.mode) !== statusLabel(session)" data-menu-mode> · {{ modeLabel(session.mode) }}</span>
             <span v-if="converted" class="converted" data-converted-from> ({{ converted }})</span>
             <span v-if="session.agent"> · {{ session.agent }}<template v-if="session.authMode"> / {{ authLabel(session.authMode) }}</template></span>
           </span>
@@ -1484,7 +1485,8 @@ function interruptWorkspaceAgent() {
 .approvals > .perm.detailed { flex: 0 1 auto; min-height: min(100%, 190px); display: grid; grid-template: minmax(0, 1fr) / auto minmax(0, 1fr) auto; align-items: start; }
 .perm.detailed .ask-dot { margin-top: 5px; }
 .perm.approval.detailed .perm-text { min-height: 0; max-height: 100%; }
-.perm.detailed .approval-details { align-self: stretch; flex: 0 1 auto; margin: 0; }
+/* Scrolls inside the row: a call with many values lay under the buttons. */
+.perm.detailed .approval-details { align-self: stretch; flex: 0 1 auto; margin: 0; overflow-y: auto; }
 .perm.approval[data-expanded] .perm-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .perm.approval .bar-btn { padding: 4px 10px; }
 .allow-all-confirm .perm-summary { cursor: default; white-space: normal; }

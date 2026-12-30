@@ -15,7 +15,11 @@ const executablePath = path.join(cache, fs.readdirSync(cache).find(d => d.starts
 const shots = path.join(H, 'shots'); fs.mkdirSync(shots, { recursive: true })
 const long = { command: Array.from({ length: 60 }, (_, i) => `echo "step ${i + 1} of the release check"`).join('\n'), description: 'Run the release check' }
 const short = { command: 'npm test -- --run \\\n  src/lib\ngit status --short', description: 'Run the tests' }
-const SCENARIOS = { 'hub-away': {}, 'short': { scenario: 'hub-away', input: short }, 'project-hook': {}, 'hub-blip': {}, 'hub-request': {}, 'long': { scenario: 'hub-away', input: long }, 'subagent': { input: long }, 'phone-cancel': { scenario: 'hub-away', input: long } }
+// Commands that print what the CLI itself draws around them, from the recorded screens.
+const content = JSON.parse(fs.readFileSync(path.resolve(R, '../../frontend/src/lib/cli-approval-content-screens.json'), 'utf8')).calls
+const like = command => ({ scenario: 'hub-away', input: { command, description: 'Print words' } })
+const SCENARIOS = { 'hook-rows': like(content.hookRows), 'rule-rows': like(content.ruleRows),
+  'values': { scenario: 'hub-request', input: { ...short, timeout: 600000, run_in_background: true } }, 'hub-away': {}, 'short': { scenario: 'hub-away', input: short }, 'project-hook': {}, 'hub-blip': {}, 'hub-request': {}, 'long': { scenario: 'hub-away', input: long }, 'subagent': { input: long }, 'phone-cancel': { scenario: 'hub-away', input: long } }
 const browser = await chromium.launch({ executablePath, args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 const failures = []
 
@@ -69,12 +73,18 @@ async function run(name, { scenario = name, input = call }) {
     out.card = await card.innerText()
     const command = page.locator('[data-approval-command]')
     if (side === 'branch') {
-      if (name !== 'long') {
+      if (name === 'values') check('every value of the call', (await page.locator('[data-approval-value]').allInnerTexts()).join().replace(/\s+/g, ' ') === 'timeout 600000,run_in_background true')
+      if (name === 'rule-rows') {
+        // Longer than the 80 columns by 24 rows: its end, marked, from the CLI's own rows and not from the ones it prints.
+        check('says that it is only the end', /In the agent terminal, \d+ more lines above/.test(out.card))
+        check('all rows on the screen', /echo middle[\s\S]*Bash command\necho last[\s\S]*1\. Yes/.test(await command.textContent()))
+      } else if (name !== 'long') {
         // The dialogs run in 80 columns, where the CLI wraps this command: its own rows, nothing missing.
         const shown = await command.textContent()
-        if (['short', 'hub-request'].includes(name)) check('whole command', shown === input.command)
-        else check('all of it, as the terminal shows it', shown.replace(/\s/g, '').endsWith(input.command.replace(/\s/g, '')) && /In the agent terminal:/.test(out.card))
+        if (['short', 'hub-request', 'values'].includes(name)) check('whole command', shown === input.command)
+        else check('all of it, as the terminal shows it', shown.replace(/\s/g, '').includes(input.command.replace(/\s/g, '')) && /In the agent terminal:/.test(out.card))
         check('description', out.card.includes(input.description))
+        check('the runtime says the call is complete', !await page.locator('[data-approval-partial]').count())
       } else {
         check('terminal lines only', /In the agent terminal, \d+ more lines above/.test(out.card) && !/"step 1 of/.test(out.card))
         check('says that it is only the end', /Read all of it \(Page Up\) before you allow it/.test(out.card))
@@ -99,7 +109,11 @@ async function run(name, { scenario = name, input = call }) {
         const reached = (b, r) => [[4, 4], [r.width - 4, 4], [4, r.height - 4], [r.width - 4, r.height - 4]].every(([x, y]) => b.contains(document.elementFromPoint(r.left + x, r.top + y)))
         const clip = el.getBoundingClientRect()
         // Text blocks that run into the next one: a shrunk box lets its content out below.
-        const blocks = [...el.querySelectorAll('.approval-details > *, .cli-menu-title, .perm-actions, .cli-menu-options')].map(b => b.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+        const blocks = [...el.querySelectorAll('.approval-details > *, .cli-menu-title, .perm-actions, .cli-menu-options')].map(b => {
+          // What the scrolling box around it lets out.
+          const r = b.getBoundingClientRect(), box = b.closest('.approval-details')?.getBoundingClientRect() || r
+          return { top: Math.max(r.top, box.top), bottom: Math.min(r.bottom, box.bottom), left: r.left, right: r.right }
+        }).filter(r => r.bottom > r.top).sort((a, b) => a.top - b.top)
         const overlap = blocks.some((r, i) => i && r.top < blocks[i - 1].bottom - 1 && r.left < blocks[i - 1].right - 1 && r.right > blocks[i - 1].left + 1)
         const buttons = [...el.querySelectorAll('button')].map(b => ({ text: b.innerText.trim().replace(/\s+/g, ' ').slice(0, 20), r: b.getBoundingClientRect(), visible: reached(b, b.getBoundingClientRect()) }))
         return { overflowX: document.documentElement.scrollWidth > innerWidth, overlap, cardHeight: Math.round(clip.height),

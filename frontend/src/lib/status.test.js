@@ -42,7 +42,7 @@ import { needsYou, questionTooltip, sessionStatus, statusStyle, STATUS_STYLES } 
 
 describe('sessionStatus', () => {
   it('surfaces a pending question as Waiting', () =>
-    expect(sessionStatus({ phase: 'Running', questionPending: true })).toBe('Waiting'))
+    expect(sessionStatus({ phase: 'Running', questionPending: true })).toBe('Your turn'))
   // #361: an open question dialog is its own status, ahead of the #343 "your turn".
   it('surfaces an open question dialog as Question open', () => {
     expect(sessionStatus({ phase: 'Running', questionOpen: true })).toBe('Question open')
@@ -72,7 +72,7 @@ describe('question dialog helpers', () => {
 
 describe('statusStyle', () => {
   it('has styles for every display status', () => {
-    for (const s of ['Running', 'Starting', 'Question open', 'Waiting', 'Scheduled', 'Paused', 'Done', 'Failed'])
+    for (const s of ['Running', 'Starting', 'Question open', 'Your turn', 'Scheduled', 'Paused', 'Done', 'Failed'])
       expect(STATUS_STYLES[s]).toBeTruthy()
   })
   it('falls back for unknown status', () =>
