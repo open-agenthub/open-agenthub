@@ -34,7 +34,7 @@ function runHook(input, environment = {}) {
       cwd: sessionAgentDir,
       env: runtimeEnvironment({
         TMPDIR: fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-mcp-state-')),
-        // An unreachable hub is repeated for ten seconds; approval-hook.test.js covers that.
+        // An unreachable hub is retried for five minutes; approval-hook.test.js covers that.
         AGENTHUB_PERMISSION_RETRY_SECONDS: '0',
         ...environment
       }),

@@ -660,3 +660,17 @@ test('backend expiry reports nobody answered rather than approval unavailable', 
     assert.equal(result.output.hookSpecificOutput.permissionDecisionReason, timedOutReason);
   } finally { await server.close(); }
 });
+
+test('an approval request names the server of a resource tool, and of no other tool', async () => {
+  for (const [tool, input, body] of [
+    ['read_mcp_resource', { server: 'docs', uri: 'docs://1' }, { tool: 'read_mcp_resource', input: 'Tool request', server: 'docs' }],
+    ['list_mcp_resources', {}, { tool: 'list_mcp_resources', input: 'Tool request' }],
+    ['mcp__docs__search', { server: 'other' }, { tool: 'mcp__docs__search', input: 'MCP tool request' }]
+  ]) {
+    const server = await startServer([{ body: '{"decision":"ask"}' }, { body: '{"decision":"deny"}' }]);
+    try {
+      await runHook(preTool(tool, input), { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_MODE: 'interactive' });
+      assert.deepEqual(JSON.parse(server.requests.find(r => r.path === '/permission').body), body);
+    } finally { await server.close(); }
+  }
+});

@@ -467,8 +467,10 @@ async function decidePermission(reqId, decision) {
   const request = pendingPermissions.value.find(p => p.id === reqId)
   pendingPermissions.value = pendingPermissions.value.filter(p => p.id !== reqId)
   try {
-    await api.decidePermission(props.session.id, reqId, decision)
-    if (request) noteDecision(reqId, decision, `${DECISION_WORDS[decision] || decision} · ${permissionTitle(request.tool)}${request.summary ? ` — ${request.summary}` : ''}`)
+    // The stored decision, not the pressed button: the session's sharing policy can turn an allow
+    // into a deny.
+    const stored = (await api.decidePermission(props.session.id, reqId, decision))?.decision || decision
+    if (request) noteDecision(reqId, stored, `${DECISION_WORDS[stored] || stored} · ${permissionTitle(request.tool)}${request.summary ? ` — ${request.summary}` : ''}`)
   } catch {}
 }
 // A long summary (a whole shell command) is cut to one line; the person opens it to read it all

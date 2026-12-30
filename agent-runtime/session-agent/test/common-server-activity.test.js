@@ -343,3 +343,17 @@ test('a read-only viewer gets no approval details, whenever they join (#835)', a
     assert.doesNotMatch(JSON.stringify(frames(socket)), /BEYOND|req-1/);
   }
 });
+
+test('autonomous runs log permission retries without accepting interactive turns', async t => {
+  const h = createHarness({ AGENTHUB_MODE: 'autonomous', AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
+  const log = t.mock.method(console, 'log', () => {});
+  const report = (curlExit, waiting) => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({
+    event: 'permission-retry', waiting, seconds: 5, curlExit
+  }), '127.0.0.1');
+  assert.equal((await report(28, true)).status, 200);
+  assert.equal((await report('private', false)).status, 200);
+  assert.deepEqual(log.mock.calls.map(c => c.arguments[0]).filter(s => s.startsWith('[agent] Permission retry')), [
+    '[agent] Permission retry started after 5s (curl exit 28)', '[agent] Permission retry ended after 5s'
+  ]);
+  assert.equal((await turn(h, 'prompt')).status, 404);
+});

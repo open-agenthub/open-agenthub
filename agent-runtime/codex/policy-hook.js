@@ -129,6 +129,12 @@ async function policyDecision(tool, input) {
   return parseDecision(response, ['allow', 'deny', 'ask']);
 }
 
+// The server an MCP resource tool names, for the hub's sharing policy; nothing for other tools.
+function resourceServer(tool, input) {
+  return ['read_mcp_resource', 'list_mcp_resources', 'list_mcp_resource_templates'].includes(tool)
+    && typeof input?.server === 'string' ? { server: input.server } : {};
+}
+
 function approvalDescriptor(tool) {
   if (tool === 'Bash') return 'Bash command';
   if (isMcpTool(tool)) return 'MCP tool request';
@@ -155,7 +161,7 @@ async function emitApproved(tool, input, eventName) {
 // in every mode rather than silently permit a tool or wait for a second approval surface.
 async function handlePermissionRequest(tool, input, eventName = 'PermissionRequest') {
   const initial = await requestJson('/permission', {
-    method: 'POST', body: { tool, input: approvalDescriptor(tool) }
+    method: 'POST', body: { tool, input: approvalDescriptor(tool), ...resourceServer(tool, input) }
   });
   if (typeof initial.decision === 'string') {
     const decision = parseDecision(initial, ['allow', 'allowAlways', 'deny', 'ask']);
