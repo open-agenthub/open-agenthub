@@ -14,6 +14,7 @@ namespace AgentHub.Api.Tests;
 
 /// <summary>The MCP servers a project gives to its sessions (docs/project-mcp-servers.md), seen through the
 /// configuration a routine's runs mount: it is built the way every session start builds its own.</summary>
+[Collection("ScheduleClusterRig on Postgres")] // They lock the same session id, for the whole database.
 public class ProjectMcpServerTests
 {
     private static string Url(string host) => $$"""{"type":"http","url":"https://{{host}}.example.com/mcp"}""";

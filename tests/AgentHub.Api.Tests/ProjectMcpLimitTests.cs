@@ -17,6 +17,7 @@ namespace AgentHub.Api.Tests;
 
 /// <summary>Which of a project's MCP servers a session gets when another session started it, when the project is being
 /// deleted, and when the library entry changes (docs/project-mcp-servers.md).</summary>
+[Collection("ScheduleClusterRig on Postgres")] // They lock the same session id, for the whole database.
 public class ProjectMcpLimitTests
 {
     private static string Url(string host) => $$"""{"type":"http","url":"https://{{host}}.example.com/mcp"}""";
