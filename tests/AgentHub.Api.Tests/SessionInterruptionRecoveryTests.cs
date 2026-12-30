@@ -3,6 +3,7 @@ using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
 using k8s.Models;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -52,15 +53,42 @@ public class SessionInterruptionRecoveryTests
         Assert.Equal(PodCondition.Lost, Classify(pod));
     }
 
+    [Theory]
+    [InlineData("2Gi", null)]
+    [InlineData("2Gi", "lots")]
+    [InlineData("2Gi", "2049Mi")]
+    [InlineData("900Mi", "1Gi")]
+    public void AnOutOfMemoryEnd_NamesTheLimit(string limit, string? ceiling)
+        => AssertOutOfMemory(limit, ceiling, $"Ran out of memory (limit {limit}). Increase the session's memory limit, then resume it.");
+
+    [Theory]
+    [InlineData("20Gi", "20Gi")]
+    [InlineData("20480Mi", "20Gi")]
+    [InlineData("20Gi", "20480Mi")]
+    [InlineData("20Gi", "16Gi")] // lowered since this pod started
+    public void AnOutOfMemoryEnd_AtTheHubsCeiling_DoesNotAskForMore(string limit, string ceiling)
+        => AssertOutOfMemory(limit, ceiling, $"Ran out of memory (limit {new ResourceQuantity(limit)}), the most this hub allows for a session. Ask your administrator to raise it, or give the agent smaller steps.");
+
     [Fact]
-    public void AnOutOfMemoryEnd_NamesTheLimit()
+    public void AnOutOfMemoryEnd_WithoutAKnownLimit_KeepsTheAdvice()
+        => Assert.Equal("Ran out of memory. Increase the session's memory limit, then resume it.", SessionInterruptionPolicy.OutOfMemoryReason(null, "4Gi"));
+
+    [Theory]
+    [InlineData(null, null, "4Gi")]
+    [InlineData("8Gi", "", "8Gi")]
+    [InlineData("8Gi", "20Gi", "20Gi")]
+    public void TheMemoryCeiling_IsTheOneASessionIsCheckedAgainst(string? max, string? ceiling, string expected)
+        => Assert.Equal(expected, SessionInterruptionOptions.From(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["AgentHub:MaxMemory"] = max, ["AgentHub:MemoryLimitCeiling"] = ceiling }.Where(e => e.Value is not null)).Build()).MemoryCeiling);
+
+    private static void AssertOutOfMemory(string limit, string? ceiling, string expected)
     {
         var pod = Pod("Failed", terminatedReason: "OOMKilled");
         pod.Spec = new V1PodSpec { Containers = [new V1Container { Name = "agent",
-            Resources = new V1ResourceRequirements { Limits = new Dictionary<string, ResourceQuantity> { ["memory"] = new("2Gi") } } }] };
-        var decision = SessionInterruptionPolicy.Decide(Record(), null, PodCondition.AgentFailure, Now, Options, pod);
-        Assert.Equal("Ran out of memory (limit 2Gi). Increase the session's memory limit, then resume it.", decision.Reason);
-        Assert.Equal(decision.Reason, SessionStartupFailure.FromPod(pod, [])!.Message);
+            Resources = new V1ResourceRequirements { Limits = new Dictionary<string, ResourceQuantity> { ["memory"] = new(limit) } } }] };
+        var options = new SessionInterruptionOptions { MemoryCeiling = ceiling };
+        Assert.Equal(expected, SessionInterruptionPolicy.Decide(Record(), null, PodCondition.AgentFailure, Now, options, pod).Reason);
+        Assert.Equal(expected, SessionStartupFailure.FromPod(pod, [], ceiling)!.Message);
     }
 
     [Fact]
