@@ -257,6 +257,24 @@ describe('manual runtime update confirmation', () => {
     expect(wrapper.emitted('runtime-updated')).toHaveLength(1);
     wrapper.unmount();
   });
+  it('replaces confirmation immediately and keeps it closed after failure', async () => {
+    const error = Object.assign(new Error('Busy'), { code: 'runtime_update_confirmation_required' });
+    mocks.api.updateRuntimeImage.mockRejectedValueOnce(error);
+    let fail;
+    mocks.api.pauseAndResumeRuntimeImage.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const wrapper = mountTerminal(finished({ outdatedImage: true, mode: 'Interactive', phase: 'Running' }));
+    await wrapper.findAll('button').find(b => b.text() === 'Update now').trigger('click');
+    await flushPromises();
+    await wrapper.findAll('button').find(b => b.text() === 'Pause and resume now').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Updating…');
+    fail(new Error('Quota exceeded'));
+    await flushPromises();
+    expect(wrapper.text()).toContain('Quota exceeded');
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
   it('does not offer the fallback for an ordinary maintenance conflict', async () => {
     mocks.api.updateRuntimeImage.mockRejectedValueOnce(new Error('Session maintenance is already in progress.'));
     const wrapper = mountTerminal(finished({ outdatedImage: true }));

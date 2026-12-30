@@ -37,7 +37,7 @@ import { forgetGoneSessions } from './lib/session-drafts.js'
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, clampSidebarWidth, loadSidebarLayout, saveSidebarLayout } from './lib/sidebar-layout.js'
 
 const sessions = ref([])
-const { dialog: progressDialog, withheld, confirm: confirmProgress } = provideProgressWarnings()
+const { dialog: progressDialog, withheld, saveBefore } = provideProgressWarnings()
 const projects = ref([])
 const activeId = ref(null)
 const initialUi = ref(null)
@@ -305,8 +305,9 @@ async function resume(id) { await api.resumeSession(id); await refresh(); select
 // renders it, or the key'd TerminalView would keep showing the autonomous header.
 async function converted(id, surface) { await refresh(); selectSession(id); initialUi.value = surface || null }
 async function pause(id) {
-  if (!await confirmProgress(id, 'Pause')) return
-  await api.pauseSession(id)
+  try {
+    await saveBefore('Pause', version => version ? api.pauseSession(id, version) : api.pauseSession(id))
+  } catch (error) { await progressDialog.value?.ask('', error.message || 'Pause failed') }
   await refresh()
 }
 async function remove(id) { if (!confirm('Really delete this session? Its conversation and files are deleted with it.')) return; await api.deleteSession(id); if (activeId.value === id) activeId.value = null; await refresh() }

@@ -48,6 +48,21 @@ public class SessionRuntimeImageTests
     }
 
     [PostgreSqlFact]
+    public async Task SaveWarningAndDeadlineSurviveUnrelatedSessionWrites()
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var record = new SessionRecord { Id = "saved", Owner = "alice", CallbackToken = "callback", AgentSessionId = "conversation" };
+        await database.UpsertSessionAsync(record);
+        var when = DateTime.UtcNow.Date;
+        await database.Sessions.SetSaveStatusAsync(record.Id, "Older state", when, when.AddDays(1), default);
+        await database.UpsertSessionAsync(record);
+        var stored = await database.GetSessionAsync("alice", record.Id);
+        Assert.Equal("Older state", stored!.SaveWarning);
+        Assert.Equal(when, stored.WarningSaveTime);
+        Assert.Equal(when.AddDays(1), stored.MaintenanceUntil);
+    }
+
+    [PostgreSqlFact]
     public async Task PreferenceRoundTripsAndCanReturnToDeploymentDefault()
     {
         await using var database = await PostgresSharingDatabase.CreateAsync();

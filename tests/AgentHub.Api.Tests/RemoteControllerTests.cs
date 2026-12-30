@@ -140,6 +140,11 @@ public class RemoteControllerTests
             new RecordingSessionService { PauseException = new KeyNotFoundException() }, ValidToken)
             .Pause("session-1", CancellationToken.None)).Result);
 
+        var conflict = Assert.IsType<ConflictObjectResult>((await Remote(owner,
+            new RecordingSessionService { PauseException = new InvalidOperationException("Saving timed out") },
+            ValidToken).Pause("session-1", CancellationToken.None)).Result);
+        Assert.Equal("Saving timed out", ErrorOf(conflict.Value));
+
         // A scheduled session runs on its schedule and has nothing to pause.
         var badRequest = Assert.IsType<BadRequestObjectResult>((await Remote(owner,
             new RecordingSessionService { PauseException = new ArgumentException("Scheduled sessions cannot be paused.") },

@@ -196,6 +196,7 @@ public class ApplySessionResourcesTests
         public (HttpStatusCode Status, string Message)? DryRunRefusal;
         public readonly List<V1Pod> DryRuns = [];
         public V1Pod? CreatedPod;
+        private bool _saved;
         public readonly TaskCompletionSource DeleteStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public static async Task<Rig> Start()
@@ -218,6 +219,8 @@ public class ApplySessionResourcesTests
             rig._app.MapControllers();
             // The running pod as the API server returns it: scheduled onto a node, with the
             // resources the session was started with ("1" and "1000m" being the same amount).
+            rig._app.MapPost("/agenthub/runtime-drain", () => { rig._saved = true; return Results.Ok(); });
+            rig._app.MapDelete("/agenthub/runtime-drain", () => Results.Ok());
             rig._app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", () => rig.OldPodGone
                 ? Results.NotFound() : Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod",
                     Metadata = new() { Name = "session-session", Uid = "old", Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "session" } },
@@ -265,7 +268,7 @@ public class ApplySessionResourcesTests
             });
             var artifacts = RuntimeProofProxy.Make<IArtifactStore>((method, args) => method.Name switch {
                 "get_IsConfigured" => StorageConfigured,
-                "HeadAsync" => Task.FromResult<ArtifactObjectInfo?>(new ArtifactObjectInfo(1, "application/gzip")),
+                "HeadAsync" => Task.FromResult<ArtifactObjectInfo?>(new ArtifactObjectInfo(1, "application/gzip", ETag: _saved ? "new" : "old")),
                 "PresignGet" or "PresignPut" => "http://example.com/state.tgz",
                 _ => null
             });
@@ -278,7 +281,7 @@ public class ApplySessionResourcesTests
             return new(config, store, RuntimeProofProxy.Make<IProjectStore>((method, _) => method.Name == "ListAsync"
                     ? Task.FromResult<IReadOnlyList<ProjectInfo>>([]) : null), artifacts, RuntimeProofProxy.Make<IBrowserService>(), RuntimeProofProxy.Make<IGitAuthService>(),
                 new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []), new AllowAllAgentsProvider(), null!, null!,
-                new InMemoryEphemeralApiMcpStore(), null!, NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: new MemoryLock(), cluster: _cluster);
+                new InMemoryEphemeralApiMcpStore(), null!, NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: new MemoryLock(), cluster: _cluster, podRequests: TestPods.Live(new HttpClient()));
         }
 
         public async ValueTask DisposeAsync() { OldPodGone = true; Http.Dispose(); _cluster.Dispose(); await _app.DisposeAsync(); }
