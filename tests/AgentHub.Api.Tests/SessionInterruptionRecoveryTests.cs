@@ -258,6 +258,21 @@ public class SessionInterruptionRecoveryTests
     }
 
     [Fact]
+    public async Task TheStoredReasonOfARefusedRestart_IsRedacted()
+    {
+        var world = new World();
+        world.Add(Record(id: "a"));
+        world.Runtime.OnRestart = _ => throw new InvalidOperationException("Could not read https://user:example-value@git.example.com/repo");
+
+        await world.Service().RunOnceAsync(CancellationToken.None);
+
+        var row = world.Interruptions.Rows["a"];
+        Assert.Equal(SessionInterruption.GaveUp, row.State);
+        Assert.Contains("git.example.com/repo", row.Reason);
+        Assert.DoesNotContain("example-value", row.Reason);
+    }
+
+    [Fact]
     public async Task AProjectDeletedDuringTheRestart_IsRetried()
     {
         var world = new World();
