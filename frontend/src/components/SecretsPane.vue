@@ -37,6 +37,8 @@ const answering = ref(null)
 const granted = ref(null)
 const restartArmed = ref(false)
 const restartBusy = ref(false)
+// Shown in the granted banner: the form with its own error is closed by then.
+const restartError = ref('')
 // The owner's sessions and projects: where each secret is used (#254), and which running sessions
 // still have variables from before a change made here (#255). Re-read after every save and
 // removal, since both answers change with it.
@@ -144,15 +146,28 @@ async function refuse(request) {
 // state first, and resuming continues the same conversation, so this is the restart the
 // owner confirms — never one the page does on its own.
 async function restartSession() {
-  if (!restartArmed.value) { restartArmed.value = true; return }
-  if (!await progress.confirm(granted.value.sessionId, 'Restart')) return
+  const { sessionId: id, paused: alreadyPaused } = granted.value
+  if (!alreadyPaused) {
+    if (!restartArmed.value) { restartArmed.value = true; return }
+    if (!await progress.confirm(id, 'Restart')) { restartArmed.value = false; return }
+  }
+  // Another request may have been opened meanwhile, which replaces the banner.
+  const update = change => { if (granted.value?.sessionId === id) granted.value = { ...granted.value, ...change } }
+  let paused = !!alreadyPaused
   restartBusy.value = true
+  restartError.value = ''
   try {
-    await api.pauseSession(granted.value.sessionId)
-    await api.resumeSession(granted.value.sessionId)
-    granted.value = { ...granted.value, restartRequired: false, restarted: true }
+    if (!paused) {
+      if (await progress.saveBefore('Restart', version => version ? api.pauseSession(id, version) : api.pauseSession(id)) === null) return
+      // Remembered so that a retry only starts the session instead of pausing it again.
+      paused = true
+      update({ paused })
+    }
+    await api.resumeSession(id)
+    update({ paused: false, restartRequired: false, restarted: true })
   } catch (e) {
-    error.value = String(e.message || e)
+    const reason = String(e.message || e)
+    restartError.value = paused ? `The session is paused, but it could not be started again: ${reason}` : reason
   } finally {
     restartBusy.value = false
     restartArmed.value = false
@@ -186,6 +201,7 @@ async function save() {
       answering.value = null
       granted.value = { ...grant, sessionId: request.sessionId, sessionTitle: request.sessionTitle }
       restartArmed.value = false
+      restartError.value = ''
       dropRequestFromUrl()
     } else {
       saved = await api.upsertSecret(secret)
@@ -279,9 +295,10 @@ watch(() => props.prefill, prefill => { if (prefill) open(prefill) })
       <template v-else-if="granted.restarted">as <code>${{ granted.name }}</code> — the session is restarting.</template>
       <template v-else-if="granted.restartRequired">as <code>${{ granted.name }}</code> from its next start.
         <button type="button" class="restart" :class="{ armed: restartArmed }" :disabled="restartBusy" data-secret-restart
-          @click="restartSession">{{ restartBusy ? 'Restarting…' : restartArmed ? 'Really restart the session?' : 'Restart it now' }}</button>
+          @click="restartSession">{{ restartBusy ? 'Restarting…' : granted.paused ? 'Start it again' : restartArmed ? 'Really restart the session?' : 'Restart it now' }}</button>
       </template>
       <template v-else>as <code>${{ granted.name }}</code>.</template>
+      <p v-if="restartError" class="err" role="alert" data-secret-restart-error>{{ restartError }}</p>
     </div>
 
     <section class="card">
