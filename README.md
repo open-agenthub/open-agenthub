@@ -51,7 +51,7 @@ when it is enabled and allowed. An interactive session can receive the next task
 an autonomous session handles one task and ends. **Scheduled runs work without the
 integrated browser for now.**
 
-We use AgentHub to work on AgentHub itself, with Maik setting direction and reviewing
+We use AgentHub to work on AgentHub itself, with us setting direction and reviewing
 decisions. [Meet our AI leads and inspect selected outputs](https://open-agenthub.github.io/blog/meet-our-ai-leads/).
 The AGPL-3.0 Community core includes agent-to-agent coordination; optional human-team
 sharing and governance features use a paid commercial Enterprise licence.
