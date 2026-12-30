@@ -22,7 +22,7 @@ const props = defineProps({
   options: { type: Array, default: null }
 })
 const emit = defineEmits(['update:agent', 'update:authMode', 'update:openClawApiKeySource', 'update:credentialId',
-  'update:modelEndpointUrl', 'update:modelName'])
+  'update:modelEndpointUrl', 'update:modelName', 'account-chosen'])
 const showEndpoint = computed(() => props.authMode === 'CustomEndpoint')
 // The endpoint group carries its own model field; every other mode gets the picker on its own.
 const showModel = computed(() => !showEndpoint.value && supportsModelChoice(props.agent))
@@ -103,7 +103,7 @@ function chooseAgent(agent) {
     <div v-if="showAccounts" class="decision-group source-group" data-account-choice>
       <div class="decision-label">Account</div>
       <select data-account-select :value="credentialId" aria-label="Provider account"
-        @change="$emit('update:credentialId', $event.target.value)">
+        @change="$emit('account-chosen'); $emit('update:credentialId', $event.target.value)">
         <option v-for="account in providerAccounts" :key="account.id" :value="account.id" :data-account-option="account.id"
           :data-account-exhausted="isAccountExhausted(account) ? 'true' : null">
           {{ accountOptionLabel(account) }}{{ account.isDefault ? ' (default)' : '' }}{{ isAccountExhausted(account) ? ` (${accountLimitLabel(account)})` : '' }}

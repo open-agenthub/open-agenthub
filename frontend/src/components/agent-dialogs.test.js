@@ -645,8 +645,157 @@ describe('agent-aware session dialogs', () => {
     expect(autonomous.get('[data-readiness]').text()).toContain('OpenAI API key is stored')
   })
 
-  it('refuses an unattended session without a stored login before the request, and names a saved source that would work (#700)', async () => {
+  it('selects the API key when only a key is stored, says that it costs, and leaves the choice of the person alone', async () => {
+    mocks.api.getCredentialStatus.mockResolvedValue({ claudeSubscription: false, codexSubscription: false, openclawSubscription: false, anthropicApiKey: true })
+    const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
+    const chosen = () => wrapper.get('[data-auth-option][aria-pressed="true"]').attributes('data-auth-option')
+    const pick = async selector => { await wrapper.get(selector).trigger('click'); await flushPromises() }
+    await flushPromises()
+    expect(chosen()).toBe('ApiKey')
+    expect(wrapper.get('[data-summary="agent"]').text()).toBe('Claude, API key, charged per use')
+    // Untouched, the next agent decides again: no OpenAI key is stored.
+    await pick('[data-agent-option="Codex"]')
+    expect(chosen()).toBe('Subscription')
+    await pick('[data-agent-option="Claude"]')
+    expect(chosen()).toBe('ApiKey')
+    // An own endpoint that the next agent cannot use is no choice any more.
+    await pick('[data-auth-option="CustomEndpoint"]')
+    await pick('[data-agent-option="OpenClaw"]')
+    expect(chosen()).toBe('ApiKey')
+    await pick('[data-agent-option="Claude"]')
+    await pick('[data-auth-option="Subscription"]')
+    await pick('[data-agent-option="Codex"]')
+    await pick('[data-agent-option="Claude"]')
+    expect(chosen()).toBe('Subscription')
+    await wrapper.get('[data-submit]').trigger('click')
+    expect(mocks.api.createSession.mock.lastCall[0].authMode).toBe('Subscription')
+  })
+
+  const keyOnly = { claudeSubscription: false, anthropicApiKey: true }, both = { claudeSubscription: true, anthropicApiKey: true }
+  const two = { Claude: [{ id: 'one', label: 'One', isDefault: true }, { id: 'two', label: 'Two' }] }
+  const late = () => { let release; return [new Promise(resolve => { release = resolve }), value => release(value)] }
+  const resume = async () => { window.dispatchEvent(new Event('online')); await new Promise(r => setTimeout(r, 300)); await flushPromises() }
+  const sent = async wrapper => { await wrapper.get('[data-submit]').trigger('click'); return mocks.api.createSession.mock.lastCall[0] }
+
+  it('does not let a slow, older answer change the billing', async () => {
+    const [slow, release] = late()
+    mocks.api.getCredentialStatus.mockReturnValueOnce(slow).mockResolvedValue(both)
+    mocks.api.listProviderAccounts = vi.fn().mockResolvedValueOnce({ Claude: [] }).mockResolvedValue(two)
+    const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
+    await resume()
+    await wrapper.get('[data-account-select]').setValue('two')
+    release(keyOnly)
+    await flushPromises()
+    expect(wrapper.get('[data-summary="agent"]').text()).toContain('subscription')
+    expect(await sent(wrapper)).toMatchObject({ authMode: 'Subscription', credentialId: 'two' })
+    wrapper.unmount()
+  })
+  it('does not let it win over an untouched page either', async () => {
+    const [slow, release] = late()
+    mocks.api.getCredentialStatus.mockReturnValueOnce(slow).mockResolvedValue(both)
+    mocks.api.listProviderAccounts = vi.fn().mockResolvedValue({})
+    const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
+    await resume()
+    release(keyOnly)
+    await flushPromises()
+    expect((await sent(wrapper)).authMode).toBe('Subscription')
+    wrapper.unmount()
+  })
+
+  describe('while the project of the task is being created', () => {
+    const start = async allowed => {
+      const [slow, release] = late()
+      mocks.api.createProject = vi.fn().mockReturnValue(slow)
+      mocks.api.listProviderAccounts = vi.fn().mockResolvedValue({ Codex: [{ id: 'one', label: 'One' }] })
+      mocks.api.getCredentialStatus.mockResolvedValue({ claudeSubscription: false, anthropicApiKey: true, codexSubscription: true, openAiApiKey: true })
+      if (allowed) mocks.api.getAllowedAgents.mockReturnValue(allowed)
+      const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
+      await flushPromises()
+      await wrapper.get('select[aria-label="Project"]').setValue('__new__')
+      await wrapper.get('#new-project-name').setValue('Project')
+      expect(wrapper.get('[data-summary="agent"]').text()).toBe('Claude, API key, charged per use')
+      expect(wrapper.get('[data-new-fields]').element.inert).toBeFalsy()
+      await wrapper.get('[data-submit]').trigger('click')
+      expect(mocks.api.createProject).toHaveBeenCalledOnce()
+      return [wrapper, async () => { release({ id: 'project', name: 'Project' }); await flushPromises() }]
+    }
+
+    it('starts what stood next to the button, whatever is changed meanwhile', async () => {
+      const [wrapper, created] = await start()
+      expect(wrapper.get('[data-new-fields]').element.inert).toBe(true)
+      expect(wrapper.get('[data-new-fields]').element.contains(wrapper.get('[data-new-cancel]').element)).toBe(false)
+      await wrapper.get('[data-agent-option="Codex"]').trigger('click')
+      await wrapper.get('[data-new-task]').setValue('something else')
+      await created()
+      expect(mocks.api.createSession).toHaveBeenCalledOnce()
+      expect(mocks.api.createSession.mock.lastCall[0]).toMatchObject({ agent: 'Claude', authMode: 'ApiKey', projectId: 'project', prompt: null })
+      wrapper.unmount()
+    })
+
+    it('starts nothing when a late list does not allow that agent, and says so', async () => {
+      const [allowed, allow] = late()
+      const [wrapper, created] = await start(allowed)
+      allow({ agents: ['Codex'] })
+      await flushPromises()
+      expect(wrapper.get('[data-summary="agent"]').text()).toContain('Claude')
+      await created()
+      expect(mocks.api.createSession).not.toHaveBeenCalled()
+      expect(wrapper.get('[data-new-error]').text()).toBe('Claude is not available on this hub, so nothing was started. Codex is selected now. Check the agent and the billing, then start again.')
+      expect(wrapper.get('[data-summary="agent"]').text()).toContain('Codex, subscription')
+      expect(wrapper.get('[data-new-fields]').element.inert).toBe(false)
+      await wrapper.get('[data-submit]').trigger('click')
+      await flushPromises()
+      expect(mocks.api.createProject).toHaveBeenCalledOnce()
+      expect(mocks.api.createSession.mock.lastCall[0]).toMatchObject({ agent: 'Codex', authMode: 'Subscription', projectId: 'project' })
+      wrapper.unmount()
+    })
+
+    it('goes on when a late list allows that agent', async () => {
+      const [allowed, allow] = late()
+      const [wrapper, created] = await start(allowed)
+      allow({ agents: ['Codex', 'Claude'] })
+      await created()
+      expect(mocks.api.createSession.mock.lastCall[0]).toMatchObject({ agent: 'Claude', authMode: 'ApiKey' })
+      wrapper.unmount()
+    })
+  })
+
+  it('takes a chosen account as a choice of the billing', async () => {
+    mocks.api.getCredentialStatus.mockResolvedValueOnce(both).mockResolvedValue(keyOnly)
+    mocks.api.listProviderAccounts = vi.fn().mockResolvedValue(two)
+    const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
+    await flushPromises()
+    await wrapper.get('[data-account-select]').setValue('two')
+    // Even when the login is reported as gone: the person is told, not moved to the key.
+    mocks.api.listProviderAccounts.mockResolvedValue({ Claude: [], Codex: [] })
+    await resume()
+    expect(wrapper.get('[data-summary="agent"]').text()).toContain('subscription')
+    expect((await sent(wrapper)).authMode).toBe('Subscription')
+    wrapper.unmount()
+    delete mocks.api.listProviderAccounts
+  })
+
+  it('keeps the subscription while the hub does not say whether a login is stored', async () => {
     mocks.api.getCredentialStatus.mockResolvedValue({ anthropicApiKey: true })
+    const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
+    await flushPromises()
+    expect((await sent(wrapper)).authMode).toBe('Subscription')
+  })
+
+  it('says once why a routine cannot start, and starts with the only key there is', async () => {
+    mocks.api.getCredentialStatus.mockResolvedValue({})
+    const wrapper = mount(NewSessionDialog, { props: { projects: [], initialMode: 'Scheduled' }, ...mountOptions })
+    await flushPromises()
+    expect(wrapper.text().split('subscription login is stored')).toHaveLength(2)
+    expect(wrapper.get('[data-new-unattended-login]').text()).toContain('This routine cannot start with the billing chosen here.')
+    mocks.api.getCredentialStatus.mockResolvedValue({ claudeSubscription: false, codexSubscription: false, openclawSubscription: false, anthropicApiKey: true })
+    const keyed = mount(NewSessionDialog, { props: { projects: [], initialMode: 'Scheduled' }, ...mountOptions })
+    await flushPromises()
+    expect(keyed.find('[data-new-unattended-login]').exists()).toBe(false)
+  })
+
+  it('refuses an unattended session without a stored login before the request, and names a saved source that would work (#700)', async () => {
+    mocks.api.getCredentialStatus.mockResolvedValue({ claudeSubscription: false, codexSubscription: false, openclawSubscription: false, anthropicApiKey: true })
     const wrapper = mount(NewSessionDialog, { props: { projects: [], initialMode: 'Scheduled' }, ...mountOptions })
     await flushPromises()
     await wrapper.get('[data-auth-option="Subscription"]').trigger('click')

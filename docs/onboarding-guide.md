@@ -185,8 +185,12 @@ labelled lines.
 - **Readiness of the chosen source, not "any key".** An Autonomous or Scheduled session whose
   billing source has no stored login or key is refused in New session before the request (the
   backend would fail it at once: `AgentPodSpecFactory.MissingCredentialDiagnostic` reads only the
-  owner's own credentials), naming a saved source that would work. Switching billing stays the
-  person's choice. Interactive is never refused: the sign-in happens in the session.
+  owner's own credentials), naming a saved source that would work. Interactive is never refused: the sign-in happens in the session.
+- **Billing follows what is stored, until the person chooses.** New task selects the API key when a key for
+  the agent is stored and no login is. Starting on "Subscription" regardless sent people who had stored
+  their key into a sign-in they did not need. A stored login always wins, also at its limit, because a key
+  costs money for each use; the page says "charged per use" next to Start. A billing the person picked
+  stays, also when they change the agent. Duplicate keeps the billing of the original.
 - **One cadence everywhere.** "Make it regular" hands over the cadence its advice and task text name
   (browser: every Monday; assistant: weekdays), 8:00 local, with the same note as the templates.
 - **Reading order of the schedule note:** your own time first ("Runs on weekdays at 8:00 your time

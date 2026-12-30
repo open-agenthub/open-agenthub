@@ -47,7 +47,7 @@ defineExpose({ show: () => { open.value = true } })
 <style scoped>
 h4 { margin: 0 0 16px; }
 small { display: block; color: var(--muted-2); font-weight: 400; }
-button { text-align: left; width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; font: inherit; color: var(--text); }
+button { text-align: left; width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 20px; font: inherit; color: var(--text); }
 button:hover { background: var(--hover); }
 button:focus-visible { outline: 2px solid var(--accent); }
 .developer :deep(.chip .x) { min-width: 24px; min-height: 24px; }
