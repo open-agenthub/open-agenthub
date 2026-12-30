@@ -12,14 +12,21 @@ using Xunit;
 namespace AgentHub.Api.Tests;
 
 /// <summary>One connection holds all session locks of a process (#914). Two lock objects are two backends.</summary>
-public sealed class SharedSessionLockTests
+public sealed class SharedSessionLockTests : IAsyncLifetime
 {
     private static readonly SharedLockTimes Quick = new() { Statement = TimeSpan.FromSeconds(1), Check = TimeSpan.FromMilliseconds(200), Idle = TimeSpan.FromMilliseconds(600) };
     private static readonly SharedLockTimes Patient = Quick with { Statement = TimeSpan.FromMinutes(1), Turn = TimeSpan.FromMinutes(10) };
-    private static readonly string Database = Environment.GetEnvironmentVariable(PostgreSqlFactAttribute.ConnectionStringEnvironmentVariable) ?? "";
+    private static readonly string Server = Environment.GetEnvironmentVariable(PostgreSqlFactAttribute.ConnectionStringEnvironmentVariable) ?? "";
     private readonly string _application = "locks-" + Guid.NewGuid().ToString("n")[..12];
     private readonly string _prefix = Guid.NewGuid().ToString("n")[..12] + "-";
     private readonly Lines _log = new();
+    // A database of its own: locks taken back while a handover test keeps its gate closed count as lost, rightly.
+    private readonly string _name = "shared_locks_" + Guid.NewGuid().ToString("n")[..12];
+    private string Database => new NpgsqlConnectionStringBuilder(Server) { Database = _name, Pooling = false }.ConnectionString;
+
+    public Task InitializeAsync() => Server == "" ? Task.CompletedTask : ExecuteAsync(Server, $"CREATE DATABASE {_name}");
+    public Task DisposeAsync() => Server == "" ? Task.CompletedTask : ExecuteAsync(Server, $"DROP DATABASE IF EXISTS {_name} WITH (FORCE)");
+
 
     private IConfiguration Config(string application, int? port = null, string? database = null)
     {
@@ -33,7 +40,7 @@ public sealed class SharedSessionLockTests
     private PostgresSessionExpiryLock Other() => PostgresSessionExpiryLock.WithTimes(Config(_application + "-other"), Quick);
     private string Id(int i) => _prefix + i;
 
-    private static async Task<T> SqlAsync<T>(string sql)
+    private async Task<T> SqlAsync<T>(string sql)
     {
         await using var connection = new NpgsqlConnection(Database);
         await connection.OpenAsync();
@@ -352,7 +359,7 @@ public sealed class SharedSessionLockTests
 
         private async Task AcceptAsync()
         {
-            var target = new NpgsqlConnectionStringBuilder(Database);
+            var target = new NpgsqlConnectionStringBuilder(Server);
             try
             {
                 while (true)

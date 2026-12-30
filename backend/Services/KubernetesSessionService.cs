@@ -1471,7 +1471,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if ((rec.ProjectId is not null && await _projects.GetAsync(owner, rec.ProjectId, ct) is null)
             || (rec.ParentSessionId is not null && await _store.GetByIdAsync(rec.ParentSessionId, ct) is { } parent && parent.Owner != owner))
         {
-            await _store.DeleteAsync(id, CancellationToken.None);
+            await _store.DeleteAsync(rec, CancellationToken.None);
             throw new ArgumentException("The project or the parent session now belongs to another owner. The session was not created.");
         }
 
