@@ -80,6 +80,23 @@ Rejected: **restarting without a saved conversation.** The pod's entrypoint then
 later uploads that empty conversation over the old one. The pass checks for the archive and leaves
 the session paused if there is none.
 
+### Automatic runtime updates
+
+An automatic runtime update stops a session nobody asked to stop. If its new pod is not created, or the hub
+ends in between, nobody is there to click Resume. The update therefore enters the session here before it
+leaves `Running`, and removes the entry once the new pod is requested. If that does not happen, the session
+is started again with the same pauses and the same limit as after a lost pod, and the same end: `Paused`
+with the reason. The update pass itself does not wait, so other sessions are updated meanwhile.
+
+Rejected: **repeating the start within the update.** The pass takes one session after the other, so a busy
+cluster would hold up all others, and the attempts would end with the process.
+
+### Whoever acts on the session comes first
+
+A pause, a resume, a delete and an owner handover end the recovery of the session. All but the handover hold the
+session's lock, and the handover closes the gate in front of it, so a pass is either before or after them. A delete
+ends it at its beginning: one that fails halfway keeps the row, and the session must not start again.
+
 ### What it leaves alone
 
 - **Scheduled sessions.** Their runs are Jobs created by a CronJob (`concurrencyPolicy: Forbid`, no

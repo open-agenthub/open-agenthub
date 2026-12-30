@@ -99,7 +99,8 @@ public sealed class SessionInterruptionRecoveryService(
     public async Task<int> RunOnceAsync(CancellationToken ct)
     {
         var ids = await interruptions.ListCandidateIdsAsync(ct);
-        if (ids.Count == 0) return 0;
+        var starts = await interruptions.ListOldStartsAsync(ct: ct);
+        if (ids.Count == 0 && starts.Count == 0) return 0;
         var pods = await runtime.ListAgentPodsAsync(ct);
         var rows = await interruptions.GetManyAsync(ids, ct);
         var acted = 0;
@@ -120,8 +121,41 @@ public sealed class SessionInterruptionRecoveryService(
                 logger.LogWarning(exception, "Interruption recovery of session {SessionId} failed; retrying next pass", id);
             }
         }
+        foreach (var id in starts.Where(id => !pods.ContainsKey(id)))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (await FailAbandonedStartAsync(id, ct)) acted++;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "Checking the start of session {SessionId} failed; retrying next pass", id);
+            }
+        }
         return acted;
     }
+
+    /// <summary>
+    /// A start that ended without a word: the hub was restarted in the middle of it, or lost the session's lock
+    /// or the cluster. Such a session says "starting" for ever and offers no Resume. It is only marked; nothing
+    /// is started, because its owner was there and may not want it any more, and nothing is deleted.
+    /// </summary>
+    private async Task<bool> FailAbandonedStartAsync(string id, CancellationToken ct)
+    {
+        await using var held = await locks.TryAcquireAsync(id, ct);
+        if (held is null) return false;
+        // Again under the lock, and the pod from the API server itself: another replica may have started it since.
+        if ((await interruptions.ListOldStartsAsync(id, ct)).Count == 0 || await runtime.ReadAgentPodAsync(id, ct) is not null) return false;
+        await locks.EnsureKeptAsync(id, ct);
+        if (!await sessions.FailStartAsync(id, AbandonedStart, ct)) return false;
+        logger.LogInformation("Session {SessionId} was starting without a pod; marked as failed", id);
+        return true;
+    }
+
+    public const string AbandonedStart =
+        "The session did not start: it has no pod, for example because the hub was restarted at that moment. Resume it to try again.";
 
     private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
@@ -185,7 +219,7 @@ public sealed class SessionInterruptionRecoveryService(
         {
             // The hub itself refuses this start — a usage limit, an agent no longer allowed, no
             // saved conversation. Retrying cannot change that; the owner can.
-            await GiveUpAsync(record, next, $"The session stopped because the platform lost its pod, and it could not be restarted: {exception.Message}", ct);
+            await GiveUpAsync(record, next, $"The session stopped because of a problem in the cluster, and it could not be restarted: {exception.Message}", ct);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
         {

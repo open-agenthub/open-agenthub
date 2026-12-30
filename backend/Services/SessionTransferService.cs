@@ -191,12 +191,16 @@ public sealed class SessionTransferService(
         var phase = info.Phase;
         if (resume)
         {
-            try { phase = (await sessions.ResumeSessionAsync(owner, id, ct)).Phase; }
+            SessionInfo resumed;
+            try { resumed = await sessions.ResumeSessionAsync(owner, id, ct); }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException)
             {
                 throw new SessionTransferException("resume_failed",
                     $"The conversation is stored, but the session did not resume: {error.Message} Resume it in the hub.");
             }
+            if (SessionStatus.NotStarted(resumed) is { } reason)
+                throw new SessionTransferException("resume_failed", $"The conversation is stored, but the session did not resume: {reason} Resume it in the hub.");
+            phase = resumed.Phase;
         }
         return new HandBackResult { SessionId = id, ResumeId = resumeId, Resumed = resume, Phase = phase };
     }

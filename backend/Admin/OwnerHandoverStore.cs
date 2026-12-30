@@ -95,7 +95,7 @@ public sealed class OwnerHandoverStore
         "session_files", "session_executions", "session_usage", "usage_monthly", "session_messages",
         "secret_requests", "decision_requests", "permission_requests", "session_sidebar_order", "ephemeral_api_mcp",
         "session_transfer_tickets", "session_shares", "library_shares", "api_tokens",
-        "chat_session_bindings", "chat_messages", "chat_pins", "slack_threads", "usage_limits",
+        "chat_session_bindings", "chat_messages", "chat_pins", "slack_threads", "usage_limits", "session_interruptions",
     ];
 
     private readonly NpgsqlDataSource _db;
@@ -299,6 +299,11 @@ public sealed class OwnerHandoverStore
                 callback_token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')
             WHERE owner = @f
             """, inventory.Moves[Sessions], ct: ct);
+        // A session the hub was about to start again by itself: whether it runs is for its new owner to say.
+        await step.RunAsync("session_interruptions", """
+            WITH ended AS (DELETE FROM session_interruptions WHERE session_id = ANY(@ids) AND state = 'restarting' RETURNING session_id)
+            UPDATE sessions SET status = 'Paused' WHERE id IN (SELECT session_id FROM ended) AND status IN ('Pending', 'Running')
+            """, ct: ct);
         if (tables.Contains("secret_requests"))
         {
             await step.BeforeAsync("answers", ct);

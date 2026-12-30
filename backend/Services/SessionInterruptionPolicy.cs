@@ -142,7 +142,7 @@ public static class SessionInterruptionPolicy
         }
         if (row!.Attempts >= options.MaxAttempts)
             return new(RecoveryAction.GiveUp,
-                $"The session stopped because the platform lost its pod, and {row.Attempts} automatic restart{(row.Attempts == 1 ? "" : "s")} did not bring it back." +
+                $"The session stopped because of a problem in the cluster, and {row.Attempts} automatic restart{(row.Attempts == 1 ? "" : "s")} did not bring it back." +
                 (string.IsNullOrWhiteSpace(row.Reason) ? "" : $" Last error: {row.Reason}"));
         return row.NextAttemptAt is { } next && next > now ? new(RecoveryAction.Wait) : new(RecoveryAction.Restart);
     }

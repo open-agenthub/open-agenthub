@@ -49,7 +49,7 @@ export function interruptionText(session) {
   const interruption = session?.interruption
   if (!interruption) return ''
   if (interruption.state === 'restarting') {
-    return 'Restarting after an interruption: the platform lost this session\'s pod, and it is being started again from its saved state' +
+    return 'Restarting after an interruption: the session stopped because of a problem in the cluster, and it is being started again from its saved state' +
       (interruption.attempts > 1 ? ` (attempt ${interruption.attempts})` : '') + '.'
   }
   return interruption.reason || 'The platform lost this session\'s pod and it could not be restarted automatically.'

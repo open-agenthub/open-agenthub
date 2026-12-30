@@ -304,6 +304,12 @@ public sealed class SlackSocketModeService : BackgroundService
             return;
         }
 
+        if (SessionStatus.NotStarted(info) is { } reason)
+        {
+            await _slack.PostMessageAsync(channel, $":warning: {Escape(reason)} The session is kept; you can resume it in the web app.", null, ct);
+            return;
+        }
+
         // Open the session's thread right here (same header as the notifier's first
         // contact) so replies in it drive the session from the start.
         var header = $":robot_face: *Open AgentHub* · *{Escape(info.Title)}* (`{info.Mode}`)\n" +

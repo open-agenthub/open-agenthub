@@ -30,6 +30,12 @@ public interface ISessionInterruptionStore
     /// whose pod is not healthy, instead of every running session on every pass.
     /// </summary>
     Task<IReadOnlyList<string>> ListCandidateIdsAsync(CancellationToken ct = default);
+    /// <summary>
+    /// Sessions that have been "starting" for a while with no request for their pod on its way. Most of them
+    /// have a pod that pulls its image; the caller looks. With <paramref name="only"/>, that session if it is one.
+    /// </summary>
+    Task<IReadOnlyList<string>> ListOldStartsAsync(string? only = null, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<string>>([]);
 }
 
 public sealed class PostgresSessionInterruptionStore(IConfiguration configuration) : ISessionInterruptionStore
@@ -52,6 +58,7 @@ public sealed class PostgresSessionInterruptionStore(IConfiguration configuratio
                 reason          TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_sessions_running ON sessions(status) WHERE status = 'Running';
+            CREATE INDEX IF NOT EXISTS idx_sessions_pending ON sessions(status) WHERE status = 'Pending';
             """, ct);
         await StoredFailureReasons.RewriteInterruptionsAsync(_db, ct);
     }
@@ -105,6 +112,22 @@ public sealed class PostgresSessionInterruptionStore(IConfiguration configuratio
         await using var command = _db.CreateCommand("DELETE FROM session_interruptions WHERE session_id = @id");
         command.Parameters.AddWithValue("id", sessionId);
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<string>> ListOldStartsAsync(string? only = null, CancellationToken ct = default)
+    {
+        // Setting up a start, before its request is noted, takes far less than these five minutes.
+        await using var command = _db.CreateCommand($"""
+            SELECT id FROM sessions s WHERE status = 'Pending' AND mode <> 'Scheduled' AND NOT provider_switch_pending
+              AND updated_at < now() - interval '5 minutes' AND NOT coalesce({PostgresSessionStartMarker.Unsettled}, false)
+              AND (@only::text IS NULL OR id = @only)
+              AND NOT EXISTS (SELECT 1 FROM session_interruptions i WHERE i.session_id = s.id AND i.state = 'restarting')
+            """);
+        command.Parameters.AddWithValue("only", (object?)only ?? DBNull.Value);
+        var ids = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) ids.Add(reader.GetString(0));
+        return ids;
     }
 
     public async Task<IReadOnlyList<string>> ListCandidateIdsAsync(CancellationToken ct = default)

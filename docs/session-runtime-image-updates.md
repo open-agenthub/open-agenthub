@@ -26,8 +26,9 @@ Adding terminal support requires reliable start/stop hooks, including inbox deli
 The runtime uploads a fresh archive through its existing persistence path and refuses admission
 if that upload fails. Manual pause/resume/delete, edits, expiry, and image updates share a database
 advisory lock so another replica cannot replace the pod or change its agent during admission.
-Check provider availability and usage limits before draining; a later resume failure leaves the
-session paused for an ordinary manual resume rather than starting a fresh conversation.
+Check provider availability and usage limits before draining; if the new pod cannot be
+started later, the interruption recovery tries again a few times and then leaves the session paused
+([Sessions after a platform outage](session-interruption-recovery.md)). It never starts a fresh conversation.
 
 After admission, recheck pending questions and use the existing pause followed by resume.
 Wait for the old pod to disappear before resume so its final state upload cannot race the new

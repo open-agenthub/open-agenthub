@@ -65,6 +65,31 @@ public class ChatFollowUpTests
         await followUps.StopAsync(default);
     }
 
+    [Fact]
+    public async Task ARestartTheClusterDidNotCarryOut_IsNotCalledARestart()
+    {
+        var record = new SessionRecord { Id = "s", Owner = "alice", CallbackToken = "t", Mode = SessionMode.Autonomous, Status = "Succeeded" };
+        var followUps = new ChatFollowUps(
+            RuntimeProofProxy.Make<ISessionService>((method, _) => method.Name == "ConvertHeldSessionAsync"
+                ? Task.FromResult(new SessionInfo { Id = "s", Owner = "alice", Title = "Task", Mode = SessionMode.Interactive, Phase = "Failed", FailureReason = "The session was not started: proof." }) : null),
+            RuntimeProofProxy.Make<ISessionStore>((method, _) => method.Name switch
+            {
+                "GetAsync" => Task.FromResult<SessionRecord?>(record),
+                "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>([record]),
+                _ => null
+            }),
+            RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(new MemoryStream())),
+            null!, null!, new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
+        var said = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await followUps.StartAsync(default);
+        await followUps.EnqueueAsync(new() { Id = "s", Owner = "alice", Title = "Task", Mode = SessionMode.Autonomous, Phase = "Succeeded" }, "telegram",
+            "Continue", _ => Task.FromResult(true), (text, _) => { said.TrySetResult(text); return Task.CompletedTask; }, default);
+
+        // The first thing the chat hears.
+        Assert.StartsWith("Your message was not delivered. The session was not started: proof.", await said.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        await followUps.StopAsync(default);
+    }
+
     // A reply restarts the session through a way of its own. What holds for Resume has to hold there too.
     [PostgreSqlFact]
     public async Task ARestartFromAChat_KeepsTheChildsMcpLimit_AndMarksTheStart()

@@ -51,6 +51,12 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public (TaskCompletionSource Arrived, TaskCompletionSource Release)? HoldCreate;
     /// <summary>What a pod create is answered with instead of admitting it.</summary>
     public int? CreateStatus;
+    /// <summary>The connection breaks off after the pod was admitted.</summary>
+    public bool LoseCreateAnswer;
+    /// <summary>The pod admitted without an answer.</summary>
+    public V1Pod? Unanswered;
+    /// <summary>Reading a pod is answered with this instead.</summary>
+    public int? ReadStatus;
     /// <summary>Runs once before the next secret is deleted: a write that got in first.</summary>
     public Action? BeforeSecretDelete;
     /// <summary>The session's row was deleted.</summary>
@@ -189,10 +195,12 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             if (HoldCreate is { } hold) { HoldCreate = null; hold.Arrived.SetResult(); await hold.Release.Task; }
             if (CreateStatus is { } status) return Results.Json(new V1Status { Code = status }, statusCode: status);
             Started.Enqueue("pod");
+            if (LoseCreateAnswer) { Unanswered = KubernetesJson.Deserialize<V1Pod>(body); request.HttpContext.Abort(); }
             if (StartedPodIp is not null) LivePod = true;
             return Results.Text(body, "application/json", statusCode: EchoRefusedWrites ? 422 : 201);
         });
-        app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => LivePod && name == "session-sid" ? Results.Json(SessionPod()) : Results.NotFound());
+        app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", (string name) => ReadStatus is { } status ? Results.Json(new V1Status { Code = status }, statusCode: status)
+            : Unanswered?.Metadata.Name == name ? Results.Json(Unanswered) : LivePod && name == "session-sid" ? Results.Json(SessionPod()) : Results.NotFound());
         app.MapPost("/apis/batch/v1/namespaces/{ns}/cronjobs", async (HttpRequest request) =>
         {
             using var reader = new StreamReader(request.Body);
@@ -300,7 +308,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
 
     internal KubernetesSessionService CreateService(PostgresSharingDatabase? database = null,
         ISessionSecretCopyLock? copyLock = null, ILogger<KubernetesSessionService>? log = null, ISessionExpiryLock? lifecycle = null,
-        AgentHub.Api.Ee.Sharing.ISessionMcpPolicyReader? policies = null, IProjectStore? projectStore = null, ISessionStartMarker? startMarker = null)
+        AgentHub.Api.Ee.Sharing.ISessionMcpPolicyReader? policies = null, IProjectStore? projectStore = null, ISessionStartMarker? startMarker = null,
+        ISessionInterruptionStore? interruptions = null)
     {
         var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch
         {
@@ -337,7 +346,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         return new(config, database?.Sessions ?? store, projectStore ?? projects, RuntimeProofProxy.Make<IArtifactStore>((method, _) => method.Name == "get_IsConfigured" ? false : null), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
             new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []),
             new AllowAllAgentsProvider(), new LibraryAccessService(McpServers, new InMemorySkillStore(), McpShares, new FakeEnterpriseLicense(true)), McpServers, EphemeralMcps, McpTokens,
-            log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, startMarker: startMarker, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster);
+            log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, startMarker: startMarker, interruptions: interruptions, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster);
     }
 
     private Task Store(SessionRecord record)

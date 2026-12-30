@@ -1482,6 +1482,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await RegisterEphemeralSourcesAsync(owner, id, preparedEphemeral, ct);
             await SpawnAsync(owner, rec, req, resume: false, ct);
         }
+        // The session stays and can be resumed, so it keeps its sources.
+        catch (Exception e) when (rec.Mode != SessionMode.Scheduled && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
         catch
         {
             await _ephemeralApiMcps.DeleteBySessionAsync(id, ct);
@@ -1956,7 +1958,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
         async Task<SessionInfo> Complete()
         {
-            return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, pod.Metadata.Uid, ct)
+            return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, pod.Metadata.Uid, automatic, ct)
                 : await PauseSessionCoreAsync(owner, id, ct, pod.Metadata.Uid);
         }
         if (accepted is not null)
@@ -2181,11 +2183,46 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await Task.Delay(250, deadline.Token);
     }
 
-    private async Task<SessionInfo> PauseAndResumeRuntimeCoreAsync(string owner, string id, string uid, CancellationToken ct)
+    /// <param name="automatic">Nobody asked for this restart, so nobody is there to repeat it. The interruption
+    /// recovery is told before the session leaves "running", and brings it back whatever becomes of this process.</param>
+    private async Task<SessionInfo> PauseAndResumeRuntimeCoreAsync(string owner, string id, string uid, bool automatic, CancellationToken ct)
     {
+        var recovery = automatic ? _interruptions : null;
         var before = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
         await RequireExecutionRepositoryCheckpointAsync(before, ct);
-        await PauseSessionCoreAsync(owner, id, ct, uid);
+        var started = DateTime.UtcNow;
+        var attempt = new SessionInterruption(id, SessionInterruption.Restarting, 0, started, null, null, null);
+        await PauseSessionCoreAsync(owner, id, ct, uid, recovery is null ? null : attempt);
+        if (recovery is null)
+        {
+            try { return await ResumeSavedAsync(owner, id, false, ct); }
+            catch (Exception e) when (ClusterFailed(e) && e is not OperationCanceledException)
+            { throw new InvalidOperationException("The session was stopped and its conversation is saved, but it was not started again: " + ClusterReason(e), e); }
+        }
+        try
+        {
+            // Counted before it is made, as in the recovery: it can end with this process.
+            attempt = attempt with { Attempts = 1, LastAttemptAt = started, NextAttemptAt = started + SessionInterruptionPolicy.Delay(1, new()) };
+            await recovery.UpsertAsync(attempt, ct);
+            var info = await ResumeSavedAsync(owner, id, true, ct);
+            await recovery.DeleteAsync(id, ct);
+            return info;
+        }
+        catch (Exception e) when (ClusterFailed(e))
+        {
+            _log.LogWarning("Session {Id} was not started after its runtime update; the interruption recovery tries again ({Failure})",
+                AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), FailureKind(e));
+            attempt = attempt with { Reason = "The session was not started: " + ClusterReason(e), NextAttemptAt = DateTime.UtcNow + SessionInterruptionPolicy.Delay(1, new()) };
+            // The operation's own time may be what ran out.
+            using var limit = new CancellationTokenSource(SettleLimit);
+            await recovery.UpsertAsync(attempt, limit.Token);
+            var record = await _store.GetAsync(owner, id, limit.Token) ?? throw new KeyNotFoundException();
+            return await ToInfoAsync(record, phase: record.Status, podIp: null, ct: limit.Token) with { Interruption = InterruptionInfo(attempt, record.Status) };
+        }
+    }
+
+    private async Task<SessionInfo> ResumeSavedAsync(string owner, string id, bool recovery, CancellationToken ct)
+    {
         // The old runtime uploads on termination; starting sooner can restore stale state.
         await WaitForPodGoneCoreAsync(id, ct);
         var record = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
@@ -2193,7 +2230,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // owner name never matches one, so the update stopped here with the session paused.
         if (await _artifacts.HeadAsync(AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), record), ct) is null)
             throw new InvalidOperationException("No saved conversation archive is available. The session remains paused.");
-        return await ResumeSessionCoreAsync(owner, id, ct);
+        return await ResumeSessionCoreAsync(owner, id, ct, recovery);
     }
 
     public async Task<SessionInfo> ResumeSessionAsync(string owner, string id, CancellationToken ct = default)
@@ -2257,7 +2294,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
 
         var req = RequestFromRecord(rec);
-        await SpawnAsync(owner, rec, req, resume: true, ct);
+        try { await SpawnAsync(owner, rec, req, resume: true, ct); }
+        // The recovery counts the attempt and tries again.
+        catch (Exception e) when (!recovery && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
         _log.LogInformation("Resuming session {Id} (claudeSessionId={Csid})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), rec.AgentSessionId);
         return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: ct);
     }
@@ -2356,7 +2395,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     /// <param name="savedPod">Uid of the pod whose conversation was saved. The save can take minutes; a newer
     /// pod of the same name carries work nobody saved, and stays.</param>
-    private async Task<SessionInfo> PauseSessionCoreAsync(string owner, string id, CancellationToken ct, string? savedPod = null)
+    /// <param name="comesBack">Set when the session is only stopped to be started again by itself.</param>
+    private async Task<SessionInfo> PauseSessionCoreAsync(string owner, string id, CancellationToken ct, string? savedPod = null,
+        SessionInterruption? comesBack = null)
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
@@ -2400,16 +2441,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await _fileCleanup.ExpirePodFilesAsync(id, ct);
         }
 
-        rec.Status = SessionStatus.Paused;
+        // First the interruption, then the status: a process that ends in between leaves "running" without a pod,
+        // which the recovery takes up as well. "Paused" would mean that its owner stopped it.
+        if (comesBack is not null) await _interruptions!.UpsertAsync(comesBack, ct);
+        rec.Status = comesBack is null ? SessionStatus.Paused : SessionStatus.Pending;
         rec.QuestionPending = false;
         await StoreChangeAsync(rec, ct, nameof(SessionRecord.Status), nameof(SessionRecord.QuestionPending));
         // A pause during a recovery ends it: the owner asked for the session to be stopped.
-        if (_interruptions is not null) await _interruptions.DeleteAsync(id, ct);
+        if (_interruptions is not null && comesBack is null) await _interruptions.DeleteAsync(id, ct);
         rec.QuestionOpen = false;
         rec.TerminalApprovalPending = false;
         await _store.SetQuestionDialogAsync(id, false, null, ct);
         _log.LogInformation("Paused session {Id} (pod removed, state uploaded to S3)", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id));
-        return await ToInfoAsync(rec, phase: SessionStatus.Paused, podIp: null, ct: ct);
+        return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: ct);
     }
 
     /// <summary>
@@ -3096,9 +3140,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 }
                 if (envVersion is not null)
                     (meta.Annotations ??= new Dictionary<string, string>())[SecretEnvVersionAnnotation] = envVersion;
+                var start = Guid.NewGuid().ToString("n");
+                (meta.Annotations ??= new Dictionary<string, string>())[StartAnnotation] = start;
                 await CreateMarkedAsync(owner, rec.Id, token => _k8s.CoreV1.CreateNamespacedPodAsync(new V1Pod { Metadata = meta, Spec = podSpec },
                         _opts.Namespace, cancellationToken: token),
-                    created => _k8s.CoreV1.DeleteNamespacedPodAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid)), ct);
+                    created => _k8s.CoreV1.DeleteNamespacedPodAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid)), ct,
+                    async token => await TryReadPodAsync(meta.Name, token) is { } there && there.Metadata.Annotations?.TryGetValue(StartAnnotation, out var by) == true && by == start
+                        ? there : null);
             }
             catch (k8s.Autorest.HttpOperationException ex) when ((int)ex.Response.StatusCode is 400 or 403 or 422)
             {
@@ -3127,7 +3175,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// An owner handover waits for the outcome, whatever becomes of this process or its lock.
     /// </summary>
     /// <param name="remove">Deletes exactly the object that was created.</param>
-    private async Task CreateMarkedAsync<T>(string owner, string sessionId, Func<CancellationToken, Task<T>> create, Func<T, Task> remove, CancellationToken ct)
+    /// <param name="find">Looks for what this very request created, after its answer was lost.</param>
+    private async Task CreateMarkedAsync<T>(string owner, string sessionId, Func<CancellationToken, Task<T>> create, Func<T, Task> remove, CancellationToken ct,
+        Func<CancellationToken, Task<T?>>? find = null) where T : class
     {
         if (_startMarker is null) { await create(ct); return; }
         var marked = System.Diagnostics.Stopwatch.StartNew();
@@ -3154,6 +3204,16 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 await ClearStartMarkerAsync(sessionId, marker);
                 throw;
             }
+            catch (Exception e) when (find is not null && ClusterFailed(e))
+            {
+                using var look = new CancellationTokenSource(SettleLimit);
+                T? there = null;
+                try { there = await find(look.Token); }
+                catch (Exception again) when (ClusterFailed(again))
+                { _log.LogDebug("Could not look for the pod of a session whose start was not answered ({Failure})", FailureKind(again)); }
+                if (there is null) throw;
+                created = there;
+            }
         }
         // Not expected while the marker holds. The object carries the previous owner's logins.
         if (await _store.GetByIdAsync(sessionId, CancellationToken.None) is { } current && current.Owner != owner)
@@ -3163,6 +3223,51 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new InvalidOperationException("This session now belongs to another owner.");
         }
         await ClearStartMarkerAsync(sessionId, marker);
+    }
+
+    /// <summary>On every session pod: the attempt that asked for it. Its name is the same for all of them.</summary>
+    private const string StartAnnotation = "agenthub.dev/start";
+
+    /// <summary>For finding out what became of a start. The caller may have gone, or its time be up.</summary>
+    private static readonly TimeSpan SettleLimit = TimeSpan.FromSeconds(20);
+
+    /// <summary>The cluster refused, broke off or did not answer in time, or the caller stopped waiting for it.</summary>
+    private static bool ClusterFailed(Exception e) => e is k8s.Autorest.HttpOperationException or HttpRequestException or IOException or OperationCanceledException;
+
+    private static string ClusterReason(Exception e) => e is k8s.Autorest.HttpOperationException refusal
+        ? KubernetesRefusal.Describe(refusal) : "the cluster did not answer. Try again later.";
+
+    /// <summary>
+    /// After a start the cluster did not carry out (docs/session-startup-failures.md). Left as it is, the row says
+    /// "starting" for ever, and offers no Resume. Only a session that surely has no pod is failed; the others are
+    /// left to the check for starts nobody finished (<see cref="SessionInterruptionRecoveryService"/>).
+    /// </summary>
+    private async Task SettleFailedStartAsync(SessionRecord rec, Exception error)
+    {
+        _log.LogWarning("The cluster did not start session {Id} ({Failure})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(rec.Id), FailureKind(error));
+        using var limit = new CancellationTokenSource(SettleLimit);
+        string open;
+        try
+        {
+            if (await TryReadPodAsync($"session-{rec.Id}", limit.Token) is null)
+            {
+                // Without the lock, "starting" can be another replica's start by now.
+                await EnsureLockKeptAsync(rec.Id, limit.Token);
+                var reason = "The session was not started: " + ClusterReason(error);
+                if (await _store.FailStartAsync(rec.Id, reason, limit.Token))
+                {
+                    rec.Status = SessionStatus.Failed;
+                    rec.FailureReason = reason;
+                }
+                return;
+            }
+            open = "An earlier pod of this session still exists.";
+        }
+        catch (Exception e) when (ClusterFailed(e)) { open = "The cluster does not answer, so it is not known whether the session was started."; }
+        rec.FailureReason = open + " This is checked again in a few minutes.";
+        using var write = new CancellationTokenSource(SettleLimit);
+        await EnsureLockKeptAsync(rec.Id, write.Token);
+        await _store.SetFailureReasonAsync(rec.Id, rec.FailureReason, false, write.Token);
     }
 
     private async Task ClearStartMarkerAsync(string sessionId, SessionStart marker)
@@ -3301,7 +3406,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var phase = EffectivePhase(rec, pod);
         var info = await ToInfoAsync(rec, phase, pod?.Status?.PodIP,
             await _browsers.GetSummaryAsync(id, ct), ct);
-        if (_interruptions is not null)
+        // An update that is under way is shown as one.
+        if (_interruptions is not null && !info.MaintenanceInProgress)
             info = info with { Interruption = InterruptionInfo(await _interruptions.GetAsync(id, ct), phase) };
         var moveUnfinished = false;
         var secretsOutdated = false;
@@ -3623,6 +3729,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await _fileCleanup.DeleteSessionAsync(id, liveSession, ct);
         }
         await EnsureLockKeptAsync(id, ct);
+        // A delete can stop halfway and keep the row; the recovery must not start that session again.
+        if (_interruptions is not null) await _interruptions.DeleteAsync(id, ct);
         await _browsers.StopAsync(id, ct);
         await EnsureLockKeptAsync(id, ct);
         await _browsers.DeleteStateAsync(rec, ct);
