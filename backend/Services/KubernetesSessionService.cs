@@ -2193,6 +2193,18 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
         if (_runtimeUpdateLock is not null && held is null) throw new InvalidOperationException("Session maintenance is already in progress.");
+        return await ConvertSessionCoreAsync(owner, id, req, ct);
+    }
+
+    public Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, IAsyncDisposable held,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+        return ConvertSessionCoreAsync(owner, id, req, ct);
+    }
+
+    private async Task<SessionInfo> ConvertSessionCoreAsync(string owner, string id, ConvertSessionRequest req, CancellationToken ct)
+    {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
         RefusePendingReplacement(rec);
