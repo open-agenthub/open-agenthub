@@ -74,6 +74,14 @@ describe('getting-started guide in the app', () => {
     wrapper.unmount()
   })
 
+  it('stays closed when the sessions could not be loaded', async () => {
+    mocks.api.listSessions.mockRejectedValue(new Error('down'))
+    const wrapper = await app()
+    expect(wrapper.find('[data-guide-stub]').exists()).toBe(false)
+    expect(mocks.api.saveOnboarding).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('does not take over a direct link to a settings page', async () => {
     const wrapper = await app('/settings/credentials')
     expect(wrapper.find('[data-guide-stub]').exists()).toBe(false)
@@ -152,17 +160,20 @@ describe('getting-started guide in the app', () => {
     const demo = { id: 'd1', title: 'Demo · Assistant', phase: 'Running', mode: 'Interactive' }
     const other = { id: 'o1', title: 'Other', phase: 'Running', mode: 'Interactive', accessRole: 'Viewer' }
     mocks.api.listSessions.mockResolvedValue([demo, other])
+    const later = vi.spyOn(globalThis, 'setTimeout')
     const wrapper = await app('/getting-started')
+    // The list's own timer, run now instead of in five seconds.
+    const poll = async () => { await later.mock.calls.filter(([, ms]) => ms === 5000).at(-1)[0](); await flushPromises() }
     await wrapper.get('[data-stub-demo]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-terminal-stub]').text()).toBe('d1')
     expect(wrapper.find('[data-guide-return]').exists()).toBe(true)
     // The question arrives in Needs you, then is answered.
     mocks.api.needsYou.mockResolvedValue({ decisions: [{ id: 'q', sessionId: 'd1', question: 'Which?' }], approvals: [] })
-    setInterval.mock.calls[0][0](); await flushPromises()
+    await poll()
     expect(wrapper.get('[data-guide-return]').text()).toContain('Answer it in your Inbox')
     mocks.api.needsYou.mockResolvedValue({ decisions: [], approvals: [] })
-    setInterval.mock.calls[0][0](); await flushPromises()
+    await poll()
     expect(wrapper.get('[data-guide-return]').text()).toContain('your agent asked, you decided')
     expect(mocks.api.saveOnboarding.mock.calls.at(-1)[0].done).toContain('assistant:answered')
     await wrapper.get('[data-guide-return-continue]').trigger('click')

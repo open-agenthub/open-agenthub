@@ -1,4 +1,5 @@
 import { auth, getIdToken, getToken, login } from './auth.js'
+import { failureText, SIGN_IN_EXPIRED, UNREACHABLE } from './lib/errors.js'
 export { initAuth, auth, config } from './auth.js'
 
 // Bearer header from the current access token (empty in "auth disabled" mode), plus the ID
@@ -14,34 +15,40 @@ async function authHeaders() {
 // prompt in API-key mode (the stored key was rotated).
 function handle401() {
   if (auth.enabled) login()
-  throw new Error('401 Sign-in required')
+  throw Object.assign(new Error(SIGN_IN_EXPIRED), { status: 401 })
 }
 
-// Builds the Error for a failed response. `.status` lets callers map specific failures (e.g.
-// 503) to inline messages; the message keeps the raw body because the chat relays and the
-// generic `.err` paragraphs still print it. A 402 additionally carries `.code`: every enterprise
-// endpoint answers it with `{error: "An active enterprise license is required."}`, and the
-// sharing service also sends `code: "license_required"` — the gate must not depend on which
-// of the two a given controller produces, so the code is normalised here, once.
+// fetch() fails without an answer as "Failed to fetch". The type stays: callers tell by the missing
+// `.status` that the hub never answered.
+async function send(url, init) {
+  try { return await fetch(url, init) }
+  catch (e) { if (e?.name === 'TypeError') e.message = UNREACHABLE; throw e }
+}
+
+// Builds the Error for a failed response. The message is a sentence, because about thirty places print
+// it as it is; whoever has to tell failures apart reads the fields, never the text: `.status`, `.body`
+// (the parsed answer), and for the statuses below `.code` and what a refused save sends.
+// A 402 additionally carries `.code`: every enterprise endpoint answers it with
+// `{error: "An active enterprise license is required."}`, and the sharing service also sends
+// `code: "license_required"` — the gate must not depend on which of the two a given controller
+// produces, so the code is normalised here, once.
 async function responseError(res) {
   const text = await res.text()
-  const err = new Error(`${res.status} ${text}`)
+  const err = new Error(failureText(res.status, text))
   err.status = res.status
+  try { const body = JSON.parse(text); if (body && typeof body === 'object') err.body = body } catch { /* not JSON */ }
   // 503 too: a secret delete whose session copies are not all cleared answers
   // `secret_copies_pending` (#303), and the settings page keys its retry on that code.
-  if (res.status === 409 || res.status === 503) {
-    try { const body = JSON.parse(text); err.body = body; err.code = body.code; err.version = body.version; err.saved = body.saved; err.legacy = body.legacy; err.reason = body.reason; err.message = body.error || err.message } catch {}
+  if ((res.status === 409 || res.status === 503) && err.body) {
+    const { code, version, saved, legacy, reason } = err.body
+    Object.assign(err, { code, version, saved, legacy, reason })
   }
-  if (res.status === 402) err.code = codeFromBody(text) || 'license_required'
+  if (res.status === 402) err.code = err.body?.code || 'license_required'
   return err
 }
 
-function codeFromBody(text) {
-  try { return JSON.parse(text)?.code || null } catch { return null }
-}
-
 async function req(method, path, body) {
-  const res = await fetch(`/api${path}`, {
+  const res = await send(`/api${path}`, {
     method,
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
     body: body ? JSON.stringify(body) : undefined
@@ -55,7 +62,7 @@ async function req(method, path, body) {
 // e.g. 202 "verification sent" from 204 "saved") and throws an Error carrying
 // `.status` so failures (400/409/429/503) can be mapped to inline messages.
 async function reqStatus(method, path, body) {
-  const res = await fetch(`/api${path}`, {
+  const res = await send(`/api${path}`, {
     method,
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
     body: body ? JSON.stringify(body) : undefined
@@ -67,7 +74,7 @@ async function reqStatus(method, path, body) {
 // A switch is refused with a code and, when the agent sent one, its own line (#478); both are
 // shown in the picker, so they are kept apart instead of folded into the message.
 async function switchSessionModel(id, model) {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/model`, {
+  const res = await send(`/api/sessions/${encodeURIComponent(id)}/model`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
     body: JSON.stringify({ model })
@@ -90,41 +97,29 @@ async function uploadSessionFile(upload, body, options = {}) {
   if (upload.kind === 'proxy') Object.assign(headers, await authHeaders())
   const init = { method: 'PUT', headers, body }
   if (options.signal) init.signal = options.signal
-  const res = await fetch(upload.url, init)
+  const res = await send(upload.url, init)
   if (res.status === 401 && upload.kind === 'proxy') handle401()
-  if (!res.ok) {
-    const err = new Error(`${res.status} ${await res.text()}`)
-    err.status = res.status
-    throw err
-  }
+  if (!res.ok) throw await responseError(res)
   return null
 }
 
 async function fileContent(path, authenticated) {
-  const res = await fetch(`/api${path}`, {
+  const res = await send(`/api${path}`, {
     method: 'GET',
     headers: authenticated ? await authHeaders() : {}
   })
   if (res.status === 401 && authenticated) handle401()
-  if (!res.ok) {
-    const error = new Error(`${res.status} ${await res.text()}`)
-    error.status = res.status
-    throw error
-  }
+  if (!res.ok) throw await responseError(res)
   return res.blob()
 }
 
 async function sharedReq(path, method = 'GET', body) {
-  const res = await fetch(`/api${path}`, {
+  const res = await send(`/api${path}`, {
     method,
     headers: body ? { 'Content-Type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined
   })
-  if (!res.ok) {
-    const err = new Error(`${res.status} ${await res.text()}`)
-    err.status = res.status
-    throw err
-  }
+  if (!res.ok) throw await responseError(res)
   return res.status === 204 ? null : res.json()
 }
 
@@ -132,7 +127,7 @@ async function sharedReq(path, method = 'GET', body) {
 export const api = {
   async transcribe(audio, signal) {
     const language = navigator.language.split('-')[0].toLowerCase()
-    const res = await fetch(`/api/dictation?language=${encodeURIComponent(language)}`, {
+    const res = await send(`/api/dictation?language=${encodeURIComponent(language)}`, {
       method: 'POST', headers: await authHeaders(), body: audio, signal, redirect: 'error'
     })
     if (!res.ok) throw new Error('Transcription failed')
@@ -385,7 +380,7 @@ export const api = {
   gitDisconnect: (providerId) => req('DELETE', `/git/connections/${providerId}`),
   gitProjects: (provider, q) => req('GET', `/git/projects?provider=${encodeURIComponent(provider)}&q=${encodeURIComponent(q || '')}`),
   async getTranscript(id) {
-    const res = await fetch(`/api/sessions/${id}/transcript`, { headers: await authHeaders() })
+    const res = await send(`/api/sessions/${id}/transcript`, { headers: await authHeaders() })
     if (res.status === 401) handle401()
     return res.ok ? res.text() : ''
   },
@@ -434,17 +429,13 @@ export const sessionEventsUrl = (id) => wsUrl(id, 'events')
 export const sharedSessionEventsUrl = (token) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/shared/${encodeURIComponent(token)}/events`
 export const sharedBrowserUrl = (token) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/shared/${encodeURIComponent(token)}/browser`
 export async function getSharedSession(token) {
-  const res = await fetch(`/api/shared/${encodeURIComponent(token)}/session`)
-  if (!res.ok) {
-    const error = new Error(`${res.status} ${await res.text()}`)
-    error.status = res.status
-    throw error
-  }
+  const res = await send(`/api/shared/${encodeURIComponent(token)}/session`)
+  if (!res.ok) throw await responseError(res)
   return res.json()
 }
 export async function getSharedTranscript(token) {
-  const res = await fetch(`/api/shared/${encodeURIComponent(token)}/transcript`)
-  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`)
+  const res = await send(`/api/shared/${encodeURIComponent(token)}/transcript`)
+  if (!res.ok) throw await responseError(res)
   return res.text()
 }
 

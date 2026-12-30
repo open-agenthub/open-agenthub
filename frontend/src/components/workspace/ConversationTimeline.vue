@@ -19,7 +19,7 @@ import ConversationImage from './ConversationImage.vue'
 // starting: the session is live but its agent has written nothing yet — the pod is pending or the
 // agent is still coming up. An empty conversation is then expected, not a failure, so this wins over
 // a load error (#241); polling keeps going and the first entry replaces it.
-const props = defineProps({ sessionId: String, sharedToken: String, items: { type: Array, default: () => [] }, loading: Boolean, error: String, starting: String, canQuote: Boolean, source: String, inviting: Boolean,
+const props = defineProps({ sessionId: String, sharedToken: String, items: { type: Array, default: () => [] }, loading: Boolean, error: String, starting: String, emptyText: { type: String, default: 'No saved conversation.' }, canQuote: Boolean, source: String, inviting: Boolean,
   hasEarlier: Boolean, startIndex: { type: Number, default: 0 }, pending: { type: Array, default: () => [] },
   // Approvals decided in this view (#579), { key, text, at }: one line each after the conversation,
   // where the full prompt with its buttons stood until it was answered.
@@ -238,7 +238,7 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
         </div>
         <p v-else-if="loading && !items.length" class="empty" role="status">Loading conversation…</p>
         <div v-else-if="error" class="empty" role="alert">{{ error }} <button type="button" @click="$emit('retry')">Retry</button></div>
-        <p v-else-if="!items.length && !inviting" class="empty" data-conversation-empty>No saved conversation.</p>
+        <p v-else-if="!items.length && !inviting" class="empty" data-conversation-empty>{{ emptyText }}</p>
         <div v-else-if="!items.length && !pending.length" class="empty">
           <span class="empty-symbol" aria-hidden="true">✳</span>
           <h2>Your agent’s workspace</h2>

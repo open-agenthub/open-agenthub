@@ -438,7 +438,7 @@ async function sendMessage() {
       ? 'Delivered to the agent.'
       : result?.deliveredVia === 'next_turn'
         ? 'The agent gets it as soon as its current turn ends.'
-        : 'Waiting in the inbox — the agent reads it on its next agent_inbox call.'
+        : 'Waiting. The agent reads it when it next checks its messages.'
     await refreshMessages()
   } catch (e) {
     sendNote.value = e?.message || 'The message could not be sent.'
@@ -1009,7 +1009,7 @@ function interruptWorkspaceAgent() {
         </article>
       </div>
       <div v-else class="messages-empty" data-messages-empty>
-        No open messages. Fleet peers reach this session with agent_send; priority ones go straight into its prompt.
+        No messages. Other agents can write to this session.
       </div>
     </div>
     <Teleport :to="sheetPlace" :disabled="!phone || !sheetPlace">
@@ -1046,7 +1046,7 @@ function interruptWorkspaceAgent() {
       <div class="terminal-stack" @scroll.capture.passive="onReading">
         <button v-if="barsHidden" type="button" class="show-bars" :aria-label="canCompose || canTask ? 'Write a message' : capabilities.canWrite ? 'Show the controls' : 'Read-only: show the controls'" :class="{ worded: !capabilities.canWrite }" data-show-bars @click="showBars"><NavIcon :name="canCompose || canTask ? 'chat' : 'up'" /><span v-if="!capabilities.canWrite">Read-only</span></button>
         <ConversationTimeline v-if="!isChat" ref="timeline" @find-covered="find()" :key="session.id" :session-id="session.id" :shared-token="sharedToken" :items="transcriptItems" :loading="transcriptBusy" :starting="conversationStarting"
-          :error="transcriptError" :source="conversation?.source" :can-quote="canCompose" :inviting="canTask"
+          :error="transcriptError" :empty-text="session.mode === 'Scheduled' ? 'No conversation yet. It appears here after this routine has run.' : undefined" :source="conversation?.source" :can-quote="canCompose" :inviting="canTask"
           :start-index="conversation?.source === 'native' ? conversation.offset : 0" :has-earlier="conversation?.offset > 0" @load-earlier="loadEarlier" :pending="pendingItems" @retry="loadTranscript" @quote="quoteMessage" @dismiss-pending="dismissPending" @send-pending="sendPendingNow"
           :decided="decidedPermissions" :steps="steps" />
         <WorkspaceStream v-if="isChat" :dictation="!sharedToken ? config.dictationMode : 'off'" :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" @status="statuses.agent = $event" @activity="agentActivity = $event">

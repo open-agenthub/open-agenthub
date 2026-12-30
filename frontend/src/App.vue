@@ -29,6 +29,7 @@ import { provideProgressWarnings } from './lib/progress-warning.js'
 import ToastHost from './components/ToastHost.vue'
 import { clearToast, notify } from './lib/toasts.js'
 import { readableError } from './lib/errors.js'
+import { loadProblem, pollDelay } from './lib/poll.js'
 import { watchResume } from './lib/reconnect.js'
 import { SETTINGS_DEFAULT_TAB, pageFromPath, pagePath, settingsPath, settingsTabFromPath, sharedTokenFromPath } from './lib/routes.js'
 import { detectAlerts, showAlert } from './lib/desktop-notify.js'
@@ -103,8 +104,13 @@ async function refreshNeedsYou() {
 }
 let refreshTimer
 let stopResumeWatch
-// The toast key of a failing session-list poll: one toast per outage, gone once a poll succeeds.
-const REFRESH_TOAST = 'session-list'
+let unmounted = false
+// Failures in a row. The notice about them stays until the list is there: as a toast it went away after
+// six seconds, and what was left looked like an account without sessions.
+const sessionFailures = ref(0), projectFailures = ref(0), projectsLoaded = ref(false), signedOut = ref(false)
+let projectsDue = 0
+const loadingAgain = ref(false)
+const problem = computed(() => loadProblem({ sessions: sessionFailures.value, projects: projectFailures.value, loaded: sessionsLoaded.value, projectsLoaded: projectsLoaded.value, signedOut: signedOut.value }))
 
 const savedSidebar = loadSidebarLayout()
 const sidebarWidth = ref(savedSidebar.width)
@@ -150,27 +156,55 @@ function sessionIdFromLocation() {
   return new URLSearchParams(location.search).get('session')
 }
 
-async function refresh() {
+// Sessions and projects load on their own: joined, a failing project list also dropped every session,
+// and the page then welcomed the person as if the account were empty (#906).
+async function refreshProjects(poll) {
+  if (poll && Date.now() < projectsDue) return
+  try {
+    projects.value = await api.listProjects()
+    projectsLoaded.value = true; projectFailures.value = 0; projectsDue = 0
+  } catch (e) {
+    if (e?.status === 401) signedOut.value = true
+    projectFailures.value++
+    projectsDue = Date.now() + pollDelay(projectFailures.value)
+  }
+}
+async function refreshSessions() {
   try {
     const prevSessions = sessions.value
     // Not "prevSessions is empty": a user without sessions of their own has an empty list on
     // every poll, and the first share would then be swallowed as if it were the page load.
     const loadedBefore = sessionsLoaded.value
-    const [listed, projectList, order] = await Promise.all([api.listSessions(), api.listProjects(), api.listSessionOrder?.().catch(() => []) || [], refreshNeedsYou()])
+    const [listed, order] = await Promise.all([api.listSessions(), api.listSessionOrder?.().catch(() => []) || [], refreshNeedsYou()])
     sessions.value = orderedSessions(listed, order)
     for (const id of withheld) {
       if (!listed.some(s => s.id === id && sessionCapabilities(s).canManage)) withheld.delete(id)
     }
     sessionsLoaded.value = true
+    sessionFailures.value = 0
+    signedOut.value = false
     forgetGoneSessions(listed.map(s => s.id))
-    projects.value = projectList
     if (loadedBefore) for (const alert of detectAlerts(prevSessions, sessions.value)) showAlert(alert, selectSession)
-    clearToast(REFRESH_TOAST)
   } catch (e) {
-    // This poll runs every five seconds. Its error used to be printed raw under the session list
-    // and stayed there after the next poll had succeeded (#603).
-    notify({ key: REFRESH_TOAST, text: `Sessions could not be refreshed: ${readableError(e)}` })
+    if (e?.status === 401) signedOut.value = true
+    sessionFailures.value++
   }
+}
+async function refresh({ poll = false } = {}) {
+  await Promise.all([refreshSessions(), refreshProjects(poll)])
+}
+// One timer that is set again after each answer, so that a hub in trouble is asked less and less often.
+function schedulePoll() {
+  clearTimeout(refreshTimer)
+  // Asking again cannot bring back a sign-in that has ended.
+  if (unmounted || signedOut.value) return
+  refreshTimer = setTimeout(async () => { await refresh({ poll: true }); schedulePoll() }, pollDelay(sessionFailures.value))
+}
+async function loadAgain() {
+  if (signedOut.value) return auth.enabled ? auth.login() : location.reload()
+  if (loadingAgain.value) return
+  loadingAgain.value = true
+  try { await refresh() } finally { loadingAgain.value = false; schedulePoll() }
 }
 
 function goHome() { initialUi.value = null; page.value = null; activeId.value = null }
@@ -435,16 +469,17 @@ onMounted(async () => {
   window.addEventListener('keydown', onKey)
   // Together: the Inbox shows until both are known, and on a first visit the guide should come first.
   const [guide] = await Promise.all([loadGuideState(), refresh()])
-  refreshTimer = setInterval(refresh, 5000)
+  schedulePoll()
   guideState.value = guide.state
   // Only from Home: a link to a session or a settings page is where the person meant to go.
-  if (!page.value && !activeId.value && shouldAutoOpen({ stored: guide.stored, sessions: sessions.value })) {
+  // Not after a failed load either: an empty list then says nothing about the person.
+  if (sessionsLoaded.value && !page.value && !activeId.value && shouldAutoOpen({ stored: guide.stored, sessions: sessions.value })) {
     openGuide()
     // Shown once is enough (#783): without a stored state it came back until a path or Skip was chosen.
     void saveGuideState(guide.state)
   }
   // A hidden tab's interval is throttled to once a minute; coming back shows the current list at once.
-  stopResumeWatch = watchResume(() => { void refresh() })
+  stopResumeWatch = watchResume(() => { if (!signedOut.value) void refresh().then(schedulePoll) })
   try {
     const access = await api.adminAccess()
     isAdmin.value = access.isAdmin
@@ -458,7 +493,8 @@ onBeforeUnmount(() => {
   phoneQuery?.removeEventListener?.('change', followPhone)
   window.removeEventListener('popstate', restoreLocation)
   window.removeEventListener('keydown', onKey)
-  if (refreshTimer) clearInterval(refreshTimer)
+  unmounted = true
+  clearTimeout(refreshTimer)
   stopResumeWatch?.()
 })
 </script>
@@ -521,6 +557,11 @@ onBeforeUnmount(() => {
           It is visible to the identity-provider user with the same username. Check it before that username can sign in,
           or hand it over to its owner under Admin → Users &amp; seats.</span>
       </div>
+      <!-- The status element stays in the page, so that the notice is read out once, not with every attempt. -->
+      <div role="status" data-load-status>
+        <div v-if="problem" class="banner warn" data-load-problem><span>{{ problem.text }}</span>
+          <button type="button" :aria-disabled="loadingAgain" data-load-again @click="loadAgain">{{ problem.action }}</button></div>
+      </div>
       <GuideReturnBar v-if="showGuideBar" :resume="guideResume" :session="guideDemoSession" :on-session="onGuideDemo"
         @back="openGuide" @continue="continueGuide" @home="goHome" @close="guideResume = null" />
       <ToastHost />
@@ -541,9 +582,10 @@ onBeforeUnmount(() => {
         <div v-else-if="page === 'share' && editSession" class="page"><ShareSessionDialog :key="editSession.id" embedded :session="editSession" @close="closePage" /></div>
         <TerminalView @runtime-updated="refresh" @transferred="refresh" v-else-if="activeSession" :key="activeSession.id" :session="activeSession" :initial-ui="initialUi"
           :show-title="sidebarCollapsed" :navigation-open="mobileNavigationOpen" @navigation="openNavigation" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" />
-        <SessionsView v-else-if="page === 'sessions' || page === 'routines'" :key="page" :routines="page === 'routines'" :initial-filter="sessionsFilter" :sessions="sessions" :projects="projects" :query="query" @select="selectSession" @new="page === 'routines' ? openRoutine() : openPage('new')" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" @clear-query="query = ''; searchOpen = false" />
+        <SessionsView v-else-if="sessionsLoaded && (page === 'sessions' || page === 'routines')" :key="page" :routines="page === 'routines'" :initial-filter="sessionsFilter" :sessions="sessions" :projects="projects" :query="query" @select="selectSession" @new="page === 'routines' ? openRoutine() : openPage('new')" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" @clear-query="query = ''; searchOpen = false" />
         <UsageView v-else-if="page === 'usage'" />
         <p v-else-if="activeId && sessionsLoaded" role="status" class="page">This session is unavailable or is not shared with this account. Sign in with the invited account or ask the owner for access.</p>
+        <div v-else-if="!sessionsLoaded" class="page" data-sessions-pending><p v-if="!problem">Loading your sessions…</p></div>
         <HomeView v-else :sessions="sessions" :projects="projects" :needs-you="needsYouData" @changed="refresh" @select="selectSession" @sessions="openSessions" @new="openPage('new')" @remove-many="removeMany" />
       </section>
       <!-- Pages other than a session have no session bar; on a phone this one holds the way to the
