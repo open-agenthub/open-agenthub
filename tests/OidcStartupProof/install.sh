@@ -24,8 +24,7 @@ for failure in https unreachable; do
       --wait --timeout 90s >"$output/$failure-upgrade.log" 2>&1; then
     echo "Unusable issuer unexpectedly became ready" >&2; exit 1
   fi
-  kubectl logs -n "$namespace" -l app=agenthub-backend --all-containers --tail=30 --prefix >"$output/$failure-pods.log" || true
-  grep -q 'FATAL: OIDC startup validation failed' "$output/$failure-pods.log"
+  bash "$proof_dir/wait-for-refusal.sh" "$namespace" "$failure" "$output"
   helm rollback "$release" "$previous" -n "$namespace" --wait --timeout 3m
   echo "PASS: $failure issuer refused startup; previous quickstart revision restored"
 done

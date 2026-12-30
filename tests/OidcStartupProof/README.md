@@ -20,6 +20,11 @@ This test-only HTTP setup does not prove public TLS ingress or an external provi
 The stand-in uses the protocol/claims expected from a compatible identity broker; it is
 not a verification of every provider's own client configuration.
 
+The refusal check polls current and previous backend logs for up to a minute. It matches
+the deployment configuration checksum so that a previous revision cannot satisfy the check.
+A single log read can miss a refusal during a restart. On timeout, inspect the printed
+log excerpts and pod state before attributing the Helm failure to the issuer.
+
 ## Private CA
 
 Dispatch Quickstart install on the branch with `prove_backend_private_ca=true`.

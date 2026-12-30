@@ -491,12 +491,12 @@ describe('session bar at the bottom (#648) and the terminal without a composer (
       expect(info, part).toContain(part)
   })
 
-  it('names a waiting schedule once in the menu, not as status and mode (#728)', async () => {
+  it('names a waiting schedule once in the menu, and that it is a routine (#728)', async () => {
     wrapper = mountView({ session: session({ mode: 'Scheduled', phase: 'Scheduled', schedule: '0 6 * * *', prompt: 'Summarise' }) })
     await flushPromises()
     const info = wrapper.get('[data-session-menu-panel] [data-session-info]').text()
     expect(info.match(/Scheduled/g)).toHaveLength(1)
-    expect(wrapper.find('[data-menu-mode]').exists()).toBe(false)
+    expect(wrapper.get('[data-menu-mode]').text()).toBe('· Routine')
   })
 
   it('offers Pause and Share in the menu for the narrow bar, to managers only', async () => {

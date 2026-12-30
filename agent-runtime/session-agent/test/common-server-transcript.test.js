@@ -411,3 +411,12 @@ test('a switch to a transcript nobody writes waits and keeps the growing file (#
   assert.ok(switched.body.indexOf('after convert') < switched.body.indexOf('Conversation cleared'));
   assert.ok(switched.body.indexOf('Conversation cleared') < switched.body.indexOf('fresh'));
 });
+
+test('a gap keeps the hub window separate from the native file', async () => {
+  const harness = resumeHarness(turns(1, 10), '{"type":"agenthub_history_trimmed"}\n' + turns(30, 50));
+  await tick(); await tick();
+  const staged = harness.writes.find(w => w.file.endsWith('agenthub-history.jsonl.part'));
+  assert.ok(staged.data.startsWith(turns(30, 50)));
+  assert.match(staged.data, /Earlier messages could not be joined/);
+  assert.equal(JSON.parse(staged.data.trim().split('\n').at(-1)).offset, Buffer.byteLength(turns(1, 10)));
+});

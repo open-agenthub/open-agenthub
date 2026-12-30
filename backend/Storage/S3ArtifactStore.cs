@@ -4,7 +4,7 @@ using AgentHub.Api.Models;
 
 namespace AgentHub.Api.Storage;
 
-public sealed record ArtifactObjectInfo(long Size, string? ContentType);
+public sealed record ArtifactObjectInfo(long Size, string? ContentType, DateTime? LastModified = null, string? ETag = null);
 
 /// <summary>One object under a prefix, as a listing returns it.</summary>
 public sealed record ArtifactListing(string Key, long Size);
@@ -220,7 +220,7 @@ public sealed class S3ArtifactStore : IArtifactStore
                 BucketName = _bucket,
                 Key = key,
             }, ct);
-            return new ArtifactObjectInfo(response.ContentLength, response.Headers.ContentType);
+            return new ArtifactObjectInfo(response.ContentLength, response.Headers.ContentType, response.LastModified, response.ETag);
         }
         catch (AmazonS3Exception exception) when (IsNotFound(exception))
         {

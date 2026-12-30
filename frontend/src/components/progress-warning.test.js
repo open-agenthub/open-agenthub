@@ -63,3 +63,19 @@ it.each(['restart', 'live'])('checks the model switch mode (%s) before asking', 
     expect(api.switchSessionModel).not.toHaveBeenCalled()
   }
 })
+
+it('shows a second confirmation when the original save is no longer available', async () => {
+  let warnings
+  wrapper = mount({ setup() { warnings = provideProgressWarnings(); return () => null } })
+  const ask = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+  warnings.dialog.value = { ask }
+  const request = vi.fn(async version => {
+    throw Object.assign(new Error(), { code: 'save_confirmation_required', version: version ? 'second' : 'first',
+      legacy: !version, reason: 'Save unavailable.', saved: new Date().toISOString() })
+  })
+  expect(await warnings.saveBefore('Pause', request)).toBeNull()
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(request).toHaveBeenLastCalledWith('first')
+  expect(ask.mock.calls[0][1]).toContain('may be lost')
+  expect(ask.mock.calls[1][1]).toContain('will probably be lost')
+})
