@@ -74,11 +74,11 @@ public sealed class KubernetesGitTokenStore : IGitTokenStore
         try
         {
             if (snapshot.ResourceVersion is null)
-                await _k8s.CoreV1.CreateNamespacedSecretAsync(secret, _ns, cancellationToken: ct);
+                await _k8s.CreateSecretAsync(secret, _ns, ct);
             else
                 // With the resourceVersion set the apiserver refuses the replace (409) if anyone
                 // wrote in between, instead of the last writer winning.
-                await _k8s.CoreV1.ReplaceNamespacedSecretAsync(secret, secret.Metadata.Name, _ns, cancellationToken: ct);
+                await _k8s.ReplaceSecretAsync(secret, _ns, ct);
             return true;
         }
         catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == HttpStatusCode.Conflict)

@@ -22,6 +22,7 @@ describe('stopped session notice', () => {
     expect(wrapper.find('[data-session-stopped]').exists()).toBe(false)
     await wrapper.setProps({ session: { ...session, phase: 'Failed', failureReason: 'Could not clone repository', canResume: false } })
     expect(wrapper.text()).toContain('Session could not start')
+    expect(wrapper.text()).toContain('Could not clone repository')
     expect(wrapper.find('[data-stopped-resume]').exists()).toBe(false)
     await wrapper.get('[data-stopped-failure-details]').trigger('click')
     expect(wrapper.emitted('failure-details')).toHaveLength(1)

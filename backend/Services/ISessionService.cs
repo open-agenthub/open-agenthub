@@ -145,10 +145,14 @@ public interface ISessionService
     Task<SessionInfo> DuplicateSessionAsync(string owner, string id, DuplicateSessionRequest request, CancellationToken ct = default);
     Task<SessionInfo> UpdateRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
         => throw new NotSupportedException();
+    Task<SessionInfo> AcceptSavedStateAsync(string owner, string id, string version, bool update, CancellationToken ct)
+        => throw new NotSupportedException();
     Task<SessionInfo> PauseAndResumeRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
         => throw new NotSupportedException();
     /// <summary>Restarts a running interactive session (pause, resume) so its pod gets the stored
     /// CPU/memory; a no-op when it already has them (docs/session-resources.md).</summary>
+    Task<SessionInfo> ApplyResourcesWithSaveAsync(string owner, string id, string? accepted, CancellationToken ct)
+        => throw new NotSupportedException();
     Task<SessionInfo> ApplyResourcesAsync(string owner, string id, CancellationToken ct = default)
         => throw new NotSupportedException();
     Task<SessionInfo> ResumeSessionAsync(string owner, string id, CancellationToken ct = default);
@@ -240,6 +244,9 @@ public interface ISessionService
     Task<AgentSessionArtifactUrls?> RefreshArtifactUrlsAsync(string sessionId, string token, CancellationToken ct = default)
         => Task.FromResult<AgentSessionArtifactUrls?>(null);
     Task DeleteSessionAsync(string owner, string id, CancellationToken ct = default);
+    /// <summary>Returns once every write to these sessions' secret copies that was running when it
+    /// was called is done (docs/session-secrets.md, "One writer per session").</summary>
+    Task WaitForSecretCopyWritersAsync(IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>Deletes every per-user Kubernetes secret (credentials, provider logins,
     /// git OAuth tokens) — part of the account purge. Default no-op for test doubles.</summary>
     Task DeleteUserSecretsAsync(string owner, CancellationToken ct = default) => Task.CompletedTask;

@@ -82,6 +82,19 @@ public class ApplySessionResourcesTests
         Assert.Equal("8Gi", rig.Record.MemoryLimit);
     }
 
+    [Theory, MemberData(nameof(SessionStartupFailureTests.Quoted), MemberType = typeof(SessionStartupFailureTests))]
+    public async Task ARefusalIsAnsweredInFixedWords(string answer)
+    {
+        await using var rig = await Rig.Start();
+        rig.DryRunRefusal = (HttpStatusCode.UnprocessableEntity, answer);
+        await rig.Http.PatchAsJsonAsync("/api/sessions/session", new { memoryLimit = "8Gi" });
+        var refused = await rig.Http.PostAsync("/api/sessions/session/apply-resources", null);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        var text = await refused.Content.ReadAsStringAsync();
+        Assert.Contains("keeps running unchanged", text);
+        Assert.DoesNotContain("synthetic", text);
+    }
+
     [Fact]
     public async Task QuotaRefusalSaysTheRunningPodStillCounts()
     {
@@ -92,6 +105,20 @@ public class ApplySessionResourcesTests
         var refused = await rig.Http.PostAsync("/api/sessions/session/apply-resources", null);
         Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
         Assert.Contains("still counts against the namespace quota", await refused.Content.ReadAsStringAsync());
+        Assert.False(rig.Deleting);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "admission webhook \"policy.example.com\" does not support dry run")]
+    [InlineData(HttpStatusCode.BadRequest, "admission webhook \"policy.example.com\" denied the request: does not support dry run")]
+    [InlineData(HttpStatusCode.BadRequest, "denied: admission webhook \"policy.example.com\" does not support dry run")]
+    [InlineData(HttpStatusCode.BadRequest, "admission webhook \"policy.example.com\" does not support dry run\nand refuses it")]
+    public async Task ARefusalThatMentionsDryRunsStillCounts(HttpStatusCode status, string message)
+    {
+        await using var rig = await Rig.Start();
+        rig.DryRunRefusal = (status, message);
+        await rig.Http.PatchAsJsonAsync("/api/sessions/session", new { cpuLimit = "4" });
+        Assert.Equal(HttpStatusCode.Conflict, (await rig.Http.PostAsync("/api/sessions/session/apply-resources", null)).StatusCode);
         Assert.False(rig.Deleting);
     }
 
@@ -169,6 +196,7 @@ public class ApplySessionResourcesTests
         public (HttpStatusCode Status, string Message)? DryRunRefusal;
         public readonly List<V1Pod> DryRuns = [];
         public V1Pod? CreatedPod;
+        private bool _saved;
         public readonly TaskCompletionSource DeleteStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public static async Task<Rig> Start()
@@ -191,6 +219,8 @@ public class ApplySessionResourcesTests
             rig._app.MapControllers();
             // The running pod as the API server returns it: scheduled onto a node, with the
             // resources the session was started with ("1" and "1000m" being the same amount).
+            rig._app.MapPost("/agenthub/runtime-drain", () => { rig._saved = true; return Results.Ok(); });
+            rig._app.MapDelete("/agenthub/runtime-drain", () => Results.Ok());
             rig._app.MapGet("/api/v1/namespaces/{ns}/pods/{name}", () => rig.OldPodGone
                 ? Results.NotFound() : Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod",
                     Metadata = new() { Name = "session-session", Uid = "old", Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "session" } },
@@ -210,16 +240,17 @@ public class ApplySessionResourcesTests
                 {
                     lock (rig.DryRuns) rig.DryRuns.Add(pod);
                     if (rig.DryRunRefusal is { } refusal)
-                        return Results.Json(new { kind = "Status", apiVersion = "v1", status = "Failure", message = refusal.Message },
+                        return Results.Json(new { kind = "Status", apiVersion = "v1", status = "Failure", reason = refusal.Status.ToString(), message = refusal.Message },
                             statusCode: (int)refusal.Status);
                     return Results.Json(pod, statusCode: 201);
                 }
                 rig.CreatedPod = pod;
                 return Results.Json(pod);
             });
-            rig._app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret",
+            rig._app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret", Metadata = new() { Name = name, ResourceVersion = "1" },
                 Data = new Dictionary<string, byte[]> { ["openai_api_key"] = Encoding.UTF8.GetBytes("proof-key") } }));
             rig._app.MapPost("/api/v1/namespaces/{ns}/secrets", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret" }));
+            rig._app.MapPut("/api/v1/namespaces/{ns}/secrets/{name}", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret" }));
             rig._app.MapDelete("/api/v1/namespaces/{ns}/secrets/{name}", () => Results.Json(new V1Secret { ApiVersion = "v1", Kind = "Secret" }));
             await rig._app.StartAsync();
             rig.Http = new HttpClient { BaseAddress = new Uri(rig._app.Urls.Single()) };
@@ -237,7 +268,7 @@ public class ApplySessionResourcesTests
             });
             var artifacts = RuntimeProofProxy.Make<IArtifactStore>((method, args) => method.Name switch {
                 "get_IsConfigured" => StorageConfigured,
-                "HeadAsync" => Task.FromResult<ArtifactObjectInfo?>(new ArtifactObjectInfo(1, "application/gzip")),
+                "HeadAsync" => Task.FromResult<ArtifactObjectInfo?>(new ArtifactObjectInfo(1, "application/gzip", ETag: _saved ? "new" : "old")),
                 "PresignGet" or "PresignPut" => "http://example.com/state.tgz",
                 _ => null
             });
@@ -250,7 +281,7 @@ public class ApplySessionResourcesTests
             return new(config, store, RuntimeProofProxy.Make<IProjectStore>((method, _) => method.Name == "ListAsync"
                     ? Task.FromResult<IReadOnlyList<ProjectInfo>>([]) : null), artifacts, RuntimeProofProxy.Make<IBrowserService>(), RuntimeProofProxy.Make<IGitAuthService>(),
                 new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []), new AllowAllAgentsProvider(), null!, null!,
-                new InMemoryEphemeralApiMcpStore(), null!, NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: new MemoryLock(), cluster: _cluster);
+                new InMemoryEphemeralApiMcpStore(), null!, NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: new MemoryLock(), cluster: _cluster, podRequests: TestPods.Live(new HttpClient()));
         }
 
         public async ValueTask DisposeAsync() { OldPodGone = true; Http.Dispose(); _cluster.Dispose(); await _app.DisposeAsync(); }
