@@ -412,7 +412,12 @@ public class ManualRuntimeUpdateTests
         public int? CreateStatus;
         public ISessionInterruptionStore? Interruptions;
         public SessionInterruptionOptions? InterruptionOptions;
-        private Task<bool> Paused() { var starting = Record.Status == "Pending"; if (starting) Record.Status = "Paused"; return Task.FromResult(starting); }
+        private Task<bool> Paused()
+        {
+            if (Record.Status != "Pending") return Task.FromResult(false);
+            Record.Status = "Paused";
+            return Task.FromResult(true);
+        }
         public readonly TaskCompletionSource DeleteStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public static async Task<Rig> Start(AgentKind agent, string ui, bool question, int drainStatus)

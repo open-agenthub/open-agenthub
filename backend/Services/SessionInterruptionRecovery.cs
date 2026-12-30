@@ -268,6 +268,8 @@ public sealed class SessionInterruptionRecoveryService(
 
     private async Task GiveUpAsync(SessionRecord record, SessionInterruption? row, string reason, CancellationToken ct)
     {
+        // The log gets the same text as the owner.
+        reason = SessionStartupFailure.Redact(reason);
         // Paused, not Failed: nothing about the session itself is wrong, its state is kept, and
         // Paused is what offers the one-click Resume.
         try { await runtime.RemoveLostPodAsync(record.Id, ct); }
@@ -281,7 +283,7 @@ public sealed class SessionInterruptionRecoveryService(
         await sessions.SetQuestionDialogAsync(record.Id, false, null, ct);
         var now = Now;
         await interruptions.UpsertAsync(new SessionInterruption(record.Id, SessionInterruption.GaveUp, row?.Attempts ?? 0,
-            row?.InterruptedAt ?? now, row?.LastAttemptAt, null, SessionStartupFailure.Redact(reason)), ct);
+            row?.InterruptedAt ?? now, row?.LastAttemptAt, null, reason), ct);
         logger.LogWarning("Session {SessionId} of {Owner} left paused after an interruption: {Reason}", record.Id, record.Owner, reason);
     }
 
