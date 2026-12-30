@@ -152,6 +152,7 @@ public sealed class PostgresProjectStore : IProjectStore
         cmd.Parameters.AddWithValue("mcpServers", (object?)(request.McpServers is null ? null : JsonSerializer.Serialize(request.McpServers)) ?? DBNull.Value);
         ProjectInfo? updated;
         await using (var reader = await cmd.ExecuteReaderAsync(ct)) updated = await reader.ReadAsync(ct) ? Map(reader) : null;
+        if (request.McpServers is not null) await PostgresSessionStore.MarkRoutineMcpAsync(connection, transaction, owner, id, ct);
         await transaction.CommitAsync(ct);
         return updated;
     }

@@ -139,9 +139,14 @@ public interface ISessionStore
     Task<SessionRecord?> GetByIdAsync(string id, CancellationToken ct = default) => Task.FromResult<SessionRecord?>(null);
     Task<SessionRecord?> GetByCallbackTokenAsync(string token, CancellationToken ct = default);
     Task<IReadOnlyList<SessionRecord>> ListAsync(string owner, CancellationToken ct = default);
-    /// <summary>The routines of every owner that select this library MCP server, themselves or through their project.</summary>
+    /// <summary>The routines of every owner that select this library MCP server, themselves or through their project, and
+    /// the marked ones: they may still have it although nothing selects it any more.</summary>
     Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<(string, string)>>([]);
+    /// <summary>The mark of a routine whose stored MCP configuration is older than its selection; null when it has none.</summary>
+    Task<string?> GetRoutineMcpMarkAsync(string id, CancellationToken ct = default) => Task.FromResult<string?>(null);
+    /// <summary>Takes away this mark once the configuration is written, but not one that a later change set.</summary>
+    Task ClearRoutineMcpMarkAsync(string id, string mark, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>The routines of every owner that select any, for the regular check.</summary>
     Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesWithMcpServersAsync(CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<(string, string)>>([]);
@@ -313,6 +318,7 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS secret_grant_ids TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS secret_ceiling TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS mcp_ceiling TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS mcp_pending TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_endpoint_url TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_name TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cpu_limit TEXT;
@@ -379,6 +385,10 @@ public sealed class PostgresSessionStore : ISessionStore
                 secret_ids = EXCLUDED.secret_ids,
                 -- secret_grant_ids and secret_ceiling are left out: TryUpdateSecretGrantsAsync.
                 mcp_ceiling = EXCLUDED.mcp_ceiling,
+                -- As MarkRoutineMcpAsync does for a change of the project.
+                mcp_pending = CASE WHEN sessions.mode = 'Scheduled' AND (sessions.project_id IS DISTINCT FROM EXCLUDED.project_id
+                    OR sessions.mcp_server_ids IS DISTINCT FROM EXCLUDED.mcp_server_ids)
+                    THEN md5(random()::text || clock_timestamp()::text) ELSE sessions.mcp_pending END,
                 agent_policy = EXCLUDED.agent_policy,
                 commit_trailer = EXCLUDED.commit_trailer, image = EXCLUDED.image, run_as_root = EXCLUDED.run_as_root,
                 cpu = EXCLUDED.cpu, memory = EXCLUDED.memory,
@@ -420,10 +430,39 @@ public sealed class PostgresSessionStore : ISessionStore
 
     public Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default) =>
         // Ids are quoted in both columns, so one cannot match inside another.
-        RoutinesAsync("strpos(s.mcp_server_ids, @quoted) > 0 OR strpos(p.mcp_servers, @quoted) > 0", $"\"{serverId}\"", ct);
+        RoutinesAsync("strpos(s.mcp_server_ids, @quoted) > 0 OR strpos(p.mcp_servers, @quoted) > 0 OR s.mcp_pending IS NOT NULL", $"\"{serverId}\"", ct);
 
     public Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesWithMcpServersAsync(CancellationToken ct = default) =>
-        RoutinesAsync("s.mcp_server_ids IS NOT NULL OR COALESCE(p.mcp_servers, '[]') <> '[]'", "", ct);
+        RoutinesAsync("s.mcp_server_ids IS NOT NULL OR COALESCE(p.mcp_servers, '[]') <> '[]' OR s.mcp_pending IS NOT NULL", "", ct);
+
+    /// <summary>Marks routines in the transaction that changes what they select. Only their configuration in the cluster
+    /// still names a server that was taken out, so without the mark nothing would find them once a rewrite failed.</summary>
+    internal static async Task MarkRoutineMcpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string owner, string projectId, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand($"""
+            UPDATE sessions SET mcp_pending = md5(random()::text || clock_timestamp()::text)
+            WHERE owner = @owner AND project_id = @project AND mode = '{nameof(SessionMode.Scheduled)}'
+            """, connection, transaction);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("project", projectId);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<string?> GetRoutineMcpMarkAsync(string id, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("SELECT mcp_pending FROM sessions WHERE id = @id");
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteScalarAsync(ct) as string;
+    }
+
+    public async Task ClearRoutineMcpMarkAsync(string id, string mark, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET mcp_pending = NULL WHERE id = @id AND mcp_pending = @mark");
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("mark", mark);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
 
     private async Task<IReadOnlyList<(string Owner, string Id)>> RoutinesAsync(string condition, string quoted, CancellationToken ct)
     {

@@ -76,6 +76,10 @@ stays. If a routine cannot be written, the request answers 503 with `routine_mcp
 hub also keeps trying by itself: a deleted library entry cannot be deleted again to finish the work. Every 30 minutes it
 writes all routines that select a server, for access that ends without a change to an entry, such as a group somebody left.
 
+What a routine still has to be told is marked on the routine, in the transaction that changes the selection, and the mark
+goes only after its configuration is written. Looking for routines that select a server is not enough: one that missed
+the removal of its last server selects nothing any more, and only its stored configuration still names it.
+
 An own server a routine cannot use is left out and named behind ⚠, where any other session refuses to start: nobody is
 there to read the refusal, and the stored configuration would stay as it was, with the server that was taken away.
 

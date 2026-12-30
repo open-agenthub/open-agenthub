@@ -77,6 +77,25 @@ describe('the MCP servers of a project', () => {
     expect(mocks.api.updateProject).toHaveBeenLastCalledWith('p1', { mcpServerIds: ['gone', 'm2'], mcpVersion: 'm-2' })
   })
 
+  it('reads the secrets again too, so one another window added is not taken out by the second save', async () => {
+    const [x, y] = [{ id: 'x', name: 'X', delivery: 'env' }, { id: 'y', name: 'Y', delivery: 'env' }]
+    mocks.api.listSecrets.mockResolvedValueOnce([x]).mockRejectedValueOnce(new Error('offline')).mockResolvedValue([x, y])
+    mocks.api.updateProject.mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'project_changed' }))
+    mocks.api.listProjects.mockResolvedValue([{ ...project, secretsVersion: 's-2', secretIds: ['y'] }])
+    const wrapper = mount(ProjectSettingsDialog, { props: { project } })
+    await flushPromises()
+    await wrapper.get('[data-project-secret="x"] [data-grant-level="project"]').trigger('click')
+    const save = async () => { await wrapper.get('[data-project-secrets-save]').trigger('click'); await flushPromises() }
+    await save()
+    // Loading failed: the next save only loads, it does not send what is known to be old.
+    expect(wrapper.get('[data-project-secrets-error]').text()).toContain('could not be loaded')
+    await save()
+    expect(mocks.api.updateProject).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-project-secret="y"] [aria-checked="true"]').attributes('data-grant-level')).toBe('project')
+    await save()
+    expect(mocks.api.updateProject).toHaveBeenLastCalledWith('p1', { secretIds: ['x', 'y'], secretsVersion: 's-2' })
+  })
+
   it('repeats a save that did not reach every routine, with the version that save made', async () => {
     mocks.api.updateProject.mockRejectedValueOnce(Object.assign(new Error('Try again to finish.'), { code: 'routine_mcp_pending' }))
     mocks.api.listProjects.mockResolvedValue([{ ...project, mcpVersion: 'm-2', mcpServers: [...project.mcpServers, { id: 'm2', name: 'tickets' }] }])

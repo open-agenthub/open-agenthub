@@ -89,24 +89,38 @@ onBeforeUnmount(() => {
   ;(usable ? opener : focusableIn(menu)[0])?.focus()
 })
 
+// The state on screen is known to be old: saving it would undo what somebody else did, so the next save loads first.
+const outdated = ref(false)
+
 /** Takes over the stored state and lays the person's own changes over it. False when the project is gone. */
 async function reload() {
+  outdated.value = true
   const now = (await api.listProjects()).find(p => p.id === props.project.id)
   if (!now) return false
+  // After the project, so that they have everything it selects: a secret missing here is left out of the next save.
+  const [stored, saved] = await Promise.all([api.listSecrets(), api.mcpServers()])
+  secrets.value = stored || []
+  library.value = saved || []
   const before = new Set([...secretIds(base.value), ...serverIds(base.value)])
   const after = new Set([...secretIds(now), ...serverIds(now)])
   changedElsewhere.value = new Set([...before, ...after].filter(id => before.has(id) !== after.has(id)))
   base.value = now
   secretChoices.value = open(secretIds(now), secretChoices.value)
   serverChoices.value = open(serverIds(now), serverChoices.value)
+  outdated.value = false
   return true
 }
 
 async function save() {
-  if (!secretsTouched.value && !serversTouched.value) { emit('close'); return }
+  if (!outdated.value && !secretsTouched.value && !serversTouched.value) { emit('close'); return }
   busy.value = true
   error.value = ''
   notice.value = ''
+  if (outdated.value) {
+    await showCurrent()
+    await settle()
+    return
+  }
   const changes = {}
   // Only ids that are still stored: one removed since the project was loaded would be a 400.
   if (secretsTouched.value) Object.assign(changes, { secretIds: secrets.value.map(s => s.id).filter(id => selected.value.includes(id)),
@@ -116,24 +130,31 @@ async function save() {
     emit('saved', await api.updateProject(props.project.id, changes))
   } catch (e) {
     error.value = String(e.message || e)
-    try { await recover(e, changes) } catch { /* The first failure is the one to show. */ }
-  } finally {
-    busy.value = false
-    await nextTick()
-    if (document.activeElement === document.body) saveButton.value?.focus()
-  }
+    await recover(e, changes)
+  } finally { await settle() }
+}
+
+async function settle() {
+  busy.value = false
+  await nextTick()
+  if (document.activeElement === document.body) saveButton.value?.focus()
+}
+
+async function showCurrent() {
+  try {
+    error.value = await reload() ? '' : 'This project was deleted in another window.'
+    if (!error.value) notice.value = 'Nothing was saved: this project was changed in another window. The current selection is shown now, with your own changes on top. Check it and save again.'
+  } catch { error.value = 'Nothing was saved: this project was changed in another window, and its current state could not be loaded. Save again to retry loading it.' }
 }
 
 async function recover(e, changes) {
   if (e.code === 'project_changed') {
-    if (!await reload()) { error.value = 'This project was deleted in another window.'; return }
-    error.value = ''
-    notice.value = 'Nothing was saved: this project was changed in another window. The current selection is shown now, with your own changes on top. Check it and save again.'
+    await showCurrent()
   } else if (e.code === 'routine_mcp_pending' || e.code === 'secret_copies_pending') {
-    // The selection itself is stored, so its version moved on.
-    await reload()
-    changedElsewhere.value = new Set()
+    // The selection itself is stored, so its version moved on. The failure stays on screen: it is what to act on.
     unfinished.value = { secrets: 'secretIds' in changes, servers: 'mcpServerIds' in changes }
+    try { await reload() } catch { return }
+    changedElsewhere.value = new Set()
   }
 }
 </script>

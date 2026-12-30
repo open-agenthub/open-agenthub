@@ -215,11 +215,13 @@ public sealed partial class KubernetesSessionService
             await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
             if (_runtimeUpdateLock is null || held is not null)
             {
+                // Before the selection is read: a change that comes later sets another mark, and that one stays.
+                var mark = await _store.GetRoutineMcpMarkAsync(id, ct);
                 if (await _store.GetAsync(owner, id, ct) is not { } rec) return true;
                 try
                 {
                     var cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{id}", _opts.Namespace, cancellationToken: ct);
-                    await WriteRoutineMcpAsync(owner, rec, cron.Spec.JobTemplate.Spec.Template.Spec, ct);
+                    await WriteRoutineMcpAsync(owner, rec, cron.Spec.JobTemplate.Spec.Template.Spec, mark, ct);
                     return true;
                 }
                 catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound)
@@ -235,9 +237,11 @@ public sealed partial class KubernetesSessionService
 
     /// <summary>Its runs mount the secret by name and read it when they start. An empty configuration is written, not
     /// removed: a run whose secret is missing never starts.</summary>
-    private async Task WriteRoutineMcpAsync(string owner, SessionRecord rec, V1PodSpec template, CancellationToken ct)
+    private async Task WriteRoutineMcpAsync(string owner, SessionRecord rec, V1PodSpec template, string? mark, CancellationToken ct)
     {
-        if (!MountsMcp(template)) return; // Shown as a problem of the session instead.
-        await CreateMcpSecretAsync(owner, rec.Id, await BuildEffectiveMcpConfigAsync(owner, rec, ct) ?? EmptyMcpConfig, ct);
+        // Without a place for it there is nothing to write; that is shown as a problem of the session.
+        if (MountsMcp(template))
+            await CreateMcpSecretAsync(owner, rec.Id, await BuildEffectiveMcpConfigAsync(owner, rec, ct) ?? EmptyMcpConfig, ct);
+        if (mark is not null) await _store.ClearRoutineMcpMarkAsync(rec.Id, mark, ct);
     }
 }

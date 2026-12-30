@@ -372,6 +372,64 @@ public class ProjectMcpLimitTests
         Assert.Empty(Names(rig));
     }
 
+    [PostgreSqlTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARoutineThatMissedTheLastServersRemoval_IsStillFound(bool byTheRegularCheck)
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var shared = rig.McpServers.Add("somebody-else", "shared");
+        rig.McpShares.Ids.Add(shared.Id);
+        var project = await db.Projects.CreateAsync("owner", new("P", null));
+        await db.Sessions.UpsertAsync(new() { Id = "sid", Owner = "owner", CallbackToken = "t", Mode = SessionMode.Scheduled,
+            Status = "Scheduled", ProjectId = project.Id });
+        var service = rig.CreateService(db, projectStore: db.Projects);
+        var controller = Signed(new ProjectsController(db.Projects, service), "owner");
+        await controller.Update(project.Id, new(null, null, null, McpServerIds: [shared.Id]), default);
+        Assert.Equal(["shared"], Names(rig));
+        Assert.Null(await db.Sessions.GetRoutineMcpMarkAsync("sid"));
+
+        // Its only server leaves the project while something else holds the routine.
+        await using (await new PostgresSessionExpiryLock(db.Configuration).TryAcquireAsync("sid"))
+            Assert.Equal(503, Assert.IsType<ObjectResult>((await controller.Update(project.Id, new(null, null, null, McpServerIds: []), default)).Result).StatusCode);
+        Assert.Empty((await db.Projects.GetAsync("owner", project.Id))!.McpServers!);
+        Assert.Null((await db.Sessions.GetAsync("owner", "sid"))!.McpServerIdsJson);
+        Assert.Equal(["shared"], Names(rig));
+
+        // Then its owner unshares it and deletes it; the hub has been restarted since.
+        rig.McpShares.Ids.Clear();
+        await rig.McpServers.DeleteAsync("somebody-else", shared.Id);
+        var restarted = rig.CreateService(db, projectStore: db.Projects);
+        if (byTheRegularCheck) Assert.Equal(0, await restarted.RepairRoutineMcpAsync(default));
+        else await restarted.SyncMcpServerAsync(shared.Id);
+        Assert.Empty(Names(rig));
+        Assert.Null(await db.Sessions.GetRoutineMcpMarkAsync("sid"));
+        Assert.Empty(await db.Sessions.ListRoutinesWithMcpServersAsync());
+    }
+
+    [PostgreSqlFact]
+    public async Task AMarkSetWhileTheConfigurationIsWritten_Stays_AndAMoveSetsOne()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var project = await db.Projects.CreateAsync("owner", new("P", null));
+        var routine = new SessionRecord { Id = "r", Owner = "owner", CallbackToken = "t", Mode = SessionMode.Scheduled };
+        await db.Sessions.UpsertAsync(routine);
+        routine.ProjectId = project.Id;
+        await db.Sessions.UpsertAsync(routine);
+        var first = await db.Sessions.GetRoutineMcpMarkAsync("r");
+        Assert.NotNull(first);
+        await db.Projects.UpdateAsync("owner", project.Id, new(null, null, null) { McpServers = [] });
+        await db.Sessions.ClearRoutineMcpMarkAsync("r", first);
+        var second = await db.Sessions.GetRoutineMcpMarkAsync("r");
+        Assert.NotNull(second);
+        routine.Title = "Renamed";
+        await db.Sessions.UpsertAsync(routine);
+        Assert.Equal(second, await db.Sessions.GetRoutineMcpMarkAsync("r"));
+        await db.Sessions.ClearRoutineMcpMarkAsync("r", second);
+        Assert.Null(await db.Sessions.GetRoutineMcpMarkAsync("r"));
+    }
+
     [PostgreSqlFact]
     public async Task TheRoutinesOfAnEntry_AreFoundForEveryOwner_ThroughThemselvesOrTheirProject()
     {
