@@ -7,7 +7,7 @@ import { startSession } from './pod.mjs'
 const { WebSocket } = createRequire(import.meta.url)('/opt/session-agent/node_modules/ws')
 const home = process.env.RIG_HOME
 assert.ok(home)
-const session = await startSession({ runtime: home + '/rt-branch', dist: home, scenario: 'unattended',
+const session = await startSession({ runtime: home + '/rt-branch', dist: home + '/runs/unattended/tmp', scenario: 'unattended',
   dir: home + '/runs/unattended', input: { command: 'echo TEST', description: 'Test' } })
 const { waits, toolResults } = session.log
 async function twice(open) {
