@@ -216,6 +216,15 @@ public sealed class PostgresSessionFileRegistry : ISessionFileRegistry
             await sessionLock.ExecuteNonQueryAsync(ct);
         }
 
+        // The caller read the session's owner earlier; the file's object lies under that name. Shared with
+        // other uploads, and the row cannot change its owner before this is stored.
+        await using (var owner = new NpgsqlCommand("SELECT owner FROM sessions WHERE id = @session FOR SHARE", connection, transaction))
+        {
+            owner.Parameters.AddWithValue("session", file.SessionId);
+            if (await owner.ExecuteScalarAsync(ct) is string current && current != file.Owner)
+                return SessionFileReservationResult.OwnerChanged;
+        }
+
         int count;
         long bytes;
         await using (var usage = new NpgsqlCommand("""

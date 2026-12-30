@@ -331,6 +331,7 @@ public sealed class PostgresSessionStore : ISessionStore
         await SchemaScript.ApplyAsync(_db, nameof(RemovedAnswerSecrets), RemovedAnswerSecrets.Ddl, ct);
         // Storing a session reads its project's row.
         await SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), PostgresProjectStore.Ddl, ct);
+        await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStartMarker), PostgresSessionStartMarker.Ddl, ct);
         await StoredFailureReasons.RewriteSessionsAsync(_db, ct);
     }
 
@@ -401,12 +402,17 @@ public sealed class PostgresSessionStore : ISessionStore
                 converted_from = EXCLUDED.converted_from, updated_at = now();
             """;
         await using var connection = await _db.OpenConnectionAsync(ct);
-        await using var transaction = secretIds.Count == 0 ? null : await connection.BeginTransactionAsync(ct);
-        if (transaction is not null) await RemovedAnswerSecrets.EnsurePresentAsync(transaction, secretIds, ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        // While an owner handover counts and moves the sessions, none is added: it waits here and is
+        // then written for the owner it was made for.
+        await using (var gate = new NpgsqlCommand($"SELECT pg_advisory_xact_lock_shared({AgentHub.Api.Services.PostgresSessionExpiryLock.HandoverGateKey})", connection, transaction))
+            await gate.ExecuteNonQueryAsync(ct);
+        // After the gate: whoever holds a secret here never waits for a handover.
+        if (secretIds.Count > 0) await RemovedAnswerSecrets.EnsurePresentAsync(transaction, secretIds, ct);
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
         Bind(cmd, r);
         if (await cmd.ExecuteNonQueryAsync(ct) == 0) throw new ProjectDeletingException();
-        if (transaction is not null) await transaction.CommitAsync(ct);
+        await transaction.CommitAsync(ct);
     }
 
     public async Task<SessionRecord?> GetAsync(string owner, string id, CancellationToken ct = default)

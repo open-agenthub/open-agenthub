@@ -26,33 +26,23 @@ public sealed class PostgresBrowserSessionLock : IBrowserSessionLock
                 "SELECT pg_advisory_lock(hashtextextended(@session, 0))", connection);
             command.Parameters.AddWithValue("session", sessionId);
             await command.ExecuteNonQueryAsync(ct);
-            return new AdvisoryLock(connection, sessionId);
+            return new AdvisoryLock(connection, database);
         }
         catch
         {
-            await connection.DisposeAsync();
+            await AdvisoryLockConnection.ReleaseAsync(connection, database);
             throw;
         }
     }
 
-    private sealed class AdvisoryLock(NpgsqlConnection connection, string sessionId) : IAsyncDisposable
+    private sealed class AdvisoryLock(NpgsqlConnection connection, NpgsqlDataSource pool) : IAsyncDisposable
     {
         private int disposed;
 
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-            try
-            {
-                await using var command = new NpgsqlCommand(
-                    "SELECT pg_advisory_unlock(hashtextextended(@session, 0))", connection);
-                command.Parameters.AddWithValue("session", sessionId);
-                await command.ExecuteNonQueryAsync();
-            }
-            finally
-            {
-                await connection.DisposeAsync();
-            }
+            await AdvisoryLockConnection.ReleaseAsync(connection, pool);
         }
     }
 }

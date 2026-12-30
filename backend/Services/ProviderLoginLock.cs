@@ -27,35 +27,25 @@ public sealed class PostgresProviderLoginLock : IProviderLoginLock
             await using var command = new NpgsqlCommand(
                 "SELECT pg_try_advisory_lock(hashtextextended(@key, 2))", connection);
             command.Parameters.AddWithValue("key", key);
-            if (await command.ExecuteScalarAsync(ct) is true) return new Held(connection, key);
+            if (await command.ExecuteScalarAsync(ct) is true) return new Held(connection, _database);
             await connection.DisposeAsync();
             return null;
         }
         catch
         {
-            await connection.DisposeAsync();
+            await AdvisoryLockConnection.ReleaseAsync(connection, _database);
             throw;
         }
     }
 
-    private sealed class Held(NpgsqlConnection connection, string key) : IAsyncDisposable
+    private sealed class Held(NpgsqlConnection connection, NpgsqlDataSource pool) : IAsyncDisposable
     {
         private int _disposed;
 
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            try
-            {
-                await using var command = new NpgsqlCommand(
-                    "SELECT pg_advisory_unlock(hashtextextended(@key, 2))", connection);
-                command.Parameters.AddWithValue("key", key);
-                await command.ExecuteNonQueryAsync();
-            }
-            finally
-            {
-                await connection.DisposeAsync();
-            }
+            await AdvisoryLockConnection.ReleaseAsync(connection, pool);
         }
     }
 }
