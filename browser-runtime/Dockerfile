@@ -32,7 +32,10 @@ RUN set -eux; \
 
 WORKDIR /opt/browser
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# npm is needed for this one step only. Left in, the image carries the findings of the libraries npm
+# bundles, which only an npm release can fix.
+RUN npm ci --omit=dev && npm cache clean --force \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY agenthub-browser.json /etc/chromium/policies/managed/agenthub-browser.json
 COPY supervisor.mjs entrypoint.sh ./
 RUN chmod 0555 /opt/browser/entrypoint.sh \

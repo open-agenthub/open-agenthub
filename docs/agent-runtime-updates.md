@@ -149,10 +149,31 @@ Seven medium findings remain because their only fix is a major that a dependent 
 Every one of them is reachable only from input the session itself controls, so it gives an agent
 nothing it could not do in its own pod. They close with the next verified OpenClaw bump.
 
+domutils 3.2.2 has findings too, two of them high (fixed in 4.1.0; css-select 5 and htmlparser2 10 ask for `^3`). It comes
+with linkedom as well. The high findings, and why each is accepted for now, are listed in
+`scripts/accepted-image-findings.json` ([image-os-packages.md](image-os-packages.md)).
+
 The pins name the OpenClaw version they were checked against. A bump fails the image build
 until `dependency-pins.json` is rechecked: scan the new tree (`npm install -g --prefix <dir>
 openclaw@<version>`, then `trivy rootfs` on the package), drop pins the release already meets,
 and rerun `tests/OpenClawBuiltinMcpProof` and `openclaw backup create --verify`.
+
+### npm's own libraries (#899)
+
+npm brings its own copies of its libraries, and the `node` base image brings npm. Their findings, most of them in
+`tar` 7.5.22, are in every image with npm. No npm release has the fix (11.21.3 and 12.2.3 were checked).
+
+- **The browser image** needs npm only while it is built, so it is removed there.
+- **The five agent images keep it as it is.** Agents install packages, and MCP servers are often started with `npx`.
+  *Rejected: replacing the bundled `tar` by version 8.* `npm install` and `npm pack` then fail. *Rejected: a later 7.x.*
+  It closes one finding of the 22 high ones.
+- **What closes it:** an npm release with `tar` 8.2.1 or later (npm/pacote#561). Then install that npm in the
+  five images, with an exact version, and take the entries off the list.
+
+OpenClaw contains search tools that would download `fd` and `ripgrep` when they are not installed. Sessions do not
+use them: with 2026.7.1-2, neither `openclaw agent --local` nor `openclaw tui --local` offers them to the model or downloads
+anything, also not at start-up. Check this again with a new version. *Rejected: installing both from the
+distribution as a precaution.* Its `fd` 8.6 lacks an option OpenClaw uses (`--no-require-git`, from 8.7).
 
 **OpenCode is held back for the same kind of reason.** Its approval gate is a plugin hooked into
 `tool.execute.before`, and the credential watcher reads `auth.json` in the 1.18.x layout. A newer
