@@ -31,6 +31,10 @@ public sealed record UpsertSessionSecretRequest(string? Name, string? Delivery, 
     /// that stops half-way can be found and removed (#827). Never read from a request body.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? NewId { get; init; }
+
+    // Only the hub knows who answered. Keep this decision out of the request body.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool EnteredByCollaborator { get; init; }
 }
 
 /// <summary>

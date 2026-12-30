@@ -109,7 +109,7 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
                 return StatusCode(StatusCodes.Status403Forbidden, new { error = "stored_secret_is_the_owners" });
             if (string.IsNullOrEmpty(body.Secret?.Value)) return BadRequest("A value is required.");
             body = new ProvideSecretRequestBody(null, new UpsertSessionSecretRequest(request.Name, request.Delivery,
-                body.Secret.Value, EnteredBy(Principal, request.Purpose)));
+                body.Secret.Value, EnteredBy(Principal, request.Purpose)) { EnteredByCollaborator = true });
         }
         var existingId = (body.Secret?.Id ?? body.SecretId)?.Trim();
         if (string.IsNullOrEmpty(existingId)) existingId = null;

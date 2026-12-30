@@ -9,6 +9,33 @@ namespace AgentHub.Api.Tests;
 public class TerminalApprovalTests
 {
     [PostgreSqlFact]
+    public async Task SixteenLiveWaitsCanRenewAndExpiredPlacesAreReused()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await db.AddSessionAsync("alice", "s");
+        var waits = Enumerable.Range(0, 17).Select(_ => Guid.NewGuid()).ToArray();
+        foreach (var wait in waits) await db.Sessions.SetTerminalApprovalAsync("s", "alice", wait, true);
+        await using var connection = new NpgsqlConnection(db.Configuration.GetConnectionString("Postgres"));
+        await connection.OpenAsync();
+        async Task<bool> Live(Guid wait)
+        {
+            await using var query = new NpgsqlCommand("SELECT coalesce((terminal_approvals->>@key)::timestamptz > now() + interval '10 seconds', false) FROM sessions WHERE id='s'", connection);
+            query.Parameters.AddWithValue("key", wait.ToString("N"));
+            return (bool)(await query.ExecuteScalarAsync())!;
+        }
+        Assert.False(await Live(waits[16]));
+        await using var shorten = new NpgsqlCommand("UPDATE sessions SET terminal_approvals = terminal_approvals || jsonb_build_object(@first, now()+interval '8 seconds') WHERE id='s'", connection);
+        shorten.Parameters.AddWithValue("first", waits[0].ToString("N"));
+        await shorten.ExecuteNonQueryAsync();
+        await db.Sessions.SetTerminalApprovalAsync("s", "alice", waits[0], true);
+        Assert.True(await Live(waits[0]));
+        shorten.CommandText = "UPDATE sessions SET terminal_approvals = terminal_approvals || jsonb_build_object(@first, now()) WHERE id='s'";
+        await shorten.ExecuteNonQueryAsync();
+        await db.Sessions.SetTerminalApprovalAsync("s", "alice", waits[16], true);
+        Assert.True(await Live(waits[16]));
+    }
+
+    [PostgreSqlFact]
     public async Task OnlyMatchingWaitClosesAndAbandonedWaitExpires()
     {
         await using var db = await PostgresSharingDatabase.CreateAsync();

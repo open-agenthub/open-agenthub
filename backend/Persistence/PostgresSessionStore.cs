@@ -598,6 +598,8 @@ public sealed class PostgresSessionStore : ISessionStore
                     WHERE value::timestamptz > now()), '{}'::jsonb)
                 || jsonb_build_object(@wait, now()+interval '30 seconds')
             WHERE id=@id AND owner=@owner AND status NOT IN ('Paused','Failed','Succeeded')
+                AND ((terminal_approvals ->> @wait)::timestamptz > now() OR
+                     (SELECT count(*) FROM jsonb_each_text(terminal_approvals) WHERE value::timestamptz > now()) < 16)
             """ : "UPDATE sessions SET terminal_approvals=terminal_approvals - @wait WHERE id=@id AND owner=@owner");
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);

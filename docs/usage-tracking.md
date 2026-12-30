@@ -212,7 +212,15 @@ reset logic. The session/time index supports bounded scans per owned session.
 The lifetime row controls account transfers and cascades account purges.
 Session deletion keeps that row and its last title. The model and project
 reflect session settings at recording time, including across model switches.
-We keep instants because a UTC daily rollup cannot recover local midnight.
+The first report in each UTC quarter hour gives the row its timestamp. Later
+changes for that session with the same billing, source, agent, model, project
+and cost reporting flag add their deltas and keep the highest memory reading.
+Current time zone offsets are multiples of 15 minutes, so local midnight
+still separates rows. A UTC daily rollup would mix local dates, and a row
+per report would grow even when only the counters change. The lifetime row
+orders writers. Earlier releases could store several matching rows, so we add
+to just one and still sum all of them. A unique index would require rewriting
+old data during startup.
 Weeks start Monday and split at month boundaries internally so a monthly table
 can use the same snapshot. No backfill guesses dates for legacy totals.
 The separate monthly enforcement ledger retains its existing budget calendar.
