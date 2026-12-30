@@ -1,7 +1,8 @@
 <script setup>
-import { computed, ref, onMounted } from 'vue'
+import { computed, nextTick, ref, onMounted } from 'vue'
 import { api, config } from '../api.js'
 import { docsUrl } from '../lib/docs.js'
+import { replacedToken } from '../lib/connections.js'
 import ProviderAccountsPane from './ProviderAccountsPane.vue'
 
 const emit = defineEmits(['close', 'accounts'])
@@ -60,7 +61,7 @@ const sharesHost = pat => pats.value.filter(other => other.host === pat.host).le
 const authorOf = pat => [pat.authorName, pat.authorEmail && `<${pat.authorEmail}>`].filter(Boolean).join(' ')
 
 async function refreshStatus() {
-  try { stored.value = await api.getCredentialStatus() } catch { /* older backend */ }
+  try { stored.value = await api.getCredentialStatus(); return true } catch { return false /* older backend */ }
 }
 
 onMounted(refreshStatus)
@@ -73,31 +74,48 @@ onMounted(refreshStatus)
 async function addPat() {
   if (!canAddPat.value) return
   const draft = newPat.value
+  const host = draft.host.trim(), name = draft.label.trim()
+  const listed = () => replacedToken(stored.value, host, name)
+  // What the list on the page says this will do. If another tab changed that, the hub refuses instead of
+  // overwriting a token the person has not seen.
+  const announced = listed()?.id
+  const which = `for ${host}${name ? ` with the label “${name}”` : ''}`
   await patChange(async () => {
     // Empty optional fields are left out rather than sent empty: a rotation (same host and label)
     // keeps a field the request does not name, and clears one sent as an empty string.
     const optional = Object.fromEntries(['label', 'authorName', 'authorEmail']
       .map(key => [key, draft[key].trim()]).filter(([, value]) => value))
-    await api.addGitPat({ kind: draft.kind, host: draft.host.trim(), token: draft.token.trim(), ...optional })
+    await api.addGitPat({ kind: draft.kind, host, token: draft.token.trim(), ...optional, expectedId: announced ?? 'none' })
     newPat.value = emptyPat(draft.kind)
-  }, 'Could not store the token.')
+  }, 'Could not store the token.', () => listed()?.id === announced
+    ? 'Your stored credentials changed at the same moment, so the token was not stored. Press Add to try again.'
+    : listed() ? `A token ${which} has been stored in the meantime, so yours was not. Press Add if it should replace that one, or give it another label to keep both.`
+      : `The token ${which} has been removed in the meantime, so nothing was replaced. Check the kind and press Add to store yours.`)
 }
 
 /** Sessions that never chose a token for this host use the default from their next start on. */
 async function makeDefault(pat) {
-  await patChange(() => api.addGitPat({ id: pat.id, default: true }), `Could not make this the default for ${pat.host}.`)
+  await patChange(() => api.addGitPat({ id: pat.id, default: true, expectedId: pat.id }), `Could not make this the default for ${pat.host}.`,
+    () => pats.value.some(other => other.id === pat.id) ? 'Your stored credentials changed at the same moment, so the default is unchanged. Press Make default to try again.'
+      : `This token for ${pat.host} has been removed in the meantime.`)
 }
 
-async function patChange(action, failure) {
+/** `conflict` words the hub's refusal (409) once the list is up to date again; the form keeps what was typed. */
+async function patChange(action, failure, conflict) {
+  const from = document.activeElement
   patBusy.value = true; patError.value = ''
   try {
     await action()
     await refreshStatus()
   } catch (e) {
-    patError.value = e?.message || failure
+    if (e?.status !== 409) patError.value = e?.message || failure
+    else patError.value = await refreshStatus() ? conflict() : 'Your stored credentials changed at the same moment, so nothing was stored. The list could not be loaded again; reload the page before you try again.'
   } finally {
     patBusy.value = false
   }
+  // The pressed button was disabled meanwhile, and the browser drops the focus of a disabled one.
+  await nextTick()
+  if (patError.value && from?.isConnected && document.activeElement === document.body) from.focus()
 }
 
 async function removePat(pat) {
@@ -281,7 +299,7 @@ async function save() {
           <small>Hostname with an optional port, no scheme or path. Stored immediately; write-only. The commit
             author applies to repositories on this host in sessions using this token, in place of the git identity
             above.</small>
-          <p v-if="patError" class="err" data-git-pat-error>{{ patError }}</p>
+          <p v-if="patError" class="err" role="alert" data-git-pat-error>{{ patError }}</p>
         </div>
       </section>
 

@@ -90,7 +90,7 @@ describe('Another Git server', () => {
     const wrapper = await open()
     mocks.api.addGitPat.mockImplementation(async () => { mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: [{ id: '1', kind: 'gitlab', host: 'git.example.com' }] }) })
     await fill(wrapper, ' git.example.com ', ' secret ')
-    expect(mocks.api.addGitPat).toHaveBeenCalledWith({ kind: 'gitlab', host: 'git.example.com', token: 'secret' })
+    expect(mocks.api.addGitPat).toHaveBeenCalledWith({ kind: 'gitlab', host: 'git.example.com', token: 'secret', expectedId: 'none' })
     expect(wrapper.get('[data-server-token]').element.value).toBe('')
     expect(row(wrapper, 'token-1').text()).toContain('GitLab access token stored')
     expect(wrapper.get('[data-server-added]').text()).toBe('Token stored for git.example.com. The hub has not tried it yet.')
@@ -143,6 +143,36 @@ describe('Another Git server', () => {
     await flushPromises()
     expect(mocks.api.addGitPat).toHaveBeenCalledTimes(1)
   })
+  // The hub's answer has no `error` field, so its raw text must not reach the page.
+  const refusal = () => Object.assign(new Error('409 {"title":"Stored credentials changed"}'), { status: 409 })
+  const token = { id: '1', kind: 'gitlab', host: 'git.example.com' }
+  it.each([
+    ['stored', [], [token], 'A token for git.example.com has been stored in the meantime, so yours was not. Press Replace token', 'Replace token'],
+    ['removed', [token], [], 'The token for git.example.com has been removed in the meantime, so nothing was replaced.', 'Add server'],
+    ['left alone', [], [], 'changed at the same moment, so the token was not stored. Press Add server to try again.', 'Add server']
+  ])('explains a refusal by the hub and keeps the input: the token was %s', async (_, before, after, text, button) => {
+    mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: before })
+    const wrapper = await open()
+    mocks.api.addGitPat.mockImplementationOnce(async () => { mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: after }); throw refusal() })
+    await fill(wrapper, 'git.example.com', 'secret')
+    expect(wrapper.get('[data-server-error]').text()).toContain(text)
+    expect(wrapper.get('[data-server-error]').text()).not.toMatch(/409|[{}]|secret/)
+    expect(wrapper.get('[type="submit"]').text()).toBe(button)
+    expect([wrapper.get('[data-server-host]').element.value, wrapper.get('[data-server-token]').element.value]).toEqual(['git.example.com', 'secret'])
+    expect(document.activeElement).toBe(wrapper.get('[data-server-host]').element)
+    expect(wrapper.get('[data-server-added]').text()).toBe('')
+    await wrapper.get('[data-add-server]').trigger('submit')
+    await flushPromises()
+    expect(mocks.api.addGitPat).toHaveBeenLastCalledWith(expect.objectContaining({ expectedId: after[0]?.id ?? 'none' }))
+  })
+  it('says that nothing was stored when the list is gone after a refusal', async () => {
+    const wrapper = await open()
+    mocks.api.addGitPat.mockImplementationOnce(async () => { mocks.api.getCredentialStatus.mockRejectedValue(new Error('down')); throw refusal() })
+    await fill(wrapper, 'git.example.com', 'secret')
+    expect(wrapper.get('[data-server-error]').text()).toContain('was not stored')
+    expect(wrapper.get('[data-server-token]').element.value).toBe('secret')
+    expect(document.activeElement).toBe(wrapper.get('[data-server-retry]').element)
+  })
   it('shows and sends the type a replaced token keeps', async () => {
     mocks.api.getCredentialStatus.mockResolvedValue({ gitPats: [{ id: '1', kind: 'forgejo', host: 'git.example.com' }] })
     const wrapper = await open()
@@ -154,7 +184,7 @@ describe('Another Git server', () => {
     await host.setValue('other.example.com')
     expect([type.element.value, type.element.disabled]).toEqual(['github', false])
     await fill(wrapper, 'git.example.com', 'secret')
-    expect(mocks.api.addGitPat).toHaveBeenCalledWith({ kind: 'forgejo', host: 'git.example.com', token: 'secret' })
+    expect(mocks.api.addGitPat).toHaveBeenCalledWith({ kind: 'forgejo', host: 'git.example.com', token: 'secret', expectedId: '1' })
   })
   it('does not report a stored token as failed when only the refresh fails, but locks the form', async () => {
     const wrapper = await open()

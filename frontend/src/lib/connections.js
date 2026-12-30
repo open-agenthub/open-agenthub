@@ -123,8 +123,8 @@ export function messageRows(chat, slack, config) {
   ]
 }
 
-/** The stored token a new one without a label would replace: the hub keeps one per host and label. */
-export function replacedToken(status, host) {
-  const wanted = host.trim().toLowerCase()
-  return (status?.gitPats || []).find(pat => pat.host.toLowerCase() === wanted && !pat.label) || null
+/** The stored token a new one would replace: the hub keeps one per host and label. */
+export function replacedToken(status, host, label = '') {
+  const wanted = host.trim().toLowerCase(), name = label.trim().toLowerCase()
+  return (status?.gitPats || []).find(pat => pat.host.toLowerCase() === wanted && (pat.label || '').toLowerCase() === name) || null
 }
