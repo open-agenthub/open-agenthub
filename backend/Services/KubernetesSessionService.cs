@@ -170,9 +170,29 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public async Task<GitPatInfo> UpsertGitPatAsync(string owner, UpsertGitPatRequest request, CancellationToken ct = default)
     {
         var name = CredsSecretName(owner);
-        var existing = (await ReadSecretOrNullAsync(name, ct))?.Data;
-        var (secret, info) = CredentialSecretFactory.UpsertGitPat(name, _opts.Namespace, Sanitize(owner), existing, request);
-        await UpsertSecretAsync(secret, ct);
+        var existing = await ReadSecretOrNullAsync(name, ct);
+        var (secret, info) = CredentialSecretFactory.UpsertGitPat(name, _opts.Namespace, Sanitize(owner), existing?.Data, request);
+        if (request.ExpectedId is null)
+            await UpsertSecretAsync(secret, ct);
+        else
+        {
+            // A competing write after the id check must never trigger the unconditional upsert fallback.
+            try
+            {
+                if (existing is null)
+                    await _k8s.CreateSecretAsync(secret, _opts.Namespace, ct);
+                else
+                {
+                    secret.Metadata.ResourceVersion = existing.Metadata.ResourceVersion;
+                    await _k8s.ReplaceSecretAsync(secret, _opts.Namespace, ct);
+                }
+            }
+            catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict
+                || existing is not null && e.Response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                throw new GitPatConflictException();
+            }
+        }
         _log.LogInformation("Stored {Kind} token for {Host} for {Owner}", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(info.Kind), AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(info.Host), owner);
         return info;
     }
@@ -209,7 +229,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             return written;
         }, ct);
         // The id and nothing else: the name is the owner's text and the value never goes near a log.
-        _log.LogInformation("Stored secret {Id} for {Owner}", entry.Id, owner);
+        _log.LogInformation("Stored secret {Id} for {Owner}", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(entry.Id), AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(owner));
         await TrySyncSessionSecretsAsync(owner, ct);
         return SessionSecretStore.Info(entry);
     }
@@ -1185,7 +1205,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             ?? throw new KeyNotFoundException($"Session {id} not found.");
         RefusePendingReplacement(rec);
         rec.GitPatIdsJson = GitPatSelection.Serialize(await ValidateGitPatIdsAsync(owner, gitPatIds, ct));
-        await _store.UpsertAsync(rec, ct);
+        await StoreChangeAsync(rec, ct, nameof(SessionRecord.GitPatIdsJson));
 
         var pod = await TryReadPodAsync($"session-{id}", ct);
         var appliedNow = false;
@@ -2215,7 +2235,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         rec.Status = "Pending";
         rec.FailureReason = null;
         rec.QuestionPending = false;
-        await _store.UpsertAsync(rec, ct);
+        await StoreChangeAsync(rec, ct, nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason), nameof(SessionRecord.QuestionPending));
         // The dialog went with the pod; the new one reports a question it asks again.
         rec.QuestionOpen = false;
         await _store.SetQuestionDialogAsync(id, false, null, ct);
@@ -2263,6 +2283,18 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
         if (_runtimeUpdateLock is not null && held is null) throw new InvalidOperationException("Session maintenance is already in progress.");
+        return await ConvertSessionCoreAsync(owner, id, req, ct);
+    }
+
+    public Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, IAsyncDisposable held,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+        return ConvertSessionCoreAsync(owner, id, req, ct);
+    }
+
+    private async Task<SessionInfo> ConvertSessionCoreAsync(string owner, string id, ConvertSessionRequest req, CancellationToken ct)
+    {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
         RefusePendingReplacement(rec);
@@ -2274,7 +2306,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var plan = SessionConversion.Validate(rec, phase, req);
 
         SessionConversion.Apply(rec, plan);
-        await _store.UpsertAsync(rec, ct);
+        await StoreChangeAsync(rec, ct, nameof(SessionRecord.ConvertedFrom), nameof(SessionRecord.Mode), nameof(SessionRecord.UiMode), nameof(SessionRecord.AutoApprove));
         _log.LogInformation("Converted session {Id} from {From} to interactive (ui={UiMode}, autoApprove={AutoApprove})",
             AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), rec.ConvertedFrom, AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(rec.UiMode), rec.AutoApprove);
 
@@ -2305,6 +2337,16 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return await PauseSessionCoreAsync(owner, id, ct);
     }
 
+    /// <summary>Stores what an operation changed and nothing else. The record was read some time ago, before a pod was
+    /// removed for example: written back whole it would undo what others stored since, bring back a session that was
+    /// deleted, or be refused for a project that is gone and leave the session as running without a pod.</summary>
+    private async Task StoreChangeAsync(SessionRecord rec, CancellationToken ct, params string[] fields)
+    {
+        if (await _store.UpdateFieldsAsync(rec, fields, ct)) return;
+        if (await _store.GetByIdAsync(rec.Id, ct) is not null) throw new SessionOwnerChangedException();
+        throw new KeyNotFoundException($"Session {rec.Id} not found.");
+    }
+
     private async Task<SessionInfo> PauseSessionCoreAsync(string owner, string id, CancellationToken ct)
     {
         var rec = await _store.GetAsync(owner, id, ct)
@@ -2329,7 +2371,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
         rec.Status = SessionStatus.Paused;
         rec.QuestionPending = false;
-        await _store.UpsertAsync(rec, ct);
+        await StoreChangeAsync(rec, ct, nameof(SessionRecord.Status), nameof(SessionRecord.QuestionPending));
         // A pause during a recovery ends it: the owner asked for the session to be stopped.
         if (_interruptions is not null) await _interruptions.DeleteAsync(id, ct);
         rec.QuestionOpen = false;
@@ -2937,7 +2979,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 rec.Status = "Failed";
                 rec.FailureReason = SessionStartupFailure.Redact(diagnostic);
-                await _store.UpsertAsync(rec, resourceCt);
+                await StoreChangeAsync(rec, resourceCt, nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason));
                 await _store.SetScrollbackAsync(rec.Id, rec.FailureReason, resourceCt);
                 _log.LogWarning("Session {Id} failed credential preflight for {Agent}/{AuthMode}",
                     rec.Id, rec.Agent, rec.AuthMode);
@@ -3037,8 +3079,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private static V1DeleteOptions OnlyThis(string uid) => new() { Preconditions = new V1Preconditions { Uid = uid } };
 
-    /// <summary>As long as the API server works on one request by default. Set by tests only.</summary>
-    public TimeSpan CreateLimit { get; set; } = TimeSpan.FromSeconds(60);
+    /// <summary>As long as the API server works on one request by default. A test shortens it by reflection.</summary>
+    private readonly TimeSpan _createLimit = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// Asks for the session's pod or CronJob with the start noted on its row (<see cref="ISessionStartMarker"/>).
@@ -3052,7 +3094,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var marker = await _startMarker.SetAsync(owner, sessionId, ct)
             ?? throw new InvalidOperationException("This session now belongs to another owner.");
         // A process that stood still in between must not send what the marker no longer covers.
-        if (marked.Elapsed > CreateLimit)
+        if (marked.Elapsed > _createLimit)
         {
             await ClearStartMarkerAsync(sessionId, marker);
             throw new InvalidOperationException("The session could not be started in time. Try again.");
@@ -3060,7 +3102,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         T created;
         using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
-            limit.CancelAfter(CreateLimit);
+            limit.CancelAfter(_createLimit);
             try { created = await create(limit.Token); }
             // These say that this request created nothing. After anything else, no answer included, it may
             // still be admitted, and the marker stays until that is over.

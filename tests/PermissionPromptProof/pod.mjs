@@ -20,6 +20,9 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
   const home = path.join(dir, 'home'), work = path.join(dir, 'work'), tmp = path.join(dir, 'tmp')
   for (const d of [path.join(home, '.claude'), work, tmp]) fs.mkdirSync(d, { recursive: true })
   const log = { permission: [], toolResults: [], answers: 0 }
+  // Listed once: a request picks one of the built files and never becomes a path itself.
+  const pages = new Map(fs.readdirSync(dist, { recursive: true, withFileTypes: true }).filter(f => f.isFile())
+    .map(f => path.join(f.parentPath, f.name)).map(file => ['/' + path.relative(dist, file).split(path.sep).join('/'), file]))
 
   const model = http.createServer((req, res) => {
     let body = ''
@@ -68,7 +71,7 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
       if (url === '/api/sessions/s1') return json(session)
       if (url === '/api/sessions/s1/conversation') return json({ source: 'native', entries: [], text: '', offset: 0, nextOffset: 0, length: 0, running: true })
       if (url.startsWith('/api/')) return json(/\/(messages|files|accounts|credentials|projects|sessions|shared|order|allowed)$/.test(url) ? [] : {})
-      let file = path.join(dist, url); if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dist, 'index.html')
+      const file = pages.get(url) ?? pages.get('/index.html')
       res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' }); fs.createReadStream(file).pipe(res)
     })
   })
@@ -96,7 +99,7 @@ export async function startSession({ runtime, dist, scenario, dir, input = call 
   }
   execFileSync('git', ['init', '-q', work])
   const env = { PATH: path.join(H, 'clis/node_modules/.bin') + ':/usr/local/bin:/usr/bin:/bin', HOME: home, TMPDIR: '/tmp', TERM: 'xterm-256color', LANG: 'C.UTF-8',
-    AGENTHUB_PORT: String(agentPort), AGENTHUB_MODE: 'interactive', AGENTHUB_UI_MODE: 'terminal', AGENTHUB_WORKDIR: work, AGENTHUB_WORKSPACE_ROOT: work, AGENTHUB_CALLBACK_TOKEN: 'rig-token',
+    AGENTHUB_PORT: String(agentPort), AGENTHUB_PERMISSION_RETRY_SECONDS: '9', AGENTHUB_MODE: 'interactive', AGENTHUB_UI_MODE: 'terminal', AGENTHUB_WORKDIR: work, AGENTHUB_WORKSPACE_ROOT: work, AGENTHUB_CALLBACK_TOKEN: 'rig-token',
     AGENTHUB_STATE_RESTORED: '0', AGENTHUB_SESSION_ID: 's1', AGENTHUB_SKILLS_SYNC_SECONDS: '0', AGENTHUB_RESUME: '0', AGENTHUB_FILE_ROOT: path.join(work, '.agenthub/files'),
     AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}/internal/sessions/s1`, AGENTHUB_AUTO_APPROVE: session.autoApprove ? '1' : '0',
     AGENTHUB_DRIVER: '/opt/session-agent/claude/driver.js', ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, AGENTHUB_CLAUDE_SESSION_ID: crypto.randomUUID() }

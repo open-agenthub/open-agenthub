@@ -165,23 +165,23 @@ public class SecretRequestStorePostgresTests
             var id = $"r{i}";
             await one.CreateAsync(new SecretRequest { Id = id, SessionId = "s1", Owner = "alice", Name = "A", Delivery = "env" });
             var won = await Task.WhenAll(
-                one.ClaimAsync(id, "c1", "bob", "sec1", undo), two.ClaimAsync(id, "c2", "alice", "sec2", undo),
+                one.ClaimAsync(id, "alice", "c1", "bob", "sec1", undo), two.ClaimAsync(id, "alice", "c2", "alice", "sec2", undo),
                 one.ResolveAsync(id, SecretRequest.Refused, null, "alice"), two.ResolveAsync(id, SecretRequest.Expired, null, null));
             Assert.Single(won, w => w);
         }
 
         await one.CreateAsync(new SecretRequest { Id = "x", SessionId = "s2", Owner = "alice", Name = "A", Delivery = "env" });
-        Assert.True(await one.ClaimAsync("x", "c1", "bob", "sec1", undo));
+        Assert.True(await one.ClaimAsync("x", "alice", "c1", "bob", "sec1", undo));
         Assert.Equal(["x"], (await two.ListPendingAsync("alice", "s2")).Select(r => r.Id));
         Assert.False(await two.ResolveAsync("x", SecretRequest.Refused, null, "alice"));
-        Assert.False(await two.CompleteAsync("x", "c2"));
+        Assert.False(await two.CompleteAsync("x", "alice", "c2"));
         Assert.DoesNotContain(await two.TakeOverAsync("sweep", DateTime.UtcNow.AddMinutes(-3)), r => r.Id == "x");
         var taken = (await two.TakeOverAsync("sweep", DateTime.UtcNow.AddMinutes(1))).Single(r => r.Id == "x");
         Assert.Equal(("sec1", undo), (taken.SecretId, SecretAnswerUndo.Parse(taken.Undo)));
         // The first holder comes back late: its answer does not stand any more.
-        Assert.False(await one.CompleteAsync("x", "c1"));
+        Assert.False(await one.CompleteAsync("x", "alice", "c1"));
         Assert.True(await one.GiveUpAsync("x"));
-        await two.ReleaseAsync("x", "sweep");
+        await two.ReleaseAsync("x", "alice", "sweep");
         var ended = (await one.GetAsync("x"))!;
         Assert.Equal((SecretRequest.Expired, null, null, null), (ended.Status, ended.SecretId, ended.AnsweredBy, ended.Claim));
     }

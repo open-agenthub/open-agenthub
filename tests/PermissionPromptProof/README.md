@@ -25,5 +25,7 @@ Then, with the rootless Chromium library path exported:
 | `long` | as `hub-away`, 60 command lines | the terminal's lines, marked as only the end of the request; Page Up reaches the first line, by keyboard in the terminal and by touch in the card |
 | `subagent` | as `hub-away`; a subagent asks for the 60 lines, then the main thread | the terminal's lines both times: the visible end does not prove whose command it is |
 
+The browser cases shorten the retry window to nine seconds so they can exercise the fallback dialog.
+
 Screenshots land in `$RIG_HOME/shots`, numbers in `$RIG_HOME/result-*.json`. Fixtures in
 `frontend/src/lib/cli-approval-screens.json` are the `screen.json` files of `screens.mjs`, cut above the dialog.

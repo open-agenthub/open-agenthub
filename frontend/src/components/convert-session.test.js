@@ -274,6 +274,17 @@ describe('manual runtime update confirmation', () => {
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false);
     wrapper.unmount();
   });
+  it('asks again when the person keeps the session running over unsaved progress', async () => {
+    mocks.api.updateRuntimeImage.mockRejectedValueOnce(Object.assign(new Error('Busy'), { code: 'runtime_update_confirmation_required' }));
+    // Without the app around it there is no save dialog, which counts as refused.
+    mocks.api.pauseAndResumeRuntimeImage.mockRejectedValueOnce(Object.assign(new Error('Unsaved'), { code: 'save_confirmation_required', version: 'v1' }));
+    const wrapper = mountTerminal(finished({ outdatedImage: true, mode: 'Interactive', phase: 'Running' }));
+    await wrapper.findAll('button').find(b => b.text() === 'Update now').trigger('click'); await flushPromises();
+    await wrapper.findAll('button').find(b => b.text() === 'Pause and resume now').trigger('click'); await flushPromises();
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true);
+    expect(wrapper.emitted('runtime-updated')).toBeUndefined();
+    wrapper.unmount();
+  });
   it('does not offer the fallback for an ordinary maintenance conflict', async () => {
     mocks.api.updateRuntimeImage.mockRejectedValueOnce(new Error('Session maintenance is already in progress.'));
     const wrapper = mountTerminal(finished({ outdatedImage: true }));

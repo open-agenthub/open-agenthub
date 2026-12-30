@@ -38,7 +38,7 @@ async function withBackend(answer, fn) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const run = (payload, env = {}) => new Promise((resolve, reject) => {
     const child = spawn('bash', [HOOK], { env: { ...process.env, HOME: home, AGENTHUB_MODE: 'interactive', AGENTHUB_AUTO_APPROVE: '0',
-      AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:' + server.address().port, AGENTHUB_CALLBACK_TOKEN: 'synthetic', ...env } });
+      AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:' + server.address().port, AGENTHUB_CALLBACK_TOKEN: 'synthetic', AGENTHUB_PERMISSION_RETRY_SECONDS: '0', ...env } });
     let stdout = ''; child.stdout.on('data', chunk => { stdout += chunk; });
     child.on('error', reject); child.on('close', code => code === 0 ? resolve(JSON.parse(stdout).hookSpecificOutput) : reject(new Error('hook failed')));
     child.stdin.end(JSON.stringify(payload));
@@ -80,4 +80,20 @@ test('an interactive session waits for the person, and an older backend leaves t
     assert.equal(requests[1].url.endsWith('/permission/req-1'), true);
   });
   await withBackend(() => ({ decision: 'ask' }), async run => assert.equal((await run(SEND)).permissionDecision, 'ask'));
+});
+
+test('the approval request names the server of an MCP resource tool, and of no other tool', async () => {
+  const { approvalRequest } = await import('../../claude/hooks/account-email.mjs');
+  const env = { HOME: '/nonexistent' };
+  for (const tool of ['ListMcpResourcesTool', 'ReadMcpResourceTool', 'ReadMcpResourceDirTool', 'ReadMcpResource'])
+    assert.equal(approvalRequest({ tool_name: tool, tool_input: { server: 'docs', uri: 'x'.repeat(900) } }, env).server, 'docs');
+  for (const payload of [{ tool_name: 'ListMcpResourcesTool', tool_input: {} }, { tool_name: 'ReadMcpResourceTool', tool_input: { server: 7 } },
+    { tool_name: 'mcp__docs__read', tool_input: { server: 'docs' } }, { tool_name: 'Bash', tool_input: { server: 'docs' } }])
+    assert.equal('server' in approvalRequest(payload, env), false);
+});
+
+// Resource tools do not count as sending the address today; the branch must not lose the server if they do.
+test('both kinds of approval request are built with the server', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../claude/hooks/account-email.mjs'), 'utf8');
+  assert.equal((source.match(/return \{ tool, input: .*\.\.\.server \};/g) || []).length, 2);
 });

@@ -68,6 +68,7 @@ const runtimeUpdating = ref(false)
 const providerPending = ref(false)
 const replacementPending = computed(() => providerPending.value || props.session.providerSwitchPending === true)
 const runtimeUpdateConfirmation = ref(false)
+const runtimeUpdateButton = ref(null)
 async function updateRuntime() {
   if (runtimeUpdating.value) return
   runtimeUpdating.value = true
@@ -89,9 +90,15 @@ async function pauseAndResumeRuntime() {
   try {
     const updated = await progress.saveBefore('Update', version => version
       ? api.pauseAndResumeRuntimeImage(id, version) : api.pauseAndResumeRuntimeImage(id))
-    if (updated) emit('runtime-updated')
+    // Refused over unsaved progress: the question was gone while the update ran, and with it the button
+    // the focus belongs to. It comes back, so the person can wait for a save and try again.
+    if (updated === null) runtimeUpdateConfirmation.value = true
+    else if (updated) emit('runtime-updated')
   } catch (error) { runtimeUpdateError.value = error.message || 'Pause and resume failed' }
   finally { runtimeUpdating.value = false }
+  if (!runtimeUpdateConfirmation.value) return
+  await nextTick()
+  runtimeUpdateButton.value?.focus()
 }
 const emit = defineEmits(['runtime-updated', 'navigation', 'resume', 'pause', 'edit', 'duplicate', 'converted', 'transferred'])
 const localOpen = ref(false)
@@ -461,8 +468,10 @@ async function decidePermission(reqId, decision) {
   const request = pendingPermissions.value.find(p => p.id === reqId)
   pendingPermissions.value = pendingPermissions.value.filter(p => p.id !== reqId)
   try {
-    await api.decidePermission(props.session.id, reqId, decision)
-    if (request) noteDecision(reqId, decision, `${DECISION_WORDS[decision] || decision} · ${permissionTitle(request.tool)}${request.summary ? ` — ${request.summary}` : ''}`)
+    // The stored decision, not the pressed button: the session's sharing policy can turn an allow
+    // into a deny.
+    const stored = (await api.decidePermission(props.session.id, reqId, decision))?.decision || decision
+    if (request) noteDecision(reqId, stored, `${DECISION_WORDS[stored] || stored} · ${permissionTitle(request.tool)}${request.summary ? ` — ${request.summary}` : ''}`)
   } catch {}
 }
 // A long summary (a whole shell command) is cut to one line; the person opens it to read it all
@@ -924,7 +933,7 @@ function interruptWorkspaceAgent() {
         <span>The hub cannot tell whether the agent is mid-turn. Pausing may interrupt its work or a pending question. The hub will check for a new save before pausing.</span>
       </div>
       <div class="perm-actions">
-        <button class="bar-btn primary" :disabled="runtimeUpdating" @click="pauseAndResumeRuntime">Pause and resume now</button>
+        <button ref="runtimeUpdateButton" class="bar-btn primary" :disabled="runtimeUpdating" @click="pauseAndResumeRuntime">Pause and resume now</button>
         <button class="bar-btn" :disabled="runtimeUpdating" @click="runtimeUpdateConfirmation = false">Cancel</button>
       </div>
     </div>
