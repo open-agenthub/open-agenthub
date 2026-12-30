@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
     getTranscript: vi.fn().mockResolvedValue(''),
     getConversation: vi.fn().mockResolvedValue({ source: 'scrollback', entries: [], text: '', nextOffset: 0, length: 0 }),
     listPermissions: vi.fn().mockResolvedValue([]),
-    decidePermission: vi.fn().mockResolvedValue({ decision: 'allow' }),
+    decidePermission: vi.fn(async (_session, _request, decision) => ({ decision })),
     updateSession: vi.fn().mockResolvedValue({})
   }
 }))
@@ -186,6 +186,18 @@ describe('compact approvals and auto approve (#579)', () => {
     const line = wrapper.get('[data-workspace-conversation] [data-decided-approval]')
     expect(line.attributes('data-decision')).toBe('deny')
     expect(line.text()).toContain('Denied · The agent wants to use Bash. — npm test')
+  })
+
+  it('shows the decision the hub stored, not the button that was pressed', async () => {
+    mocks.api.listPermissions.mockResolvedValueOnce([{ id: 'p1', tool: 'mcp__docs__search', summary: null }])
+    mocks.api.decidePermission.mockResolvedValueOnce({ decision: 'deny' })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.findAll('.perm-actions button').find(b => b.text() === 'Allow').trigger('click')
+    await flushPromises()
+    const line = wrapper.get('[data-decided-approval]')
+    expect(line.attributes('data-decision')).toBe('deny')
+    expect(line.text()).toContain('Denied · ')
   })
 
   it('asks before turning auto approve on, with the root warning, and turns it off at once', async () => {

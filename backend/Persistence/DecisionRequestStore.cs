@@ -124,10 +124,11 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
 
     public async Task CreateAsync(DecisionRequest r, CancellationToken ct = default)
     {
+        // The session's owner now: the caller read it earlier, and a handover may have moved the session since.
         await using var cmd = _db.CreateCommand("""
             INSERT INTO decision_requests (id, session_id, owner, question, options_json, allow_text, context, urgency,
                 deadline_at, status, created_at)
-            VALUES (@id, @session, @owner, @question, @options, @text, @context, @urgency, @deadline, @status, @created)
+            VALUES (@id, @session, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @session FOR SHARE), @owner), @question, @options, @text, @context, @urgency, @deadline, @status, @created)
             """);
         cmd.Parameters.AddWithValue("id", r.Id);
         cmd.Parameters.AddWithValue("session", r.SessionId);

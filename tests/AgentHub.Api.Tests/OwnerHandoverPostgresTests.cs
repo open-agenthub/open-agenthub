@@ -248,6 +248,128 @@ public class OwnerHandoverPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task An_answer_in_progress_refuses_the_handover_until_it_is_finished()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var requests = new PostgresSecretRequestStore(db.Config);
+        await requests.CreateAsync(new SecretRequest { Id = "answer", SessionId = "s1", Owner = From, Name = "A", Delivery = "env" });
+        Assert.True(await requests.ClaimAsync("answer", From, "one", From, "k", new(false, "one")));
+        var runtime = new FakeRuntime();
+        var service = db.Service(runtime, new MemoryStorage());
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+
+        var refused = await Assert.ThrowsAsync<HandoverRefusedException>(() => service.ApplyAsync("root", token, default));
+        Assert.Equal((409, "answers_in_progress"), (refused.Status, refused.Code));
+        Assert.Contains("normally clears within a few minutes", refused.Message);
+        Assert.Contains("restore:s3", runtime.Calls);
+        Assert.Equal(From, (await requests.GetAsync("answer"))!.Owner);
+
+        Assert.True(await requests.ReleaseAsync("answer", From, "one"));
+        await service.ApplyAsync("root", token, default);
+        Assert.Equal(To, (await requests.GetAsync("answer"))!.Owner);
+    }
+
+    [PostgreSqlFact]
+    public async Task An_answer_that_begins_during_the_switch_waits_and_finds_the_new_owner()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var requests = new PostgresSecretRequestStore(db.Config);
+        await requests.CreateAsync(new SecretRequest { Id = "answer", SessionId = "s1", Owner = From, Name = "A", Delivery = "env" });
+        Task<bool>? claim = null;
+        var store = db.Store(async (step, _) =>
+        {
+            if (step != "webhook_triggers" || claim is not null) return;
+            claim = requests.ClaimAsync("answer", From, "one", From, "k", new(false, "one"));
+            await Task.Delay(300);
+            Assert.False(claim.IsCompleted);
+        });
+        var inventory = await store.InventoryAsync(From, To);
+        await store.ApplyAsync("root", From, To, false, inventory.Moves);
+
+        Assert.False(await claim!.WaitAsync(TimeSpan.FromSeconds(10)));
+        var request = (await requests.GetAsync("answer"))!;
+        Assert.Equal((To, SecretRequest.Pending), (request.Owner, request.Status));
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("sessions")]
+    [InlineData("answers")]
+    public async Task A_request_answered_just_before_or_after_the_sessions_move_belongs_to_one_owner(string at)
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var requests = new PostgresSecretRequestStore(db.Config);
+        Task? create = null;
+        Task<bool>? claim = null;
+        async Task<bool> ClaimAsync()
+        {
+            await create!;
+            return await requests.ClaimAsync("late", From, "one", From, "k", new(false, "one"));
+        }
+        var store = db.Store(async (step, _) =>
+        {
+            if (step != at || create is not null) return;
+            create = requests.CreateAsync(new SecretRequest { Id = "late", SessionId = "s1", Owner = From, Name = "A", Delivery = "env" });
+            claim = ClaimAsync();
+            if (at == "sessions") Assert.True(await claim);
+            else
+            {
+                await Task.Delay(300);
+                Assert.False(create.IsCompleted);
+            }
+        });
+        var inventory = await store.InventoryAsync(From, To);
+        var apply = store.ApplyAsync("root", From, To, false, inventory.Moves);
+        if (at == "sessions") await Assert.ThrowsAsync<HandoverAnswersInProgressException>(() => apply);
+        else await apply;
+
+        Assert.Equal(at == "sessions", await claim!.WaitAsync(TimeSpan.FromSeconds(10)));
+        var request = (await requests.GetAsync("late"))!;
+        Assert.Equal(at == "sessions" ? (From, SecretRequest.Providing) : (To, SecretRequest.Pending), (request.Owner, request.Status));
+        Assert.Equal(at == "sessions" ? From : To, (await new PostgresSessionStore(db.Config).GetByIdAsync("s1"))!.Owner);
+    }
+
+    [PostgreSqlFact]
+    public async Task An_answer_that_holds_its_request_and_waits_for_the_session_is_not_waited_for()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var requests = new PostgresSecretRequestStore(db.Config);
+        await using var source = NpgsqlDataSource.Create(db.Config["ConnectionStrings:Postgres"]!);
+        await using var answer = await source.OpenConnectionAsync();
+        await using var write = new NpgsqlCommand($"UPDATE sessions SET secret_grant_ids = 'k' WHERE id = 's1' AND owner = '{From}'", answer);
+        NpgsqlTransaction? held = null;
+        Task<int>? grant = null;
+        var store = db.Store(async (step, _) =>
+        {
+            // The two statements of PostgresSessionStore.TryUpdateSecretGrantsAsync, with the switch in between.
+            if (step == "sessions")
+            {
+                await requests.CreateAsync(new SecretRequest { Id = "late", SessionId = "s1", Owner = From, Name = "A", Delivery = "env" });
+                Assert.True(await requests.ClaimAsync("late", From, "one", From, "k", new(false, "one")));
+                held = await answer.BeginTransactionAsync();
+                await using var hold = new NpgsqlCommand("SELECT 1 FROM secret_requests WHERE id = 'late' FOR UPDATE", answer, held);
+                await hold.ExecuteScalarAsync();
+            }
+            if (step == "answers")
+            {
+                write.Transaction = held;
+                grant = write.ExecuteNonQueryAsync();
+                await Task.Delay(300);
+                Assert.False(grant.IsCompleted);
+            }
+        });
+        var inventory = await store.InventoryAsync(From, To);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAsync<HandoverAnswersInProgressException>(() => store.ApplyAsync("root", From, To, false, inventory.Moves));
+        Assert.InRange(watch.Elapsed.TotalSeconds, 0, 4);
+        Assert.Equal(1, await grant!.WaitAsync(TimeSpan.FromSeconds(10)));
+        await held!.CommitAsync();
+    }
+
+    [PostgreSqlFact]
     public async Task Copies_that_could_not_be_updated_leave_the_handover_open_for_a_repeat()
     {
         await using var db = await HandoverDatabase.CreateAsync();
@@ -751,6 +873,7 @@ public class OwnerHandoverPostgresTests
             await new PostgresSessionExecutionStore(config).InitializeAsync();
             await new PostgresWebhookTriggerStore(config).InitializeAsync();
             await new PostgresSessionMessageStore(config).InitializeAsync();
+            await new PostgresSecretRequestStore(config).InitializeAsync();
             await new SingleUserOwnerStore(config).InitializeAsync();
             await new OwnerHandoverStore(config).InitializeAsync();
             return new HandoverDatabase(baseCs, schema, config);

@@ -78,8 +78,9 @@ public interface ISecretRequestStore
     /// </summary>
     Task<bool> ResolveAsync(string id, string status, string? secretId, string? answeredBy, CancellationToken ct = default);
     /// <summary>Takes a pending request for one answer, before that answer writes anything. False
-    /// when it was not pending: of several answers, refusals and an expiry exactly one gets it.</summary>
-    Task<bool> ClaimAsync(string id, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default);
+    /// when it was not pending: of several answers, refusals and an expiry exactly one gets it. False too
+    /// when the request has another owner by now: the answer is written into its owner's store.</summary>
+    Task<bool> ClaimAsync(string id, string owner, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default);
     /// <summary>Replaces the claim by <paramref name="next"/>. After this no grant can be written under the old one, not
     /// even by a write that is still on its way. False when the claim was no longer held.</summary>
     Task<bool> RenewAsync(string id, string claim, string next, CancellationToken ct = default);
@@ -88,11 +89,13 @@ public interface ISecretRequestStore
     /// <param name="remove">Returns false when it left the secret stored because something was given it.</param>
     Task RemoveSecretAsync(string secretId, string answer, Func<Task<bool>> remove, CancellationToken ct = default);
     /// <summary>The claimed answer is delivered. False when it does not stand: the agent gave up,
-    /// or the claim was taken over as abandoned; the caller then takes back what it wrote.</summary>
-    Task<bool> CompleteAsync(string id, string claim, CancellationToken ct = default);
+    /// the claim was taken over as abandoned, or the request has another owner; the caller then takes back what
+    /// it wrote.</summary>
+    Task<bool> CompleteAsync(string id, string owner, string claim, CancellationToken ct = default);
     /// <summary>The claimed answer was taken back: the request is open again, or expired when the
-    /// agent has given up. False when the claim is somebody else's by now, who does this then.</summary>
-    Task<bool> ReleaseAsync(string id, string claim, CancellationToken ct = default);
+    /// agent has given up. False when the claim is somebody else's by now, who does this then, or the request
+    /// has another owner: it then stays claimed for the sweep.</summary>
+    Task<bool> ReleaseAsync(string id, string owner, string claim, CancellationToken ct = default);
     /// <summary>The agent stops waiting while an answer is being delivered. True when that answer
     /// can no longer stand.</summary>
     Task<bool> GiveUpAsync(string id, CancellationToken ct = default);
@@ -144,9 +147,10 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
 
     public async Task CreateAsync(SecretRequest r, CancellationToken ct = default)
     {
+        // The session's owner now: the caller read it earlier, and a handover may have moved the session since.
         await using var cmd = _db.CreateCommand("""
             INSERT INTO secret_requests (id, session_id, owner, name, delivery, purpose, status, created_at)
-            VALUES (@id, @session, @owner, @name, @delivery, @purpose, @status, @created)
+            VALUES (@id, @session, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @session FOR SHARE), @owner), @name, @delivery, @purpose, @status, @created)
             """);
         cmd.Parameters.AddWithValue("id", r.Id);
         cmd.Parameters.AddWithValue("session", r.SessionId);
@@ -204,7 +208,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
-    public async Task<bool> ClaimAsync(string id, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default)
+    public async Task<bool> ClaimAsync(string id, string owner, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default)
     {
         await using var connection = await _db.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
@@ -212,9 +216,10 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         await using var cmd = new NpgsqlCommand("""
             UPDATE secret_requests SET status = 'providing', claim = @claim, claimed_at = now(), answered_by = @by,
                 secret_id = @secret, undo = @undo, gave_up = false
-            WHERE id = @id AND status = 'pending'
+            WHERE id = @id AND owner = @owner AND status = 'pending'
             """, connection, transaction);
         cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("claim", claim);
         cmd.Parameters.AddWithValue("by", answeredBy);
         cmd.Parameters.AddWithValue("secret", secretId);
@@ -254,26 +259,28 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         await transaction.CommitAsync(CancellationToken.None);
     }
 
-    public async Task<bool> CompleteAsync(string id, string claim, CancellationToken ct = default)
+    public async Task<bool> CompleteAsync(string id, string owner, string claim, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("""
             UPDATE secret_requests SET status = 'provided', resolved_at = now(), claim = NULL, claimed_at = NULL, undo = NULL
-            WHERE id = @id AND status = 'providing' AND claim = @claim AND NOT gave_up
+            WHERE id = @id AND owner = @owner AND status = 'providing' AND claim = @claim AND NOT gave_up
             """);
         cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("claim", claim);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
-    public async Task<bool> ReleaseAsync(string id, string claim, CancellationToken ct = default)
+    public async Task<bool> ReleaseAsync(string id, string owner, string claim, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("""
             UPDATE secret_requests SET status = CASE WHEN gave_up THEN 'expired' ELSE 'pending' END,
                 resolved_at = CASE WHEN gave_up THEN now() END,
                 secret_id = NULL, answered_by = NULL, claim = NULL, claimed_at = NULL, undo = NULL
-            WHERE id = @id AND status = 'providing' AND claim = @claim
+            WHERE id = @id AND owner = @owner AND status = 'providing' AND claim = @claim
             """);
         cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("claim", claim);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
@@ -372,12 +379,12 @@ public sealed class InMemorySecretRequestStore : ISecretRequestStore
 
     private readonly SemaphoreSlim _secrets = new(1);
 
-    public async Task<bool> ClaimAsync(string id, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default)
+    public async Task<bool> ClaimAsync(string id, string owner, string claim, string answeredBy, string secretId, SecretAnswerUndo undo, CancellationToken ct = default)
     {
         await _secrets.WaitAsync(ct);
         try
         {
-            return Change(id, r => r.Status == SecretRequest.Pending, r => r with
+            return Change(id, r => r.Owner == owner && r.Status == SecretRequest.Pending, r => r with
             {
                 Status = SecretRequest.Providing, Claim = claim, ClaimedAt = DateTime.UtcNow, AnsweredBy = answeredBy,
                 SecretId = secretId, Undo = undo.Text, GaveUp = false
@@ -400,12 +407,12 @@ public sealed class InMemorySecretRequestStore : ISecretRequestStore
         finally { _secrets.Release(); }
     }
 
-    public Task<bool> CompleteAsync(string id, string claim, CancellationToken ct = default) =>
-        Task.FromResult(Change(id, r => Held(r, claim) && !r.GaveUp,
+    public Task<bool> CompleteAsync(string id, string owner, string claim, CancellationToken ct = default) =>
+        Task.FromResult(Change(id, r => r.Owner == owner && Held(r, claim) && !r.GaveUp,
             r => r with { Status = SecretRequest.Provided, ResolvedAt = DateTime.UtcNow, Claim = null, ClaimedAt = null, Undo = null }));
 
-    public Task<bool> ReleaseAsync(string id, string claim, CancellationToken ct = default) =>
-        Task.FromResult(Change(id, r => Held(r, claim), r => r with
+    public Task<bool> ReleaseAsync(string id, string owner, string claim, CancellationToken ct = default) =>
+        Task.FromResult(Change(id, r => r.Owner == owner && Held(r, claim), r => r with
         {
             Status = r.GaveUp ? SecretRequest.Expired : SecretRequest.Pending, ResolvedAt = r.GaveUp ? DateTime.UtcNow : null,
             SecretId = null, AnsweredBy = null, Claim = null, ClaimedAt = null, Undo = null

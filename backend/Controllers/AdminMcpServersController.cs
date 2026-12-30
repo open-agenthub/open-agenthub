@@ -102,7 +102,15 @@ public sealed class AdminMcpServersController : ControllerBase
     // The entry is stored either way; routines mount a copy of it until their configuration is written again.
     private async Task<IActionResult?> SyncRoutinesAsync(string id, CancellationToken ct)
     {
-        try { if (_sessions is not null) await _sessions.SyncMcpServerAsync(id, ct); return null; }
-        catch (RoutineMcpPendingException e) { return StatusCode(StatusCodes.Status503ServiceUnavailable, e.Body); }
+        if (_sessions is null) return null;
+        try
+        {
+            await _sessions.SyncMcpServerAsync(id, ct);
+            return null;
+        }
+        catch (RoutineMcpPendingException e)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, e.Body);
+        }
     }
 }

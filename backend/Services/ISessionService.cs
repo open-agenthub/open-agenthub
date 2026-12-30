@@ -77,7 +77,8 @@ public interface ISessionService
     /// changed, deleted or shared with fewer people.</summary>
     Task SyncMcpServerAsync(string serverId, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>The request of a session another one starts, held to the MCP servers <paramref name="parent"/> has
-    /// (docs/project-mcp-servers.md, "Child sessions").</summary>
+    /// (docs/project-mcp-servers.md, "Child sessions"). Naming another library server is refused with
+    /// <see cref="CredentialScopeException.McpServerNotAllowed"/>.</summary>
     Task<CreateSessionRequest> LimitChildMcpAsync(Persistence.SessionRecord parent, CreateSessionRequest child, CancellationToken ct = default)
         => Task.FromResult(child);
     /// <summary>Refuses a project selection under which the project, or one of its sessions, would
@@ -216,6 +217,11 @@ public interface ISessionService
     /// </summary>
     Task<SessionInfo> ConvertSessionAsync(string owner, string id, ConvertSessionRequest req,
         CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>The same for a caller that already holds the session's <see cref="ISessionExpiryLock"/> and passes it as
+    /// <paramref name="held"/>. The lock cannot be taken twice, not even by its holder, so the ordinary conversion
+    /// would refuse such a caller every time.</summary>
+    Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, IAsyncDisposable held,
+        CancellationToken ct = default) => ConvertSessionAsync(owner, id, req, ct);
     /// <summary>Partial update of session settings; non-title changes apply on the next resume.</summary>
     Task<SessionInfo> UpdateSessionAsync(string owner, string id, UpdateSessionRequest req, CancellationToken ct = default);
     /// <summary>

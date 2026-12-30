@@ -49,6 +49,11 @@ two values.
    record — for a caller that wants to change the mode now and start the session later. If the
    resume step fails (agent no longer allowed, usage limit), the record is already interactive
    and the session shows the ordinary Resume button; nothing is half-converted.
+6. **A reply from chat converts under the lock it already holds.** It takes the session's lock before it looks at the
+   session and keeps it until the message is delivered, so the expiry sweep cannot delete the session in between and
+   several replies restart it once. The lock cannot be taken twice, not even by its holder: calling the ordinary
+   conversion refused every such reply, so the lock is passed on to it. Releasing it for the conversion would have
+   reopened that gap.
 
 `SessionInfo.canConvertToInteractive` carries the first rule to the UI and the MCP clients, next
 to `canResume`, from the same `SessionStatus` predicate so the two cannot disagree.
