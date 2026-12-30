@@ -1159,7 +1159,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             ?? throw new KeyNotFoundException($"Session {id} not found.");
         RefusePendingReplacement(rec);
         rec.GitPatIdsJson = GitPatSelection.Serialize(await ValidateGitPatIdsAsync(owner, gitPatIds, ct));
-        await _store.UpsertAsync(rec, ct);
+        await StoreInPlaceAsync(rec, ct);
 
         var pod = await TryReadPodAsync($"session-{id}", ct);
         var appliedNow = false;
@@ -2180,7 +2180,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         rec.Status = "Pending";
         rec.FailureReason = null;
         rec.QuestionPending = false;
-        await _store.UpsertAsync(rec, ct);
+        await StoreInPlaceAsync(rec, ct);
         // The dialog went with the pod; the new one reports a question it asks again.
         rec.QuestionOpen = false;
         await _store.SetQuestionDialogAsync(id, false, null, ct);
@@ -2239,7 +2239,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var plan = SessionConversion.Validate(rec, phase, req);
 
         SessionConversion.Apply(rec, plan);
-        await _store.UpsertAsync(rec, ct);
+        await StoreInPlaceAsync(rec, ct);
         _log.LogInformation("Converted session {Id} from {From} to interactive (ui={UiMode}, autoApprove={AutoApprove})",
             AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), rec.ConvertedFrom, AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(rec.UiMode), rec.AutoApprove);
 
@@ -2270,6 +2270,20 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return await PauseSessionCoreAsync(owner, id, ct);
     }
 
+    /// <summary>Stores a change that does not move the session. Its project may have been deleted since the record was
+    /// read, which is refused as an entry into it; by then a pause has already removed the pod, and the session would
+    /// be left as running without one.</summary>
+    private async Task StoreInPlaceAsync(SessionRecord rec, CancellationToken ct)
+    {
+        try { await _store.UpsertAsync(rec, ct); }
+        catch (ProjectDeletingException)
+        {
+            if (await _store.GetAsync(rec.Owner, rec.Id, ct) is not { } stored || stored.ProjectId == rec.ProjectId) throw;
+            rec.ProjectId = stored.ProjectId;
+            await _store.UpsertAsync(rec, ct);
+        }
+    }
+
     private async Task<SessionInfo> PauseSessionCoreAsync(string owner, string id, CancellationToken ct)
     {
         var rec = await _store.GetAsync(owner, id, ct)
@@ -2294,7 +2308,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
         rec.Status = SessionStatus.Paused;
         rec.QuestionPending = false;
-        await _store.UpsertAsync(rec, ct);
+        await StoreInPlaceAsync(rec, ct);
         // A pause during a recovery ends it: the owner asked for the session to be stopped.
         if (_interruptions is not null) await _interruptions.DeleteAsync(id, ct);
         rec.QuestionOpen = false;
@@ -2901,7 +2915,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 rec.Status = "Failed";
                 rec.FailureReason = SessionStartupFailure.Redact(diagnostic);
-                await _store.UpsertAsync(rec, resourceCt);
+                await StoreInPlaceAsync(rec, resourceCt);
                 await _store.SetScrollbackAsync(rec.Id, rec.FailureReason, resourceCt);
                 _log.LogWarning("Session {Id} failed credential preflight for {Agent}/{AuthMode}",
                     rec.Id, rec.Agent, rec.AuthMode);

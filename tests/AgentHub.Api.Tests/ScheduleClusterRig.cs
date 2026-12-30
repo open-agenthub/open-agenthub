@@ -101,6 +101,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     internal readonly McpGatewayTokenService McpTokens = new(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
     public void ReplaceInMcpConfig(string old, string replacement) { var data = _secrets["mcp-sid"].Data; var key = data.Keys.Single();
         data[key] = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(data[key]).Replace(old, replacement)); }
+    public Func<Task>? BeforePodDelete;
     /// <summary>Writes of the MCP configuration are refused.</summary>
     public bool RefuseMcpWrites;
 
@@ -162,8 +163,9 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         app.MapDelete("/apis/batch/v1/namespaces/{ns}/jobs/{name}", (string name) => { Deleted.Add("job/" + name); return Results.Json(new V1Status { Code = 200 }); });
         app.MapGet("/api/v1/namespaces/{ns}/pods", () => Results.Json(new V1PodList { ApiVersion = "v1", Kind = "PodList", Items = ActiveRun
             ? [new V1Pod { Metadata = new() { Name = "run-1-pod" }, Status = new() { Phase = "Pending" } }] : LivePod ? [SessionPod()] : [] }));
-        app.MapDelete("/api/v1/namespaces/{ns}/pods/{name}", (string name) =>
+        app.MapDelete("/api/v1/namespaces/{ns}/pods/{name}", async (string name) =>
         {
+            if (BeforePodDelete is { } before) await before();
             Deleted.Add("pod/" + name); ActiveRun = false;
             return Results.Json(new V1Pod { ApiVersion = "v1", Kind = "Pod" });
         });

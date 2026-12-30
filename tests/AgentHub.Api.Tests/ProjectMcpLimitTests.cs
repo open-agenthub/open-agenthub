@@ -274,6 +274,24 @@ public class ProjectMcpLimitTests
         Assert.Equal(project.Id, (await db.Sessions.GetAsync("owner", "s"))!.ProjectId);
     }
 
+    [PostgreSqlFact]
+    public async Task AProjectDeletedWhileASessionIsPaused_DoesNotLeaveItRunningWithoutAPod()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        var project = await db.Projects.CreateAsync("owner", new("P", null));
+        await db.Sessions.UpsertAsync(new() { Id = "sid", Owner = "owner", CallbackToken = "t", Status = "Running",
+            Mode = SessionMode.Interactive, ProjectId = project.Id });
+        rig.BeforePodDelete = async () =>
+            Assert.True(await db.Projects.DeleteAsync("owner", project.Id, (await db.Projects.BeginDeleteAsync("owner", project.Id))!));
+
+        await rig.CreateService(db, projectStore: db.Projects).PauseSessionAsync("owner", "sid");
+
+        Assert.Contains("pod/session-sid", rig.Deleted);
+        var stored = (await db.Sessions.GetAsync("owner", "sid"))!;
+        Assert.Equal((SessionStatus.Paused, (string?)null), (stored.Status, stored.ProjectId));
+    }
+
     [Fact]
     public async Task ADeletionThatFailed_TakesTheServersAway_AndCanBeUndoneOrRepeated()
     {
