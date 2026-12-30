@@ -37,12 +37,12 @@ your browser and answer decisions from another device.
   independent review, release work and announcement drafts, with you setting direction
   and deciding what ships. You configure the roles, tools and publishing permissions.
 - **Work in websites without a custom integration.** Use the real integrated browser
-  in a supported running session: open pages, type, download and fill in forms. Take
+  in a supported running session: open pages, read them, type and fill in forms. Take
   over for a login, or have an agent build and check a web application in the browser.
 
 Your host and AI provider must remain available. Internal tools need a reachable
 network path and the access you grant; AgentHub does not provide a built-in VPN.
-The packaged Claude Code, Codex and OpenCode runtimes support the integrated browser
+The packaged Claude Code, Codex, OpenCode and OpenClaw runtimes support the integrated browser
 when it is enabled and allowed. An interactive session can receive the next task;
 an autonomous session handles one task and ends. **Scheduled runs work without the
 integrated browser for now.**
