@@ -101,6 +101,42 @@ public class SessionStartWithoutPodTests
         Assert.Equal("Failed", (await scene.RowAsync()).Status);
     }
 
+    /// <summary>The pod of an earlier request comes up while this one is being refused.</summary>
+    [PostgreSqlTheory]
+    [InlineData(403), InlineData(503)]
+    public async Task ALateRefusal_DoesNotOverwriteARunningSession(int refusal)
+    {
+        await using var scene = await Scene.StartAsync();
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Rig.HoldCreate = (arrived, release);
+        scene.Rig.CreateStatus = refusal;
+        var start = scene.Service.ResumeSessionAsync("owner", "sid");
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        scene.Rig.LivePod = true;
+        await scene.Database.Sessions.UpdateStatusAsync("sid", "Running");
+        release.SetResult();
+        var info = await start;
+
+        Assert.Equal("Running", info.Phase);
+        var row = await scene.RowAsync();
+        Assert.Equal(("Running", null), (row.Status, row.FailureReason));
+    }
+
+    /// <summary>The database refuses the last status, after the pod is gone.</summary>
+    [PostgreSqlFact]
+    public async Task ADeleteThatCannotSayItIsPending_IsNotStartedAgain()
+    {
+        await using var scene = await Scene.StartAsync("Running");
+        await scene.SqlAsync("ALTER TABLE sessions ADD CONSTRAINT test_failure CHECK (failure_reason IS NULL OR failure_reason NOT LIKE '%deletion pending%')");
+        Assert.IsType<Npgsql.PostgresException>(await Record.ExceptionAsync(() => scene.Service.DeleteSessionAsync("owner", "sid")));
+        await scene.CheckAsync();
+        Assert.Empty(scene.Rig.Started);
+        await scene.SqlAsync("ALTER TABLE sessions DROP CONSTRAINT test_failure");
+        await scene.CheckAsync();
+        Assert.Empty(scene.Rig.Started);
+        Assert.Equal(("Failed", SessionInterruptionPolicy.DeletionPending), ((await scene.RowAsync()).Status, (await scene.RowAsync()).FailureReason));
+    }
+
     [PostgreSqlTheory]
     [InlineData(false, "Failed"), InlineData(true, "Pending")]
     public async Task WhenNobodyCanLook_NothingIsClaimed_UntilTheCheckFindsOut(bool podIsThere, string later)

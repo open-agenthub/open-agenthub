@@ -37,6 +37,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private readonly Kubernetes _k8s;
     private readonly ISessionExpiryLock? _runtimeUpdateLock;
     private readonly ISessionInterruptionStore? _interruptions;
+    private readonly SessionInterruptionOptions _interruptionOptions;
     private readonly SessionDefaultsStore? _defaults;
     private readonly ISessionStore _store;
     private readonly IProjectStore _projects;
@@ -95,8 +96,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         ISessionInterruptionStore? interruptions = null,
         IDecisionRequestStore? decisionRequests = null,
         ISessionSecretCopyLock? secretCopyLock = null,
-        ISessionStartMarker? startMarker = null)
+        ISessionStartMarker? startMarker = null,
+        SessionInterruptionOptions? interruptionOptions = null)
     {
+        _interruptionOptions = interruptionOptions ?? new();
         _startMarker = startMarker;
         _secretCopyLock = secretCopyLock ?? new LocalSessionSecretCopyLock();
         _interruptions = interruptions;
@@ -2202,7 +2205,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         try
         {
             // Counted before it is made, as in the recovery: it can end with this process.
-            attempt = attempt with { Attempts = 1, LastAttemptAt = started, NextAttemptAt = started + SessionInterruptionPolicy.Delay(1, new()) };
+            attempt = attempt with { Attempts = 1, LastAttemptAt = started, NextAttemptAt = started + SessionInterruptionPolicy.Delay(1, _interruptionOptions) };
             await recovery.UpsertAsync(attempt, ct);
             var info = await ResumeSavedAsync(owner, id, true, ct);
             await recovery.DeleteAsync(id, ct);
@@ -2210,15 +2213,27 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
         catch (Exception e) when (ClusterFailed(e))
         {
-            _log.LogWarning("Session {Id} was not started after its runtime update; the interruption recovery tries again ({Failure})",
+            _log.LogWarning("Session {Id} was not started after its runtime update ({Failure})",
                 AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), FailureKind(e));
-            attempt = attempt with { Reason = "The session was not started: " + ClusterReason(e), NextAttemptAt = DateTime.UtcNow + SessionInterruptionPolicy.Delay(1, new()) };
+            attempt = attempt with { Reason = "The session was not started: " + ClusterReason(e), NextAttemptAt = DateTime.UtcNow + SessionInterruptionPolicy.Delay(1, _interruptionOptions) };
             // The operation's own time may be what ran out.
             using var limit = new CancellationTokenSource(SettleLimit);
+            // With automatic restarts switched off nothing follows, so it ends here. If the pod may exist all the same,
+            // the recovery looks again, and it starts nothing either.
+            if (_interruptionOptions.MaxAttempts == 0 && await PauseFailedStartAsync(id, limit.Token))
+                attempt = attempt with { State = SessionInterruption.GaveUp, NextAttemptAt = null, Reason = attempt.Reason + " Automatic restarts are switched off." };
             await recovery.UpsertAsync(attempt, limit.Token);
             var record = await _store.GetAsync(owner, id, limit.Token) ?? throw new KeyNotFoundException();
             return await ToInfoAsync(record, phase: record.Status, podIp: null, ct: limit.Token) with { Interruption = InterruptionInfo(attempt, record.Status) };
         }
+    }
+
+    private async Task<bool> PauseFailedStartAsync(string id, CancellationToken ct)
+    {
+        try { if (await TryReadPodAsync($"session-{id}", ct) is not null) return false; }
+        catch (Exception e) when (ClusterFailed(e)) { return false; }
+        await EnsureLockKeptAsync(id, ct);
+        return await _store.PauseStartAsync(id, ct);
     }
 
     private async Task<SessionInfo> ResumeSavedAsync(string owner, string id, bool recovery, CancellationToken ct)
@@ -3157,8 +3172,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     async token => await TryReadPodAsync(meta.Name, token) is { } there && there.Metadata.Annotations?.TryGetValue(StartAnnotation, out var by) == true && by == start
                         ? there : null);
             }
-            catch (k8s.Autorest.HttpOperationException ex) when ((int)ex.Response.StatusCode is 400 or 403 or 422)
+            // Everybody else settles a refusal like any other start without a pod. A provider switch looks for its pod next.
+            catch (k8s.Autorest.HttpOperationException ex) when (replacement is not null && (int)ex.Response.StatusCode is (400 or 403 or 422))
             {
+                await EnsureLockKeptAsync(rec.Id, ct);
                 rec.FailureReason = SessionStartupFailure.Admission(ex.Response.Content, (int)ex.Response.StatusCode).Message;
                 rec.Status = SessionStatus.Failed;
                 await _store.SetFailureReasonAsync(rec.Id, rec.FailureReason, true, ct);
@@ -3241,9 +3258,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private static readonly TimeSpan SettleLimit = TimeSpan.FromSeconds(20);
 
     /// <summary>The cluster refused, broke off or did not answer in time, or the caller stopped waiting for it.</summary>
-    private static bool ClusterFailed(Exception e) => e is k8s.Autorest.HttpOperationException or HttpRequestException or IOException or OperationCanceledException;
+    internal static bool ClusterFailed(Exception e) => e is k8s.Autorest.HttpOperationException or HttpRequestException or IOException or OperationCanceledException;
 
-    private static string ClusterReason(Exception e) => e is k8s.Autorest.HttpOperationException refusal
+    internal static string ClusterReason(Exception e) => e is k8s.Autorest.HttpOperationException refusal
         ? KubernetesRefusal.Describe(refusal) : "the cluster did not answer. Try again later.";
 
     /// <summary>
@@ -3262,12 +3279,20 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 // Without the lock, "starting" can be another replica's start by now.
                 await EnsureLockKeptAsync(rec.Id, limit.Token);
-                var reason = "The session was not started: " + ClusterReason(error);
+                var reason = error is k8s.Autorest.HttpOperationException { Response.StatusCode: var status } refused && (int)status is (400 or 403 or 422)
+                    ? SessionStartupFailure.Admission(refused.Response.Content, (int)status).Message
+                    : "The session was not started: " + ClusterReason(error);
                 if (await _store.FailStartAsync(rec.Id, reason, limit.Token))
                 {
                     rec.Status = SessionStatus.Failed;
                     rec.FailureReason = reason;
                 }
+                return;
+            }
+            // An earlier request's pod can have come up meanwhile. Then there is nothing to report.
+            if (await _store.GetByIdAsync(rec.Id, limit.Token) is { } now && now.Status != SessionStatus.Pending)
+            {
+                (rec.Status, rec.FailureReason) = (now.Status, now.FailureReason);
                 return;
             }
             open = "An earlier pod of this session still exists.";

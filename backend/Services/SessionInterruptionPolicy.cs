@@ -147,6 +147,9 @@ public static class SessionInterruptionPolicy
                 ? new(RecoveryAction.GiveUp, "The session stopped because the platform lost its pod. Automatic restarts are switched off.")
                 : new(RecoveryAction.Restart);
         }
+        if (options.MaxAttempts == 0)
+            return new(RecoveryAction.GiveUp, "The session stopped because of a problem in the cluster. Automatic restarts are switched off." +
+                (string.IsNullOrWhiteSpace(row!.Reason) ? "" : $" Last error: {row.Reason}"));
         if (row!.Attempts >= options.MaxAttempts)
             return new(RecoveryAction.GiveUp,
                 $"The session stopped because of a problem in the cluster, and {row.Attempts} automatic restart{(row.Attempts == 1 ? "" : "s")} did not bring it back." +

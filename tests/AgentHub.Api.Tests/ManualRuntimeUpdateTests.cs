@@ -311,7 +311,7 @@ public class ManualRuntimeUpdateTests
 
     /// <summary>Nobody asked for this restart, so the recovery finishes it (docs/session-startup-failures.md).</summary>
     [Theory]
-    [InlineData(503), InlineData(429), InlineData(null)]
+    [InlineData(503), InlineData(429), InlineData(400), InlineData(403), InlineData(422), InlineData(null)]
     public async Task AnAutomaticUpdateWhosePodIsNotStarted_IsHandedToTheRecovery(int? status)
     {
         await using var rig = await Rig.Start(AgentKind.Claude, "chat", false, 200);
@@ -343,6 +343,24 @@ public class ManualRuntimeUpdateTests
         Assert.Equal(RecoveryAction.Restart, decision.Action);
         await rig.Service().RestartInterruptedAsync(rig.Record);
         Assert.Equal("current", Assert.Single(rig.CreatedPod!.Spec.Containers, c => c.Name == "agent").Image);
+    }
+
+    [Fact]
+    public async Task WithAutomaticRestartsSwitchedOff_AnAutomaticUpdateEndsPausedAtOnce()
+    {
+        await using var rig = await Rig.Start(AgentKind.Claude, "chat", false, 200);
+        var rows = new MemoryInterruptions();
+        (rig.Interruptions, rig.InterruptionOptions, rig.CreateStatus) = (rows, new() { MaxAttempts = 0 }, 403);
+        var update = rig.Http.PostAsync("/api/sessions/session/update-runtime", null);
+        await rig.DeleteStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        rig.OldPodGone = true;
+        using var response = await update;
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Paused", rig.Record.Status);
+        Assert.Equal(SessionInterruption.GaveUp, rows.Row!.State);
+        Assert.Contains("HTTP 403", rows.Row.Reason);
+        Assert.Contains("switched off", rows.Row.Reason);
     }
 
     [Fact]
@@ -393,6 +411,8 @@ public class ManualRuntimeUpdateTests
         public V1Pod? CreatedPod;
         public int? CreateStatus;
         public ISessionInterruptionStore? Interruptions;
+        public SessionInterruptionOptions? InterruptionOptions;
+        private Task<bool> Paused() { var starting = Record.Status == "Pending"; if (starting) Record.Status = "Paused"; return Task.FromResult(starting); }
         public readonly TaskCompletionSource DeleteStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public static async Task<Rig> Start(AgentKind agent, string ui, bool question, int drainStatus)
@@ -460,6 +480,7 @@ public class ManualRuntimeUpdateTests
                 "GetAsync" => Task.FromResult(args![0] as string == Record.Owner ? Record : null),
                 "GetByIdAsync" => Task.FromResult(args![0] as string == Record.Id ? Record : null),
                 "UpsertAsync" => Task.CompletedTask,
+                "PauseStartAsync" => Paused(),
                 "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>([Record]),
                 _ => null
             });
@@ -478,7 +499,7 @@ public class ManualRuntimeUpdateTests
                     ? Task.FromResult<IReadOnlyList<ProjectInfo>>([]) : null), artifacts, RuntimeProofProxy.Make<IBrowserService>(), RuntimeProofProxy.Make<IGitAuthService>(),
                 new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []), new AllowAllAgentsProvider(), null!, null!,
                 new InMemoryEphemeralApiMcpStore(), null!, NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: Lock, cluster: _cluster,
-                podRequests: TestPods.Live(new HttpClient()), interruptions: Interruptions,
+                podRequests: TestPods.Live(new HttpClient()), interruptions: Interruptions, interruptionOptions: InterruptionOptions,
                 providerSwitches: RuntimeProofProxy.Make<IProviderSwitchStore>((method, _) => method.Name == "RepositoryCheckpointAsync"
                     ? Task.FromResult(Checkpoint) : null));
         }

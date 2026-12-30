@@ -247,8 +247,14 @@ public sealed class SessionInterruptionRecoveryService(
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            await interruptions.UpsertAsync(next with { Reason = exception is k8s.Autorest.HttpOperationException refusal
-                ? "The cluster refused the request: " + KubernetesRefusal.Describe(refusal) : SessionStartupFailure.Redact(exception.Message) }, ct);
+            // The owner reads this. Any other text can name internal addresses; it is in the log.
+            await interruptions.UpsertAsync(next with { Reason = exception switch
+            {
+                k8s.Autorest.HttpOperationException refusal => "The cluster refused the request: " + KubernetesRefusal.Describe(refusal),
+                Models.ProjectDeletingException or SessionLockLostException => SessionStartupFailure.Redact(exception.Message),
+                _ when KubernetesSessionService.ClusterFailed(exception) => "The session was not started: " + KubernetesSessionService.ClusterReason(exception),
+                _ => "The session was not started because of an internal error. An administrator finds the details in the hub's log.",
+            } }, ct);
             logger.LogWarning(exception, "Restart of session {SessionId} after an interruption failed (attempt {Attempt})", record.Id, attempts);
         }
     }

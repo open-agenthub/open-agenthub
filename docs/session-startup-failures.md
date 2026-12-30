@@ -60,7 +60,8 @@ What happens now when the cluster does not carry out the request:
 - **The hub looks for the pod.** Each pod carries the attempt that asked for it (`agenthub.dev/start`). If
   this attempt's pod is there, only the answer was lost, and the start counts as done.
 - **No pod: the session is `Failed` with the reason, and Resume is offered.** The request itself is
-  answered with that session, as it already was for a refusal. The status changes only while the row still
+  answered with that session. A refusal (400, 403, 422) takes the same way: written without looking, it
+  overwrote a session whose earlier pod had come up meanwhile. The status changes only while the row still
   says "starting" and the hub still has the session's lock. Chat, webhooks and the hand-back of a conversation
   read that answer and pass the reason on, instead of saying that the session started.
 - **The look fails as well, or an earlier pod is still there: nothing is claimed.** The reason says so, and

@@ -66,7 +66,7 @@ backend, and a restart that finds no saved conversation gives up instead of retr
    that keeps falling over restart the session forever.
 5. Giving up leaves the session `Paused` with a reason. This happens after the last attempt, at
    once when the hub itself refuses the start (usage limit, agent no longer allowed, no saved
-   conversation), and for a session last heard from more than 72 h ago. That last case is a record
+   conversation; not when the cluster refuses the pod, which counts as an attempt), and for a session last heard from more than 72 h ago. That last case is a record
    whose pod vanished long ago, for example removed by hand or lost with a rebuilt cluster, and it is
    not brought back unasked days later. A pause, a resume or the agent's own end clears the
    interruption.
@@ -86,7 +86,8 @@ An automatic runtime update stops a session nobody asked to stop. If its new pod
 ends in between, nobody is there to click Resume. The update therefore enters the session here before it
 leaves `Running`, and removes the entry once the new pod is requested. If that does not happen, the session
 is started again with the same pauses and the same limit as after a lost pod, and the same end: `Paused`
-with the reason. The update pass itself does not wait, so other sessions are updated meanwhile.
+with the reason. That includes a refusal by the cluster (400, 403, 422): it is usually a full quota, and that
+passes. With `MaxAttempts` 0 nothing is started again, and the session ends as `Paused` with the reason at once. The update pass itself does not wait, so other sessions are updated meanwhile.
 
 Rejected: **repeating the start within the update.** The pass takes one session after the other, so a busy
 cluster would hold up all others, and the attempts would end with the process.

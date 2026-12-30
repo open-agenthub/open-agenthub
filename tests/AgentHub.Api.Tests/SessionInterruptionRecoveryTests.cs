@@ -250,11 +250,11 @@ public class SessionInterruptionRecoveryTests
     {
         var world = new World();
         world.Add(Record(id: "a"));
-        world.Runtime.OnRestart = _ => throw new HttpRequestException("connection refused");
+        world.Runtime.OnRestart = _ => throw new HttpRequestException("Connection refused (192.0.2.7:443)");
         var service = world.Service();
 
         await service.RunOnceAsync(CancellationToken.None);
-        Assert.Equal("connection refused", world.Interruptions.Rows["a"].Reason);
+        Assert.Equal("The session was not started: the cluster did not answer. Try again later.", world.Interruptions.Rows["a"].Reason);
         // Inside the backoff nothing happens.
         await service.RunOnceAsync(CancellationToken.None);
         Assert.Single(world.Runtime.Restarted);
@@ -271,6 +271,17 @@ public class SessionInterruptionRecoveryTests
         Assert.Equal(Options.MaxAttempts, world.Runtime.Restarted.Count);
         Assert.Equal(SessionStatus.Paused, world.Sessions.Records["a"].Status);
         Assert.Equal(SessionInterruption.GaveUp, world.Interruptions.Rows["a"].State);
+    }
+
+    [Fact]
+    public async Task AnUnexpectedError_IsNotShownToTheOwner()
+    {
+        var world = new World();
+        world.Add(Record(id: "a"));
+        world.Runtime.OnRestart = _ => throw new Npgsql.NpgsqlException("Failed to connect to 192.0.2.7:5432");
+        await world.Service().RunOnceAsync(CancellationToken.None);
+        Assert.Contains("internal error", world.Interruptions.Rows["a"].Reason);
+        Assert.DoesNotContain("192.0.2.7", world.Interruptions.Rows["a"].Reason);
     }
 
     [Fact]
