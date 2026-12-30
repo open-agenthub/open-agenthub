@@ -23,7 +23,7 @@ import ProjectMcpNote from './ProjectMcpNote.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SessionStartupFailure from './SessionStartupFailure.vue'
 import { useRefusedGitProviders } from '../lib/git-sign-in.js'
-import { canPause, isSessionStopped, questionTooltip, sessionStatus, statusStyle, modeLabel } from '../lib/status.js'
+import { canPause, isSessionStopped, questionTooltip, statusLabel, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { canConvert, convertedLabel } from '../lib/conversion.js'
 import { config } from '../auth.js'
@@ -1166,7 +1166,7 @@ function interruptWorkspaceAgent() {
       <div class="bar-title" :class="{ link: sharedToken }" data-bar-title>
         <SessionMark :session="session" />
         <span class="title" :title="session.title">{{ session.title }}</span>
-        <span class="bar-status" data-bar-status>{{ sessionStatus(session) }}</span>
+        <span class="bar-status" data-bar-status>{{ statusLabel(session) }}</span>
       </div>
       <span class="conn" :class="connectionTone" role="status" :aria-label="connectionLabel" :title="connectionLabel" data-connection-status
         :data-state="connectionText || null"><template v-if="connectionWord"><svg class="conn-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"
@@ -1247,8 +1247,8 @@ function interruptWorkspaceAgent() {
         <div class="menu-info" data-session-info>
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
           <span class="menu-meta">
-            <span class="st" :style="{ color: statusStyle(session).color }" :title="questionTooltip(session) || null" data-session-status>{{ sessionStatus(session) }}</span>
-            <span v-if="session.mode && modeLabel(session.mode) !== sessionStatus(session)" data-menu-mode> · {{ modeLabel(session.mode) }}</span>
+            <span class="st" :style="{ color: statusStyle(session).color }" :title="questionTooltip(session) || null" data-session-status>{{ statusLabel(session) }}</span>
+            <span v-if="session.mode && modeLabel(session.mode) !== statusLabel(session)" data-menu-mode> · {{ modeLabel(session.mode) }}</span>
             <span v-if="converted" class="converted" data-converted-from> ({{ converted }})</span>
             <span v-if="session.agent"> · {{ session.agent }}<template v-if="session.authMode"> / {{ authLabel(session.authMode) }}</template></span>
           </span>

@@ -21,7 +21,7 @@ export function groupSessions(projects, sessions, query) {
   if (sharedSessions.length) groups.push({ id: 'shared', name: 'Shared with me', sessions: sharedSessions, projects: sharedProjects(sharedSessions) })
 
   const ungroupedSessions = ownedSessions.filter(session => !session.projectId || !projectIds.has(session.projectId))
-  if (ungroupedSessions.length) groups.push({ id: 'ungrouped', name: 'Ungrouped', sessions: ungroupedSessions })
+  if (ungroupedSessions.length) groups.push({ id: 'ungrouped', name: 'No project', sessions: ungroupedSessions })
 
   return groups
 }

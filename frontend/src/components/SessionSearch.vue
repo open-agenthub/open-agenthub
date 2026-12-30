@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import NavIcon from './NavIcon.vue'
 import { sessionMatches, sessionRepoUrl, repoShortName } from '../lib/text.js'
-import { sessionStatus, statusStyle } from '../lib/status.js'
+import { statusLabel, statusStyle } from '../lib/status.js'
 import { authLabel } from '../lib/agent.js'
 import { shortMessageTime, fullMessageTime } from '../lib/message-time.js'
 
@@ -66,7 +66,7 @@ function repoLabel(s) { return repoShortName(sessionRepoUrl(s)) }
         <span class="dot" :style="{ background: statusStyle(s).color }"></span>
         <span class="r-text">
           <span class="r-title" data-search-title>{{ s.title || s.id }}</span>
-          <span class="r-meta" data-search-meta><span :style="{ color: statusStyle(s).color }">{{ sessionStatus(s) }}</span><template v-if="s.sharedBy"> · <span data-search-shared>shared by {{ s.sharedBy }}</span></template><template v-if="s.agent"> · {{ s.agent }}<template v-if="s.authMode"> / {{ authLabel(s.authMode) }}</template></template><template v-if="repoLabel(s)"> · {{ repoLabel(s) }}</template><template v-if="s.createdAt"> · <time :datetime="s.createdAt" :title="fullMessageTime(s.createdAt)">{{ shortMessageTime(s.createdAt) }}</time></template></span>
+          <span class="r-meta" data-search-meta><span :style="{ color: statusStyle(s).color }">{{ statusLabel(s) }}</span><template v-if="s.sharedBy"> · <span data-search-shared>shared by {{ s.sharedBy }}</span></template><template v-if="s.agent"> · {{ s.agent }}<template v-if="s.authMode"> / {{ authLabel(s.authMode) }}</template></template><template v-if="repoLabel(s)"> · {{ repoLabel(s) }}</template><template v-if="s.createdAt"> · <time :datetime="s.createdAt" :title="fullMessageTime(s.createdAt)">{{ shortMessageTime(s.createdAt) }}</time></template></span>
         </span>
       </li>
     </ul>

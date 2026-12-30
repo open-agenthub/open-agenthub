@@ -32,7 +32,7 @@ describe('SessionsView', () => {
 
   it('filters by display status including Waiting', async () => {
     const wrapper = mount(SessionsView, { props: { sessions, projects } })
-    const waitingChip = wrapper.findAll('.chip.filter').find(c => c.text() === 'Waiting')
+    const waitingChip = wrapper.findAll('.chip.filter').find(c => c.text() === 'Your turn')
     await waitingChip.trigger('click')
     expect(wrapper.findAll('.row-title').map(t => t.text())).toEqual(['Nightly deps'])
   })
@@ -43,7 +43,7 @@ describe('SessionsView', () => {
     await statusChip.trigger('click')
     const names = wrapper.findAll('.group-name').map(n => n.text())
     expect(names).toContain('Running')
-    expect(names).toContain('Waiting')
+    expect(names).toContain('Your turn')
     expect(names).toContain('Paused')
   })
 
