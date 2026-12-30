@@ -47,11 +47,11 @@ async function responseError(res) {
   return err
 }
 
-async function req(method, path, body) {
+async function req(method, path, body, signal) {
   const res = await send(`/api${path}`, {
     method,
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-    body: body ? JSON.stringify(body) : undefined
+    body: body ? JSON.stringify(body) : undefined, signal
   })
   if (res.status === 401) handle401()
   if (!res.ok) throw await responseError(res)
@@ -133,10 +133,10 @@ export const api = {
     if (!res.ok) throw new Error('Transcription failed')
     return (await res.json()).text
   },
-  listSessions: async () => {
+  listSessions: async signal => {
     const [owned, shared] = await Promise.all([
-      req('GET', '/sessions'),
-      req('GET', '/sessions/shared').catch(error => { if (error.status === 402) return []; throw error })
+      req('GET', '/sessions', undefined, signal),
+      req('GET', '/sessions/shared', undefined, signal).catch(error => { if (error.status === 402) return []; throw error })
     ])
     return [...owned, ...shared.filter(session => !owned.some(item => item.id === session.id))]
   },
@@ -173,10 +173,10 @@ export const api = {
   createSession: (data) => req('POST', '/sessions', data),
   updateSession: (id, data) => req('PATCH', `/sessions/${id}`, data),
   duplicateSession: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/duplicate`, data),
-  listSessionOrder: () => req('GET', '/session-organization/order'),
+  listSessionOrder: signal => req('GET', '/session-organization/order', undefined, signal),
   setSessionOrder: sessionIds => req('PUT', '/session-organization/order', { sessionIds }),
   moveSessionProject: (id, projectId, { stopActiveRun = false } = {}) => req('POST', '/session-organization/' + encodeURIComponent(id) + '/project', { projectId, confirm: true, stopActiveRun }),
-  listProjects: () => req('GET', '/projects'),
+  listProjects: signal => req('GET', '/projects', undefined, signal),
   createProject: (data) => req('POST', '/projects', data),
   updateProject: (id, data) => req('PATCH', `/projects/${encodeURIComponent(id)}`, data),
   deleteProject: (id) => req('DELETE', `/projects/${encodeURIComponent(id)}`),
@@ -220,7 +220,7 @@ export const api = {
   listPermissions: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/permissions`),
   // The "Needs you" inbox (#613): open decision requests of every session the user can see and the
   // pending tool approvals of their own sessions → {decisions, approvals}.
-  needsYou: () => req('GET', '/needs-you'),
+  needsYou: signal => req('GET', '/needs-you', undefined, signal),
   // Answers a decision request: {option: <index>} or {text}. 409 = answered elsewhere, 403 = viewer.
   answerDecision: (id, answer) => req('POST', `/decisions/${encodeURIComponent(id)}/answer`, answer),
   listSessionDecisions: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/decisions`),

@@ -29,7 +29,7 @@ import { provideProgressWarnings } from './lib/progress-warning.js'
 import ToastHost from './components/ToastHost.vue'
 import { clearToast, notify } from './lib/toasts.js'
 import { readableError } from './lib/errors.js'
-import { loadProblem, pollDelay } from './lib/poll.js'
+import { inOrder, limited, loadProblem, pollDelay } from './lib/poll.js'
 import { watchResume } from './lib/reconnect.js'
 import { SETTINGS_DEFAULT_TAB, pageFromPath, pagePath, settingsPath, settingsTabFromPath, sharedTokenFromPath } from './lib/routes.js'
 import { detectAlerts, showAlert } from './lib/desktop-notify.js'
@@ -100,7 +100,11 @@ provide('sessionsAsking', computed(() => new Set([...(needsYouData.value?.decisi
 const inboxCount = computed(() => answerCount({ sessions: sessions.value, ...needsYouData.value }))
 async function refreshNeedsYou() {
   // An older backend has no /api/needs-you; the inbox then shows what the session flags say.
-  try { needsYouData.value = await api.needsYou() } catch { /* keep the last answer */ }
+  const newest = needsYouAnswers()
+  try {
+    const answer = await limited(api.needsYou)
+    if (newest()) needsYouData.value = answer
+  } catch { /* keep the last answer */ }
 }
 let refreshTimer
 let stopResumeWatch
@@ -108,8 +112,8 @@ let unmounted = false
 // Failures in a row. The notice about them stays until the list is there: as a toast it went away after
 // six seconds, and what was left looked like an account without sessions.
 const sessionFailures = ref(0), projectFailures = ref(0), projectsLoaded = ref(false), signedOut = ref(false)
-let projectsDue = 0
-const loadingAgain = ref(false)
+let projectsDue = 0, projectsAsked = 0
+const sessionAnswers = inOrder(), projectAnswers = inOrder(), needsYouAnswers = inOrder()
 const problem = computed(() => loadProblem({ sessions: sessionFailures.value, projects: projectFailures.value, loaded: sessionsLoaded.value, projectsLoaded: projectsLoaded.value, signedOut: signedOut.value }))
 
 const savedSidebar = loadSidebarLayout()
@@ -157,25 +161,33 @@ function sessionIdFromLocation() {
 }
 
 // Sessions and projects load on their own: joined, a failing project list also dropped every session,
-// and the page then welcomed the person as if the account were empty (#906).
+// and the page then welcomed the person as if the account were empty (#906). `limited` and `inOrder`
+// (lib/poll.js) say why no answer is waited for without end, and why some answers are left out.
 async function refreshProjects(poll) {
-  if (poll && Date.now() < projectsDue) return
+  if (poll && (projectsAsked || Date.now() < projectsDue)) return
+  const newest = projectAnswers()
+  projectsAsked++
   try {
-    projects.value = await api.listProjects()
+    const listed = await limited(api.listProjects)
+    if (!newest()) return
+    projects.value = listed
     projectsLoaded.value = true; projectFailures.value = 0; projectsDue = 0
   } catch (e) {
+    if (!newest()) return
     if (e?.status === 401) signedOut.value = true
     projectFailures.value++
     projectsDue = Date.now() + pollDelay(projectFailures.value)
-  }
+  } finally { projectsAsked-- }
 }
 async function refreshSessions() {
+  const newest = sessionAnswers()
   try {
+    const [listed, order] = await Promise.all([limited(api.listSessions), api.listSessionOrder ? limited(api.listSessionOrder).catch(() => []) : [], refreshNeedsYou()])
+    if (!newest()) return
     const prevSessions = sessions.value
     // Not "prevSessions is empty": a user without sessions of their own has an empty list on
     // every poll, and the first share would then be swallowed as if it were the page load.
     const loadedBefore = sessionsLoaded.value
-    const [listed, order] = await Promise.all([api.listSessions(), api.listSessionOrder?.().catch(() => []) || [], refreshNeedsYou()])
     sessions.value = orderedSessions(listed, order)
     for (const id of withheld) {
       if (!listed.some(s => s.id === id && sessionCapabilities(s).canManage)) withheld.delete(id)
@@ -186,25 +198,28 @@ async function refreshSessions() {
     forgetGoneSessions(listed.map(s => s.id))
     if (loadedBefore) for (const alert of detectAlerts(prevSessions, sessions.value)) showAlert(alert, selectSession)
   } catch (e) {
+    if (!newest()) return
     if (e?.status === 401) signedOut.value = true
     sessionFailures.value++
   }
 }
-async function refresh({ poll = false } = {}) {
-  await Promise.all([refreshSessions(), refreshProjects(poll)])
+// Whoever waits for this wants to show a session; the projects follow when they are there.
+function refresh({ poll = false } = {}) {
+  void refreshProjects(poll)
+  return refreshSessions()
 }
 // One timer that is set again after each answer, so that a hub in trouble is asked less and less often.
 function schedulePoll() {
   clearTimeout(refreshTimer)
   // Asking again cannot bring back a sign-in that has ended.
   if (unmounted || signedOut.value) return
-  refreshTimer = setTimeout(async () => { await refresh({ poll: true }); schedulePoll() }, pollDelay(sessionFailures.value))
+  refreshTimer = setTimeout(() => look({ poll: true }), pollDelay(sessionFailures.value))
 }
-async function loadAgain() {
+async function look(how) { await refresh(how); schedulePoll() }
+// Asks at once, also while an earlier attempt still hangs.
+function loadAgain() {
   if (signedOut.value) return auth.enabled ? auth.login() : location.reload()
-  if (loadingAgain.value) return
-  loadingAgain.value = true
-  try { await refresh() } finally { loadingAgain.value = false; schedulePoll() }
+  void look()
 }
 
 function goHome() { initialUi.value = null; page.value = null; activeId.value = null }
@@ -469,8 +484,11 @@ onMounted(async () => {
   window.addEventListener('popstate', restoreLocation)
   window.addEventListener('keydown', onKey)
   // Together: the Inbox shows until both are known, and on a first visit the guide should come first.
-  const [guide] = await Promise.all([loadGuideState(), refresh()])
-  schedulePoll()
+  // The polling does not wait for the guide.
+  const loaded = look()
+  // A hidden tab's interval is throttled to once a minute; coming back shows the current list at once.
+  stopResumeWatch = watchResume(() => { if (!signedOut.value) void look() })
+  const [guide] = await Promise.all([loadGuideState(), loaded])
   guideState.value = guide.state
   // Only from Home: a link to a session or a settings page is where the person meant to go.
   // Not after a failed load either: an empty list then says nothing about the person.
@@ -479,8 +497,6 @@ onMounted(async () => {
     // Shown once is enough (#783): without a stored state it came back until a path or Skip was chosen.
     void saveGuideState(guide.state)
   }
-  // A hidden tab's interval is throttled to once a minute; coming back shows the current list at once.
-  stopResumeWatch = watchResume(() => { if (!signedOut.value) void refresh().then(schedulePoll) })
   try {
     const access = await api.adminAccess()
     isAdmin.value = access.isAdmin
@@ -561,7 +577,7 @@ onBeforeUnmount(() => {
       <!-- The status element stays in the page, so that the notice is read out once, not with every attempt. -->
       <div role="status" data-load-status>
         <div v-if="problem" class="banner warn" data-load-problem><span>{{ problem.text }}</span>
-          <button type="button" :aria-disabled="loadingAgain" data-load-again @click="loadAgain">{{ problem.action }}</button></div>
+          <button type="button" data-load-again @click="loadAgain">{{ problem.action }}</button></div>
       </div>
       <GuideReturnBar v-if="showGuideBar" :resume="guideResume" :session="guideDemoSession" :on-session="onGuideDemo"
         @back="openGuide" @continue="continueGuide" @home="goHome" @close="guideResume = null" />
