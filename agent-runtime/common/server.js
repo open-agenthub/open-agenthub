@@ -2364,7 +2364,9 @@ function createCommonServer(options = {}) {
       watchingApproval = true;
       missingScreens = 0;
     }
-    if (['prompt', 'stop', 'idle'].includes(event)) closeTerminalWaits();
+    // A later question can also offer Yes and No. Its own hook owns that dialog
+    // until answered, and any subsequent approval starts a new watch.
+    if (['prompt', 'stop', 'idle', 'question'].includes(event)) closeTerminalWaits();
     activityIdleOverride = event === 'idle';
     activityWaitingFor = event === 'permission' ? (driver.terminalApprovals && !terminalWaits.size ? null : 'approval') : event === 'question' ? 'answer' : null;
     activityQuestions = event === 'question' ? normalizeQuestions(body.questions) : [];

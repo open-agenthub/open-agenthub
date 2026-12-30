@@ -21,6 +21,7 @@ test('terminal approvals follow the screen across parallel calls, redraws and hi
   const ask = () => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({
     event: 'permission', approval: { tool: 'Bash', detail: 'private' }
   }), '127.0.0.1');
+  subscribe(viewer);
   const check = h.intervals.find(i => i.ms === 300).callback;
   const draw = async (rows = '') => {
     h.terminals[0].emitData('\x1b[2J\x1b[H' + rows);
@@ -61,6 +62,14 @@ test('terminal approvals follow the screen across parallel calls, redraws and hi
   await draw('Done');
   check();
   assert.deepEqual(calls.at(-1), { ...second, open: false });
+  await turn(h, 'question');
+  await draw('Delete it?\r\n❯ 1. Yes, delete it\r\n  2. No, keep it\r\nEsc to cancel');
+  assert.equal(frames(viewer).at(-1).reason, 'answer');
+  assert.equal(calls.at(-1).open, false);
+  await turn(h, 'answered');
+  check();
+  assert.equal(calls.at(-1).open, false);
+  await ask();
   await turn(h, 'stop');
   await draw(dialog);
   assert.equal(calls.at(-1).open, false);

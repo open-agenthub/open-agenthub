@@ -129,7 +129,8 @@ an open flag. We reuse the question indicator and Inbox link with a fixed title.
 second actionable permission request could authorize a different invocation. We never replay
 a decision or send keystrokes.
 
-The permission hook starts watching the live terminal for the rest of the turn. The dialog
+The permission hook starts watching the live terminal until the turn ends or a
+question tool takes over. A question can also offer Yes and No. The permission dialog
 can appear after the hook. One answer can also settle several calls, and some answers have no
 following hook. Counting keystrokes or waiting for Stop would leave a stale notice. The agent
 therefore opens one wait while an approval is visible and renews it every ten seconds. Two
