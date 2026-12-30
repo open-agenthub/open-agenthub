@@ -77,10 +77,11 @@ this and `last_activity_at` (`SessionActivity`, once in C# and once in SQL, side
 - **Repeated, not one report at each end of a turn.** One lost report would then delete a working session, or keep
   an idle one for ever. A pod that is gone stops reporting, and its session goes when the time is up.
   A lost report or two shorten nothing that matters: the smallest setting is 5 minutes.
-- **The end of the work is repeated until the hub takes it,** every 30 seconds for up to an hour. If the agent asks
+- **The end of the work is repeated until the hub takes it,** every 30 seconds for up to 24 hours. If the agent asks
   while the hub is away, the hub otherwise counts from the last report before the outage, and deletes the session
   with a question nobody could see. The time of arrival counts, so a late report only keeps the session longer.
-  After an hour without a hub the pod gives up. It stops at once if the hub refuses it (the pod was replaced, or the hub is an older version).
+  Repeating less often after a while was rejected: the report has to arrive within the two minutes in which the
+  sweep waits after an outage. After 24 hours without a hub the pod gives up. It stops at once if the hub refuses it (the pod was replaced, or the hub is an older version).
 - **An idle agent reports nothing.** Most sessions are idle most of the time, and silence says the same.
 - **Working is what the Workspace shows.** For Claude Code, Codex and OpenCode that is from the prompt to the end of
   the turn, so a tool that runs for hours without a word counts. OpenClaw and Cursor have no turn hooks. For
