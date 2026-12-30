@@ -95,10 +95,19 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public string? SecretVersion(string name) => _secrets.GetValueOrDefault(name)?.Metadata.ResourceVersion;
     public void DropSecret(string name) { lock (_secrets) _secrets.Remove(name); }
 
-    public static async Task<ScheduleClusterRig> Start(bool suspended = false)
+    /// <summary>The library the service resolves MCP servers from.</summary>
+    public readonly InMemoryMcpServerStore McpServers = new();
+    public readonly FakeLibraryShareReader McpShares = new();
+    public readonly InMemoryEphemeralApiMcpStore EphemeralMcps = new();
+    public string? McpConfig => _secrets.TryGetValue("mcp-sid", out var secret) ? Encoding.UTF8.GetString((secret.Data ?? new Dictionary<string, byte[]>()).Values.Single()) : null;
+    /// <summary>Writes of the MCP configuration are refused.</summary>
+    public bool RefuseMcpWrites;
+
+    public static async Task<ScheduleClusterRig> Start(bool suspended = false, bool mcpVolume = false)
     {
         var rig = new ScheduleClusterRig();
         var spec = SessionSecretPodSpecTests.Build(withSecrets: true, envNames: ["OLD_NAME"]);
+        if (mcpVolume) (spec.Volumes ??= []).Add(new V1Volume { Name = "mcp", Secret = new() { SecretName = "mcp-sid" } });
         var cron = new V1CronJob { ApiVersion = "batch/v1", Kind = "CronJob",
             Metadata = new() { Name = "session-sid", NamespaceProperty = "proof",
                 Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid", ["agenthub.dev/component"] = "cronjob" }, Annotations = new Dictionary<string, string> { ["agenthub.dev/title"] = "s" } },
@@ -203,6 +212,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     {
         if (EchoRefusedWrites) return Results.Json(new V1Status { Code = 422, Message = "refused: " + string.Join(", ",
             (secret.Data ?? new Dictionary<string, byte[]>()).Values.SelectMany(v => new[] { Encoding.UTF8.GetString(v), Convert.ToBase64String(v) })) }, statusCode: 422);
+        if (RefuseMcpWrites && secret.Metadata.Name.StartsWith("mcp-")) return Results.Json(new V1Status { Code = 403, Reason = "Forbidden" }, statusCode: 403);
         if (CopyConflicts && secret.Metadata.Name.StartsWith("session")) return Results.Json(new V1Status { Code = 409, Reason = "Conflict" }, statusCode: 409);
         lock (_secrets)
         {
@@ -262,13 +272,16 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     }
 
     internal KubernetesSessionService CreateService(PostgresSharingDatabase? database = null,
-        ISessionSecretCopyLock? copyLock = null, ILogger<KubernetesSessionService>? log = null)
+        ISessionSecretCopyLock? copyLock = null, ILogger<KubernetesSessionService>? log = null, ISessionExpiryLock? lifecycle = null,
+        AgentHub.Api.Ee.Sharing.ISessionMcpPolicyReader? policies = null, IProjectStore? projectStore = null)
     {
         var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch
         {
             "GetAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Owner && args[1] as string == Record.Id ? Copy(Record) : null),
             "GetByIdAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Id ? Copy(Record) : null),
             "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>(_ready && !RecordDeleted ? [Copy(Record)] : []),
+            "ListRoutinesUsingMcpServerAsync" or "ListRoutinesWithMcpServersAsync" =>
+                Task.FromResult<IReadOnlyList<(string, string)>>([(Record.Owner, Record.Id)]),
             "DeleteAsync" => Task.FromResult(RecordDeleted = true),
             "TryUpdateSecretGrantsAsync" => args![4] is SecretAnswerClaim claim && ClaimHeld?.Invoke(claim) == false
                 ? Task.FromException<bool>(new SecretAnswerClaimLostException())
@@ -294,10 +307,10 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         {
             ["AgentHub:Namespace"] = "proof", ["AgentHub:SkillLibraryMcp"] = "false"
         }).Build();
-        return new(config, database?.Sessions ?? store, projects, RuntimeProofProxy.Make<IArtifactStore>((method, _) => method.Name == "get_IsConfigured" ? false : null), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
+        return new(config, database?.Sessions ?? store, projectStore ?? projects, RuntimeProofProxy.Make<IArtifactStore>((method, _) => method.Name == "get_IsConfigured" ? false : null), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
             new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []),
-            new AllowAllAgentsProvider(), null!, null!, new InMemoryEphemeralApiMcpStore(), null!,
-            log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, runtimeUpdateLock: database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration), cluster: _cluster);
+            new AllowAllAgentsProvider(), new LibraryAccessService(McpServers, new InMemorySkillStore(), McpShares, new FakeEnterpriseLicense(true)), McpServers, EphemeralMcps, new McpGatewayTokenService(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider()),
+            log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster);
     }
 
     private Task Store(SessionRecord record)

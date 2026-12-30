@@ -7,7 +7,7 @@ import { provenanceLabel, secretUsage } from '../lib/secrets.js'
 // #254: each stored secret says which projects select it and which sessions have it, and how.
 const mocks = vi.hoisted(() => ({
   api: {
-    listSecrets: vi.fn(), upsertSecret: vi.fn(), deleteSecret: vi.fn(), listSessions: vi.fn(), listProjects: vi.fn(),
+    listSecrets: vi.fn(), mcpServers: vi.fn(), upsertSecret: vi.fn(), deleteSecret: vi.fn(), listSessions: vi.fn(), listProjects: vi.fn(),
     listSecretRequests: vi.fn(), updateProject: vi.fn()
   }
 }))

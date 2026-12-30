@@ -9,6 +9,7 @@ using AgentHub.Api.Admin;
 using AgentHub.Api.Library;
 using AgentHub.Api.Licensing;
 using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -29,7 +30,8 @@ public sealed class LibraryController(
     ISkillStore skills,
     UserDirectory directory,
     AdminAccess admins,
-    IEnterpriseLicense license) : ControllerBase
+    IEnterpriseLicense license,
+    ISessionService? sessions = null) : ControllerBase
 {
     private string Owner =>
         User.FindFirstValue("preferred_username")
@@ -101,8 +103,15 @@ public sealed class LibraryController(
 
         try
         {
-            return Ok(await store.SetSharesAsync(
-                type, id, request.All, request.Users, request.Groups, Owner, ct));
+            var saved = await store.SetSharesAsync(
+                type, id, request.All, request.Users, request.Groups, Owner, ct);
+            // Routines of people it is no longer shared with mount a copy until their configuration is written again.
+            if (type == LibraryItemTypes.Mcp && sessions is not null) await sessions.SyncMcpServerAsync(id, ct);
+            return Ok(saved);
+        }
+        catch (RoutineMcpPendingException pending)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, pending.Body);
         }
         catch (ArgumentException exception)
         {

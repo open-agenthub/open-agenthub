@@ -1421,6 +1421,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             GitPatIdsJson = GitPatSelection.Serialize(gitPatIds),
             SecretIdsJson = SessionSecretSelection.Serialize(secretIds),
             SecretCeilingJson = SessionSecretSelection.Serialize(req.SecretCeiling),
+            McpCeilingJson = req.McpCeiling is null ? null : JsonSerializer.Serialize(req.McpCeiling),
             SecretGrantIdsJson = SessionSecretGrants.Serialize(secretGrants.Select(g =>
                 req.InheritedSecretGrants?.FirstOrDefault(i => i.SecretId == g.SecretId) ?? g)),
             AgentPolicyJson = SerializePolicy(policy),
@@ -1578,6 +1579,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var servers = ParseMcpServerIds(rec).Count == 0
             ? (IReadOnlyList<McpServerRecord>)Array.Empty<McpServerRecord>()
             : await _library.ResolveMcpServersAsync(owner, ParseMcpServerIds(rec), strict: false, ct);
+        // A routine's runs start without the hub, so nobody would be told that one server refuses the start; its
+        // stored configuration would stay as it was, with a server that was taken away meanwhile.
+        if (rec.Mode == SessionMode.Scheduled)
+        {
+            servers = servers.Where(s => !s.NeedsReentry && HasUsableConfig(s)).ToList();
+            ephemeral = ephemeral.Where(e => !e.NeedsReentry).ToList();
+        }
+        servers = await WithProjectMcpServersAsync(owner, rec, servers, ephemeral, ct);
         if (_opts.SkillLibraryMcp)
             servers = servers.Append(SkillLibraryMcpConfig.BuildServer(_callbackBaseUrl, rec)).ToList();
         var policy = _mcpPolicies is null ? null : await _mcpPolicies.GetMcpPolicyAsync(rec.Id, ct);
@@ -1704,8 +1713,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task ValidateProjectAsync(string owner, string? projectId, CancellationToken ct)
     {
-        if (projectId is not null && await _projects.GetAsync(owner, projectId, ct) is null)
-            throw new ArgumentException("Project not found.");
+        if (projectId is null) return;
+        if (await _projects.GetAsync(owner, projectId, ct) is not { } project) throw new ArgumentException("Project not found.");
+        // Said early. What decides is the statement that stores the session.
+        if (project.Deleting) throw new ProjectDeletingException();
     }
 
     private Task EnsureAgentAllowedAsync(AgentKind agent, CancellationToken ct)
@@ -2350,6 +2361,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (rec.Mode != SessionMode.Scheduled) throw new ArgumentException("Only scheduled sessions move this way.");
         if (projectId is not null && await _projects.GetAsync(owner, projectId, ct) is null)
             throw new KeyNotFoundException("Project not found.");
+        // Before the schedule is suspended for the move.
+        if (projectId != rec.ProjectId) await ValidateProjectAsync(owner, projectId, ct);
         var name = $"session-{id}";
         V1CronJob cron;
         try { cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync(name, _opts.Namespace, cancellationToken: ct); }
@@ -2384,6 +2397,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 await EndActiveRunsAsync(id, name, stopActiveRun, ct);
                 rec.ProjectId = projectId;
+                // Only the owner moves a routine, never its agent, so what its parent had no longer matters.
+                rec.McpCeilingJson = null;
                 await EnsureNoSecretConflictAsync(owner, rec, ct);
                 // Checked once more right before the record changes: a run admitted from the
                 // controller's cache just before the suspension reached it is caught here.
@@ -2403,8 +2418,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // From here the record names the destination. A failure leaves the schedule suspended and
         // annotated: no run starts with a mixed template, the session reports ScheduleMoveUnfinished,
         // and a retry finishes the move.
+        var mcpMark = await _store.GetRoutineMcpMarkAsync(id, ct);
         var (_, envNames, _) = await WriteSessionSecretsAsync(owner, rec.Id, ct);
         cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync(name, _opts.Namespace, cancellationToken: ct);
+        await WriteRoutineMcpAsync(owner, rec, cron.Spec.JobTemplate.Spec.Template.Spec, mcpMark, ct);
         var (container, env) = ScheduledTemplateSecrets.Replace(cron.Spec.JobTemplate.Spec.Template.Spec, id, envNames);
         var operations = new List<object> {
             new { op = "test", path = "/metadata/resourceVersion", value = cron.Metadata.ResourceVersion },
@@ -2652,7 +2669,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // Validate project before mutating ephemerals / MCP secret.
         if (req.ProjectIdSpecified)
         {
-            await ValidateProjectAsync(owner, req.ProjectId, ct);
+            if (req.ProjectId != rec.ProjectId)
+            {
+                await ValidateProjectAsync(owner, req.ProjectId, ct);
+                if (req.OwnerMoves) rec.McpCeilingJson = null;
+            }
             rec.ProjectId = req.ProjectId;
         }
         var mcpDirty = false;
@@ -2691,7 +2712,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var servers = await _library.ResolveMcpServersAsync(owner, idsToResolve, strict: true, ct);
             var ids = servers.Select(s => s.Id).ToList();
             var sharingPolicy = _mcpPolicies is null ? null : await _mcpPolicies.GetMcpPolicyAsync(rec.Id, ct);
-            var effective = McpConfigAssembler.Merge(rec.McpConfigJson, servers, gateway, ephemeral, sharingPolicy?.BlockedServers);
+            // The project's servers join the config, not the session's own selection.
+            var withProject = await WithProjectMcpServersAsync(owner, rec, servers, ephemeral, ct);
+            var effective = McpConfigAssembler.Merge(rec.McpConfigJson, withProject, gateway, ephemeral, sharingPolicy?.BlockedServers);
             if (req.McpServerIds is not null)
                 rec.McpServerIdsJson = ids.Count == 0 ? null : JsonSerializer.Serialize(ids);
 
@@ -2869,6 +2892,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // entries that are no longer accessible (revoked share, lapsed license)
         // silently drop out. Own entries always survive.
         var effectiveMcp = await BuildEffectiveMcpConfigAsync(owner, rec, ct);
+        // A routine's template is made once and decides whether its runs mount the configuration at all. With no place
+        // for it now, servers its project gets later would never reach it.
+        if (rec.Mode == SessionMode.Scheduled) effectiveMcp ??= EmptyMcpConfig;
         req = req with { McpConfigJson = effectiveMcp };
         // A session stored before the bounds existed (or before an operator moved them) keeps its
         // record; its pod asks for the nearest value inside them. Rewriting the record would
@@ -3033,7 +3059,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             records.Select(record => record.Id).ToArray(), ct);
         var storedSecrets = await ListSessionSecretsAsync(owner, ct);
         var secretResolver = await SecretAccessResolverAsync(owner, ct);
-        var projectSecrets = (await _projects.ListAsync(owner, ct)).ToDictionary(p => p.Id, p => p.SecretIds);
+        var projects = await _projects.ListAsync(owner, ct);
+        var projectSecrets = projects.ToDictionary(p => p.Id, p => p.SecretIds);
+        var projectsById = projects.ToDictionary(p => p.Id);
+        var mcpState = await ProjectMcpStateAsync(owner, McpIdsOf(records, projects), ct);
         // One list for every session's variable copy rather than a read per row; from the watch
         // cache like the pods above, for the same reason.
         var envCopies = (await _k8s.CoreV1.ListNamespacedSecretAsync(_opts.Namespace,
@@ -3055,6 +3084,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 EffectiveSecrets = SecretProvenance(r, storedSecrets,
                     r.ProjectId is not null && projectSecrets.TryGetValue(r.ProjectId, out var selection) ? selection ?? [] : [])
                     .Where(s => secretResolver.Effective(r).Contains(s.Id)).ToList(),
+                ProjectMcpProblems = ProjectMcpProblems(r, r.ProjectId is null ? null : projectsById.GetValueOrDefault(r.ProjectId),
+                    mcpState, scheduledTemplates.GetValueOrDefault(r.Id)),
                 ResourcesPendingRestart = ResourcesPendingRestart(r, pod),
                 SecretsPendingRestart = SecretsPendingRestart(pod, envVersions.GetValueOrDefault(r.Id)),
                 ScheduleMoveUnfinished = unfinishedMoves.Contains(r.Id),
@@ -3100,7 +3131,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 // A storage failure can retain the row after its schedule was removed.
             }
         }
-        return info with { OutdatedImage = RuntimeImageOutdated(rec, pod), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
+        var project = rec.ProjectId is null ? null : await _projects.GetAsync(owner, rec.ProjectId, ct);
+        var mcpState = await ProjectMcpStateAsync(owner, McpIdsOf([rec], project is null ? [] : [project]), ct);
+        return info with { OutdatedImage = RuntimeImageOutdated(rec, pod),
+            ProjectMcpProblems = ProjectMcpProblems(rec, project, mcpState, template), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
             ScheduleMoveUnfinished = moveUnfinished, ScheduleSecretsOutdated = secretsOutdated,
             SecretsWithdrawn = SecretsWithdrawn(livePod, template, envCopy is not null),
             SecretsPendingRestart = livePod is not null && SecretsPendingRestart(livePod, envCopy?.Metadata?.ResourceVersion) };

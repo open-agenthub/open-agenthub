@@ -304,7 +304,7 @@ public class ProjectSharePostgresTests
         await rig.AddAsync("alice", "s1", project);
         await rig.Projects.ShareAsync("alice", project, ProjectShareSubjectType.User, "bob", ShareRole.Viewer);
 
-        Assert.True(await rig.Database.Projects.DeleteAsync("alice", project));
+        Assert.True(await rig.Database.Projects.DeleteAsync("alice", project, (await rig.Database.Projects.BeginDeleteAsync("alice", project))!));
         Assert.Equal(0L, await rig.Database.ScalarAsync<long>("SELECT count(*) FROM project_shares"));
         Assert.Equal(SessionAccessLevel.None, await rig.LevelAsync("bob", "s1"));
 

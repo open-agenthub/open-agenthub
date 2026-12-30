@@ -7,7 +7,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
 import { DELIVERIES, MAX_SECRET_BYTES, deliveryLabel, secretValueBytes, provenanceLabel, secretPlace, secretUsage, sessionHref, deliveryError, requestConflict } from '../lib/secrets.js'
 import SecretRestartNote from './SecretRestartNote.vue'
-import ProjectSecretsDialog from './ProjectSecretsDialog.vue'
+import ProjectSettingsDialog from './ProjectSettingsDialog.vue'
 import SecretValueField from './SecretValueField.vue'
 
 const progress = useProgressWarnings()
@@ -337,7 +337,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
           </div>
         </li>
       </ul>
-      <ProjectSecretsDialog v-if="projectDialog" :project="projectDialog" @close="projectDialog = null" @saved="projectSaved" />
+      <ProjectSettingsDialog v-if="projectDialog" :project="projectDialog" @close="projectDialog = null" @saved="projectSaved" />
       <p v-if="loadError" class="err" data-secret-load-error>{{ loadError }}</p>
       <div v-if="pendingDelete" class="err" role="alert" data-secret-delete-pending>
         “{{ pendingDelete.name }}” is removed from your secrets, but {{ pendingDelete.message }}

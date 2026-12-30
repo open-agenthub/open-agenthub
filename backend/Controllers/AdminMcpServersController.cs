@@ -2,6 +2,7 @@ using System.Security.Claims;
 using AgentHub.Api.Admin;
 using AgentHub.Api.Ee.Library;
 using AgentHub.Api.Library;
+using AgentHub.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -19,13 +20,15 @@ public sealed class AdminMcpServersController : ControllerBase
     private readonly IMcpServerStore _store;
     private readonly ILibraryShareStore _shares;
     private readonly AdminAccess _access;
+    private readonly ISessionService? _sessions;
 
     public AdminMcpServersController(
-        IMcpServerStore store, ILibraryShareStore shares, AdminAccess access)
+        IMcpServerStore store, ILibraryShareStore shares, AdminAccess access, ISessionService? sessions = null)
     {
         _store = store;
         _shares = shares;
         _access = access;
+        _sessions = sessions;
     }
 
     private string Owner =>
@@ -66,8 +69,8 @@ public sealed class AdminMcpServersController : ControllerBase
         if (await GateAsync(ct) is { } fail) return fail;
         try
         {
-            return Ok(McpServersController.ToInfo(
-                await _store.UpdateAsync(McpServerRecord.OrgOwner, id, request, ct), mine: true));
+            var saved = await _store.UpdateAsync(McpServerRecord.OrgOwner, id, request, ct);
+            return await SyncRoutinesAsync(id, ct) ?? Ok(McpServersController.ToInfo(saved, mine: true));
         }
         catch (KeyNotFoundException)
         {
@@ -92,6 +95,14 @@ public sealed class AdminMcpServersController : ControllerBase
             return NotFound();
         }
         await _shares.DeleteForItemAsync(LibraryItemTypes.Mcp, id, ct);
+        if (await SyncRoutinesAsync(id, ct) is { } pending) return pending;
         return NoContent();
+    }
+
+    // The entry is stored either way; routines mount a copy of it until their configuration is written again.
+    private async Task<IActionResult?> SyncRoutinesAsync(string id, CancellationToken ct)
+    {
+        try { if (_sessions is not null) await _sessions.SyncMcpServerAsync(id, ct); return null; }
+        catch (RoutineMcpPendingException e) { return StatusCode(StatusCodes.Status503ServiceUnavailable, e.Body); }
     }
 }

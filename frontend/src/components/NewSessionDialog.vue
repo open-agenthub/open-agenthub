@@ -453,7 +453,7 @@ async function submit() {
           </fieldset>
         </div>
       </div>
-      <McpSection :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
+      <McpSection :project="selectedProject" :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
         v-model:name="ephemeralName" v-model:save-to-library="ephemeralSaveToLibrary" v-model:json="form.mcpConfigJson" />
       <DeveloperSettings ref="developer" class="development" :connected="connected" :note="developerNote({ repos, secrets: chosen, unattended: needsPrompt })">
         <div class="card sect" data-new-secrets>

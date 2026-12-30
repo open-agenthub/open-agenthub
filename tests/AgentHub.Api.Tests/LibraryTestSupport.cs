@@ -41,11 +41,35 @@ internal sealed class InMemoryProjectStore : IProjectStore
     public Task<ProjectInfo> CreateAsync(string owner, CreateProjectRequest request, CancellationToken ct = default) =>
         Task.FromResult(Add(owner, request.Name));
 
-    public Task<ProjectInfo?> UpdateAsync(string owner, string id, UpdateProjectRequest request, CancellationToken ct = default) =>
-        Task.FromResult(_items.GetValueOrDefault((owner, id)));
+    public Task<ProjectInfo?> UpdateAsync(string owner, string id, UpdateProjectRequest request, CancellationToken ct = default)
+    {
+        if (!_items.TryGetValue((owner, id), out var project)) return Task.FromResult<ProjectInfo?>(null);
+        if (request.SecretIds is not null || request.McpServers is not null) ProjectSelection.EnsureCurrent(project, request);
+        // As the database does: null keeps what is stored, an empty list clears it.
+        _items[(owner, id)] = project = project with { Name = request.Name ?? project.Name,
+            SecretIds = request.SecretIds ?? project.SecretIds, McpServers = request.McpServers ?? project.McpServers };
+        return Task.FromResult<ProjectInfo?>(project);
+    }
 
-    public Task<bool> DeleteAsync(string owner, string id, CancellationToken ct = default) =>
-        Task.FromResult(_items.Remove((owner, id)));
+    private readonly Dictionary<string, string> _deletions = new();
+
+    public Task<string?> BeginDeleteAsync(string owner, string id, CancellationToken ct = default)
+    {
+        if (!_items.TryGetValue((owner, id), out var project)) return Task.FromResult<string?>(null);
+        _items[(owner, id)] = project with { Deleting = true };
+        return Task.FromResult<string?>(_deletions[id] = Guid.NewGuid().ToString("n"));
+    }
+
+    public Task<bool> KeepAsync(string owner, string id, CancellationToken ct = default)
+    {
+        if (!_items.TryGetValue((owner, id), out var project)) return Task.FromResult(false);
+        _items[(owner, id)] = project with { Deleting = false };
+        _deletions.Remove(id);
+        return Task.FromResult(true);
+    }
+
+    public Task<bool> DeleteAsync(string owner, string id, string attempt, CancellationToken ct = default) =>
+        Task.FromResult(_deletions.GetValueOrDefault(id) == attempt && _items.Remove((owner, id)));
 }
 
 internal sealed class InMemorySkillEmbeddingStore : ISkillEmbeddingStore

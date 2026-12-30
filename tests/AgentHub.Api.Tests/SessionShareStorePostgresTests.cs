@@ -541,7 +541,15 @@ internal sealed class PostgresSharingDatabase : IAsyncDisposable
             CallbackToken = $"callback-{id}"
         });
 
-    public Task UpsertSessionAsync(SessionRecord record) => _sessions.UpsertAsync(record);
+    /// <summary>Stores a session, and its project when there is none of that id: a session cannot be put into one that
+    /// does not exist.</summary>
+    public async Task UpsertSessionAsync(SessionRecord record)
+    {
+        if (record.ProjectId is { } project)
+            await ExecuteAsync("INSERT INTO projects (id, owner, name) VALUES (@id, @owner, @id) ON CONFLICT DO NOTHING",
+                new NpgsqlParameter("id", project), new NpgsqlParameter("owner", record.Owner));
+        await _sessions.UpsertAsync(record);
+    }
 
     public Task<SessionRecord?> GetSessionAsync(string owner, string id) => _sessions.GetAsync(owner, id);
     public Task AddUserAsync(string owner)

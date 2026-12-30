@@ -376,7 +376,7 @@ async function save() {
         </div>
       </template>
 
-      <McpSection v-if="!scheduled" :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
+      <McpSection v-if="!scheduled || selectedProject?.mcpServers?.length" :project="selectedProject" :project-only="scheduled" :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
         v-model:name="ephemeralName" v-model:save-to-library="ephemeralSaveToLibrary" v-model:json="f.mcpConfigJson" />
       <DeveloperSettings ref="developer" :connected="connected" :note="developerNote({ repos, secrets: chosen, unattended: automated, scheduled })">
         <div class="card sect" data-edit-secrets>

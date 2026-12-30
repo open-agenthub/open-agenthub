@@ -185,6 +185,8 @@ export const api = {
   createProject: (data) => req('POST', '/projects', data),
   updateProject: (id, data) => req('PATCH', `/projects/${encodeURIComponent(id)}`, data),
   deleteProject: (id) => req('DELETE', `/projects/${encodeURIComponent(id)}`),
+  // Undoes a deletion that did not finish (docs/project-mcp-servers.md).
+  keepProject: (id) => req('POST', `/projects/${encodeURIComponent(id)}/keep`),
   // Project shares (#409): one PUT adds or re-roles a subject, keyed by subjectType + subject.
   listProjectShares: (id) => req('GET', `/ee/projects/${encodeURIComponent(id)}/shares`),
   upsertProjectShare: (id, data) => req('PUT', `/ee/projects/${encodeURIComponent(id)}/shares`, data),

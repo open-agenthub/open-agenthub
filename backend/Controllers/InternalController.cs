@@ -735,6 +735,7 @@ public sealed class InternalController : ControllerBase
         };
         try
         {
+            forced = await _svc.LimitChildMcpAsync(rec, forced, ct);
             return Ok(await _svc.CreateSessionAsync(rec.Owner, forced, ct));
         }
         catch (ArgumentException e)
@@ -745,6 +746,7 @@ public sealed class InternalController : ControllerBase
         {
             return StatusCode(StatusCodes.Status429TooManyRequests, e.Message);
         }
+        catch (ProjectDeletingException e) { return Conflict(e.Message); }
     }
 
     // ---------------------------------------------------------------- Secret requests (docs/session-secrets.md)

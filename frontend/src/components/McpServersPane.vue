@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, onMounted } from 'vue'
+import { MCP_CUT_OFF } from '../lib/project-mcp.js'
 import { api } from '../api.js'
 import { hasLiteralMcpValues } from '../lib/mcp-literals.js'
 import LibraryShareControls from './LibraryShareControls.vue'
@@ -177,18 +178,30 @@ async function save() {
     }
     formOpen.value = false
     await load()
-  } catch (e) { formError.value = String(e.message || e) }
+  } catch (e) {
+    if (!await savedButPending(e)) formError.value = String(e.message || e)
+    else formOpen.value = false
+  }
   finally { saving.value = false }
 }
 
+// The change is stored and the hub goes on updating the routines, so the list has to show it; saving again would
+// not help, and after a deletion there is nothing left to delete again.
+async function savedButPending(e) {
+  if (e.code !== 'routine_mcp_pending') return false
+  await load()
+  error.value = String(e.message || e)
+  return true
+}
+
 async function remove(item) {
-  if (!confirm(`Delete MCP server "${item.name}"? Sessions keep any copy they already use.`)) return
+  if (!confirm(`Delete MCP server "${item.name}"? ${MCP_CUT_OFF}`)) return
   error.value = ''
   try {
     if (isOrg.value) await api.deleteAdminMcpServer(item.id)
     else await api.deleteMcpServer(item.id)
     await load()
-  } catch (e) { error.value = String(e.message || e) }
+  } catch (e) { if (!await savedButPending(e)) error.value = String(e.message || e) }
 }
 
 // Sharing expander: personal owners on own items; org catalog always (admin tab).

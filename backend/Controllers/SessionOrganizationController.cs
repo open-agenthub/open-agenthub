@@ -46,7 +46,7 @@ public sealed class SessionOrganizationController(PostgresSessionOrderStore orde
         {
             return Ok(record.Mode == SessionMode.Scheduled
                 ? await sessions.MoveScheduledSessionAsync(Owner, id, request.ProjectId, request.StopActiveRun, ct)
-                : await sessions.UpdateSessionAsync(Owner, id, new UpdateSessionRequest { ProjectId = request.ProjectId }, ct));
+                : await sessions.UpdateSessionAsync(Owner, id, new UpdateSessionRequest { ProjectId = request.ProjectId, OwnerMoves = true }, ct));
         }
         catch (ScheduledRunActiveException error) { return Conflict(new { code = "scheduled_run_active", error = error.Message }); }
         catch (KeyNotFoundException) { return NotFound(); }

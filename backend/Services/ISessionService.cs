@@ -59,6 +59,27 @@ public interface ISessionService
     /// session. Throws <see cref="SessionSecretCopiesPendingException"/> while copies stay unwritable.</summary>
     Task<SessionInfo> ResyncSessionSecretsAsync(string owner, string id, CancellationToken ct = default)
         => throw new NotSupportedException();
+    /// <summary>The library MCP servers <paramref name="ids"/> names, for a project to select. Throws
+    /// <see cref="ArgumentException"/> for one the owner cannot use, unless <paramref name="current"/> has it already.</summary>
+    Task<IReadOnlyList<ProjectMcpServer>> SelectProjectMcpServersAsync(string owner, IReadOnlyCollection<string> ids,
+        IReadOnlyList<ProjectMcpServer>? current = null, CancellationToken ct = default)
+        => throw new NotSupportedException();
+    /// <summary>The projects with <see cref="ProjectMcpServer.Problem"/> filled in. Default: as they are.</summary>
+    Task<IReadOnlyList<ProjectInfo>> WithMcpProblemsAsync(string owner, IReadOnlyList<ProjectInfo> projects, CancellationToken ct = default)
+        => Task.FromResult(projects);
+    /// <summary>The scheduled sessions of a project.</summary>
+    Task<IReadOnlyList<string>> ListProjectRoutinesAsync(string owner, string projectId, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<string>>([]);
+    /// <summary>Writes the MCP configuration the next runs of these routines mount. A run in progress goes on.
+    /// Throws <see cref="RoutineMcpPendingException"/> when one could not be written.</summary>
+    Task SyncRoutineMcpAsync(string owner, IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>The same for every routine, whoever owns it, that has this library MCP server, after the entry was
+    /// changed, deleted or shared with fewer people.</summary>
+    Task SyncMcpServerAsync(string serverId, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>The request of a session another one starts, held to the MCP servers <paramref name="parent"/> has
+    /// (docs/project-mcp-servers.md, "Child sessions").</summary>
+    Task<CreateSessionRequest> LimitChildMcpAsync(Persistence.SessionRecord parent, CreateSessionRequest child, CancellationToken ct = default)
+        => Task.FromResult(child);
     /// <summary>Refuses a project selection under which the project, or one of its sessions, would
     /// receive two secrets landing in the same place (#253). <paramref name="projectId"/> is null
     /// for a project being created. Default no-op, for test doubles without secrets.</summary>

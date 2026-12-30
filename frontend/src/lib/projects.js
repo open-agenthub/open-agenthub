@@ -12,6 +12,7 @@ export function groupSessions(projects, sessions, query) {
       name: project.name,
       color: project.color,
       sortOrder: project.sortOrder,
+      ...(project.deleting ? { deleting: true } : {}),
       sessions: ownedSessions.filter(session => session.projectId === project.id)
     }))
     .filter(group => !query?.trim() || group.sessions.length)
