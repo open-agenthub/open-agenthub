@@ -26,6 +26,7 @@ function world(on, replies: Reply[], env: Record<string, string> = { AGENTHUB_MO
     refuseSubmit: undefined as 'drop' | 'fail' | undefined,
     appends: [] as string[],
     refuseAppend: false,
+    refuseStep: false,
     acks: [] as { id: string; outcome: string }[][],
     // Whether the session agent still waits for the acknowledged ids (it answered the hub late).
     ackWaiting: true
@@ -86,6 +87,7 @@ function world(on, replies: Reply[], env: Record<string, string> = { AGENTHUB_MO
   })
   // The engine's model request, answered at once with a text-only response.
   on('turn.step', async function* ($, e) {
+    if (calls.refuseStep) throw new Error('refused by the API')
     return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
@@ -347,6 +349,7 @@ async function step($, turnId: string, agentId?: string) {
 }
 
 const priorityText = '[AgentHub message from agent "Code Reviewer" (rev-1)]\nPlease fix MR 42'
+const interruptText = '[AgentHub message from agent "Code Reviewer" (rev-1)]\nStop, the branch is wrong'
 const unreadText = 'The AgentHub message from agent "Code Reviewer" (rev-1) above arrived while your last answer was being written.'
 
 // #390: a plugin's prompt runs only once the session is idle, and a busy session's turn can be
@@ -379,8 +382,61 @@ test('a message appended while the last answer streamed is submitted when the tu
   await $.turn.start({ text: 'refactor everything', turnId: 'turn-7' })
   await clock.advance(3000)
   await $.turn.complete({ turnId: 'turn-7', answer: 'done', durationMs: 10, isAborted: false, reason: 'answer' })
+  expect(calls.submits).toEqual([])
+  await clock.advance(3000)
 
-  // The row is in the conversation already; the prompt only points at it.
+  // The row is in the conversation already; the prompt only points at it, and only once.
+  expect(calls.submits).toEqual([unreadText])
+  await clock.advance(6000)
+  expect(calls.submits).toEqual([unreadText])
+})
+
+// #997: the notice was queued behind the prompt that ended the turn, and came when that one was done.
+test('a message that the next turn reads is not announced', async ($, on) => {
+  const { clock, calls } = world(on, [{ messages: [priority] }, { messages: [interrupt] }])
+
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await $.turn.start({ text: 'refactor everything', turnId: 'turn-7' })
+  await clock.advance(6000)
+  await $.turn.complete({ turnId: 'turn-7', answer: '', durationMs: 10, isAborted: true, reason: 'aborted' })
+  await $.turn.start({ text: interruptText, turnId: 'turn-8' })
+  await step($, 'turn-8')
+  await clock.advance(9000)
+  await $.turn.complete({ turnId: 'turn-8', answer: 'done', durationMs: 10, isAborted: false, reason: 'answer' })
+  await clock.advance(6000)
+
+  expect(calls.appends).toEqual([priorityText])
+  expect(calls.submits).toEqual([interruptText])
+})
+
+test('a message is still announced when the API refused the request that carried it', async ($, on) => {
+  const { clock, calls } = world(on, [{ messages: [priority] }])
+  calls.refuseStep = true
+
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await $.turn.start({ text: 'refactor everything', turnId: 'turn-7' })
+  await clock.advance(3000)
+  await expect(step($, 'turn-7')).rejects.toThrow()
+  await $.turn.complete({ turnId: 'turn-7', answer: '', durationMs: 10, isAborted: false, reason: 'error' })
+  await clock.advance(3000)
+  expect(calls.submits).toEqual([unreadText])
+
+  // Announced once: a turn that fails as well does not start the next.
+  await $.turn.start({ text: unreadText, turnId: 'turn-8' })
+  await expect(step($, 'turn-8')).rejects.toThrow()
+  await $.turn.complete({ turnId: 'turn-8', answer: '', durationMs: 10, isAborted: false, reason: 'error' })
+  await clock.advance(6000)
+  expect(calls.submits).toEqual([unreadText])
+})
+
+test('a run that ends with its turn announces an unread message at once', async ($, on) => {
+  const { clock, calls } = world(on, [{ messages: [priority] }])
+
+  await $.session.start({ surface: 'headless', isInteractive: false, cwd: '/work' })
+  await $.turn.start({ text: 'refactor everything', turnId: 'turn-7' })
+  await clock.advance(3000)
+  await $.turn.complete({ turnId: 'turn-7', answer: 'done', durationMs: 10, isAborted: false, reason: 'answer' })
+
   expect(calls.submits).toEqual([unreadText])
 })
 
@@ -416,6 +472,7 @@ test('a subagent\'s turn does not end the main turn', async ($, on) => {
   // A subagent's request does not read the main conversation; only the main loop's does.
   await step($, 'turn-9', 'agent-2')
   await $.turn.complete({ turnId: 'turn-7', answer: 'done', durationMs: 10, isAborted: false, reason: 'answer' })
+  await clock.advance(3000)
   expect(calls.submits).toEqual([unreadText])
 })
 
