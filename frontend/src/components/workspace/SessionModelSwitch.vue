@@ -57,15 +57,24 @@ const detail = computed(() => {
   if (matchesSelected.value) return ''
   return (mode.value === 'restart' ? 'From the next restart: ' : 'Selected: ') + selected
 })
+const heading = computed(() => unread.value ? 'Model' : mode.value === 'live' ? 'Model from the next message on' : 'Model from the next restart on')
+const chipTitle = computed(() => description.value + newerText.value + (unread.value ? '' : ` — ${switchModeNote(mode.value, props.session.agent)}`))
 const description = computed(() => [
   label.value, shown.value !== label.value && shown.value, detail.value
 ].filter(Boolean).join(' · '))
 // Only for people who can act on it, and not while another pick already waits for the restart.
-const newer = computed(() => canSwitch.value && !doubtful.value && !pending.value && props.session.authMode !== 'CustomEndpoint'
+const newerListed = computed(() => canSwitch.value && !pending.value && props.session.authMode !== 'CustomEndpoint'
   ? newerModel(view.value, reported.value) : null)
+// The dot needs the account the list belongs to: collaborators are not told it, and after a restart
+// their tab slept through, the list could be another account's. The entry in the picker needs only
+// the list read for this opening.
+const newer = computed(() => props.session.credentialId || props.session.resolvedCredentialId ? newerListed.value : null)
+const newerEntry = computed(() => readForOpening.value ? newerListed.value : null)
 const newerText = computed(() => newer.value
   ? ` · newer: ${newer.value.name}${mode.value === 'restart' ? ', from the next restart' : ''}` : '')
 const mode = computed(() => view.value?.switchMode || 'unsupported')
+// Whether this person may switch is part of the answer. Without one the button only offers to read again.
+const unread = computed(() => !view.value && failed.value)
 const canSwitch = computed(() => view.value?.canSwitch === true && mode.value !== 'unsupported')
 const choice = computed(() => String(draft.value || '').trim())
 // Pinning the active model or reverting a pending restart is still a change.
@@ -77,13 +86,17 @@ const blocked = computed(() => mode.value === 'live' && !!props.busy)
 const ready = computed(() => canSwitch.value && !applying.value && validModelId(choice.value) && !unchanged.value && !blocked.value)
 
 let generation = 0
-const doubtful = ref(false)
-// Counts the sessions and accounts this chip has stood for. What was asked for an earlier one says
-// nothing about the current one: neither its list nor its confirmed switch.
+// The last read failed. The button stays, on the reported model; only the list is missing.
+const failed = ref(false)
+// Whether the list was read since the picker was opened.
+const readForOpening = ref(false)
+// Counts the starts this chip has stood for. What was asked for an earlier one says nothing about the
+// current one: neither its list nor its confirmed switch.
 let target = 0
-function retarget() {
+function withoutList() { return view.value && { ...view.value, selected: props.session.modelName || null, freshness: 'unknown', catalog: null } }
+function startOver(sameAgent) {
   target += 1
-  view.value = null
+  view.value = sameAgent ? withoutList() : null
   confirmed.value = ''
   result.value = null
   open.value = false
@@ -92,11 +105,17 @@ function retarget() {
 }
 async function load() {
   const asked = ++generation
+  readForOpening.value = false
   try {
     const answer = await props.client.sessionModels(props.session.id)
-    if (asked === generation) { view.value = answer; doubtful.value = false }
+    if (asked !== generation) return
+    view.value = answer
+    failed.value = false
+    readForOpening.value = open.value
   } catch {
-    if (asked === generation) view.value = null
+    if (asked !== generation) return
+    view.value = withoutList()
+    failed.value = true
   }
 }
 // A restart or an edit stores another model; the bar follows the session row.
@@ -104,15 +123,17 @@ watch(() => props.session.modelName, value => {
   if (view.value) view.value = { ...view.value, selected: value || null }
   if (confirmed.value && confirmed.value !== value && props.session.agent !== 'OpenClaw') confirmed.value = ''
 })
-// Only a new start takes the report away. For a collaborator, who is not told the account, that is
-// the one sign that it may have changed. The button stays; the hint waits for the list read now.
-watch(() => props.session.reportedModel, value => {
-  confirmed.value = ''
-  if (!value) { doubtful.value = true; void load() }
-})
+watch(() => [props.session.id, props.session.agent, props.session.authMode].join('|'), () => { failed.value = false; startOver(false) })
 // The hub files the list under the account the session was started on. Without a pinned account a
 // restart can resolve to another default, and only resolvedCredentialId tells.
-watch(() => [props.session.id, props.session.agent, props.session.credentialId, props.session.resolvedCredentialId, props.session.authMode].join('|'), retarget)
+watch(() => [props.session.credentialId, props.session.resolvedCredentialId].join('|'), () => startOver(true))
+watch(() => props.session.phase, (now, before) => { if (before && now !== before) startOver(true) })
+// Only a new start takes the report away.
+watch(() => props.session.reportedModel, value => {
+  confirmed.value = ''
+  if (!value) startOver(true)
+  else if (failed.value) void load()
+})
 onMounted(load)
 
 // Read again on every open: the list the bar loaded with may predate the agent's first report
@@ -174,9 +195,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="view" ref="root" class="model-switch" :class="{ inline: placement === 'inline' }" data-model-switch @focusout="onFocusOut">
-    <button v-if="canSwitch" type="button" class="chip" data-model-switch-toggle :aria-expanded="open" aria-haspopup="dialog"
-      :aria-label="`Model: ${description}${newerText}`" :title="`${description}${newerText} — ${switchModeNote(mode, session.agent)}`" @click="toggle">
+  <div v-if="view || unread" ref="root" class="model-switch" :class="{ inline: placement === 'inline' }" data-model-switch @focusout="onFocusOut">
+    <button v-if="canSwitch || unread" type="button" class="chip" data-model-switch-toggle :aria-expanded="open" aria-haspopup="dialog"
+      :aria-label="`Model: ${description}${newerText}`" :title="chipTitle" @click="toggle">
       <svg class="mark" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h8v8H5zM7 2v3M11 2v3M7 13v3M11 13v3M2 7h3M2 11h3M13 7h3M13 11h3" /></svg>
       <span class="value" data-model-current>{{ label }}</span><NavIcon name="up" class="chevron" />
       <span v-if="newer" class="newer-mark" aria-hidden="true" data-model-newer-mark></span>
@@ -185,12 +206,12 @@ onBeforeUnmount(() => {
       <span class="value" data-model-current>{{ label }}</span>
     </span>
     <div v-if="open" class="pop" :class="placement" role="dialog" aria-label="Switch model" data-model-switch-pop>
-      <strong class="heading">{{ mode === 'live' ? 'Model from the next message on' : 'Model from the next restart on' }}</strong>
+      <strong class="heading">{{ heading }}</strong>
       <p v-if="reported" class="note" data-model-report>{{ description }}</p>
-      <p class="note" :class="mode" data-model-switch-mode>{{ switchModeNote(mode, session.agent) }}</p>
+      <p v-if="!unread" class="note" :class="mode" data-model-switch-mode>{{ switchModeNote(mode, session.agent) }}</p>
       <!-- Above the list, which scrolls: further down the entry could be out of sight. -->
-      <button v-if="newer" type="button" class="option newer" data-model-newer :disabled="applying || blocked" @click="pick(newer.id)">
-        <span class="about"><span class="name">Switch to {{ newer.name }}</span>
+      <button v-if="newerEntry" type="button" class="option newer" data-model-newer :disabled="applying || blocked" @click="pick(newerEntry.id)">
+        <span class="about"><span class="name">Switch to {{ newerEntry.name }}</span>
           <span class="caps">Newer model of the same family{{ mode === 'restart' ? ', from the next restart' : '' }}</span></span>
         <span class="newer-mark" aria-hidden="true"></span>
       </button>
@@ -206,8 +227,12 @@ onBeforeUnmount(() => {
           </button>
         </li>
       </ul>
+      <div v-else-if="failed" class="unread" role="status" data-model-list-failed>
+        <span>The model list could not be read.</span>
+        <button type="button" data-model-list-retry @click="load">Try again</button>
+      </div>
       <p v-else class="note muted">No list for this account yet; type the model id.</p>
-      <div class="row">
+      <div v-if="!unread" class="row">
         <input v-model="draft" class="mono" :list="listId" aria-label="Another model id" placeholder="Another model id" autocomplete="off"
           spellcheck="false" data-model-switch-input @keydown.enter.prevent="apply" />
         <button type="button" class="primary" data-model-switch-apply :disabled="!ready" @click="apply">
@@ -256,6 +281,8 @@ onBeforeUnmount(() => {
 .newer .caps { font-weight: 400; }
 .tag { color: var(--muted); font-weight: 400; font-size: 13px; }
 .caps { display: block; color: var(--muted); font-size: 13px; }
+.unread { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 4px 8px; color: var(--muted); font-size: 13px; }
+.unread button { flex: 0 0 auto; padding: 6px 10px; border-radius: 8px; font-size: 12px; }
 .row { display: flex; gap: 6px; }
 .row input { flex: 1 1 auto; min-width: 0; padding: 6px 8px; font-size: 12px; }
 .row button { flex: 0 0 auto; padding: 6px 10px; font-size: 12px; border-radius: 8px; }

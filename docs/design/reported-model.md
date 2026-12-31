@@ -42,9 +42,15 @@ every doubt means no hint:
 - The agent reports a 1M-context variant under its plain id. A session started on one gets no
   hint, because the switch would quietly take the larger context away. A variant chosen later in
   the terminal cannot be seen.
-- The list belongs to the account the session was started on. When a new start may have changed it,
-  the old list goes at once, and an answer still on its way for it is ignored.
+- The list belongs to the account the session was started on. A new start drops it at once and
+  ignores answers still on their way. The mark needs a known account. Collaborators are not told it,
+  and a tab that slept through a restart could compare with another account's list, so they get no
+  mark. The entry in the picker always waits for the list read for that opening. Telling every
+  reader when a session was started, only for this mark, was rejected.
 - A choice waiting for the restart is a decision already made; the hint does not argue with it.
+
+A failed request takes away the list and the hint, never the button: it stays on the reported model
+and offers to read again.
 
 Rejected: comparing in the hub. The list, the report and the right to switch are all in the
 picker already, and a second copy could disagree with what it shows. Also rejected: the order or

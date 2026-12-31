@@ -31,9 +31,9 @@ async function check(browser, width, theme) {
     const { createApp, h, reactive } = await import(performance.getEntriesByType('resource').find(r => r.name.includes('/deps/vue.js')).name)
     // An unchecked list is the same page without the hint. The key makes the component read again.
     const state = window.fixture = reactive({ verified: false, mode: 'live', key: 0, switched: [] })
-    const session = reactive({ id: 'demo', agent: 'Codex', authMode: 'Subscription', reportedModel: 'gpt-6.1-sol' })
+    const session = reactive({ id: 'demo', agent: 'Codex', authMode: 'Subscription', resolvedCredentialId: 'demo', reportedModel: 'gpt-6.1-sol' })
     const client = {
-      sessionModels: async () => ({ switchMode: state.mode, canSwitch: true, selected: null,
+      sessionModels: async () => state.down ? Promise.reject(new Error('down')) : ({ switchMode: state.mode, canSwitch: true, selected: null,
         catalog: { state: 'ok', source: 'cli', verified: state.verified, models } }),
       switchSessionModel: async (id, model) => { state.switched.push(model); return { mode: state.mode, model } }
     }
@@ -103,6 +103,21 @@ async function check(browser, width, theme) {
   await button.click()
   assert.match(await hint.innerText(), /from the next restart/)
   await shot('restart')
+  await page.keyboard.press('Escape')
+
+  // A failed request leaves the button and offers to read again.
+  await page.evaluate(() => { window.fixture.down = true })
+  await button.click()
+  const retry = page.locator('[data-model-list-retry]')
+  await retry.waitFor()
+  assert.equal(await mark.count(), 0)
+  assert.equal((await button.boundingBox()).height, after.height)
+  const reach = await retry.boundingBox()
+  assert.ok(reach.height >= (phone ? 44 : 24) && reach.x + reach.width <= width)
+  await shot('failed')
+  await page.evaluate(() => { window.fixture.down = false })
+  await retry.click()
+  await hint.waitFor()
   assert.deepEqual(errors, [])
   console.log(width, theme, 'button', Math.round(after.width), 'x', Math.round(after.height), 'mark', seen.size, 'contrast', ratio.toFixed(1), 'entry', Math.round(box.height))
   await page.close()
