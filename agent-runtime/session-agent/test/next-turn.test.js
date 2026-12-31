@@ -538,3 +538,38 @@ test('OpenCode mode reports leave a resumed empty composer available', async () 
   w.delivery.accept();
   assert.equal(await w.deliver(), true);
 });
+
+test('replaying Codex mode queries on reconnect leaves the idle session switchable', async () => {
+  const w = world();
+  await w.delivery.turnEvent('stop');
+  const term = new Terminal({ cols: 80, rows: 10 });
+  const replies = [];
+  term.onData(data => { replies.push(data); w.delivery.personInput(data); });
+  await new Promise(resolve => term.write('\x1b[8$p\x1b[?1007$p', resolve));
+  term.dispose();
+  assert.ok(replies.join('').includes('\x1b[8;0$y'));
+  assert.equal(await w.delivery.canQuiesce(w.terminal, () => '', SIZE), true);
+  w.delivery.personInput('\x1b[8;0$yx');
+  assert.equal(await w.delivery.canQuiesce(w.terminal, () => '', SIZE), false);
+});
+
+test('only whole terminal replies can bypass the draft guard', () => {
+  const replies = [
+    '\x1b[8;0$y', '\x1b[?1007;2$y', '\x1b[2;4R', '\x1b[?1;5R', '\x1b[0n',
+    '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[I', '\x1b[O',
+    '\x1b[4;600;800t', '\x1b[6;12;8t', '\x1b[8;24;80t',
+    '\x1b]4;1;rgb:ffff/0000/aaaa\x1b\\', '\x1b]11;rgb:00/ff/ab\x07',
+    '\x1bP1$r1;24r\x1b\\', '\x1bP0$r\x1b\\'
+  ];
+  assert.equal(isTerminalReply(replies.join('')), true);
+  for (const reply of replies) {
+    assert.equal(isTerminalReply(reply), true);
+    for (let i = 1; i < reply.length; i++) {
+      assert.equal(isTerminalReply(reply.slice(0, i)), false);
+      assert.equal(isTerminalReply(reply.slice(i)), false);
+    }
+    assert.equal(isTerminalReply(reply + 'x' + reply), false);
+  }
+  for (const invalid of ['', '\x1b[8;5$y', '\x1b[;R', '\x1b]11;draft\x07', '\x1b[8;2t', '\x1b[I\n'])
+    assert.equal(isTerminalReply(invalid), false);
+});

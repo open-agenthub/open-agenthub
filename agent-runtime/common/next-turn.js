@@ -61,10 +61,27 @@ function nextTurnText(messages) {
     messages.map(formatFleetMessage).join('\n\n');
 }
 
-/** Terminal replies the browser's xterm sends on its own (cursor position, device attributes,
- * mode reports, colours, focus) — input that is not a person typing. */
+// xterm answers replayed queries on reconnect. Accept only complete replies in
+// one input event so an incomplete sequence cannot consume a person's next key.
+const terminalReplies = [
+  /\x1b\[(?:[IO]|0n|\??\d+;\d+R|\??\d+;[0-4]\$y)/y,
+  /\x1b\[(?:\?\d+(?:;\d+)*c|>\d+;\d+;\d+c|[468];\d+;\d+t)/y,
+  /\x1b\](?:1[012]|4;\d+);rgb:[\da-f]{1,4}\/[\da-f]{1,4}\/[\da-f]{1,4}(?:\x07|\x1b\\)/iy,
+  /\x1bP(?:0\$r|1\$r(?:[01]"q|61;1"p|\d+;\d+r|0m|[1-6] q))\x1b\\/y
+];
+
 function isTerminalReply(data) {
-  return /^(?:\x1b\[\??[\d;]*[Rcn]|\x1b\[\?\d+;[0-4]\$y|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[IO])+$/.test(data);
+  if (typeof data !== 'string' || !data.length) return false;
+  let offset = 0;
+  while (offset < data.length) {
+    const reply = terminalReplies.find(pattern => {
+      pattern.lastIndex = offset;
+      return pattern.test(data);
+    });
+    if (!reply) return false;
+    offset = reply.lastIndex;
+  }
+  return true;
 }
 
 /** The visible rows of a terminal that printed `output`, rendered by xterm like the drawer would. */

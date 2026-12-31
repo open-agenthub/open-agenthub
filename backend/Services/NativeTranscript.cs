@@ -57,9 +57,7 @@ public static partial class NativeTranscript
 {
     public const int MaxToolChars = 2_000;
 
-    // Codex wraps the instructions and environment it injects as user messages in a single XML
-    // element; a person never typed those, and rendering them as "User" would make every
-    // transcript open with the contents of AGENTS.md.
+    // Preserve the Workspace filter for legacy rollouts without native kinds.
     [GeneratedRegex(@"^<([a-z_]+)>[\s\S]*</\1>\s*$")]
     private static partial Regex WrappedInjection();
 
@@ -76,7 +74,15 @@ public static partial class NativeTranscript
         return Append([], jsonl);
     }
 
-    public static IReadOnlyList<TranscriptEntry> Append(IReadOnlyList<TranscriptEntry> previous, string? jsonl)
+    // Workspace hides native notices. During replacement they must never let a later
+    // matching prompt stand in for an unexpected first turn.
+    public static string? FirstHandoverTurn(string? jsonl) =>
+        Append([], jsonl, verifyingHandover: true).FirstOrDefault(entry => entry.Role == "user")?.Text;
+
+    public static IReadOnlyList<TranscriptEntry> Append(IReadOnlyList<TranscriptEntry> previous, string? jsonl) =>
+        Append(previous, jsonl, verifyingHandover: false);
+
+    private static IReadOnlyList<TranscriptEntry> Append(IReadOnlyList<TranscriptEntry> previous, string? jsonl, bool verifyingHandover)
     {
         var entries = previous.ToList();
         if (string.IsNullOrEmpty(jsonl)) return entries;
@@ -98,7 +104,7 @@ public static partial class NativeTranscript
                     entries.Add(new TranscriptEntry("boundary", gap ? "Earlier messages could not be joined" : "Conversation cleared", null, id));
                 }
                 else if (root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object)
-                    ParseCodexLine(root, payload, entries);
+                    ParseCodexLine(root, payload, entries, verifyingHandover);
                 else
                     ParseClaudeLine(root, entries);
             }
@@ -327,7 +333,36 @@ public static partial class NativeTranscript
 
     // ------------------------------------------------------------------ Codex
 
-    private static void ParseCodexLine(JsonElement root, JsonElement payload, List<TranscriptEntry> entries)
+    private static bool CodexContext(JsonElement payload, string text, bool verifyingHandover)
+    {
+        // The CLI labels startup instructions and environment as a user message. A real user
+        // can paste exactly the same text, so trust the ordered native kinds over the spelling.
+        if (!payload.TryGetProperty("internal_chat_message_metadata_passthrough", out var metadata) ||
+            metadata.ValueKind != JsonValueKind.Object || !metadata.TryGetProperty("content_item_kinds", out var kinds))
+            return !verifyingHandover && WrappedInjection().IsMatch(text.Trim());
+
+        if (kinds.ValueKind != JsonValueKind.Array || kinds.GetArrayLength() is not (1 or 2) ||
+            !payload.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array ||
+            content.GetArrayLength() != kinds.GetArrayLength()) return false;
+        foreach (var part in content.EnumerateArray())
+            if (part.ValueKind != JsonValueKind.Object || !part.TryGetProperty("type", out var type) ||
+                type.ValueKind != JsonValueKind.String || !type.ValueEquals("input_text")) return false;
+
+        if (kinds[0].ValueKind != JsonValueKind.String) return false;
+        if (kinds.GetArrayLength() == 2)
+            return kinds[0].ValueEquals("agents_md.instructions") && kinds[1].ValueKind == JsonValueKind.String &&
+                kinds[1].ValueEquals("environments.environment_context");
+
+        return kinds[0].GetString() switch
+        {
+            "agents_md.instructions" or "environments.environment_context" => true,
+            "shell.user_command" or "skills.selected_skill_instructions" or "generic.turn_aborted"
+                or "multi_agent.subagent_notification" => !verifyingHandover,
+            _ => false
+        };
+    }
+
+    private static void ParseCodexLine(JsonElement root, JsonElement payload, List<TranscriptEntry> entries, bool verifyingHandover)
     {
         var lineType = root.TryGetProperty("type", out var lt) ? lt.GetString() : null;
         // event_msg lines repeat what response_item lines already carry; keeping both would
@@ -342,7 +377,7 @@ public static partial class NativeTranscript
                 var role = payload.TryGetProperty("role", out var r) ? r.GetString() : null;
                 if (role is not ("user" or "assistant")) return;
                 var text = ContentText(payload, "content");
-                if (role == "user" && WrappedInjection().IsMatch(text.Trim())) return;
+                if (role == "user" && CodexContext(payload, text, verifyingHandover)) return;
                 AddText(entries, role, text, at);
                 return;
             }
