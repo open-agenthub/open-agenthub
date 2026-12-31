@@ -703,6 +703,13 @@ public class SecretRequestFlowTests
         public List<string> Deleted { get; } = [];
         public List<string> Owners { get; } = [];
         public Func<CancellationToken, Task>? OnGrant { get; set; }
+        /// <summary>A value the session holds, and whether its copies can be read.</summary>
+        public string? Value { get; set; }
+        public bool CopiesUnreadable { get; set; }
+        public int Looks { get; private set; }
+        public Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
+            Looks++ < 0 || CopiesUnreadable ? Task.FromException<string>(new HttpRequestException("no cluster"))
+            : Task.FromResult(Value is null ? text : text.Replace(Value, "[secret:TOKEN]"));
 
         public Dictionary<string, byte[]>? SecretData { get; set; }
         public Task<SessionSecretInfo> UpsertSessionSecretAsync(string owner, UpsertSessionSecretRequest request, CancellationToken ct = default)
