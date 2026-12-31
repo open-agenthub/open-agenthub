@@ -52,14 +52,22 @@ export function planDelivery(messages, turnRunning, held = []) {
 
 /**
  * The priority messages appended into a running turn that no model request read (#390):
- * `appended` holds each with the main loop's request count at its append, `steps` is the count
- * at the turn's end. One appended while the turn's last answer streamed has no request after
- * it, and nothing would read it until someone starts another turn. Its row does have an
- * assistant message after it in the transcript, the answer that was already streaming, so the
- * transcript cannot tell; the request count can.
+ * `appended` holds each with the main loop's request count at its append, `steps` is the last
+ * request the model began to answer. One appended while the turn's last answer streamed has no
+ * request after it, and nothing would read it until someone starts another turn. Its row does
+ * have an assistant message after it in the transcript, the answer that was already streaming,
+ * so the transcript cannot tell; the request count can.
  */
 export function unreadAppends(appended, steps) {
   return appended.filter(item => item.step >= steps).map(item => item.message);
+}
+
+/**
+ * Whether a part of a model request's stream shows that the model answered. A request the API
+ * refused does not throw: it ends like any other, with bookkeeping parts only and no stop reason.
+ */
+export function isAnswer(part) {
+  return part.done ? !!part.value?.stopReason : !!part.value && part.value.kind !== 'engine';
 }
 
 /** The prompt that starts a turn for unread appended messages. Their rows are already in the
