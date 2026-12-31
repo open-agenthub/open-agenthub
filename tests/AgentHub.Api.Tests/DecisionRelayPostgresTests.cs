@@ -152,12 +152,13 @@ public class DecisionRelayPostgresTests
         Assert.Contains("\"trigger_id\":\"trigger-1\"", open.Body);
         Assert.Contains($"\"private_metadata\":\"{request.Id}\"", open.Body);
 
-        await rig.SlackEnvelopeAsync(new
+        await rig.Db.ExecuteAsync("UPDATE decision_requests SET relay_prompts='[]'::jsonb");
+        Task Submit(string sender) => rig.SlackEnvelopeAsync(new
         {
             type = "interactive", envelope_id = "e3",
             payload = new
             {
-                type = "view_submission", user = new { id = "U_ALICE" },
+                type = "view_submission", user = new { id = sender },
                 view = new
                 {
                     callback_id = SlackDecisionRelay.TextModalCallback, private_metadata = request.Id,
@@ -165,6 +166,10 @@ public class DecisionRelayPostgresTests
                 }
             }
         });
+        await Submit("U_MALLORY");
+        Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(request.Id))!.Status);
+        Assert.Contains(rig.Slack.Posts, p => p.Method == "chat.postMessage" && p.Body.Contains("U_MALLORY"));
+        await Submit("U_ALICE");
         var closed = (await rig.Requests.GetAsync(request.Id))!;
         Assert.Equal(("Ship the API only", "alice", "slack"), (closed.Answer, closed.AnsweredBy, closed.AnsweredVia));
     }
@@ -329,7 +334,6 @@ public class DecisionRelayPostgresTests
         var users = new UserDirectory(rig.Db.Configuration);
         await users.SetTelegramEnabledAsync("alice", false);
         await users.SetSlackPrefsAsync("alice", false, SlackChannel);
-        await rig.SlackClickAsync("U_ALICE", DecisionAction.Option(0, request.Id));
         await rig.TelegramAsync(new { update_id = 1, callback_query = new
         {
             id = "cb", data = DecisionAction.Option(0, request.Id), from = new { id = 5 },
@@ -337,6 +341,9 @@ public class DecisionRelayPostgresTests
         } });
         Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(request.Id))!.Status);
         Assert.Equal("This button is no longer valid", rig.Telegram.Calls.Last().Text);
+        await rig.SlackClickAsync("U_ALICE", DecisionAction.Option(0, request.Id));
+        Assert.Equal("alice", (await rig.Requests.GetAsync(request.Id))!.AnsweredBy);
+        Assert.DoesNotContain(rig.Slack.Posts, p => p.Method == "chat.update");
     }
 
     [PostgreSqlFact]
@@ -369,17 +376,43 @@ public class DecisionRelayPostgresTests
         await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "bob", ShareRole.Collaborator);
         await rig.Db.Shares.DeleteDirectAsync("alice", "s1", "bob");
         await rig.SlackClickAsync("U_BOB", action);
-        var users = new UserDirectory(rig.Db.Configuration);
-        await users.SetSlackPrefsAsync("alice", true, "COTHER");
-        await rig.SlackClickAsync("U_ALICE", action);
-        await users.SetSlackPrefsAsync("alice", false, SlackChannel);
-        await rig.SlackClickAsync("U_ALICE", action);
+        await rig.SlackClickAsync("U_ALICE", action, timestamp: "1700000099.000002");
         Assert.Null(await rig.Permissions.GetDecisionAsync("req"));
         Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", "Test"));
+        var users = new UserDirectory(rig.Db.Configuration);
+        foreach (var target in new[] { "COTHER", "#alerts", "off" })
+        {
+            await users.SetSlackPrefsAsync("alice", target != "off", target);
+            await rig.Permissions.CreateAsync(new PermissionRequest { Id = target, SessionId = "s1", Owner = "alice", Tool = "Test" });
+            await rig.Permissions.SetPromptMessageAsync(target, "slack", SlackChannel, "1700000099.000001");
+            await rig.SlackClickAsync("U_ALICE", PermissionAction.Id("allow", target));
+            Assert.Equal("allow", await rig.Permissions.GetDecisionAsync(target));
+        }
         Assert.DoesNotContain(rig.Slack.Posts, p => p.Method == "chat.update");
-        await users.SetSlackPrefsAsync("alice", true, SlackChannel);
-        await rig.SlackClickAsync("U_ALICE", action);
-        Assert.Equal("allowAlways", await rig.Permissions.GetDecisionAsync("req"));
+    }
+
+    [PostgreSqlFact]
+    public async Task DecisionPromptCopies()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var first = await rig.AskAsync(Deploy);
+        await rig.Requests.AddPromptAsync(first.Id, new DecisionPrompt("telegram", TelegramChat, "950"));
+        Task Press(int message) => rig.TelegramAsync(new { update_id = 1, callback_query = new
+        {
+            id = "cb", data = DecisionAction.Option(0, first.Id), from = new { id = 5 },
+            message = new { message_id = message, chat = new { id = 5, type = "private" } }
+        } });
+        await Press(949);
+        Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(first.Id))!.Status);
+        await Press(950);
+        Assert.Equal("alice", (await rig.Requests.GetAsync(first.Id))!.AnsweredBy);
+
+        var second = await rig.AskAsync(Deploy);
+        await rig.Requests.AddPromptAsync(second.Id, new DecisionPrompt("slack", SlackChannel, "1700000099.000099"));
+        await rig.SlackClickAsync("U_ALICE", DecisionAction.Option(0, second.Id), timestamp: "1700000099.000098");
+        Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(second.Id))!.Status);
+        await rig.SlackClickAsync("U_ALICE", DecisionAction.Option(0, second.Id), timestamp: "1700000099.000099");
+        Assert.Equal("alice", (await rig.Requests.GetAsync(second.Id))!.AnsweredBy);
     }
 
     private sealed class Rig : IAsyncDisposable
@@ -466,13 +499,13 @@ public class DecisionRelayPostgresTests
                 .Invoke(TelegramService, [parsed, CancellationToken.None])!;
         }
 
-        public Task SlackClickAsync(string user, string actionId, string? trigger = null) => SlackEnvelopeAsync(new
+        public Task SlackClickAsync(string user, string actionId, string? trigger = null, string timestamp = "1700000099.000001") => SlackEnvelopeAsync(new
         {
             type = "interactive", envelope_id = "e2",
             payload = new
             {
                 type = "block_actions", trigger_id = trigger, user = new { id = user, username = user.ToLowerInvariant() },
-                container = new { type = "message", channel_id = SlackChannel, message_ts = "1700000099.000001", thread_ts = ThreadTs },
+                container = new { type = "message", channel_id = SlackChannel, message_ts = timestamp, thread_ts = ThreadTs },
                 actions = new[] { new { action_id = actionId } }
             }
         });

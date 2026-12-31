@@ -325,7 +325,6 @@ public class SlackThreadSenderPostgresTests
                 await db.AddUserAsync(owner);
             var cfg = db.Configuration;
             var users = new UserDirectory(cfg);
-            await users.SetSlackPrefsAsync("alice", true, Channel);
             // The binding store owns chat_deleted_sessions, which the Slack thread store reads.
             await new ChatBindingStore(cfg).InitializeAsync();
             var threads = new SlackThreadStore(cfg);
