@@ -1394,19 +1394,22 @@ function createCommonServer(options = {}) {
       .catch(() => { if (required) failure = new Error('native_usage_not_acknowledged'); }).finally(() => done(failure));
   }
 
-  // A hub that cannot look the run up answers 503 instead of guessing. Repeated for up to a minute, for a
-  // run only: nothing else is ever answered that way.
-  function postStatus(status, done, reason, attempt = 1) {
+  // The hub answers 503 when it cannot tell which run is the current one, and a restart of the hub loses a
+  // report altogether. A run therefore repeats its report, but never past one deadline for all attempts, slow
+  // answers included: the pod waits for the last one before it exits. A repeated report has no second effect.
+  function postStatus(status, done, reason, deadline = now() + 60_000) {
     if (!callback) return done && done();
+    const run = Boolean(env.AGENTHUB_RUN_UID);
     fetchImpl(callback + '/status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...hubHeaders },
       // The stored transcript can still belong to yesterday's scheduled run.
       body: JSON.stringify({ status, reason, ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
-        ? { hasTranscript: false } : {}) })
-    }).catch(() => {}).then(response => {
-      if (response?.status === 503 && env.AGENTHUB_RUN_UID && attempt < 12)
-        setTimeoutImpl(() => postStatus(status, done, reason, attempt + 1), 5000);
+        ? { hasTranscript: false } : {}) }),
+      ...(run ? { signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - now()))) } : {})
+    }).catch(() => null).then(response => {
+      const lost = !response || [502, 503, 504].includes(response.status);
+      if (run && lost && now() + 5000 < deadline) setTimeoutImpl(() => postStatus(status, done, reason, deadline), 5000);
       else done?.();
     });
   }

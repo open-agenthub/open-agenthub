@@ -756,31 +756,50 @@ test('common transport backs up scrollback and posts Running and terminal status
   assert.deepEqual(harness.exits, [0]);
 });
 
-test('a scheduled run names itself and repeats a report the hub could not place (#974)', async () => {
-  const answers = [503, 503, 204];
-  const waits = [];
+test('a scheduled run names itself and repeats a lost report within one deadline (#974)', async () => {
   const callback = { AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session', AGENTHUB_CALLBACK_TOKEN: 'synthetic' };
-  const options = {
-    fetchResponse: url => ({ ok: true, status: url.endsWith('/status') ? answers.shift() ?? 204 : 204, text: async () => '' }),
-    setTimeout: (run, ms) => { if (ms === 5000) { waits.push(ms); setImmediate(run); } return { unref() {} }; }
+  const run = { ...callback, AGENTHUB_RUN_UID: 'run-a' };
+  // The clock moves by what the test says an answer or a pause takes.
+  const start = (environment, answer, takes = 0) => {
+    let clock = 1000;
+    const statuses = [];
+    const harness = createHarness(environment, {}, {
+      now: () => clock,
+      fetchResponse: (url, options) => {
+        if (!url.endsWith('/status')) return { ok: true, status: 204, text: async () => '' };
+        statuses.push({ at: clock, ...options });
+        clock += takes;
+        return answer(statuses.length);
+      },
+      setTimeout: (callbackFn, ms) => { clock += ms; setImmediate(callbackFn); return { unref() {} }; }
+    });
+    return { harness, statuses };
   };
-  const harness = createHarness({ ...callback, AGENTHUB_RUN_UID: 'run-a' }, {}, options);
-  const statuses = of => of.requests.filter(request => request.url.endsWith('/status'));
-  await waitForExport(() => statuses(harness).length === 3);
-  await tick();
-  assert.equal(waits.length, 2);
-  assert.deepEqual(new Set(harness.requests.map(request => request.options.headers['X-Agent-Run'])), new Set(['run-a']));
+  const settled = async () => { for (let turn = 0; turn < 40; turn += 1) await tick(); };
+  const status = code => ({ ok: code < 300, status: code, text: async () => '' });
 
-  // Never forever, and not at all for a session without runs.
-  answers.push(...Array(30).fill(503));
-  const silent = createHarness({ ...callback, AGENTHUB_RUN_UID: 'run-a' }, {}, options);
-  await waitForExport(() => statuses(silent).length === 12);
-  for (let turn = 0; turn < 5; turn += 1) await tick();
-  assert.equal(statuses(silent).length, 12);
-  const other = createHarness(callback, {}, options);
-  for (let turn = 0; turn < 5; turn += 1) await tick();
-  assert.equal(statuses(other).length, 1);
-  assert.equal('X-Agent-Run' in statuses(other)[0].options.headers, false);
+  // Not placed, hub gone, hub restarting behind a proxy, then stored.
+  const answers = [() => status(503), () => Promise.reject(new Error('reset')), () => status(502), () => status(204)];
+  const lossy = start(run, attempt => answers[attempt - 1]());
+  await settled();
+  assert.equal(lossy.statuses.length, 4);
+  assert.deepEqual(new Set(lossy.harness.requests.map(request => request.options.headers['X-Agent-Run'])), new Set(['run-a']));
+
+  // Slow answers count towards the deadline, and each attempt can be cut off.
+  const slow = start(run, () => status(503), 10_000);
+  await settled();
+  assert.deepEqual(slow.statuses.map(attempt => (attempt.at - 1000) / 1000), [0, 15, 30, 45]);
+  assert.ok(slow.statuses.every(attempt => attempt.signal instanceof AbortSignal));
+
+  // The pod exits after the last attempt, not only after a stored report.
+  slow.harness.terminals[0].emitExit({ exitCode: 0, signal: 0 });
+  await waitForExport(() => slow.harness.exits.length > 0);
+  assert.deepEqual(slow.harness.exits, [0]);
+
+  const other = start(callback, () => status(503));
+  await settled();
+  assert.equal(other.statuses.length, 1);
+  assert.equal('X-Agent-Run' in other.statuses[0].headers || 'signal' in other.statuses[0], false);
 });
 
 test('common transport reports pod resource usage with the persistence heartbeat', () => {

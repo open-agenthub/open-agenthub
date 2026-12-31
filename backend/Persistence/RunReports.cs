@@ -1,3 +1,4 @@
+using System.Net;
 using AgentHub.Api.Chat;
 using AgentHub.Api.Models;
 using AgentHub.Api.Services;
@@ -12,22 +13,34 @@ namespace AgentHub.Api.Persistence;
 /// therefore in one transaction, and its first statement changes the session only if it is still this run's.
 /// docs/scheduled-run-reports.md has the rules and what was rejected.
 /// </summary>
-public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs)
+public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs, ILogger<RunReports> log)
 {
     private readonly NpgsqlDataSource _db = PostgresDataSources.Shared(configuration);
 
-    // A report without a run comes from an older image. It counts while no newer run can be harmed by it.
-    private const string Current = "((@run::text IS NOT NULL AND run_uid = @run AND NOT run_ended) OR (@run::text IS NULL AND (run_uid IS NULL OR run_ended)))";
+    // While no run was ever recorded, a report that names none, from an older image, is taken as it always was.
+    private const string Current = "((@run::text IS NOT NULL AND run_uid = @run AND NOT run_ended) OR (@run::text IS NULL AND run_uid IS NULL))";
 
     /// <param name="Notices">The completion message per chat platform; null leaves the completions alone.</param>
     public sealed record Report(string Status, IReadOnlyList<(string Platform, string Text)>? Notices, bool EndsInterruption);
 
-    /// <summary>False when the report belongs to another run than the current one: nothing was changed. Throws when a run
-    /// the hub does not know yet cannot be looked up; the pod then repeats the report.</summary>
-    public async Task<bool> ApplyAsync(SessionRecord session, string? run, Report report, CancellationToken ct) =>
-        await WriteAsync(session, run, report, ct) || await EnterAsync(session.Id, run, ct) && await WriteAsync(session, run, report, ct);
+    /// <summary>Which run a report counts for. <see cref="Uid"/> is null for a session that never recorded one.</summary>
+    public readonly record struct Entry(bool Counts, string? Uid);
 
-    private async Task<bool> WriteAsync(SessionRecord session, string? run, Report report, CancellationToken ct)
+    /// <summary>False when the report belongs to another run than the current one: nothing was changed. Throws when that
+    /// cannot be told now; the pod then repeats the report.</summary>
+    public async Task<bool> ApplyAsync(SessionRecord session, string? run, IPAddress? sender, Report report, CancellationToken ct)
+    {
+        // The common case asks the cluster nothing. A run started by hand is looked up every time, because a
+        // scheduled one that begins meanwhile has priority.
+        if (await WriteAsync(session, run, report, ct, "AND (run_uid IS NULL OR run_listed)")) return true;
+        var entry = await EnterAsync(session.Id, run, sender, ct);
+        if (!entry.Counts) return false;
+        if (await WriteAsync(session, entry.Uid, report, ct)) return true;
+        Drop(session.Id, "a newer run took over");
+        return false;
+    }
+
+    private async Task<bool> WriteAsync(SessionRecord session, string? run, Report report, CancellationToken ct, string only = "")
     {
         var ends = report.Status is SessionStatus.Succeeded or SessionStatus.Failed;
         await using var conn = await _db.OpenConnectionAsync(ct);
@@ -37,7 +50,7 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
                 question_pending = question_pending AND NOT @ends, question_open = question_open AND NOT @ends,
                 question_title = CASE WHEN @ends THEN NULL ELSE question_title END,
                 run_ended = run_ended OR @ends
-            WHERE id = @id AND {Current}
+            WHERE id = @id AND {Current} {only}
             """, conn, tx))
         {
             Bind(claim, session.Id, run);
@@ -67,42 +80,56 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
-    /// <summary>Whether <paramref name="run"/> is the session's current run, which a run the hub has not heard of yet
-    /// becomes here, if it is live and newer than the recorded one.</summary>
-    public async Task<bool> EnterAsync(string id, string? run, CancellationToken ct)
+    /// <summary>Whether a report counts, and for which run. A run the hub has not heard of becomes the session's current
+    /// one here: one the CronJob lists always, another one if it is not older than the recorded run.</summary>
+    /// <param name="sender">Where the report came from, for one that names no run.</param>
+    public async Task<Entry> EnterAsync(string id, string? run, IPAddress? sender, CancellationToken ct)
     {
-        string? recorded = null;
-        var ended = false;
-        await using (var read = _db.CreateCommand("SELECT run_uid, run_ended FROM sessions WHERE id = $1"))
+        for (var attempt = 1; ; attempt++)
         {
-            read.Parameters.AddWithValue(id);
-            await using var row = await read.ExecuteReaderAsync(ct);
-            if (!await row.ReadAsync(ct)) return false;
-            if (!row.IsDBNull(0)) recorded = row.GetString(0);
-            ended = row.GetBoolean(1);
+            var (recorded, created, ended, listed) = await RecordedAsync(id, ct);
+            if (run is null && recorded is null) return new(true, null);
+            if (run is not null && run == recorded && (ended || listed)) return ended ? Drop(id, "the run has already ended") : new(true, run);
+            ScheduledRun? live;
+            // That the recorded run is over says nothing about a report without a run: it can be a late one from before.
+            try { live = await runs.FindAsync(id, run, sender, ct); }
+            catch (RunUnsettledException) { Drop(id, "more than one run is live"); throw; }
+            if (live is null) return Drop(id, run is null ? "it names no run and is not from the live one" : "its run is not live");
+            if (live.Uid == recorded)
+            {
+                if (ended) return Drop(id, "the run has already ended");
+                if (listed || !live.Listed) return new(true, recorded);
+            }
+            else if (!live.Listed && created > live.Created) return Drop(id, "a newer run is recorded");
+            // Only if the recorded run is still the one read above: the cluster was asked after that. So a run that was
+            // looked up earlier cannot replace one admitted since, also when both Jobs are from the same second.
+            await using var admit = _db.CreateCommand("""
+                UPDATE sessions SET run_uid = $2, run_created = $3, run_ended = false, run_listed = $5
+                WHERE id = $1 AND run_uid IS NOT DISTINCT FROM $4 AND (run_uid IS DISTINCT FROM $2 OR NOT run_ended)
+                """);
+            admit.Parameters.AddWithValue(id);
+            admit.Parameters.AddWithValue(live.Uid);
+            admit.Parameters.AddWithValue(live.Created);
+            admit.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)recorded ?? DBNull.Value });
+            admit.Parameters.AddWithValue(live.Listed);
+            if (await admit.ExecuteNonQueryAsync(ct) > 0) return new(true, live.Uid);
+            if (attempt == 3) throw new RunUnsettledException();
         }
-        if (run is null)
-        {
-            if (recorded is null || ended) return true;
-            // The recorded run may have been killed before it could report its end. Then the image was set back
-            // since, and without this no report of the older image would count again.
-            if (await runs.LiveSinceAsync(id, recorded, ct) is not null) return false;
-            await using var end = _db.CreateCommand("UPDATE sessions SET run_ended = true WHERE id = $1 AND run_uid = $2");
-            end.Parameters.AddWithValue(id);
-            end.Parameters.AddWithValue(recorded);
-            await end.ExecuteNonQueryAsync(ct);
-            return true;
-        }
-        if (recorded == run) return !ended;
-        if (await runs.LiveSinceAsync(id, run, ct) is not { } since) return false;
-        await using var admit = _db.CreateCommand("""
-            UPDATE sessions SET run_uid = $2, run_created = $3, run_ended = false
-            WHERE id = $1 AND (run_created IS NULL OR run_created < $3 OR run_uid = $2 AND NOT run_ended)
-            """);
-        admit.Parameters.AddWithValue(id);
-        admit.Parameters.AddWithValue(run);
-        admit.Parameters.AddWithValue(since);
-        return await admit.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    private async Task<(string? Uid, DateTime? Created, bool Ended, bool Listed)> RecordedAsync(string id, CancellationToken ct)
+    {
+        await using var read = _db.CreateCommand("SELECT run_uid, run_created, run_ended, run_listed FROM sessions WHERE id = $1");
+        read.Parameters.AddWithValue(id);
+        await using var row = await read.ExecuteReaderAsync(ct);
+        if (!await row.ReadAsync(ct)) return default;
+        return (row.IsDBNull(0) ? null : row.GetString(0), row.IsDBNull(1) ? null : row.GetDateTime(1), row.GetBoolean(2), row.GetBoolean(3));
+    }
+
+    private Entry Drop(string id, string reason)
+    {
+        log.LogInformation("Report of session {Session} not applied: {Reason}", Auth.ApiKeyFailureLimiter.LogSafe(id), reason);
+        return new(false, null);
     }
 
     private static void Bind(NpgsqlCommand cmd, string id, string? run)

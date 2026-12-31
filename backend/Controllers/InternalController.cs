@@ -229,12 +229,14 @@ public sealed class InternalController : ControllerBase
         var ends = body.Status is "Succeeded" or "Failed";
         var notices = _completions is null ? null : ends ? await FinalNoticesAsync(rec, body, ct) : [];
         bool applied;
-        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null), ct); }
+        try { applied = await runs.ApplyAsync(rec, Run, HttpContext.Connection.RemoteIpAddress, new(body.Status, notices, _interruptions is not null), ct); }
         catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
         if (!applied || !ends) return NoContent();
-        if (_browsers is not null) await _browsers.StopAsync(rec.Id, ct);
+        // The end is stored, and a repeated report changes nothing. A pod that stops waiting for the answer
+        // must therefore not take these with it.
+        if (_browsers is not null) await _browsers.StopAsync(rec.Id, CancellationToken.None);
         await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
-            body.Status == "Succeeded" ? "Task completed." : "Session failed.", ct, skipChat: _completions is not null);
+            body.Status == "Succeeded" ? "Task completed." : "Session failed.", CancellationToken.None, skipChat: _completions is not null);
         return NoContent();
     }
 
@@ -254,14 +256,22 @@ public sealed class InternalController : ControllerBase
     // Which run the pod says it is. No credential: the token is, and it is the same for every run.
     private string? Run => Request.Headers.TryGetValue("X-Agent-Run", out var run) && run.ToString() is { Length: > 0 and <= 64 } uid ? uid : null;
 
+    // The run this request counts for, once OtherRunAsync let it through.
+    private string? _run;
+
     private static bool ClusterSilent(Exception e, CancellationToken ct) =>
-        e is k8s.Autorest.HttpOperationException or HttpRequestException || e is OperationCanceledException && !ct.IsCancellationRequested;
+        e is RunUnsettledException or k8s.Autorest.HttpOperationException or HttpRequestException || e is OperationCanceledException && !ct.IsCancellationRequested;
 
     /// <summary>For what a run reports besides its status: null when it may go on, else the answer.</summary>
     private async Task<IActionResult?> OtherRunAsync(SessionRecord rec, CancellationToken ct)
     {
         if (rec.Mode != SessionMode.Scheduled || _runs is null) return null;
-        try { return await _runs.EnterAsync(rec.Id, Run, ct) ? null : NoContent(); }
+        try
+        {
+            var entry = await _runs.EnterAsync(rec.Id, Run, HttpContext.Connection.RemoteIpAddress, ct);
+            _run = entry.Uid;
+            return entry.Counts ? null : NoContent();
+        }
         catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
     }
 
@@ -306,7 +316,7 @@ public sealed class InternalController : ControllerBase
         if (body.Idle != true)
         {
             if (rec.Mode != SessionMode.Scheduled || _runs is null) await _store.SetQuestionPendingAsync(id, true, ct);
-            else if (!await _runs.AskAsync(id, Run, ct)) return NoContent();
+            else if (!await _runs.AskAsync(id, _run, ct)) return NoContent();
         }
         // Codex's and Cursor's turn hooks send the agent's last message, which may quote a secret
         // the agent just read; the relays post it to a chat that outlives the session.

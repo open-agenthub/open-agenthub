@@ -13,19 +13,28 @@ the completion message. Reproduced with two hubs on one PostgreSQL (`RunReportTe
 - Status, question, interruption and completion message of a report are one transaction. Its first
   statement changes the session only if it still belongs to that run and the run has not ended. No row
   changed means no effect at all, no notification either.
-- A run the hub has not heard of becomes the current one if it is the session's one live run and its
-  Job is newer than the recorded one. The CronJob has to list the Job: a Job made by hand is owned by
-  the CronJob too, and its reports change nothing.
-- If the cluster does not answer, such a first report gets 503 and the pod repeats it for up to a
-  minute. A run that is already recorded needs no cluster.
+- A run the hub has not heard of becomes the current one if it is live. It takes the place of exactly
+  the run that was recorded before the cluster was asked, so one looked up earlier cannot replace one
+  admitted since, even with Jobs from the same second.
+- Live means: owned by the session's CronJob, unfinished and not being deleted. While the CronJob lists
+  a run, that is the current one, whatever is recorded and however old it is. A Job started by hand is
+  owned by the CronJob but never listed. Its reports count as long as no listed run is live, which is
+  asked for each of them; of two started by hand the newer one counts.
+- **Unknown is not gone.** If more than one run is live, or the cluster does not answer, the hub answers
+  503 and concludes nothing. A recorded run that the CronJob listed needs no cluster.
+- The pod repeats a report that got no answer or 502 to 504, with one deadline of 60 seconds for all
+  attempts and at most 10 seconds each. Then it exits. A repeated report has no second effect. So if the
+  hub ends between storing the end and sending the notification, that notification is lost, as before.
 - A report without a run comes from an older image, or from a routine whose template is older than this
-  change. It counts as before, unless a recorded run is still live. The hub asks for that only when
-  the recorded run has not reported its end, for example because it was killed before the image was set
-  back.
+  change. As long as the session never recorded a run it counts as before. After that it counts for the
+  one run that is live, and only if it came from the address of that run's pod.
+- A report that is not applied leaves one log line with the session and a fixed reason.
 - Questions and starting turns follow the same rule. The mark "waiting for you" is written only on the
   current run; the other ones are checked before they are applied, which leaves a gap of one request.
 
-Usage, transcripts and files are not covered. Sessions of other modes behave as before.
+Two runs of an older image in a row are not told apart, as before. While hubs are being replaced, an old
+one still writes without this check. Usage, transcripts and files are not covered. Sessions of other
+modes behave as before.
 
 ## Rejected
 
@@ -36,3 +45,7 @@ Usage, transcripts and files are not covered. Sessions of other modes behave as 
   look at the cluster first.
 - **Clearing the recorded run when a routine is set back to an older image.** Every way to change the
   image would have to remember it.
+- **Taking a report without a run once the recorded run is over, or for whichever run is live.** A late
+  failure of an old run then replaced the success of a newer one, or ended the one that just began.
+- **Reading from the pod template whether a routine uses an older image.** The hub sets the variable for
+  every image; whether the image sends it on cannot be seen there.
