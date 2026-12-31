@@ -132,6 +132,16 @@ test('an appended message is unread unless a model request started after its app
   assert.deepEqual(unreadAppends([], 0), []);
 });
 
+test('only a part the model wrote counts as an answer', async () => {
+  const { isAnswer } = await lib();
+
+  assert.equal(isAnswer({ done: false, value: { kind: 'engine', ref: 1 } }), false);
+  assert.equal(isAnswer({ done: true, value: { answer: '', stopReason: null, usage: null } }), false);
+  assert.equal(isAnswer({ done: true, value: undefined }), false);
+  assert.equal(isAnswer({ done: false, value: { kind: 'text', text: 'Seen' } }), true);
+  assert.equal(isAnswer({ done: true, value: { answer: 'ok', stopReason: 'end_turn' } }), true);
+});
+
 test('the notice for unread appended messages names their senders and repeats no body', async () => {
   const { unreadNotice } = await lib();
   const peer = { id: 'a', from: 'rev-1', fromTitle: 'Code Reviewer', body: 'secret plan' };
