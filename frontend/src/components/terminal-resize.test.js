@@ -322,7 +322,7 @@ describe('terminal fit/resize stability', () => {
       const wrapper = await mountRunningPane()
       await wrapper.setProps({ session: { id: 's1', phase: 'Running', agent: 'OpenCode' } })
       const terminal = mocks.terminals[0], socket = mocks.sockets[0]
-      const draw = (text, cursorX) => { terminal.lines = ['  ┃  ' + text]; Object.assign(terminal.buffer.active, { cursorY: 0, cursorX }) }
+      const draw = (text, cursorX) => { terminal.lines = ['', '  ┃', '  ┃  ' + text, '  ┃', '  ┃  Build', '  ╹▀▀▀']; Object.assign(terminal.buffer.active, { cursorY: 2, cursorX }) }
       draw('', 5)
       const sent = wrapper.vm.submitMessage('', { paths: ['/demo.csv'] })
       draw('/demo.csv', 14)
