@@ -6,7 +6,7 @@ session a routine.
 | Step | Content |
 |---|---|
 | A | A browser that could not read its cookies does not replace them. Done in #964, for every session. |
-| **B1** | **A report of a run changes only that run's state.** Small, and useful without the browser. |
+| **B1** | **A report of a run changes only that run's state** (#974). Useful without the browser, and not a precondition for B2. |
 | **B2** | **A fresh browser for every run. Nothing is stored and nothing is restored.** |
 | C | A browser to sign in, and cookies that go from run to run. Own design review before it is built. |
 
@@ -55,7 +55,7 @@ either, because it can lag behind the Job.
 Rejected: a token per run. The template is the same for every run, so handing out such a token
 would need this check first. Rejected: trusting the labels, which say nothing about the run.
 
-## A report belongs to its run (B1)
+## A report belongs to its run (B1, #974)
 
 The token is the same for every run, and today a final report changes whatever run the session has by
 then: it sets the status, clears an open question, sends the completion message and stops the
@@ -63,8 +63,8 @@ browser. Checking first and writing afterwards does not help, because the next r
 between. The session therefore records its current run, `run_uid` with the creation time of the Job and
 whether it has ended.
 
-- **The pod says which run it is.** It gets its Job UID through the downward API and sends it with
-  `status`, `turn-started` and `notify`. The value is no credential: the check above does not use it.
+- **The pod says which run it is.** It gets its Job UID and pod UID through the downward API and sends them
+  with `status`, `turn-started` and `notify`. They are no credential: the check above does not use them.
 - **A run unknown to the hub** is admitted by the check above, and only if its Job is newer than the
   recorded one. So a delayed first report of an older run is dropped. If the API server does not
   answer, the hub answers 503 and the runtime repeats the report for up to a minute.
@@ -76,7 +76,12 @@ whether it has ended.
 - **A report without a run**, from an older image, is handled as today as long as the session has no
   recorded run. So older images can report their end. Once a run is recorded such a report is
   dropped. When a routine is set back to an older image, the recorded run is cleared with it.
-- **The browser** is stopped by the lease of the reported run, never by the session.
+
+**B2 does not need B1.** What B2 guarantees by itself is that a late report never touches the next run's
+browser: the hub stops a lease only if both the Job UID and the pod UID of the report match it. The
+pod UID matters when a Job got a new pod that already has its own browser. A report without them
+stops nothing, and the reconciler cleans up. Status, question and completion message of the next run
+are protected by B1 only.
 
 Usage and transcript uploads stay as they are; they are not part of B.
 
@@ -213,7 +218,7 @@ and the runtime that sends the ID and repeats after a 503.
 **B2:** `browser` on the session and in the API (scheduled only, default false), switch and unattended
 flag in the template through the existing pinned patch, lease columns, `EnsureAsync`, limit, stop by
 lease, reconciler, delete by UID that reports failure, policies for runs, error codes, the texts in the
-runtime, the switch in the form and on the routine page, two chart values, and the docs here and on
+runtime, the run's IDs in its final report if B1 is not there yet, the switch in the form and on the routine page, two chart values, and the docs here and on
 the website.
 
 No new permissions in either.
@@ -265,7 +270,8 @@ Kubernetes versions, and the memory of a real run.
   next run; delayed first report; report without a run, before and after one is recorded; API server
   away at the first and at the final report.
 - B2, run check and lease: older run, Job made by hand, two live Jobs, a second pod of one Job, reused
-  address, a request that waits in the lock while the run changes, a reconciler that stops a lease just
+  address, a request that waits in the lock while the run changes, a final report of a replaced pod held
+  back until the new pod has its browser, a reconciler that stops a lease just
   replaced, a delete that does not finish, a delete that arrives late.
 - The limit with two hubs, and the text and codes the agent receives.
 - The real browser image: two runs in a row, the second signed out, no request to the storage.
