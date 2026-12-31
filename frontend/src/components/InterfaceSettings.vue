@@ -1,4 +1,6 @@
 <script setup>
+import { DESTINATION } from '../lib/speech/order.js'
+import { speechSources } from '../lib/speech/sources.js'
 import CommitTrailer from "./CommitTrailer.vue"
 import { config } from '../auth.js'
 import { inject, ref } from 'vue'
@@ -54,6 +56,7 @@ function chooseTheme() {
     <p v-if="config.dictationSources[0] === 'hub'">Recordings go through the hub to your administrator’s transcription service, which may be external.</p>
     <p v-else-if="config.dictationSources[0] === 'browser'">Browser speech recognition is enabled. Your browser’s speech service processes audio and may send it to the browser vendor.
       <template v-if="config.dictationSources.includes('hub')">If that does not work, recordings go through the hub to your administrator’s transcription service, which may be external.</template></p>
+    <p v-if="config.dictationSources.length > 1" role="status" data-dictation-now>On this page your voice goes to <strong>{{ DESTINATION[speechSources[0]] }}</strong>{{ speechSources[0] === config.dictationSources[0] ? '' : ', because your browser’s speech service is missing or did not work' }}.</p>
     <p v-if="config.dictationSources.length">Conversation mode, next to the microphone in an empty message field, sends what you say after a short countdown and reads the agent’s answer aloud with a voice on this device.</p>
     <p v-if="!config.dictationSources.length">The microphone is hidden because your administrator has not enabled dictation on this hub.</p>
     <template v-if="openGuide">

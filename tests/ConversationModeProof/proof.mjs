@@ -228,6 +228,8 @@ const cases = {
     await press(page, '[data-conversation-main]')
     await page.locator('[data-conversation-note]').waitFor()
     assert.match(await page.locator('[data-conversation-note]').innerText(), /now goes through this hub/); await shot(page, 'phone-15-switched')
+    await page.locator('.options summary').tap()
+    assert.equal(await page.locator('[data-conversation-destination]').innerText(), 'Your voice goes to this hub’s transcription service.')
     await phase(page, 'confirm', 40000)
     assert.equal(await page.locator('[data-conversation-text]').innerText(), 'Entwurf prüfen')
     await press(page, '[data-conversation-stop]')

@@ -2,12 +2,15 @@
 import ComposerIconButton from './ComposerIconButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../../api.js'
+import { config } from '../../auth.js'
+import { DESTINATION } from '../../lib/speech/order.js'
 import { giveUp, speechSources, switched, SWITCHED_NOTE } from '../../lib/speech/sources.js'
 
 const props = defineProps({ mode: { type: String, required: true } })
 const browser = props.mode === 'browser'
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
 // Whether the operator allows a second place when this one does not work.
+const several = config.dictationSources.length > 1
 const fallback = browser && speechSources.value[0] === 'browser' && speechSources.value.includes('hub')
 const notice = browser
   ? "Audio is processed by your browser's speech service and may be sent to the browser vendor’s servers outside this hub." + (fallback ? ' If that does not work, recordings go through this hub to the transcription service chosen by your administrator. It may be external.' : '') + ' Start dictation?'
@@ -38,7 +41,8 @@ const label = computed(() => {
   if (unavailable.value) return unavailable.value
   if (state.value === 'recording') return 'Stop dictation and transcribe'
   if (state.value !== 'idle') return 'Cancel dictation'
-  return 'Dictate message'
+  // Which of two places it is can change while the page is open.
+  return several ? `Dictate message. Your voice goes to ${DESTINATION[props.mode]}` : 'Dictate message'
 })
 let current
 function consent() {

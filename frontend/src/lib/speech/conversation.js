@@ -57,7 +57,7 @@ export function languageName(language) {
 export function createConversation({ sources, onSwitch = () => {}, send, toDraft, allowed = () => true, stopAgent = () => {},
   inputs = sources.map(createInput), output = browserOutput(), channel = openChannel() }) {
   const state = reactive({
-    on: false, phase: 'off', text: '', left: null, note: '', spoken: '', rest: [], repeatable: false,
+    on: false, phase: 'off', text: '', left: null, note: '', spoken: '', rest: [], repeatable: false, source: sources[0],
     language: read(localStore(), 'agenthub.conversationLanguage') || (typeof navigator === 'undefined' ? 'en' : navigator.language) || 'en',
     manual: read(localStore(), 'agenthub.conversationManual') === '1',
     aloud: read(localStore(), 'agenthub.conversationAloud') !== '0'
@@ -208,7 +208,7 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     } catch (failure) { error = failure; heard = failure.heard || '' }
     if (signal.aborted) return
     const switching = !!error?.service && at + 1 < inputs.length
-    if (switching) { onSwitch(sources[at]); input = inputs[++at] }
+    if (switching) { onSwitch(sources[at]); input = inputs[++at]; state.source = sources[at] }
     state.text = ''
     if (heard) {
       silent = 0

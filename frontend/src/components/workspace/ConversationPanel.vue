@@ -3,6 +3,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { languageName } from '../../lib/speech/conversation.js'
 import { primary } from '../../lib/speech/text.js'
+import { DESTINATION } from '../../lib/speech/order.js'
 
 const props = defineProps({ conversation: { type: Object, required: true }, sources: { type: Array, required: true }, canStopAgent: Boolean })
 const emit = defineEmits(['attention', 'left'])
@@ -76,7 +77,7 @@ watch(() => state.on, async on => {
         <p v-if="shownText" class="said" dir="auto" data-conversation-text>{{ shownText }}</p>
         <p v-if="state.note" class="note" data-conversation-note>{{ state.note }}</p>
         <p v-if="!shownText && !state.note" class="note">{{ state.phase === 'working' ? 'Its answer is read aloud when it is done.'
-          : state.phase === 'attention' ? 'Approvals and questions are answered by hand, never by voice.' : state.phase === 'listening' ? 'Pause when you are done.' : '' }}</p>
+          : state.phase === 'attention' ? 'Approvals and questions are answered by hand, never by voice.' : state.phase === 'listening' ? `Pause when you are done. Your voice goes to ${DESTINATION[state.source]}.` : '' }}</p>
       </div>
       <div class="actions">
         <button ref="main" type="button" class="primary" data-conversation-main :aria-disabled="action ? undefined : 'true'" @click="action?.[1]()">{{ action?.[0] || 'One moment…' }}</button>
@@ -91,6 +92,7 @@ watch(() => state.on, async on => {
         <details class="options">
           <summary>Options</summary>
           <div class="option-list">
+            <p class="note" data-conversation-destination>Your voice goes to {{ DESTINATION[state.source] }}.</p>
             <label>I speak <select :value="state.language" data-conversation-language @change="conversation.setLanguage($event.target.value)">
               <option v-for="language in languages" :key="language.value" :value="language.value">{{ language.name }}</option></select></label>
             <label><input type="checkbox" :checked="state.manual" data-conversation-manual @change="conversation.setManual($event.target.checked)"> Send only when I tap</label>
@@ -128,6 +130,7 @@ watch(() => state.on, async on => {
 .options[open] { flex-basis: 100%; margin-left: 0; }
 .options summary { cursor: pointer; color: var(--muted); min-height: 36px; display: flex; align-items: center; justify-content: flex-end; }
 .option-list { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.option-list .note { flex-basis: 100%; margin: 0; color: var(--muted); }
 .option-list label { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .ended { margin: 0; padding: 6px 0 0; text-align: center; font-size: 12px; color: var(--muted); }
 .ended button { min-width: 24px; min-height: 24px; padding: 0 6px; border: 0; background: transparent; color: inherit; }

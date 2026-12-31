@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { config } from '../../auth.js'
+import InterfaceSettings from '../../components/InterfaceSettings.vue'
 import WorkspaceComposer from '../../components/workspace/WorkspaceComposer.vue'
 import { orderedSources } from './order.js'
 import { giveUp, resetSources, speechSources } from './sources.js'
@@ -62,6 +63,7 @@ it('moves dictation to the hub when the browser\u2019s service fails; the notice
   expect(speechSources.value).toEqual(['hub'])
   expect(wrapper.get('.voice-input + [role=status]').text()).toMatch(/now goes through this hub/)
   expect(document.activeElement.classList.contains('voice-input')).toBe(true)
+  expect(wrapper.get('.voice-input').attributes('title')).toBe('Dictate message. Your voice goes to this hub’s transcription service')
   expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled()
   await wrapper.get('.voice-input').trigger('click')
   expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce()
@@ -77,4 +79,17 @@ it('stays with the browser when it is the only one, and when nobody spoke', asyn
     expect(speechSources.value).toEqual(sources)
     wrapper.unmount()
   }
+})
+
+it('names in the settings where the voice goes now, also after a move', async () => {
+  setup(['browser', 'hub'])
+  const wrapper = mount(InterfaceSettings, { global: { stubs: { CommitTrailer: true } } })
+  expect(wrapper.get('[data-dictation-now]').text()).toBe('On this page your voice goes to your browser’s speech service.')
+  giveUp('browser')
+  await flushPromises()
+  expect(wrapper.get('[data-dictation-now]').text()).toMatch(/goes to this hub’s transcription service, because your browser/)
+  config.dictationSources = ['hub']
+  await flushPromises()
+  expect(wrapper.find('[data-dictation-now]').exists()).toBe(false)
+  wrapper.unmount()
 })

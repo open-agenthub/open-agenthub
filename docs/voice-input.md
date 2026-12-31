@@ -42,7 +42,8 @@ server works where the browser does not. The server is `dictation.endpoint` or t
   render it, and the page drops a browser listed after the hub. An operator with a service of their own has
   chosen where audio goes; an outage must not change that.
 - **The notice names both places before the first word,** so the move needs no second question. The page says when
-  it happened. Silence, a refused microphone or a missing one move nothing: the next place would not hear more.
+  it happened, and from then on the microphone's label, conversation mode and the settings name the place in use.
+  A recording is never handed over in the middle: the next one goes to the next place. Silence, a refused microphone or a missing one move nothing: the next place would not hear more.
 - **The move lasts until the page is loaded again.** Trying the broken service first for every message would cost
   each of them a failed attempt.
 - **Words heard before the failure are not sent by themselves;** they wait for a tap.
