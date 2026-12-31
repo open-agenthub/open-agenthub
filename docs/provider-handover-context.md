@@ -14,7 +14,15 @@ Use the ordered native content kinds and matching input parts to distinguish
 instructions followed by environment context from typed input. A user can
 paste the same heading and tags, so text alone cannot identify that pair.
 An unknown kind or an extra user part must remain visible. For old recordings
-without kinds, keep only the known single-wrapper compatibility cases.
+without kinds, keep the single-wrapper fallback in Workspace only.
+
+Workspace also hides shell results, selected skill text, interrupted turns and
+subagent notices by native kind. Reusing this display filter for replacement
+would allow the worker to look past an unexpected first item. The worker
+skips only native startup instructions and environment context, separately
+or together in that order. Both tested CLIs included the environment even
+with the time setting disabled. A standalone instructions item is accepted
+by kind, without guessing from a heading.
 
 ## Reconnecting to an idle terminal
 

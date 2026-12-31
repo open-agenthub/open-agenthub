@@ -108,6 +108,7 @@ public class NativeTranscriptTests
             {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n<environment_context>reviewed</environment_context>  "}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
             """;
         var first = Assert.Single(NativeTranscript.Parse(rollout));
+        Assert.Equal(first.Text, NativeTranscript.FirstHandoverTurn(rollout));
         Assert.Equal("user", first.Role);
         Assert.Equal("# AGENTS.md instructions\n<environment_context>reviewed</environment_context>  ", first.Text);
     }
@@ -120,6 +121,40 @@ public class NativeTranscriptTests
             {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"reviewed handover"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
             """);
         Assert.Equal("<environment_context>typed</environment_context>", entries.First(e => e.Role == "user").Text);
+    }
+
+    // Both 0.167.0 and 0.180.0 wrote these user-role items after a shell command,
+    // a selected skill and Escape. Keep native text and kinds, omit run identifiers.
+    [Fact]
+    public void Codex_WorkspaceNoticesCannotBeSkippedToFindAMatchingHandover()
+    {
+        const string notices = """
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\nprintf FRUIT\n</command>\n<result>\nExit code: 0\nDuration: 0.0051 seconds\nOutput:\nFRUIT\n</result>\n</user_shell_command>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["shell.user_command"]}}}
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<skill>\n<name>fruit</name>\n<path>/home/agent/.codex/skills/fruit/SKILL.md</path>\n---\nname: fruit\ndescription: describe fruit\n---\nList three fruits.\n</skill>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["skills.selected_skill_instructions"]}}}
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<turn_aborted>\nThe user interrupted the previous turn on purpose. Any running unified exec processes may still be running in the background. If any tools/commands were aborted, they may have partially executed.\n</turn_aborted>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["generic.turn_aborted"]}}}
+            """;
+        const string prompt = """
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"reviewed"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+            """;
+        foreach (var notice in notices.Split('\n'))
+        {
+            var rollout = notice + "\n" + prompt;
+            Assert.Equal("reviewed", Assert.Single(NativeTranscript.Parse(rollout)).Text);
+            Assert.StartsWith("<", NativeTranscript.FirstHandoverTurn(rollout));
+        }
+    }
+
+    [Theory]
+    [InlineData("agents_md.instructions", true)]
+    [InlineData("environments.environment_context", true)]
+    [InlineData("multi_agent.subagent_notification", false)]
+    public void Codex_OnlyStartupKindsCanBeSkippedForReplacement(string kind, bool startup)
+    {
+        var row = $$$$"""
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"context"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["{{{{kind}}}}"]}}}
+            """;
+        Assert.Empty(NativeTranscript.Parse(row));
+        Assert.Equal(startup ? null : "context", NativeTranscript.FirstHandoverTurn(row));
     }
 
     [Fact]

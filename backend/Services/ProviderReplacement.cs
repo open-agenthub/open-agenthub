@@ -349,7 +349,7 @@ public sealed partial class KubernetesSessionService
                 var state = await RuntimeSwitchAsync(record, target, HttpMethod.Get, null, ct);
                 if (!state.Ready || !state.MarkerSeen || !Guid.TryParse(state.NativeId, out _)) return;
                 var native = await ReadTargetTranscriptAsync(record, target, ct);
-                if (NativeTranscript.Parse(native).FirstOrDefault(entry => entry.Role == "user")?.Text != request.Handover)
+                if (NativeTranscript.FirstHandoverTurn(native) != request.Handover)
                     throw new ProviderReplacementRefusedException("The target's first native user turn does not match the reviewed handover.");
                 var checkpoint = await RuntimeSwitchAsync(record, target, HttpMethod.Post,
                     new { requestId = request.RequestId, action = "checkpoint", nativeId = state.NativeId }, ct);
