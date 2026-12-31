@@ -693,6 +693,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .warn.unattended { margin: 0; padding: 14px 16px; border-radius: 14px; background: var(--warn-surface); font-size: 14px; }
 .warn.root { flex: 1 1 100%; padding: 8px 14px; border-radius: 12px; background: var(--warn-surface); font-size: 14px; }
 .warn.root.none { display: contents; }
+[data-new-cancel][aria-disabled] { opacity: .55; cursor: default; }
 .warn.root button { min-height: 28px; margin-left: 6px; padding: 0 10px; font-size: 14px; }
 .to-billing { display: block; min-height: 32px; margin-top: 8px; font-size: 14px; }
 .new-task :deep(label:has(> :is(input[type="checkbox"], input[type="radio"]))) { min-height: 24px; align-items: center; }
