@@ -2,6 +2,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { describe, it, expect, vi } from 'vitest'
 import SessionModelSwitch from './SessionModelSwitch.vue'
+import lists from '../../lib/fixtures/cli-model-lists.json'
 
 const catalog = (overrides = {}) => ({
   freshness: 'fresh', fetchedAt: new Date().toISOString(), selected: 'gpt-6.1-sol', selectedListed: true,
@@ -159,6 +160,64 @@ describe('session model switch', () => {
     // The current model again is no switch.
     await wrapper.get('[data-model-switch-input]').setValue('gpt-6.1-sol')
     expect(wrapper.get('[data-model-switch-apply]').element.disabled).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('hint at a newer model of the same family (#998)', () => {
+  const older = { ...session, modelName: 'gpt-6.1-sol', reportedModel: 'gpt-6.1-sol' }
+  const answer = (overrides = {}) => vi.fn().mockResolvedValue(catalog({
+    catalog: { state: 'ok', verified: true, source: 'cli', models: lists.codex.models }, ...overrides }))
+
+  it('marks the button, names the model for a tooltip and a screen reader, and switches on one tap', async () => {
+    const api = client({ sessionModels: answer(), switchSessionModel: vi.fn().mockResolvedValue({ mode: 'live', model: 'gpt-6.2-sol' }) })
+    const wrapper = await opened({ session: older, client: api })
+    const chip = wrapper.get('[data-model-switch-toggle]')
+    expect(wrapper.find('[data-model-newer-mark]').exists()).toBe(true)
+    expect(chip.attributes('aria-label')).toBe('Model: GPT-6.1-Sol · gpt-6.1-sol · newer: GPT-6.2-Sol')
+    expect(chip.attributes('title')).toContain('newer: GPT-6.2-Sol')
+    expect(chip.text()).toBe('GPT-6.1-Sol')
+    const hint = wrapper.get('[data-model-newer]')
+    expect(hint.text()).toContain('Switch to GPT-6.2-Sol')
+    expect(hint.text()).not.toContain('restart')
+    hint.element.focus()
+    await hint.trigger('click')
+    await flushPromises()
+    expect(api.switchSessionModel).toHaveBeenCalledWith('s1', 'gpt-6.2-sol')
+    expect(wrapper.find('[data-model-newer], [data-model-newer-mark]').exists()).toBe(false)
+    expect(document.activeElement?.dataset.modelSwitchOption).toBe('gpt-6.2-sol')
+    wrapper.unmount()
+  })
+
+  it('says that it applies from the next restart, and goes once it is saved for that', async () => {
+    const api = client({ sessionModels: answer({ switchMode: 'restart' }), switchSessionModel: vi.fn().mockResolvedValue({ mode: 'restart', model: 'gpt-6.2-sol' }) })
+    const wrapper = await opened({ session: older, client: api })
+    expect(wrapper.get('[data-model-switch-toggle]').attributes('aria-label')).toContain('newer: GPT-6.2-Sol, from the next restart')
+    expect(wrapper.get('[data-model-newer]').text()).toContain('from the next restart')
+    await wrapper.get('[data-model-newer]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-model-newer], [data-model-newer-mark]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('waits for the end of a turn like every other pick', async () => {
+    const wrapper = await opened({ session: older, busy: 'turn_running', client: client({ sessionModels: answer() }) })
+    expect(wrapper.get('[data-model-newer]').element.disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['a viewer', older, { canSwitch: false }],
+    ['a session that cannot switch', older, { switchMode: 'unsupported' }],
+    ['a custom endpoint', { ...older, authMode: 'CustomEndpoint' }, {}],
+    ['a session whose agent reported nothing, although an older model is set', { ...older, reportedModel: null }, {}],
+    ['a pick that waits for the restart', older, { switchMode: 'restart', selected: 'gpt-6-luna' }]
+  ])('is not there for %s', async (_, shownSession, overrides) => {
+    const wrapper = mount(SessionModelSwitch, { props: { session: shownSession, client: client({ sessionModels: answer(overrides) }) } })
+    await flushPromises()
+    expect(wrapper.find('[data-model-switch]').exists()).toBe(true)
+    expect(wrapper.find('[data-model-newer-mark]').exists()).toBe(false)
+    expect(wrapper.html()).not.toContain('newer')
     wrapper.unmount()
   })
 })

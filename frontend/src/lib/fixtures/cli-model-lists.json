@@ -1,0 +1,208 @@
+{
+ "claude": {
+  "version": "2.1.358",
+  "models": [
+   {
+    "id": "default",
+    "label": "Default (recommended)",
+    "resolvedId": "claude-opus-5-6",
+    "isDefault": true
+   },
+   {
+    "id": "opus",
+    "label": "Opus",
+    "resolvedId": "claude-opus-5-6"
+   },
+   {
+    "id": "fable",
+    "label": "Fable",
+    "resolvedId": "claude-fable-5-2"
+   },
+   {
+    "id": "sonnet",
+    "label": "Sonnet",
+    "resolvedId": "claude-sonnet-5-6"
+   },
+   {
+    "id": "haiku",
+    "label": "Haiku",
+    "resolvedId": "claude-haiku-5-5"
+   }
+  ]
+ },
+ "codex": {
+  "version": "0.180.0",
+  "models": [
+   {
+    "id": "gpt-6.3-astra",
+    "label": "GPT-6.3-Astra",
+    "isDefault": true
+   },
+   {
+    "id": "gpt-6.2-sol",
+    "label": "GPT-6.2-Sol"
+   },
+   {
+    "id": "gpt-6.2-astra",
+    "label": "GPT-6.2-Astra"
+   },
+   {
+    "id": "gpt-6.1-terra",
+    "label": "GPT-6.1 Terra"
+   },
+   {
+    "id": "gpt-6.1-sol",
+    "label": "GPT-6.1-Sol"
+   },
+   {
+    "id": "gpt-6-astra",
+    "label": "GPT-6-Astra"
+   },
+   {
+    "id": "gpt-6-sol",
+    "label": "GPT-6-Sol"
+   },
+   {
+    "id": "gpt-6-luna",
+    "label": "GPT-6-Luna"
+   },
+   {
+    "id": "gpt-5.6-sol",
+    "label": "GPT-5.6-Sol"
+   },
+   {
+    "id": "gpt-5.6-terra",
+    "label": "GPT-5.6-Terra"
+   },
+   {
+    "id": "gpt-5.6-luna",
+    "label": "GPT-5.6-Luna"
+   },
+   {
+    "id": "gpt-5.5",
+    "label": "GPT-5.5"
+   }
+  ]
+ },
+ "opencode": {
+  "version": "1.18.35",
+  "models": [
+   {
+    "id": "opencode/big-pickle",
+    "label": "Big Pickle"
+   },
+   {
+    "id": "opencode/fledge-alpha-free",
+    "label": "Fledge Alpha Free"
+   },
+   {
+    "id": "opencode/ling-3.0-flash-fin-free",
+    "label": "Ling 3.0 Flash Fin Free"
+   },
+   {
+    "id": "opencode/ling-3.1-flash-free",
+    "label": "Ling 3.1 Flash Free"
+   },
+   {
+    "id": "opencode/longcat-2.5-preview-free",
+    "label": "LongCat 2.5 Preview Free"
+   },
+   {
+    "id": "opencode/mimo-v2.6-flash-free",
+    "label": "MiMo-V2.6-Flash Free"
+   },
+   {
+    "id": "opencode/muse-spark-1.3-contributor-free",
+    "label": "Muse Spark 1.3 Free"
+   },
+   {
+    "id": "opencode/nemotron-3-ultra-free",
+    "label": "Nemotron 3 Ultra Free"
+   },
+   {
+    "id": "opencode/nemotron-3.5-lightning-free",
+    "label": "Nemotron 3.5 Lightning Free"
+   },
+   {
+    "id": "opencode/space-bunny-free",
+    "label": "Space Bunny Free"
+   },
+   {
+    "id": "anthropic/claude-fable-5",
+    "label": "Claude Fable 5"
+   },
+   {
+    "id": "anthropic/claude-fable-5-1",
+    "label": "Claude Fable 5.1"
+   },
+   {
+    "id": "anthropic/claude-haiku-4-5",
+    "label": "Claude Haiku 4.5 (latest)"
+   },
+   {
+    "id": "anthropic/claude-haiku-4-5-20251001",
+    "label": "Claude Haiku 4.5"
+   },
+   {
+    "id": "anthropic/claude-opus-4-5",
+    "label": "Claude Opus 4.5 (latest)"
+   },
+   {
+    "id": "anthropic/claude-opus-4-5-20251101",
+    "label": "Claude Opus 4.5"
+   },
+   {
+    "id": "anthropic/claude-opus-4-6",
+    "label": "Claude Opus 4.6"
+   },
+   {
+    "id": "anthropic/claude-opus-4-7",
+    "label": "Claude Opus 4.7"
+   },
+   {
+    "id": "anthropic/claude-opus-4-8",
+    "label": "Claude Opus 4.8"
+   },
+   {
+    "id": "anthropic/claude-opus-4-8-fast",
+    "label": "Claude Opus 4.8 Fast"
+   },
+   {
+    "id": "anthropic/claude-opus-5",
+    "label": "Claude Opus 5"
+   },
+   {
+    "id": "anthropic/claude-opus-5-5",
+    "label": "Claude Opus 5.5"
+   },
+   {
+    "id": "anthropic/claude-opus-5-5-fast",
+    "label": "Claude Opus 5.5 Fast"
+   },
+   {
+    "id": "anthropic/claude-opus-5-fast",
+    "label": "Claude Opus 5 Fast"
+   },
+   {
+    "id": "anthropic/claude-sonnet-4-5",
+    "label": "Claude Sonnet 4.5 (latest)"
+   },
+   {
+    "id": "anthropic/claude-sonnet-4-5-20250929",
+    "label": "Claude Sonnet 4.5"
+   },
+   {
+    "id": "anthropic/claude-sonnet-4-6",
+    "label": "Claude Sonnet 4.6"
+   },
+   {
+    "id": "anthropic/claude-sonnet-5",
+    "label": "Claude Sonnet 5"
+   },
+   {
+    "id": "anthropic/claude-sonnet-5-5",
+    "label": "Claude Sonnet 5.5"
+   }
+  ]
+ }
+}

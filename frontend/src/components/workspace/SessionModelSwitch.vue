@@ -10,6 +10,7 @@ import NavIcon from '../NavIcon.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../../api.js'
 import { capabilityText, modelOptions } from '../../lib/model-catalog.js'
+import { newerModel } from '../../lib/newer-model.js'
 import { currentModel, switchErrorText, switchModeNote, validModelId } from '../../lib/model-switch.js'
 
 const progress = useProgressWarnings()
@@ -59,6 +60,11 @@ const detail = computed(() => {
 const description = computed(() => [
   label.value, shown.value !== label.value && shown.value, detail.value
 ].filter(Boolean).join(' · '))
+// Only for people who can act on it, and not while another pick already waits for the restart.
+const newer = computed(() => canSwitch.value && !pending.value && props.session.authMode !== 'CustomEndpoint'
+  ? newerModel(view.value, reported.value) : null)
+const newerText = computed(() => newer.value
+  ? ` · newer: ${newer.value.name}${mode.value === 'restart' ? ', from the next restart' : ''}` : '')
 const mode = computed(() => view.value?.switchMode || 'unsupported')
 const canSwitch = computed(() => view.value?.canSwitch === true && mode.value !== 'unsupported')
 const choice = computed(() => String(draft.value || '').trim())
@@ -152,9 +158,10 @@ onBeforeUnmount(() => {
 <template>
   <div v-if="view" ref="root" class="model-switch" :class="{ inline: placement === 'inline' }" data-model-switch @focusout="onFocusOut">
     <button v-if="canSwitch" type="button" class="chip" data-model-switch-toggle :aria-expanded="open" aria-haspopup="dialog"
-      :aria-label="`Model: ${description}`" :title="`${description} — ${switchModeNote(mode, session.agent)}`" @click="toggle">
+      :aria-label="`Model: ${description}${newerText}`" :title="`${description}${newerText} — ${switchModeNote(mode, session.agent)}`" @click="toggle">
       <svg class="mark" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h8v8H5zM7 2v3M11 2v3M7 13v3M11 13v3M2 7h3M2 11h3M13 7h3M13 11h3" /></svg>
       <span class="value" data-model-current>{{ label }}</span><NavIcon name="up" class="chevron" />
+      <span v-if="newer" class="newer-mark" aria-hidden="true" data-model-newer-mark></span>
     </button>
     <span v-else class="chip readonly" data-model-readonly :title="`The model this session runs on: ${description}`">
       <span class="value" data-model-current>{{ label }}</span>
@@ -163,6 +170,12 @@ onBeforeUnmount(() => {
       <strong class="heading">{{ mode === 'live' ? 'Model from the next message on' : 'Model from the next restart on' }}</strong>
       <p v-if="reported" class="note" data-model-report>{{ description }}</p>
       <p class="note" :class="mode" data-model-switch-mode>{{ switchModeNote(mode, session.agent) }}</p>
+      <!-- Above the list, which scrolls: further down the entry could be out of sight. -->
+      <button v-if="newer" type="button" class="option newer" data-model-newer :disabled="applying || blocked" @click="pick(newer.id)">
+        <span class="about"><span class="name">Switch to {{ newer.name }}</span>
+          <span class="caps">Newer model of the same family{{ mode === 'restart' ? ', from the next restart' : '' }}</span></span>
+        <span class="newer-mark" aria-hidden="true"></span>
+      </button>
       <ul v-if="models.length" class="options" aria-label="Models this account offers">
         <li v-for="model in models" :key="model.id">
           <button type="button" class="option" :class="{ on: model.id === highlighted }" :aria-pressed="model.id === highlighted"
@@ -193,6 +206,10 @@ onBeforeUnmount(() => {
 .model-switch { position: relative; display: inline-flex; }
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; padding: 5px 10px; border: 1px solid var(--border-2); border-radius: 8px; background: none; color: var(--text); font-size: 12px; }
 .chip.readonly { color: var(--muted); }
+/* Over the corner, so the button keeps its width on the smallest phone. */
+.chip { position: relative; }
+.newer-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.chip .newer-mark { position: absolute; top: -3px; right: -3px; box-shadow: 0 0 0 2px var(--panel); }
 .mark { display: none; }
 /* The smallest phones left one letter of the name. The button's own name still says it all. */
 @container chat (max-width: 340px) { button.chip .mark { display: block; } button.chip .value { display: none; } }
@@ -216,6 +233,7 @@ onBeforeUnmount(() => {
 .name { display: block; font-weight: 600; overflow-wrap: anywhere; }
 .option:hover { background: var(--panel-2); }
 .option.on { background: var(--soft); }
+.option.newer { margin-bottom: 8px; border: 1px solid var(--border-2); }
 .tag { color: var(--muted); font-weight: 400; font-size: 13px; }
 .caps { display: block; color: var(--muted); font-size: 13px; }
 .row { display: flex; gap: 6px; }
