@@ -1,5 +1,5 @@
 <script setup>
-import { parseActivityFrame, parseHandoverFrame, parsePersistenceFrame } from '../lib/agent-activity.js'
+import { parseActivityFrame, parseInputFrame, parseHandoverFrame, parsePersistenceFrame } from '../lib/agent-activity.js'
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -66,6 +66,11 @@ function bracketed(text) {
   return '\x1b[200~' + String(text).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '') + '\x1b[201~'
 }
 
+// Whether the runtime of this connection answers a guarded input, and who waits for that answer. It can be
+// typing a message of its own for ten seconds first.
+let inputGuards = false, inputAnswer
+const GUARD_TIMEOUT_MS = 13_000
+
 // Writes the pastes one after another on this pane's connection, then Enter when `submit` is
 // set. A connection that changes in between ends the sequence: what was already written stays in
 // the CLI's input box, and the error says to look there.
@@ -82,6 +87,7 @@ function writePastes(pieces, submit, files = 0) {
       clearTimeout(timer)
       cancelSubmission = undefined
       fileSubmission = undefined
+      inputAnswer = undefined
       if (error) reject(error)
       else resolve()
     }
@@ -115,6 +121,25 @@ function writePastes(pieces, submit, files = 0) {
       // After Enter the prompt may be empty for a moment only, before somebody types again.
       if (submitted) fileSubmission.redrawn = check
     }
+    // Our own check can be a moment old when a key arrives. A runtime that can checks again and writes in
+    // one step (#1032); one that cannot takes the key as before.
+    const write = (data, refused, next) => {
+      if (!inputGuards) {
+        socket.send(JSON.stringify({ type: 'input', data }))
+        return next()
+      }
+      timer = setTimeout(uncertainText, GUARD_TIMEOUT_MS)
+      inputAnswer = accepted => {
+        inputAnswer = undefined
+        clearTimeout(timer)
+        if (accepted) next()
+        else refused()
+      }
+      socket.send(JSON.stringify({ type: 'input', data, guard: true }))
+    }
+    const uncertainText = () => files ? uncertain()
+      : finish(new Error('Your message may still be in the input box: the agent is asking something. Check the agent terminal before you send it again. Your draft is still here.'))
+    const dialogOpen = () => finish(Object.assign(new Error('Not sent. The agent is asking something in the terminal. Answer it there first; your draft is still here.'), { retryable: true, inputBlocked: true }))
     const step = index => {
       if (unavailable()) return cancelSubmission?.()
       try {
@@ -122,11 +147,13 @@ function writePastes(pieces, submit, files = 0) {
         if (files && readMenu()) return index ? uncertain() : notSent(false)
         if (index === pieces.length) {
           if (verify && !filePrompt(term, props.session.agent)) return uncertain()
-          if (submit) socket.send(JSON.stringify({ type: 'input', data: '\r' }))
-          // What is typed from here on is the person's next message.
-          if (files) fileSubmission.typed = undefined
-          if (verify) return waitFor(prompt => prompt === '', finish, true)
-          return finish()
+          const submitted = () => {
+            // What is typed from here on is the person's next message.
+            if (files) fileSubmission.typed = undefined
+            if (verify) return waitFor(prompt => prompt === '', finish, true)
+            return finish()
+          }
+          return submit ? write('\r', uncertainText, submitted) : submitted()
         }
         const checkFile = verify && index < files
         const before = checkFile && filePrompt(term, props.session.agent)
@@ -135,12 +162,13 @@ function writePastes(pieces, submit, files = 0) {
         // Two ordinary paths would otherwise run together. Keep each image in its own paste.
         if (checkFile && before && !/\[Image#?\d+\]$/.test(before))
           socket.send(JSON.stringify({ type: 'input', data: ' ' }))
-        socket.send(JSON.stringify({ type: 'input', data: bracketed(pieces[index]) }))
-        if (checkFile) return waitFor(prompt => pastedFile(before, prompt, pieces[index]), () => step(index + 1))
-        const last = index === pieces.length - 1
-        if (last && !submit) return finish()
-        const delay = index < files ? UNVERIFIED_FILE_GAP_MS : last ? SUBMIT_ENTER_DELAY_MS : PATH_PASTE_GAP_MS
-        timer = setTimeout(() => step(index + 1), delay)
+        write(bracketed(pieces[index]), index ? uncertainText : dialogOpen, () => {
+          if (checkFile) return waitFor(prompt => pastedFile(before, prompt, pieces[index]), () => step(index + 1))
+          const last = index === pieces.length - 1
+          if (last && !submit) return finish()
+          const delay = index < files ? UNVERIFIED_FILE_GAP_MS : last ? SUBMIT_ENTER_DELAY_MS : PATH_PASTE_GAP_MS
+          timer = setTimeout(() => step(index + 1), delay)
+        })
       } catch (error) { finish(error) }
     }
     step(0)
@@ -359,6 +387,7 @@ async function connect() {
   }
   const socket = new WebSocket(url)
   ws = socket
+  inputGuards = false
   limitHandshake(socket)
   if (term) term.options.convertEol = false
   socket.onopen = () => {
@@ -378,8 +407,11 @@ async function connect() {
     if (persistence) { emit('persistence', persistence); return }
     const handover = props.kind === 'agent' && parseHandoverFrame(event.data)
     if (handover) { emit('handover', handover); return }
+    const input = props.kind === 'agent' && parseInputFrame(event.data)
+    if (input) { inputAnswer?.(input.accepted); return }
     const activity = props.kind === 'agent' && parseActivityFrame(event.data)
     if (activity) {
+      inputGuards = Number.isInteger(activity.guard)
       if (activity.state === 'working') reportSuggestion('')
       emit('activity', activity)
       return

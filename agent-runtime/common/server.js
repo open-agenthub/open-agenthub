@@ -4,6 +4,7 @@ const { createWorkspaceDiff } = require('./workspace-diff');
 const { listSlashCommands } = require('./slash-commands');
 const { createModelCatalog, MODEL_ID } = require('./model-catalog');
 const { detectMenu } = require('./cli-menu');
+const { openDialog } = require('./input-guard');
 const { switchModel, renderLines, ModelSwitchError, RENDER_BYTES: MODEL_SWITCH_RENDER_BYTES } = require('./model-switch');
 const { slimRecord } = require('./transcript-records');
 
@@ -390,7 +391,7 @@ function createCommonServer(options = {}) {
   const nextTurn = driver.turnHooks === true && mode === 'interactive'
     ? createNextTurnDelivery({
       now, fetchImpl, callback, token, takeMessages: driver.fleetNextTurn !== false,
-      interruptKeys: driver.interruptKeys,
+      interruptKeys: driver.interruptKeys, guard: noDialog,
       wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms)),
       Terminal: supplied.HeadlessTerminal && (() => supplied.HeadlessTerminal),
       log: line => console.log('[agent] ' + line)
@@ -457,9 +458,9 @@ function createCommonServer(options = {}) {
         // not outlive the conversation that asked it.
         reportQuestionDialog(null);
         const previous = locateTranscript();
-        await injectTerminalInput(clearTarget, driver.contextClearCommand, {
+        if (!await injectTerminalInput(clearTarget, driver.contextClearCommand, { guard: noDialog,
           wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms))
-        });
+        })) throw new Error('context_clear_unavailable');
         return previous;
       },
       waitForClear: async previous => {
@@ -724,6 +725,42 @@ function createCommonServer(options = {}) {
     for (let i = 0; i < terminalScreen.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? '');
     return rows;
   }
+  // Counts the question dialogs, so that an answer meant for one never goes into the next.
+  let questionNumber = 0;
+  /**
+   * Whether text may be written now: at a prompt, or, with `question`, into that open question. Whoever gets
+   * true must write before awaiting anything else. Apart from a question, which its hook reports before it is
+   * drawn, the screen decides: the CLIs show their approvals, sign-in and pickers there and in no hook.
+   */
+  async function mayType(typed, question = null) {
+    // Everything the CLI has drawn so far.
+    if (terminalScreen) await new Promise(resolve => terminalScreen.write('', resolve));
+    const asking = activityWaitingFor === 'answer';
+    if (question === null) return !asking && !(terminalScreen && openDialog(terminalRows(), typed));
+    return asking && question === questionNumber
+      && !(terminalScreen && driver.terminalApprovals?.(detectMenu(terminalRows())));
+  }
+  function noDialog(typed) { return mayType(typed); }
+  // The last text each connection wrote through the guard, for the Enter that follows it.
+  const guardedText = new WeakMap();
+  // `guard: true` in an input message is text for the prompt, a number the answer to that question. Only who
+  // sends it gets an answer: an older page would draw the frame into its terminal.
+  async function guardedInput(socket, message) {
+    const target = term;
+    const question = Number.isSafeInteger(message.guard) ? message.guard : null;
+    let accepted = question !== null || message.guard === true;
+    for (let waited = 0; accepted && nextTurn?.isTyping(); waited += 100) {
+      if (waited >= 10_000) accepted = false;
+      else await new Promise(resolve => setTimeoutImpl(resolve, 100));
+    }
+    accepted = accepted && await mayType(guardedText.get(socket) || '', question)
+      && term === target && !exited && !runtimeDraining && restartReason === null && !nextTurn?.isTyping();
+    if (accepted) {
+      guardedText.set(socket, message.data === '\r' ? '' : message.data);
+      personInput(message.data);
+    }
+    safeSend(socket, agenthubEvent('input', { accepted }));
+  }
   function stallBusy() {
     if (exited || !term || chatMode || restartReason !== null || runtimeDraining) return false;
     // An unattended run is one turn from start to exit; an interactive one is busy between its
@@ -800,7 +837,7 @@ function createCommonServer(options = {}) {
     // was already reading keys (#306). See agentReady for when that is.
     const ready = agentReady && Boolean(term) && !exited && restartReason === null && !runtimeDraining;
     const stalled = stallWatch && stallBusy() ? stallWatch.stalled() : null;
-    return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
+    return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, guard: questionNumber, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
       ...(approval ? { approval } : {}), ...(approvals.length ? { approvals } : {}),
       ...(stalled ? { stalled } : {}) });
   }
@@ -1734,7 +1771,8 @@ function createCommonServer(options = {}) {
       cwd, env: agentEnv
     });
 
-    if (stallWatch || (driver.terminalApprovals && nextTurn)) {
+    // Without it there is no telling whether an Enter would answer a dialog.
+    if (stallWatch || mode === 'interactive') {
       try { terminalScreen?.dispose(); } catch {}
       const size = lastSize || { cols: 120, rows: 32 };
       terminalScreen = new (headlessTerminal())({ cols: size.cols, rows: size.rows, allowProposedApi: true, scrollback: 0 });
@@ -1834,6 +1872,38 @@ function createCommonServer(options = {}) {
       .catch(() => safeSend(socket, agenthubEvent('error', { code: 'attachment_delivery_failed', clientTurnId: message.clientTurnId })))
       .finally(() => { pendingChatDeliveries -= 1; });
   }
+  let guardedInputs = Promise.resolve();
+  function personInput(data) {
+    signInPrivacy.personInput(data);
+    // The driver's interruption key cancels the whole turn inside a permission or question
+    // dialog too, as it does while the turn works, and no hook follows (verified with the
+    // pinned CLI, #252). Kept waiting, the Workspace asked for an approval at an idle prompt
+    // until the next one.
+    if (nextTurn?.state === 'busy' && driver.isTurnInterrupt?.(data)) {
+      closeTerminalWaits();
+      activityIdleOverride = true;
+      activityWaitingFor = null;
+      activityQuestions = [];
+      activityApproval = null;
+      pendingApprovals = [];
+      closeHubQuestion();
+      publishActivity();
+    }
+    // Drivers without a screen detector still signal selection through their input.
+    if (!driver.terminalApprovals && activityWaitingFor === 'approval' && /[\r\n]|^[yYnN]$/.test(data)) {
+      activityWaitingFor = null;
+      publishActivity();
+    }
+    trackPromptDraft(data);
+    if (nextTurn) {
+      nextTurn.personInput(data);
+      if (nextTurn.isTyping()) {
+        inputHeldForTyping.push(data);
+        return;
+      }
+    }
+    term.write(data);
+  }
   function handleAgent(socket) {
     clients.add(socket);
     // Replay is a history read too; waiting for persistence leaves a 30-second disclosure window.
@@ -1888,35 +1958,8 @@ function createCommonServer(options = {}) {
         return;
       }
       if (message.type === 'input' && typeof message.data === 'string') {
-        signInPrivacy.personInput(message.data);
-        // The driver's interruption key cancels the whole turn inside a permission or question
-        // dialog too, as it does while the turn works, and no hook follows (verified with the
-        // pinned CLI, #252). Kept waiting, the Workspace asked for an approval at an idle prompt
-        // until the next one.
-        if (nextTurn?.state === 'busy' && driver.isTurnInterrupt?.(message.data)) {
-          closeTerminalWaits();
-          activityIdleOverride = true;
-          activityWaitingFor = null;
-          activityQuestions = [];
-          activityApproval = null;
-          pendingApprovals = [];
-          closeHubQuestion();
-          publishActivity();
-        }
-        // Drivers without a screen detector still signal selection through their input.
-        if (!driver.terminalApprovals && activityWaitingFor === 'approval' && /[\r\n]|^[yYnN]$/.test(message.data)) {
-          activityWaitingFor = null;
-          publishActivity();
-        }
-        trackPromptDraft(message.data);
-        if (nextTurn) {
-          nextTurn.personInput(message.data);
-          if (nextTurn.isTyping()) {
-            inputHeldForTyping.push(message.data);
-            return;
-          }
-        }
-        term.write(message.data);
+        if (message.guard !== undefined) guardedInputs = guardedInputs.then(() => guardedInput(socket, message)).catch(() => {});
+        else personInput(message.data);
       } else if (message.type === 'interrupt') {
         // Stop can race a completed turn or a second tap. At an idle prompt Ctrl+C can
         // discard a draft or quit. Without hooks a quiet CLI may still be working (#686).
@@ -2100,7 +2143,7 @@ function createCommonServer(options = {}) {
             return;
           }
           void injectTerminalInput(target, formatFleetMessage(message), {
-            interrupt: false,
+            interrupt: false, guard: noDialog,
             wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms))
           });
         }, RESTART_INPUT_DELAY_MS);
@@ -2266,8 +2309,8 @@ function createCommonServer(options = {}) {
             return unavailable('not_submitted');
         } finally { releaseHeldKeys(target); }
       } else {
-        await injectTerminalInput(target, message.body, { interrupt: false,
-          wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms)) });
+        if (!await injectTerminalInput(target, message.body, { interrupt: false, guard: noDialog,
+          wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms)) })) return unavailable('not_submitted');
       }
       return sendJson(response, 200, { delivered: 'pty' });
     }
@@ -2345,11 +2388,11 @@ function createCommonServer(options = {}) {
       acknowledge({ delivered: 'pty' });
       return;
     }
-    await injectTerminalInput(term, formatFleetMessage(message), {
-      interrupt: message.interrupt,
+    if (!await injectTerminalInput(term, formatFleetMessage(message), {
+      interrupt: message.interrupt, guard: noDialog,
       interruptKeys: driver.interruptKeys,
       wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms))
-    });
+    })) return unavailable('not_submitted');
     acknowledge({ delivered: 'pty' });
   }
 
@@ -2440,7 +2483,7 @@ function createCommonServer(options = {}) {
     activityQuestions = event === 'question' ? normalizeQuestions(body.questions) : [];
     activityApproval = event === 'permission' ? normalizeApproval(body.approval) : null;
     if (['prompt', 'stop', 'idle'].includes(event)) pendingApprovals = [];
-    if (event === 'question') openHubQuestion(activityQuestions);
+    if (event === 'question') { questionNumber += 1; openHubQuestion(activityQuestions); }
     else if (event !== 'prompt') closeHubQuestion();
     const text = event === 'idle' || (runtimeDraining && !providerTargetRequest && !providerSourceRequest) || restartReason !== null ? null : await nextTurn.turnEvent(event);
     publishActivity();
@@ -2513,7 +2556,7 @@ function createCommonServer(options = {}) {
     };
     const wait = ms => new Promise(resolve => setTimeoutImpl(resolve, ms));
     const tools = {
-      type: async text => { assertTarget(); await injectTerminalInput(target, text, { wait }); },
+      type: async text => { assertTarget(); if (!await injectTerminalInput(target, text, { wait, guard: noDialog })) throw new ModelSwitchError('menu_open'); },
       keys: async data => { assertTarget(); target.write(data); },
       before: () => renderLines(base, size, Terminal),
       lines: () => renderLines(base + added, size, Terminal),

@@ -1,0 +1,82 @@
+'use strict';
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { openDialog } = require('../../common/input-guard');
+const { createHarness, requestHttp, FakeSocket } = require('./common-server-harness');
+
+const APPROVAL = ['Do you want to proceed?', '❯ 1. Yes', '  2. Yes, and always allow', '  3. No', 'Esc to cancel'];
+const later = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('a dialog of the CLI is told from a list the person wrote', () => {
+  assert.ok(openDialog(APPROVAL));
+  assert.ok(openDialog(['Trust this folder?', '› 1. Yes', '  2. No']));
+  // Not even by quoting its options.
+  assert.ok(openDialog(APPROVAL, '1. Yes 2. Yes, and always allow 3. No'));
+  const list = ['❯ 1. Fix the upload', '  2. Add a test'];
+  assert.equal(openDialog(['────', ...list, '────', '  ? for shortcuts'], '1. Fix the upload\n2. Add a test'), null);
+  // The person's last message above the empty box.
+  assert.equal(openDialog([...list, '', '● Done.', '────', '❯ ', '────']), null);
+  assert.equal(openDialog(['❯ ', '  ? for shortcuts']), null);
+});
+
+const headers = { 'X-Agent-Token': 'guard-token', 'Content-Type': 'application/json' };
+async function agent(driver = {}, options = {}) {
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'guard-token', AGENTHUB_CALLBACK_URL: 'https://example.com' }, driver, options);
+  const socket = new FakeSocket();
+  h.runtime.webSocketServer.connect(socket, '/');
+  const draw = rows => h.terminals[0].emitData('\x1b[2J\x1b[H' + rows.join('\r\n'));
+  const answers = () => socket.sent.map(data => { try { return JSON.parse(data); } catch { return null; } }).filter(frame => frame?.subtype === 'input').map(frame => frame.accepted);
+  const input = async (data, guard) => { socket.emit('message', JSON.stringify({ type: 'input', data, ...(guard !== undefined && { guard }) })); await later(20); };
+  const turn = (event, extra = {}) => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event, ...extra }), '127.0.0.1');
+  return { h, draw, answers, input, turn, writes: h.terminals[0].writes };
+}
+
+test('guarded input is written at the prompt and never into a dialog', async () => {
+  const { draw, answers, input, writes } = await agent();
+  draw(['❯ ']);
+  await input('later', true);
+  // Drawn between the text and its Enter, and in no hook.
+  draw(APPROVAL);
+  await input('\r', true);
+  assert.deepEqual(writes, ['later']);
+  await input('no', true);
+  await input('no', 'yes');
+  assert.deepEqual([writes, answers()], [['later'], [true, false, false, false]]);
+  // The person's own keys, as from an older page, answer the dialog and get no frame.
+  await input('3');
+  assert.deepEqual([writes, answers().length], [['later', '3'], 4]);
+});
+
+test('an answer goes into the question it was meant for', async () => {
+  const { draw, answers, input, turn, writes } = await agent({ turnHooks: true, terminalApprovals: require('../../claude/driver').terminalApprovals });
+  const questions = [{ question: 'Which?', options: [{ label: 'Red' }, { label: 'Green' }] }];
+  await turn('prompt');
+  await turn('question', { questions });
+  await input('Blue', true);
+  await input('Blue', 1);
+  await turn('answered');
+  await input('\r', 1);
+  await turn('question', { questions });
+  await input('Blue', 1);
+  await input('Red', 2);
+  draw(APPROVAL);
+  await input('\r', 2);
+  assert.deepEqual([writes, answers()], [['Blue', 'Red'], [false, true, false, false, true, false]]);
+});
+
+test('a peer message is not typed into a dialog, whichever way it takes', async () => {
+  for (const driver of [{}, { turnHooks: true }]) {
+    let onPause = () => {};
+    const { draw, h, writes } = await agent(driver, { setTimeout(callback, ms) { onPause(ms); setImmediate(callback); return 1; } });
+    const send = async id => JSON.parse((await requestHttp(h, 'POST', '/agenthub/messages', headers,
+      JSON.stringify({ id, from: null, body: 'later', priority: true }))).body);
+    draw(APPROVAL);
+    assert.deepEqual(await send('m-1'), { delivered: 'unavailable', reason: 'not_submitted' });
+    assert.deepEqual(writes, []);
+    draw(['❯ ']);
+    onPause = ms => { if (ms === 300) draw(APPROVAL); };
+    assert.deepEqual(await send('m-2'), { delivered: 'unavailable', reason: 'not_submitted' });
+    assert.equal(writes.length, 1);
+    assert.ok(!writes.includes('\r'));
+  }
+});

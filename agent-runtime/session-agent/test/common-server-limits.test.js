@@ -130,7 +130,7 @@ test('a priority message that arrives while the agent restarts is typed into the
 
   harness.terminals[0].emitExit({ exitCode: 0, signal: 0 });
   // The new terminal gets it, after the TUI has had time to draw its prompt.
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setTimeout(resolve, 50));
   assert.ok(delays.includes(3000));
   assert.deepEqual(harness.terminals[1].writes, ['[AgentHub message from outside the fleet]\n' + reason, '\r']);
 });

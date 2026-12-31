@@ -110,6 +110,7 @@ function shownTail(text) {
 function createNextTurnDelivery(options) {
   const { now, fetchImpl, callback, token, log } = options;
   const interruptKeys = options.interruptKeys || [ESCAPE];
+  const guard = options.guard || (() => true);
   const wait = options.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const Terminal = options.Terminal || (() => require('@xterm/headless').Terminal);
 
@@ -232,7 +233,8 @@ function createNextTurnDelivery(options) {
   /**
    * Pastes `text` into the prompt, presses Enter once the screen shows it has arrived, and
    * resolves true once the CLI reports the prompt as submitted (or, without `confirm`, once Enter
-   * is out). False means the text may still sit in the prompt box.
+   * is out). False means the text may still sit in the prompt box, null that nothing was typed. An Enter
+   * on a dialog that opened meanwhile would confirm its selected option (#1032), so each write asks first.
    */
   async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen } = {}) {
     const render = async () => (await renderScreen(scrollback(), screenSize, Terminal())).join('\n');
@@ -243,6 +245,10 @@ function createNextTurnDelivery(options) {
       }
     }
     const before = beforeScreen ? beforeScreen.join('\n') : await render();
+    if (!await guard('')) {
+      log('next-turn: a dialog is open; nothing typed');
+      return null;
+    }
     // A body that carried the end marker would end the paste early and turn the rest into keys.
     term.write(PASTE_START + text.split(PASTE_START).join('').split(PASTE_END).join('') + PASTE_END);
     const tail = shownTail(text);
@@ -257,11 +263,13 @@ function createNextTurnDelivery(options) {
       if (shown) break;
       await wait(POLL_MS);
     }
+    if (!await guard(text)) return false;
     if (!confirm) {
       term.write('\r');
       return true;
     }
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt && !await guard(text)) return false;
       term.write('\r');
       for (let poll = 0; poll < SUBMIT_CONFIRM_MS / POLL_MS && !typedSubmitted; poll++) await wait(POLL_MS);
       if (typedSubmitted) return true;
@@ -309,13 +317,14 @@ function createNextTurnDelivery(options) {
       typing = Promise.resolve()
         .then(() => typeAndSubmit(term, nextTurnText(messages), scrollback, screenSize, { beforeScreen: screen }))
         .then(async submitted => { await wait(SUBMIT_PAUSE_MS); return submitted; });
-      if (await typing) return true;
+      const submitted = await typing;
+      if (submitted) return true;
       // Not handed over: the messages wait for the next Stop, ahead of anything newer. What is
       // left in the prompt box counts as a draft, so nothing is typed onto it; clearing it would
       // take a key such as Ctrl+C, which interrupts a turn that did start and quits an OpenCode
       // whose box is already empty.
       held = messages.concat(held);
-      lastPersonInput = now();
+      if (submitted === false) lastPersonInput = now();
       state = 'idle';
       log('next-turn: typed message not submitted; ' + messages.length + ' message(s) wait for the next Stop');
       return false;
@@ -347,11 +356,11 @@ function createNextTurnDelivery(options) {
       .then(async submitted => { await wait(SUBMIT_PAUSE_MS); return submitted; });
     try {
       const submitted = await typing;
-      if (!submitted) {
+      if (submitted === false) {
         lastPersonInput = now();
         log('next-turn: typed priority message not submitted');
       }
-      return submitted;
+      return Boolean(submitted);
     } finally {
       typing = null;
       typedSubmitted = false;
@@ -369,13 +378,14 @@ function createNextTurnDelivery(options) {
       const screen = (await renderScreen(scrollback(), screenSize, Terminal())).join('\n');
       if ((tail && screen.includes(tail)) || PASTE_PLACEHOLDER.test(screen)) {
         typedSubmitted = false;
+        if (!await guard(text)) return false;
         term.write('\r');
         for (let poll = 0; poll < SUBMIT_CONFIRM_MS / POLL_MS && !typedSubmitted; poll++) await wait(POLL_MS);
         return typedSubmitted;
       }
     }
     typedSubmitted = false;
-    return typeAndSubmit(term, text, scrollback, screenSize);
+    return Boolean(await typeAndSubmit(term, text, scrollback, screenSize));
   }
 
   return {

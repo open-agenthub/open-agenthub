@@ -147,4 +147,4 @@ function wrappedAbove(region, index, width) {
   return lines
 }
 
-module.exports = { detectMenu };
+module.exports = { detectMenu, OPTION, FOOTER, STEP };
