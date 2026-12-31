@@ -95,9 +95,12 @@ public sealed partial class SharedChatStore(IConfiguration configuration, ISessi
                 WHERE s.id=d.session_id AND s.owner=$2 AND d.session_id=$1 AND d.recipient_owner=$3
                   AND d.message_grant=$4 AND u.owner=$3 AND u.telegram_link_id=$5 AND u.telegram_chat_id=$6
                 RETURNING d.session_id
+            ), delivered AS (
+                INSERT INTO shared_chat_receipts(session_id,session_owner,recipient_owner,message_grant,link_id,chat_id,message_id,decision_id,question_id)
+                SELECT session_id,$2,$3,$4,$5,$6,$7,$8,$9 FROM sent ON CONFLICT DO NOTHING
+                RETURNING question_id
             )
-            INSERT INTO shared_chat_receipts(session_id,session_owner,recipient_owner,message_grant,link_id,chat_id,message_id,decision_id,question_id)
-            SELECT session_id,$2,$3,$4,$5,$6,$7,$8,$9 FROM sent ON CONFLICT DO NOTHING
+            UPDATE shared_questions SET copied=true WHERE id IN (SELECT question_id FROM delivered)
             """);
         Bind(cmd, t);
         cmd.Parameters.AddWithValue(message);

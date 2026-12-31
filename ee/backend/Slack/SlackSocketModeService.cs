@@ -234,7 +234,9 @@ public sealed class SlackSocketModeService : BackgroundService
                     {
                         if (sender is not null && await CurrentAsync(ct))
                             await _slack.PostEphemeralAsync(thread.Channel, sender, message, threadTs, ct);
-                    }, ct);
+                    }, ct, async () => _license.Enabled &&
+                        await _senders.CheckAsync(sender, thread.Owner, thread.SessionId, ct) is { Allowed: true } check &&
+                        check.Principal == writer);
             if (handled == false) return;
             if (handled is null)
                 await AgentTerminal.SendInputAsync(_pods, thread.SessionId, podIp, _agentPort, textReply, ct, begin);

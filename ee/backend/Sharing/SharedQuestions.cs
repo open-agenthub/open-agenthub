@@ -82,22 +82,41 @@ public sealed partial class SharedChatStore
     public async Task<Guid?> ForOwnerAsync(string session, string owner, string? reference, CancellationToken ct)
     {
         // A reply to a retired prompt must never become input to its successor.
-        await using var cmd = _db.CreateCommand("""
-            WITH answered_before_delivery AS (
-                UPDATE sessions SET chat_question=NULL WHERE id=$1 AND owner=$2 AND chat_question IS NOT NULL
-                  AND NOT EXISTS (SELECT FROM shared_chat_receipts WHERE question_id=chat_question)
-                  AND NOT EXISTS (SELECT FROM shared_questions WHERE session_id=$1 AND $3=ANY(owner_messages))
-            )
-            SELECT q.id FROM shared_questions q JOIN sessions s ON s.id=q.session_id
-            WHERE q.session_id=$1 AND q.owner=$2
-              AND (($3 IS NOT NULL AND $3=ANY(q.owner_messages)) OR
-                   (q.current_question AND s.chat_question=q.id AND EXISTS (SELECT FROM shared_chat_receipts WHERE question_id=q.id)))
-            ORDER BY ($3=ANY(q.owner_messages)) DESC LIMIT 1
-            """);
-        cmd.Parameters.AddWithValue(session);
-        cmd.Parameters.AddWithValue(owner);
-        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)reference ?? DBNull.Value);
-        return await cmd.ExecuteScalarAsync(ct) as Guid?;
+        // Lock in the same order as replacement. The first receipt marks the question
+        // copied in its own transaction, so it cannot race the owner's ordinary path.
+        await using var conn = await _db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        if (reference is not null)
+        {
+            await using var prior = new NpgsqlCommand("""
+                SELECT id FROM shared_questions
+                WHERE session_id=$1 AND owner=$2 AND copied AND $3=ANY(owner_messages)
+                """, conn, tx);
+            prior.Parameters.AddWithValue(session);
+            prior.Parameters.AddWithValue(owner);
+            prior.Parameters.AddWithValue(reference);
+            if (await prior.ExecuteScalarAsync(ct) is Guid exact) return exact;
+        }
+        await using var read = new NpgsqlCommand("""
+            SELECT chat_question FROM sessions
+            WHERE id=$1 AND owner=$2 AND chat_question IS NOT NULL FOR UPDATE
+            """, conn, tx);
+        read.Parameters.AddWithValue(session);
+        read.Parameters.AddWithValue(owner);
+        if (await read.ExecuteScalarAsync(ct) is not Guid current) return null;
+        await using var check = new NpgsqlCommand(
+            "SELECT copied FROM shared_questions WHERE id=$1 FOR UPDATE", conn, tx);
+        check.Parameters.AddWithValue(current);
+        if (await check.ExecuteScalarAsync(ct) is true) return current;
+
+        // The owner answered before even the first copy. Leave the existing input
+        // path alone and prevent the queued hook from asking again.
+        await using var cancel = new NpgsqlCommand(
+            "UPDATE sessions SET chat_question=NULL WHERE id=$1", conn, tx);
+        cancel.Parameters.AddWithValue(session);
+        await cancel.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+        return null;
     }
 
     // The socket is connected before the claim. Failure up to this point leaves the
@@ -108,7 +127,7 @@ public sealed partial class SharedChatStore
             !await CurrentAsync(receipt.Target, ct))) return false;
         await using var cmd = _db.CreateCommand($"""
             UPDATE shared_questions q SET state='sending', actor=@actor
-            FROM sessions s WHERE q.id=@id AND q.current_question AND q.state='open' AND {SameRun}
+            FROM sessions s WHERE q.id=@id AND q.current_question AND q.copied AND q.state='open' AND {SameRun}
               AND (@chat IS NULL OR EXISTS (
                 SELECT FROM shared_chat_receipts r JOIN session_shares d USING(session_id,recipient_owner,message_grant)
                 JOIN app_users u ON u.owner=d.recipient_owner AND u.telegram_link_id=r.link_id

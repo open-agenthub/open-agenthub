@@ -2,6 +2,10 @@ using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text.Json;
 using AgentHub.Api.Services;
+using AgentHub.Api.Controllers;
+using AgentHub.Api.Ee.Sharing;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Xunit;
@@ -50,6 +54,71 @@ public partial class SharedTelegramTests
         });
         await app.StartAsync();
         return app;
+    }
+
+    [PostgreSqlFact]
+    public async Task OwnerDeliveryPrecedesCopiesAndWebActivityClosesThemOnEitherReplica()
+    {
+        await using var db = await Setup();
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = new Replica(db, bot);
+        var b = new Replica(db, bot);
+        var owner = new SecretRequestFlowTests.Notifier();
+        InternalController Controller(Replica replica)
+        {
+            var controller = new InternalController(db.Sessions, [replica.Relay, owner], replica.Cluster,
+                null!, [], [], db.Shares, null!)
+            {
+                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+            };
+            controller.Request.Headers["X-Agent-Token"] = "callback-s";
+            return controller;
+        }
+
+        foreach (var dialog in new[] { true, false })
+        {
+            using var hook = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await Controller(a).Notify("s", new("Which?", "question", false), hook.Token);
+            Assert.Equal("Which?", Assert.Single(owner.Events).Message);
+            owner.Events.Clear();
+            hook.Cancel();
+            await a.Relay.DrainAsync();
+            var id = (await b.Store.ForOwnerAsync("s", "owner", null, Ct))!.Value;
+            var copies = await b.Store.ReceiptsAsync(null, null, null, Ct, id);
+            Assert.Equal(2, copies.Count);
+            if (dialog) await Controller(b).QuestionState("s", new(false, null), Ct);
+            else await Controller(b).TurnStarted("s", Ct);
+            await b.Relay.DrainAsync();
+            Assert.Equal("closed", (await a.Store.QuestionAsync(id, Ct))!.State);
+            await a.Handle(copies[0], text: "Late");
+            Assert.Contains("closed", bot.Calls.Last().Text);
+        }
+        Assert.Equal(4, bot.Calls.Count(c => c.Method == "editMessageText"));
+    }
+
+    [PostgreSqlFact]
+    public async Task AnOwnerReplyWhileTheCopyIsQueuedKeepsTheOrdinaryPath()
+    {
+        await using var db = await Setup();
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = new Replica(db, bot);
+        var b = new Replica(db, bot);
+        var session = (await db.Sessions.GetByIdAsync("s"))!;
+        var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid());
+        await db.Sessions.AskAsync("s", prompt.Id, Ct);
+        await prompt.RecordAsync("1", "99");
+        Assert.Null(await b.Relay.OwnerAnswerAsync("s", "owner", "owner", "127.0.0.1", "Red",
+            "1/99", null, _ => throw new InvalidOperationException(), Ct));
+        await a.Relay.AskAsync(session, "Which?", prompt);
+        await a.Relay.DrainAsync();
+        Assert.Empty(bot.Calls);
+
+        var pending = Guid.NewGuid();
+        await db.Sessions.AskAsync("s", pending, Ct);
+        await a.Store.ReplaceAsync(session, pending, Ct);
+        await a.Store.RecordOwnerAsync(pending, "1", "100", Ct);
+        Assert.Null(await b.Store.ForOwnerAsync("s", "owner", "1/100", Ct));
+        Assert.False(await a.Store.OpenAsync(pending, Ct));
     }
 
     [PostgreSqlFact]

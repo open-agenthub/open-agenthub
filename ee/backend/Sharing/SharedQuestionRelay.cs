@@ -12,7 +12,7 @@ namespace AgentHub.Api.Ee.Sharing;
 public sealed partial class SharedTelegramRelay
 {
     private const string Failed = "Your answer did not reach the session.";
-    private const string Uncertain = "Delivery could not be confirmed. The question is closed to avoid sending twice.";
+    private const string Uncertain = "Your answer may not have reached the session. Delivery could not be confirmed. The question is closed to avoid sending twice.";
     private const string Closed = "This question is closed.";
     private sealed class ClaimLost : Exception;
 
@@ -90,18 +90,19 @@ public sealed partial class SharedTelegramRelay
 
     // Null leaves ordinary chat input, including a session with no copies, on its existing path.
     public async Task<bool?> OwnerAnswerAsync(string session, string owner, string actor, string ip, string text,
-        string? reference, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct)
+        string? reference, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         if (await store.ForOwnerAsync(session, owner, reference, ct) is not { } id) return null;
-        return await SendAsync(id, session, actor, ip, text, null, beforeSubmit, report, ct);
+        return await SendAsync(id, session, actor, ip, text, null, beforeSubmit, report, ct, current);
     }
 
     private async Task<bool> SendAsync(Guid id, string session, string actor, string ip, string input,
-        SharedReceipt? copy, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct)
+        SharedReceipt? copy, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         var claimed = false;
         async Task Claim()
         {
+            if (current is not null && !await current()) throw new ClaimLost();
             claimed = await store.ClaimAsync(id, actor, copy, ct);
             if (!claimed) throw new ClaimLost();
         }
@@ -114,7 +115,8 @@ public sealed partial class SharedTelegramRelay
         catch (ClaimLost)
         {
             var question = await store.QuestionAsync(id, ct);
-            await report(Status(question));
+            if (current is null || await current())
+                await report(question?.State is "closed" or "open" ? Failed + " " + Closed : Status(question));
             return false;
         }
         catch (Exception ex)

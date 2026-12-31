@@ -545,7 +545,7 @@ public sealed class TelegramUpdateService : BackgroundService
                     {
                         if (await _users.IsTelegramTargetAsync(binding.Owner, u.ChatId, ct))
                             await ReplySessionAsync(u, binding.SessionId, info.Title, message, ct);
-                    }, ct);
+                    }, ct, () => _users.IsTelegramTargetAsync(binding.Owner, u.ChatId, ct));
             if (handled == false) return;
             if (handled is null)
                 await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, text, ct, begin);

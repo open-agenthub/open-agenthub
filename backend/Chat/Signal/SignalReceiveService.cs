@@ -377,13 +377,15 @@ public sealed class SignalReceiveService : BackgroundService
 
         try
         {
+            async Task<bool> CurrentAsync() =>
+                await _users.GetBySignalNumberAsync(e.Sender, ct) is { SignalVerified: true, SignalEnabled: true } current &&
+                current.Owner == binding.Owner;
             var handled = _shared is null ? (bool?)null :
                 await _shared.OwnerAnswerAsync(binding.SessionId, binding.Owner, binding.Owner, podIp, text,
                     null, null, async message =>
                     {
-                        if (await _users.GetBySignalNumberAsync(e.Sender, ct) is { SignalVerified: true, SignalEnabled: true } current &&
-                            current.Owner == binding.Owner) await _signal.SendAsync(e.Sender, message, ct);
-                    }, ct);
+                        if (await CurrentAsync()) await _signal.SendAsync(e.Sender, message, ct);
+                    }, ct, CurrentAsync);
             if (handled == false) return;
             if (handled is null)
                 await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, text, ct);

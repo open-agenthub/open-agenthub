@@ -372,7 +372,7 @@ public partial class SharedTelegramTests
             Offline ? throw new HttpRequestException() : method?.Name switch
         {
             nameof(ISessionService.MaskSessionSecretsAsync) => Task.FromResult(((string)args![1]!).Replace("private-value", "***")),
-            nameof(ISessionService.TouchActivityAsync) => Task.CompletedTask,
+            nameof(ISessionService.TouchActivityAsync) or nameof(ISessionService.ClearQuestionAsync) => Task.CompletedTask,
             nameof(ISessionService.GetSessionAsync) => Task.FromResult(new SessionInfo { Id = "s", PodIp = "127.0.0.1", Owner = "owner", Title = "Session", Phase = "Running", Mode = SessionMode.Interactive }),
             _ => throw new InvalidOperationException(method?.Name)
         };
