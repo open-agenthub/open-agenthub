@@ -54,6 +54,24 @@ different choices at once. Each attempt replaces the destination sign-in or remo
 copy, even when the source has none. A size comparison cannot determine which sign-in was saved.
 A changed count requires another preview. An active browser lease blocks the switch.
 
+Two limits remain, both rare:
+
+- **A request already on its way.** If the database connection that holds the lock is lost while a
+  storage request is running, nobody can call that request back. A copy can then arrive at the
+  target, or a removal take effect, after another apply has reconciled the destination. The lock is confirmed before each
+  further copy or removal of a sign-in, so this concerns one request.
+- **A switch that is refused at its commit.** If the switch fails before its commit begins, the hub spends up
+  to ten seconds removing the prepared copies. Once the commit has begun it leaves them alone, because the
+  outcome may be unknown. If the database then refuses the commit, a prepared copy can stay at the
+  target although no session has moved.
+
+Applying again for the same sessions and the same target, after running storage requests have ended,
+reconciles the destination with the choice made then. It is a handover, not a cleanup: if the
+sessions should not move after all, or have already moved, a storage administrator has to look for
+`sessions/<owner-key>/<id>/browser-cookies.json` and remove what does not belong to a session of the
+target, or was not meant to be handed over. `<owner-key>` is the target's hashed storage key, not the
+user name.
+
 ### Stored credentials: a separate opt-in
 
 Provider logins and API keys, Git PATs, connected Git providers, stored secrets, the SSH key and
