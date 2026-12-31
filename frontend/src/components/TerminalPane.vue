@@ -38,6 +38,9 @@ let fitFrame = 0
 let lastSentCols = 0
 let lastSentRows = 0
 let cancelSubmission
+// Set while a message with files is on its way: `typed` ends it when the person types meanwhile,
+// `redrawn` looks at the prompt as soon as the CLI has drawn.
+let fileSubmission
 let reconnectAttempt = 0
 // Set once this pane has shown output for the session; see onopen.
 let hasConnected = false
@@ -78,6 +81,7 @@ function writePastes(pieces, submit, files = 0) {
     const finish = error => {
       clearTimeout(timer)
       cancelSubmission = undefined
+      fileSubmission = undefined
       if (error) reject(error)
       else resolve()
     }
@@ -88,28 +92,39 @@ function writePastes(pieces, submit, files = 0) {
       ? "Not sent. The agent's input box in the terminal already has text or a file. Send or clear it there first."
       : "Not sent. The agent's input is not ready. Your draft and files are still here."), { retryable: true, inputBlocked: true }))
     const uncertain = () => finish(new Error('The file may still be in the input box. Check the agent terminal before retrying. Your draft and files are still here.'))
+    // Their Enter and ours would otherwise both go out.
+    if (files) fileSubmission = { typed: uncertain }
     // An image can take seconds to decode. A timeout only returns control to the
     // person: Enter may already have reached the CLI and must never be retried.
     const waitFor = (ready, next, submitted = false) => {
       const deadline = Date.now() + 15000
       const check = () => {
+        clearTimeout(timer)
         if (unavailable()) return cancelSubmission?.()
         // A fast turn can open a menu before the first check. A cleared
         // prompt can finish the send, but a menu must never receive a key.
-        if (lastMenu && !submitted) return uncertain()
-        if (ready(filePrompt(term, props.session.agent))) return next()
+        if (!submitted && readMenu()) return uncertain()
+        if (ready(filePrompt(term, props.session.agent))) {
+          fileSubmission.redrawn = undefined
+          return next()
+        }
         if (Date.now() >= deadline) return uncertain()
         timer = setTimeout(check, 50)
       }
       timer = setTimeout(check, PATH_PASTE_GAP_MS)
+      // After Enter the prompt may be empty for a moment only, before somebody types again.
+      if (submitted) fileSubmission.redrawn = check
     }
     const step = index => {
       if (unavailable()) return cancelSubmission?.()
       try {
-        if (files && lastMenu) return index ? uncertain() : notSent(false)
+        // Read now: the menu the Workspace knows is up to 150 ms old, and Enter would choose in it.
+        if (files && readMenu()) return index ? uncertain() : notSent(false)
         if (index === pieces.length) {
           if (verify && !filePrompt(term, props.session.agent)) return uncertain()
           if (submit) socket.send(JSON.stringify({ type: 'input', data: '\r' }))
+          // What is typed from here on is the person's next message.
+          if (files) fileSubmission.typed = undefined
           if (verify) return waitFor(prompt => prompt === '', finish, true)
           return finish()
         }
@@ -140,6 +155,8 @@ function submitMessage(text, { paths = [] } = {}) {
   const value = String(text)
   if (!value.trim() && !paths.length) return Promise.reject(new Error('Enter a message.'))
   const pieces = [...paths, ...(value.trim() ? [paths.length ? ' ' + value : value] : [])]
+  // OpenCode takes a prompt that is one path for a command: "No matching items", and Enter does nothing.
+  if (!value.trim() && props.session.agent === 'OpenCode') pieces.push(' ')
   return writePastes(pieces, true, paths.length)
 }
 
@@ -236,8 +253,8 @@ function scheduleMenuCheck() {
     checkMenu()
   }, MENU_SETTLE_MS)
 }
-function checkMenu() {
-  if (disposed || !term) return
+function readMenu() {
+  if (!isLive.value || !ws) return null
   const buffer = term.buffer.active
   const lines = [], wrapped = []
   // baseY is the top of the live screen; viewportY would follow a person scrolling back.
@@ -246,7 +263,11 @@ function checkMenu() {
     lines.push(line?.translateToString(true) ?? '')
     wrapped.push(Boolean(line?.isWrapped))
   }
-  const menu = isLive.value && ws ? withDialog(detectMenu(lines), lines, { cols: term.cols, wrapped }) : null
+  return withDialog(detectMenu(lines), lines, { cols: term.cols, wrapped })
+}
+function checkMenu() {
+  if (disposed || !term) return
+  const menu = readMenu()
   reportMenu(menu)
   reportSuggestion(isLive.value && ws && !menu ? readPromptSuggestion(props.session.agent, term) : '')
 }
@@ -262,6 +283,7 @@ const KEY_GAP_MS = 40
 function sendKeys(keys) {
   const socket = ws
   if (!canSend.value || socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Agent is disconnected'))
+  fileSubmission?.typed?.()
   return keys.reduce((previous, key, index) => previous.then(() => new Promise((resolve, reject) => {
     const write = () => {
       if (socket !== ws || socket.readyState !== WebSocket.OPEN) return reject(new Error('Agent is disconnected'))
@@ -290,10 +312,15 @@ function closeSocket() {
   }
 }
 
+// xterm also reports focus, the mouse and answers to the CLI's queries here. Nobody typed those.
+const TERMINAL_REPLY = /^\x1b(?:\[(?:[IO]|M|<[\d;]+[Mm]|[?>]?[\d;]*(?:[cnR]|\$y))|[\]P][\s\S])/
 function enableInput() {
   if (!inputRegistered && canSend.value && term) {
     inputRegistered = true
-    term.onData(data => send({ type: 'input', data }))
+    term.onData(data => {
+      if (!TERMINAL_REPLY.test(data)) fileSubmission?.typed?.()
+      send({ type: 'input', data })
+    })
   }
 }
 
@@ -357,7 +384,10 @@ async function connect() {
       emit('activity', activity)
       return
     }
-    if (term) term.write(typeof event.data === 'string' ? event.data : new Uint8Array(event.data), scheduleMenuCheck)
+    if (term) term.write(typeof event.data === 'string' ? event.data : new Uint8Array(event.data), () => {
+      scheduleMenuCheck()
+      fileSubmission?.redrawn?.()
+    })
   }
   socket.onclose = () => {
     if (disposed || ws !== socket) return

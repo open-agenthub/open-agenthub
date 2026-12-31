@@ -3,14 +3,16 @@ import { filePrompt, pastedFile } from './file-prompt.js'
 
 function screen(cursorX, cursorY, ...rows) {
   return { buffer: { active: { baseY: 10, cursorX, cursorY,
-    getLine: y => ({ translateToString: () => rows[y - 10] || '' }) } } }
+    getLine: y => ({ length: 80, translateToString: () => rows[y - 10] || '',
+      getCell: x => ({ getChars: () => rows[y - 10]?.[x] || '', isDim: () => false }) }) } } }
 }
 
 it('reads the OpenCode gutter before and after the composer moves', () => {
   const full = screen(8, 2, '  ┃', '  ┃  [Image 1] /demo.', '  ┃  csv', '  ┃')
   expect(filePrompt(full, 'OpenCode')).toBe('[Image1]/demo.csv')
   expect(pastedFile('', '[Image1]', '/demo.png')).toBe(true)
-  expect(filePrompt(screen(26, 0, '                       ┃  Ask anything'), 'OpenCode')).toBe('')
+  expect(filePrompt(screen(26, 0, '                       ┃  Ask anything… "What is the tech stack"'), 'OpenCode')).toBe('')
+  expect(filePrompt(screen(5, 0, '  ┃  existing draft'), 'OpenCode')).toBe('existingdraft')
 })
 
 it('reads only the ruled input in OpenClaw', () => {

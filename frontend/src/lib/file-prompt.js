@@ -1,9 +1,22 @@
 // History and even the status bar can repeat the last image. Read only the prompt
 // ending at the cursor. An incomplete redraw is neither a paste nor a receipt.
+// Home puts the cursor at the start of real text as well. Claude and Codex draw what they
+// suggest dim, OpenCode draws one fixed sentence; anything else was typed by somebody.
+function onlyHint(line, start) {
+  const text = line.translateToString(true).slice(start)
+  if (!text.trim() || /^Ask anything(?:…|\.{3}) "/.test(text)) return true
+  for (let x = start; x < line.length; x++) {
+    const cell = line.getCell(x)
+    if (cell?.getChars().trim() && !cell.isDim()) return false
+  }
+  return true
+}
+
 export function filePrompt(term, agent) {
   const marker = { Claude: '❯', Codex: '›' }[agent]
   const buffer = term.buffer.active
   const line = y => buffer.getLine(buffer.baseY + y)?.translateToString(true) || ''
+  const emptyAt = start => buffer.cursorX === start && onlyHint(buffer.getLine(buffer.baseY + buffer.cursorY), start)
   if (agent === 'OpenClaw') {
     // The local TUI draws rules around the editor and keeps the cursor on its last row.
     if (!/^─{3}/.test(line(buffer.cursorY + 1))) return null
@@ -22,7 +35,7 @@ export function filePrompt(term, agent) {
     for (let y = buffer.cursorY; y >= 0 && line(y).startsWith(gutter); y--) {
       const part = line(y).slice(gutter.length).trim()
       if (y < buffer.cursorY && !part) break
-      if (y === buffer.cursorY && buffer.cursorX === gutter.length + 2) return ''
+      if (y === buffer.cursorY && emptyAt(gutter.length + 2)) return ''
       body = part + body
     }
     return body.replace(/\s/g, '') || null
@@ -32,8 +45,7 @@ export function filePrompt(term, agent) {
   for (let y = buffer.cursorY; y >= 0; y--) {
     const row = line(y)
     if (row.startsWith(marker)) {
-      // Placeholder text and suggestions sit after the cursor in an empty input.
-      if (y === buffer.cursorY && buffer.cursorX === 2) return ''
+      if (y === buffer.cursorY && emptyAt(2)) return ''
       return (row.slice(1) + value).replace(/\s/g, '') || null
     }
     if (!row.trim() || /^─{3}/.test(row)) break
