@@ -15,15 +15,18 @@ export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', 
   const frame = () => JSON.stringify({ type: 'agenthub', subtype: 'activity', state: hub.state, source: ['Cursor', 'OpenClaw'].includes(agent) ? 'output' : 'hooks', ready: true, ...(hub.state === 'waiting' ? { reason: 'approval' } : {}) })
   hub.set = state => { hub.state = state; for (const socket of sockets) socket.send(frame()) }
   hub.reply = text => { hub.entries.push({ role: 'assistant', text, at: new Date().toISOString() }); hub.set('idle') }
-  let cookie = ''
-  const login = async () => { cookie = (await fetch(dictation + '/api/login')).headers.get('set-cookie')?.split(';')[0] || '' }
+  let login
+  const signIn = async () => (await fetch(dictation + '/api/login')).headers.get('set-cookie')?.split(';')[0] || ''
+  // Everything the page can ask for, by its address: a request never becomes a path.
+  const files = new Map(fs.readdirSync(dist, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+    .map(entry => path.join(entry.parentPath, entry.name)).map(file => ['/' + path.relative(dist, file), file]))
   const server = http.createServer(async (req, res) => {
     const url = req.url.split('?')[0], query = new URL(req.url, 'http://x').searchParams
     const json = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)) }
     const body = []; for await (const chunk of req) body.push(chunk)
     if (url === '/api/config') return json({ authority: '', dictationMode })
     if (url === '/api/dictation') {
-      if (!cookie) await login()
+      const cookie = await (login ||= signIn())
       const answer = await fetch(dictation + req.url, { method: 'POST', headers: { cookie, 'content-type': req.headers['content-type'] }, body: Buffer.concat(body) })
       hub.transcribed += 1
       res.writeHead(answer.status, { 'content-type': 'application/json' })
@@ -39,7 +42,7 @@ export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', 
     }
     if (url === '/api/needs-you') return json({ decisions: [], approvals: [] })
     if (url.startsWith('/api/')) return json(/\/(messages|files|accounts|credentials|projects|sessions|shared|order|allowed|decisions|secret-requests|history)$/.test(url) ? [] : {})
-    let file = path.join(dist, url); if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dist, 'index.html')
+    const file = files.get(url) || files.get('/index.html')
     res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' }); fs.createReadStream(file).pipe(res)
   })
   new WebSocketServer({ server, handleProtocols: () => 'tty' }).on('connection', socket => {

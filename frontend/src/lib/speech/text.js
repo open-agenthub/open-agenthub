@@ -82,7 +82,8 @@ function inline(text) {
     // An address is read as its host; letter by letter it takes half a minute.
     .replace(/<?\bhttps?:\/\/(?:www\.)?([^\s/<>)]+)[^\s<>)]*>?/g, '$1')
     .replace(/`+([^`]+)`+/g, '$1')
-    .replace(/<\/?[a-z][^>]*>/gi, '')
+    // Tags go; a bracket left over ("a < b") is nothing a voice can say.
+    .replace(/<[^<>]*>/g, ' ').replace(/[<>]/g, ' ')
     .replace(/(\*\*|__|~~)(?=\S)(.*?\S)\1/g, '$2')
     .replace(/(^|[\s(])[*_](?=\S)(.*?\S)[*_](?=[\s).,;:!?]|$)/g, '$1$2')
     // Keycaps and digits are Emoji too; only pictures go.

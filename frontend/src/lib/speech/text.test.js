@@ -49,6 +49,10 @@ it('keeps numbers, snake_case and an unclosed code block apart', () => {
   expect(spokenParagraphs('Before.\n```\nnever read', 'en')).toEqual(['Before.', 'Code omitted.'])
 })
 
+it('speaks no markup', () => {
+  expect(spokenParagraphs('Press <kbd>Enter</kbd>, then <<b>script>x and 1 < 2.', 'en').join(' ')).not.toMatch(/[<>]|kbd/)
+})
+
 it('says nothing of its own in a language it does not know', () => {
   expect(phrase('code', 'pl-PL')).toBe('')
   expect(spokenParagraphs('Gotowe.\n```\nx\n```', 'pl')).toEqual(['Gotowe.'])

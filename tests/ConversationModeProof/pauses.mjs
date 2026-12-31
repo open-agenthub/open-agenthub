@@ -3,7 +3,8 @@ import { chromium } from '../../browser-runtime/node_modules/playwright-core/ind
 // node pauses.mjs <directory with speech recordings>: does the pause detector end a recording early?
 const dir=process.argv[2].replace(/\/?$/,'/'), src=fs.readFileSync(new URL('../../frontend/src/lib/speech/input.js',import.meta.url),'utf8')
 const detector=src.slice(src.indexOf('export function pauseDetector'),src.indexOf('/** A recording sent')).replace('export ','')
-const server=http.createServer((q,r)=>{r.end(q.url==='/'?'<p>':fs.readFileSync(dir+q.url.slice(1)))}).listen(0,'127.0.0.1');await new Promise(r=>server.on('listening',r))
+const clips=new Map(fs.readdirSync(dir).map(name=>['/'+name,fs.readFileSync(dir+name)]))
+const server=http.createServer((q,r)=>{r.end(clips.get(q.url)||'<p>')}).listen(0,'127.0.0.1');await new Promise(r=>server.on('listening',r))
 const b=await chromium.launch({args:['--no-sandbox']}),p=await b.newPage();await p.goto('http://127.0.0.1:'+server.address().port+'/')
 const out=await p.evaluate(async({files,detector})=>{
  const make=new Function(detector+';return pauseDetector');const rows=[]
