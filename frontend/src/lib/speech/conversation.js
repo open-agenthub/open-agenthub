@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { createInput } from './input.js'
+import { SWITCHED_NOTE } from './sources.js'
 import { browserOutput } from './output.js'
 import { FIRST_PART, phrase, primary, speechOf } from './text.js'
 
@@ -27,11 +28,12 @@ export function languageName(language) {
 }
 
 /**
- * @param mode    'browser' or 'hub', the source the operator configured
+ * @param sources 'browser' and 'hub' in the operator's order; a source that does not work gives way to the next
+ * @param onSwitch (source): that one was given up
  * @param send    (text) -> Promise<boolean>: the composer's own send, queue included
  * @param toDraft (text): puts text into the composer's field
  */
-export function createConversation({ mode, send, toDraft, input = createInput(mode), output = browserOutput(), channel = openChannel() }) {
+export function createConversation({ sources, send, toDraft, onSwitch = () => {}, inputs = sources.map(createInput), output = browserOutput(), channel = openChannel() }) {
   const state = reactive({
     on: false, phase: 'off', text: '', left: null, note: '', spoken: '', rest: [], repeatable: false,
     language: read(localStore(), 'agenthub.conversationLanguage') || (typeof navigator === 'undefined' ? 'en' : navigator.language) || 'en',
@@ -41,8 +43,11 @@ export function createConversation({ mode, send, toDraft, input = createInput(mo
   // What the session shows right now; see update().
   let seen = { turn: 'unknown', attention: null, answer: null, asked: -1, last: -1, queued: false }
   let baseline = -1, idleSince = 0, answerSince = 0, answerKey = '', announced = '', silent = 0
+  let input = inputs[0], at = 0
   let controller = null, clock = null, timer = null, suspended = null, said = null, lock = null
 
+  const notice = from => 'agenthub.conversationNotice.' + sources.slice(from).join('+')
+  const prepareInputs = () => { for (const each of inputs.slice(at)) each.prepare() }
   const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   // Everything the phase before was doing ends here: a late result finds its signal aborted.
   function enter(phase) {
@@ -63,16 +68,18 @@ export function createConversation({ mode, send, toDraft, input = createInput(mo
     said = suspended = null
     announced = ''
     silent = 0
-    if (read(sessionStore(), 'agenthub.conversationNotice.' + mode) === 'accepted') begin()
+    if (read(sessionStore(), notice(at)) === 'accepted') begin()
     else enter('notice')
   }
   function accept() {
-    write(sessionStore(), 'agenthub.conversationNotice.' + mode, 'accepted')
+    // It named every place from here on, so none of them asks again.
+    for (let i = at; i < sources.length; i++) write(sessionStore(), notice(i), 'accepted')
     begin()
   }
   // Inside the tap: phones allow neither sound nor speech otherwise.
   function begin() {
-    input.prepare()
+    // The next source too: a switch happens outside a tap, where a phone gives no sound.
+    prepareInputs()
     output.prepare()
     channel?.claim()
     void keepAwake()
@@ -82,7 +89,7 @@ export function createConversation({ mode, send, toDraft, input = createInput(mo
   function stop(note = '') {
     if (!state.on) return
     enter('off')
-    input.close()
+    for (const each of inputs) each.close()
     void lock?.release?.()?.catch?.(() => {})
     lock = null
     Object.assign(state, { on: false, note, text: '', rest: [], spoken: '' })
@@ -113,6 +120,12 @@ export function createConversation({ mode, send, toDraft, input = createInput(mo
         return silent < SILENT_ROUNDS ? void listen() : pause('Nothing was heard, so the microphone is off.')
       }
       silent = 0
+      if (error.service && at + 1 < inputs.length) {
+        onSwitch(sources[at])
+        input = inputs[++at]
+        state.note = SWITCHED_NOTE
+        return void listen()
+      }
       if (error.final) stop(error.message)
       else pause(error.message)
     }
@@ -217,14 +230,14 @@ export function createConversation({ mode, send, toDraft, input = createInput(mo
   }
 
   function resume() {
-    const at = suspended
+    const from = suspended
     suspended = null
     state.note = ''
     silent = 0
-    input.prepare()
-    if (at?.text) confirm(at.text, false)
-    else if (at?.sentences) void say(at.sentences, at.rest)
-    else if (at?.waiting) waitForAnswer()
+    prepareInputs()
+    if (from?.text) confirm(from.text, false)
+    else if (from?.sentences) void say(from.sentences, from.rest)
+    else if (from?.waiting) waitForAnswer()
     else void listen()
   }
   function shown() {
@@ -250,7 +263,7 @@ export function createConversation({ mode, send, toDraft, input = createInput(mo
 
   const store = (key, name, value, kept = value) => { state[name] = value; write(localStore(), 'agenthub.' + key, kept) }
   return {
-    state, start, accept, stop, hold, submit, listen: () => void listen(), readOn, resume, update, shown, covered,
+    sources, state, start, accept, stop, hold, submit, listen: () => void listen(), readOn, resume, update, shown, covered,
     finish: () => input.finish(),
     repeat: () => void say(said.first, said.rest),
     edit() { const text = state.text; stop(); toDraft(text) },

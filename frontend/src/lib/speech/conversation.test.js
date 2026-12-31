@@ -39,7 +39,7 @@ beforeEach(() => {
   conversation = make()
 })
 afterEach(() => { conversation.dispose(); vi.restoreAllMocks(); vi.useRealTimers() })
-const make = (channel = null) => createConversation({ mode: 'hub', send, toDraft, input, output, channel })
+const make = (channel = null) => createConversation({ sources: ['hub'], send, toDraft, inputs: [input], output, channel })
 const phase = () => conversation.state.phase
 const answered = (text, more = {}) => conversation.update({ turn: 'idle', asked: 1, last: 2, answer: { index: 2, text }, ...more })
 
@@ -309,4 +309,44 @@ it('asks before the first use, per source, and opens nothing before the answer',
   conversation.stop()
   conversation.start()
   expect(phase()).toBe('listening')
+})
+
+it('goes on with the next source when the first does not work, and never back', async () => {
+  const other = { ...input, prepare: vi.fn(), close: vi.fn(), listen: vi.fn(() => new Promise(() => {})) }
+  const onSwitch = vi.fn()
+  conversation.dispose()
+  conversation = createConversation({ sources: ['browser', 'hub'], onSwitch, send, toDraft, inputs: [input, other], output, channel: null })
+  conversation.start()
+  // The notice for both places is another one than for the hub alone, which was accepted above.
+  expect(phase()).toBe('notice')
+  conversation.accept()
+  expect(other.prepare).toHaveBeenCalled()
+  input.fail(new SpeechError('network', { service: true }))
+  await tick(0)
+  expect(onSwitch).toHaveBeenCalledExactlyOnceWith('browser')
+  expect(other.listen).toHaveBeenCalledOnce()
+  expect(conversation.state.note).toMatch(/now goes through this hub/)
+  conversation.listen()
+  expect(other.listen).toHaveBeenCalledTimes(2)
+  conversation.stop()
+  conversation.start()
+  expect(phase()).toBe('opening')
+})
+
+it('stays with the only source when it fails', async () => {
+  conversation.start()
+  input.fail(new SpeechError('Transcription failed.', { service: true }))
+  await tick(0)
+  expect(conversation.state).toMatchObject({ phase: 'paused', note: 'Transcription failed.' })
+})
+
+it.each([['silent', { silent: true }], ['final', { final: true }]])('does not take a person who is %s for a broken service', async (_, kind) => {
+  const other = { ...input, prepare() {}, close() {}, listen: vi.fn() }
+  sessionStorage.setItem('agenthub.conversationNotice.browser+hub', 'accepted')
+  conversation.dispose()
+  conversation = createConversation({ sources: ['browser', 'hub'], send, toDraft, inputs: [input, other], output, channel: null })
+  conversation.start()
+  input.fail(new SpeechError('', kind))
+  await tick(0)
+  expect(other.listen).not.toHaveBeenCalled()
 })

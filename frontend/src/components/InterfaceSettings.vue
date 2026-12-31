@@ -51,10 +51,11 @@ function chooseTheme() {
       <p v-if="error" role="alert">{{ error }}</p>
     </form>
     <h4>Workspace dictation</h4>
-    <p v-if="config.dictationMode === 'hub'">Recordings go through the hub to your administrator’s transcription service, which may be external.</p>
-    <p v-else-if="config.dictationMode === 'browser'">Browser speech recognition is enabled. Your browser’s speech service processes audio and may send it to the browser vendor.</p>
-    <p v-if="config.dictationMode !== 'off'">Conversation mode, next to the microphone in an empty message field, sends what you say after a short countdown and reads the agent’s answer aloud with a voice on this device.</p>
-    <p v-if="config.dictationMode === 'off'">The microphone is hidden because your administrator has not enabled dictation on this hub.</p>
+    <p v-if="config.dictationSources[0] === 'hub'">Recordings go through the hub to your administrator’s transcription service, which may be external.</p>
+    <p v-else-if="config.dictationSources[0] === 'browser'">Browser speech recognition is enabled. Your browser’s speech service processes audio and may send it to the browser vendor.
+      <template v-if="config.dictationSources.includes('hub')">If that does not work, recordings go through the hub to your administrator’s transcription service, which may be external.</template></p>
+    <p v-if="config.dictationSources.length">Conversation mode, next to the microphone in an empty message field, sends what you say after a short countdown and reads the agent’s answer aloud with a voice on this device.</p>
+    <p v-if="!config.dictationSources.length">The microphone is hidden because your administrator has not enabled dictation on this hub.</p>
     <template v-if="openGuide">
       <h4>Getting started</h4>
       <p>The guide shows what agents can do for you, how to sign in to your AI account and how agents work together as a team.</p>

@@ -134,3 +134,17 @@ it('names why there is no microphone', () => {
   expect(inputUnavailable('browser', {})).toMatch(/does not support speech recognition/)
   expect(inputUnavailable('hub', { document: { permissionsPolicy: { allowsFeature: () => false } } })).toMatch(/page policy/)
 })
+
+it('says that the service is broken, not the person, when recognition never starts or has no connection', async () => {
+  stubRecognition()
+  for (const error of [undefined, 'network', 'service-not-allowed', 'language-not-supported']) {
+    const heard = browserInput().listen({ language: 'en' })
+    if (error) { recognition.onstart(); recognition.onerror({ error }) }
+    recognition.onend()
+    await expect(heard).rejects.toMatchObject({ service: true, silent: false })
+  }
+  const heard = browserInput().listen({ language: 'en' })
+  recognition.onstart()
+  recognition.onend()
+  await expect(heard).rejects.toMatchObject({ service: false, silent: true })
+})

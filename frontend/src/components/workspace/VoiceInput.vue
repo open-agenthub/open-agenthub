@@ -2,12 +2,15 @@
 import ComposerIconButton from './ComposerIconButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../../api.js'
+import { giveUp, speechSources, switched, SWITCHED_NOTE } from '../../lib/speech/sources.js'
 
 const props = defineProps({ mode: { type: String, required: true } })
 const browser = props.mode === 'browser'
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+// Whether the operator allows a second place when this one does not work.
+const fallback = browser && speechSources.value[0] === 'browser' && speechSources.value.includes('hub')
 const notice = browser
-  ? "Audio is processed by your browser's speech service and may be sent to the browser vendor’s servers outside this hub. Start dictation?"
+  ? "Audio is processed by your browser's speech service and may be sent to the browser vendor’s servers outside this hub." + (fallback ? ' If that does not work, recordings go through this hub to the transcription service chosen by your administrator. It may be external.' : '') + ' Start dictation?'
   : 'Your recording goes through this hub to the transcription service chosen by your administrator. It may be external. Review the text before sending. Start recording?'
 const emit = defineEmits(['busy', 'transcript'])
 const mime = navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined' &&
@@ -43,7 +46,11 @@ function consent() {
   const key = 'agenthub.dictationNotice.' + props.mode
   try { if (sessionStorage.getItem(key) === 'accepted') return true } catch {}
   if (!window.confirm(notice)) return false
-  try { sessionStorage.setItem(key, 'accepted') } catch {}
+  try {
+    sessionStorage.setItem(key, 'accepted')
+    // The notice named it too.
+    if (fallback) sessionStorage.setItem('agenthub.dictationNotice.hub', 'accepted')
+  } catch {}
   return true
 }
 
@@ -65,6 +72,13 @@ function fail(run, reason) {
   if (current !== run) return
   cancel()
   message.value = reason
+}
+// The recogniser itself does not work: over to the next place, whose button replaces this one.
+function failService(run, reason) {
+  if (current !== run) return
+  if (!fallback) return fail(run, reason)
+  cancel()
+  giveUp('browser')
 }
 function stop() {
   state.value = 'transcribing'
@@ -102,7 +116,7 @@ async function retryCapture(run) {
 function recognize(run, track) {
   const recognition = run.recognition = new Recognition()
   recognition.lang = navigator.language
-  run.timer = setTimeout(() => fail(run, 'Speech recognition did not start. Try again.'), 30000)
+  run.timer = setTimeout(() => failService(run, 'Speech recognition did not start. Try again.'), 30000)
   recognition.onstart = () => {
     if (current !== run) return
     clearTimeout(run.timer)
@@ -128,6 +142,7 @@ function recognize(run, track) {
     }
     const reason = speechErrors[event.error] || 'Speech recognition failed. Try again or type your message.'
     if (event.error === 'service-not-allowed') unavailable.value = reason
+    if (['network', 'service-not-allowed', 'language-not-supported'].includes(event.error) || !speechErrors[event.error]) return failService(run, reason)
     fail(run, reason)
   }
   recognition.onend = () => fail(run, 'Speech recognition ended without a transcript. Try again or check your browser’s speech service.')
@@ -180,14 +195,22 @@ async function toggle() {
 function hide() {
   if (document.hidden && current) cancel()
 }
-onMounted(() => document.addEventListener('visibilitychange', hide))
+const button = ref(null)
+onMounted(() => {
+  document.addEventListener('visibilitychange', hide)
+  if (browser || !switched.value) return
+  message.value = SWITCHED_NOTE
+  switched.value = false
+  // The button that was pressed is gone, and the focus with it.
+  if (document.activeElement === document.body) button.value?.$el?.focus()
+})
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', hide)
   cancel()
 })
 </script>
 <template>
-  <ComposerIconButton class="voice-input" :disabled="!!unavailable" :aria-label="label" :title="label"
+  <ComposerIconButton ref="button" class="voice-input" :disabled="!!unavailable" :aria-label="label" :title="label"
     :class="{ recording: state === 'recording' }" @click="toggle" @keydown.esc.prevent="cancel">
     <rect x="9" y="2" width="6" height="12" rx="3" />
     <path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8" />

@@ -10,11 +10,12 @@ import { api } from '../../api.js'
  *   close()
  *
  * listen() ends by itself when the person pauses. It rejects with a SpeechError: `silent` when nothing
- * was said, `final` when another try cannot help. A further source, such as a model in the browser,
+ * was said, `final` when another try cannot help, `service` when the recogniser itself does not work, so
+ * that another source may. A further source, such as a model in the browser,
  * is another object with these functions.
  */
 export class SpeechError extends Error {
-  constructor(message, { silent = false, final = false } = {}) { super(message); this.silent = silent; this.final = final }
+  constructor(message, { silent = false, final = false, service = false } = {}) { super(message); Object.assign(this, { silent, final, service }) }
 }
 
 const DENIED = 'Microphone access denied. Allow microphone access for this site and browser, then try again.'
@@ -83,11 +84,11 @@ export function browserInput() {
       return utterance(signal, ({ done, fail, over }) => {
         const start = track => {
           const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
-          let heard = '', error = null
+          let heard = '', error = null, started = false
           recognition = new Recognition()
           recognition.lang = language
           recognition.interimResults = true
-          recognition.onstart = () => { clearTimeout(timer); timer = setTimeout(() => this.finish(), LONGEST_MS); onListening?.() }
+          recognition.onstart = () => { started = true; clearTimeout(timer); timer = setTimeout(() => this.finish(), LONGEST_MS); onListening?.() }
           recognition.onresult = event => {
             heard = Array.from(event.results, result => result[0].transcript.trim()).join(' ').trim()
             onPartial?.(heard)
@@ -106,14 +107,16 @@ export function browserInput() {
                 return start(live.getAudioTracks()[0])
               } catch (failure) { return fail(failure) }
             }
+            // Some browsers have the interface and no service behind it: it ends without ever starting.
+            if (!error && !started) return fail(new SpeechError('Speech recognition did not start.', { service: true }))
             if (!error || error === 'no-speech' || error === 'aborted') return fail(new SpeechError('Nothing was heard.', { silent: true }))
             if (error === 'not-allowed') return fail(new SpeechError(DENIED, { final: true }))
             if (error === 'audio-capture') return fail(new SpeechError(NO_CAPTURE, { final: true }))
-            fail(new SpeechError(messages[error] || 'Speech recognition failed.', { final: error === 'service-not-allowed' }))
+            fail(new SpeechError(messages[error] || 'Speech recognition failed.', { final: error === 'service-not-allowed', service: true }))
           }
-          timer = setTimeout(() => fail(new SpeechError('Speech recognition did not start. Try again.')), 30000)
+          timer = setTimeout(() => fail(new SpeechError('Speech recognition did not start. Try again.', { service: true })), 30000)
           try { if (track) recognition.start(track); else recognition.start() }
-          catch { fail(new SpeechError('Could not start speech recognition.')) }
+          catch { fail(new SpeechError('Could not start speech recognition.', { service: true })) }
         }
         start()
       }, drop)

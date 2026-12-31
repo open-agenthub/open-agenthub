@@ -60,6 +60,7 @@ import ConversationPanel from './workspace/ConversationPanel.vue'
 import { createConversation } from '../lib/speech/conversation.js'
 import { finalAnswer, lastAsked } from '../lib/speech/final-answer.js'
 import { inputUnavailable } from '../lib/speech/input.js'
+import { giveUp, speechSources } from '../lib/speech/sources.js'
 
 const progress = useProgressWarnings()
 const now = useClock()
@@ -848,7 +849,7 @@ function cancelCliMenu() {
 }
 // Conversation mode (#833, docs/conversation-mode.md). It lives here and not in a composer: a question
 // sheet takes the composer's place, and the mode has to go on under it.
-const voiceMode = computed(() => props.sharedToken ? 'off' : config.dictationMode)
+const voiceMode = computed(() => (!props.sharedToken && speechSources.value[0]) || 'off')
 const stream = ref(null)
 const streamed = ref([])
 const talksTo = () => isChat.value ? stream.value : composer.value
@@ -882,13 +883,15 @@ watch([talking, voiceEntries, voiceAttention, () => agentActivity.value.state, (
   })
 }, { flush: 'post' })
 function startVoice(refused) {
-  voice.value ||= createConversation({ mode: voiceMode.value, send: text => talksTo()?.sendWords(text) ?? false, toDraft: text => talksTo()?.toDraft(text) })
+  voice.value ||= createConversation({ sources: speechSources.value.slice(), onSwitch: giveUp, send: text => talksTo()?.sendWords(text) ?? false, toDraft: text => talksTo()?.toDraft(text) })
   if (typeof refused === 'string') voice.value.state.note = refused
   else voice.value.start()
 }
 function endVoice() { voice.value?.dispose(); voice.value = null; streamed.value = [] }
 const voiceGone = computed(() => isChat.value ? !chatComposer.value : !canTask.value)
-watch([() => props.session.id, voiceMode], endVoice, { flush: 'sync' })
+watch(() => props.session.id, endVoice, { flush: 'sync' })
+// The mode itself moves on to the next source; a mode at rest starts anew with what is left.
+watch(voiceMode, () => { if (!talking.value) endVoice() })
 watch(voiceGone, gone => { if (gone) voice.value?.stop('The session takes no messages now.') })
 const onVoiceShown = () => voice.value?.shown()
 document.addEventListener('visibilitychange', onVoiceShown)
@@ -1195,7 +1198,7 @@ function interruptWorkspaceAgent() {
           <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
             :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
         </div>
-        <ConversationPanel v-if="voice" :conversation="voice" :mode="voiceMode" @attention="showAttention" @left="leaveVoice" />
+        <ConversationPanel v-if="voice" :conversation="voice" :sources="voice.sources" @attention="showAttention" @left="leaveVoice" />
         <WorkspaceComposer v-if="composerShown"
           :dictation="voiceMode" :conversation="voiceOffer" @converse="startVoice" @converse-refused="startVoice"
           ref="composer" :session-id="session.id" :enabled="canCompose" :queueable="canTask && !canCompose" :working="turnRunning"

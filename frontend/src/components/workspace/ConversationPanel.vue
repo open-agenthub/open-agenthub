@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { languageName } from '../../lib/speech/conversation.js'
 import { primary } from '../../lib/speech/text.js'
 
-const props = defineProps({ conversation: { type: Object, required: true }, mode: { type: String, required: true } })
+const props = defineProps({ conversation: { type: Object, required: true }, sources: { type: Array, required: true } })
 const emit = defineEmits(['attention', 'left'])
 const state = props.conversation.state
 const panel = ref(null)
@@ -63,7 +63,8 @@ watch(() => state.on, async on => {
       </div>
       <div v-if="state.phase === 'notice'" class="body">
         <p>You speak, the agent answers, and its answer is read aloud. After a pause your words are sent.</p>
-        <p v-if="mode === 'browser'"><strong>Your voice</strong> is processed by your browser’s speech service, which may send it to the browser vendor.</p>
+        <p v-if="sources[0] === 'browser'"><strong>Your voice</strong> is processed by your browser’s speech service, which may send it to the browser vendor.
+          <template v-if="sources.includes('hub')">If that does not work, it goes through this hub to the transcription service your administrator chose, which may be external.</template></p>
         <p v-else><strong>Your voice</strong> goes through this hub to the transcription service your administrator chose. It may be external.</p>
         <p><strong>Answers</strong> are spoken by a voice on this device. Their text is sent to no speech service.</p>
       </div>
