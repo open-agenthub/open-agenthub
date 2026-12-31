@@ -19,6 +19,13 @@ function parse(id) {
   return gpt?.[3] ? { family: `gpt ${gpt[3]}`, major: Number(gpt[1]), minor: Number(gpt[2] || 0) } : null
 }
 
+// What a switch would send. An alias of the family, or the very model it stands for: "opus[1m]" can
+// carry the same resolved id and label as "opus" and still be another variant.
+function submits(id, found) {
+  const named = parse(id)
+  return named ? named.family === found.family && newerThan(named, found) === 0 : found.family === `claude ${id}`
+}
+
 const newerThan = (a, b) => a.major - b.major || a.minor - b.minor
 
 // "Opus" alone, the CLI's label for its alias, would not say which one is newer.
@@ -51,7 +58,8 @@ export function newerModel(view, reported) {
     if (UNFINISHED.test(model.label || '')) continue
     const id = model.resolvedId || model.id
     const found = parse(id)
-    if (!found || found.family !== running.family || newerThan(found, best?.found || running) <= 0) continue
+    if (!found || !submits(model.id, found)) continue
+    if (found.family !== running.family || newerThan(found, best?.found || running) <= 0) continue
     best = { found, id: model.id, name: nameOf(model, id) }
   }
   // Already chosen, yet something else answers: the picker says so, and choosing it again would not help.

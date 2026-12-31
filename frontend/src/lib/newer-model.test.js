@@ -78,6 +78,14 @@ describe('newer model of the same family, on the lists of the pinned CLIs', () =
     expect(newerModel(only({ id: 'opus[1m]', resolvedId: 'claude-opus-5-6[1m]' }), 'claude-opus-5-5')).toBeNull()
   })
 
+  it.each(['opus[1m]', 'opus-preview', 'opus-fast', 'anthropic/opus', 'anthropic/claude-opus-5-6', 'claude-opus-5-6[1m]', 'best', 'claude-opus-5-5'])(
+    'checks the id a switch would send: no hint for %s', id => {
+      const models = [{ id, label: 'Opus', resolvedId: 'claude-opus-5-6' }]
+      expect(newerModel(view('claude', { models }), 'claude-opus-5-5')).toBeNull()
+      // The plain alias beside it is still found.
+      expect(newerModel(view('claude', { models: [...models, { id: 'opus', label: 'Opus', resolvedId: 'claude-opus-5-6' }] }), 'claude-opus-5-5')?.id).toBe('opus')
+    })
+
   it('compares versions as numbers', () => {
     const models = [{ id: 'gpt-6.10-sol' }, { id: 'gpt-6.9-sol' }]
     expect(newerModel(view('codex', { models }), 'gpt-6.9-sol')).toEqual({ id: 'gpt-6.10-sol', name: 'gpt-6.10-sol' })

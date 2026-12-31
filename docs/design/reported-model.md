@@ -42,6 +42,8 @@ every doubt means no hint:
 - The agent reports a 1M-context variant under its plain id. A session started on one gets no
   hint, because the switch would quietly take the larger context away. A variant chosen later in
   the terminal cannot be seen.
+- The list belongs to the account the session was started on. When a new start may have changed it,
+  the old list goes at once, and an answer still on its way for it is ignored.
 - A choice waiting for the restart is a decision already made; the hint does not argue with it.
 
 Rejected: comparing in the hub. The list, the report and the right to switch are all in the

@@ -206,6 +206,80 @@ describe('hint at a newer model of the same family (#998)', () => {
     wrapper.unmount()
   })
 
+  describe('when a session without a pinned account resumes on another default account', () => {
+    const on = account => ({ ...older, modelName: null, credentialId: null, resolvedCredentialId: account })
+    const list = models => catalog({ selected: null, catalog: { state: 'ok', verified: true, source: 'cli', models } })
+    const has = list(lists.codex.models)
+    const lacks = list(lists.codex.models.filter(model => model.id !== 'gpt-6.2-sol'))
+    const held = () => { let answer; return { promise: new Promise(resolve => { answer = resolve }), answer: value => answer(value) } }
+
+    it('drops the old hint at once and follows the new list', async () => {
+      const second = held()
+      const sessionModels = vi.fn().mockResolvedValueOnce(has).mockReturnValueOnce(second.promise)
+      const wrapper = mount(SessionModelSwitch, { props: { session: on('A'), client: client({ sessionModels }) } })
+      await flushPromises()
+      expect(wrapper.html()).toContain('newer: GPT-6.2-Sol')
+      await wrapper.setProps({ session: on('B') })
+      expect(sessionModels).toHaveBeenCalledTimes(2)
+      expect(wrapper.html()).not.toContain('GPT-6.2-Sol')
+      second.answer(lacks)
+      await flushPromises()
+      expect(wrapper.find('[data-model-switch-toggle]').exists()).toBe(true)
+      expect(wrapper.html()).not.toContain('GPT-6.2-Sol')
+      wrapper.unmount()
+    })
+
+    it('ignores a list that was still being read for the old account', async () => {
+      const first = held()
+      const sessionModels = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(lacks)
+      const wrapper = mount(SessionModelSwitch, { props: { session: on('A'), client: client({ sessionModels }) } })
+      await wrapper.setProps({ session: on('B') })
+      await flushPromises()
+      first.answer(has)
+      await flushPromises()
+      expect(wrapper.html()).not.toContain('GPT-6.2-Sol')
+      wrapper.unmount()
+    })
+
+    it('reads the list again after a new start for a collaborator, who is not told the account', async () => {
+      const second = held()
+      const sessionModels = vi.fn().mockResolvedValueOnce(has).mockReturnValueOnce(second.promise)
+      const shared = { ...older, modelName: null }
+      const wrapper = mount(SessionModelSwitch, { props: { session: shared, client: client({ sessionModels }) } })
+      await flushPromises()
+      expect(wrapper.html()).toContain('newer: GPT-6.2-Sol')
+      await wrapper.setProps({ session: { ...shared, reportedModel: null } })
+      await wrapper.setProps({ session: shared })
+      expect(wrapper.html()).not.toContain('GPT-6.2-Sol')
+      second.answer(lacks)
+      await flushPromises()
+      expect(sessionModels).toHaveBeenCalledTimes(2)
+      expect(wrapper.html()).not.toContain('GPT-6.2-Sol')
+      wrapper.unmount()
+    })
+
+    it.each(['answer', 'refusal'])('ignores the %s to a switch started on the old account', async kind => {
+      let settle
+      const switchSessionModel = vi.fn(() => new Promise((resolve, reject) => {
+        settle = () => kind === 'answer' ? resolve({ mode: 'live', model: 'gpt-6.2-sol' }) : reject(new Error('late'))
+      }))
+      const wrapper = await opened({ session: on('A'), client: client({
+        sessionModels: vi.fn().mockResolvedValueOnce(has).mockResolvedValueOnce(has).mockResolvedValue(lacks), switchSessionModel }) })
+      await flushPromises()
+      await wrapper.get('[data-model-newer]').trigger('click')
+      await wrapper.setProps({ session: on('B') })
+      await flushPromises()
+      settle()
+      await flushPromises()
+      expect(wrapper.get('[data-model-current]').text()).toBe('GPT-6.1-Sol')
+      expect(wrapper.emitted('switched')).toBeUndefined()
+      await wrapper.get('[data-model-switch-toggle]').trigger('click')
+      expect(wrapper.find('[data-model-switch-result]').exists()).toBe(false)
+      expect(wrapper.get('[data-model-switch-option="gpt-6-luna"]').element.disabled).toBe(false)
+      wrapper.unmount()
+    })
+  })
+
   it.each([
     ['a viewer', older, { canSwitch: false }],
     ['a session that cannot switch', older, { switchMode: 'unsupported' }],

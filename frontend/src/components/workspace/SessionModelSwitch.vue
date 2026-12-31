@@ -61,7 +61,7 @@ const description = computed(() => [
   label.value, shown.value !== label.value && shown.value, detail.value
 ].filter(Boolean).join(' · '))
 // Only for people who can act on it, and not while another pick already waits for the restart.
-const newer = computed(() => canSwitch.value && !pending.value && props.session.authMode !== 'CustomEndpoint'
+const newer = computed(() => canSwitch.value && !doubtful.value && !pending.value && props.session.authMode !== 'CustomEndpoint'
   ? newerModel(view.value, reported.value) : null)
 const newerText = computed(() => newer.value
   ? ` · newer: ${newer.value.name}${mode.value === 'restart' ? ', from the next restart' : ''}` : '')
@@ -77,28 +77,42 @@ const blocked = computed(() => mode.value === 'live' && !!props.busy)
 const ready = computed(() => canSwitch.value && !applying.value && validModelId(choice.value) && !unchanged.value && !blocked.value)
 
 let generation = 0
+const doubtful = ref(false)
+// Counts the sessions and accounts this chip has stood for. What was asked for an earlier one says
+// nothing about the current one: neither its list nor its confirmed switch.
+let target = 0
+function retarget() {
+  target += 1
+  view.value = null
+  confirmed.value = ''
+  result.value = null
+  open.value = false
+  applying.value = false
+  void load()
+}
 async function load() {
   const asked = ++generation
   try {
     const answer = await props.client.sessionModels(props.session.id)
-    if (asked === generation) view.value = answer
+    if (asked === generation) { view.value = answer; doubtful.value = false }
   } catch {
     if (asked === generation) view.value = null
   }
 }
-watch(() => props.session.id, () => { view.value = null; confirmed.value = ''; result.value = null; open.value = false; void load() })
 // A restart or an edit stores another model; the bar follows the session row.
 watch(() => props.session.modelName, value => {
   if (view.value) view.value = { ...view.value, selected: value || null }
   if (confirmed.value && confirmed.value !== value && props.session.agent !== 'OpenClaw') confirmed.value = ''
 })
-watch(() => props.session.reportedModel, () => { confirmed.value = '' })
-watch(() => [props.session.agent, props.session.credentialId, props.session.authMode].join('|'), () => {
+// Only a new start takes the report away. For a collaborator, who is not told the account, that is
+// the one sign that it may have changed. The button stays; the hint waits for the list read now.
+watch(() => props.session.reportedModel, value => {
   confirmed.value = ''
-  open.value = false
-  view.value = null
-  void load()
+  if (!value) { doubtful.value = true; void load() }
 })
+// The hub files the list under the account the session was started on. Without a pinned account a
+// restart can resolve to another default, and only resolvedCredentialId tells.
+watch(() => [props.session.id, props.session.agent, props.session.credentialId, props.session.resolvedCredentialId, props.session.authMode].join('|'), retarget)
 onMounted(load)
 
 // Read again on every open: the list the bar loaded with may predate the agent's first report
@@ -110,13 +124,16 @@ function toggle() {
 function pick(id) { draft.value = id; void apply() }
 async function apply() {
   if (!ready.value) return
+  const asked = target
+  const model = choice.value
   if (mode.value === 'restart' && !await progress.confirm(props.session.id, 'Save')) return
+  if (asked !== target) return
   const from = root.value?.contains(document.activeElement)
   applying.value = true
   result.value = null
-  const model = choice.value
   try {
     const outcome = await props.client.switchSessionModel(props.session.id, model)
+    if (asked !== target) return
     if (outcome.mode === 'live') {
       confirmed.value = outcome.model
       result.value = { tone: 'ok', text: `Now on ${outcome.model}.${outcome.confirmation ? ` The agent said: “${outcome.confirmation}”` : ''}` }
@@ -126,11 +143,12 @@ async function apply() {
     if (view.value && props.session.agent !== 'OpenClaw') view.value = { ...view.value, selected: outcome.model }
     emit('switched', outcome)
   } catch (error) {
+    if (asked !== target) return
     result.value = { tone: 'warn', text: switchErrorText(error?.code, error?.detail), code: error?.code || '' }
   } finally {
-    applying.value = false
+    if (asked === target) applying.value = false
     // Disabled while it is applied, the pressed option lost the focus.
-    if (from && open.value) { await nextTick(); if (document.activeElement === document.body) root.value?.querySelector('[data-model-switch-option][aria-pressed="true"], [data-model-switch-input]')?.focus() }
+    if (asked === target && from && open.value) { await nextTick(); if (document.activeElement === document.body) root.value?.querySelector('[data-model-switch-option][aria-pressed="true"], [data-model-switch-input]')?.focus() }
   }
 }
 // On the document: after a switch the button that had focus is disabled, focus falls back to the
