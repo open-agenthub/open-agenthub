@@ -4,6 +4,8 @@
 // open-core. Source-available under the Open AgentHub Enterprise License
 // (see ee/LICENSE); a valid subscription is required for production use.
 // -----------------------------------------------------------------------------
+using AgentHub.Api.Chat;
+using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
 
@@ -90,21 +92,21 @@ public sealed partial class SharedTelegramRelay
         var input = $"[Reply from {Name(t.Recipient)}] {text}";
         string result = "Answer accepted.";
         Task Report(string message) { result = message; return Task.CompletedTask; }
-        if (await SendAsync(id, t.Session, t.Recipient, info.PodIp, input, copy, null, Report, ct))
+        if (await SendAsync(info.Agent, id, t.Session, t.Recipient, info.PodIp, input, copy, null, Report, ct))
             await sessions.TouchActivityAsync(t.Owner, t.Session, ct);
         if (!await store.CurrentAsync(t, ct)) return Invalid;
         return await sessions.MaskSessionSecretsAsync(t.Session, result, ct);
     }
 
     // Null leaves ordinary chat input, including a session with no copies, on its existing path.
-    public async Task<bool?> OwnerAnswerAsync(string session, string owner, string actor, string ip, string text,
+    public async Task<bool?> OwnerAnswerAsync(AgentKind? agent, string session, string owner, string actor, string ip, string text,
         string? reference, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         if (await store.ForOwnerAsync(session, owner, reference, ct) is not { } id) return null;
-        return await SendAsync(id, session, actor, ip, text, null, beforeSubmit, report, ct, current);
+        return await SendAsync(agent, id, session, actor, ip, text, null, beforeSubmit, report, ct, current);
     }
 
-    private async Task<bool> SendAsync(Guid id, string session, string actor, string ip, string input,
+    private async Task<bool> SendAsync(AgentKind? agent, Guid id, string session, string actor, string ip, string input,
         SharedReceipt? copy, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         var claim = Guid.NewGuid();
@@ -120,7 +122,13 @@ public sealed partial class SharedTelegramRelay
         {
             if (!await store.OpenAsync(id, ct)) throw new ClaimLost();
             await AgentTerminal.SendInputAsync(pods!, session, ip, configuration?.GetValue("AgentHub:AgentPort", 7681) ?? 7681,
-                input, ct, beforeSubmit, Claim);
+                agent, input, ct, beforeSubmit, Claim);
+        }
+        catch (AgentDialogOpenException e) when (!claimed || e.FirstWriteRefused)
+        {
+            if (claimed) await store.ReopenAsync(id, claim, CancellationToken.None);
+            await report(ChatFormatting.DialogAnswer(e.Takes, SessionUrl.For(configuration?["FrontendOrigin"], session)));
+            return false;
         }
         catch (ClaimLost)
         {

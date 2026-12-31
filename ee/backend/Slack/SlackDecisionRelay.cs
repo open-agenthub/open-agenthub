@@ -41,7 +41,7 @@ public sealed class SlackDecisionRelay(SlackOptions opts, IEnterpriseLicense lic
             var channel = await resolver.ForThreadAsync(session.Owner, thread, ct);
             if (thread is null || thread.Owner != session.Owner || thread.Channel != channel) thread = null;
             if (channel is null) return;
-            var ts = await slack.PostBlocksAsync(channel, $"Decision needed: {request.Question}", Blocks(session.Title, request, thread is not null),
+            var ts = await slack.PostBlocksAsync(channel, $"Decision needed: {request.Question}", Blocks(AgentHub.Api.Chat.ChatTitle.Prepared(request.SessionTitle).Or(request.SessionId), request, thread is not null),
                 thread?.ThreadTs, ct);
             if (ts is not null) await requests.AddPromptAsync(request.Id, new DecisionPrompt(Platform, channel, ts), ct);
         }

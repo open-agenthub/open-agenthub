@@ -824,10 +824,13 @@ public static class SessionDuplication
 public sealed record SessionInterruptionInfo(string State, int Attempts, DateTime InterruptedAt,
     DateTime? NextAttemptAt, string? Reason);
 
+public record RuntimeMcpProblem(string Name, string Reason);
+
 public record SessionInfo
 {
     /// <summary>Display only. Never used as the model to launch.</summary>
     public string? ReportedModel { get; init; }
+    public RuntimeMcpProblem[] RuntimeMcpProblems { get; init; } = [];
     public SessionInterruptionInfo? Interruption { get; init; }
     public long ExecutionGeneration { get; init; }
     public bool ProviderSwitchPending { get; init; }

@@ -111,7 +111,9 @@ export function useMessageQueue({ session, manages, sent, saveSent, canCompose, 
         total.value -= messages.value.length - remaining.length
         messages.value = remaining
       } else {
-        notes.value[key] = 'Could not be delivered now. It keeps waiting for the agent.'
+        notes.value[key] = result?.reason === 'dialog_open'
+          ? 'Message still queued. Answer the open dialog in the session first.'
+          : 'Could not be delivered now. It keeps waiting for the agent.'
       }
       await refreshMessages()
     } catch (e) {

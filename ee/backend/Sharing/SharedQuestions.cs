@@ -182,6 +182,18 @@ public sealed partial class SharedChatStore
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
+    // Only an explicit refusal of the first write proves the terminal received no input.
+    public async Task ReopenAsync(Guid id, Guid claim, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE shared_questions SET state=CASE WHEN current_question THEN 'open' ELSE 'closed' END,
+                actor=NULL, deadline=NULL, claim=NULL WHERE id=$1 AND claim=$2 AND state='sending'
+            """);
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(claim);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task FinishAsync(Guid id, Guid claim, bool sent, CancellationToken ct)
     {
         await using var cmd = _db.CreateCommand(

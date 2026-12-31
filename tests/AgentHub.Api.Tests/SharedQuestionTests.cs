@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text.Json;
 using AgentHub.Api.Services;
+using AgentHub.Api.Models;
 using AgentHub.Api.Controllers;
 using AgentHub.Api.Ee.Sharing;
 using Microsoft.AspNetCore.Http;
@@ -26,7 +27,7 @@ public partial class SharedTelegramTests
             HttpCompletionOption completion, TimeSpan timeout, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private static async Task<WebApplication> Terminal(ConcurrentQueue<string> input)
+    private static async Task<WebApplication> Terminal(ConcurrentQueue<string> input, bool refuseFirst = false, bool otherDialog = false)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -47,7 +48,24 @@ public partial class SharedTelegramTests
                         break;
                     }
                     using var frame = JsonDocument.Parse(buffer.AsMemory(0, message.Count));
+                    if (frame.RootElement.GetProperty("type").GetString() == "subscribe")
+                    {
+                        if (otherDialog)
+                        {
+                            await socket.SendAsync("""{"type":"agenthub","subtype":"activity","state":"waiting","reason":"unknown","guard":2}"""u8.ToArray(), WebSocketMessageType.Text, true, Ct);
+                            continue;
+                        }
+                        await socket.SendAsync("""{"type":"agenthub","subtype":"activity","state":"waiting","reason":"answer","questions":[{"multiSelect":false,"options":[]}],"guard":1}"""u8.ToArray(), WebSocketMessageType.Text, true, Ct);
+                        continue;
+                    }
+                    if (refuseFirst)
+                    {
+                        refuseFirst = false;
+                        await socket.SendAsync("""{"type":"agenthub","subtype":"input","accepted":false}"""u8.ToArray(), WebSocketMessageType.Text, true, Ct);
+                        continue;
+                    }
                     input.Enqueue(frame.RootElement.GetProperty("data").GetString()!);
+                    await socket.SendAsync("""{"type":"agenthub","subtype":"input","accepted":true}"""u8.ToArray(), WebSocketMessageType.Text, true, Ct);
                 }
             }
             catch (WebSocketException) { /* A replica that loses the claim disconnects before typing. */ }
@@ -165,7 +183,7 @@ public partial class SharedTelegramTests
         var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid());
         await db.Sessions.AskAsync("s", prompt.Id, Ct);
         await prompt.RecordAsync("1", "99");
-        Assert.Null(await b.Relay.OwnerAnswerAsync("s", "owner", "owner", "127.0.0.1", "Red",
+        Assert.Null(await b.Relay.OwnerAnswerAsync(AgentKind.Claude, "s", "owner", "owner", "127.0.0.1", "Red",
             "1/99", null, _ => throw new InvalidOperationException(), Ct));
         await a.Relay.AskAsync(session, "Which?", prompt);
         await a.Relay.DrainAsync();
@@ -177,6 +195,44 @@ public partial class SharedTelegramTests
         await a.Store.RecordOwnerAsync(pending, "1", "100", Ct);
         Assert.Null(await b.Store.ForOwnerAsync("s", "owner", "1/100", Ct));
         Assert.False(await a.Store.OpenAsync(pending, Ct));
+    }
+
+    [PostgreSqlFact]
+    public async Task ADialogTheChatCannotAnswerLeavesTheQuestionUnclaimed()
+    {
+        await using var db = await Setup();
+        var input = new ConcurrentQueue<string>();
+        await using var app = await Terminal(input, otherDialog: true);
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = new Replica(db, bot, new LocalPod(), new Uri(app.Urls.Single()).Port);
+        await a.AskQuestion("Which?", "99");
+        var id = (await a.Store.ForOwnerAsync("s", "owner", "1/99", Ct))!.Value;
+        var copies = await a.Store.ReceiptsAsync(null, null, null, Ct, id);
+        await a.Handle(copies[0], text: "Blue");
+        Assert.Empty(input);
+        Assert.Contains("https://example.com/s/s", bot.Calls.Last().Text);
+        Assert.Equal("open", (await a.Store.QuestionAsync(id, Ct))!.State);
+    }
+
+    [PostgreSqlFact]
+    public async Task AnotherReplicaCanAnswerAfterTheFirstKeyIsRefused()
+    {
+        await using var db = await Setup();
+        var input = new ConcurrentQueue<string>();
+        await using var app = await Terminal(input, refuseFirst: true);
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        int port = new Uri(app.Urls.Single()).Port;
+        var a = new Replica(db, bot, new LocalPod(), port);
+        var b = new Replica(db, bot, new LocalPod(), port);
+        await a.AskQuestion("Which?", "99");
+        var id = (await b.Store.ForOwnerAsync("s", "owner", "1/99", Ct))!.Value;
+        var copies = await b.Store.ReceiptsAsync(null, null, null, Ct, id);
+        await a.Handle(copies[0], text: "Blue");
+        Assert.Empty(input);
+        Assert.Contains("https://example.com/s/s", bot.Calls.Last().Text);
+        Assert.Equal("open", (await b.Store.QuestionAsync(id, Ct))!.State);
+        await b.Handle(copies[1], text: "Red");
+        Assert.Equal(new[] { $"[Reply from {copies[1].Target.Recipient}] Red", "\r" }, input.ToArray());
     }
 
     [PostgreSqlFact]
@@ -198,7 +254,7 @@ public partial class SharedTelegramTests
         var notices = new ConcurrentQueue<string>();
         Task Report(string text) { notices.Enqueue(text); return Task.CompletedTask; }
         await Task.WhenAll(a.Handle(copies[0], text: "Blue"),
-            b.Relay.OwnerAnswerAsync("s", "owner", "owner", "127.0.0.1", "Red", null, null, Report, Ct));
+            b.Relay.OwnerAnswerAsync(AgentKind.Claude, "s", "owner", "owner", "127.0.0.1", "Red", null, null, Report, Ct));
         var result = (await a.Store.QuestionAsync(id, Ct))!;
         Assert.Equal("sent", result.State);
         Assert.Equal(new[] { result.Actor == "owner" ? "Red" : $"[Reply from {result.Actor}] Blue", "\r" }, input.ToArray());
@@ -208,7 +264,7 @@ public partial class SharedTelegramTests
         Assert.All(edits, c => Assert.Contains($"Answered by {result.Actor}", c.Text));
         await b.AskQuestion("New question");
         await a.Handle(copies[1], text: "Late");
-        Assert.False(await b.Relay.OwnerAnswerAsync("s", "owner", "owner", "127.0.0.1", "Late", "1/99", null, Report, Ct));
+        Assert.False(await b.Relay.OwnerAnswerAsync(AgentKind.Claude, "s", "owner", "owner", "127.0.0.1", "Late", "1/99", null, Report, Ct));
         Assert.Contains($"Answered by {result.Actor}", notices.Last());
         Assert.DoesNotContain("Blue", notices.Last());
         Assert.Equal(2, input.Count);
@@ -232,7 +288,7 @@ public partial class SharedTelegramTests
         Assert.Contains("did not reach", bot.Calls.Last().Text);
         var notices = new List<string>();
         Task Report(string text) { notices.Add(text); return Task.CompletedTask; }
-        Assert.False(await b.Relay.OwnerAnswerAsync("s", "owner", "owner", "127.0.0.1", "Blue", null,
+        Assert.False(await b.Relay.OwnerAnswerAsync(AgentKind.Claude, "s", "owner", "owner", "127.0.0.1", "Blue", null,
             () => throw new IOException(), Report, Ct));
         Assert.Contains("closed", notices.Single());
         await b.Handle(copy, text: "Retry");

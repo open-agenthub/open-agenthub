@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using AgentHub.Api.Models;
 
 namespace AgentHub.Api.Services;
 
@@ -13,41 +14,128 @@ namespace AgentHub.Api.Services;
 /// </summary>
 public static class AgentTerminal
 {
+    // Long enough for a busy pod. One that does not know the question never answers.
+    private static readonly TimeSpan PodAnswer = TimeSpan.FromSeconds(3);
+    // The pod waits up to ten seconds for a message it is typing itself.
+    private static readonly TimeSpan PodWrite = TimeSpan.FromSeconds(13);
+
     /// <summary>
     /// Types <paramref name="text"/> into the session's terminal once <paramref name="podIp"/> is
     /// confirmed as its live pod (#229): a chat reply can hold anything the person would type,
     /// and the stored IP may already be another session's pod. Throws
-    /// <see cref="AgentPodNotConfirmedException"/> without connecting otherwise.
+    /// <see cref="AgentPodNotConfirmedException"/> without connecting otherwise, and
+    /// <see cref="AgentDialogOpenException"/> when the agent shows a dialog that the text does not answer (#1032).
+    /// The pod is asked on the connection that types: what the hub has stored can be late or lost.
     /// </summary>
     public static async Task SendInputAsync(IAgentPodRequests pods, string sessionId, string podIp, int port,
-        string text, CancellationToken ct, Func<Task>? beforeSubmit = null, Func<Task>? beforeWrite = null)
+        AgentKind? agent, string text, CancellationToken ct, Func<Task>? beforeSubmit = null, Func<Task>? beforeWrite = null)
     {
         await pods.ConfirmAsync(sessionId, podIp, ct);
         using var ws = new ClientWebSocket();
         ws.Options.AddSubProtocol("tty");
         await ws.ConnectAsync(new Uri($"ws://{podIp}:{port}/"), ct);
-        // Submit the reply as if typed. The Enter goes out as its OWN write after a
-        // pause: Claude Code's TUI treats a fast multi-character burst as a paste, and
-        // a "\r" inside the same chunk becomes a newline IN the input box instead of
-        // submitting it — the text then sits in the prompt until someone hits Enter
-        // manually. A separate, delayed write is recognized as a real keypress.
-        // Elect the writer only once this connection can take input. After the first
-        // write we cannot tell whether a disconnected terminal received the text.
-        if (beforeWrite is not null) await beforeWrite();
-        await SendChunkAsync(ws, text, ct);
-        await Task.Delay(300, ct);
-        // A fast CLI may report Stop before the terminal socket closes.
-        if (beforeSubmit is not null) await beforeSubmit();
-        await SendChunkAsync(ws, "\r", ct);
-        await Task.Delay(150, ct);
-        try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None); } catch { }
+        using var reading = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pod = new PodWatch();
+        var reader = pod.ReadAsync(ws, reading.Token);
+        try
+        {
+            await SendAsync(ws, new { type = "subscribe", channel = "activity" }, ct);
+            await Task.WhenAny(pod.Known, reader, Task.Delay(PodAnswer, ct));
+            ct.ThrowIfCancellationRequested();
+            if (pod.Report is not { } before) throw new AgentDialogOpenException(AgentDialogOpenException.Reply.Unknown);
+            if (AgentDialog.KeysFor(agent, before.Open, text) is not { } keys) throw Refused(before.Open);
+            // Only a live question can take a reserved reply. Ordinary messages also work at an idle prompt.
+            if (beforeWrite is not null)
+            {
+                if (before.Open is null) throw Refused(null);
+                await beforeWrite();
+            }
+            // Between two messages a dialog can open. A pod that can, checks and writes in one step.
+            object? guard = before.Guard is not { } number ? null : before.Open is null ? true : number;
+            var wrote = false;
+            if (keys.Enter)
+            {
+                // Submit the reply as if typed. The Enter goes out as its OWN write after a
+                // pause: Claude Code's TUI treats a fast multi-character burst as a paste, and
+                // a "\r" inside the same chunk becomes a newline IN the input box instead of
+                // submitting it — the text then sits in the prompt until someone hits Enter
+                // manually. A separate, delayed write is recognized as a real keypress.
+                await WriteAsync(keys.Text);
+                await Task.Delay(300, ct);
+                if (before.Open is null && pod.Report.Open is { } opened) throw Refused(opened);
+            }
+            // A fast CLI may report Stop before the terminal socket closes.
+            if (beforeSubmit is not null) await beforeSubmit();
+            await WriteAsync(keys.Enter ? "\r" : keys.Text);
+            await Task.Delay(150, ct);
+
+            async Task WriteAsync(string data)
+            {
+                if (guard is null)
+                {
+                    await SendAsync(ws, new { type = "input", data }, ct);
+                    return;
+                }
+                var answer = pod.NextAnswer();
+                await SendAsync(ws, new { type = "input", data, guard }, ct);
+                if (!await answer.WaitAsync(PodWrite, ct)) throw Refused(pod.Report?.Open, !wrote);
+                wrote = true;
+            }
+        }
+        finally
+        {
+            // CloseAsync would read the pod's answer, which the reader does.
+            try { await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None); }
+            catch (Exception e) when (e is WebSocketException or ObjectDisposedException or InvalidOperationException) { }
+            await Task.WhenAny(reader, Task.Delay(TimeSpan.FromSeconds(1), CancellationToken.None));
+            await reading.CancelAsync();
+            await reader;
+        }
+
+        AgentDialogOpenException Refused(AgentDialog? open, bool firstWriteRefused = false) => new(open?.TakesNumber(agent) == true
+            ? AgentDialogOpenException.Reply.Number : AgentDialogOpenException.Reply.None, firstWriteRefused);
     }
 
-    private static Task SendChunkAsync(ClientWebSocket ws, string data, CancellationToken ct)
+    /// <summary>Follows what the pod says while a reply is typed.</summary>
+    private sealed class PodWatch
     {
-        var payload = JsonSerializer.Serialize(new { type = "input", data });
-        return ws.SendAsync(Encoding.UTF8.GetBytes(payload), WebSocketMessageType.Text, true, ct);
+        // Far above any frame. What is longer is terminal output, such as the replay of a long session.
+        private const int MaxFrame = 1024 * 1024;
+        private readonly TaskCompletionSource _known = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile AgentDialog.Report? _report;
+        private volatile TaskCompletionSource<bool>? _answer;
+        public AgentDialog.Report? Report => _report;
+        public Task Known => _known.Task;
+
+        public Task<bool> NextAnswer() =>
+            (_answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+        public async Task ReadAsync(ClientWebSocket ws, CancellationToken ct)
+        {
+            var buffer = new byte[16 * 1024];
+            using var frame = new MemoryStream();
+            try
+            {
+                while (await ws.ReceiveAsync(buffer, ct) is { MessageType: not WebSocketMessageType.Close } part)
+                {
+                    if (frame.Length <= MaxFrame) frame.Write(buffer, 0, part.Count);
+                    if (!part.EndOfMessage) continue;
+                    if (frame.Length <= MaxFrame && AgentDialog.TryRead(frame.GetBuffer().AsSpan(0, (int)frame.Length), out var report, out var accepted))
+                    {
+                        if (report is not null) { _report = report; _known.TrySetResult(); }
+                        if (accepted is { } answer) _answer?.TrySetResult(answer);
+                    }
+                    frame.SetLength(0);
+                }
+            }
+            // Reported to the writer below.
+            catch (Exception e) when (e is WebSocketException or OperationCanceledException or ObjectDisposedException or InvalidOperationException) { }
+            _answer?.TrySetException(new WebSocketException("The terminal connection ended before the reply was typed."));
+        }
     }
+
+    private static Task SendAsync(ClientWebSocket ws, object message, CancellationToken ct) =>
+        ws.SendAsync(JsonSerializer.SerializeToUtf8Bytes(message), WebSocketMessageType.Text, true, ct);
 
     // ANSI/terminal escape stripping. ESC (0x1b) and BEL (0x07) are built from char
     // codes so the source contains only plain ASCII (no hidden control bytes).

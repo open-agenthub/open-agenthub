@@ -3,11 +3,12 @@ import ComposerIconButton from './ComposerIconButton.vue'
 import ComposerSendButton from './ComposerSendButton.vue'
 import ComposerStopButton from './ComposerStopButton.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { beginSend, clearSent, endSend, failSend, heldQueues, openDraftAttachments, releaseQueue, sendErrors, sending, setQueue, setText, workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
+import { addToDraft, beginSend, clearSent, endSend, failSend, heldQueues, openDraftAttachments, releaseQueue, sendErrors, sending, setQueue, setText, workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
 import { completeCommand, leadingCommand, rankCommands, slashQuery } from '../../lib/slash-commands.js'
 import { api } from '../../api.js'
 import { terminalSafeFile } from '../../lib/attachments.js'
 import VoiceInput from './VoiceInput.vue'
+import ConversationButton from './ConversationButton.vue'
 import ChatAttachments from '../ChatAttachments.vue'
 // enabled: the agent takes input now. queueable: it will soon — the pod is starting or resuming,
 // or the agent socket is not connected yet — so a message is held and sent once enabled (#115).
@@ -23,9 +24,11 @@ const phone = ref(!!phoneQuery?.matches)
 const onPhoneChange = event => { phone.value = event.matches }
 phoneQuery?.addEventListener?.('change', onPhoneChange)
 onBeforeUnmount(() => phoneQuery?.removeEventListener?.('change', onPhoneChange))
-const props = defineProps({ dictation: String, sessionId: String, enabled: Boolean, working: Boolean, queueable: Boolean, disabledHint: String, suggestion: String, send: Function, interrupt: Function, loadCommands: Function, attach: Function })
+const props = defineProps({ dictation: String, sessionId: String, enabled: Boolean, working: Boolean, queueable: Boolean, disabledHint: String, suggestion: String, send: Function, interrupt: Function, loadCommands: Function, attach: Function,
+  // Conversation mode: 'on' while it stands in this composer's place, null where it is not offered, else { reason }.
+  conversation: { type: [Object, String], default: null } })
 // sent: a message reached the agent's terminal; the view follows it until the agent takes it (#153).
-const emit = defineEmits(['sent'])
+const emit = defineEmits(['sent', 'converse', 'converse-refused'])
 const text = computed({ get: () => drafts.get(props.sessionId) || '', set: value => setText(drafts, props.sessionId, value) })
 const dismissedSuggestion = ref('')
 const ghost = computed(() => props.enabled && !pending.value && !text.value && !attachmentItems.value.length &&
@@ -40,7 +43,7 @@ const owner = Symbol('composer')
 const dictating = ref(false)
 function appendSpeech(words) {
   // Preserve edits made during transcription, including a deliberate trailing newline.
-  text.value += (/\S$/.test(text.value) ? ' ' : '') + words
+  addToDraft(drafts, props.sessionId, words)
   void nextTick(() => {
     input.value?.focus()
     input.value?.setSelectionRange(text.value.length, text.value.length)
@@ -176,7 +179,7 @@ async function submit() {
     text.value = ''
     attachments.clearReady()
     error.value = ''
-    return
+    return true
   }
   const id = props.sessionId, value = text.value, current = generation
   const sent = beginSend(id, { owner, at: new Date().toISOString(), text: value, keys: readyAttachments.value.map(item => item.key) })
@@ -197,6 +200,7 @@ async function submit() {
   sendErrors.delete(id)
   // Gone meanwhile, the composer now on screen goes on (watch(message) above).
   if (generation === current) void flush()
+  return true
 }
 function addFiles(list, pasted = false) {
   const files = Array.from(list || [])
@@ -314,6 +318,18 @@ function quote(value) {
   input.value?.focus()
 }
 function clearError() { error.value = '' }
+// The empty field offers conversation mode.
+const conversing = computed(() => !!props.conversation && props.conversation !== 'on' && !text.value && !attachmentItems.value.length
+  && !dictating.value && accepting.value && !pending.value)
+// Conversation mode's words take the same way as typed ones: queue, errors and all. 'draft': something
+// was put into the field meanwhile (a quote, a file), so the words join it and a person sends it.
+// False: they are in the field, with the reason next to it.
+async function sendWords(words) {
+  const occupied = !!text.value.trim() || attachmentItems.value.length > 0
+  addToDraft(drafts, props.sessionId, words)
+  if (occupied) return 'draft'
+  return await submit() === true
+}
 // A restored message can share the draft with later edits. Only act on the preview
 // the person reviewed, even if an upload finishes while the dialog is open.
 const failedDraft = computed(() => {
@@ -333,11 +349,11 @@ function resolveDraft(preview, discard) {
   clearError()
   void flush()
 }
-defineExpose({ quote, clearError, failedDraft, resolveDraft })
+defineExpose({ sendWords, waiting: computed(() => queued.value.length > 0 || pending.value), quote, clearError, failedDraft, resolveDraft })
 onBeforeUnmount(() => { generation += 1; leaveAttachments() })
 </script>
 <template>
-  <form class="workspace-composer message-composer" @submit.prevent="submit" data-workspace-composer>
+  <form v-show="conversation !== 'on'" class="workspace-composer message-composer" @submit.prevent="submit" data-workspace-composer>
     <ol v-if="queued.length" class="composer-queue" tabindex="0" :aria-label="`Queued messages: ${queued.length}`" data-composer-queue>
       <li v-for="item in queued" :key="item.id" data-queued-message>
         <span class="queued-label">{{ held ? 'Queued · waits for the message before it' : 'Queued · will be sent when the agent is ready' }}</span>
@@ -396,6 +412,8 @@ onBeforeUnmount(() => { generation += 1; leaveAttachments() })
         <VoiceInput v-if="['hub', 'browser'].includes(dictation) && accepting && !pending"
           :key="sessionId + ':' + dictation" :mode="dictation"
           @busy="dictating = $event" @transcript="appendSpeech" />
+        <ConversationButton v-if="conversing" :reason="conversation.reason"
+          @start="emit('converse')" @refused="emit('converse-refused', $event)" />
         <!-- Stop and Send are marks only, at every width (#665, owner): their words made the row too
              wide for one line. Each keeps its name for a screen reader and as a tooltip. Stop is there
              only while a turn runs (#686). -->

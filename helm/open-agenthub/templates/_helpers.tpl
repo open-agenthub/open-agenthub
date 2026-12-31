@@ -224,3 +224,20 @@ admin
 {{- last . | default "" -}}
 {{- end -}}
 {{- end -}}
+
+{{/* Refused here too, so that a wrong order fails the upgrade instead of the new backend pod. */}}
+{{- define "agenthub.dictationOrder" -}}
+{{- $order := dig "dictation" "order" "" .Values.AsMap | toString | lower | nospace -}}
+{{- if $order -}}
+{{- if eq $order "server,browser" -}}
+{{- fail "dictation.order must not put browser after server: audio meant for your service would go to the browser vendor when the service fails" -}}
+{{- end -}}
+{{- if not (has $order (list "browser" "server" "browser,server")) -}}
+{{- fail (printf "dictation.order %q is not one of browser, server or browser,server" $order) -}}
+{{- end -}}
+{{- if and (contains "server" $order) (not (or (dig "dictation" "endpoint" "" .Values.AsMap) (dig "dictation" "bundled" "enabled" false .Values.AsMap))) -}}
+{{- fail "dictation.order names server: set dictation.endpoint or dictation.bundled.enabled" -}}
+{{- end -}}
+{{- end -}}
+{{- $order -}}
+{{- end -}}

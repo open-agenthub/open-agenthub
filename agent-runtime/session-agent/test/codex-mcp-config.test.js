@@ -86,30 +86,30 @@ test('Codex MCP conversion maps environment Authorization without storing its va
   assert.doesNotMatch(toml, /Authorization|Bearer/);
 });
 
-test('Codex MCP conversion rejects unsupported ambiguous and secret-bearing input', () => {
-  assert.throws(() => convertMcp({ mcpServers: { old: { type: 'sse', url: 'https://x.test' } } }), /unsupported transport/i);
-  assert.throws(() => convertMcp({ mcpServers: { mixed: { command: 'npx', url: 'https://x.test' } } }), /ambiguous|both command and url/i);
-  assert.throws(() => convertMcp({ mcpServers: { secret: {
+test('Codex MCP conversion skips unsupported ambiguous and secret-bearing input', () => {
+  assert.deepEqual(convertMcp({ mcpServers: { old: { type: 'sse', url: 'https://x.test' } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { mixed: { command: 'npx', url: 'https://x.test' } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { secret: {
     type: 'http', url: 'https://x.test', headers: { Authorization: 'Bearer literal-secret' }
-  } } }), /literal authorization|secret/i);
-  assert.throws(() => convertMcp({ mcpServers: { secret: {
+  } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { secret: {
     type: 'http', url: 'https://user:password@x.test/mcp'
-  } } }), /credentials|unsafe/i);
-  assert.throws(() => convertMcp({ mcpServers: { 'bad\n[mcp_servers.injected]': { command: 'x' } } }), /invalid server name/i);
-  assert.throws(() => convertMcp({ mcpServers: { duplicate: {
+  } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { 'bad\n[mcp_servers.injected]': { command: 'x' } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { duplicate: {
     type: 'http', url: 'https://x.test', envHeaders: { Authorization: 'FIRST_TOKEN' },
     headers: { authorization: 'Bearer ${SECOND_TOKEN}' }
-  } } }), /duplicate|ambiguous/i);
-  assert.throws(() => convertMcp({ mcpServers: { duplicate: {
+  } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { duplicate: {
     type: 'http', url: 'https://x.test', bearerTokenEnvVar: 'FIRST_TOKEN',
     envHeaders: { AUTHORIZATION: 'SECOND_TOKEN' }
-  } } }), /duplicate|ambiguous/i);
+  } } }), '');
 });
 
 test('Codex MCP conversion rejects type confusion and user security configuration', () => {
   assert.throws(() => convertMcp({ mcpServers: [] }), /mcpServers.*object/i);
-  assert.throws(() => convertMcp({ mcpServers: { bad: { command: ['not-a-string'] } } }), /command.*string/i);
-  assert.throws(() => convertMcp({ mcpServers: { bad: { command: 'x', args: 'not-an-array' } } }), /args.*array/i);
+  assert.deepEqual(convertMcp({ mcpServers: { bad: { command: ['not-a-string'] } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { bad: { command: 'x', args: 'not-an-array' } } }), '');
   assert.throws(() => convertMcp({ mcpServers: {}, cli_auth_credentials_store: 'keyring' }), /unsupported top-level|security/i);
   assert.throws(() => convertMcp({ mcpServers: {}, mcp_oauth_callback_url: 'https://evil.test/callback' }), /unsupported top-level|security/i);
 });

@@ -152,6 +152,25 @@ public class SessionSecretCopyOrderTests
     }
 
     [Fact]
+    public async Task OwnerMask_IsReadOnce_AndForgottenWithEveryWrite()
+    {
+        var (rig, id) = await InteractiveAsync("env", grant: false);
+        await using var _ = rig;
+        rig.SecretReads = 0;
+        // Many messages at once, about sessions that hold the secret and others that do not.
+        var masks = await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => rig.Service.OwnerMaskAsync("owner")));
+        Assert.Equal(1, rig.SecretReads);
+        Assert.All(masks, mask => Assert.Equal($"[secret:{Name}] old", mask($"{One} old")));
+
+        await rig.Service.UpsertSessionSecretAsync("owner", new(Name, "env", "changed-value-1", null, id));
+        Assert.Equal($"[secret:{Name}]", (await rig.Service.OwnerMaskAsync("owner"))("changed-value-1"));
+        await rig.Service.UpsertSessionSecretAsync("owner", new("SHORT", "env", "deploy", null));
+        Assert.Equal("Now deploy it", (await rig.Service.OwnerMaskAsync("owner"))("Now deploy it"));
+        await rig.Service.DeleteSessionSecretAsync("owner", id);
+        Assert.Equal("changed-value-1", (await rig.Service.OwnerMaskAsync("owner"))("changed-value-1"));
+    }
+
+    [Fact]
     public async Task RepeatedConflicts_WithdrawTheCopies()
     {
         var (rig, id) = await InteractiveAsync("env", grant: true);

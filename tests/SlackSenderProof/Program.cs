@@ -87,6 +87,12 @@ try
             var r = await ws.ReceiveAsync(buf, ctx.RequestAborted);
             if (r.MessageType == WebSocketMessageType.Close) break;
             using var frame = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, r.Count));
+            if (frame.RootElement.GetProperty("type").GetString() == "subscribe")
+            {
+                var idle = """{"type":"agenthub","subtype":"activity","state":"idle","source":"hooks"}"""u8.ToArray();
+                await ws.SendAsync(idle, WebSocketMessageType.Text, true, ctx.RequestAborted);
+                continue;
+            }
             var data = frame.RootElement.GetProperty("data").GetString()!;
             if (data != "\r") typed.Enqueue(data);
         }

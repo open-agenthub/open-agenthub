@@ -201,6 +201,8 @@ builder.Services.AddHostedService<AgentHub.Api.Files.SessionFilePreviewWorker>()
 builder.Services.AddHttpClient<AgentHub.Api.Notifications.INotifier, AgentHub.Api.Notifications.N8nNotifier>();
 builder.Services.AddHttpClient();
 AgentHub.Api.Controllers.Dictation.Register(builder.Services);
+// A wrong order stops the start instead of sending audio somewhere nobody chose.
+var dictationSources = AgentHub.Api.Controllers.Dictation.Sources(builder.Configuration);
 // Connected-provider tokens: renewed before they expire, one renewal per owner and provider across
 // replicas, and handed to running sessions as they change (docs/git-credentials.md, issue #289).
 var gitOAuthRefresh = builder.Configuration.GetSection("AgentHub:GitOAuthRefresh")
@@ -296,6 +298,7 @@ var signalOpts = builder.Configuration.GetSection("Chat:Signal").Get<AgentHub.Ap
 builder.Services.AddSingleton(signalOpts);
 builder.Services.AddSingleton<AgentHub.Api.Chat.Signal.SignalClient>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatLinkCodeStore>();
+builder.Services.AddSingleton(sp => new AgentHub.Api.Chat.ChatTitles(sp.GetRequiredService<ISessionService>));
 builder.Services.AddSingleton<AgentHub.Api.Chat.Telegram.TelegramConversationFactory>();
 builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier, AgentHub.Api.Chat.Telegram.TelegramNotifier>();
 
@@ -878,7 +881,9 @@ app.MapGet("/api/config", (IGitAuthService git, AgentHub.Api.Ee.Slack.SlackOptio
     scope = oidc["Scope"] ?? "openid profile email",
     // Lets the UI show the "Connect GitHub/GitLab" account section only when configured.
     gitEnabled = git.AnyConfigured,
-    dictationMode = AgentHub.Api.Controllers.Dictation.Mode(app.Configuration),
+    // The first source, for a page loaded before the update that knows only one.
+    dictationMode = dictationSources.FirstOrDefault() ?? "off",
+    dictationSources,
     // Use the configured issuer so copied client URLs agree with token audiences behind ingress.
     mcpEnabled = mcpOptions.IsConfigured,
     mcpUrl = mcpOptions.IsConfigured ? mcpOptions.McpResource : "",
