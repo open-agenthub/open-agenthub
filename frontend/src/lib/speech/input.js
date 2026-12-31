@@ -77,7 +77,7 @@ export function browserInput() {
     clearTimeout(timer)
     const old = recognition
     recognition = null
-    if (old) { old.onstart = old.onresult = old.onerror = old.onend = null; try { old.abort() } catch { /* already ended */ } }
+    if (old) { old.onstart = old.onspeechstart = old.onresult = old.onerror = old.onend = null; try { old.abort() } catch { /* already ended */ } }
     release(stream); stream = null
   }
   return {
@@ -86,7 +86,7 @@ export function browserInput() {
     finish() { try { recognition?.stop() } catch { /* already ended */ } },
     suspend() { suspend?.() },
     close: drop,
-    listen({ language, signal, may = () => true, onListening, onPartial, onEnd }) {
+    listen({ language, signal, may = () => true, onListening, onVoice, onPartial, onEnd }) {
       return utterance(signal, ({ done, fail, over }) => {
         const start = track => {
           const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
@@ -108,6 +108,7 @@ export function browserInput() {
           // Not stop(): that asks the service to finish and leaves the input open until it did.
           suspend = () => fail(interrupted(heard))
           recognition.onstart = () => { started = true; clearTimeout(timer); timer = setTimeout(() => { tooLong = true; this.finish() }, LONGEST_MS); onListening?.() }
+          recognition.onspeechstart = () => onVoice?.(true)
           recognition.onresult = event => {
             heard = Array.from(event.results, result => result[0].transcript.trim()).join(' ').trim()
             onPartial?.(heard)
@@ -158,7 +159,7 @@ export function pauseDetector({ pauseMs = 1700, startMs = 150, stepMs = 50, room
     if (recent.length > roomMs / stepMs) recent.shift()
     if (smooth > Math.max(0.003, Math.min(...recent) * 2.2)) { loud += stepMs; quiet = 0; if (loud >= startMs) spoke = true }
     else { quiet += stepMs; loud = 0 }
-    return { spoke, ended: spoke && quiet >= pauseMs }
+    return { spoke, sound: spoke || loud > 0, ended: spoke && quiet >= pauseMs }
   }
 }
 
@@ -185,7 +186,7 @@ export function serverInput() {
     finish,
     suspend() { suspend?.() },
     close() { drop(); void context?.close?.()?.catch?.(() => {}); context = null },
-    listen({ language, signal, may = () => true, onListening, onEnd }) {
+    listen({ language, signal, may = () => true, onListening, onVoice, onEnd }) {
       return utterance(signal, async ({ done, fail, over }) => {
         // While the browser still asks for permission; replaced once there is a recording.
         suspend = () => fail(interrupted())
@@ -220,7 +221,8 @@ export function serverInput() {
           recorder.start()
           onListening?.()
           limit = setTimeout(() => { tooLong = true; finish() }, LONGEST_MS)
-          if (!context) return
+          // Nobody can tell then whether the person speaks.
+          if (!context) return onVoice?.(true)
           source = context.createMediaStreamSource(live)
           const analyser = context.createAnalyser(), samples = new Float32Array(analyser.fftSize = 1024), started = Date.now(), pause = pauseDetector()
           source.connect(analyser)
@@ -228,6 +230,7 @@ export function serverInput() {
             analyser.getFloatTimeDomainData(samples)
             const state = pause(Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length))
             spoke = state.spoke
+            onVoice?.(state.sound)
             if (state.ended || !spoke && Date.now() - started > NOTHING_SAID_MS) finish()
           }, 50)
         } catch (error) { fail(error instanceof SpeechError ? error : new SpeechError(NO_CAPTURE)) }

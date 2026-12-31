@@ -18,6 +18,8 @@ import { FIRST_PART, phrase, primary, speechOf } from './text.js'
 //   sendWords()       alone calls send()
 //   next()            alone decides what follows, from the same facts and what is still owed (`words`,
 //                     `reading`, `waiting`), never from what the caller believed
+//   later()           alone finds an answer nobody asked for in this moment: the agent goes on by itself when a
+//                     background task ends. It waits for the person, never the other way round
 
 export const COUNTDOWN_S = 4
 // The conversation is read once a second: an idle report can overtake the last message, and the
@@ -63,12 +65,17 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     aloud: read(localStore(), 'agenthub.conversationAloud') !== '0'
   })
   // What the session shows right now; see update().
-  let seen = { turn: 'unknown', attention: null, answer: null, asked: -1, last: -1, queued: false, covered: false }
+  let seen = { turn: 'unknown', attention: null, answer: null, asked: -1, last: -1, queued: false, covered: false, log: null }
   // What is still owed to the person: words not sent yet ({ text, sure }), sentences not read yet
   // ({ sentences, rest }), an answer not here yet.
   let words = null, reading = null, waiting = false
   // The round was interrupted, even if what interrupted it is over by the time its words arrive.
   let cut = false
+  // Up to here everything was read, asked about or there before; null while the conversation is not loaded.
+  let since = null
+  // Somebody makes a sound in this round, before there are words.
+  let talking = false
+  let latest = { key: '', at: 0 }, watcher = null
   let baseline = -1, idleSince = 0, answerSince = 0, answerKey = '', announced = '', silent = 0
   let at = 0, input = inputs[0]
   let controller = null, clock = null, timer = null, said = null, lock = null
@@ -82,6 +89,8 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
   let paused = null
   const facts = () => ({ on: state.on, allowed: allowed(), visible: !hidden(), covered: seen.covered, attention: seen.attention, paused })
   const free = () => mayListen(facts())
+  // Nobody is there to hear it. After silence somebody may be: then only the microphone stays closed.
+  const unseen = () => paused === HIDDEN_NOTE || paused === COVERED_NOTE
   const ROUND = ['opening', 'listening', 'transcribing']
 
   // Everything the phase before was doing ends here: a late result finds its signal aborted.
@@ -116,6 +125,10 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     silent = 0
     seen = { ...seen, ...now }
     baseline = seen.last
+    since = seen.last < 0 ? null : seen.last
+    latest = { key: '', at: 0 }
+    clearInterval(watcher)
+    watcher = setInterval(later, 500)
     if (read(sessionStore(), notice(at)) === 'accepted') begin()
     else enter('notice')
   }
@@ -139,6 +152,7 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     const kept = words?.text
     enter('off')
     for (const each of inputs) each.close()
+    clearInterval(watcher)
     void lock?.release?.()?.catch?.(() => {})
     lock = words = reading = paused = null
     waiting = false
@@ -159,7 +173,7 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     else if (now.covered) paused = COVERED_NOTE
     // Also while paused: a question is shown and announced, and afterwards it is paused as before.
     else if (now.attention) return void attend()
-    if (paused) {
+    if (paused && !(reading && !unseen())) {
       enter('paused')
       state.text = ''
       state.note = paused
@@ -168,6 +182,7 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     if (words) return confirm()
     if (reading) return void say()
     if (waiting) return waitForAnswer()
+    if (settledLater()) return speakLater()
     void openMicrophone()
   }
   /** Something changed. Closes what may not be open any more, at once and in every phase. */
@@ -186,7 +201,7 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     if (state.phase === 'paused') return now.attention && now.visible && !now.covered ? next() : undefined
     if (state.phase === 'attention' && now.visible && !now.covered && seen.attention?.key === announced) return
     // A question that arrives during an answer waits for its end.
-    if (state.phase === 'speaking' && !paused) return
+    if (state.phase === 'speaking' && !unseen()) return
     if (words) words.sure = false
     next()
   }
@@ -197,11 +212,12 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     // The message that was sent stands here while the agent works; it is no word of this round.
     state.text = ''
     let heard = '', error = null
-    cut = false
+    cut = talking = false
     try {
       heard = await input.listen({
         language: state.language, signal, may: free,
         onListening: () => { if (!signal.aborted && state.phase === 'opening') state.phase = 'listening' },
+        onVoice: value => { if (!signal.aborted) talking = value },
         onPartial: value => { if (!signal.aborted) state.text = value },
         onEnd: () => { if (!signal.aborted) state.phase = 'transcribing' }
       })
@@ -251,6 +267,8 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     enter('sending')
     state.note = ''
     baseline = seen.last
+    // An answer that came while they spoke is in the chat; the next one is about what they say now.
+    if (seen.last >= 0) since = seen.last
     // No longer owed: from here on the composer has the words, also when it cannot send them.
     words = null
     const sent = await Promise.resolve(send(text)).catch(() => false)
@@ -272,7 +290,11 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
 
   /** The session as the page knows it; called on every change. */
   function update(changes) {
+    const log = seen.log
     seen = { ...seen, ...changes }
+    // Loaded only now, cleared, or another conversation: all of it was there before. For a moment without a
+    // connection there is none at all, which says nothing.
+    if (seen.last >= 0 && (since === null || seen.last < since || seen.log !== log && log)) since = seen.last
     // Another conversation (cleared or switched): its messages count from the start again.
     if (seen.last < baseline) baseline = -1
     if (!state.on) return
@@ -300,6 +322,29 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     if (answer && settled && (seen.asked > baseline || now - idleSince >= UNSEEN_MS)) speak(text)
     else if (!answer && now - idleSince >= NO_ANSWER_MS) { waiting = false; state.note = 'The agent finished without a message.'; next() }
   }
+  // An answer that nobody waits for, once it is finished: the newest only, never one from before.
+  function settledLater() {
+    // Not read then, and not read later either: it is in the chat.
+    if (!state.aloud) { if (since !== null) since = seen.last; return null }
+    const answer = seen.turn === 'idle' && !seen.queued && since !== null && seen.answer?.index > since ? seen.answer : null
+    const key = answer ? `${answer.index}:${answer.text.length}` : ''
+    if (key !== latest.key) latest = { key, at: Date.now() }
+    return answer && Date.now() - latest.at >= SETTLE_MS ? answer : null
+  }
+  function later() {
+    const answer = settledLater()
+    if (!answer || waiting || words || reading) return
+    // Between two sentences of the person there is no place for it, and none while they start to speak.
+    const quiet = state.phase === 'listening' && !state.text && !talking
+    const now = facts()
+    if (!quiet && !(state.phase === 'paused' && !unseen()) || !now.allowed || !now.visible || now.covered || now.attention) return
+    speakLater()
+  }
+  function speakLater() {
+    const { answer } = seen
+    silent = 0
+    speak(answer.parts ? answer.parts.filter(part => part.index >= answer.index).map(part => part.text).join('\n\n') : answer.text)
+  }
   async function attend() {
     const { key, kind } = seen.attention
     enter('attention')
@@ -312,7 +357,7 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
 
   function speak(answer) {
     waiting = false
-    baseline = seen.last
+    baseline = since = seen.last
     said = speechOf(answer, primary(state.language))
     state.repeatable = true
     state.note = ''
@@ -348,7 +393,9 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
 
   /** A hand asks to speak now: instead of the answer being read, or while the agent still works. */
   function listen() {
-    if (paused) return
+    // Interrupting an answer that was read during a pause is a hand that asks to go on.
+    if (paused && state.phase !== 'speaking') return
+    if (paused) { paused = null; prepareInputs() }
     state.text = ''
     reading = words = null
     state.note = ''
@@ -381,7 +428,7 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
     finish: () => input.finish(),
     repeat() { if (paused || !said) return; reading = { sentences: said.first, rest: said.rest }; next() },
     edit: () => stop(),
-    endTurn() { waiting = false; pause('You stopped the agent.'); void stopAgent() },
+    endTurn() { waiting = false; since = seen.last < 0 ? since : seen.last; pause('You stopped the agent.'); void stopAgent() },
     setLanguage(value) { store('conversationLanguage', 'language', value); if (['opening', 'listening'].includes(state.phase)) { keepVisible(); next() } },
     setManual(value) { store('conversationManual', 'manual', value, value ? '1' : '0'); if (value) hold() },
     setAloud(value) { store('conversationAloud', 'aloud', value, value ? '1' : '0'); if (!value && state.phase === 'speaking') { reading = null; next() } },
