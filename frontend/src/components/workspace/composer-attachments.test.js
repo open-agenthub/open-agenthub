@@ -127,6 +127,22 @@ describe('composer attachments on the terminal transport', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 
+  it.each([true, false])('keeps a queued file for a person after a refusal (safe to retry: %s)', async retryable => {
+    const reason = retryable ? 'Not sent. Input already occupied.' : 'Check the agent terminal.'
+    const send = vi.fn().mockRejectedValue(Object.assign(new Error(reason), { retryable, inputBlocked: retryable }))
+    const wrapper = composer({ enabled: false, queueable: true, send })
+    await paste(wrapper, { files: [image()] })
+    await wrapper.get('form').trigger('submit')
+    await wrapper.setProps({ enabled: true, queueable: false })
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain(reason)
+    expect(wrapper.findAll('[data-attachment]')).toHaveLength(1)
+    await wrapper.setProps({ enabled: false })
+    await wrapper.setProps({ enabled: true })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('sent')).toBeUndefined()
+  })
+
   it('a queued message whose files cannot be handed over returns to the draft with them', async () => {
     const wrapper = composer({ enabled: false, queueable: true, attach: vi.fn().mockRejectedValue(new Error('nope')) })
     await paste(wrapper, { files: [image()] })

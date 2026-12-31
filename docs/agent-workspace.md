@@ -541,3 +541,9 @@ converting a finished autonomous Codex run into the Workspace; New session with 
 This browser pass uses test responses, not a real model. A live provider/pod deployment remains
 a release check: the session container denies namespace creation and mounts, has read-only
 cgroups, and exposes no container runtime socket, so it cannot host a nested Kubernetes worker.
+
+Claude, Codex, OpenCode and OpenClaw have observed prompt layouts. If the prompt is unreadable
+or occupied, leave it alone and explain why before writing anything. When the screen clears
+and a menu opens together after Enter, the cleared prompt still counts. Cursor has no verified
+layout, so requiring that signal would disable its attachment sends. Keep its best-effort
+paste with a longer pause per file and one Enter. This gives no confirmation of delivery.

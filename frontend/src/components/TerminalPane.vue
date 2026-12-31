@@ -54,6 +54,9 @@ function send(value) {
 // only when it is the whole paste. The gap lets the CLI turn one into "[Image #n]" before the next
 // paste arrives.
 const PATH_PASTE_GAP_MS = 150
+// Cursor has no verified prompt layout. Keep its best-effort path and allow
+// more time for image decoding without treating a timer as a receipt.
+const UNVERIFIED_FILE_GAP_MS = 1200
 // Bracketed paste preserves multiline prompts as one edit instead of executing each line.
 // Strip terminal controls from pasted text so it cannot close its own paste envelope.
 function bracketed(text) {
@@ -64,7 +67,7 @@ function bracketed(text) {
 // set. A connection that changes in between ends the sequence: what was already written stays in
 // the CLI's input box, and the error says to look there.
 function writePastes(pieces, submit, files = 0) {
-  const verify = files > 0
+  const verify = files > 0 && ['Claude', 'Codex', 'OpenCode', 'OpenClaw'].includes(props.session.agent)
   const socket = ws
   const generation = connectionGeneration
   // retryable: nothing was written, so the composer may send the same text again later.
@@ -81,15 +84,21 @@ function writePastes(pieces, submit, files = 0) {
     cancelSubmission = () => finish(new Error('Connection changed. Check the agent terminal before retrying your draft.'))
     const unavailable = () => generation !== connectionGeneration || socket !== ws ||
       !canSend.value || socket.readyState !== WebSocket.OPEN
+    const notSent = occupied => finish(Object.assign(new Error(occupied
+      ? "Not sent. The agent's input box in the terminal already has text or a file. Send or clear it there first."
+      : "Not sent. The agent's input is not ready. Your draft and files are still here."), { retryable: true, inputBlocked: true }))
     const uncertain = () => finish(new Error('The file may still be in the input box. Check the agent terminal before retrying. Your draft and files are still here.'))
     // An image can take seconds to decode. A timeout only returns control to the
     // person: Enter may already have reached the CLI and must never be retried.
-    const waitFor = (ready, next) => {
+    const waitFor = (ready, next, submitted = false) => {
       const deadline = Date.now() + 15000
       const check = () => {
         if (unavailable()) return cancelSubmission?.()
-        if (lastMenu || Date.now() >= deadline) return uncertain()
+        // A fast turn can open a menu before the first check. A cleared
+        // prompt can finish the send, but a menu must never receive a key.
+        if (lastMenu && !submitted) return uncertain()
         if (ready(filePrompt(term, props.session.agent))) return next()
+        if (Date.now() >= deadline) return uncertain()
         timer = setTimeout(check, 50)
       }
       timer = setTimeout(check, PATH_PASTE_GAP_MS)
@@ -97,15 +106,17 @@ function writePastes(pieces, submit, files = 0) {
     const step = index => {
       if (unavailable()) return cancelSubmission?.()
       try {
+        if (files && lastMenu) return index ? uncertain() : notSent(false)
         if (index === pieces.length) {
-          if (verify && (lastMenu || !filePrompt(term, props.session.agent))) return uncertain()
+          if (verify && !filePrompt(term, props.session.agent)) return uncertain()
           if (submit) socket.send(JSON.stringify({ type: 'input', data: '\r' }))
-          if (verify) return waitFor(prompt => prompt === '', finish)
+          if (verify) return waitFor(prompt => prompt === '', finish, true)
           return finish()
         }
         const checkFile = verify && index < files
         const before = checkFile && filePrompt(term, props.session.agent)
-        if (checkFile && (lastMenu || before == null || (index === 0 && before))) return uncertain()
+        if (checkFile && index === 0 && before !== '') return notSent(!!before)
+        if (checkFile && before == null) return uncertain()
         // Two ordinary paths would otherwise run together. Keep each image in its own paste.
         if (checkFile && before && !/\[Image#?\d+\]$/.test(before))
           socket.send(JSON.stringify({ type: 'input', data: ' ' }))
@@ -113,7 +124,8 @@ function writePastes(pieces, submit, files = 0) {
         if (checkFile) return waitFor(prompt => pastedFile(before, prompt, pieces[index]), () => step(index + 1))
         const last = index === pieces.length - 1
         if (last && !submit) return finish()
-        timer = setTimeout(() => step(index + 1), last ? SUBMIT_ENTER_DELAY_MS : PATH_PASTE_GAP_MS)
+        const delay = index < files ? UNVERIFIED_FILE_GAP_MS : last ? SUBMIT_ENTER_DELAY_MS : PATH_PASTE_GAP_MS
+        timer = setTimeout(() => step(index + 1), delay)
       } catch (error) { finish(error) }
     }
     step(0)

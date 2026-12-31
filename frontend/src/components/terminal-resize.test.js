@@ -242,7 +242,9 @@ describe('terminal fit/resize stability', () => {
       terminal.lines = ['› [Image #1]']
       Object.assign(terminal.buffer.active, { cursorY: 0, cursorX: 12 })
       const submit = () => wrapper.vm.submitMessage('', { paths: ['/a.png'] })
-      await expect(submit()).rejects.toThrow('input box')
+      await expect(submit()).rejects.toMatchObject({ retryable: true, message: expect.stringContaining('already has text or a file') })
+      terminal.lines = ['Starting…']
+      await expect(submit()).rejects.toMatchObject({ retryable: true, message: expect.stringContaining('input is not ready') })
       expect(socket.sent.filter(item => item.type === 'input')).toHaveLength(0)
       terminal.lines = ['› Ask anything']
       terminal.buffer.active.cursorX = 2
@@ -251,6 +253,46 @@ describe('terminal fit/resize stability', () => {
       await failed
       expect(socket.sent.filter(item => item.type === 'input').map(item => item.data))
         .toEqual(['\u001b[200~/a.png\u001b[201~'])
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps Cursor file sends available without a prompt reader', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = await mountRunningPane()
+      await wrapper.setProps({ session: { id: 's1', phase: 'Running', agent: 'Cursor' } })
+      const socket = mocks.sockets[0]
+      const sent = wrapper.vm.submitMessage('', { paths: ['/one.png'] })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(socket.sent.at(-1).data).toContain('one.png')
+      await vi.advanceTimersByTimeAsync(2000)
+      await sent
+      expect(socket.sent.filter(item => item.data === '\r')).toHaveLength(1)
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('accepts a cleared prompt when the new turn immediately shows a menu', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = await mountRunningPane()
+      await wrapper.setProps({ session: { id: 's1', phase: 'Running', agent: 'Claude' } })
+      const terminal = mocks.terminals[0], socket = mocks.sockets[0]
+      terminal.lines = ['❯ ']
+      Object.assign(terminal.buffer.active, { cursorY: 0, cursorX: 2 })
+      const sent = wrapper.vm.submitMessage('', { paths: ['/demo.csv'] })
+      terminal.lines = ['❯ /demo.csv']
+      terminal.buffer.active.cursorX = 11
+      await vi.advanceTimersByTimeAsync(149)
+      socket.onmessage({ data: 'redraw' })
+      await vi.advanceTimersByTimeAsync(1)
+      terminal.lines = ['❯ ', 'Select a mode', '› 1. First', '  2. Second', 'Enter to select']
+      terminal.buffer.active.cursorX = 2
+      await vi.advanceTimersByTimeAsync(150)
+      expect(wrapper.emitted('menu').at(-1)[0].kind).toBe('choice')
+      await sent
+      expect(socket.sent.filter(item => item.data === '\r')).toHaveLength(1)
       wrapper.unmount()
     } finally { vi.useRealTimers() }
   })

@@ -27,14 +27,14 @@ export function filePrompt(term, agent) {
     }
     return body.replace(/\s/g, '') || null
   }
+  if (!marker) return null
   let value = ''
   for (let y = buffer.cursorY; y >= 0; y--) {
     const row = line(y)
-    if (marker ? row.startsWith(marker) : /^\s*[>❯›](?:\s|$)/.test(row)) {
+    if (row.startsWith(marker)) {
       // Placeholder text and suggestions sit after the cursor in an empty input.
-      const start = row.search(/[>❯›]/) + 2
-      if (y === buffer.cursorY && buffer.cursorX === start) return ''
-      return (row.slice(start - 1) + value).replace(/\s/g, '') || null
+      if (y === buffer.cursorY && buffer.cursorX === 2) return ''
+      return (row.slice(1) + value).replace(/\s/g, '') || null
     }
     if (!row.trim() || /^─{3}/.test(row)) break
     value = row + value
