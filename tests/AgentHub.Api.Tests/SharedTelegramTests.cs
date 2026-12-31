@@ -11,7 +11,7 @@ using Xunit;
 
 namespace AgentHub.Api.Tests;
 
-public class SharedTelegramTests
+public partial class SharedTelegramTests
 {
     private static readonly CancellationToken Ct = CancellationToken.None;
 
@@ -183,7 +183,7 @@ public class SharedTelegramTests
         private readonly TelegramUpdateService _updates;
         public readonly ISessionService Cluster = DispatchProxy.Create<ISessionService, Sessions>();
 
-        public Replica(PostgresSharingDatabase db, HttpMessageHandler bot)
+        public Replica(PostgresSharingDatabase db, HttpMessageHandler bot, IAgentPodRequests? pods = null, int port = 7681)
         {
             _db = db;
             var options = new TelegramOptions { Enabled = true, BotToken = "stand-in" };
@@ -193,7 +193,8 @@ public class SharedTelegramTests
             Store = new(db.Configuration, access);
             var telegram = new TelegramClient(new Factory(bot), options, NullLogger<TelegramClient>.Instance);
             Relay = new(Store, options, telegram, Cluster,
-                Requests, license, NullLogger<SharedTelegramRelay>.Instance);
+                Requests, license, NullLogger<SharedTelegramRelay>.Instance, pods,
+                new Microsoft.Extensions.Configuration.ConfigurationManager { ["AgentHub:AgentPort"] = port.ToString() });
             Decisions = new(Requests, db.Sessions, access, [], [Relay]);
             _updates = new(options, telegram, null!, null!, new UserDirectory(db.Configuration), null!, Cluster,
                 null!, null!, null!, null!, db.Configuration, NullLogger<TelegramUpdateService>.Instance,
@@ -230,7 +231,8 @@ public class SharedTelegramTests
             Offline ? throw new HttpRequestException() : method?.Name switch
         {
             nameof(ISessionService.MaskSessionSecretsAsync) => Task.FromResult(((string)args![1]!).Replace("private-value", "***")),
-            nameof(ISessionService.GetSessionAsync) => Task.FromResult(new SessionInfo { Id = "s", Owner = "owner", Title = "Session", Phase = "Running", Mode = SessionMode.Interactive }),
+            nameof(ISessionService.TouchActivityAsync) => Task.CompletedTask,
+            nameof(ISessionService.GetSessionAsync) => Task.FromResult(new SessionInfo { Id = "s", PodIp = "127.0.0.1", Owner = "owner", Title = "Session", Phase = "Running", Mode = SessionMode.Interactive }),
             _ => throw new InvalidOperationException(method?.Name)
         };
     }

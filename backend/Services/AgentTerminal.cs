@@ -20,7 +20,7 @@ public static class AgentTerminal
     /// <see cref="AgentPodNotConfirmedException"/> without connecting otherwise.
     /// </summary>
     public static async Task SendInputAsync(IAgentPodRequests pods, string sessionId, string podIp, int port,
-        string text, CancellationToken ct, Func<Task>? beforeSubmit = null)
+        string text, CancellationToken ct, Func<Task>? beforeSubmit = null, Func<Task>? beforeWrite = null)
     {
         await pods.ConfirmAsync(sessionId, podIp, ct);
         using var ws = new ClientWebSocket();
@@ -31,6 +31,9 @@ public static class AgentTerminal
         // a "\r" inside the same chunk becomes a newline IN the input box instead of
         // submitting it — the text then sits in the prompt until someone hits Enter
         // manually. A separate, delayed write is recognized as a real keypress.
+        // Elect the writer only once this connection can take input. After the first
+        // write we cannot tell whether a disconnected terminal received the text.
+        if (beforeWrite is not null) await beforeWrite();
         await SendChunkAsync(ws, text, ct);
         await Task.Delay(300, ct);
         // A fast CLI may report Stop before the terminal socket closes.

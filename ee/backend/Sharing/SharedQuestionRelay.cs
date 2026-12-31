@@ -1,0 +1,131 @@
+// -----------------------------------------------------------------------------
+// Open AgentHub Enterprise Edition — Session sharing.
+// Part of the Enterprise Edition; NOT covered by the AGPL-3.0 license of the
+// open-core. Source-available under the Open AgentHub Enterprise License
+// (see ee/LICENSE); a valid subscription is required for production use.
+// -----------------------------------------------------------------------------
+using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
+
+namespace AgentHub.Api.Ee.Sharing;
+
+public sealed partial class SharedTelegramRelay
+{
+    private const string Failed = "Your answer did not reach the session.";
+    private const string Uncertain = "Delivery could not be confirmed. The question is closed to avoid sending twice.";
+    private const string Closed = "This question is closed.";
+    private sealed class ClaimLost : Exception;
+
+    public async Task<Func<string, string, Task>?> AskAsync(SessionRecord session, string message, CancellationToken ct)
+    {
+        if (!Enabled) return null;
+        var targets = await store.CandidatesAsync(session.Id, session.Owner, ct);
+        var (previous, next) = await store.ReplaceAsync(session, targets.Count != 0, ct);
+        if (previous is { } old) await UpdateCopiesAsync(old, ct);
+        if (next is not { } id) return null;
+        await DeliverAsync(session, message + "\nReply to this message to answer.", null, ct, id);
+        return (await store.ReceiptsAsync(null, null, null, ct, id)).Count == 0
+            ? null : (chat, mid) => store.RecordOwnerAsync(id, chat, mid, ct);
+    }
+
+    public async Task RetireAsync(SessionRecord session, CancellationToken ct)
+    {
+        if (!Enabled) return;
+        var (previous, _) = await store.ReplaceAsync(session, false, ct);
+        if (previous is { } id) await UpdateCopiesAsync(id, ct);
+    }
+
+    private static string Name(string account) => new(account.Where(c =>
+        !char.IsControl(c) && !char.IsSurrogate(c) && c is not ('[' or ']' or '\u2028' or '\u2029')).Take(64).ToArray());
+
+    private static string Status(SharedQuestion? question) => question?.State switch
+    {
+        "sent" => $"Answered by {Name(question.Actor!)}.",
+        "uncertain" => Uncertain,
+        "sending" => $"An answer from {Name(question.Actor!)} is being sent.",
+        _ => Closed
+    };
+
+    private async Task UpdateCopiesAsync(Guid id, CancellationToken ct)
+    {
+        foreach (var copy in await store.ReceiptsAsync(null, null, null, ct, id))
+            await UpdateCopyAsync(copy, ct);
+    }
+
+    private async Task UpdateCopyAsync(SharedReceipt copy, CancellationToken ct)
+    {
+        var question = await store.QuestionAsync(copy.Question!.Value, ct);
+        // A fast turn-start can arrive between Enter and the end of SendInputAsync.
+        if (question?.State == "sending") return;
+        var t = copy.Target;
+        if (!await store.CurrentAsync(t, ct)) return;
+        var text = await sessions.MaskSessionSecretsAsync(t.Session, $"{t.Owner}\n{Status(question)}", ct);
+        await telegram.EditMessageTextAsync(t.Chat, copy.Message, Prefix + text, null, ct,
+            () => store.CurrentAsync(t, ct));
+    }
+
+    private async Task AnswerCopyAsync(SharedReceipt copy, Guid id, string text, CancellationToken ct)
+    {
+        var t = copy.Target;
+        async Task Report(string result)
+        {
+            var masked = await sessions.MaskSessionSecretsAsync(t.Session, $"{t.Owner}\n{result}", ct);
+            await telegram.SendMessageAsync(t.Chat, Prefix + masked, null, null, ct, () => store.CurrentAsync(t, ct));
+        }
+        var info = await sessions.GetSessionAsync(t.Owner, t.Session, ct);
+        if (info is not { Phase: "Running", PodIp.Length: > 0 })
+        {
+            await Report(Failed);
+            return;
+        }
+        var input = $"[Reply from {Name(t.Recipient)}] {text}";
+        if (await SendAsync(id, t.Session, t.Recipient, info.PodIp, input, copy, null, Report, ct))
+            await sessions.TouchActivityAsync(t.Owner, t.Session, ct);
+    }
+
+    // Null leaves ordinary chat input, including a session with no copies, on its existing path.
+    public async Task<bool?> OwnerAnswerAsync(string session, string owner, string actor, string ip, string text,
+        string? reference, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct)
+    {
+        if (await store.ForOwnerAsync(session, owner, reference, ct) is not { } id) return null;
+        return await SendAsync(id, session, actor, ip, text, null, beforeSubmit, report, ct);
+    }
+
+    private async Task<bool> SendAsync(Guid id, string session, string actor, string ip, string input,
+        SharedReceipt? copy, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct)
+    {
+        var claimed = false;
+        async Task Claim()
+        {
+            claimed = await store.ClaimAsync(id, actor, copy, ct);
+            if (!claimed) throw new ClaimLost();
+        }
+        try
+        {
+            if (!await store.OpenAsync(id, ct)) throw new ClaimLost();
+            await AgentTerminal.SendInputAsync(pods!, session, ip, configuration?.GetValue("AgentHub:AgentPort", 7681) ?? 7681,
+                input, ct, beforeSubmit, Claim);
+        }
+        catch (ClaimLost)
+        {
+            var question = await store.QuestionAsync(id, ct);
+            await report(Status(question));
+            return false;
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Question delivery did not complete for {Session}", session);
+            if (claimed)
+            {
+                await store.FinishAsync(id, false, CancellationToken.None);
+                await UpdateCopiesAsync(id, CancellationToken.None);
+            }
+            await report(claimed ? Uncertain : Failed);
+            return false;
+        }
+
+        await store.FinishAsync(id, true, CancellationToken.None);
+        await UpdateCopiesAsync(id, CancellationToken.None);
+        return true;
+    }
+}

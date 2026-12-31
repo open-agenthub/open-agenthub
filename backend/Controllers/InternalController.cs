@@ -97,13 +97,20 @@ public sealed class InternalController : ControllerBase
             ?? true;
     }
 
-    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false)
+    private SharedTelegramRelay? SharedQuestions => _notifiers.OfType<SharedTelegramRelay>().FirstOrDefault();
+
+    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, bool ordinary = false)
     {
+        Func<string, string, Task>? record = null;
+        if (ordinary && ev == "question" && SharedQuestions is { } relay)
+            record = await relay.AskAsync(rec, message, ct);
         // Fan out in parallel: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing)
         // must not delay the others or the agent hook's POST. Every notifier catches
         // its own failures internally, so WhenAll never observes an exception.
         await Task.WhenAll(_notifiers.Where(n => !skipChat || n is not ICompletionObserver)
-            .Select(n => n.NotifyAsync(rec, ev, message, ct)));
+            .Select(n => record is not null && n is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram
+                ? telegram.NotifyAsync(rec, ev, message, ct, record)
+                : n.NotifyAsync(rec, ev, message, ct)));
     }
 
 
@@ -291,6 +298,7 @@ public sealed class InternalController : ControllerBase
         // A reply can start another turn without reattaching the terminal. The old question
         // would otherwise keep overriding live activity until the next socket connection. What
         // the agent still waits for, a secret or a decision, stays (SessionQuestionFlag).
+        if (SharedQuestions is { } relay) await relay.RetireAsync(rec, ct);
         await _svc.ClearQuestionAsync(rec.Owner, id, ct);
         return NoContent();
     }
@@ -331,7 +339,7 @@ public sealed class InternalController : ControllerBase
         await NotifyAllAsync(rec, body.Event ?? "question",
             string.IsNullOrWhiteSpace(body.Message)
                 ? "The agent is waiting for your reply."
-                : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion);
+                : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion, ordinary: body.Idle != true);
         return NoContent();
     }
 
@@ -439,6 +447,7 @@ public sealed class InternalController : ControllerBase
             }
         }
         await _store.SetQuestionDialogAsync(id, body.Open, title, ct);
+        if (!body.Open && SharedQuestions is { } relay) await relay.RetireAsync(rec, ct);
         return NoContent();
     }
 
