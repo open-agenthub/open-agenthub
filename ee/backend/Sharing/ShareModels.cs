@@ -424,10 +424,28 @@ public sealed record SharedSessionInfo
     public bool CanShell { get; init; }
     public string? McpConfigJson { get; init; }
     public BrowserSummary Browser { get; init; } = BrowserSummary.Stopped;
+    // Named recipients only (SharedSessionSanitizer.WithDeadline).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? AutoDeleteAfterSeconds { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AutoDeleteFrom { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? ExpiresAt { get; init; }
 }
 
 public static class SharedSessionSanitizer
 {
+    /// <summary>Adds when the session deletes itself, for people it is shared with by name. Not part of
+    /// <see cref="Sanitize"/>, which also answers whoever holds a link: counted from the last activity,
+    /// the deadline tells when the owner last worked.</summary>
+    public static SharedSessionInfo WithDeadline(this SharedSessionInfo shared, SessionRecord session) =>
+        Services.SessionExpiry.ExpiresAt(session) is not { } expiresAt ? shared : shared with
+        {
+            AutoDeleteAfterSeconds = session.AutoDeleteAfterSeconds,
+            AutoDeleteFrom = session.AutoDeleteFrom,
+            ExpiresAt = expiresAt
+        };
+
     public static SharedSessionInfo Sanitize(SessionAccessResult access, BrowserSummary? browser = null)
     {
         var session = access.Session;

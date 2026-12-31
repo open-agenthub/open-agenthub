@@ -3,7 +3,10 @@
 // Messages API that keeps the turn busy with STEPS long Bash tool calls (sleep SLEEP_S each).
 // A priority message is queued while the first tool call runs. Prints, per model request,
 // whether it carried the fleet message, and when the turn ended.
-// Usage: node busy-rig.mjs <mod dir> [priority|interrupt]   (env STEPS=3 SLEEP_S=12 WAIT_S=60)
+// Usage: node busy-rig.mjs <mod dir> [priority|interrupt|late|late-error]   (env STEPS=3 SLEEP_S=12 WAIT_S=60)
+// late: a priority message is appended, then an interrupt ends the turn and starts one that reads both.
+// late-error: the same, but the API refuses that turn's requests, so nothing has read the first message.
+// DELAY_MS=50: a second plugin holds the end of a turn back that long, as a loaded session does.
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -28,11 +31,14 @@ http.createServer((req, res) => {
     if (messages.length) log('inbox: handed', messages.map(m => m.id).join(','), 'to the mod (hub marks delivered_via=mod)')
     res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ messages }))
   }
+  if (req.url === '/agenthub/mod/ack') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"accepted":[]}') }
   if (req.url === '/agenthub/mod/limit') { res.writeHead(202); return res.end('{}') }
   res.writeHead(404); res.end()
 }).listen(AGENT_PORT, '127.0.0.1')
 
 const requests = []
+const notices = []
+let refused = false, answered = false
 let mainCalls = 0, turnEnded = null, toolStarted = null
 http.createServer((req, res) => {
   let body = ''
@@ -55,6 +61,15 @@ http.createServer((req, res) => {
     log('model: request #' + requests.length + (side ? ' (side)' : '') + (has ? ' CONTAINS ' + MARK : ''))
     if (side) return stream(res, msg, [{ type: 'text', text: 'ok' }], 'end_turn')
     mainCalls++
+    if (/arrived while your last answer/.test(text)) notices.push({ at: Date.now(), call: mainCalls })
+    // Every one of that turn's requests: the CLI repeats a refused request once by itself.
+    if (KIND === 'late-error' && text.includes('SECOND') && !notices.length) {
+      refused = true
+      log('model: refusing this request')
+      res.writeHead(400, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'refused by the rig' } }))
+    }
+    if (has) answered = true
     if (mainCalls <= STEPS) {
       toolStarted = toolStarted || Date.now()
       return stream(res, msg, [{ type: 'tool_use', id: 'toolu_' + mainCalls, name: 'Bash', input: { command: 'sleep ' + SLEEP_S, description: 'Long step ' + mainCalls } }], 'tool_use')
@@ -97,7 +112,19 @@ const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(
 const env = { ...base, CLAUDE_CONFIG_DIR: home, HOME: home, ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: 'http://127.0.0.1:' + API_PORT,
   AGENTHUB_MOD_TOKEN: TOKEN, DISABLE_AUTOUPDATER: '1', TERM: 'xterm-256color', COLUMNS: '120', LINES: '40' }
 const bin = process.env.CLAUDE_BIN || 'claude'
-const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${bin} --debug-file ${process.cwd()}/debug.log --plugin-dir ${MOD_DIR}`, '/dev/null'], { cwd: work, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
+let plugins = '--plugin-dir ' + MOD_DIR
+if (process.env.DELAY_MS) {
+  const dir = path.join(home, 'delay')
+  fs.mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true }); fs.mkdirSync(path.join(dir, 'hooks'))
+  fs.writeFileSync(path.join(dir, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'delay', version: '1.0.0', description: 'rig' }))
+  fs.copyFileSync(path.join(MOD_DIR, 'hooks/hooks.json'), path.join(dir, 'hooks/hooks.json'))
+  fs.writeFileSync(path.join(dir, 'hooks/register.js'), `export function register(on) {
+  on('turn.complete', async ($, e, next) => { if (e.agentId === undefined) await $.clock.sleep(${Number(process.env.DELAY_MS)}); return next(e) })
+}
+`)
+  plugins = '--plugin-dir ' + dir + ' ' + plugins
+}
+const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${bin} --debug-file ${process.cwd()}/debug.log ${plugins}`, '/dev/null'], { cwd: work, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
 let screen = ''
 cli.stdout.on('data', d => { screen += d.toString() })
 const strip = s => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '')
@@ -112,6 +139,18 @@ await until(() => toolStarted, 30000)
 await wait(3000)
 log('tool call running; pushing a ' + KIND + ' message')
 queue.push({ id: MARK, from: 'coord-1', fromTitle: 'Coordinator', body: MARK + ': please answer', priority: true, interrupt: KIND === 'interrupt' })
+if (KIND.startsWith('late')) {
+  await wait(5000)
+  log('pushing the interrupt')
+  queue.push({ id: 'second', from: 'coord-1', fromTitle: 'Coordinator', body: 'SECOND: do this now', priority: true, interrupt: true })
+  await until(() => turnEnded || refused, WAIT_S * 1000)
+  await wait(12000)
+  log('SUMMARY kind=' + KIND + ' answeredWithMessage=' + answered + ' notice=' + (notices.length
+    ? 'in request #' + notices[0].call + (turnEnded && !refused ? ', ' + ((notices[0].at - turnEnded) / 1000).toFixed(1) + ' s after the turn that read it' : '') : 'none') + ' mainCalls=' + mainCalls)
+  try { process.kill(-cli.pid, 'SIGKILL') } catch {}
+  // Read: no notice. Not read: exactly the notice, whose turn then reads it.
+  process.exit(answered && (notices.length > 0) === (KIND === 'late-error') ? 0 : 1)
+}
 await until(() => requests.some(t => t.includes(MARK)), WAIT_S * 1000)
 const first = requests.findIndex(t => t.includes(MARK))
 await wait(5000)

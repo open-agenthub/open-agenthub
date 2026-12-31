@@ -1,5 +1,6 @@
 import { auth, getIdToken, getToken, login } from './auth.js'
 import { failureText, SIGN_IN_EXPIRED, UNREACHABLE } from './lib/errors.js'
+import { setHubTime } from './lib/clock.js'
 export { initAuth, auth, config } from './auth.js'
 
 // Bearer header from the current access token (empty in "auth disabled" mode), plus the ID
@@ -47,14 +48,15 @@ async function responseError(res) {
   return err
 }
 
-async function req(method, path, body, signal) {
+async function req(method, path, body, signal, { cache, answered } = {}) {
   const res = await send(`/api${path}`, {
     method,
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-    body: body ? JSON.stringify(body) : undefined, signal
+    body: body ? JSON.stringify(body) : undefined, signal, cache
   })
   if (res.status === 401) handle401()
   if (!res.ok) throw await responseError(res)
+  answered?.(res)
   return res.status === 204 ? null : res.json()
 }
 
@@ -135,8 +137,9 @@ export const api = {
   },
   listSessions: async signal => {
     const [owned, shared] = await Promise.all([
-      req('GET', '/sessions', undefined, signal),
-      req('GET', '/sessions/shared', undefined, signal).catch(error => { if (error.status === 402) return []; throw error })
+      // The answer with the deadlines also says what time it is there.
+      req('GET', '/sessions', undefined, signal, { cache: 'no-store', answered: res => setHubTime(res.headers) }),
+      req('GET', '/sessions/shared', undefined, signal, { cache: 'no-store' }).catch(error => { if (error.status === 402) return []; throw error })
     ])
     return [...owned, ...shared.filter(session => !owned.some(item => item.id === session.id))]
   },
