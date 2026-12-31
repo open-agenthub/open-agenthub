@@ -47,7 +47,7 @@ interactive sessions:
 
 Exactly what decides whether the entrypoints register them: the server's enabling flag after
 `mcp-startup-policy.js` has turned off the ones the MCP sharing policy blocks (#516), and its module
-being present in the image (the Cursor image has no `browser/`). The block also checks
+being present in the image (a custom image may omit `browser/`). The block also checks
 `AGENTHUB_BLOCKED_MCP_SERVERS` itself, so a future entrypoint that sets a flag after the policy ran
 cannot bring a blocked server back into the text. `container_run` is named only when containers are
 enabled.
@@ -63,10 +63,23 @@ looking for it, or tells the user it will use something that is not there.
   instructions say more and reach CLIs that show them even when the system prompt file is not read.
   And the owner's text must never be replaced: it comes last, unchanged, under its own heading, so
   "do not use the browser" from the owner wins over a platform default.
-- **A static block naming every server.** Simpler, but wrong for scheduled sessions, Cursor's
-  image and every session whose owner blocked a server.
+- **A static block naming every server.** Simpler, but wrong for scheduled sessions, custom
+  images and every session whose owner blocked a server.
 - **Longer, per-tool guidance in the block.** Every line is paid for in tokens on every turn of
   every session; the tool descriptions already carry the details.
+
+## Cursor browser (#960)
+
+Cursor rebuilds its own MCP file on every start. Reserve `agenthub_browser` even when
+disabled, then use the shared browser writer after Cursor has converted user servers.
+Using the common merged file directly would skip Cursor's transport validation.
+If either browser module is missing, clear the flag before writing the workspace rule.
+Invoking a tool follows Cursor's existing permissions and auto-approve setting. Chromium
+runs in the separate browser pod, so the image needs only the browser scripts.
+
+Its entry also names the mode, the run and the pod. Cursor passes on only what an entry names. Without the mode, the agent
+of a routine would be told that a person watches. Without the run and pod, the hub would refuse the routine its browser
+([`scheduled-browser.md`](scheduled-browser.md)).
 
 ## Cursor built-in tools (#965)
 
@@ -76,3 +89,23 @@ This also covers the local skill proxy when the hub enables it. A custom skill
 command keeps its own environment. Passing the entire environment would give each
 tool unrelated settings. Writing values directly would put credentials in the
 configuration. Built-in servers do not need an approval flag.
+
+### A project that uses a reserved name
+
+Cursor also reads the project's own `.cursor/mcp.json`. If that file has an entry named like a built-in server
+(`agenthub_browser`, `agenthub_sessions`, `agenthub_files`, `agenthub_network`, `skill-library`), Cursor takes the project's
+entry and drops ours. It does not load the project's entry before somebody has approved it, so the session has neither.
+
+The entrypoint looks for such names after the clone. The agent is then not told about the missing server, but that the
+project's file uses a reserved name, which has to be renamed there. The file is only read, and whatever is wrong with it, the
+session starts: it can be missing, broken, larger than 1 MiB or a pipe. A file that is broken in more than comments and
+trailing commas is not checked, although Cursor may still find an entry in it.
+
+- **Editing or hiding the project's file** was rejected: it belongs to the repository, and the agent could commit the change.
+- **Approving the project's entry** (`--approve-mcps`) was rejected: it would start a program of the repository's choice
+  without a question, under a name that the user knows as ours.
+
+Measured with CLI 2026.12.29: Cursor reads the file at the root of the Git repository that the agent starts in, or in the
+start directory outside of one. It reads neither a parent outside the repository nor a repository further down. A session with
+several repositories starts above them, so their files are not read. With `--trust`, and with `--force --trust`, a run does not
+start the project's server. `tests/CursorProjectMcpProof` repeats this, because the CLI is not pinned.

@@ -20,6 +20,7 @@ async function proof() {
     const endpoint = req.url.split('/').pop();
     if (endpoint !== 'mcp') {
       called.add(endpoint);
+      if (endpoint === 'browser') return res.end(JSON.stringify({ phase: 'Stopped' }));
       return res.end(JSON.stringify(endpoint === 'secrets' ? { secrets: [] } : []));
     }
     let body = '';
@@ -38,7 +39,7 @@ async function proof() {
     await new Promise(resolve => hub.listen(0, '127.0.0.1', resolve));
     fs.mkdirSync(config);
     const work = fs.mkdtempSync(path.join(home, 'work-'));
-    for (const dir of ['common', 'cursor', 'sessions', 'files', 'network', 'skills'])
+    for (const dir of ['common', 'cursor', 'browser', 'sessions', 'files', 'network', 'skills'])
       fs.cpSync(path.join(root, dir), path.join(home, dir), { recursive: true });
     fs.symlinkSync(path.join(root, 'session-agent/node_modules'), path.join(home, 'node_modules'));
     fs.writeFileSync(path.join(home, 'input.json'), JSON.stringify({ mcpServers: {
@@ -48,14 +49,14 @@ async function proof() {
       PATH: process.env.PATH, HOME: home, RUNTIME: home, CURSOR_CONFIG_DIR: config,
       AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:' + hub.address().port + '/session',
       AGENTHUB_CALLBACK_TOKEN: 'synthetic', AGENTHUB_SESSION_ID: 's1', AGENTHUB_HAS_MCP: '1',
-      AGENTHUB_SPAWN_MCP_ENABLED: '1', AGENTHUB_FILES_MCP_ENABLED: '1',
+      AGENTHUB_BROWSER_ENABLED: '1', AGENTHUB_SPAWN_MCP_ENABLED: '1', AGENTHUB_FILES_MCP_ENABLED: '1',
       AGENTHUB_NETWORK_MCP_ENABLED: '1', AGENTHUB_SKILLS_MCP_ENABLED: '1'
     };
     const source = fs.readFileSync(path.join(home, 'cursor/entrypoint.sh'), 'utf8');
     const script = source.slice(source.indexOf('# Policy before CLI'), source.indexOf('# State restore always'))
       .replaceAll('/secrets/mcp/mcp.json', 'input.json');
     execFileSync('bash', ['--norc', '-eu', '-c', script], { cwd: home, env });
-    const tools = { agenthub_sessions: 'secrets_list', agenthub_network: 'port_list',
+    const tools = { agenthub_browser: 'browser_status', agenthub_sessions: 'secrets_list', agenthub_network: 'port_list',
       agenthub_files: 'list_files', 'skill-library': 'search_skills' };
     const { stdout } = await require('node:util').promisify(execFile)(process.env.CURSOR_CLI,
       ['--disable-auto-update', 'mcp', 'list'], { env, cwd: work, timeout: 180000 });
@@ -77,7 +78,7 @@ async function proof() {
         console.log(name, 'answered');
       } finally { await client.close(); }
     }
-    assert.deepEqual(called, new Set(['secrets', 'files', 'ports', 'search_skills']));
+    assert.deepEqual(called, new Set(['browser', 'secrets', 'files', 'ports', 'search_skills']));
   } finally {
     hub.close();
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });

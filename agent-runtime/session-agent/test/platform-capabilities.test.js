@@ -56,7 +56,7 @@ test('the real startup policy output removes a blocked server from the block', (
 });
 
 test('a server whose module the image does not ship is not mentioned', () => {
-  // The Cursor image has no browser/, while the enabling flag is instance-wide.
+  // A custom image can omit browser/, while the enabling flag is instance-wide.
   const image = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-capabilities-'));
   for (const dir of ['sessions', 'files', 'network']) {
     fs.mkdirSync(path.join(image, dir));
