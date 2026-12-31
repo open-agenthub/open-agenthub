@@ -216,6 +216,8 @@ function createCommonServer(options = {}) {
   const hasRepo = env.AGENTHUB_HAS_REPO === '1';
   const callback = env.AGENTHUB_CALLBACK_URL || '';
   const token = env.AGENTHUB_CALLBACK_TOKEN || '';
+  // Every run of a scheduled session has the same token. This tells the hub which run reports.
+  const hubHeaders = { 'X-Agent-Token': token, ...(env.AGENTHUB_RUN_UID ? { 'X-Agent-Run': env.AGENTHUB_RUN_UID } : {}) };
   // Replaced by refreshArtifactUrls before they expire; the environment only holds the first set.
   let statePut = env.AGENTHUB_STATE_PUT_URL || '';
   let scrollPut = env.AGENTHUB_SCROLLBACK_PUT_URL || '';
@@ -624,7 +626,7 @@ function createCommonServer(options = {}) {
   let hubQuestionCalls = Promise.resolve();
   function hubCall(pathName, body) {
     hubQuestionCalls = hubQuestionCalls.then(() => fetchImpl(callback + pathName, { method: 'POST',
-      headers: { 'X-Agent-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { ...hubHeaders, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(5000) })).catch(() => {});
     return hubQuestionCalls;
   }
@@ -1392,15 +1394,21 @@ function createCommonServer(options = {}) {
       .catch(() => { if (required) failure = new Error('native_usage_not_acknowledged'); }).finally(() => done(failure));
   }
 
-  function postStatus(status, done, reason) {
+  // A hub that cannot look the run up answers 503 instead of guessing. Repeated for up to a minute, for a
+  // run only: nothing else is ever answered that way.
+  function postStatus(status, done, reason, attempt = 1) {
     if (!callback) return done && done();
     fetchImpl(callback + '/status', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Agent-Token': token },
+      headers: { 'Content-Type': 'application/json', ...hubHeaders },
       // The stored transcript can still belong to yesterday's scheduled run.
       body: JSON.stringify({ status, reason, ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
         ? { hasTranscript: false } : {}) })
-    }).catch(() => {}).finally(() => done && done());
+    }).catch(() => {}).then(response => {
+      if (response?.status === 503 && env.AGENTHUB_RUN_UID && attempt < 12)
+        setTimeoutImpl(() => postStatus(status, done, reason, attempt + 1), 5000);
+      else done?.();
+    });
   }
 
   function agenthubEvent(subtype, fields) {

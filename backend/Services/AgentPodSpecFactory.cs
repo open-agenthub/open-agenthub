@@ -258,6 +258,14 @@ public static class AgentPodSpecFactory
             new() { Name = "AGENTHUB_TRANSCRIPT_PUT_URL", Value = context.TranscriptPutUrl }
         };
 
+        // Every run has the same token. This tells its reports from the previous run's (RunReports).
+        if (request.Mode == SessionMode.Scheduled)
+            env.Add(new V1EnvVar
+            {
+                Name = "AGENTHUB_RUN_UID",
+                ValueFrom = new V1EnvVarSource { FieldRef = new V1ObjectFieldSelector { FieldPath = "metadata.labels['batch.kubernetes.io/controller-uid']" } }
+            });
+
         // Older hubs cannot coordinate the mod with concurrent inbox and priority takes.
         // Old runtimes ignore this capability and continue to own their local queue.
         if (record.Agent == AgentKind.Claude && request.Mode == SessionMode.Interactive && record.UiMode != SessionUiMode.Chat)

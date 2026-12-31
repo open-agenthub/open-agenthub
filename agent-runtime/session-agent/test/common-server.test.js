@@ -756,6 +756,33 @@ test('common transport backs up scrollback and posts Running and terminal status
   assert.deepEqual(harness.exits, [0]);
 });
 
+test('a scheduled run names itself and repeats a report the hub could not place (#974)', async () => {
+  const answers = [503, 503, 204];
+  const waits = [];
+  const callback = { AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session', AGENTHUB_CALLBACK_TOKEN: 'synthetic' };
+  const options = {
+    fetchResponse: url => ({ ok: true, status: url.endsWith('/status') ? answers.shift() ?? 204 : 204, text: async () => '' }),
+    setTimeout: (run, ms) => { if (ms === 5000) { waits.push(ms); setImmediate(run); } return { unref() {} }; }
+  };
+  const harness = createHarness({ ...callback, AGENTHUB_RUN_UID: 'run-a' }, {}, options);
+  const statuses = of => of.requests.filter(request => request.url.endsWith('/status'));
+  await waitForExport(() => statuses(harness).length === 3);
+  await tick();
+  assert.equal(waits.length, 2);
+  assert.deepEqual(new Set(harness.requests.map(request => request.options.headers['X-Agent-Run'])), new Set(['run-a']));
+
+  // Never forever, and not at all for a session without runs.
+  answers.push(...Array(30).fill(503));
+  const silent = createHarness({ ...callback, AGENTHUB_RUN_UID: 'run-a' }, {}, options);
+  await waitForExport(() => statuses(silent).length === 12);
+  for (let turn = 0; turn < 5; turn += 1) await tick();
+  assert.equal(statuses(silent).length, 12);
+  const other = createHarness(callback, {}, options);
+  for (let turn = 0; turn < 5; turn += 1) await tick();
+  assert.equal(statuses(other).length, 1);
+  assert.equal('X-Agent-Run' in statuses(other)[0].options.headers, false);
+});
+
 test('common transport reports pod resource usage with the persistence heartbeat', () => {
   const harness = createHarness({
     AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session',
