@@ -112,6 +112,25 @@ public sealed class SessionExpiryWorkingPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task McpNoticesBelongToOneLaunch()
+    {
+        await using var scene = await Scene.StartAsync();
+        await scene.AddAsync("s", TimeSpan.FromHours(5));
+        var controller = scene.Controller("token-s");
+        var launch = Guid.NewGuid().ToString("N");
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", launch);
+        controller.Request.Headers["X-Agent-Launch"] = launch;
+        Assert.IsType<UnauthorizedResult>(await scene.Controller("wrong").ReportMcp("s", new([new("bad", "url")]), default));
+        Assert.IsType<BadRequestResult>(await controller.ReportMcp("s", new([new("bad", "unknown")]), default));
+        await controller.ReportMcp("s", new([new("bad", "token")]), default);
+        var stored = (await scene.Db.Sessions.GetByIdAsync("s"))!;
+        Assert.Equal("token", Assert.Single(stored.RuntimeMcpProblems).Reason);
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", Guid.NewGuid().ToString("N"));
+        await controller.ReportMcp("s", new([new("late", "token")]), default);
+        Assert.Empty((await scene.Db.Sessions.GetByIdAsync("s"))!.RuntimeMcpProblems);
+    }
+
+    [PostgreSqlFact]
     public async Task AModelReportIsDisplayOnlyAndBelongsToOneLaunch()
     {
         await using var scene = await Scene.StartAsync();

@@ -334,6 +334,29 @@ public sealed class InternalController : ControllerBase
 
     public record ModelReport(string? Model);
 
+    public record McpReport(RuntimeMcpProblem[] Servers);
+
+    [HttpPost("mcp-report")]
+    [RequestSizeLimit(32768)]
+    public async Task<IActionResult> ReportMcp(string id, [FromBody] McpReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (body.Servers is not { Length: > 0 and <= 50 } || body.Servers.Any(p =>
+            p?.Name is not { Length: > 0 and <= 64 } || p.Name.Any(char.IsControl) ||
+            p.Reason is not ("name" or "shape" or "fields" or "both" or "transport" or "empty" or "variable" or
+                "header" or "token" or "url" or "other" or "approval"))) return BadRequest();
+        if (session.Mode == SessionMode.Scheduled)
+        {
+            if (_runs is null || Run is null) return NoContent();
+            if (await OtherRunAsync(session, ct) is { } other) return other;
+            if (_run.Unrecorded) return NoContent();
+        }
+        var launch = Request.Headers["X-Agent-Launch"].ToString();
+        if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
+        await _store.SetRuntimeMcpProblemsAsync(id, session.CallbackToken, _run.Recorded, launch, body.Servers, ct);
+        return NoContent();
+    }
+
     [HttpPost("reported-model")]
     [RequestSizeLimit(1024)]
     public async Task<IActionResult> ReportModel(string id, [FromBody] ModelReport body, CancellationToken ct)
