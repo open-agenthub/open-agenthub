@@ -1,3 +1,4 @@
+import { PageTools } from './page-tools.mjs';
 import { execFile as execFileCallback } from 'node:child_process';
 import http from 'node:http';
 import { promisify } from 'node:util';
@@ -287,6 +288,7 @@ export class BrowserSupervisor {
     this.restoreBudgetMs = options.restoreBudgetMs ?? RESTORE_BUDGET_MS;
     this.addCookiesSettleMs = options.addCookiesSettleMs ?? ADD_COOKIES_SETTLE_MS;
     this.clipboardBudgetMs = options.clipboardBudgetMs ?? CLIPBOARD_BUDGET_MS;
+    this.pageTools = new PageTools(this.cdpUrl);
     this.healthPort = options.healthPort ?? 6081;
     this.sleep = options.sleep ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
     this.resizeTail = Promise.resolve();
@@ -578,6 +580,19 @@ export class BrowserSupervisor {
   }
 
   async handleRequest(request, response) {
+    if (request.method === 'POST' && request.url === '/page' &&
+        request.headers['content-type']?.split(';')[0] === 'application/json') {
+      if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) {
+        response.writeHead(409).end();
+        return;
+      }
+      try {
+        const result = await this.pageTools.handle(await readJsonRequestBounded(request, 256 * 1024));
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify(result));
+      } catch { response.writeHead(400).end(); }
+      return;
+    }
     if (request.method === 'POST' && request.url === '/dialog' &&
         request.headers['content-type']?.split(';')[0] === 'application/json') {
       await this.handleDialog(request, response);
@@ -757,6 +772,7 @@ export class BrowserSupervisor {
   async shutdown() {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    this.pageTools.close();
     if (this.timer) this.clearInterval(this.timer);
     await Promise.race([this.checkpoint(), new Promise(resolve => { const timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS); timer.unref?.(); })]);
     if (this.healthServer) await new Promise(resolve => this.healthServer.close(resolve));

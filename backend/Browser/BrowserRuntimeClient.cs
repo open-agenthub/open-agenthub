@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Net.Http.Json;
 
 namespace AgentHub.Api.Browser;
@@ -7,6 +8,9 @@ public interface IBrowserRuntimeClient
     /// <summary>The browser refuses a request that names another lease than its own (409). By the time it arrives another
     /// one can have the address.</summary>
     Task<BrowserDialogState?> DialogAsync(string podIp, string leaseId, BrowserDialogRequest request, CancellationToken ct);
+
+    Task<byte[]> PageAsync(string podIp, string leaseId, JsonElement request, CancellationToken ct)
+        => throw new NotSupportedException();
 
     Task ResizeAsync(
         string podIp, BrowserViewport viewport, CancellationToken ct = default);
@@ -63,6 +67,19 @@ public sealed class BrowserRuntimeClient(HttpClient client) : IBrowserRuntimeCli
         response.EnsureSuccessStatusCode();
         return response.StatusCode == System.Net.HttpStatusCode.NoContent ? null :
             await response.Content.ReadFromJsonAsync<BrowserDialogState>(timeout.Token);
+    }
+
+    public async Task<byte[]> PageAsync(string podIp, string leaseId, JsonElement request, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // Navigation alone can wait 30 seconds. Screenshots travel as base64.
+        timeout.CancelAfter(TimeSpan.FromSeconds(50));
+        using var message = new HttpRequestMessage(HttpMethod.Post, Control(podIp, "page")) { Content = JsonContent.Create(request) };
+        message.Headers.Add("X-Browser-Lease", leaseId);
+        using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(32 * 1024 * 1024, timeout.Token);
+        return await response.Content.ReadAsByteArrayAsync(timeout.Token);
     }
 
     private static Uri Control(string podIp, string path) =>

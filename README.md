@@ -355,7 +355,7 @@ docker build -f agent-runtime/codex/Dockerfile -t $REG/agent-runtime-codex:$TAG 
 docker build -f agent-runtime/cursor/Dockerfile -t $REG/agent-runtime-cursor:$TAG ./agent-runtime
 docker build -f agent-runtime/openclaw/Dockerfile -t $REG/agent-runtime-openclaw:$TAG ./agent-runtime
 docker build -f agent-runtime/opencode/Dockerfile -t $REG/agent-runtime-opencode:$TAG ./agent-runtime
-docker build -t $REG/browser:$TAG ./browser-runtime
+docker build -t $REG/browser:$TAG -f browser-runtime/Dockerfile .
 docker push $REG/backend:$TAG && docker push $REG/frontend:$TAG
 docker push $REG/agent-runtime-claude:$TAG && docker push $REG/agent-runtime-codex:$TAG
 docker push $REG/agent-runtime-cursor:$TAG && docker push $REG/agent-runtime-openclaw:$TAG && docker push $REG/agent-runtime-opencode:$TAG

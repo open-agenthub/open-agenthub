@@ -19,6 +19,7 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
 const opt = mkdtempSync(join(tmpdir(), 'session-agent-'));
 symlinkSync(join(sessionAgent, 'node_modules'), join(opt, 'node_modules'));
 cpSync(browserDir, join(opt, 'browser'), { recursive: true });
+cpSync(join(browserDir, '..', 'common'), join(opt, 'common'), { recursive: true });
 
 const fixtures = await startFixtures();
 fixtures.setCdp(cdp);
@@ -45,8 +46,10 @@ const call = async (name, args = {}) => {
   }
 };
 const refFor = async id => {
+  const started = performance.now();
   const result = await client.callTool({ name: 'browser_snapshot', arguments: {} });
   const snapshot = result.isError ? {} : JSON.parse(result.content[0].text);
+  if (process.env.PROOF_COMPARE) console.log('snapshot', performance.now() - started, JSON.stringify(snapshot).replaceAll(fixtures.base, '<fixture>'));
   const labels = { nav: 'navigate slowly', 'close-self': 'close self', replace: 'detach self', busy: 'busy', popup: 'popup',
     swap: 'cross site', frames: 'frames', download: 'download', file: 'upload', alert: 'alert', 'confirm-nav': 'leave dirty' };
   return snapshot.elements?.find(element => element.name === labels[id])?.ref;

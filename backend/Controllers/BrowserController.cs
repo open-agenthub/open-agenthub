@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentHub.Api.Browser;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -58,6 +59,31 @@ public sealed class BrowserController(
     [HttpGet]
     public Task<IActionResult> Status(string id, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
         Ok(caller.Run is null ? await browsers.GetSummaryAsync(id, ct) : await browsers.GetSummaryAsync(lease, ct)), ct);
+
+    [HttpPost("page")]
+    [RequestSizeLimit(256 * 1024)]
+    public Task<IActionResult> PageTool(string id, [FromBody] JsonElement request,
+        [FromServices] IBrowserRuntimeClient runtime, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
+    {
+        if (request.ValueKind != JsonValueKind.Object || !request.TryGetProperty("action", out var action) ||
+            action.ValueKind != JsonValueKind.String ||
+            action.GetString() is not ("open" or "navigate" or "snapshot" or "click" or "type" or "tabs" or "screenshot"))
+            return BadRequest();
+        (string Ip, string Lease)? browser = lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (address, lease.LeaseId) : null;
+        if (caller.Run is null && await browsers.GetConnectionAsync(id, ct) is { } connection)
+            browser = (connection.PodIp, connection.LeaseId);
+        if (browser is not { } target) return Conflict();
+        try
+        {
+            return File(await runtime.PageAsync(target.Ip, target.Lease, request, ct), "application/json");
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound && action.GetString() == "open")
+        {
+            return NotFound();
+        }
+        catch (HttpRequestException) { return StatusCode(502); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return StatusCode(504); }
+    }, ct);
 
     [HttpPost("dialog")]
     [RequestSizeLimit(BrowserDialogApi.MaxRequestBytes)]

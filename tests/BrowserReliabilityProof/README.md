@@ -20,3 +20,14 @@ running browser stands in for a replaced pod: the first browser is stopped (SIGS
 sockets open, as a vanished pod does) or killed mid-click, and the stand-in backend then hands
 `browser_start` the second endpoint. A browser resumed after SIGSTOP stays degraded; start a
 fresh one before the next run.
+
+### Compare page tools with the same browser
+
+Install dependencies in browser-runtime and agent-runtime/session-agent. From the repository root,
+set AGENTHUB_TEST_BROWSER_EXECUTABLE to a Chromium executable on a display. Run
+`node tests/BrowserReliabilityProof/compare.mjs --direct` and then
+`node tests/BrowserReliabilityProof/compare.mjs`. Each starts a fresh browser, its supervisor,
+a local hub stand-in and the real tool process. The first emulates a hub without the page route.
+Compare the snapshot lines after removing the elapsed milliseconds (second column).
+The fixture origin varies by run and is normalized. Check that the clicks and following navigations
+succeed in both runs. These times include local transport, not a cluster round trip.

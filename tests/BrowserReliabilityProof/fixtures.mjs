@@ -32,6 +32,14 @@ export function startFixtures(port = 0) {
   const calls = [];
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, 'http://x');
+    if (process.env.PROOF_PORT && ['/internal/sessions/s1/browser/page', '/internal/sessions/s1/browser/dialog'].includes(url.pathname)) {
+      const result = await fetch('http://127.0.0.1:' + process.env.PROOF_PORT + url.pathname.slice(url.pathname.lastIndexOf('/')), {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Browser-Lease': 'proof' },
+        body: request, duplex: 'half'
+      });
+      response.writeHead(result.status);
+      return response.end(await result.text());
+    }
     if (url.pathname === '/internal/sessions/s1/browser') {
       calls.push(request.method);
       if (request.method === 'DELETE') { response.writeHead(204); return response.end(); }

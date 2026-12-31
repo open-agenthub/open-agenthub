@@ -58,7 +58,7 @@ docker build --file (Join-Path $repoRoot 'agent-runtime/openclaw/Dockerfile') --
 Assert-NativeSuccess 'OpenClaw image build'
 docker build --file (Join-Path $repoRoot 'agent-runtime/opencode/Dockerfile') --tag 'open-agenthub-dev/agent-runtime-opencode:local' (Join-Path $repoRoot 'agent-runtime')
 Assert-NativeSuccess 'OpenCode image build'
-docker build --tag 'open-agenthub-dev/browser:local' (Join-Path $repoRoot 'browser-runtime')
+docker build --tag 'open-agenthub-dev/browser:local' -f (Join-Path $repoRoot 'browser-runtime/Dockerfile') $repoRoot
 Assert-NativeSuccess 'Browser image build'
 
 $passwordBytes = $null

@@ -96,7 +96,7 @@ jobs:
       - name: Test the release check for image findings
         run: python3 tests/ImageFindingsCheck/test_check.py
       - name: Build browser runtime
-        run: docker build --tag open-agenthub-dev/browser:test browser-runtime
+        run: docker build --tag open-agenthub-dev/browser:test -f browser-runtime/Dockerfile .
       - name: Smoke browser runtime
         shell: pwsh
         run: ./browser-runtime/smoke.ps1 -Image open-agenthub-dev/browser:test
