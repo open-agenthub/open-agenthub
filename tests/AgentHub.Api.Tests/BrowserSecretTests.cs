@@ -170,6 +170,18 @@ public sealed class BrowserSecretTests
         Assert.Null(await rig.Service.BrowserSecretAsync(rig.Record, "shop-login"));
     }
 
+    [PostgreSqlFact]
+    public async Task OnPostgres_ARequestKeepsItsWebsite()
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var requests = new PostgresSecretRequestStore(database.Configuration);
+        await requests.InitializeAsync();
+        await requests.CreateAsync(new() { Id = "one", SessionId = "s", Owner = "o", Name = "shop-login", Delivery = "browser", Site = Site[0] });
+        await requests.CreateAsync(new() { Id = "two", SessionId = "s", Owner = "o", Name = "TOKEN", Delivery = "env" });
+        Assert.Equal(Site[0], (await requests.GetAsync("one"))!.Site);
+        Assert.Null((await requests.GetAsync("two"))!.Site);
+    }
+
     // ---- Typing
 
     [Fact]

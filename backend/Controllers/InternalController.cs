@@ -939,7 +939,14 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
 
         var delivery = string.IsNullOrWhiteSpace(body.Delivery) ? SessionSecretDelivery.Env : body.Delivery.Trim().ToLowerInvariant();
-        if (delivery is not (SessionSecretDelivery.Env or SessionSecretDelivery.File)) return BadRequest(new { error = "delivery must be 'env' or 'file'" });
+        if (!SessionSecretDelivery.IsValid(delivery)) return BadRequest(new { error = "delivery must be 'env', 'file' or 'browser'" });
+        string? site = null;
+        if (delivery == SessionSecretDelivery.Browser)
+        {
+            try { site = BrowserSites.Normalize([body.Site]) is [var only] ? only : null; }
+            catch (ArgumentException e) { return BadRequest(new { error = e.Message }); }
+            if (site is null) return BadRequest(new { error = "a browser secret needs the site you want to sign in to" });
+        }
         var name = body.Name?.Trim() ?? "";
         if (SessionSecretStore.NameError(name, delivery) is { } nameError) return BadRequest(new { error = nameError });
         var purpose = CleanPurpose(body.Purpose);
@@ -953,14 +960,17 @@ public sealed class InternalController : ControllerBase
 
         var held = await _svc.SessionSecretIdsAsync(rec.Owner, rec, ct);
         var existing = (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
-            .FirstOrDefault(s => held.Contains(s.Id) && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
+            .FirstOrDefault(s => held.Contains(s.Id) && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)
+                // A variable or file of that name is no answer to a request for the browser, nor the other way round.
+                && (s.Delivery == SessionSecretDelivery.Browser) == (site is not null));
+        // One the session has, but not for this website, is asked for again: its owner may add the site.
+        if (existing is not null && (site is null || existing.Sites?.Contains(site) == true))
             return Ok(new { status = SecretRequest.Provided, name = existing.Name, delivery = existing.Delivery,
                 restartRequired = existing.Delivery == SessionSecretDelivery.Env && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct) });
 
         // Asking again for the same name waits on the request already open instead of posting a
         // second question for it.
-        if (open.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) is { } same)
+        if (open.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase) && r.Site == site) is { } same)
             return Ok(new { id = same.Id, status = same.PublicStatus });
         if (open.Count >= MaxOpenSecretRequests)
             return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "too many open secret requests" });
@@ -968,12 +978,17 @@ public sealed class InternalController : ControllerBase
         var request = new SecretRequest
         {
             Id = Guid.NewGuid().ToString("n")[..12], SessionId = rec.Id, Owner = rec.Owner,
-            Name = name, Delivery = delivery, Purpose = purpose
+            Name = name, Delivery = delivery, Purpose = purpose, Site = site
         };
         await _secretRequests.CreateAsync(request, ct);
         await _store.SetQuestionPendingAsync(id, true, ct);
         var link = _frontendOrigin is null ? "Settings → Secrets" : $"{_frontendOrigin}/settings/secrets?request={request.Id}";
-        var kind = delivery == SessionSecretDelivery.File ? "file" : "environment variable";
+        var kind = delivery switch
+        {
+            SessionSecretDelivery.File => "file",
+            SessionSecretDelivery.Browser => $"to sign in to {site}",
+            _ => "environment variable"
+        };
         await NotifyAllAsync(rec, "question",
             $"The agent asks for a secret: {name} ({kind}){(purpose is null ? "" : $" — {purpose}")}. Add it in the web app: {link}", ct);
         return Ok(new { id = request.Id, status = request.Status });

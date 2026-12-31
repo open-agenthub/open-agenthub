@@ -50,8 +50,9 @@ public sealed record UpsertSessionSecretRequest(string? Name, string? Delivery, 
 /// </summary>
 public sealed record SessionSecretGrant(string SecretId, string Name, string Delivery, bool RestartRequired);
 
-/// <summary>An agent asks for a secret: a name, how it wants it, what it is for. Never a value.</summary>
-public sealed record SecretRequestBody(string? Name, string? Delivery, string? Purpose);
+/// <summary>An agent asks for a secret: a name, how it wants it, what it is for. Never a value.
+/// <see cref="Site"/> is the website it wants to sign in to, for the browser delivery only.</summary>
+public sealed record SecretRequestBody(string? Name, string? Delivery, string? Purpose, string? Site = null);
 
 /// <summary>
 /// The owner answers a request: with a stored secret by <see cref="SecretId"/>, or with

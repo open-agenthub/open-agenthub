@@ -38,6 +38,27 @@ tool. It would stay out of the model's context, but any command the agent runs c
   typed, because the site would otherwise get a wrong password.
 - Afterwards the field must hold exactly the value. If not, the answer is `browser_secret_unconfirmed`.
 
+## Asking for one
+
+`secret_request` with the delivery `browser` needs the website. The hub reduces it to its exact origin, with
+other alphabets as punycode, and shows that to the person in the chat message and the web app.
+
+- The owner stores a new secret or uses a stored one. A stored one that is not allowed on this website is
+  refused until the owner adds the site: adding it silently would widen a secret through one click.
+- A Collaborator can confirm exactly the website asked for, for a value they enter themselves. They can
+  neither choose another one nor change a stored secret.
+- The owner can still answer with a variable or a file.
+
+## What the agent sees
+
+Every text result of the browser tools goes through the hub, which masks the values of this session's
+browser secrets, also as part of an address. This is in one place for all tools, so that a new one
+cannot forget it. If the hub does not answer, the text is not shown. As in the chats, values shorter than eight
+characters are not masked.
+
+A field that got a secret is marked, and screenshots cover it, because many sites have a button that shows the
+password. Rejected: masking on the agent's side, which would need the value there.
+
 ## Storage
 
 Browser secrets have an index of their own (`browser-index`) in the owner's store. A hub from before this
