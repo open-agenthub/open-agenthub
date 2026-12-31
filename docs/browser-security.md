@@ -45,6 +45,12 @@ agent/browser pair:
 - Browser egress is limited to DNS, HTTP, HTTPS, the backend cookie-checkpoint endpoint,
   and explicitly configured extra ports.
 
+A **run of a scheduled session** has no pod of that name. It is accepted when the CronJob lists exactly
+one live Job, that Job has exactly one running agent pod, and the pod has the request's address and
+this session's token. Its policies select the pod by the Job's UID instead of an address, because
+the next run can get the same address. [`scheduled-browser.md`](scheduled-browser.md) has the rules
+and the reasons.
+
 Browser resources carry a random lease-generation label, and lifecycle operations are
 serialized across backend replicas with a PostgreSQL advisory lock. Conflicting or stale
 generations are rejected and cleaned.
@@ -259,6 +265,21 @@ Cookies may represent authenticated web sessions. Production deployments must en
 encryption at rest for the S3 bucket, restrict bucket and backend access, configure
 appropriate retention, and protect backups accordingly.
 
+A browser of a scheduled run neither restores nor saves cookies. It gets no address for the storage,
+and the backend refuses to issue one for its lease.
+
+## Scheduled runs
+
+A run gets a browser only if the owner of the scheduled session has allowed it there; the default is off.
+Nobody watches a run, and a page can try to instruct the agent, so allow it for sites you trust.
+Every run starts signed out. The agent is told not to solve a captcha or guess a code, and to begin
+its last message with "Stopped at a sign-in:" when it cannot go on. That is an instruction, not a
+guarantee, and such a run still counts as finished.
+
+`browser.scheduled.enabled=false` switches it off for the whole instance and stops running ones within
+minutes. `browser.scheduled.maxRunning` limits how many runs have a browser at the same time: every
+one reserves the memory below next to its agent pod, and routines tend to start at the same minute.
+
 ## Helm configuration
 
 The feature is enabled by default but remains resource-free until used:
@@ -278,6 +299,9 @@ browser:
   cookieCheckpointSeconds: 60
   cookieStateMaxBytes: 1048576
   extraEgressPorts: []
+  scheduled:
+    enabled: true
+    maxRunning: 5
 ```
 
 An empty image tag follows the chart/application tag. Set `browser.enabled=false` to remove
@@ -302,6 +326,12 @@ Common failure codes:
   events.
 - `image_pull`: verify the browser repository/tag and `imagePullSecrets`.
 - `unschedulable`: increase cluster capacity or reduce browser requests/limits.
+- `browser_runtime_outdated`: the run does not say which one it is, because its runtime is too old. Update the routine's
+  runtime, or rebuild its own image on a newer one.
+- `browser_limit_reached`: as many scheduled runs as `browser.scheduled.maxRunning` have a browser. The run
+  can try again.
+- `browser_previous_stopping`: the browser of the previous run is still there after 55 seconds. Look at
+  why its pod does not end, for example a node that no longer answers.
 - `cdp_unavailable`: Chromium did not become reachable; inspect browser pod logs and the
   session-scoped CDP policies.
 - `vnc_unavailable`: inspect Xvfb/x11vnc/websockify startup and confirm backend-to-browser

@@ -758,7 +758,7 @@ test('common transport backs up scrollback and posts Running and terminal status
 
 test('a scheduled run names itself and repeats a lost report within one deadline (#974)', async () => {
   const callback = { AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session', AGENTHUB_CALLBACK_TOKEN: 'synthetic' };
-  const run = { ...callback, AGENTHUB_RUN_UID: 'run-a' };
+  const run = { ...callback, AGENTHUB_RUN_UID: 'run-a', AGENTHUB_POD_UID: 'pod-a' };
   // The clock moves by what the test says an answer or a pause takes.
   const start = (environment, answer, takes = 0) => {
     let clock = 1000;
@@ -783,7 +783,8 @@ test('a scheduled run names itself and repeats a lost report within one deadline
   const lossy = start(run, attempt => answers[attempt - 1]());
   await settled();
   assert.equal(lossy.statuses.length, 4);
-  assert.deepEqual(new Set(lossy.harness.requests.map(request => request.options.headers['X-Agent-Run'])), new Set(['run-a']));
+  for (const [header, value] of [['X-Agent-Run', 'run-a'], ['X-Agent-Pod', 'pod-a']])
+    assert.deepEqual(new Set(lossy.harness.requests.map(request => request.options.headers[header])), new Set([value]));
 
   // Slow answers count towards the deadline, and each attempt can be cut off.
   const slow = start(run, () => status(503), 10_000);
@@ -799,11 +800,11 @@ test('a scheduled run names itself and repeats a lost report within one deadline
   const other = start(callback, () => status(503));
   await settled();
   assert.equal(other.statuses.length, 1);
-  assert.equal('X-Agent-Run' in other.statuses[0].headers || 'signal' in other.statuses[0], false);
+  assert.equal('X-Agent-Run' in other.statuses[0].headers || 'X-Agent-Pod' in other.statuses[0].headers || 'signal' in other.statuses[0], false);
 });
 
 test('no "Running" follows once a run reports its end (#974)', async () => {
-  const environment = { AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session', AGENTHUB_CALLBACK_TOKEN: 'synthetic', AGENTHUB_RUN_UID: 'run-a' };
+  const environment = { AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session', AGENTHUB_CALLBACK_TOKEN: 'synthetic', AGENTHUB_RUN_UID: 'run-a', AGENTHUB_POD_UID: 'pod-a' };
   const settled = async () => { for (let turn = 0; turn < 40; turn += 1) await tick(); };
   const answer = status => ({ ok: status < 300, status, text: async () => '' });
   const start = first => {

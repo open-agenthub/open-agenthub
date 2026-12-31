@@ -35,11 +35,11 @@ public sealed class KubernetesScheduledRuns(IKubernetes k8s, string podNamespace
             ? RunPlace.Manual : throw new RunUnsettledException("the run is not listed yet");
     }
 
-    private static List<V1Job> Live(V1CronJob cron, IEnumerable<V1Job> jobs) => jobs.Where(job => job.Metadata.DeletionTimestamp is null
+    internal static List<V1Job> Live(V1CronJob cron, IEnumerable<V1Job> jobs) => jobs.Where(job => job.Metadata.DeletionTimestamp is null
         && job.Metadata.OwnerReferences?.Any(o => o.Kind == "CronJob" && o.Uid == cron.Metadata.Uid) == true
         && job.Status?.Conditions?.Any(c => c.Type is "Complete" or "Failed" && c.Status == "True") != true).ToList();
 
-    private static List<V1Job> Listed(V1CronJob cron, List<V1Job> live) =>
+    internal static List<V1Job> Listed(V1CronJob cron, List<V1Job> live) =>
         live.Where(job => cron.Status?.Active?.Any(a => a.Uid == job.Metadata.Uid) == true).ToList();
 
     private async Task<(V1CronJob Cron, IList<V1Job> Jobs)?> ReadAsync(string sessionId, CancellationToken ct)

@@ -1,5 +1,22 @@
 const MAX_RESPONSE_BYTES = 64 * 1024;
 
+// Why the hub gave no browser, in fixed words. Only these codes reach the agent; whatever else an answer
+// holds does not.
+export const START_ERRORS = Object.freeze({
+  browser_disabled: 'The browser is switched off for this session. Do the task without it or say that it needs one.',
+  browser_run_not_current: 'This is not the current run of this routine, so it gets no browser.',
+  browser_runtime_outdated: 'The runtime of this routine is too old for the browser. Say that its owner has to update it.',
+  browser_limit_reached: 'Too many browsers are running. Try again later.',
+  browser_previous_stopping: 'The previous browser is still stopping. Try again in a minute.',
+  browser_status_unknown: 'The cluster did not answer. Try again.',
+  unschedulable: 'No node has room for the browser. Try again later.',
+  image_pull: 'The browser image could not be loaded.',
+  startup_timeout: 'The browser did not start in time. Try again.',
+  cdp_unavailable: 'The browser failed to start. Try again.',
+  vnc_unavailable: 'The browser failed to start. Try again.',
+  lease_conflict: 'Another browser of this session is in the way. Try again.'
+});
+
 export class BrowserBackendClient {
   constructor(env = process.env, fetchImpl = globalThis.fetch) {
     const callbackUrl = env.AGENTHUB_CALLBACK_URL;
@@ -10,6 +27,9 @@ export class BrowserBackendClient {
     if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('browser_backend_invalid_url');
     this.url = `${parsed.toString().replace(/\/$/, '')}/browser`;
     this.token = token;
+    // Which run and pod of a routine asks. Its address alone can already belong to the next run.
+    this.run = env.AGENTHUB_RUN_UID && env.AGENTHUB_POD_UID
+      ? { 'X-Agent-Run': env.AGENTHUB_RUN_UID, 'X-Agent-Pod': env.AGENTHUB_POD_UID } : {};
     this.fetchImpl = fetchImpl;
   }
 
@@ -22,17 +42,24 @@ export class BrowserBackendClient {
   async #request(method, dialog) {
     const response = await this.fetchImpl(dialog ? this.url + '/dialog' : this.url, {
       method,
-      headers: { 'X-Agent-Token': this.token, Accept: 'application/json',
+      headers: { 'X-Agent-Token': this.token, Accept: 'application/json', ...this.run,
         ...(dialog && { 'Content-Type': 'application/json' }) },
       body: dialog && JSON.stringify(dialog),
       signal: AbortSignal.timeout(dialog ? 8000 : 300_000)
     });
     const bytes = await readBounded(response, MAX_RESPONSE_BYTES);
-    if (!response.ok) throw new Error(`browser_backend_http_${response.status}`);
+    if (!response.ok) throw new Error(startError(bytes) ?? `browser_backend_http_${response.status}`);
     if (response.status === 204 || bytes.length === 0) return null;
     try { return JSON.parse(new TextDecoder().decode(bytes)); }
     catch { throw new Error('browser_backend_invalid_json'); }
   }
+}
+
+function startError(bytes) {
+  try {
+    const { code } = JSON.parse(new TextDecoder().decode(bytes));
+    return Object.hasOwn(START_ERRORS, code) ? code : undefined;
+  } catch { return undefined; }
 }
 
 async function readBounded(response, limit) {

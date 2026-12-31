@@ -29,6 +29,9 @@ public sealed record BrowserPodContext
     public required string LeaseToken { get; init; }
     public required IPAddress AgentPodIp { get; init; }
     public required BrowserOptions Options { get; init; }
+    /// <summary>Set for a run of a scheduled session: its browser stores nothing, ends with the Job and is reachable
+    /// from this run's pod only.</summary>
+    public ScheduledRun? Run { get; init; }
 }
 
 public static class BrowserPodSpecFactory
@@ -37,10 +40,7 @@ public static class BrowserPodSpecFactory
     private const string ComponentLabel = "agenthub.dev/component";
     public const string LeaseLabel = "agenthub.dev/browser-lease";
 
-    /// <summary>Every policy name suffix a lease can create; cleanup must cover all of them,
-    /// or an orphan survives and its stale lease label blocks the next browser start.</summary>
-    public static readonly IReadOnlyList<string> PolicySuffixes =
-        ["cdp-in", "cdp-out", "egress", "vnc-in", "preview-in", "preview-out"];
+    private const string RunLabel = "batch.kubernetes.io/controller-uid";
 
     public static BrowserPodResources Build(
         SessionRecord session, BrowserLease lease, BrowserPodContext context)
@@ -156,6 +156,9 @@ public static class BrowserPodSpecFactory
                 ServiceAccountName = "agenthub-agent",
                 EnableServiceLinks = false,
                 RestartPolicy = "Never",
+                // Counted from the pod's start. The hub stops the browser with the run; this is for when it cannot.
+                ActiveDeadlineSeconds = context.Run?.EndsAt is { } ends
+                    ? Math.Max(1, (long)(ends - DateTime.UtcNow).TotalSeconds) : null,
                 TerminationGracePeriodSeconds = 50,
                 RuntimeClassName = string.IsNullOrWhiteSpace(options.RuntimeClassName)
                     ? null : options.RuntimeClassName,
@@ -177,27 +180,38 @@ public static class BrowserPodSpecFactory
 
         var agentPodIp = context.AgentPodIp.IsIPv4MappedToIPv6
             ? context.AgentPodIp.MapToIPv4() : context.AgentPodIp;
+        var agentAddress = new V1NetworkPolicyPeer(ipBlock: new V1IPBlock
+        {
+            Cidr = $"{agentPodIp}/{(agentPodIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128)}"
+        });
+        var browserPod = Labels(session.Id, "browser");
+        var agentPod = Labels(session.Id, "agent");
+        if (context.Run is { } run)
+        {
+            // A finished pod keeps its address, and the next run's can get the same one. So the run is selected by its
+            // label and no rule names an address; the API server refuses the two together.
+            agentPod[RunLabel] = run.JobUid;
+            browserPod[LeaseLabel] = lease.LeaseId;
+            agentAddress = new V1NetworkPolicyPeer(podSelector: Selector(agentPod));
+        }
         var cdpPort = new V1NetworkPolicyPort(protocol: "TCP", port: 9222);
         var cdpIngress = Policy(
-            $"{name}-cdp-in", context.Namespace, Labels(session.Id, "browser"), ["Ingress"], lease.LeaseId,
+            $"{name}-cdp-in", context.Namespace, browserPod, ["Ingress"], lease.LeaseId,
             ingress:
             [
                 new V1NetworkPolicyIngressRule
                 {
-                    FromProperty = [new V1NetworkPolicyPeer(ipBlock: new V1IPBlock
-                    {
-                        Cidr = $"{agentPodIp}/{(agentPodIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128)}"
-                    })],
+                    FromProperty = [agentAddress],
                     Ports = [cdpPort]
                 }
             ]);
         var cdpEgress = Policy(
-            $"{name}-cdp-out", context.Namespace, Labels(session.Id, "agent"), ["Egress"], lease.LeaseId,
+            $"{name}-cdp-out", context.Namespace, agentPod, ["Egress"], lease.LeaseId,
             egress:
             [
                 new V1NetworkPolicyEgressRule
                 {
-                    To = [new V1NetworkPolicyPeer(podSelector: Selector(Labels(session.Id, "browser")))],
+                    To = [new V1NetworkPolicyPeer(podSelector: Selector(browserPod))],
                     Ports = [cdpPort]
                 }
             ]);
@@ -218,7 +232,7 @@ public static class BrowserPodSpecFactory
             .Select(port => new V1NetworkPolicyPort(protocol: "TCP", port: port))
             .ToList();
         var browserEgress = Policy(
-            $"{name}-egress", context.Namespace, Labels(session.Id, "browser"), ["Egress"], lease.LeaseId,
+            $"{name}-egress", context.Namespace, browserPod, ["Egress"], lease.LeaseId,
             egress:
             [
                 new V1NetworkPolicyEgressRule
@@ -243,7 +257,7 @@ public static class BrowserPodSpecFactory
             ]);
 
         var vncIngress = Policy(
-            $"{name}-vnc-in", context.Namespace, Labels(session.Id, "browser"), ["Ingress"], lease.LeaseId,
+            $"{name}-vnc-in", context.Namespace, browserPod, ["Ingress"], lease.LeaseId,
             ingress:
             [
                 new V1NetworkPolicyIngressRule
@@ -272,25 +286,22 @@ public static class BrowserPodSpecFactory
         if (previewPorts.Count > 0)
         {
             previewIngress = Policy(
-                $"{name}-preview-in", context.Namespace, Labels(session.Id, "agent"), ["Ingress"], lease.LeaseId,
+                $"{name}-preview-in", context.Namespace, agentPod, ["Ingress"], lease.LeaseId,
                 ingress:
                 [
                     new V1NetworkPolicyIngressRule
                     {
-                        FromProperty = [new V1NetworkPolicyPeer(podSelector: Selector(Labels(session.Id, "browser")))],
+                        FromProperty = [new V1NetworkPolicyPeer(podSelector: Selector(browserPod))],
                         Ports = previewPorts
                     }
                 ]);
             previewEgress = Policy(
-                $"{name}-preview-out", context.Namespace, Labels(session.Id, "browser"), ["Egress"], lease.LeaseId,
+                $"{name}-preview-out", context.Namespace, browserPod, ["Egress"], lease.LeaseId,
                 egress:
                 [
                     new V1NetworkPolicyEgressRule
                     {
-                        To = [new V1NetworkPolicyPeer(ipBlock: new V1IPBlock
-                        {
-                            Cidr = $"{agentPodIp}/{(agentPodIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128)}"
-                        })],
+                        To = [agentAddress],
                         Ports = previewPorts
                     }
                 ]);

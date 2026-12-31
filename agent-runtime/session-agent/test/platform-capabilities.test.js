@@ -67,6 +67,19 @@ test('a server whose module the image does not ship is not mentioned', () => {
   assert.match(block, /agenthub_files/);
 });
 
+test('a scheduled run is told that nobody helps and how to report a sign-in', () => {
+  const { instructions } = require('../../common/browser-texts');
+  for (const mode of ['Scheduled', 'scheduled'])
+    for (const told of [capabilityBlock(allOn({ AGENTHUB_MODE: mode }), runtimeDir), instructions({ AGENTHUB_MODE: mode })]) {
+      assert.match(told, /begin your last message with "Stopped at a sign-in:"/);
+      assert.match(told, /starts signed out in every run, and nobody can help/);
+      assert.doesNotMatch(told, /user watches|shown live|they can type/);
+    }
+  for (const mode of ['Interactive', 'Autonomous', undefined])
+    for (const told of [capabilityBlock(allOn({ AGENTHUB_MODE: mode }), runtimeDir), instructions({ AGENTHUB_MODE: mode })])
+      assert.doesNotMatch(told, /Stopped at a sign-in|nobody can help/);
+});
+
 test('container_run is only mentioned when containers are enabled', () => {
   assert.doesNotMatch(capabilityBlock(allOn(), runtimeDir), /container_run/);
   assert.match(capabilityBlock(allOn({ AGENTHUB_CONTAINERS_ENABLED: '1' }), runtimeDir), /container_run/);
@@ -115,6 +128,7 @@ test('each in-pod MCP server tells the client when to use it', async t => {
   const runtime = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-mcp-instructions-'));
   t.after(() => fs.rmSync(runtime, { recursive: true, force: true }));
   fs.symlinkSync(path.resolve(__dirname, '../node_modules'), path.join(runtime, 'node_modules'), 'dir');
+  fs.cpSync(path.join(runtimeDir, 'common'), path.join(runtime, 'common'), { recursive: true });
   for (const [dir, pattern] of Object.entries(expected)) {
     fs.cpSync(path.join(runtimeDir, dir), path.join(runtime, dir), { recursive: true });
     const transport = new StdioClientTransport({

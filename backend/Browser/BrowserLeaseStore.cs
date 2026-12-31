@@ -7,6 +7,9 @@ public interface IBrowserLeaseStore
 {
     Task InitializeAsync(CancellationToken ct = default);
     Task<bool> TryCreateAsync(BrowserLease lease, CancellationToken ct = default);
+    /// <summary>The same for a run, unless <paramref name="limit"/> runs of the instance have a browser already
+    /// (<see cref="BrowserStartException.LimitReached"/>).</summary>
+    Task<bool> TryCreateForRunAsync(BrowserLease lease, int limit, CancellationToken ct = default);
     Task<BrowserLease?> GetBySessionAsync(string sessionId, CancellationToken ct = default);
     Task<BrowserLease?> GetByLeaseAsync(string leaseId, CancellationToken ct = default);
     Task<IReadOnlyDictionary<string, BrowserLease>> ListBySessionsAsync(
@@ -26,7 +29,7 @@ public sealed class PostgresBrowserLeaseStore(IConfiguration configuration) : IB
     {
         const string sql = """
             CREATE TABLE IF NOT EXISTS browser_leases (
-                session_id   TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                session_id   TEXT PRIMARY KEY,
                 lease_id     TEXT NOT NULL UNIQUE,
                 token_hash   BYTEA NOT NULL,
                 phase        TEXT NOT NULL,
@@ -36,22 +39,53 @@ public sealed class PostgresBrowserLeaseStore(IConfiguration configuration) : IB
                 updated_at   TIMESTAMPTZ NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_browser_leases_lease_id ON browser_leases(lease_id);
+            ALTER TABLE browser_leases ADD COLUMN IF NOT EXISTS run_uid TEXT;
+            ALTER TABLE browser_leases ADD COLUMN IF NOT EXISTS agent_pod_uid TEXT;
+            -- Deleting a session took the lease with it while its pod could still be running, so the limit counted
+            -- one browser too few. The reconciler removes such a lease once the pod is gone.
+            ALTER TABLE browser_leases DROP CONSTRAINT IF EXISTS browser_leases_session_id_fkey;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresBrowserLeaseStore), sql, ct);
     }
 
     public async Task<bool> TryCreateAsync(BrowserLease lease, CancellationToken ct = default)
     {
-        const string sql = """
-            INSERT INTO browser_leases
-                (session_id, lease_id, token_hash, phase, pod_ip, failure_code, created_at, updated_at)
-            VALUES (@session, @lease, @hash, @phase, @pod, @failure, @created, @updated)
-            ON CONFLICT (session_id) DO NOTHING;
-            """;
-        await using var command = _db.CreateCommand(sql);
+        await using var command = _db.CreateCommand(Insert);
         Bind(command, lease);
         return await command.ExecuteNonQueryAsync(ct) == 1;
     }
+
+    public async Task<bool> TryCreateForRunAsync(BrowserLease lease, int limit, CancellationToken ct = default)
+    {
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        // One lock for the instance, held for the count and the insert only. The lock of a browser start is one per
+        // session, and under that alone all starts at the same moment found room. Seed 1 keeps it apart from those.
+        await using (var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('browser-scheduled-limit', 1))", connection, transaction))
+            await gate.ExecuteNonQueryAsync(ct);
+        // Failed is only stored once the pod is confirmed gone, so every other lease may still use memory.
+        await using (var count = new NpgsqlCommand(
+            "SELECT count(*) FROM browser_leases WHERE run_uid IS NOT NULL AND phase <> 'Failed' AND session_id <> @session", connection, transaction))
+        {
+            count.Parameters.AddWithValue("session", lease.SessionId);
+            if ((long)(await count.ExecuteScalarAsync(ct))! >= limit)
+                throw new BrowserStartException(BrowserStartException.LimitReached, "Too many browsers are running. Try again later.");
+        }
+        await using var command = new NpgsqlCommand(Insert, connection, transaction);
+        Bind(command, lease);
+        var created = await command.ExecuteNonQueryAsync(ct) == 1;
+        await transaction.CommitAsync(ct);
+        return created;
+    }
+
+    // Only for a session that exists: nothing else would refuse a start that arrives after the delete.
+    private const string Insert = """
+        INSERT INTO browser_leases
+            (session_id, lease_id, token_hash, phase, pod_ip, failure_code, created_at, updated_at, run_uid, agent_pod_uid)
+        SELECT id, @lease, @hash, @phase, @pod, @failure, @created, @updated, @run, @agentPod
+          FROM sessions WHERE id = @session FOR KEY SHARE
+        ON CONFLICT (session_id) DO NOTHING;
+        """;
 
     public Task<BrowserLease?> GetBySessionAsync(string sessionId, CancellationToken ct = default) =>
         QuerySingleAsync("session_id", sessionId, ct);
@@ -102,7 +136,7 @@ public sealed class PostgresBrowserLeaseStore(IConfiguration configuration) : IB
     }
 
     private const string SelectBase =
-        "SELECT session_id, lease_id, token_hash, phase, pod_ip, failure_code, created_at, updated_at FROM browser_leases";
+        "SELECT session_id, lease_id, token_hash, phase, pod_ip, failure_code, created_at, updated_at, run_uid, agent_pod_uid FROM browser_leases";
 
     private async Task<BrowserLease?> QuerySingleAsync(
         string column, string value, CancellationToken ct)
@@ -139,6 +173,8 @@ public sealed class PostgresBrowserLeaseStore(IConfiguration configuration) : IB
         command.Parameters.AddWithValue("failure", (object?)lease.FailureCode ?? DBNull.Value);
         command.Parameters.AddWithValue("created", lease.CreatedAt);
         command.Parameters.AddWithValue("updated", lease.UpdatedAt);
+        command.Parameters.AddWithValue("run", (object?)lease.RunUid ?? DBNull.Value);
+        command.Parameters.AddWithValue("agentPod", (object?)lease.AgentPodUid ?? DBNull.Value);
     }
 
     private static BrowserLease Map(NpgsqlDataReader reader) => new(
@@ -149,5 +185,7 @@ public sealed class PostgresBrowserLeaseStore(IConfiguration configuration) : IB
         reader.IsDBNull(4) ? null : reader.GetString(4),
         reader.IsDBNull(5) ? null : reader.GetString(5),
         reader.GetDateTime(6),
-        reader.GetDateTime(7));
+        reader.GetDateTime(7),
+        reader.IsDBNull(8) ? null : reader.GetString(8),
+        reader.IsDBNull(9) ? null : reader.GetString(9));
 }

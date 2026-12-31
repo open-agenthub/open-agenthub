@@ -8,7 +8,7 @@ namespace AgentHub.Api.Tests;
 /// <summary>A routine made by an older version gets, with its new runtime image, the variables this image reads (#974).</summary>
 public class ScheduledTemplateUpdateTests
 {
-    private const string Run = "AGENTHUB_RUN_UID";
+    private const string Run = "AGENTHUB_RUN_UID", Pod = "AGENTHUB_POD_UID";
 
     [Fact]
     public async Task TheRuntimeUpdate_AddsWhatTheTemplateLacks_Once()
@@ -20,7 +20,7 @@ public class ScheduledTemplateUpdateTests
         await rig.Service.UpdateRuntimeImageAsync("owner", "sid");
 
         var agent = await AgentAsync(rig);
-        Assert.Equal([.. before, Run], rig.TemplateEnvNames);
+        Assert.Equal([.. before, Run, Pod], rig.TemplateEnvNames);
         Assert.Equal("metadata.labels['batch.kubernetes.io/controller-uid']", agent.Env.Single(e => e.Name == Run).ValueFrom.FieldRef.FieldPath);
         var image = agent.Image;
 
@@ -31,10 +31,32 @@ public class ScheduledTemplateUpdateTests
 
         // The image is the current one and only the variable is missing.
         await PatchAsync(rig, new { op = "remove", path = "/spec/jobTemplate/spec/template/spec/containers/0/env" },
-            new { op = "add", path = "/spec/jobTemplate/spec/template/spec/containers/0/env", value = agent.Env.Where(e => e.Name != Run) });
+            new { op = "add", path = "/spec/jobTemplate/spec/template/spec/containers/0/env", value = agent.Env.Where(e => e.Name is not (Run or Pod)) });
         await rig.Service.UpdateRuntimeImageAsync("owner", "sid");
-        Assert.Equal([.. before, Run], rig.TemplateEnvNames);
+        Assert.Equal([.. before, Run, Pod], rig.TemplateEnvNames);
         Assert.Equal(image, (await AgentAsync(rig)).Image);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("example.com/own:1")]
+    public async Task SwitchingTheBrowserOn_UpdatesTheRuntimeToo_ButNotAnImageOfItsOwn(string? own)
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        await rig.Service.UpdateRuntimeImageAsync("owner", "sid");
+        var current = (await AgentAsync(rig)).Image;
+        rig.Record.Image = own;
+        var old = own ?? "example.com/claude:old";
+        await PatchAsync(rig, new { op = "replace", path = "/spec/jobTemplate/spec/template/spec/containers/0/image", value = old });
+
+        // Switching it off is no reason to change the runtime.
+        rig.Record.ScheduledBrowser = true;
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { ScheduledBrowser = false });
+        Assert.Equal(old, (await AgentAsync(rig)).Image);
+
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { ScheduledBrowser = true });
+        Assert.Equal(own ?? current, (await AgentAsync(rig)).Image);
+        Assert.Equal("1", rig.TemplateEnvValue("AGENTHUB_BROWSER_ENABLED"));
     }
 
     [Fact]
@@ -54,8 +76,9 @@ public class ScheduledTemplateUpdateTests
     {
         V1PodSpec Spec(string name, params V1EnvVar[] env) => new() { Containers = [new() { Name = "sidecar" }, new() { Name = name, Env = env }] };
 
-        Assert.Single(ScheduledTemplateUpdate.Operations(Spec("agent", new V1EnvVar { Name = "A", Value = "a" })));
-        Assert.Empty(ScheduledTemplateUpdate.Operations(Spec("agent", new V1EnvVar { Name = Run, Value = "own" })));
+        Assert.Equal(2, ScheduledTemplateUpdate.Operations(Spec("agent", new V1EnvVar { Name = "A", Value = "a" })).Count);
+        Assert.Single(ScheduledTemplateUpdate.Operations(Spec("agent", new V1EnvVar { Name = Run, Value = "own" })));
+        Assert.Empty(ScheduledTemplateUpdate.Operations(Spec("agent", new V1EnvVar { Name = Run, Value = "own" }, new V1EnvVar { Name = Pod, Value = "own" })));
         Assert.Empty(ScheduledTemplateUpdate.Operations(Spec("agent")));
         Assert.Empty(ScheduledTemplateUpdate.Operations(Spec("other", new V1EnvVar { Name = "A", Value = "a" })));
     }

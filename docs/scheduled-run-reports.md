@@ -47,7 +47,10 @@ A routine's CronJob keeps the pod template of the version that made it. Only its
 were changed later, so an older routine would never have named its run. The runtime update
 (*Update now*, or `agent.autoUpdateRuntimeImages`) therefore adds the variables the template lacks, in the same
 optimistic patch as the image, and also when the image is already the wanted one. What the template has
-is not touched, and a run in progress keeps its own copy. `ScheduledTemplateUpdate` holds the list for
+is not touched, and a run in progress keeps its own copy. *Update now* is offered only for an outdated image.
+The rare routine that has the wanted image but lacks a variable gets it from the automatic update, for the instance
+or for that routine (*Edit*, *Automatic runtime image updates*), or from `POST /api/sessions/{id}/update-runtime`.
+`ScheduledTemplateUpdate` holds the list for
 new and old templates, so that a variable added there reaches both.
 
 It goes with the image because the image reads it: before the update the routine has the old
@@ -58,7 +61,7 @@ Proven on a real API server with routines made by the 1.40.0 code (`tests/Schedu
 ## Limits
 
 - A routine whose runtime is not updated behaves as before. So does one with an image of its own: the hub
-  does not change its template. Recreating it adds the variable.
+  does not change its template. Recreating it adds the variable, and so does switching its browser.
 
 - Two runs that name none are not told apart, as before.
 - A late report of an older image can still replace the status of a newer run, if it is held until that

@@ -1,4 +1,5 @@
 using System.Net;
+using AgentHub.Api.Services;
 using k8s;
 using k8s.Models;
 
@@ -49,6 +50,49 @@ public sealed class KubernetesAgentPodIdentityResolver : IAgentPodIdentityResolv
             labelSelector: $"agenthub.dev/session={sessionId},agenthub.dev/component=agent",
             fieldSelector: "status.phase=Running", cancellationToken: ct);
         return pods.Items.Any(p => MatchesScheduledAgent(p, active, sessionId, address, callbackToken));
+    }
+
+    public async Task<ScheduledRun?> FindRunAsync(string sessionId, IPAddress address, string callbackToken, CancellationToken ct = default) =>
+        await RunsAsync(sessionId, "status.phase=Running", ct) is var (cron, jobs, pods)
+            ? Find(cron, jobs, pods, sessionId, address, callbackToken) : null;
+
+    public async Task<bool> IsRunLiveAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
+        await RunsAsync(sessionId, null, ct) is var (cron, jobs, pods) && IsLive(cron, jobs, pods, run);
+
+    /// <summary>Jobs and pods are counted before the address is looked at. With two live Jobs each request would
+    /// match its own, and the two would take the browser from each other.</summary>
+    public static ScheduledRun? Find(V1CronJob cron, IEnumerable<V1Job> jobs, IEnumerable<V1Pod> pods,
+        string sessionId, IPAddress address, string callbackToken)
+    {
+        if (cron.Metadata.DeletionTimestamp is not null) return null;
+        if (KubernetesScheduledRuns.Listed(cron, KubernetesScheduledRuns.Live(cron, jobs)) is not [var job]) return null;
+        if (pods.Where(pod => Going(pod) && In(pod, job.Metadata.Uid)).ToList() is not [var agent]) return null;
+        if (!MatchesScheduledAgent(agent, cron.Status!.Active, sessionId, address, callbackToken)) return null;
+        var ends = job.Status?.StartTime is { } started && job.Spec?.ActiveDeadlineSeconds is { } seconds
+            ? started.ToUniversalTime().AddSeconds(seconds) : (DateTime?)null;
+        return new(job.Metadata.Uid, agent.Metadata.Uid, ends);
+    }
+
+    public static bool IsLive(V1CronJob cron, IEnumerable<V1Job> jobs, IEnumerable<V1Pod> pods, ScheduledRun run) =>
+        KubernetesScheduledRuns.Live(cron, jobs).Any(job => job.Metadata.Uid == run.JobUid) &&
+        pods.Any(pod => pod.Metadata.Uid == run.PodUid && Going(pod) && In(pod, run.JobUid));
+
+    private static bool Going(V1Pod pod) =>
+        pod.Metadata.DeletionTimestamp is null && pod.Status?.Phase is not ("Succeeded" or "Failed");
+
+    private static bool In(V1Pod pod, string jobUid) =>
+        pod.Metadata.OwnerReferences?.Any(o => o is { Controller: true, Kind: "Job" } && o.Uid == jobUid) == true;
+
+    private async Task<(V1CronJob Cron, IList<V1Job> Jobs, IList<V1Pod> Pods)?> RunsAsync(string sessionId, string? phase, CancellationToken ct)
+    {
+        V1CronJob cron;
+        try { cron = await _kubernetes.BatchV1.ReadNamespacedCronJobAsync($"session-{sessionId}", _namespace, cancellationToken: ct); }
+        catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == HttpStatusCode.NotFound) { return null; }
+        var jobs = await _kubernetes.BatchV1.ListNamespacedJobAsync(_namespace,
+            labelSelector: $"agenthub.dev/session={sessionId}", cancellationToken: ct);
+        var pods = await _kubernetes.CoreV1.ListNamespacedPodAsync(_namespace,
+            labelSelector: $"agenthub.dev/session={sessionId},agenthub.dev/component=agent", fieldSelector: phase, cancellationToken: ct);
+        return (cron, jobs.Items, pods.Items);
     }
 
     public static bool MatchesScheduledAgent(V1Pod pod, IEnumerable<V1ObjectReference> active,

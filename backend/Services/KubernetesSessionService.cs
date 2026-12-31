@@ -1381,6 +1381,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         if (req.Mode is SessionMode.Autonomous or SessionMode.Scheduled && string.IsNullOrWhiteSpace(req.Prompt))
             throw new ArgumentException("A prompt is required for Autonomous/Scheduled sessions.");
+        if (req.ScheduledBrowser) SessionUpdateValidator.ValidateBrowser(req.Mode, req.Agent);
         var schedule = SessionSchedule.Normalize(req.Mode, req.Schedule);
         var timeZone = SessionSchedule.ValidateZone(req.Mode, req.TimeZone);
         if (allowMigratedClaudeAuto)
@@ -1455,6 +1456,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             AutoUpdateRuntimeImages = req.AutoUpdateRuntimeImages,
             Image = image, CommitTrailer = req.CommitTrailer, RunAsRoot = req.RunAsRoot,
             AutoApprove = req.AutoApprove ?? (_defaults is null || (await _defaults.ReadAsync(ct)).AutoApprove),
+            ScheduledBrowser = req.ScheduledBrowser,
             Cpu = req.Cpu, Memory = req.Memory, CpuLimit = cpuLimit, MemoryLimit = memoryLimit,
             AgentSessionId = Guid.NewGuid().ToString(),
             CallbackToken = RandomToken(),
@@ -1855,18 +1857,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (record.Mode == SessionMode.Scheduled)
         {
             var cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{id}", _opts.Namespace, cancellationToken: ct);
-            var containers = cron.Spec.JobTemplate.Spec.Template.Spec.Containers;
-            var index = containers.ToList().FindIndex(c => c.Name == "agent");
-            if (index < 0) throw new InvalidOperationException("Agent container is missing.");
-            var operations = ScheduledTemplateUpdate.Operations(cron.Spec.JobTemplate.Spec.Template.Spec).ToList();
-            if (containers[index].Image != desired)
-            {
-                operations.Add(new { op = "replace", path = $"/spec/jobTemplate/spec/template/spec/containers/{index}/image", value = desired });
-                var init = cron.Spec.JobTemplate.Spec.Template.Spec.InitContainers;
-                for (var i = 0; i < (init?.Count ?? 0); i++)
-                    if (init![i].Image == containers[index].Image)
-                        operations.Add(new { op = "replace", path = $"/spec/jobTemplate/spec/template/spec/initContainers/{i}/image", value = desired });
-            }
+            var spec = cron.Spec.JobTemplate.Spec.Template.Spec;
+            if (spec.Containers.All(c => c.Name != "agent")) throw new InvalidOperationException("Agent container is missing.");
+            List<object> operations = [.. ScheduledTemplateUpdate.Operations(spec), .. ScheduledTemplateUpdate.ImageOperations(spec, desired)];
             if (operations.Count > 0)
             {
                 // An optimistic patch changes future jobs without replacing active jobs or losing history.
@@ -2552,6 +2545,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             try
             {
                 await EndActiveRunsAsync(id, name, stopActiveRun, ct);
+                if (stopActiveRun) await _browsers.StopAsync(id, ct);
                 rec.ProjectId = projectId;
                 // Only the owner moves a routine, never its agent, so what its parent had no longer matters.
                 rec.McpCeilingJson = null;
@@ -2703,30 +2697,35 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     /// <summary>
-    /// Writes a scheduled session's new task into its CronJob template (#724). The variable's
+    /// Writes a scheduled session's new task (#724) or browser setting into its CronJob template. A variable's
     /// position is read from the template and pinned by its resourceVersion, so a secret sync that
     /// rewrote the variable block in between cannot make this replace another variable; the patch
     /// is then read and tried again, like <see cref="RefreshScheduledSecretEnvAsync"/>.
     /// </summary>
-    private async Task PatchScheduledPromptAsync(string id, string prompt, CancellationToken ct)
+    private async Task PatchScheduledTemplateAsync(SessionRecord record, string? prompt, bool? browser, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
             V1CronJob cron;
-            try { cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{id}", _opts.Namespace, cancellationToken: ct); }
+            try { cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{record.Id}", _opts.Namespace, cancellationToken: ct); }
             catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound)
-            { throw new InvalidOperationException("The schedule of this session is missing. Recreate the session to change its task."); }
+            { throw new InvalidOperationException("The schedule of this session is missing. Recreate the session to change it."); }
             var operations = new List<object> {
-                new { op = "test", path = "/metadata/resourceVersion", value = cron.Metadata.ResourceVersion },
-                // "add" rather than "replace": an empty value can be left out of the stored object,
-                // and "replace" fails on a member that is not there.
-                new { op = "add", path = ScheduledTemplatePrompt.ValuePath(cron.Spec.JobTemplate.Spec.Template.Spec), value = prompt }
+                new { op = "test", path = "/metadata/resourceVersion", value = cron.Metadata.ResourceVersion }
             };
+            var spec = cron.Spec.JobTemplate.Spec.Template.Spec;
+            // "add" rather than "replace": an empty value can be left out of the stored object,
+            // and "replace" fails on a member that is not there.
+            if (prompt is not null) operations.Add(new { op = "add", path = ScheduledTemplatePrompt.ValuePath(spec), value = prompt });
+            if (browser is { } on) operations.AddRange(ScheduledTemplateBrowser.Operations(spec, on));
+            // An older runtime does not name its run, so the hub would refuse it the browser (BrowserRequestAuthorizer).
+            if (browser == true && string.IsNullOrWhiteSpace(record.Image))
+                operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages)));
             try
             {
                 await _k8s.BatchV1.PatchNamespacedCronJobAsync(new V1Patch(KubernetesJson.Serialize(operations), V1Patch.PatchType.JsonPatch),
                     cron.Metadata.Name, _opts.Namespace, cancellationToken: ct);
-                _log.LogInformation("Updated the task of schedule {Name}", cron.Metadata.Name);
+                _log.LogInformation("Updated the task or browser setting of schedule {Name}", cron.Metadata.Name);
                 return;
             }
             catch (k8s.Autorest.HttpOperationException e) when ((int)e.Response.StatusCode is 409 or 422 && attempt < 3)
@@ -2737,7 +2736,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             // a fault of the hub.
             catch (k8s.Autorest.HttpOperationException e) when ((int)e.Response.StatusCode is >= 400 and < 500)
             {
-                throw new InvalidOperationException("The cluster refused to update this schedule's task. Nothing was changed; try again.", e);
+                throw new InvalidOperationException("The cluster refused to update this schedule. Nothing was changed; try again.", e);
             }
         }
     }
@@ -2945,10 +2944,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
         // Before the schedule: a template the task cannot be written into refuses the whole edit
         // while nothing has changed yet.
-        if (req.Prompt is not null && req.Prompt != rec.Prompt)
+        var newTask = req.Prompt is not null && req.Prompt != rec.Prompt ? req.Prompt : null;
+        var newBrowser = req.ScheduledBrowser is { } wanted && wanted != rec.ScheduledBrowser ? req.ScheduledBrowser : null;
+        if (newTask is not null || newBrowser is not null)
         {
-            await PatchScheduledPromptAsync(id, req.Prompt, ct);
-            rec.Prompt = req.Prompt;
+            await PatchScheduledTemplateAsync(rec, newTask, newBrowser, ct);
+            rec.Prompt = newTask ?? rec.Prompt;
+            rec.ScheduledBrowser = newBrowser ?? rec.ScheduledBrowser;
         }
 
         if (req.Schedule is not null || req.TimeZone is not null)
@@ -3770,14 +3772,15 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await _fileCleanup.DeleteSessionAsync(id, liveSession, ct);
         }
         await EnsureLockKeptAsync(id, ct);
-        await _browsers.StopAsync(id, ct);
-        await EnsureLockKeptAsync(id, ct);
-        await _browsers.DeleteStateAsync(rec, ct);
-        await EnsureLockKeptAsync(id, ct);
         // Dynamic port-request NetworkPolicies (and their grant rows) die with the session.
         if (_networkCleanup is not null) await _networkCleanup.CleanupSessionAsync(id, ct);
         if (_containerCleanup is not null) await _containerCleanup.CleanupSessionAsync(id, ct);
         await ProducerCleanup(id).DeleteAsync(id, ct);
+        // After the agent, which could otherwise start another browser in between.
+        await EnsureLockKeptAsync(id, ct);
+        await _browsers.StopAsync(id, ct);
+        await EnsureLockKeptAsync(id, ct);
+        await _browsers.DeleteStateAsync(rec, ct);
         // A retained row must show that its producers are stopped, including when storage
         // fails or the request is cancelled after this point. This does not touch idle time.
         await EnsureLockKeptAsync(id, ct);
@@ -4101,7 +4104,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         CanResume = SessionStatus.CanResume(r.Mode, phase),
         CanConvertToInteractive = SessionStatus.CanConvertToInteractive(r.Mode, phase),
         ConvertedFrom = r.ConvertedFrom,
-        Image = r.Image, CommitTrailer = r.CommitTrailer, RunAsRoot = r.RunAsRoot, AutoApprove = r.AutoApprove, Cpu = r.Cpu, Memory = r.Memory,
+        Image = r.Image, CommitTrailer = r.CommitTrailer, RunAsRoot = r.RunAsRoot, AutoApprove = r.AutoApprove, ScheduledBrowser = r.ScheduledBrowser, Cpu = r.Cpu, Memory = r.Memory,
         CpuLimit = r.CpuLimit, MemoryLimit = r.MemoryLimit,
         Resources = EffectiveResources(r.Cpu, r.CpuLimit, r.Memory, r.MemoryLimit),
         Browser = browser ?? BrowserSummary.Stopped,

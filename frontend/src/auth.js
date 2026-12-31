@@ -28,6 +28,7 @@ export const config = reactive({
   dictationMode: 'off',
   mcpEnabled: false, mcpUrl: '', mcpAuthMode: '',
   gitEnabled: false, slackEnabled: false, telegramEnabled: false, signalEnabled: false, browserEnabled: false,
+  scheduledBrowserEnabled: false,
   sendIdToken: false,
   version: import.meta.env.VITE_APP_VERSION || DEV_VERSION,
   repoUrl: REPO_URL
@@ -46,6 +47,7 @@ export async function initAuth() {
   config.telegramEnabled = !!cfg.telegramEnabled
   config.signalEnabled = !!cfg.signalEnabled
   config.browserEnabled = !!cfg.browserEnabled
+  config.scheduledBrowserEnabled = !!cfg.scheduledBrowserEnabled
   config.sendIdToken = !!cfg.sendIdToken
   if (cfg.version) config.version = String(cfg.version)
   if (cfg.repoUrl) config.repoUrl = String(cfg.repoUrl)

@@ -4,7 +4,9 @@ namespace AgentHub.Api.Browser;
 
 public interface IBrowserRuntimeClient
 {
-    Task<BrowserDialogState?> DialogAsync(string podIp, BrowserDialogRequest request, CancellationToken ct);
+    /// <summary>The browser refuses a request that names another lease than its own (409). By the time it arrives another
+    /// one can have the address.</summary>
+    Task<BrowserDialogState?> DialogAsync(string podIp, string leaseId, BrowserDialogRequest request, CancellationToken ct);
 
     Task ResizeAsync(
         string podIp, BrowserViewport viewport, CancellationToken ct = default);
@@ -51,11 +53,13 @@ public sealed class BrowserRuntimeClient(HttpClient client) : IBrowserRuntimeCli
         return copied?.Text ?? "";
     }
 
-    public async Task<BrowserDialogState?> DialogAsync(string podIp, BrowserDialogRequest request, CancellationToken ct)
+    public async Task<BrowserDialogState?> DialogAsync(string podIp, string leaseId, BrowserDialogRequest request, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(RequestTimeout);
-        using var response = await client.PostAsJsonAsync(Control(podIp, "dialog"), request, timeout.Token);
+        using var message = new HttpRequestMessage(HttpMethod.Post, Control(podIp, "dialog")) { Content = JsonContent.Create(request) };
+        message.Headers.Add("X-Browser-Lease", leaseId);
+        using var response = await client.SendAsync(message, timeout.Token);
         response.EnsureSuccessStatusCode();
         return response.StatusCode == System.Net.HttpStatusCode.NoContent ? null :
             await response.Content.ReadFromJsonAsync<BrowserDialogState>(timeout.Token);

@@ -174,7 +174,7 @@ public sealed class BrowserClipboardControllerTests
     }
 
     private static BrowserConnection Connection() =>
-        new(new BrowserSummary(BrowserPhase.Running), "http://10.0.0.7:9222", "10.0.0.7");
+        new(new BrowserSummary(BrowserPhase.Running), "http://10.0.0.7:9222", "10.0.0.7", "lease-1");
 
     private static BrowserClipboardController UserController(
         ISessionAccessService access, IBrowserRuntimeClient runtime, bool connected = true) =>
@@ -225,7 +225,7 @@ public sealed class BrowserClipboardControllerTests
             return Task.CompletedTask;
         }
         public int DialogCalls { get; private set; }
-        public Task<BrowserDialogState?> DialogAsync(string podIp, BrowserDialogRequest request, CancellationToken ct)
+        public Task<BrowserDialogState?> DialogAsync(string podIp, string leaseId, BrowserDialogRequest request, CancellationToken ct)
         {
             DialogCalls++;
             return Task.FromResult<BrowserDialogState?>(request.Id is null ? new BrowserDialogState(null) : null);
@@ -243,7 +243,7 @@ public sealed class BrowserClipboardControllerTests
         public Task<BrowserConnection?> GetConnectionAsync(string sessionId, CancellationToken ct = default) =>
             Task.FromResult(connection);
         public Task<BrowserConnection> EnsureAsync(
-            SessionRecord session, IPAddress agentPodIp, CancellationToken ct = default) =>
+            BrowserCaller caller, IPAddress agentPodIp, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<BrowserSummary> GetSummaryAsync(string sessionId, CancellationToken ct = default) =>
             throw new NotSupportedException();
@@ -253,6 +253,12 @@ public sealed class BrowserClipboardControllerTests
         public Task ResizeAsync(string sessionId, BrowserViewport viewport, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task StopAsync(string sessionId, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task<BrowserSummary> GetSummaryAsync(BrowserLease? lease, CancellationToken ct = default) =>
+            Task.FromResult(lease is null ? BrowserSummary.Stopped : new BrowserSummary(BrowserPhase.Running));
+        public Task<BrowserLease?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<BrowserStateUrls?> MintStateUrlsAsync(
             string leaseId, string token, CancellationToken ct = default) =>

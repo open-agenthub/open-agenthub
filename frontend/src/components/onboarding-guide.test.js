@@ -154,10 +154,10 @@ describe('the guide', () => {
     expect(wrapper.find('[data-guide-demo]').exists()).toBe(false)
   })
 
-  it('says that a scheduled run has no browser before it offers one', async () => {
+  it('says when a scheduled run has a browser before it offers one', async () => {
     const wrapper = open()
     await toStep(wrapper, 'browser', 'Make it regular')
-    expect(wrapper.get('[data-guide-routine-browser]').text()).toContain('A scheduled run has no browser')
+    expect(wrapper.get('[data-guide-routine-browser]').text()).toContain('only if you allow it')
   })
 
   it('starts a demo only after the cost note, with the chosen account, billing and auto-approve', async () => {

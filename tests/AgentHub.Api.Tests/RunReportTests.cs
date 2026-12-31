@@ -1,4 +1,5 @@
 using System.Reflection;
+using AgentHub.Api.Browser;
 using AgentHub.Api.Chat;
 using AgentHub.Api.Controllers;
 using AgentHub.Api.Models;
@@ -288,6 +289,43 @@ public class RunReportTests
         return db;
     }
 
+    [PostgreSqlFact]
+    public async Task ALastReport_StopsOnlyTheBrowserOfItsOwnPod()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns("run-a");
+        var lease = BrowserLease.Pending("s1", "lease-a", [1]) with { RunUid = "run-a", AgentPodUid = "pod-a" };
+        var stopped = new List<string>();
+        var browsers = RuntimeProofProxy.Make<IBrowserService>((method, args) => method.Name switch
+        {
+            nameof(IBrowserService.RunLeaseAsync) => Task.FromResult(((ScheduledRun)args![1]!).Owns(lease) ? lease : null),
+            nameof(IBrowserService.StopLeaseAsync) => Record((string)args![1]!),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        Task Record(string id) { stopped.Add(id); return Task.CompletedTask; }
+
+        // Pod A's report is accepted and held until pod B of the same Job has its own browser.
+        var a = new Hub(db, runs, "run-a", "pod-a", browsers) { HoldFinalStatus = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        await a.StatusAsync("Running");
+        var last = a.StatusAsync("Succeeded");
+        await a.Holding.Task;
+        lease = lease with { LeaseId = "lease-b", AgentPodUid = "pod-b" };
+        a.HoldFinalStatus.SetResult();
+        await last;
+        Assert.Equal("Succeeded", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+        Assert.Empty(stopped);
+
+        // A report that does not name its pod stops nothing, one that does stops its own.
+        runs.Now("run-b");
+        lease = lease with { RunUid = "run-b" };
+        await new Hub(db, runs, "run-b", null, browsers).StatusAsync("Succeeded");
+        Assert.Empty(stopped);
+        runs.Now("run-c");
+        lease = lease with { RunUid = "run-c" };
+        await new Hub(db, runs, "run-c", "pod-b", browsers).StatusAsync("Succeeded");
+        Assert.Equal(["lease-b"], stopped);
+    }
+
     private static async Task AssertStateAsync(PostgresSharingDatabase db, string status, bool asks, bool completed)
     {
         var after = (await db.Sessions.GetByIdAsync("s1"))!;
@@ -349,7 +387,7 @@ public class RunReportTests
         public Plain Webhook { get; } = new();
         public InternalController Controller { get; }
 
-        public Hub(PostgresSharingDatabase db, IScheduledRuns runs, string? run)
+        public Hub(PostgresSharingDatabase db, IScheduledRuns runs, string? run, string? pod = null, IBrowserService? browsers = null)
         {
             var store = DispatchProxy.Create<ISessionStore, StoreProxy>();
             ((StoreProxy)store).Hub = this;
@@ -357,8 +395,9 @@ public class RunReportTests
             var http = new DefaultHttpContext();
             http.Request.Headers["X-Agent-Token"] = store.GetByIdAsync("s1").GetAwaiter().GetResult()!.CallbackToken;
             if (run is not null) http.Request.Headers["X-Agent-Run"] = run;
+            if (pod is not null) http.Request.Headers["X-Agent-Pod"] = pod;
             Controller = new InternalController(store, [Chat, Webhook], DispatchProxy.Create<ISessionService, ServiceProxy>(),
-                null!, [], [], null!, null!, interruptions: new PostgresSessionInterruptionStore(db.Configuration),
+                null!, [], [], null!, null!, browsers, interruptions: new PostgresSessionInterruptionStore(db.Configuration),
                 completions: new ChatCompletions(db.Configuration), runs: new RunReports(db.Configuration, runs, this))
             { ControllerContext = new ControllerContext { HttpContext = http } };
         }

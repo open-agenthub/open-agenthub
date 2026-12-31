@@ -101,6 +101,8 @@ public sealed class SessionRecord
     /// <summary>Tool-permission requests are approved without asking. Read per request,
     /// so toggling it applies to an already running session.</summary>
     public bool AutoApprove { get; set; }
+    /// <summary>Runs of this scheduled session may use the integrated browser.</summary>
+    public bool ScheduledBrowser { get; set; }
     /// <summary>The mode the session had before it was converted to interactive; null = never
     /// converted. Display only (docs/session-mode-conversion.md).</summary>
     public SessionMode? ConvertedFrom { get; set; }
@@ -378,6 +380,7 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS question_title TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'Etc/UTC';
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_working_at TIMESTAMPTZ;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS scheduled_browser BOOLEAN NOT NULL DEFAULT FALSE;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
         // A report belongs to one launch. Clear it also when an older hub starts the next pod.
@@ -432,7 +435,7 @@ public sealed class PostgresSessionStore : ISessionStore
                                   auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids,
                                   resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images,
                                   secret_grant_ids, secret_ceiling, mcp_ceiling,
-                                  model_endpoint_url, model_name, cpu_limit, memory_limit, commit_trailer)
+                                  model_endpoint_url, model_name, cpu_limit, memory_limit, commit_trailer, scheduled_browser)
             SELECT @id, @owner, @title, @description, @mode, @uiMode, @repo, @sched, @zone, @agentSessionId, @agent, @authMode,
                     @openClawApiKeySource, @policy,
                     @status, @qp, @tok, @image, @root, @cpu, @memory,
@@ -440,7 +443,7 @@ public sealed class PostgresSessionStore : ISessionStore
                     @autoDeleteAfter, @autoDeleteFrom, @lastActivity, @convertedFrom, @gitPatIds,
                     @resolvedCredentialId, @accountFailover, @failureReason, @secretIds, @autoUpdateRuntimeImages,
                     @secretGrantIds, @secretCeiling, @mcpCeiling,
-                    @modelEndpointUrl, @modelName, @cpuLimit, @memoryLimit, @trailer
+                    @modelEndpointUrl, @modelName, @cpuLimit, @memoryLimit, @trailer, @browser
             WHERE @project IS NULL OR EXISTS (SELECT 1 FROM entered)
                 OR EXISTS (SELECT 1 FROM sessions WHERE id = @id AND project_id = @project)
             ON CONFLICT (id) DO UPDATE SET
@@ -478,7 +481,7 @@ public sealed class PostgresSessionStore : ISessionStore
                 repos = EXCLUDED.repos,
                 project_id = EXCLUDED.project_id, parent_session_id = EXCLUDED.parent_session_id,
                 prompt = EXCLUDED.prompt, system_prompt = EXCLUDED.system_prompt,
-                allowed_tools = EXCLUDED.allowed_tools, auto_approve = EXCLUDED.auto_approve,
+                allowed_tools = EXCLUDED.allowed_tools, auto_approve = EXCLUDED.auto_approve, scheduled_browser = EXCLUDED.scheduled_browser,
                 converted_from = EXCLUDED.converted_from, updated_at = now();
             """;
         await using var connection = await _db.OpenConnectionAsync(ct);
@@ -859,7 +862,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -894,6 +897,7 @@ public sealed class PostgresSessionStore : ISessionStore
         cmd.Parameters.AddWithValue("trailer", NpgsqlTypes.NpgsqlDbType.Boolean, (object?)r.CommitTrailer ?? DBNull.Value);
         cmd.Parameters.AddWithValue("root", r.RunAsRoot);
         cmd.Parameters.AddWithValue("autoApprove", r.AutoApprove);
+        cmd.Parameters.AddWithValue("browser", r.ScheduledBrowser);
         cmd.Parameters.AddWithValue("cpu", r.Cpu);
         cmd.Parameters.AddWithValue("memory", r.Memory);
         cmd.Parameters.AddWithValue("cpuLimit", (object?)r.CpuLimit ?? DBNull.Value);
@@ -956,7 +960,7 @@ public sealed class PostgresSessionStore : ISessionStore
         AllowedToolsJson = r.IsDBNull(25) ? null : r.GetString(25),
         UiMode = r.GetString(26),
         McpServerIdsJson = r.IsDBNull(27) ? null : r.GetString(27),
-        AutoApprove = r.GetBoolean(28),
+        AutoApprove = r.GetBoolean(28), ScheduledBrowser = r.GetBoolean(63),
         Description = r.IsDBNull(29) ? null : r.GetString(29),
         SystemPrompt = r.IsDBNull(30) ? null : r.GetString(30),
         CredentialId = r.IsDBNull(31) ? null : r.GetString(31),

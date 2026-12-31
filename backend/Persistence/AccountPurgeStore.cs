@@ -78,7 +78,8 @@ public sealed class AccountPurgeStore : IAccountPurgeStore
         await DeleteAsync(conn, "session_file_presentations", "session_id = ANY(@ids)", owner, sessions, ct);
         await DeleteAsync(conn, "session_files", "session_id = ANY(@ids)", owner, sessions, ct);
         await DeleteAsync(conn, "ephemeral_api_mcp", "session_id = ANY(@ids)", owner, sessions, ct);
-        await DeleteAsync(conn, "browser_leases", "session_id = ANY(@ids)", owner, sessions, ct);
+        // A run's lease goes when its pod is confirmed gone, because it counts until then. It holds IDs only.
+        await DeleteAsync(conn, "browser_leases", "session_id = ANY(@ids) AND run_uid IS NULL", owner, sessions, ct);
 
         // Library skills incl. version history and embeddings.
         if (skills.Count > 0)

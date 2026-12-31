@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const browserTexts = require('./browser-texts');
 
 /**
  * The short "what this platform gives you" note every runtime puts in front of the owner's own
@@ -27,9 +28,7 @@ const path = require('node:path');
 const SERVERS = [
   {
     name: 'agenthub_browser', dir: 'browser', flag: 'AGENTHUB_BROWSER_ENABLED',
-    lines: () => ['- agenthub_browser: a real browser the user watches live. Use it for any web page, '
-      + 'sign-in or check of a UI you built (browser_navigate starts it; then browser_snapshot, '
-      + 'browser_click, browser_type, browser_screenshot).']
+    lines: env => [browserTexts.capability(env)]
   },
   {
     name: 'agenthub_sessions', dir: 'sessions', flag: 'AGENTHUB_SPAWN_MCP_ENABLED',

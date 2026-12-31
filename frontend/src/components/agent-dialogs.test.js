@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import NewSessionDialog from './NewSessionDialog.vue'
 import EditSessionDialog from './EditSessionDialog.vue'
+import RoutineBrowserField from './RoutineBrowserField.vue'
 import DuplicateSessionDialog from './DuplicateSessionDialog.vue'
 import CredentialsDialog from './CredentialsDialog.vue'
 
@@ -15,9 +16,10 @@ const mocks = vi.hoisted(() => ({
     addGitPat: vi.fn(), deleteGitPat: vi.fn(),
     getAllowedAgents: vi.fn()
   },
-  config: { gitEnabled: false }
+  config: { gitEnabled: false, scheduledBrowserEnabled: true }
 }))
 vi.mock('../api.js', () => ({ api: mocks.api, config: mocks.config }))
+vi.mock('../auth.js', async original => ({ ...await original(), config: mocks.config }))
 
 const RepoPickerStub = { template: '<div data-repo-picker></div>' }
 const mountOptions = { global: { stubs: { RepoPicker: RepoPickerStub } } }
@@ -505,6 +507,47 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-submit]').trigger('click')
     // The backend rejects the field for scheduled sessions; sending it would turn a rename into a 400.
     expect(mocks.api.updateSession.mock.calls[0][1]).not.toHaveProperty('systemPrompt')
+  })
+
+  it('switches the browser of a routine and sends that only when changed', async () => {
+    const routine = { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', prompt: 'Summarise the night', scheduledBrowser: false }
+    const wrapper = mount(EditSessionDialog, { props: { session: routine, projects: [] }, ...mountOptions })
+    await wrapper.get('[data-submit]').trigger('click')
+    expect(mocks.api.updateSession.mock.calls[0][1]).not.toHaveProperty('scheduledBrowser')
+    await wrapper.get('[data-routine-browser-switch]').setValue(true)
+    await wrapper.get('[data-submit]').trigger('click')
+    expect(mocks.api.updateSession.mock.calls[1][1]).toMatchObject({ scheduledBrowser: true })
+    // Where the administrator has switched it off since, the owner can still take it back.
+    mocks.config.scheduledBrowserEnabled = false
+    try {
+      const off = mount(EditSessionDialog, { props: { session: { ...routine, scheduledBrowser: true }, projects: [] }, ...mountOptions })
+      expect(off.get('[data-routine-browser-switch]').element.disabled).toBe(false)
+      await off.get('[data-routine-browser-switch]').setValue(false)
+      expect(off.get('[data-routine-browser-switch]').element.disabled).toBe(true)
+    } finally { mocks.config.scheduledBrowserEnabled = true }
+    const interactive = mount(EditSessionDialog, { props: { session: baseSession, projects: [] }, ...mountOptions })
+    expect(interactive.find('[data-routine-browser-switch]').exists()).toBe(false)
+  })
+
+  it.each([
+    [{ outdatedImage: true }, true, false],
+    [{ outdatedImage: true, scheduledBrowser: true }, false, false],
+    [{ image: 'example.com/own:1' }, false, true],
+    [{}, false, false]
+  ])('says at the switch what happens to the runtime of %o', async (session, updates, own) => {
+    const wrapper = mount(EditSessionDialog, { props: { session: { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', ...session }, projects: [] }, ...mountOptions })
+    if (!session.scheduledBrowser) expect(wrapper.text()).not.toContain('older')
+    await wrapper.get('[data-routine-browser-switch]').setValue(true)
+    expect(wrapper.find('[data-routine-browser-update]').exists()).toBe(updates)
+    expect(wrapper.find('[data-routine-browser-image]').exists()).toBe(own)
+  })
+
+  it('does not offer the browser to a Cursor routine, new or existing', async () => {
+    const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, agent: 'Cursor', mode: 'Scheduled', schedule: '0 6 * * *' }, projects: [] }, ...mountOptions })
+    expect(edit.get('[data-routine-browser-switch]').element.disabled).toBe(true)
+    expect(edit.get('[data-routine-browser]').text()).toBe('Not available for Cursor yet.')
+    const field = mount(RoutineBrowserField, { props: { modelValue: false, agent: 'Claude' } })
+    expect(field.get('[data-routine-browser-switch]').element.disabled).toBe(false)
   })
 
   it('shows a scheduled session’s task editable and sends it only when changed (#724)', async () => {

@@ -14,7 +14,7 @@ var session = new SessionRecord { Id = "popout", CallbackToken = "proof-callback
 var runtime = new BrowserRuntimeClient(new HttpClient());
 var browsers = new ProofBrowser(runtime);
 builder.Services.AddSingleton(ProofProxy.Create<IBrowserRequestAuthorizer>((_, args) =>
-    Task.FromResult<SessionRecord?>(args?[0] as string == session.Id && args?[1] as string == session.CallbackToken ? session : null)));
+    Task.FromResult<BrowserCaller?>(args?[0] as string == session.Id && args?[1] as string == session.CallbackToken ? new(session) : null)));
 builder.Services.AddSingleton<IBrowserService>(browsers);
 builder.Services.AddSingleton<IBrowserRuntimeClient>(runtime);
 builder.Services.AddSingleton(ProofProxy.Create<ISessionStore>((method, _) =>
@@ -47,13 +47,17 @@ public class ProofProxy : DispatchProxy {
 }
 // Provisioning is outside this UI proof: the actual runtime is started by entrypoint.sh.
 public class ProofBrowser(IBrowserRuntimeClient runtime) : IBrowserService {
-    static readonly BrowserConnection Connection = new(new(BrowserPhase.Running), "http://127.0.0.1:9223", "127.0.0.1");
+    static readonly BrowserConnection Connection = new(new(BrowserPhase.Running), "http://127.0.0.1:9223", "127.0.0.1", "");
     public Task<BrowserConnection?> GetConnectionAsync(string id, CancellationToken ct = default) => Task.FromResult<BrowserConnection?>(Connection);
     public Task<BrowserSummary> GetSummaryAsync(string id, CancellationToken ct = default) => Task.FromResult(Connection.Browser);
     public Task ResizeAsync(string id, BrowserViewport viewport, CancellationToken ct = default) => runtime.ResizeAsync(Connection.PodIp, viewport, ct);
-    public Task<BrowserConnection> EnsureAsync(SessionRecord session, System.Net.IPAddress ip, CancellationToken ct = default) => Task.FromResult(Connection);
+    public Task<BrowserConnection> EnsureAsync(BrowserCaller caller, System.Net.IPAddress ip, CancellationToken ct = default) => Task.FromResult(Connection);
     public Task<IReadOnlyDictionary<string, BrowserSummary>> GetSummariesAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) => throw new NotSupportedException();
     public Task StopAsync(string id, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task<BrowserSummary> GetSummaryAsync(BrowserLease? lease, CancellationToken ct = default) =>
+        Task.FromResult(lease is null ? BrowserSummary.Stopped : new BrowserSummary(BrowserPhase.Running));
+    public Task<BrowserLease?> RunLeaseAsync(string id, ScheduledRun run, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task StopLeaseAsync(string id, string lease, CancellationToken ct = default) => throw new NotSupportedException();
     public Task<BrowserStateUrls?> MintStateUrlsAsync(string lease, string token, CancellationToken ct = default) => throw new NotSupportedException();
     public Task DeleteStateAsync(SessionRecord session, CancellationToken ct = default) => throw new NotSupportedException();
 }
