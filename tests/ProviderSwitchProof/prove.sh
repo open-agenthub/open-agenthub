@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export KUBECONFIG=${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}
-if [ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ]; then
-  echo 'Run through the explicit disposable-cluster provider proof.' >&2
+if [ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ] &&
+   ! { [ "${GITHUB_EVENT_NAME:-}" = schedule ] && [ "${WEEKLY_PROVIDER:-}" = true ]; }; then
+  echo 'Run through the manual or weekly disposable-cluster provider proof.' >&2
   exit 1
 fi
 proof_model_url=http://provider-switch-model.agenthub.svc.cluster.local:8080
