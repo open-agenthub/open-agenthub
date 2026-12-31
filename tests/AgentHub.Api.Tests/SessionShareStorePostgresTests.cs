@@ -2,6 +2,7 @@ using System.Text.Json;
 using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -337,6 +338,36 @@ public class SessionShareStorePostgresTests
         Assert.Equal(OpenClawApiKeySource.OpenAI, storedOpenClaw!.OpenClawApiKeySource);
         Assert.NotNull(storedClaude);
         Assert.Null(storedClaude!.OpenClawApiKeySource);
+    }
+
+    // The recipient counts down to the same moment as the owner, whatever the deadline is counted from.
+    [PostgreSqlTheory]
+    [InlineData("start", null, null)]
+    [InlineData("lastActivity", null, null)]
+    [InlineData("lastActivity", "2026-12-02T10:00:00Z", null)]
+    [InlineData("lastActivity", "2026-12-02T10:00:00Z", "2026-12-02T11:00:00Z")]
+    public async Task Deadline_IsTheOwnersInEveryShareQuery(string from, string? used, string? worked)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        await database.AddSessionAsync("owner-a", "session-a");
+        await database.AddSessionAsync("owner-a", "kept");
+        await database.AddUserAsync("recipient");
+        await database.ExecuteAsync($"""
+            UPDATE sessions SET auto_delete_after_seconds = 7200, auto_delete_from = '{from}',
+                last_activity_at = {(used is null ? "NULL" : $"'{used}'")}, agent_working_at = {(worked is null ? "NULL" : $"'{worked}'")}
+            WHERE id = 'session-a'
+            """);
+        var owners = SessionExpiry.ExpiresAt((await database.GetSessionAsync("owner-a", "session-a"))!);
+        Assert.NotNull(owners);
+        await database.Shares.UpsertDirectAsync("owner-a", "session-a", "recipient", ShareRole.Viewer);
+        await database.Shares.UpsertDirectAsync("owner-a", "kept", "recipient", ShareRole.Viewer);
+
+        var listed = await new SessionSharingService(database.Shares, new FakeEnterpriseLicense(true), null).ListSharedWithAsync("recipient");
+        var shared = Assert.Single(listed, session => session.Id == "session-a");
+        Assert.Equal((7200, from, owners), (shared.AutoDeleteAfterSeconds, shared.AutoDeleteFrom, shared.ExpiresAt));
+        Assert.Null(Assert.Single(listed, session => session.Id == "kept").ExpiresAt);
+        var direct = await database.Shares.FindUserAccessAsync("recipient", "session-a");
+        Assert.Equal(owners, SessionExpiry.ExpiresAt(direct!.Session));
     }
 
     // #361: the open question dialog is written only through its own update, so an edit that

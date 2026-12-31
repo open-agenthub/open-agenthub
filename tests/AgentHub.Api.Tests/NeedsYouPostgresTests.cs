@@ -62,7 +62,7 @@ public class NeedsYouPostgresTests
         await permissions.CreateAsync(new PermissionRequest { Id = "p5", SessionId = "gone", Owner = "alice", Tool = "Bash" });
         await decisionStore.CreateAsync(new DecisionRequest { Id = "d1", SessionId = "s2", Owner = "alice", Question = "Go?" });
 
-        var decisions = new DecisionRequestService(decisionStore, database.Sessions, new OwnerOnly(database.Sessions), [], []);
+        var decisions = new DecisionRequestService(decisionStore, database.Sessions, new OwnerOnly(database.Sessions), new SecretRequestFlowTests.Sessions(), [], []);
         var world = new NeedsYouPostgresTestsWorld(database, permissions, decisions);
 
         var alice = JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(await Controller(world, "alice").Get(CancellationToken.None)).Value);

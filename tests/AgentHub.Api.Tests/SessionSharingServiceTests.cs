@@ -76,12 +76,14 @@ public class SessionSharingServiceTests
     [Fact]
     public async Task ListSharedWith_ReturnsTheSanitisedShapeWithRoleAndSharer()
     {
+        var expiring = Session("s2", "owner-2");
+        (expiring.AutoDeleteAfterSeconds, expiring.AutoDeleteFrom) = (3600, AgentHub.Api.Services.SessionExpiry.FromStart);
         var store = new RecordingShareStore
         {
             SharedWith =
             [
                 new StoredSessionAccess(Session("s1", "owner-1"), ShareRole.Collaborator),
-                new StoredSessionAccess(Session("s2", "owner-2"), ShareRole.Viewer)
+                new StoredSessionAccess(expiring, ShareRole.Viewer)
             ]
         };
         var service = new SessionSharingService(store, new FakeEnterpriseLicense(true), null);
@@ -95,6 +97,8 @@ public class SessionSharingServiceTests
         Assert.Equal("Viewer", shared[1].AccessRole);
         Assert.False(shared[1].CanWrite);
         Assert.All(shared, s => Assert.False(s.CanManage));
+        Assert.Null(shared[0].ExpiresAt);
+        Assert.Equal((3600, expiring.CreatedAt.AddHours(1)), (shared[1].AutoDeleteAfterSeconds, shared[1].ExpiresAt));
         // Owner-only data must not ride along just because the row came from the sessions table.
         Assert.All(shared, s => Assert.Null(s.McpConfigJson));
     }
