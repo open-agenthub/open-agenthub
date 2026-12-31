@@ -83,7 +83,7 @@ site, counts from the next request on. The session's messages are masked with th
 
 ## What this does not protect from
 
-- A page can still show what was typed.
+- A page can still show what was typed. The hub masks it in texts, but a screenshot of such a page has it as a picture.
 - An agent that deliberately inspects the browser, for example through its debugging port, can read the field.
 - A site the owner allows gets the value; that is the purpose.
 
