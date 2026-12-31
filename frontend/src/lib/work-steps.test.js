@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentSteps, groupWork, workLabel } from './work-steps.js'
+import { agentSteps, groupWork, typedSecret, workLabel } from './work-steps.js'
 
 const at = (minute, second = 0) => new Date(Date.UTC(2026, 11, 27, 10, minute, second)).toISOString()
 const tool = (name, input = {}, when = null) => ({ role: 'tool', tool: name, text: typeof input === 'string' ? input : JSON.stringify(input), at: when })
@@ -16,6 +16,22 @@ describe('groupWork', () => {
     expect(rows[1].label).toBe('Worked for 4 min')
     expect(rows[3].label).toBe('Worked for 1 min')
     expect(rows[1].items).toHaveLength(2)
+  })
+})
+
+describe('a secret typed by its name', () => {
+  const confirmed = JSON.stringify({ typed: 'e1-2', secret: 'shop-login', site: 'https://signin.example', submitted: true })
+  it('is told with its website, for Claude and for the escaped form Codex keeps', () => {
+    const codex = `Wall time: 0.4 seconds\nOutput:\n${JSON.stringify([{ type: 'text', text: confirmed }])}`
+    for (const [name, text] of [['mcp__agenthub_browser__browser_type', confirmed], ['browser_type', codex]]) {
+      const [row] = groupWork([tool(name, { ref: 'e1-2', secret: 'shop-login' }), result(text)])
+      expect(row.typed).toEqual([{ name: 'shop-login', site: 'https://signin.example' }])
+    }
+  })
+  it('is not claimed for a refusal, a normal text or another tool', () => {
+    expect(typedSecret(JSON.stringify({ error: 'browser_site_not_allowed', site: 'https://signin.example' }))).toBeNull()
+    expect(typedSecret(JSON.stringify({ typed: 'e1-2', submitted: false }))).toBeNull()
+    expect(groupWork([tool('Bash'), result(confirmed)])[0].typed).toEqual([])
   })
 })
 

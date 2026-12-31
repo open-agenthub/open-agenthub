@@ -49,12 +49,25 @@ other alphabets as punycode, and shows that to the person in the chat message an
   neither choose another one nor change a stored secret.
 - The owner can still answer with a variable or a file.
 
+- The web app warns when the address contains punycode or looks like one the secret is allowed on, and shows both.
+  It is only a hint; the comparison that counts is the exact one in the browser.
+- A routine asks nobody: it uses the websites allowed before it ran. A request nobody answers ends as
+  "not provided".
+
+## What the person sees
+
+The conversation has a line "Typed <name> on <site>" outside the folded steps, also in a routine's history. It
+comes from the browser tool's own confirmation in the transcript, so it needs no second record. Rejected as the
+only record: an agent could call the hub without the tool, and its transcript would not show that. The hub
+therefore also logs the secret's id and the site for every attempt.
+
 ## What the agent sees
 
 Every text result of the browser tools goes through the hub, which masks the values of this session's
 browser secrets, also as part of an address. This is in one place for all tools, so that a new one
 cannot forget it. If the hub does not answer, the text is not shown. As in the chats, values shorter than eight
-characters are not masked.
+characters are not masked; the web app says so next to such a value. The content of the field itself is in no
+snapshot or screenshot, whatever its length.
 
 A field that got a secret is marked, and screenshots cover it, because many sites have a button that shows the
 password. Rejected: masking on the agent's side, which would need the value there.

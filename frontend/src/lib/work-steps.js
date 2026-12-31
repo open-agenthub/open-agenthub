@@ -4,6 +4,20 @@
 const isWork = item => item.role === 'tool' || item.role === 'result'
 // Tools whose result is a person's answer: the time until it is theirs, not the agent's work.
 const ASKS_PERSON = /^(?:AskUserQuestion|ExitPlanMode|request_user_input|mcp__agenthub_sessions__(?:decision_request|decision_wait|secret_request))$/
+// The browser tool's own confirmation (agent-runtime/browser/session.mjs). Codex wraps it as an escaped string.
+const TYPED_SECRET = /\{\s*"typed":\s*"e\d+-\d+",\s*"secret":\s*"([A-Za-z0-9_.-]{1,64})",\s*"site":\s*"(https:\/\/[a-z0-9.:[\]-]{1,300})"/
+
+/** { name, site } when this is the result of typing a secret by its name, else null. */
+export function typedSecret(text) {
+  const match = TYPED_SECRET.exec(String(text || '').replaceAll('\\', ''))
+  return match && { name: match[1], site: match[2] }
+}
+
+// Said outside the folded steps: the person should see where a secret of theirs went without looking for it.
+function typedIn(items) {
+  return items.some(item => item.role === 'tool' && /browser_type$/.test(item.tool || ''))
+    ? items.filter(item => item.role === 'result').map(item => typedSecret(item.text)).filter(Boolean) : []
+}
 const time = value => { const at = value ? new Date(value).getTime() : NaN; return Number.isNaN(at) ? null : at }
 
 // Consecutive tool calls and results become one { role: 'work', index, items, label }; everything the
@@ -19,7 +33,7 @@ export function groupWork(items) {
     else rows.push({ role: 'work', index: item.index, items: [item], since: previous?.at || null })
     previous = item
   }
-  return rows.map(row => row.role === 'work' ? { ...row, label: workLabel(row.items, row.since) } : row)
+  return rows.map(row => row.role === 'work' ? { ...row, label: workLabel(row.items, row.since), typed: typedIn(row.items) } : row)
 }
 
 // "Worked for 4 min" from the message times, from the message before the first call to the last

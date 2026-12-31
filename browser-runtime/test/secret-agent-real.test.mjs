@@ -27,13 +27,15 @@ test('real browser: the agent types a secret by its name and never sees the valu
     <button onclick="field.type = 'text'">Show</button><p></p>
     <script>field.oninput = () => { document.title = document.querySelector('p').textContent = 'typed ' + field.value; }</script>` }));
 
+  let secret = { text: VALUE, anyField: false };
   // In place of the hub: it has the value, and passes it to the browser only.
   const backend = {
     start: async () => ({ cdpEndpoint }),
     async typeSecret(name) {
       assert.equal(name, 'shop-login');
+      const { text, anyField } = secret;
       const response = await fetch('http://127.0.0.1:6081/secret/type', {
-        method: 'POST', headers: { 'X-Browser-Lease': 'lease' }, body: JSON.stringify({ text: VALUE, sites: [SITE] }),
+        method: 'POST', headers: { 'X-Browser-Lease': 'lease' }, body: JSON.stringify({ text, anyField, sites: [SITE] }),
       });
       assert.equal(response.status, 200);
       const { typed, site, refused } = await response.json();
@@ -75,6 +77,27 @@ test('real browser: the agent types a secret by its name and never sees the valu
     // Covered, another value makes no difference.
     await page.evaluate(() => { document.querySelector('#field').value = 'something else'; });
     assert.equal((await session.screenshot()).data, covered);
+  });
+
+  // Too short to be masked in a text, so nothing may read it from the field in the first place.
+  await t.test('the content of a filled field is in no snapshot or screenshot, however short it is', async () => {
+    secret = { text: '4711', anyField: true };
+    for (const html of ['<input id="field" type="password" aria-label="Password">', '<input id="field" aria-label="Password">',
+      '<input id="field" type="tel" name="Password">', '<textarea id="field" aria-label="Password"></textarea>', '<textarea id="field" name="Password"></textarea>']) {
+      await run(session.navigate(`${SITE}/`));
+      await session.page.setContent(html);
+      await run(session.snapshot());
+      await run(session.typeSecret(await fieldRef(), 'shop-login'));
+      const field = session.page.locator('#field');
+      assert.equal(await field.inputValue(), '4711');
+      const snapshot = await run(session.snapshot());
+      assert.equal(JSON.stringify([snapshot.title, snapshot.text, snapshot.elements.map(({ name }) => name)]).includes('4711'), false, html);
+      await field.evaluate(element => element.blur());
+      const covered = (await session.screenshot()).data;
+      await field.evaluate(element => { element.value = ''; });
+      assert.equal((await session.screenshot()).data, covered, html);
+    }
+    secret = { text: VALUE, anyField: false };
   });
 
   await t.test('submitted with Enter, the address is masked too', async () => {
