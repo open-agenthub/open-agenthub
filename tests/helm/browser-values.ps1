@@ -41,6 +41,8 @@ foreach ($expected in @(
     'Browser__StartupTimeoutSeconds: "90"',
     'Browser__CookieCheckpointSeconds: "60"',
     'Browser__CookieStateMaxBytes: "1048576"',
+    'Browser__Scheduled__Enabled: "true"',
+    'Browser__Scheduled__MaxRunning: "5"',
     'Browser__PreviewPorts__0: "3000"',
     'Browser__PreviewPorts__2: "5173"',
     'resources: ["networkpolicies"]',
@@ -52,8 +54,17 @@ foreach ($expected in @(
 $custom = Render @(
     '--set-string', 'browser.image.repository=registry.example.com/browser',
     '--set-string', 'browser.image.tag=pinned',
-    '--set', 'browser.extraEgressPorts[0]=8443'
+    '--set', 'browser.extraEgressPorts[0]=8443',
+    '--set', 'browser.scheduled.enabled=false',
+    '--set', 'browser.scheduled.maxRunning=2'
 )
+Assert-Contains $custom 'Browser__Scheduled__Enabled: "false"'
+Assert-Contains $custom 'Browser__Scheduled__MaxRunning: "2"'
+
+# As after an upgrade with --reuse-values from a chart that did not have the key.
+$reused = Render @('--set', 'browser.scheduled=null')
+Assert-Contains $reused 'Browser__Scheduled__Enabled: "true"'
+Assert-Contains $reused 'Browser__Scheduled__MaxRunning: "5"'
 Assert-Contains $custom 'Browser__Image: "registry.example.com/browser:pinned"'
 
 # The browser follows the shared image.tag like every other component, and the shared tag

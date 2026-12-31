@@ -13,7 +13,7 @@ using k8s.Models;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
-const string ns = "template-update", Run = "AGENTHUB_RUN_UID";
+const string ns = "template-update", Run = "AGENTHUB_RUN_UID", Pod = "AGENTHUB_POD_UID";
 var (mode, file) = (args[0], args[1]);
 var k8s = new Kubernetes(KubernetesClientConfiguration.BuildConfigFromConfigFile(Environment.GetEnvironmentVariable("KUBECONFIG")));
 if (mode == "create")
@@ -45,14 +45,14 @@ var hub = Service(stored, "example.com/claude:1.40.1");
 try
 {
     var old = await Cron(ours);
-    Check("the routine of the old version has the old image and does not name its run",
-        Agent(old).Image == "example.com/claude:1.40.0" && Agent(old).Env.All(e => e.Name != Run));
-    var before = await StartRun(ours, []);
+    Check("the routine of the old version has the old image and does not name its run and pod",
+        Agent(old).Image == "example.com/claude:1.40.0" && Agent(old).Env.All(e => e.Name is not (Run or Pod)));
+    var before = await StartRun(ours);
 
     await hub.UpdateRuntimeImageAsync("owner", ours);
     var updated = await Cron(ours);
-    Check("the update sets the image and adds the variable as the last one", Agent(updated).Image == "example.com/claude:1.40.1"
-        && Agent(updated).Env.Select(e => e.Name).SequenceEqual([.. Agent(old).Env.Select(e => e.Name), Run]));
+    Check("the update sets the image and adds the variables at the end", Agent(updated).Image == "example.com/claude:1.40.1"
+        && Agent(updated).Env.Select(e => e.Name).SequenceEqual([.. Agent(old).Env.Select(e => e.Name), Run, Pod]));
     Check("nothing else in the template changed", Same(old, updated));
     Check("the run in progress goes on with its own copy", (await Pods(ours)).Single() is { } going && going.Metadata.Uid == before.Metadata.Uid
         && going.Spec.Containers.Single(c => c.Name == "agent").Image == "example.com/claude:1.40.0");
@@ -61,7 +61,7 @@ try
     Check("a second update writes nothing", (await Cron(ours)).Metadata.ResourceVersion == updated.Metadata.ResourceVersion);
 
     // An image that is already the wanted one, as after a version that updated the image only.
-    var index = Agent(updated).Env.Count - 1;
+    var index = Agent(updated).Env.Count - 2;
     await k8s.BatchV1.PatchNamespacedCronJobAsync(new V1Patch(
         $$"""[{"op":"remove","path":"/spec/jobTemplate/spec/template/spec/containers/0/env/{{index}}"}]""", V1Patch.PatchType.JsonPatch), $"session-{ours}", ns);
     await hub.UpdateRuntimeImageAsync("owner", ours);
@@ -72,10 +72,21 @@ try
     var refused = false;
     try { await hub.UpdateRuntimeImageAsync("owner", custom); } catch (InvalidOperationException) { refused = true; }
     Check("a routine with an image of its own stays as it is", refused && (await Cron(custom)).Metadata.Generation == untouched.Metadata.Generation
-        && Agent(await Cron(custom)).Env.All(e => e.Name != Run));
+        && Agent(await Cron(custom)).Env.All(e => e.Name is not (Run or Pod)));
+    // As JSON, because the old version has no such field and this file is built with both.
+    await hub.UpdateSessionAsync("owner", custom, JsonSerializer.Deserialize<UpdateSessionRequest>("""{"ScheduledBrowser":true}""")!);
+    var allowed = Agent(await Cron(custom));
+    Check("until its owner switches the browser on, which adds them and keeps the image", allowed.Image == "example.com/own:1"
+        && allowed.Env.Single(e => e.Name == "AGENTHUB_BROWSER_ENABLED").Value == "1" && allowed.Env.Count(e => e.Name is Run or Pod) == 2);
+
+    // One step for the owner of an old routine: the switch brings the runtime that knows about it.
+    var newer = Service(stored, "example.com/claude:1.41.0");
+    await newer.UpdateSessionAsync("owner", ours, JsonSerializer.Deserialize<UpdateSessionRequest>("""{"ScheduledBrowser":true}""")!);
+    Check("switching the browser on also sets the new image, and the run in progress goes on", Agent(await Cron(ours)).Image == "example.com/claude:1.41.0"
+        && (await Pods(ours)).Single().Metadata.Uid == before.Metadata.Uid);
 
     await End(before);
-    var next = await StartRun(ours, [before.Metadata.Uid]);
+    var next = await StartRun(ours);
     var field = next.Spec.Containers.Single(c => c.Name == "agent").Env.Single(e => e.Name == Run).ValueFrom.FieldRef.FieldPath;
     Check("the next run's pod names the label that holds its Job's UID", field == "metadata.labels['batch.kubernetes.io/controller-uid']"
         && next.Metadata.Labels["batch.kubernetes.io/controller-uid"] == next.Metadata.OwnerReferences.Single().Uid);
@@ -94,19 +105,23 @@ static bool Same(V1CronJob a, V1CronJob b)
     static string Rest(V1CronJob cron)
     {
         var copy = KubernetesJson.Deserialize<V1CronJob>(KubernetesJson.Serialize(cron));
-        Agent(copy).Env = [.. Agent(copy).Env.Where(e => e.Name != Run)];
+        Agent(copy).Env = [.. Agent(copy).Env.Where(e => e.Name is not (Run or Pod))];
         return KubernetesJson.Serialize(copy.Spec).Replace("claude:1.40.1", "claude:1.40.0");
     }
     return Rest(a) == Rest(b);
 }
 
-// There is no kubelet. The controller starts a run that is overdue; this gives its pod a phase.
-async Task<V1Pod> StartRun(string id, HashSet<string> known)
+// There is no kubelet: this gives the pod its phase.
+// The controller starts a run that is overdue. It names a Job after its minute, so a second run in the same minute has
+// to wait for the next one; asking again keeps the controller from backing off meanwhile.
+async Task<V1Pod> StartRun(string id)
 {
-    await k8s.BatchV1.PatchNamespacedCronJobStatusAsync(new V1Patch(
-        $"{{\"status\":{{\"lastScheduleTime\":\"{DateTime.UtcNow.AddMinutes(-3):yyyy-MM-ddTHH:mm:ssZ}\"}}}}", V1Patch.PatchType.MergePatch), $"session-{id}", ns);
-    for (var until = DateTime.UtcNow.AddSeconds(70); DateTime.UtcNow < until; await Task.Delay(100))
-        if ((await Pods(id)).FirstOrDefault(p => !known.Contains(p.Metadata.Uid)) is { } pod) { await Phase(pod, "Running"); return pod; }
+    for (var until = DateTime.UtcNow.AddSeconds(90); DateTime.UtcNow < until; await Task.Delay(1000))
+    {
+        if ((await Pods(id)).FirstOrDefault(p => p.Status.Phase == "Pending") is { } pod) { await Phase(pod, "Running"); return pod; }
+        await k8s.BatchV1.PatchNamespacedCronJobStatusAsync(new V1Patch(
+            $"{{\"status\":{{\"lastScheduleTime\":\"{DateTime.UtcNow.AddMinutes(-3):yyyy-MM-ddTHH:mm:ssZ}\"}}}}", V1Patch.PatchType.MergePatch), $"session-{id}", ns);
+    }
     throw new TimeoutException("No run started");
 }
 async Task End(V1Pod pod) => await Phase(pod, "Succeeded");

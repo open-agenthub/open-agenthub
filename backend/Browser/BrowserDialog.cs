@@ -11,26 +11,26 @@ public static class BrowserDialogApi
 {
     public const int MaxRequestBytes = 65536;
 
-    public static Task<IActionResult> ForViewerAsync(ControllerBase controller, SessionAccessResult? access,
+    public static async Task<IActionResult> ForViewerAsync(ControllerBase controller, SessionAccessResult? access,
         BrowserDialogRequest request, IBrowserService browsers, IBrowserRuntimeClient runtime, CancellationToken ct)
     {
-        if (access is null) return Task.FromResult<IActionResult>(controller.NotFound());
+        if (access is null) return controller.NotFound();
         if (!SessionAccessRules.CanWriteTerminal(access.Level))
-            return Task.FromResult<IActionResult>(controller.StatusCode(StatusCodes.Status403Forbidden));
-        return RunAsync(controller, access.Session.Id, request, browsers, runtime, ct);
+            return controller.StatusCode(StatusCodes.Status403Forbidden);
+        var browser = await browsers.GetConnectionAsync(access.Session.Id, ct);
+        return await RunAsync(controller, browser is null ? null : (browser.PodIp, browser.LeaseId), request, runtime, ct);
     }
 
-    public static async Task<IActionResult> RunAsync(ControllerBase controller, string id, BrowserDialogRequest request,
-        IBrowserService browsers, IBrowserRuntimeClient runtime, CancellationToken ct)
+    public static async Task<IActionResult> RunAsync(ControllerBase controller, (string PodIp, string LeaseId)? browser,
+        BrowserDialogRequest request, IBrowserRuntimeClient runtime, CancellationToken ct)
     {
         controller.Response.Headers.CacheControl = "no-store";
         if ((request.Id is null) != (request.Accept is null) || request.PromptText?.Length > 4096 ||
             (request.Id is not null && !Guid.TryParseExact(request.Id, "D", out _))) return controller.BadRequest();
-        var connection = await browsers.GetConnectionAsync(id, ct);
-        if (connection is null) return controller.Conflict();
+        if (browser is not { } target) return controller.Conflict();
         try
         {
-            var state = await runtime.DialogAsync(connection.PodIp, request, ct);
+            var state = await runtime.DialogAsync(target.PodIp, target.LeaseId, request, ct);
             return state is null ? controller.NoContent() : controller.Ok(state);
         }
         catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.Conflict)

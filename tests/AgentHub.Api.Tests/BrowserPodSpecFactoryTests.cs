@@ -209,7 +209,7 @@ public sealed class BrowserPodSpecFactoryTests
     }
 
     [Fact]
-    public void PolicySuffixes_CoverEveryPolicyTheFactoryCanCreate()
+    public void EveryPolicy_CarriesTheLabelsThatCleanupLooksFor()
     {
         var context = Context() with
         {
@@ -218,12 +218,39 @@ public sealed class BrowserPodSpecFactoryTests
 
         var resources = BrowserPodSpecFactory.Build(Session("session-1"), Lease(), context);
 
-        // Cleanup deletes by "browser-<session>-<suffix>"; a policy whose suffix is missing
-        // from the list survives as an orphan and blocks the next lease via the label check.
-        Assert.All(resources.Policies, policy => Assert.Contains(
-            BrowserPodSpecFactory.PolicySuffixes,
-            suffix => policy.Metadata.Name == $"browser-session-1-{suffix}"));
-        Assert.Equal(BrowserPodSpecFactory.PolicySuffixes.Count, resources.Policies.Count());
+        // A policy without them would survive and block the next lease.
+        Assert.Equal(6, resources.Policies.Count());
+        Assert.All(resources.Policies, policy =>
+        {
+            Assert.Equal("true", policy.Metadata.Labels["agenthub.dev/browser-resource"]);
+            Assert.Equal("session-1", policy.Metadata.Labels["agenthub.dev/session"]);
+        });
+    }
+
+    [Fact]
+    public void ARunsBrowser_IsBoundToTheRunAndNamesNoAddress()
+    {
+        var run = new ScheduledRun("job-1", "pod-1", DateTime.UtcNow.AddMinutes(30));
+        var resources = BrowserPodSpecFactory.Build(Session("session-1"), Lease(), Context() with { Run = run, CallbackUrl = "" });
+
+        Assert.InRange(resources.Pod.Spec.ActiveDeadlineSeconds!.Value, 1700, 1800);
+        var agent = new Dictionary<string, string>
+        {
+            ["agenthub.dev/session"] = "session-1", ["agenthub.dev/component"] = "agent", ["batch.kubernetes.io/controller-uid"] = "job-1"
+        };
+        var browser = new Dictionary<string, string>
+        {
+            ["agenthub.dev/session"] = "session-1", ["agenthub.dev/component"] = "browser", ["agenthub.dev/browser-lease"] = "lease-1"
+        };
+        Assert.Equal(agent, resources.CdpIngress.Spec.Ingress.Single().FromProperty.Single().PodSelector.MatchLabels);
+        Assert.Equal(agent, resources.CdpEgress.Spec.PodSelector.MatchLabels);
+        Assert.Equal(browser, resources.CdpEgress.Spec.Egress.Single().To.Single().PodSelector.MatchLabels);
+        Assert.Equal(agent, resources.PreviewEgress!.Spec.Egress.Single().To.Single().PodSelector.MatchLabels);
+        Assert.Equal(agent, resources.PreviewIngress!.Spec.PodSelector.MatchLabels);
+        Assert.Equal(browser, resources.PreviewIngress.Spec.Ingress.Single().FromProperty.Single().PodSelector.MatchLabels);
+        foreach (var policy in new[] { resources.CdpIngress, resources.BrowserEgress, resources.VncIngress, resources.PreviewEgress })
+            Assert.Equal(browser, policy.Spec.PodSelector.MatchLabels);
+        Assert.DoesNotContain("10.0.0.8", string.Concat(resources.Policies.Select(p => k8s.KubernetesJson.Serialize(p))));
     }
 
     [Fact]

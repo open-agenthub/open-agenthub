@@ -69,7 +69,7 @@ async Task<string> Start()
     try
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        return (await service.EnsureAsync(session, IPAddress.Parse("10.0.0.2"), timeout.Token)).CdpEndpoint;
+        return (await service.EnsureAsync(new(session), IPAddress.Parse("10.0.0.2"), timeout.Token)).CdpEndpoint;
     }
     catch (Exception error) { return $"error: {error.Message}"; }
 }
@@ -166,6 +166,7 @@ sealed class MemoryLeaseStore : IBrowserLeaseStore
     public Task InitializeAsync(CancellationToken ct = default) => Task.CompletedTask;
     public Task<bool> TryCreateAsync(BrowserLease lease, CancellationToken ct = default)
     { lock (items) return Task.FromResult(items.TryAdd(lease.SessionId, lease)); }
+    public Task<bool> TryCreateForRunAsync(BrowserLease lease, int limit, CancellationToken ct = default) => TryCreateAsync(lease, ct);
     public Task<BrowserLease?> GetBySessionAsync(string sessionId, CancellationToken ct = default)
     { lock (items) return Task.FromResult(items.GetValueOrDefault(sessionId)); }
     public Task<BrowserLease?> GetByLeaseAsync(string leaseId, CancellationToken ct = default)

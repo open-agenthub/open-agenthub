@@ -21,7 +21,9 @@ public sealed record BrowserSummary(
 public sealed record BrowserConnection(
     BrowserSummary Browser,
     string CdpEndpoint,
-    string PodIp);
+    string PodIp,
+    // For the hub's own requests to the browser; the agent has no use for it.
+    [property: System.Text.Json.Serialization.JsonIgnore] string LeaseId);
 
 public sealed record BrowserStateUrls(string GetUrl, string PutUrl);
 
@@ -33,7 +35,10 @@ public sealed record BrowserLease(
     string? PodIp,
     string? FailureCode,
     DateTime CreatedAt,
-    DateTime UpdatedAt)
+    DateTime UpdatedAt,
+    // Set only for a run of a scheduled session (docs/scheduled-browser.md).
+    string? RunUid = null,
+    string? AgentPodUid = null)
 {
     public static BrowserLease Pending(string sessionId, string leaseId, byte[] tokenHash)
     {

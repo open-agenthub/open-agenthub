@@ -22,7 +22,7 @@ public sealed class BrowserRequestAuthorizerTests
         var authorizer = new BrowserRequestAuthorizer(sessions, pods);
 
         var result = await authorizer.AuthorizeAsync(
-            routeId, token, IPAddress.Parse(sourceIp), CancellationToken.None);
+            routeId, token, IPAddress.Parse(sourceIp), null, CancellationToken.None);
 
         Assert.Equal(allowed, result is not null);
     }

@@ -338,6 +338,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         var browsers = RuntimeProofProxy.Make<IBrowserService>((method, args) => method.Name switch
         {
             "GetSummaryAsync" => Task.FromResult(BrowserSummary.Stopped),
+            "StopAsync" => Stopped(),
             "GetSummariesAsync" => Task.FromResult<IReadOnlyDictionary<string, BrowserSummary>>(
                 ((IEnumerable<string>)args![0]!).ToDictionary(id => id, _ => BrowserSummary.Stopped)),
             _ => null
@@ -351,6 +352,9 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             new AllowAllAgentsProvider(), new LibraryAccessService(McpServers, new InMemorySkillStore(), McpShares, new FakeEnterpriseLicense(true)), McpServers, EphemeralMcps, McpTokens,
             log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, startMarker: startMarker, interruptions: interruptions, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster);
     }
+
+    public List<bool> ScheduleGoneAtBrowserStop { get; } = [];
+    private Task Stopped() { ScheduleGoneAtBrowserStop.Add(_cronDeleted); return Task.CompletedTask; }
 
     private Task Store(SessionRecord record)
     {

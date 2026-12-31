@@ -1,6 +1,6 @@
 # The integrated browser in scheduled runs (#785)
 
-Status: design, not built. "Run" is one Job of a scheduled session's CronJob; the web app calls the
+Status: B1 and B2 are built, C is not. "Run" is one Job of a scheduled session's CronJob; the web app calls the
 session a routine.
 
 | Step | Content |
@@ -25,8 +25,12 @@ already decided for C.
   the result has to begin with that: "Stopped at a sign-in: example.com asked for a code." The same
   text goes out with the completion message in chat. The run itself still counts as finished.
 - **The administrator** has `browser.scheduled.enabled`, default true. Off, the switch is disabled with
-  that reason, no run gets a browser, and the reconciler ends one that is running. A second value,
+  that reason, no run gets a browser, and the reconciler ends one that is running. It does the same,
+  within minutes, when the owner turns the switch off during a run. A second value,
   `browser.scheduled.maxRunning`, default 5, limits how many runs have a browser at the same time.
+
+A routine with Cursor cannot have it yet, because that runtime has no browser tools: the switch is disabled with
+that reason, the API refuses it, and a copy made for Cursor starts without it. A switch that does nothing would be worse.
 
 Only the owner can change the switch. An agent cannot turn it on: the session tools do not offer the
 field and say so.
@@ -43,8 +47,7 @@ A request for a browser is accepted when all of this holds, read from the Kubern
 4. exactly one agent pod of that Job (UID) is running and not being deleted, and it has the request's
    source address and this session's token.
 
-`IsLiveScheduledAgentAsync` does 1, 2 and 4 today, without the counting, and answers yes or no. It
-will return the run: Job UID and its creation time, pod UID. No match is asked again for up to five
+`FindRunAsync` answers with the run: Job UID, pod UID and when the Job ends. No match is asked again for up to five
 seconds, because the active list is written by another process. Two matches are refused, never
 guessed. An API server that does not answer means "unknown": the start fails and can be repeated.
 
@@ -93,8 +96,16 @@ with the gap described above, and it needs the API server for every report.
 `browser_leases` gets `run_uid` and `agent_pod_uid`, both empty for other sessions, which keep their
 behaviour. The rules for a scheduled session:
 
+- **The request names its run and pod** (`X-Agent-Run`, `X-Agent-Pod`), and the hub compares both with the pod it finds
+  at the address. Neither is enough alone. The IDs are no secret, and an address can already be the next run's when a late
+  request of the previous one is looked at. A run that names none has an older runtime and is refused with
+  `browser_runtime_outdated`.
 - **Check inside the lock.** The run is read again after the session's browser lock is held and before
-  anything changes. A request that waited there may belong to a run that has ended meanwhile.
+  anything changes, and has to be the one that was authorized. A request that waited there may belong to a run that has
+  ended meanwhile, and its address to another.
+- **One reading.** Status, dialog and stop use the lease they checked and do not look up the session's browser again. A
+  dialog request also names the lease to the browser, which refuses another's (409), because the address can change hands
+  on the way. Holding the lock for the request instead would occupy one of its few connections for seconds.
 - **Reuse** only for the same Job UID and pod UID. Status, dialog and stop check the same. If the Job
   has a new pod, that pod gets a new browser and the old lease is stopped, once the old pod is gone.
 - **Replace** a lease of another run only after the caller is confirmed as the current run under the
@@ -109,10 +120,15 @@ behaviour. The rules for a scheduled session:
 **The end of a run and the next one.** Runs normally do not overlap (`concurrencyPolicy: Forbid`; the
 check above refuses two if it happens), but a run that missed its time starts about a second after the
 previous one ends. Its browser can therefore find the old one still stopping. There is one browser per
-session, so the new start removes the old one and waits for it, up to 55 seconds. Today the delete
-returns after that time even when the pod is still there. It has to report that instead: the lease and
-the policies stay, the start fails with `browser_previous_stopping`, and the reconciler goes on.
+session, so the new start removes the old one and waits for it, up to 55 seconds. The delete
+reports when the pod is still there after that time: the lease and the policies stay, the start fails with `browser_previous_stopping`, and the reconciler goes on. The same
+code tells a run that asks while the reconciler or another hub is already waiting for the old browser.
 Without cookies to save, a browser normally stops within seconds.
+
+**A deleted session** keeps its lease until the browser is confirmed gone, so that the limit counts it; the table no longer
+follows the session's row. The agent is stopped before the browser, or it could start another in between, and a lease is only
+stored for a session that exists. The reconciler removes what is left. Other sessions are not counted, and a browser of
+theirs that stays behind is removed by the reconciler as before.
 
 Rejected: a browser per run with its own name. It would need no waiting, but two could run side by
 side, twice the memory for an overlap that is excluded otherwise. Rejected: an owner reference from
@@ -149,9 +165,8 @@ their policies.
 | Routine deleted, or moved with its run stopped | The browser is stopped with the run. |
 | Handover | A running browser blocks it, as for other sessions. |
 
-The codes exist in the hub, but today the agent receives only `browser_backend_http_500`. B2 returns
-them as a fixed list in the answer, and the browser server passes on what is on that list and nothing
-else.
+The hub answers with one of a fixed list of codes, and the browser server passes on what is on that list,
+with a text of its own, and nothing else. Before, the agent received only `browser_backend_http_500`.
 
 ## Nothing stored
 
@@ -162,13 +177,20 @@ profile lies in an `emptyDir` and goes with the pod.
 
 ## Nobody is watching
 
-With `AGENTHUB_BROWSER_UNATTENDED=1` the browser server's instructions and the capability text no
-longer say that a person watches. They say: nobody can help; do not solve a captcha, guess a code or
+In a run (`AGENTHUB_MODE` is `Scheduled`) the browser server's instructions and the capability text do
+not say that a person watches. They say: nobody can help; do not solve a captcha, guess a code or
 repeat a refused password; stop the browser when done. If a sign-in, a code or a captcha stops the
 work, begin the last message with "Stopped at a sign-in:", the site and what it asked for.
 
+The texts come with the runtime image, so switching the browser on also updates the runtime of a routine that has an
+older one, in the same patch and from its next run. A hint to press *Update now* first would be missed, and an older
+runtime gets no browser: it does not name its run. An image of the owner's own is left alone, and the dialog says that.
+
+Rejected: a flag of its own in the template. Every template already says the mode, so a second value
+could only be missing from an old one or contradict it.
+
 This is an instruction, not a guarantee, and a run that gave up still counts as finished. The proof
-of B2 checks the sentence with each pinned agent CLI. A tool that ends the run as failed with a fixed
+of B2 checked the sentence with the pinned Claude Code only; the other CLIs get the same text. A tool that ends the run as failed with a fixed
 reason (`browser_blocked`, #975) is a separate step: it touches the exit code of five runtimes and
 must survive a restart of the hub. Asking a person and waiting for the answer is a later step too.
 
@@ -194,8 +216,9 @@ are denied; the form says so next to the switch.
 - **Where it is checked.** In the transaction that creates the lease, under one short lock for the
   whole instance. The lock of a browser start is one per session, so under that alone forty starts at
   once all found room. It is held for the count and the insert only, never while a pod starts.
-- The proof of B2 measures the peak memory of one run on ordinary pages. The default is reviewed with
-  that number.
+- **Measured** (`tests/ScheduledBrowserProof`): Chromium alone takes about 340 MiB on an empty page, 400 to 670
+  MiB on ordinary pages and 880 MiB on a video portal. So a run often needs more than it reserves and stays
+  far below its limit. Five browsers on such pages need 2 to 4.5 GiB; the default stays.
 - A namespace quota also works, but it refuses agent pods as well.
 
 Rejected: a queue. The run already holds its agent pod while it would wait.
@@ -215,8 +238,8 @@ Rejected: a queue. The run already holds its agent pod while it would wait.
 **B1:** run check, the recorded run on the session, run ID in the CronJob template, the three callbacks,
 and the runtime that sends the ID and repeats after a 503.
 
-**B2:** `browser` on the session and in the API (scheduled only, default false), switch and unattended
-flag in the template through the existing pinned patch, lease columns, `EnsureAsync`, limit, stop by
+**B2:** `scheduledBrowser` on the session and in the API (scheduled only, default false), the switch
+in the template through the existing pinned patch, lease columns, `EnsureAsync`, limit, stop by
 lease, reconciler, delete by UID that reports failure, policies for runs, error codes, the texts in the
 runtime, the run's IDs in its final report if B1 is not there yet, the switch in the form and on the routine page, two chart values, and the docs here and on
 the website.
@@ -260,9 +283,12 @@ no request at all, neither at the start nor at a save nor at the stop.
 browser pane follows the lease in a routine too. That an agent receives only an HTTP status for a
 failed start was read in the browser server and its client.
 
-**Open until B is built or run on a real cluster**: that a network plugin enforces these policies, that a
+**Proven for B2** with the hub's own code on a real API server and PostgreSQL, and with a real Chromium: see
+[`tests/ScheduledBrowserProof`](../tests/ScheduledBrowserProof/README.md).
+
+**Open until B runs on a real cluster**: that a network plugin enforces these policies, that a
 kubelet ends the browser at its deadline, a lost node whose old pod is still running, other
-Kubernetes versions, and the memory of a real run.
+Kubernetes versions, and the memory of a whole browser pod in a real run.
 
 ## Proof of step B
 

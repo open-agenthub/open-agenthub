@@ -49,7 +49,8 @@ public sealed class AgentHubMcpTools(
 
     [McpServerTool(Name = "session_create")]
     [Description("Create and start an AgentHub session. Default mode is Interactive. "
-                 + "New sessions run tools without asking unless auto-approve is turned off.")]
+                 + "New sessions run tools without asking unless auto-approve is turned off. "
+                 + "A Scheduled session has no browser; only its owner can allow it one, in the web app.")]
     public async Task<SessionInfo> CreateSession(
         [Description("Session title; also the agent name other agents address it by.")] string? title = null,
         [Description("What this agent is for.")] string? description = null,

@@ -99,7 +99,7 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
                     new DuplicateSessionRequest(record.Title, record.ProjectId, IncludeMcp: true));
                 var created = await sessions.CreateSessionAsync(source.Owner, request with
                 {
-                    Mode = SessionMode.Interactive, Prompt = null, Schedule = null, AutoApprove = false
+                    Mode = SessionMode.Interactive, Prompt = null, Schedule = null, AutoApprove = false, ScheduledBrowser = false
                 }, ct);
                 if (SessionStatus.NotStarted(created) is { } reason) return $"Your message was not delivered. {reason} Send it again to try once more.";
                 id = created.Id;

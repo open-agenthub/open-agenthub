@@ -116,7 +116,9 @@ sharing and governance features use a paid commercial Enterprise licence.
   noVNC, while idle sessions consume no browser CPU or memory. Copy and paste work between
   your own machine and the remote page: Ctrl/Cmd+C, X and V over the browser pane carry
   plain text both ways for anyone allowed to control it
-  ([`docs/browser-security.md`](docs/browser-security.md#clipboard)).
+  ([`docs/browser-security.md`](docs/browser-security.md#clipboard)). A scheduled session gets a
+  fresh, signed-out browser in every run if its owner allows it
+  ([`docs/scheduled-browser.md`](docs/scheduled-browser.md)).
 - **Community Edition projects and session duplication** — organize sessions into personal projects and duplicate reusable settings into an independent session without copying conversation state or credentials.
 - **Sessions that delete themselves** — set a deadline per session (hours or days, counted
   from its start or from the last time anyone used it) in the web app, the remote API or the

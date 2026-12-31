@@ -1,5 +1,6 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
+import RoutineBrowserField from './RoutineBrowserField.vue'
 import { browserZone } from '../lib/schedule.js'
 import RoutineFields from './RoutineFields.vue'
 import { config } from '../auth.js'
@@ -77,7 +78,8 @@ const form = ref({
   image: '',
   commitTrailer: null,
   runAsRoot: false,
-  autoApprove: false
+  autoApprove: false,
+  scheduledBrowser: false
 })
 const newProjectName = ref('')
 const createdProjects = ref([])
@@ -118,9 +120,9 @@ watch(() => props.entry, entry => {
   if (entry.routine) setWhen(true)
 })
 function setWhen(routine) { form.value.mode = routine ? 'Scheduled' : onItsOwn.value ? 'Autonomous' : 'Interactive' }
-// A scheduled run has no browser (AgentPodSpecFactory). The page says so and offers no example that needs one.
+// A routine has a browser only when it is switched on for it. No example is offered that needs one it lacks.
 const browserReady = computed(() => config.browserEnabled !== false)
-const usableExamples = computed(() => EXAMPLES.filter(example => !example.browser || browserReady.value && !needsSchedule.value))
+const usableExamples = computed(() => EXAMPLES.filter(example => !example.browser || (needsSchedule.value ? form.value.scheduledBrowser : browserReady.value)))
 const EXAMPLES_SHOWN = 4
 const tickedRules = ref(RULES.map(rule => rule.key))
 const rulesText = computed(() => rulesPrompt(tickedRules.value, needsSchedule.value))
@@ -252,6 +254,7 @@ watch(ephemeralUrl, (url) => {
 })
 
 watch(() => form.value.agent, (agent, previousAgent) => {
+  if (agent === 'Cursor') form.value.scheduledBrowser = false
   // Use policyFromForm (not policyPayload) so Cursor's empty-commands submit rule
   // does not treat prior-agent defaults as user-edited.
   const previousDefaults = defaultPolicy(previousAgent)
@@ -380,6 +383,7 @@ async function submit() {
       commitTrailer: form.value.commitTrailer,
       runAsRoot: form.value.runAsRoot,
       autoApprove: form.value.autoApprove,
+      scheduledBrowser: needsSchedule.value && form.value.scheduledBrowser,
       ...resourcePayload(resources.value),
       ...autoDeletePayload(autoDelete.value)
     }))
@@ -468,10 +472,10 @@ async function submit() {
               <button type="button" :aria-pressed="needsSchedule ? 'false' : 'true'" data-when="now" @click="setWhen(false)">Now</button>
               <button type="button" :aria-pressed="needsSchedule ? 'true' : 'false'" data-when="routine" @click="setWhen(true)">As a routine</button>
             </div>
-            <small v-if="needsSchedule" class="hint" role="status" data-routine-browser>A routine has no browser. It can read pages that need no sign-in, but it cannot click, type or sign in.</small>
             <RoutineFields v-if="needsSchedule" v-model:schedule="form.schedule" v-model:time-zone="form.timeZone" class="routine-fields">
               <small v-if="initialScheduleHint && form.schedule === initialSchedule && form.timeZone === browserZone()" class="hint" data-new-schedule-local>{{ initialScheduleHint }}</small>
             </RoutineFields>
+            <RoutineBrowserField v-if="needsSchedule" v-model="form.scheduledBrowser" :auto-approve="form.autoApprove" :own-image="!!form.image.trim()" :agent="form.agent" />
           </fieldset>
         <p v-if="unattendedBlocked" class="warn unattended" data-new-unattended-login>{{ needsSchedule ? 'This routine' : 'A task on its own' }} cannot start with the billing chosen here.<template v-if="readyAlternative"> Your saved {{ sourceName(readyAlternative) }} would work: choose it under the agent’s billing.</template>
           <button type="button" class="to-billing" data-open-billing @click="toBilling">Choose agent and billing</button></p>

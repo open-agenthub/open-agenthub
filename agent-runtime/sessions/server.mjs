@@ -100,6 +100,7 @@ register('session_create', {
     + 'already uses a connected Git provider for gets that provider, so the child can push; name '
     + 'providerId on a repo to choose one yourself. hasMcp in the result counts '
     + 'only user MCP servers; the built-in agenthub tools are there in every mode except Scheduled. '
+    + 'A Scheduled session has no browser either; only its owner can allow it one, in the web app. '
     + 'autoDeleteAfter ("90m", "12h", "3d") makes the child delete itself after that long since '
     + 'its last use or work (autoDeleteFrom "lastActivity", the default) or since its start, even while it works. '
     + 'credentialId picks the stored provider login and gitPatIds (comma-separated, one per host, "none" for no '

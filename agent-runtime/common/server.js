@@ -217,7 +217,9 @@ function createCommonServer(options = {}) {
   const callback = env.AGENTHUB_CALLBACK_URL || '';
   const token = env.AGENTHUB_CALLBACK_TOKEN || '';
   // Every run of a scheduled session has the same token. This tells the hub which run reports.
-  const hubHeaders = { 'X-Agent-Token': token, ...(env.AGENTHUB_RUN_UID ? { 'X-Agent-Run': env.AGENTHUB_RUN_UID } : {}) };
+  const hubHeaders = { 'X-Agent-Token': token, ...(env.AGENTHUB_RUN_UID ? { 'X-Agent-Run': env.AGENTHUB_RUN_UID } : {}),
+    // And which pod of it, so that the last report stops this pod's browser and no other.
+    ...(env.AGENTHUB_POD_UID ? { 'X-Agent-Pod': env.AGENTHUB_POD_UID } : {}) };
   // Replaced by refreshArtifactUrls before they expire; the environment only holds the first set.
   let statePut = env.AGENTHUB_STATE_PUT_URL || '';
   let scrollPut = env.AGENTHUB_SCROLLBACK_PUT_URL || '';
