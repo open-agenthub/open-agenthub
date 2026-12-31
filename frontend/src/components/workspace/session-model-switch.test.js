@@ -2,6 +2,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { describe, it, expect, vi } from 'vitest'
 import SessionModelSwitch from './SessionModelSwitch.vue'
+import lists from '../../lib/fixtures/cli-model-lists.json'
 
 const catalog = (overrides = {}) => ({
   freshness: 'fresh', fetchedAt: new Date().toISOString(), selected: 'gpt-6.1-sol', selectedListed: true,
@@ -159,6 +160,230 @@ describe('session model switch', () => {
     // The current model again is no switch.
     await wrapper.get('[data-model-switch-input]').setValue('gpt-6.1-sol')
     expect(wrapper.get('[data-model-switch-apply]').element.disabled).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('hint at a newer model of the same family (#998)', () => {
+  const older = { ...session, modelName: 'gpt-6.1-sol', reportedModel: 'gpt-6.1-sol', resolvedCredentialId: 'A' }
+  const answer = (overrides = {}) => vi.fn().mockResolvedValue(catalog({
+    catalog: { state: 'ok', verified: true, source: 'cli', models: lists.codex.models }, ...overrides }))
+
+  it('marks the button, names the model for a tooltip and a screen reader, and switches on one tap', async () => {
+    const api = client({ sessionModels: answer(), switchSessionModel: vi.fn().mockResolvedValue({ mode: 'live', model: 'gpt-6.2-sol' }) })
+    const wrapper = await opened({ session: older, client: api })
+    const chip = wrapper.get('[data-model-switch-toggle]')
+    expect(wrapper.find('[data-model-newer-mark]').exists()).toBe(true)
+    expect(chip.attributes('aria-label')).toBe('Model: GPT-6.1-Sol · gpt-6.1-sol · newer: GPT-6.2-Sol')
+    expect(chip.attributes('title')).toContain('newer: GPT-6.2-Sol')
+    expect(chip.text()).toBe('GPT-6.1-Sol')
+    const hint = wrapper.get('[data-model-newer]')
+    expect(hint.text()).toContain('Switch to GPT-6.2-Sol')
+    expect(hint.text()).not.toContain('restart')
+    hint.element.focus()
+    await hint.trigger('click')
+    await flushPromises()
+    expect(api.switchSessionModel).toHaveBeenCalledWith('s1', 'gpt-6.2-sol')
+    expect(wrapper.find('[data-model-newer], [data-model-newer-mark]').exists()).toBe(false)
+    expect(document.activeElement?.dataset.modelSwitchOption).toBe('gpt-6.2-sol')
+    wrapper.unmount()
+  })
+
+  it('says that it applies from the next restart, and goes once it is saved for that', async () => {
+    const api = client({ sessionModels: answer({ switchMode: 'restart' }), switchSessionModel: vi.fn().mockResolvedValue({ mode: 'restart', model: 'gpt-6.2-sol' }) })
+    const wrapper = await opened({ session: older, client: api })
+    expect(wrapper.get('[data-model-switch-toggle]').attributes('aria-label')).toContain('newer: GPT-6.2-Sol, from the next restart')
+    expect(wrapper.get('[data-model-newer]').text()).toContain('from the next restart')
+    await wrapper.get('[data-model-newer]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-model-newer], [data-model-newer-mark]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('waits for the end of a turn like every other pick', async () => {
+    const wrapper = await opened({ session: older, busy: 'turn_running', client: client({ sessionModels: answer() }) })
+    expect(wrapper.get('[data-model-newer]').element.disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  describe('when a session without a pinned account resumes on another default account', () => {
+    const on = account => ({ ...older, modelName: null, credentialId: null, resolvedCredentialId: account })
+    const list = models => catalog({ selected: null, catalog: { state: 'ok', verified: true, source: 'cli', models } })
+    const has = list(lists.codex.models)
+    const lacks = list(lists.codex.models.filter(model => model.id !== 'gpt-6.2-sol'))
+    const held = () => { let answer; return { promise: new Promise(resolve => { answer = resolve }), answer: value => answer(value) } }
+
+    it('drops the old hint at once and follows the new list', async () => {
+      const second = held()
+      const sessionModels = vi.fn().mockResolvedValueOnce(has).mockReturnValueOnce(second.promise)
+      const wrapper = mount(SessionModelSwitch, { props: { session: on('A'), client: client({ sessionModels }) } })
+      await flushPromises()
+      expect(wrapper.html()).toContain('newer: GPT-6.2-Sol')
+      await wrapper.setProps({ session: on('B') })
+      expect(sessionModels).toHaveBeenCalledTimes(2)
+      expect(wrapper.html()).not.toContain('GPT-6.2-Sol')
+      second.answer(lacks)
+      await flushPromises()
+      expect(wrapper.find('[data-model-switch-toggle]').exists()).toBe(true)
+      expect(wrapper.html()).not.toContain('GPT-6.2-Sol')
+      wrapper.unmount()
+    })
+
+    it('ignores a list that was still being read for the old account', async () => {
+      const first = held()
+      const sessionModels = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(lacks)
+      const wrapper = mount(SessionModelSwitch, { props: { session: on('A'), client: client({ sessionModels }) } })
+      await wrapper.setProps({ session: on('B') })
+      await flushPromises()
+      first.answer(has)
+      await flushPromises()
+      expect(wrapper.html()).not.toContain('GPT-6.2-Sol')
+      wrapper.unmount()
+    })
+
+    describe('for a collaborator, who is not told the account', () => {
+      const shared = { ...older, modelName: null, resolvedCredentialId: undefined }
+
+      it('shows no dot, and offers the switch only from the list read for this opening', async () => {
+        // The tab slept through the restart on B: the report is the same, nothing on the session changed.
+        const second = held()
+        const api = client({ sessionModels: vi.fn().mockResolvedValueOnce(has).mockReturnValueOnce(second.promise) })
+        const wrapper = mount(SessionModelSwitch, { props: { session: { ...shared, reportedModel: null }, client: api }, attachTo: document.body })
+        await flushPromises()
+        await wrapper.setProps({ session: { ...shared } })
+        const chip = wrapper.get('[data-model-switch-toggle]')
+        expect(wrapper.find('[data-model-newer-mark]').exists()).toBe(false)
+        expect(chip.attributes('aria-label')).not.toContain('newer')
+        await chip.trigger('click')
+        expect(wrapper.find('[data-model-newer]').exists()).toBe(false)
+        expect(api.switchSessionModel).not.toHaveBeenCalled()
+        second.answer(lacks)
+        await flushPromises()
+        expect(wrapper.find('[data-model-newer]').exists()).toBe(false)
+        wrapper.unmount()
+      })
+
+      it('offers it once that list has it', async () => {
+        const wrapper = await opened({ session: shared, client: client({ sessionModels: vi.fn().mockResolvedValue(has) }) })
+        await flushPromises()
+        expect(wrapper.get('[data-model-newer]').text()).toContain('GPT-6.2-Sol')
+        expect(wrapper.find('[data-model-newer-mark].chip, .chip [data-model-newer-mark]').exists()).toBe(false)
+        wrapper.unmount()
+      })
+    })
+
+    it('holds the entry back on every opening until the list is there, for the owner too', async () => {
+      const again = held()
+      const wrapper = await opened({ session: on('A'), client: client({
+        sessionModels: vi.fn().mockResolvedValueOnce(has).mockReturnValueOnce(again.promise) }) })
+      expect(wrapper.find('.chip [data-model-newer-mark]').exists()).toBe(true)
+      expect(wrapper.find('[data-model-newer]').exists()).toBe(false)
+      again.answer(has)
+      await flushPromises()
+      expect(wrapper.find('[data-model-newer]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it.each([
+      ['answer', 'on another account', s => ({ ...s, resolvedCredentialId: 'B' })], ['refusal', 'on another account', s => ({ ...s, resolvedCredentialId: 'B' })],
+      ['answer', 'on the same one', s => ({ ...s, phase: 'Pending' })], ['answer', 'that cleared the report', s => ({ ...s, reportedModel: null })]
+    ])('ignores the %s to a switch from before a new start %s', async (kind, _, restarted) => {
+      let settle
+      const switchSessionModel = vi.fn(() => new Promise((resolve, reject) => {
+        settle = () => kind === 'answer' ? resolve({ mode: 'live', model: 'gpt-6.2-sol' }) : reject(new Error('late'))
+      }))
+      const before = { ...on('A'), phase: 'Running' }
+      const wrapper = await opened({ session: before, client: client({
+        sessionModels: vi.fn().mockResolvedValueOnce(has).mockResolvedValueOnce(has).mockResolvedValue(lacks), switchSessionModel }) })
+      await flushPromises()
+      await wrapper.get('[data-model-newer]').trigger('click')
+      await wrapper.setProps({ session: restarted(before) })
+      await flushPromises()
+      settle()
+      await flushPromises()
+      expect(wrapper.get('[data-model-current]').text()).toBe(restarted(before).reportedModel ? 'GPT-6.1-Sol' : 'CLI default')
+      expect(wrapper.emitted('switched')).toBeUndefined()
+      await wrapper.get('[data-model-switch-toggle]').trigger('click')
+      expect(wrapper.find('[data-model-switch-result]').exists()).toBe(false)
+      expect(wrapper.get('[data-model-switch-option="gpt-6-luna"]').element.disabled).toBe(false)
+      wrapper.unmount()
+    })
+  })
+
+  it.each([
+    ['a viewer', older, { canSwitch: false }],
+    ['a session that cannot switch', older, { switchMode: 'unsupported' }],
+    ['a custom endpoint', { ...older, authMode: 'CustomEndpoint' }, {}],
+    ['a session whose agent reported nothing, although an older model is set', { ...older, reportedModel: null }, {}],
+    ['a pick that waits for the restart', older, { switchMode: 'restart', selected: 'gpt-6-luna' }]
+  ])('is not there for %s', async (_, shownSession, overrides) => {
+    const wrapper = mount(SessionModelSwitch, { props: { session: shownSession, client: client({ sessionModels: answer(overrides) }) } })
+    await flushPromises()
+    expect(wrapper.find('[data-model-switch]').exists()).toBe(true)
+    expect(wrapper.find('[data-model-newer-mark]').exists()).toBe(false)
+    expect(wrapper.html()).not.toContain('newer')
+    wrapper.unmount()
+  })
+})
+
+describe('a model list that cannot be read', () => {
+  const down = () => Promise.reject(new Error('502'))
+  const answered = catalog({ catalog: { state: 'ok', verified: true, source: 'cli', models: lists.codex.models } })
+  const running = { ...session, reportedModel: 'gpt-6.1-sol', resolvedCredentialId: 'A' }
+
+  it('keeps the button on the reported model and reads again when the report returns', async () => {
+    const sessionModels = vi.fn().mockResolvedValueOnce(answered).mockImplementationOnce(down).mockResolvedValue(answered)
+    const wrapper = mount(SessionModelSwitch, { props: { session: running, client: client({ sessionModels }) } })
+    await flushPromises()
+    await wrapper.setProps({ session: { ...running, reportedModel: null } })
+    await flushPromises()
+    expect(wrapper.find('[data-model-switch-toggle]').exists()).toBe(true)
+    await wrapper.setProps({ session: running })
+    expect(wrapper.get('[data-model-current]').text()).toBe('gpt-6.1-sol')
+    expect(wrapper.find('[data-model-newer-mark]').exists()).toBe(false)
+    await flushPromises()
+    expect(sessionModels).toHaveBeenCalledTimes(3)
+    expect(wrapper.get('[data-model-current]').text()).toBe('GPT-6.1-Sol')
+    expect(wrapper.find('[data-model-newer-mark]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('gives a viewer who had to read again the model, not a picker', async () => {
+    const sessionModels = vi.fn(down)
+    const wrapper = await opened({ session: { ...running, resolvedCredentialId: undefined }, client: client({ sessionModels }) })
+    await flushPromises()
+    const dialog = wrapper.get('[data-model-switch-pop]')
+    expect(dialog.text()).toBe('The model list could not be read.Try again')
+    expect(dialog.attributes('aria-label')).toBe('Model list')
+    expect(dialog.find('input').exists()).toBe(false)
+    sessionModels.mockResolvedValue({ ...answered, canSwitch: false })
+    wrapper.get('[data-model-list-retry]').element.focus()
+    await wrapper.get('[data-model-list-retry]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-model-switch-pop], [data-model-switch-option], input').exists()).toBe(false)
+    expect(wrapper.get('[data-model-readonly]').text()).toBe('GPT-6.1-Sol')
+    expect(document.activeElement).toBe(wrapper.get('[data-model-readonly]').element)
+    // Nor later, should the person be allowed to switch by then.
+    sessionModels.mockResolvedValue(answered)
+    await wrapper.setProps({ session: { ...running, resolvedCredentialId: undefined, phase: 'Running' } })
+    expect(wrapper.find('[data-model-switch-pop]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([['later', answered], ['from the first request', null]])('offers to try again when it fails %s', async (_, first) => {
+    const sessionModels = vi.fn(down)
+    if (first) sessionModels.mockResolvedValueOnce(first)
+    const wrapper = await opened({ session: running, client: client({ sessionModels }) })
+    await flushPromises()
+    expect(wrapper.get('[data-model-current]').text()).toBe('gpt-6.1-sol')
+    expect(wrapper.get('[data-model-list-failed]').text()).toContain('could not be read')
+    // An id typed by hand still works where the session is known to switch.
+    expect(wrapper.find('[data-model-switch-input]').exists()).toBe(!!first)
+    sessionModels.mockResolvedValue(answered)
+    await wrapper.get('[data-model-list-retry]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-model-list-failed]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-model-switch-option]')).toHaveLength(lists.codex.models.length)
     wrapper.unmount()
   })
 })

@@ -811,3 +811,17 @@ a user adds one more secret. Search and expansion live only in the picker and re
 between groups. The search term can contain a secret name, so it stays out of saved preferences
 and drafts. The level control still makes the choice directly, avoiding a second Add step with
 an implicit inheritance default.
+
+## Variable changes while the agent runs
+
+Both the request answer and the listing use the same restart signal as the
+session page. Compare the version of the environment copy with the version
+recorded on the pod. A name in the process proves it was present at startup
+but says nothing about a later replacement. Comparing values would require
+the tools to read sensitive data. Comparing timestamps would race startup.
+
+The version covers all variables together. Warn that a value may be outdated
+without claiming which variable changed. Keep presence separate so a running
+agent can distinguish a missing name from a possibly older value. File delivery
+does not depend on the environment copy. Older hubs omit the signal and the
+tools retain their existing missing-name hint.

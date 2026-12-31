@@ -22,6 +22,7 @@ public class SessionColumnsPostgresTests
     // These are parsed, so a made-up text would fail for the wrong reason.
     private static readonly Dictionary<string, object> Parsed = new()
     {
+        [nameof(SessionRecord.MemorySample)] = new AgentMemory(42, 55, 30, 10),
         [nameof(SessionRecord.Mode)] = SessionMode.Autonomous,
         [nameof(SessionRecord.ConvertedFrom)] = SessionMode.Scheduled,
         [nameof(SessionRecord.Agent)] = AgentKind.OpenClaw,
@@ -88,6 +89,7 @@ public class SessionColumnsPostgresTests
 
         async Task SetAsync(string column, object value, bool json)
         {
+            if (value is AgentMemory sample) value = System.Text.Json.JsonSerializer.Serialize(sample);
             if (column == "terminal_approvals") (value, json) = (value is true ? "{\"wait\":\"2999-01-01\"}" : "{}", true);
             await using var update = new NpgsqlCommand($"UPDATE sessions SET \"{column}\" = @value{(json ? "::jsonb" : "")} WHERE id = 's'", connection);
             update.Parameters.AddWithValue("value", value);

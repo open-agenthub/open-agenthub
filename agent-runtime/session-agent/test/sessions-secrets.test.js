@@ -145,3 +145,21 @@ test('startup checks optional variable names before the CLI starts', () => {
   assert.equal(check({}), '');
   assert.equal(check({ AGENTHUB_SECRET_ENV: 'ONE,EMPTY,REMOVED', ONE: 'example', EMPTY: '', OTHER: 'example' }), 'ONE,EMPTY');
 });
+
+test('both tools warn about an older environment until restart, never for a file', async () => {
+  const { requestSecret, listSecrets } = await load();
+  const env = { AGENTHUB_SECRET_ENV: 'SETTING' };
+  for (const delivery of ['file', 'env']) for (const restartRequired of [false, true, false]) {
+    const item = { name: 'SETTING', delivery, restartRequired };
+    const client = fakeClient({ create: { status: 'pending', id: 'one' },
+      status: [{ ...item, status: 'provided' }], list: { secrets: [item] } });
+    const answer = await requestSecret(client, item, { env, exists: () => true, sleep: async () => {} });
+    const [listed] = (await listSecrets(client, env, () => true)).secrets;
+    assert.equal(answer.status, 'provided');
+    assert.equal(listed.present, true);
+    for (const result of [answer, listed]) {
+      if (delivery === 'env' && restartRequired) assert.match(result.note, /restart/);
+      else assert.equal(result.note, undefined);
+    }
+  }
+});
