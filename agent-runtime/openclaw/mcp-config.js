@@ -69,7 +69,7 @@ function convertServer(name, input) {
   if (!SERVER_NAME.test(name)) refuse('name', 'Invalid server name');
   const server = record(input, 'MCP server');
   const unknown = Object.keys(server).filter(key => !SERVER_FIELDS.has(key));
-  if (unknown.length) refuse('fields', 'Unsupported MCP server field', unknown);
+  if (unknown.length) refuse('fields', 'Unsupported MCP server field');
 
   const hasCommand = server.command !== undefined;
   const hasUrl = server.url !== undefined;
@@ -171,12 +171,10 @@ function convertServer(name, input) {
 }
 
 /** Converts an AgentHub MCP document to OpenClaw server entries, dropping runtime-owned names. */
-const warn = message => console.error('[openclaw-mcp] ' + message);
-
 /** The user's servers as OpenClaw entries. `report` collects what was left out (common/mcp-entries.js). */
 function convertMcp(agentHubJson, reservedServers = [], env = process.env, nodeBin = process.execPath, report = []) {
   const reserved = new Set(reservedServers);
-  const servers = Object.fromEntries(Object.entries(serversOf(agentHubJson, warn)).filter(([name]) => !reserved.has(name)));
+  const servers = Object.fromEntries(Object.entries(serversOf(agentHubJson)).filter(([name]) => !reserved.has(name)));
   const runtime = env.RUNTIME || '/opt/session-agent';
   return convertEach(servers, (name, entry) => isSkillProxy(name, entry, runtime)
     ? localServer(entry.args[0], ['TMPDIR', 'HOME'], env, nodeBin)

@@ -21,19 +21,18 @@ const REASONS = Object.freeze({
   url: 'its address is not a plain http or https address',
   other: 'this agent cannot read it',
   // Not left out: the server is there, this field of it has no effect.
-  approval: 'the server is connected, but its list of automatically approved tools is ignored; the approval settings of the session apply'
+  approval: 'automatic approvals ignored. Session approval settings apply'
 });
 const FILE = '/tmp/agenthub-mcp-report.json';
 const MAX_SERVERS = 50;
 
 class EntryError extends Error {
-  constructor(reason, message, fields = []) {
+  constructor(reason, message) {
     super(message);
     this.reason = reason;
-    this.fields = fields;
   }
 }
-function refuse(reason, message, fields) { throw new EntryError(reason, message, fields); }
+function refuse(reason, message) { throw new EntryError(reason, message); }
 
 // Names come from the configuration and end up in a log, a prompt and a page: one short line.
 const plain = (text, limit) => String(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029`"<>]+/g, ' ').trim().slice(0, limit);
@@ -48,27 +47,25 @@ function convertEach(servers, convert, report = []) {
     const add = reason => report.length < MAX_SERVERS &&
       report.push({ name: plain(name, 64) || '?', reason });
     try {
-      let entry = servers[name];
+      const entry = servers[name];
       if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
         const { disabled, autoApprove, alwaysAllow, ...rest } = entry;
         if (disabled === true) continue;
-        if (disabled !== undefined && disabled !== false) refuse('shape', '"disabled" must be a boolean', ['disabled']);
-        entry = rest;
-        const converted = convert(name, entry);
+        if (disabled !== undefined && disabled !== false) refuse('shape', '"disabled" must be a boolean');
+        const converted = convert(name, rest);
         // Other programs let these tools run unasked. Here a session's own settings decide that.
-        const approved = Object.entries({ autoApprove, alwaysAllow }).filter(([, list]) => list !== undefined);
-        if (approved.length) add('approval', approved.map(([field]) => field));
+        if (autoApprove !== undefined || alwaysAllow !== undefined) add('approval');
         Object.defineProperty(out, name, { value: converted, enumerable: true, writable: true, configurable: true });
       } else refuse('shape', 'MCP server must be an object');
     } catch (error) {
-      add(error instanceof EntryError ? error.reason : 'other', error instanceof EntryError ? error.fields : []);
+      add(error instanceof EntryError ? error.reason : 'other');
     }
   }
   return out;
 }
 
 /** The servers of a document. Only one that is no configuration at all is still an error. */
-function serversOf(document, warn = () => {}) {
+function serversOf(document) {
   let root = document;
   if (typeof document === 'string') {
     try { root = JSON.parse(document); } catch { throw new Error('MCP configuration must be valid JSON'); }

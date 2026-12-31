@@ -25,3 +25,26 @@ for (const agent of ['codex', 'cursor', 'openclaw']) {
     ]);
   });
 }
+
+test('the startup notice retries a late hub without delaying the CLI', async () => {
+  const { sendReport } = require('../../common/mcp-entries');
+  const report = [{ name: 'docs', reason: 'token' }];
+  const delays = [];
+  let sent = 0;
+  assert.equal(await sendReport(report, async body => {
+    assert.equal(body, report);
+    if (++sent === 1) throw new Error('offline');
+    return sent === 3;
+  }, async delay => delays.push(delay)), true);
+  assert.deepEqual(delays, [2000, 5000]);
+});
+
+test('one line per server and no configuration values in the agent instructions', () => {
+  const { convertEach } = require('../../common/mcp-entries');
+  const report = [];
+  convertEach({ ['bad\nname']: null, next: { command: 'private-value' } }, () => {
+    throw new Error('private-value');
+  }, report);
+  assert.deepEqual(report, [{ name: 'bad name', reason: 'shape' }, { name: 'next', reason: 'other' }]);
+  assert.doesNotMatch(reportText(report), /private-value/);
+});

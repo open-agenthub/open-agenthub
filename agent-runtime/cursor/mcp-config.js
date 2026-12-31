@@ -46,7 +46,7 @@ function convertServer(name, input) {
   if (!SERVER_NAME.test(name)) refuse('name', 'Invalid server name');
   const server = record(input, 'MCP server');
   const unknown = Object.keys(server).filter(key => !SERVER_FIELDS.has(key));
-  if (unknown.length) refuse('fields', 'Unsupported MCP server field', unknown);
+  if (unknown.length) refuse('fields', 'Unsupported MCP server field');
 
   const hasCommand = server.command !== undefined;
   const hasUrl = server.url !== undefined;
@@ -142,12 +142,10 @@ function convertServer(name, input) {
   return out;
 }
 
-const warn = message => console.error('[cursor-mcp] ' + message);
-
 /** The user's servers as Cursor's mcp.json. `report` collects what was left out (common/mcp-entries.js). */
 function convertMcp(agentHubJson, reservedServers = [], report = []) {
   const reserved = new Set(reservedServers);
-  const servers = Object.fromEntries(Object.entries(serversOf(agentHubJson, warn)).filter(([name]) => !reserved.has(name)));
+  const servers = Object.fromEntries(Object.entries(serversOf(agentHubJson)).filter(([name]) => !reserved.has(name)));
   return JSON.stringify({ mcpServers: convertEach(servers, convertServer, report) }, null, 2) + '\n';
 }
 

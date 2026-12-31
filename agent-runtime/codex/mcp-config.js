@@ -52,7 +52,7 @@ function convertServer(name, input) {
   if (!SERVER_NAME.test(name)) refuse('name', 'Invalid server name');
   const server = record(input, 'MCP server');
   const unknown = Object.keys(server).filter(key => !SERVER_FIELDS.has(key));
-  if (unknown.length) refuse('fields', 'Unsupported MCP server field', unknown);
+  if (unknown.length) refuse('fields', 'Unsupported MCP server field');
 
   const hasCommand = server.command !== undefined;
   const hasUrl = server.url !== undefined;
@@ -148,12 +148,10 @@ function isHubSkillLibrary(entry) {
   return entry.type === undefined || entry.type === 'http' || entry.type === 'streamable-http';
 }
 
-const warn = message => console.error('[codex-mcp] ' + message);
-
 /** The user's servers as TOML. `report` collects what was left out (common/mcp-entries.js). */
 function convertMcp(agentHubJson, reservedServers = [], env = process.env, nodeBin = process.execPath, report = []) {
   const reserved = new Set(reservedServers);
-  const servers = Object.fromEntries(Object.entries(serversOf(agentHubJson, warn)).filter(([name]) => !reserved.has(name)));
+  const servers = Object.fromEntries(Object.entries(serversOf(agentHubJson)).filter(([name]) => !reserved.has(name)));
   // The hub's skill-library server is replaced by the local stdio proxy, which adds the
   // path and out_dir arguments and forwards everything else to that same url. Keyed off
   // the injected entry, so it follows the hub's own switch for the feature.
