@@ -5,7 +5,7 @@
 // turn (or submits it as a prompt, aborting the running turn when asked), and submits plain ones
 // once no turn runs. It also watches the rate-limit windows Claude Code reports and tells the
 // session agent when one is used up; the hub, not the mod, decides what to do about it.
-import { formatFleetMessage, inboxStatus, inboxText, limitKey, parseInbox, parseThreshold, planDelivery, planLimitReports, unreadAppends, unreadNotice } from './lib.mjs'
+import { formatFleetMessage, inboxStatus, inboxText, isAnswer, limitKey, parseInbox, parseThreshold, planDelivery, planLimitReports, unreadAppends, unreadNotice } from './lib.mjs'
 
 const POLL_MS = 3000
 const INBOX_URL = 'http://127.0.0.1:7681/agenthub/mod/inbox'
@@ -82,7 +82,7 @@ export function register(on) {
       for (;;) {
         const part = await request.next()
         ended = !!part.done
-        answeredStep = Math.max(answeredStep, step)
+        if (isAnswer(part)) answeredStep = Math.max(answeredStep, step)
         if (part.done) return part.value
         yield part.value
       }

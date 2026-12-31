@@ -87,7 +87,8 @@ function world(on, replies: Reply[], env: Record<string, string> = { AGENTHUB_MO
   })
   // The engine's model request, answered at once with a text-only response.
   on('turn.step', async function* ($, e) {
-    if (calls.refuseStep) throw new Error('refused by the API')
+    // What the real engine returns when the API refuses the request: it does not throw.
+    if (calls.refuseStep) return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
     return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
@@ -416,14 +417,14 @@ test('a message is still announced when the API refused the request that carried
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
   await $.turn.start({ text: 'refactor everything', turnId: 'turn-7' })
   await clock.advance(3000)
-  await expect(step($, 'turn-7')).rejects.toThrow()
+  await step($, 'turn-7')
   await $.turn.complete({ turnId: 'turn-7', answer: '', durationMs: 10, isAborted: false, reason: 'error' })
   await clock.advance(3000)
   expect(calls.submits).toEqual([unreadText])
 
   // Announced once: a turn that fails as well does not start the next.
   await $.turn.start({ text: unreadText, turnId: 'turn-8' })
-  await expect(step($, 'turn-8')).rejects.toThrow()
+  await step($, 'turn-8')
   await $.turn.complete({ turnId: 'turn-8', answer: '', durationMs: 10, isAborted: false, reason: 'error' })
   await clock.advance(6000)
   expect(calls.submits).toEqual([unreadText])

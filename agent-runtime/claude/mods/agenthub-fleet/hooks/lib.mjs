@@ -62,6 +62,14 @@ export function unreadAppends(appended, steps) {
   return appended.filter(item => item.step >= steps).map(item => item.message);
 }
 
+/**
+ * Whether a part of a model request's stream shows that the model answered. A request the API
+ * refused does not throw: it ends like any other, with bookkeeping parts only and no stop reason.
+ */
+export function isAnswer(part) {
+  return part.done ? !!part.value?.stopReason : !!part.value && part.value.kind !== 'engine';
+}
+
 /** The prompt that starts a turn for unread appended messages. Their rows are already in the
  * conversation, and the request carries them; the prompt only points there, so the model does
  * not read each message twice. */

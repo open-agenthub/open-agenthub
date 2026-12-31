@@ -57,6 +57,16 @@ No session agent: a stand-in mod inbox and the real CLI via `script(1)`, with `-
 Use it to iterate on the mod quickly. Rewrite the port in a copy of the mod first:
 `sed -i 's/127.0.0.1:7681/127.0.0.1:17681/' <copy>/hooks/register.js`.
 
+`late` and `late-error` cover the notice about an unread message (#997). A message is appended, then
+an interrupt ends the turn. In `late` the next turn reads both, so no notice may follow. In
+`late-error` the API refuses that turn's requests, so the notice has to come. The exit code says
+whether it was right. `DELAY_MS=50` holds the end of the turn back, as a loaded session does; without
+it the old mod's notice joined the next turn instead of following it.
+
+```bash
+DELAY_MS=50 STEPS=3 SLEEP_S=14 node tests/FleetPriorityProof/busy-rig.mjs <copy> late
+```
+
 Pitfalls: strip inherited `CLAUDE*`/`AGENTHUB*`/`ANTHROPIC*` variables (both rigs do), and do not
 set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which turns the mod's `$.http.fetch` off.
 

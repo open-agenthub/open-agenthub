@@ -175,10 +175,18 @@ for the turn to end, as described above. Priority is the sender saying "now".
 **A message that no request read.** An append that lands while the turn's last answer streams is
 in the conversation, but the turn ends without another request, and nothing would read it until
 someone starts a turn. The mod counts the main loop's model requests with a passthrough
-`turn.step` observer and remembers the count at each append. At `turn.complete`, a message with
-no request after it starts a turn whose prompt only points at it (*The AgentHub message from … above
+`turn.step` observer and remembers the count at each append. A message with no answered request
+after it starts a turn whose prompt only points at it (*The AgentHub message from … above
 arrived while your last answer was being written*). Its row is already in the request, so the body
-is not repeated. Measured: the model read it 6.3 s after the send, with the body once.
+is not repeated.
+
+The mod decides this at the first idle poll, up to 3 s after the turn. Deciding at `turn.complete`
+was rejected (#997): an interrupt has already queued the next prompt by then, and that turn reads the
+message. The notice waited behind it, came up to 41 minutes later and pointed at an old message. Only
+a `-p` run decides at `turn.complete`, because it ends with its turn. A request counts as read once
+the model began to answer. One that the API refuses does not throw: its stream ends without a stop
+reason. Counting requests alone would lose the message there. Each message is announced once, so a
+turn that fails as well does not start the next one.
 
 **What the hub is told.** For a priority message the session agent answers the hub only once the
 mod says what it did (`POST /agenthub/mod/ack`: `appended`, `submitted` or `failed`), or after
