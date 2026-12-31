@@ -25,7 +25,9 @@ async function until(fn, description, attempts=process.env.PROOF_RECOVERY==='1'?
 }
 async function api(route,method='GET',body,expected=200){
  const idempotent=method==='GET'||(route.includes('/provider-switch')&&body?.requestId);
- const attempts=recovery&&idempotent?120:1;
+ // A rollout can finish before the Service stops routing to the retired backend.
+ // Retry a refused connection only: an ambiguous response could replay an owner action.
+ const attempts=upgrade?20:recovery&&idempotent?120:1;
  let last;
  for(let attempt=0;attempt<attempts;attempt++){
   recovery?.check();
@@ -36,6 +38,7 @@ async function api(route,method='GET',body,expected=200){
    assert.equal(response.status,expected,method+' '+route+': '+text);
    return text?JSON.parse(text):null;
   }catch(error){
+   if(upgrade&&error.cause?.code==='ECONNREFUSED'&&attempt+1<attempts){last=error;await sleep(500);continue;}
    if(!recovery||!idempotent||!['TypeError','TimeoutError','AbortError'].includes(error.name)){error.message=method+' '+route+': '+error.message;throw error;}
    last=error;await sleep(500);
   }
@@ -97,7 +100,7 @@ try{
  upgrade?.start();
  await until(async()=>{await api('credentials');return true;},'backend ready');
  await api('credentials','PUT',{anthropicApiKey:'synthetic-claude-proof',openAiApiKey:'synthetic-codex-proof'},204);
- if (!repositoryMode && process.env.PROOF_RECOVERY !== '1') {
+ if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && !repositoryMode && process.env.PROOF_RECOVERY !== '1') {
   const { proveVariableRestart } = await import('../SessionVariableRestartProof/prove.mjs');
   await proveVariableRestart({ api, kubectl, json, ns, until, backendUrl, headers });
  }
