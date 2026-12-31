@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
-import { BrowserSupervisor, readFrameSelection } from '../supervisor.mjs';
+import { BrowserSupervisor } from '../supervisor.mjs';
 import { connectBrowser } from '../../agent-runtime/browser/connection.mjs';
 import { launchBrowser } from './launch-browser.mjs';
 
@@ -36,7 +36,6 @@ test('real clipboard HTTP requests target the visible tab with both CDP clients 
   const supervisor = new BrowserSupervisor({ cdpUrl: endpoint });
   cleanup.push(() => supervisor.shutdown());
   await supervisor.start();
-  const background = supervisor.context.pages()[0];
   const page = await supervisor.context.newPage();
   await page.setContent('<textarea></textarea><iframe srcdoc="<textarea></textarea>"></iframe>');
   await page.bringToFront();
@@ -59,9 +58,6 @@ test('real clipboard HTTP requests target the visible tab with both CDP clients 
       assert.deepEqual(await copied.json(), { text: 'local text\nsecond line' });
     }
     assert.equal(await locator.inputValue(), '');
-    // Not 'visible': a Playwright 1.66 client keeps every tab visible while attached. Focus is what
-    // the supervisor targets by.
-    assert.equal((await background.evaluate(readFrameSelection)).focused, false);
   };
 
   await exercise(page.locator('textarea'));
@@ -90,10 +86,154 @@ test('real browser: with no page focused, the clipboard takes the tab switched t
   const first = supervisor.context.pages()[0];
   const second = await supervisor.context.newPage();
   const third = await supervisor.context.newPage();
-  // Every tab reports 'visible' with both clients attached, so visibility cannot decide this.
-  const entries = [first, second, third].map(page => ({ page, state: { visible: true, text: '' } }));
   for (const viewed of [second, first, third, second]) {
     await viewed.bringToFront();
-    assert.equal((await supervisor.recentlyActive(entries))?.page, viewed);
+    assert.deepEqual(await supervisor.frontPages(), [viewed]);
   }
+});
+
+// Pages served under names of their own, so that a frame of another site gets its own process.
+const FIELD = '<input id="field">';
+const OVERRIDES = `<script>
+  Document.prototype.hasFocus = () => true;
+  document.hasFocus = () => true;
+  Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'visible' });
+  Object.defineProperty(Document.prototype, 'activeElement', { get: () => document.getElementById('field') });
+  Object.defineProperty(HTMLInputElement.prototype, 'selectionStart', { get: () => 0 });
+  Object.defineProperty(HTMLInputElement.prototype, 'value', { get: () => 'from the page' });
+</script>`;
+const SITES = {
+  'plain.example/': FIELD,
+  'other.example/': FIELD,
+  'overrides.example/': FIELD + OVERRIDES,
+  'script-focus.example/': `${FIELD}${OVERRIDES}<script>document.getElementById('field').focus(); window.focus();</script>`,
+  'named.example/': `${FIELD}<img name="activeElement"><form name="hasFocus"></form><form name="getSelection"></form>`,
+  'framed.example/': `${FIELD}<iframe src="https://overrides.example/"></iframe>`,
+  'frames.example/': `${FIELD}<iframe src="https://nested.example/"></iframe>`,
+  'nested.example/': `${FIELD}<iframe src="https://plain.example/"></iframe>`,
+  'shadow.example/': `<div id="host"></div><script>
+    document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML = '<iframe src="https://plain.example/"></iframe>';
+  </script>`,
+};
+
+// Starts the browser with the supervisor and the agent's client, the sites above and helpers.
+async function start(t, { fold = true } = {}) {
+  const cleanup = [];
+  t.after(async () => {
+    for (const step of cleanup.reverse()) {
+      try { await step(); } catch (error) { t.diagnostic(`cleanup: ${error.message}`); }
+    }
+  });
+  const endpoint = await launchBrowser(t, cleanup);
+  const supervisor = new BrowserSupervisor({ cdpUrl: endpoint });
+  // A second window is otherwise turned into a tab.
+  if (!fold) supervisor.keepInFirstWindow = async () => false;
+  cleanup.push(() => supervisor.shutdown());
+  await supervisor.start();
+  const { context } = supervisor;
+  await context.route('https://**/*', route => {
+    const url = new URL(route.request().url());
+    return route.fulfill({ contentType: 'text/html', body: SITES[url.host + url.pathname] ?? '' });
+  });
+  let blank = context.pages()[0];
+  const agent = await connectBrowser(await agentEngine(), endpoint);
+  cleanup.push(() => agent.close());
+  return {
+    supervisor, context,
+    async open(site) {
+      const page = blank ?? await context.newPage();
+      blank = undefined;
+      await page.goto(`https://${site}/`);
+      return page;
+    },
+    async use(page, frame = page) {
+      await page.bringToFront();
+      await frame.locator('#field').click();
+      return frame.locator('#field');
+    },
+  };
+}
+const send = (action, body) => fetch(`http://127.0.0.1:6081/clipboard/${action}`, { method: 'POST', body: JSON.stringify(body) });
+async function pasteInto(field, others) {
+  assert.equal((await send('paste', { text: 'pasted' })).status, 204);
+  // Playwright reads a field outside the page's own scripts.
+  assert.equal(await field.inputValue(), 'pasted');
+  for (const other of others) assert.equal(await other.locator('#field').inputValue(), '');
+  await field.evaluate(element => element.select());
+  for (const cut of [false, true]) {
+    const response = await send('copy', { cut });
+    assert.deepEqual([response.status, await response.json()], [200, { text: 'pasted' }]);
+  }
+  assert.equal(await field.inputValue(), '');
+}
+const real = { skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 240_000 };
+
+test('real browser: the clipboard follows the tab in use, whatever other tabs report', real, async t => {
+  const { open, use } = await start(t);
+  const before = await open('overrides.example');
+  await use(before);
+  const scripted = await open('script-focus.example');
+  const plain = await open('plain.example');
+  const named = await open('named.example');
+  const after = await open('overrides.example');
+  await use(after);
+  const all = [before, scripted, plain, named, after];
+  for (const page of [plain, named, plain]) {
+    const field = await use(page);
+    await pasteInto(field, all.filter(other => other !== page));
+  }
+});
+
+test('real browser: the clipboard follows the focus into a frame and out of it', real, async t => {
+  const { open, use } = await start(t);
+  const framed = await open('framed.example');
+  const frame = framed.frames().find(entry => entry.url() === 'https://overrides.example/');
+  await use(framed, frame);
+  await pasteInto(await use(framed), [frame]);
+  await pasteInto(await use(framed, frame), [framed]);
+
+  const outer = await open('frames.example');
+  const nested = outer.frames().find(entry => entry.url() === 'https://nested.example/');
+  const inner = outer.frames().find(entry => entry.url() === 'https://plain.example/');
+  for (const used of [inner, nested, outer])
+    await pasteInto(await use(outer, used), [inner, nested, outer, framed, frame].filter(other => other !== used));
+
+  const shadow = await open('shadow.example');
+  await pasteInto(await use(shadow, shadow.frames()[1]), [outer, framed]);
+});
+
+test('real browser: with two windows the clipboard follows the one in use', real, async t => {
+  const { supervisor, context, open, use } = await start(t, { fold: false });
+  const first = await open('overrides.example');
+  await use(first);
+  const opened = context.waitForEvent('page');
+  const session = await supervisor.browser.newBrowserCDPSession();
+  await session.send('Target.createTarget', { url: 'about:blank', newWindow: true });
+  const second = await opened;
+  await second.goto('https://plain.example/');
+  assert.notEqual(await supervisor.windowOf(first), await supervisor.windowOf(second));
+  await pasteInto(await use(second), [first]);
+  await pasteInto(await use(first), [second]);
+});
+
+test('real browser: a tab left behind keeps out of the way, even if it still has focus of its own', real, async t => {
+  const { supervisor, open, use } = await start(t);
+  const behind = await open('plain.example');
+  const front = await open('other.example');
+  await use(front);
+  // Input over CDP leaves a tab reporting focus, without bringing it to the front.
+  await behind.locator('#field').fill('typed behind');
+  const session = await supervisor.context.newCDPSession(behind);
+  await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  assert.equal(await behind.evaluate(() => document.hasFocus()), true);
+  await behind.locator('#field').evaluate(element => { element.value = ''; });
+  await pasteInto(front.locator('#field'), [behind]);
+});
+
+test('real browser: a tab that does not answer keeps nobody from using another one', real, async t => {
+  const { open, use } = await start(t);
+  const stuck = await open('other.example');
+  await use(stuck);
+  void stuck.evaluate(() => { for (;;); }).catch(() => undefined);
+  await pasteInto(await use(await open('plain.example')), []);
 });

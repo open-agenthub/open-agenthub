@@ -36,10 +36,35 @@ focus belongs to the page, and the last `Emulation.setFocusEmulationEnabled` fro
 wins; visibility is held by the session that turned the emulation on, until that session
 detaches. So the supervisor switches focus emulation off on each page right before it reads
 which frame has focus, and from then on the page reports the browser's real focus again. Once
-is not enough, because the next client to attach turns it back on. Visibility it cannot undo:
-with no frame focused (focus in the address bar), the supervisor takes the tab that Chromium
-lists first in `/json/list`, which is ordered by last activation, and only then the first
-visible tab.
+is not enough, because the next client to attach turns it back on. Visibility it cannot undo, so
+visibility decides nothing.
+
+### Which tab and frame is in use
+
+The browser answers this, not the pages:
+
+1. **The front tab of each window** comes from `/json/list`, which Chromium orders by last
+   activation, and `Browser.getWindowForTarget`. Tabs behind it are not asked. A tab filled in over
+   CDP keeps reporting focus after it has left the front, so focus alone would find two tabs.
+2. **The frame** is read in an isolated world of every frame: the document is the page's, the
+   JavaScript objects are not, so scripts of the page do not take part in the answer. The frame in
+   use is the focused one without a focused frame below it. A frame in another process has a CDP
+   session of its own, and the text or shortcut goes to that session.
+3. **Between two windows** the focus decides, because the list does not follow a click from one
+   window into another. With one window and the focus in the address bar, it is the front tab.
+
+All of it is read a second time right before the text goes in. When the answers differ, when none or
+more than one frame has the focus, or when the front tab does not answer, nothing happens and the
+viewer reads that the paste or copy failed. The same applies after four seconds, because the hub
+stops waiting after five and must not report a failure for text that still arrives.
+
+Measured with raw X input on Chromium's own window: the list stayed right while the agent connected,
+took screenshots, filled in fields and reloaded tabs in the background.
+
+Rejected: falling back to the first visible or first listed tab, which is a guess. Also rejected:
+inserting the text from the isolated world in the same step as the check. It would close the last
+gap of a few milliseconds, but `execCommand` treats line breaks and rich editors differently from
+Chromium's own input.
 
 Rejected: holding playwright-core at 1.65 in both packages and excluding 1.66 from Dependabot
 (the #627 approach). The agent runtime already shipped 1.66.1, every later release would need

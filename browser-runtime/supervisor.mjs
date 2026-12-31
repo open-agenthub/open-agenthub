@@ -22,6 +22,11 @@ const RESTORE_BUDGET_MS = 20_000;
 // How long a cookie call that was already sent may outlast the restore. It cannot be recalled.
 const ADD_COOKIES_SETTLE_MS = 5_000;
 const RESTORE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
+// The hub gives a paste or copy five seconds, then it tells the user that the action failed. It must
+// not happen after that.
+const CLIPBOARD_BUDGET_MS = 4_000;
+const FOCUS_READ_TIMEOUT_MS = 1_500;
+const TARGET_ID_TIMEOUT_MS = 500;
 const VIEWPORT_WINDOW_RETRY_ATTEMPTS = 40;
 const VIEWPORT_WINDOW_RETRY_DELAY_MS = 100;
 const ALLOWED_SAME_SITE = new Set(['Strict', 'Lax', 'None']);
@@ -38,6 +43,9 @@ class ViewportRequestError extends Error {}
 class ClipboardRequestError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
+class ClipboardTargetError extends ClipboardRequestError {
+  constructor(message) { super(message, 409); }
+}
 
 export function validateClipboardText(value) {
   const text = value?.text;
@@ -46,13 +54,11 @@ export function validateClipboardText(value) {
   return text;
 }
 
-// Runs inside every frame of a page. The frame whose document has focus and whose focused
-// element is not itself a frame holds the caret; asking only the top document would miss a
-// selection inside an iframe, cross-origin ones included, because each frame is evaluated in
-// its own context. A password field answers empty, as it does for a native copy.
+// Runs in a frame's isolated world, which shares the document with the page's scripts but none of
+// their objects (docs/browser-reliability.md). A password field answers empty, as it does for a
+// native copy.
 export function readFrameSelection() {
   const active = document.activeElement;
-  const focused = document.hasFocus() && !(active && /^(IFRAME|FRAME)$/.test(active.tagName));
   let text;
   if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') &&
       typeof active.selectionStart === 'number') {
@@ -61,7 +67,78 @@ export function readFrameSelection() {
   } else {
     text = document.getSelection()?.toString() ?? '';
   }
-  return { focused, visible: document.visibilityState === 'visible', text };
+  return { focused: document.hasFocus(), text };
+}
+
+// A document also reports focus when the focus is in a frame inside it, so the frame that holds it
+// is the one without a focused frame below. Undefined when that is none or more than one.
+export function focusedFrame(frames) {
+  const focused = frames.filter(frame => frame.focused);
+  const holders = focused.filter(frame => !focused.some(other => other.parentId === frame.id));
+  return holders.length === 1 ? holders[0] : undefined;
+}
+
+// Reads which frame of one page has the focus, over CDP sessions of its own. A frame in another
+// process has its own session; the others are read through the session of the page or frame that
+// contains them.
+class PageFocus {
+  constructor(context, page) {
+    this.context = context;
+    this.page = page;
+    this.sessions = [];
+  }
+
+  async open() {
+    const main = this.page.mainFrame();
+    const sessions = await Promise.all([this.page, ...this.page.frames().filter(frame => frame !== main)]
+      // Refused for a frame without a process of its own.
+      .map(target => this.context.newCDPSession(target).catch(error => { if (target === this.page) throw error; })));
+    this.sessions = sessions.filter(Boolean);
+    // Given up on while the sessions were being opened.
+    if (this.closed) await this.close();
+    this.frames = (await Promise.all(this.sessions.map(session => this.openSession(session)))).flat();
+  }
+
+  // Playwright 1.66 turns on emulated focus for every tab it attaches to, noDefaults or not, and
+  // every client that connects later (the agent's browser MCP) does it again (#627, #740). Emulated,
+  // every tab reports focus. The setting belongs to the page, not to the client that set it: switched
+  // off here, the page reports the browser's real focus until the next client attaches, hence right
+  // before each read rather than once. Rejected: holding playwright-core at 1.65, because the agent
+  // runtime has moved on and its connection alone re-enables the emulation.
+  async openSession(session) {
+    await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    const { frameTree } = await session.send('Page.getFrameTree');
+    const frames = [];
+    const collect = ({ frame, childFrames = [] }) => {
+      frames.push({ id: frame.id, parentId: frame.parentId, session });
+      childFrames.forEach(collect);
+    };
+    collect(frameTree);
+    await Promise.all(frames.map(async frame => {
+      // A frame can be gone again by now.
+      const world = await session.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agenthub-focus' })
+        .catch(() => undefined);
+      frame.contextId = world?.executionContextId;
+    }));
+    return frames.filter(frame => frame.contextId !== undefined);
+  }
+
+  async read() {
+    this.opening ??= this.open();
+    await this.opening;
+    const states = await Promise.all(this.frames.map(async frame => {
+      const { result } = await frame.session.send('Runtime.callFunctionOn', {
+        functionDeclaration: readFrameSelection.toString(), executionContextId: frame.contextId, returnByValue: true,
+      }).catch(() => ({}));
+      return { ...frame, focused: result?.value?.focused === true, text: result?.value?.text ?? '' };
+    }));
+    return { frame: focusedFrame(states), anyFocused: states.some(state => state.focused), top: states[0] };
+  }
+
+  async close() {
+    this.closed = true;
+    await Promise.all(this.sessions.map(session => session.detach().catch(() => undefined)));
+  }
 }
 
 // Runs in every frame before the page's own scripts. Chromium gives window.open a window of its
@@ -138,6 +215,7 @@ export function dialogOrigin(url) {
 export class BrowserSupervisor {
   dialogs = new Map();
   dialogOrigins = new WeakMap();
+  targetIds = new WeakMap();
   // Whether the stored cookies are in the browser, or known not to exist. Without that a checkpoint
   // would replace them with whatever the jar holds, an empty one after a failed restore.
   mayCheckpoint = false;
@@ -151,7 +229,7 @@ export class BrowserSupervisor {
     this.cdpUrl = options.cdpUrl ?? 'http://127.0.0.1:9223';
     this.fetch = options.fetch ?? globalThis.fetch;
     // noDefaults keeps the viewer's browser settings; focus emulation, which it no longer
-    // prevents since playwright-core 1.66, is undone in nativeFocus.
+    // prevents since playwright-core 1.66, is undone in PageFocus.
     this.connect = options.connect ?? ((url, timeout) => chromium.connectOverCDP(url, { noDefaults: true, timeout }));
     this.setInterval = options.setInterval ?? globalThis.setInterval;
     this.clearInterval = options.clearInterval ?? globalThis.clearInterval;
@@ -159,6 +237,7 @@ export class BrowserSupervisor {
     this.startBudgetMs = options.startBudgetMs ?? START_BUDGET_MS;
     this.restoreBudgetMs = options.restoreBudgetMs ?? RESTORE_BUDGET_MS;
     this.addCookiesSettleMs = options.addCookiesSettleMs ?? ADD_COOKIES_SETTLE_MS;
+    this.clipboardBudgetMs = options.clipboardBudgetMs ?? CLIPBOARD_BUDGET_MS;
     this.healthPort = options.healthPort ?? 6081;
     this.sleep = options.sleep ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
     this.resizeTail = Promise.resolve();
@@ -250,65 +329,86 @@ export class BrowserSupervisor {
     }
   }
 
-  // Playwright 1.66 turns on emulated focus for every tab it attaches to, noDefaults or not, and
-  // every client that connects later (the agent's browser MCP) does it again (#627, #740). Emulated,
-  // every tab reports focus, and a paste lands in the first tab listed instead of the one being
-  // viewed. The setting belongs to the page, not to the client that set it: switched off here, the
-  // page reports the browser's real focus until the next client attaches, hence right before each
-  // read rather than once. Rejected: holding playwright-core at 1.65, because the agent runtime has
-  // moved on and its connection alone re-enables the emulation.
-  async nativeFocus(page) {
-    const session = await this.context.newCDPSession(page);
+  // Runs action(session, text) for the frame the user is in, on that frame's own session. The browser
+  // decides where that is, never the page (docs/browser-reliability.md). When it is not clear, nothing
+  // happens, and the user is told that the action failed.
+  async withFocusedFrame(action) {
+    const deadline = Date.now() + this.clipboardBudgetMs;
+    const opened = new Map();
     try {
-      await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+      const found = await this.locateFocus(opened);
+      // The focus can have moved meanwhile, so everything is read again right before the action.
+      const now = await this.locateFocus(opened);
+      if (now.id !== found.id || now.focused !== found.focused) throw new ClipboardTargetError('The focus moved');
+      if (Date.now() > deadline) throw new ClipboardTargetError('Chromium took too long');
+      return await action(now.session, now.text);
     } finally {
-      await session.detach().catch(() => undefined);
+      // Not awaited: a stuck page may never answer.
+      for (const focus of opened.values()) void focus.close();
     }
   }
 
-  // The page the user is looking at: the one holding focus, else the tab the viewer switched to
-  // last.
-  async focusedTarget() {
-    const pages = this.context?.pages?.() ?? [];
-    const unfocused = [];
-    for (const page of pages) {
-      // Best effort: a page closing meanwhile still gets its frames read, which then fail as before.
-      await this.nativeFocus(page).catch(() => undefined);
-      const frames = page.frames?.() ?? [page.mainFrame()];
-      const states = await Promise.all(frames.map(frame =>
-        frame.evaluate(readFrameSelection).catch(() => null)));
-      const focused = states.findLastIndex(state => state?.focused);
-      if (focused >= 0) return { page, state: states[focused] };
-      unfocused.push({ page, state: states[0] });
-    }
-    // No page holds focus: it is in the address bar, or the window has none. Background tabs can
-    // no longer be told apart by visibility: a Playwright 1.66 client keeps every tab 'visible'
-    // for as long as it is attached, and only the client that set that can undo it. Chromium
-    // lists its targets most recently active first, whatever the emulation says, so that order
-    // names the tab the viewer switched to. The visible tab remains the answer when it cannot
-    // be read.
-    const recent = await this.recentlyActive(unfocused).catch(() => null);
-    if (recent) return recent;
-    const visible = unfocused.find(entry => entry.state?.visible);
-    if (visible) return visible;
-    if (pages[0]) return { page: pages[0], state: { text: '' } };
-    throw new SupervisorError('Chromium did not expose a page for the clipboard');
+  async locateFocus(opened) {
+    const fronts = await this.frontPages();
+    const states = await Promise.all(fronts.filter(Boolean).map(async page => {
+      let focus = opened.get(page);
+      if (!focus) opened.set(page, focus = new PageFocus(this.context, page));
+      // A page that is stuck, for example behind a dialog, does not answer.
+      try { return await within(focus.read(), FOCUS_READ_TIMEOUT_MS); }
+      catch { throw new ClipboardTargetError('The page in front does not answer'); }
+    }));
+    const focused = states.filter(state => state.anyFocused);
+    // No page has the focus: it is in the address bar, or the window has none. With one window, the
+    // tab in front is still the one the user is looking at.
+    if (focused.length === 0 && fronts.length === 1 && states[0]) return states[0].top;
+    const frame = focused.length === 1 ? focused[0].frame : undefined;
+    if (!frame) throw new ClipboardTargetError('No single page has the focus');
+    return frame;
   }
 
-  async recentlyActive(entries) {
-    if (!entries.length) return null;
-    const response = await this.fetch(`${this.cdpUrl}/json/list`, { signal: AbortSignal.timeout(2_000) });
-    if (!response.ok) return null;
-    const order = (await response.json()).filter(target => target.type === 'page').map(target => target.id);
-    const ids = await Promise.all(entries.map(entry => this.targetIdOf(entry.page).catch(() => null)));
-    for (const id of order) {
-      const index = ids.indexOf(id);
-      if (index >= 0) return entries[index];
-    }
-    return null;
+  // The front tab of every window, undefined for one that is no page of this context. No other tab is
+  // considered, even if it reports focus. Visibility does not tell them apart either: a Playwright 1.66
+  // client keeps every tab 'visible' for as long as it is attached. Chromium lists its targets most
+  // recently active first, whatever the emulation says; which window is in use is not part of that.
+  async frontPages() {
+    try {
+      const response = await this.fetch(`${this.cdpUrl}/json/list`, { signal: AbortSignal.timeout(FOCUS_READ_TIMEOUT_MS) });
+      if (!response.ok) throw new SupervisorError(`target list returned ${response.status}`);
+      const targets = (await response.json()).filter(target => target.type === 'page').map(target => target.id);
+      const windows = await this.windowsOf(targets);
+      const pages = this.context.pages();
+      const ids = await Promise.all(pages.map(page => within(this.targetIdOf(page), TARGET_ID_TIMEOUT_MS).catch(() => undefined)));
+      const fronts = new Map();
+      targets.forEach((target, index) => {
+        if (windows[index] !== undefined && !fronts.has(windows[index])) fronts.set(windows[index], pages[ids.indexOf(target)]);
+      });
+      return [...fronts.values()];
+    } catch { throw new ClipboardTargetError('The tab in front is not known'); }
   }
 
-  async targetIdOf(page) {
+  async windowsOf(targets) {
+    const session = await this.browser.newBrowserCDPSession();
+    try {
+      // Refused for a target that is in no window, and so not on the screen.
+      return await within(Promise.all(targets.map(targetId => session.send('Browser.getWindowForTarget', { targetId })
+        .then(({ windowId }) => windowId, () => undefined))), FOCUS_READ_TIMEOUT_MS);
+    } finally {
+      void session.detach().catch(() => undefined);
+    }
+  }
+
+  // Kept, because a page that is stuck does not even open a session. It never changes for a page.
+  targetIdOf(page) {
+    let id = this.targetIds.get(page);
+    if (!id) {
+      id = this.readTargetId(page);
+      this.targetIds.set(page, id);
+      id.catch(() => this.targetIds.delete(page));
+    }
+    return id;
+  }
+
+  async readTargetId(page) {
     const session = await this.context.newCDPSession(page);
     try {
       return (await session.send('Target.getTargetInfo')).targetInfo.targetId;
@@ -319,36 +419,25 @@ export class BrowserSupervisor {
 
   async paste(text) {
     if (!text) return;
-    const { page } = await this.focusedTarget();
-    const session = await this.context.newCDPSession(page);
-    try {
-      await session.send('Input.insertText', { text });
-    } finally {
-      await session.detach().catch(() => undefined);
-    }
+    await this.withFocusedFrame(session => session.send('Input.insertText', { text }));
   }
 
   // Reads the selection first, then lets Chromium run its own copy or cut command, so the page
   // still sees the shortcut it expects and a cut removes the text it handed over. Reading after
   // the cut would find the selection already gone.
   async copy(cut) {
-    const { page, state } = await this.focusedTarget();
-    const text = state?.text ?? '';
-    if (text.length > MAX_CLIPBOARD_CHARS) throw new ClipboardRequestError('Selection exceeds size limit', 413);
-    if (!text) return '';
-    const key = cut ? 'x' : 'c';
-    const event = {
-      key, code: `Key${key.toUpperCase()}`, modifiers: 2,
-      windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0),
-    };
-    const session = await this.context.newCDPSession(page);
-    try {
+    return this.withFocusedFrame(async (session, text) => {
+      if (text.length > MAX_CLIPBOARD_CHARS) throw new ClipboardRequestError('Selection exceeds size limit', 413);
+      if (!text) return '';
+      const key = cut ? 'x' : 'c';
+      const event = {
+        key, code: `Key${key.toUpperCase()}`, modifiers: 2,
+        windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0),
+      };
       await session.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event, commands: [cut ? 'cut' : 'copy'] });
       await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
-    } finally {
-      await session.detach().catch(() => undefined);
-    }
-    return text;
+      return text;
+    });
   }
 
   // Clipboard text is the user's own data: a failure is reported by status only and the text
@@ -368,6 +457,7 @@ export class BrowserSupervisor {
     } catch (error) {
       const invalid = error instanceof SyntaxError || error instanceof ClipboardRequestError;
       if (!invalid) diagnostic('clipboard request failed', error);
+      if (error instanceof ClipboardTargetError) diagnostic(`clipboard request refused: ${error.message}`);
       response.writeHead(error instanceof ClipboardRequestError ? error.status : invalid ? 400 : 500);
       response.end();
     }
@@ -475,6 +565,8 @@ export class BrowserSupervisor {
     this.context.on('dialog', dialog => this.dialogs.set(dialog, crypto.randomUUID()));
     this.context.on('dialogclosed', dialog => this.dialogs.delete(dialog));
     this.context.on('page', page => void this.watchDialogPage(page));
+    this.context.on('page', page => void this.targetIdOf(page).catch(() => undefined));
+    for (const page of this.context.pages()) void this.targetIdOf(page).catch(() => undefined);
     await Promise.all(this.context.pages().map(page => this.watchDialogPage(page)));
     await this.context.addInitScript(openPopupsAsTabs);
     this.context.on('page', page => void this.keepInFirstWindow(page).catch(() => undefined));
@@ -651,6 +743,13 @@ async function fetchWithTimeout(fetchImpl, url, { signal, ...options } = {}, tim
 function throwIfTimedOut(signal) {
   if (signal.aborted) throw new SupervisorError('cookie restore timed out');
 }
+async function within(promise, milliseconds) {
+  let timer;
+  const expired = new Promise((_, reject) => { timer = setTimeout(() => reject(new SupervisorError('Chromium did not answer in time')), milliseconds); });
+  try { return await Promise.race([promise, expired]); }
+  finally { clearTimeout(timer); }
+}
+
 // Settles at the abort even when what it waits for does not react to one.
 async function untilAborted(promise, signal) {
   let expire;
