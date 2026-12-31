@@ -63,18 +63,41 @@ large text on a small screen this area is taller than the card; it then scrolls 
 The conversation has a line "Typed <name> on <site>" outside the folded steps, also in a routine's history. It
 comes from the browser tool's own confirmation in the transcript, so it needs no second record. Rejected as the
 only record: an agent could call the hub without the tool, and its transcript would not show that. The hub
-therefore also logs the secret's id and the site for every attempt.
+therefore also logs the secret's ID and outcome. The site stays in the user-facing result.
 
 ## What the agent sees
 
-Every text result of the browser tools goes through the hub, which masks the values of this session's
-browser secrets, also as part of an address. This is in one place for all tools, so that a new one
-cannot forget it. If the hub does not answer, the text is not shown. As in the chats, values shorter than eight
-characters are not masked; the web app says so next to such a value. The content of the field itself is in no
-snapshot or screenshot, whatever its length.
+The supervisor reads each page and masks its title, address, dialog, visible text and
+element names before shortening them. It remembers values in memory for the life
+of the browser, including earlier values after an edit or deletion. It recognizes
+literal text, common URL, form, HTML and JSON spellings, case changes and collapsed
+spaces. For a transformed match it can hide the entire field. Normalized offsets
+do not necessarily correspond to the same part of the original text.
+
+The tool negotiates support before named typing. After negotiation, a missing
+page route stops the read. Repeating the operation through a different protocol
+would lose the browser's page preparation. The hub accepts only page actions.
+Returning raw text to the session for a second formatting request would put
+page contents in the wrong process.
 
 A field that got a secret is marked, and screenshots cover it, because many sites have a button that shows the
 password. Rejected: masking on the agent's side, which would need the value there.
+
+## Restart
+
+Keep sign-in cookies so pausing a session does not force another interactive sign-in.
+The database records only the session, owner and secret IDs used together. Session
+deletion, transfer and secret deletion clear the corresponding records. Persisting
+values or their hashes would create another store of sensitive data.
+
+Before restoring cookies the supervisor requests the current values for those IDs
+using its browser lease token. The hub checks current access again. A session token
+cannot authorize this request. A failed read leaves the browser open for the viewer,
+but page tools and dialogs wait for a successful retry. Scheduled runs have no saved
+cookies and start with an empty set.
+
+If a secret changed or was deleted while the browser was stopped, a page still
+showing its old value can display it without masking after restart.
 
 ## Storage
 
@@ -88,7 +111,7 @@ site, counts from the next request on. The session's messages are masked with th
 ## What this does not protect from
 
 - A page can still show what was typed. If a page shows the value as readable text, a screenshot can contain it: the
-  hub masks texts, and only the field itself is covered in pictures. The web app says so.
+  supervisor masks text, and only the field itself is covered in pictures. The web app says so.
 - An agent that deliberately inspects the browser, for example through its debugging port, can read the field.
 - A site the owner allows gets the value; that is the purpose.
 

@@ -27,11 +27,13 @@ public static class BrowserSecretApi
         try
         {
             var answer = await runtime.TypeSecretAsync(target.PodIp, target.LeaseId, secret, ct);
+            if (answer.Typed || answer.Refused == "unconfirmed")
+                await sessions.RememberBrowserUseAsync(session, secret.Id);
             // The browser is not trusted with what goes into the log: a site is an origin or nothing.
             var site = answer.Site is { Length: <= 300 } reported && Uri.TryCreate(reported, UriKind.Absolute, out var uri)
                 && uri.GetLeftPart(UriPartial.Authority) == reported ? reported : null;
-            log.LogInformation("Secret {SecretId} {Outcome} in the browser of session {Id} on {Site}", secret.Id,
-                answer.Typed ? "typed" : "not typed", session.Id, site ?? "an unknown site");
+            log.LogInformation("Secret {SecretId} {Outcome} in the browser of session {Id}", secret.Id,
+                answer.Typed ? "typed" : "not typed", session.Id);
             return answer.Typed ? controller.Ok(new { typed = secret.Name, site })
                 : Refused(Reasons.GetValueOrDefault(answer.Refused ?? "", "browser_secret_failed"), site);
         }

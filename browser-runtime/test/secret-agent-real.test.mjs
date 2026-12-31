@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BrowserSupervisor } from '../supervisor.mjs';
-import { BrowserSession } from '../../agent-runtime/browser/session.mjs';
+import { PageClient } from '../../agent-runtime/browser/page-client.mjs';
 import { launchBrowser } from './launch-browser.mjs';
 
 // The agent runtime's own Playwright, as in clipboard-real.test.mjs.
@@ -42,14 +42,14 @@ test('real browser: the agent types a secret by its name and never sees the valu
       if (!typed) throw new Error(refused);
       return { typed: name, site };
     },
-    maskTexts: async texts => texts.map(text => text.replaceAll(VALUE, '[secret]').replaceAll('synthetic+value+1', '[secret]')),
+    page: body => supervisor.pageTools.handle(body),
   };
-  const session = new BrowserSession(backend, (await import(agentPlaywright.href)).chromium);
+  const session = new PageClient(backend, (await import(agentPlaywright.href)).chromium);
   cleanup.push(() => session.drop());
   const seen = [];
   // As the MCP server does with every result.
   const run = async result => {
-    const value = await session.masked(await result);
+    const value = await result;
     seen.push(JSON.stringify(value));
     return value;
   };
@@ -59,14 +59,14 @@ test('real browser: the agent types a secret by its name and never sees the valu
   const ref = await fieldRef();
   const empty = await session.screenshot();
   assert.deepEqual(await run(session.typeSecret(ref, 'shop-login')), { typed: ref, secret: 'shop-login', site: SITE, submitted: false });
-  assert.equal(await session.page.locator('#field').inputValue(), VALUE);
+  assert.equal(await supervisor.context.pages()[0].locator('#field').inputValue(), VALUE);
   const snapshot = await run(session.snapshot());
   assert.equal(snapshot.title, 'typed [secret]');
   assert.match(snapshot.text, /typed \[secret\]/);
   await run(session.tabs('list'));
 
   await t.test('a screenshot covers the field, also once the page shows the password', async () => {
-    const page = session.page;
+    const page = supervisor.context.pages()[0];
     await page.evaluate(() => { document.querySelector('p').textContent = ''; document.title = ''; document.activeElement.blur(); });
     const dots = (await session.screenshot()).data;
     await page.evaluate(() => { document.querySelector('#field').type = 'text'; });
@@ -85,10 +85,10 @@ test('real browser: the agent types a secret by its name and never sees the valu
     for (const html of ['<input id="field" type="password" aria-label="Password">', '<input id="field" aria-label="Password">',
       '<input id="field" type="tel" name="Password">', '<textarea id="field" aria-label="Password"></textarea>', '<textarea id="field" name="Password"></textarea>']) {
       await run(session.navigate(`${SITE}/`));
-      await session.page.setContent(html);
+      await supervisor.context.pages()[0].setContent(html);
       await run(session.snapshot());
       await run(session.typeSecret(await fieldRef(), 'shop-login'));
-      const field = session.page.locator('#field');
+      const field = supervisor.context.pages()[0].locator('#field');
       assert.equal(await field.inputValue(), '4711');
       const snapshot = await run(session.snapshot());
       assert.equal(JSON.stringify([snapshot.title, snapshot.text, snapshot.elements.map(({ name }) => name)]).includes('4711'), false, html);
@@ -103,14 +103,14 @@ test('real browser: the agent types a secret by its name and never sees the valu
   await t.test('submitted with Enter, the address is masked too', async () => {
     await run(session.navigate(`${SITE}/`));
     await run(session.typeSecret(await fieldRef(), 'shop-login', true));
-    await session.page.waitForURL(/synthetic/);
-    assert.match(JSON.stringify(await run(session.tabs('list'))), /p=\[secret\]/);
+    await supervisor.context.pages()[0].waitForURL(/synthetic/);
+    assert.match(JSON.stringify(await run(session.tabs('list'))), /\[secret\]/);
   });
 
   await t.test('on another website it stays out', async () => {
     await run(session.navigate('https://other.example/'));
     await assert.rejects(session.typeSecret(await fieldRef(), 'shop-login'), { message: 'site_not_allowed' });
-    assert.equal(await session.page.locator('#field').inputValue(), '');
+    assert.equal(await supervisor.context.pages()[0].locator('#field').inputValue(), '');
   });
 
   assert.equal(seen.some(result => result.includes('synthetic')), false);

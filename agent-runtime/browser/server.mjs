@@ -161,7 +161,7 @@ function safeError(error) {
 // is dropped and the next call connects again. stderr only: stdout is the MCP stream.
 for (const event of ['uncaughtException', 'unhandledRejection']) {
   process.on(event, error => {
-    console.error(`[agenthub-browser] ${event}: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`[agenthub-browser] ${event}`);
     for (const fail of inFlight) fail(new Error('browser_operation_failed'));
     browser.drop();
   });

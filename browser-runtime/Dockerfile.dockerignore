@@ -7,3 +7,4 @@
 !agent-runtime/browser/connection.mjs
 !agent-runtime/browser/session.mjs
 !agent-runtime/browser/snapshot.mjs
+!browser-runtime/page-text.mjs

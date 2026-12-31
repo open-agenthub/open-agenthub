@@ -1,3 +1,4 @@
+import { PageText } from './page-text.mjs';
 import { PageTools } from './page-tools.mjs';
 import { execFile as execFileCallback } from 'node:child_process';
 import http from 'node:http';
@@ -325,7 +326,9 @@ export class BrowserSupervisor {
     this.restoreBudgetMs = options.restoreBudgetMs ?? RESTORE_BUDGET_MS;
     this.addCookiesSettleMs = options.addCookiesSettleMs ?? ADD_COOKIES_SETTLE_MS;
     this.clipboardBudgetMs = options.clipboardBudgetMs ?? CLIPBOARD_BUDGET_MS;
-    this.pageTools = new PageTools(this.cdpUrl);
+    this.pageText = new PageText();
+    this.pageTools = new PageTools(this.cdpUrl, this.pageText.mask);
+    this.textReady = !this.callbackUrl;
     this.healthPort = options.healthPort ?? 6081;
     this.sleep = options.sleep ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
     this.resizeTail = Promise.resolve();
@@ -557,11 +560,16 @@ export class BrowserSupervisor {
       const body = await readJsonRequestBounded(request, MAX_SECRET_REQUEST_BYTES, ClipboardRequestError);
       // Required, unlike for a dialog: by the time a value arrives, another browser can have the address.
       if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) throw new ClipboardTargetError('Another browser is meant');
-      const answer = await this.typeSecret(validateSecret(body));
+      if (!await this.prepareText()) return response.writeHead(503).end();
+      const secret = validateSecret(body);
+      // A lost response can leave the value in the document.
+      this.pageText.remember(secret.text, body.name);
+      const answer = await this.typeSecret(secret);
+      if (answer.site) answer.site = this.pageText.mask(answer.site, true);
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(answer));
     } catch (error) {
-      if (error instanceof ClipboardTargetError) diagnostic(`secret not typed: ${error.message}`);
+      if (error instanceof ClipboardTargetError) diagnostic('secret not typed');
       response.writeHead(error instanceof ClipboardRequestError ? error.status : error instanceof SyntaxError ? 400 : 500);
       response.end();
     }
@@ -625,9 +633,9 @@ export class BrowserSupervisor {
       const [dialog, id] = this.dialogs.entries().next().value ?? [];
       if (body?.accept == null && body?.id == null) {
         const pending = dialog ? {
-          id, origin: this.dialogOrigins.get(dialog.page()) ?? null,
-          type: dialog.type(), message: dialog.message().slice(0, 4096),
-          defaultPrompt: dialog.defaultValue().slice(0, 4096)
+          id, origin: this.pageText.mask(this.dialogOrigins.get(dialog.page()), true) ?? null,
+          type: dialog.type(), message: this.pageText.mask(dialog.message()).slice(0, 4096),
+          defaultPrompt: this.pageText.mask(dialog.defaultValue()).slice(0, 4096)
         } : null;
         response.end(JSON.stringify({ pending }));
         return;
@@ -656,7 +664,9 @@ export class BrowserSupervisor {
         return;
       }
       try {
-        const result = await this.pageTools.handle(await readJsonRequestBounded(request, 256 * 1024));
+        const body = await readJsonRequestBounded(request, 256 * 1024);
+        const result = body?.action === 'open' || await this.prepareText()
+          ? await this.pageTools.handle(body) : { error: 'browser_text_unavailable' };
         response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         response.end(JSON.stringify(result));
       } catch { response.writeHead(400).end(); }
@@ -664,6 +674,7 @@ export class BrowserSupervisor {
     }
     if (request.method === 'POST' && request.url === '/dialog' &&
         request.headers['content-type']?.split(';')[0] === 'application/json') {
+      if (!await this.prepareText()) return response.writeHead(503).end();
       await this.handleDialog(request, response);
       return;
     }
@@ -714,6 +725,7 @@ export class BrowserSupervisor {
     await Promise.all(this.context.pages().map(page => this.watchDialogPage(page)));
     await this.context.addInitScript(openPopupsAsTabs);
     this.context.on('page', page => void this.keepInFirstWindow(page).catch(() => undefined));
+    await this.prepareText(Math.max(1, Math.min(3000, deadline - Date.now())));
     await this.restore(Math.min(this.restoreBudgetMs, deadline - Date.now()));
     this.timer = this.setInterval(() => void this.checkpoint(), this.checkpointSeconds * 1000);
     this.timer.unref?.();
@@ -724,6 +736,30 @@ export class BrowserSupervisor {
       this.healthServer.once('error', reject);
       this.healthServer.listen(this.healthPort, '0.0.0.0', resolve);
     });
+  }
+
+  async prepareText(timeout = 3000) {
+    if (this.textReady) return true;
+    const signal = AbortSignal.timeout(timeout);
+    this.preparing ??= untilAborted(this.loadText(signal), signal).catch(() => false).finally(() => { this.preparing = null; });
+    return this.preparing;
+  }
+
+  async loadText(signal) {
+    if (!this.token) return false;
+    try {
+      const response = await this.fetch(this.callbackUrl + '/values', {
+        headers: { 'X-Browser-Token': this.token }, redirect: 'error', signal
+      });
+      if (!response.ok) return false;
+      const entries = await readJsonBounded(response, 8 * 1024 * 1024);
+      if (signal.aborted) return false;
+      if (!Array.isArray(entries) || !entries.every(item => typeof item?.text === 'string' &&
+          item.text && typeof item.name === 'string')) return false;
+      for (const { text, name } of entries) this.pageText.remember(text, name);
+      this.textReady = true;
+      return true;
+    } catch { return false; }
   }
 
   async stateUrls(signal) {
@@ -938,6 +974,7 @@ async function main() {
   process.once('SIGTERM', terminate);
   process.once('SIGINT', terminate);
   await supervisor.start();
+  supervisor.pageTools.guard();
   console.log('[browser-supervisor] ready');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

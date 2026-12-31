@@ -30,9 +30,12 @@ const pages = {
 export function startFixtures(port = 0) {
   let cdpEndpoint = '';
   const calls = [];
+  let pageCalls = 0;
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, 'http://x');
     if (process.env.PROOF_PORT && ['/internal/sessions/s1/browser/page', '/internal/sessions/s1/browser/dialog'].includes(url.pathname)) {
+      if (process.env.PROOF_ALTERNATE && url.pathname.endsWith('/page') && ++pageCalls % 2 === 0)
+        return response.writeHead(404).end();
       const result = await fetch('http://127.0.0.1:' + process.env.PROOF_PORT + url.pathname.slice(url.pathname.lastIndexOf('/')), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Browser-Lease': 'proof' },
         body: request, duplex: 'half'

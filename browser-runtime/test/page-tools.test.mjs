@@ -39,6 +39,38 @@ test('page tools keep tabs and references per client on the selected browser lea
   await call('tabs', { tab: 'new' });
   assert.equal((await call('click', { ref })).error, 'stale_browser_reference');
   assert.equal((await page({ ...other, action: 'snapshot' })).value.title, 'First');
+  // The runner treats uncaught exceptions as test failures, so exercise the
+  // process-level guard in a child with the real browser still running.
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const moduleUrl = new URL('../page-tools.mjs', import.meta.url).href;
+  const { stdout, stderr } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import { PageTools } from '${moduleUrl}';
+    const tools = new PageTools('${cdpUrl}');
+    tools.guard();
+    const open = () => tools.handle({ action: 'open' });
+    const good = await open();
+    for (const kind of ['throw', 'reject']) {
+      const bad = await open();
+      tools.clients.get(bad.clientId).session.snapshot = () => new Promise(() => {
+        setImmediate(() => {
+          if (kind === 'throw') throw new Error('fixture detail');
+          Promise.reject(new Error('fixture detail'));
+        });
+      });
+      const read = client => tools.handle({ ...client, action: 'snapshot' });
+      if ((await read(bad)).error !== 'browser_connection_lost' ||
+          (await read(bad)).error !== 'browser_connection_lost' ||
+          !(await read(good)).value) process.exit(1);
+    }
+    tools.close();
+    console.log("survived");
+  `], { timeout: 30000 });
+  assert.match(stdout, /survived/);
+  assert.match(stderr, /uncaughtException/);
+  assert.match(stderr, /unhandledRejection/);
+  assert.doesNotMatch(stderr, /fixture detail/);
+  assert.equal((await page({ ...other, action: 'snapshot' })).value.title, 'First');
   supervisor.pageTools.close();
   assert.equal((await call('snapshot')).error, 'browser_connection_lost');
 });

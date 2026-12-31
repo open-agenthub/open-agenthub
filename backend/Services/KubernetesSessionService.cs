@@ -241,6 +241,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         if (await ReadSecretOrNullAsync(UserSecretsName(owner), ct) is null) return;
         var removed = await ChangeUserSecretsAsync(owner, data => SessionSecretStore.Remove(data, id), ct);
+        await _store.ForgetBrowserUseAsync(owner, id, CancellationToken.None);
         if (removed) _log.LogInformation("Removed a secret for {Owner}", owner);
         // Strict, unlike a store write (#303): success has to mean no copy still holds the value,
         // and a delete repeated after a failure — the id already gone from the store — runs the
@@ -259,6 +260,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (await ReadSecretOrNullAsync(UserSecretsName(owner), CancellationToken.None) is not null
             && await ChangeUserSecretsAsync(owner, data => SessionSecretStore.Remove(data, secretId), CancellationToken.None))
             _log.LogInformation("Removed the secret of an answer that did not stand");
+        await _store.ForgetBrowserUseAsync(owner, secretId, CancellationToken.None);
         return true;
     }
 
@@ -431,6 +433,16 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             .Concat(record is null ? [] : (await BrowserSecretsAsync(record, ct)).Select(s => KeyValuePair.Create(s.Name, s.Value)))
             .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config)).ToList();
         return texts.Select(text => SecretMask.Apply(text, values)).ToList();
+    }
+
+    public Task RememberBrowserUseAsync(SessionRecord session, string secretId)
+        => _store.RecordBrowserUseAsync(session.Id, session.Owner, secretId, CancellationToken.None);
+
+    public async Task<IReadOnlyList<BrowserSecret>> UsedBrowserSecretsAsync(SessionRecord session, CancellationToken ct)
+    {
+        var used = await _store.BrowserUsesAsync(session.Id, session.Owner, ct);
+        if (used.Count == 0) return [];
+        return (await BrowserSecretsAsync(session, ct)).Where(secret => used.Contains(secret.Id)).ToList();
     }
 
     public async Task<BrowserSecret?> BrowserSecretAsync(SessionRecord session, string name, CancellationToken ct = default)

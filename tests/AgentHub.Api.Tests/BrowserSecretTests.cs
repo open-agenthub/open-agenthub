@@ -193,7 +193,7 @@ public sealed class BrowserSecretTests
         Assert.Equal(new(true, null, "https://signin.example"), answer);
         Assert.Equal("http://10.0.0.9:6081/secret/type-v2", handler.Uri);
         Assert.Equal("lease-1", handler.Lease);
-        Assert.Equal("""{"text":"synthetic value 1","sites":["https://signin.example"],"anyField":false}""", handler.Body);
+        Assert.Equal("""{"name":"shop-login","text":"synthetic value 1","sites":["https://signin.example"],"anyField":false}""", handler.Body);
     }
 
     [Theory]
@@ -219,7 +219,7 @@ public sealed class BrowserSecretTests
         Assert.Equal(site, json.GetProperty("site").GetString());
         Assert.DoesNotContain(Value, json.GetRawText());
         Assert.DoesNotContain(log.Written, line => line.Contains(Value) || line.Contains("shop-login"));
-        if (site is not null) Assert.Contains(log.Written, line => line.Contains("id-1") && line.Contains(site));
+        if (site is not null) Assert.Contains(log.Written, line => line.Contains("id-1"));
     }
 
     [Fact]
@@ -237,6 +237,29 @@ public sealed class BrowserSecretTests
     [Fact]
     public void ItsTextForm_NamesNoValue() => Assert.Equal("BrowserSecret id-1", $"{Secret()}");
 
+    [PostgreSqlFact]
+    public async Task BrowserUseBelongsToOneSessionOwnerAndSecret()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await db.AddSessionAsync("alice", "one");
+        await db.AddSessionAsync("alice", "two");
+        var store = db.Sessions;
+        await store.RecordBrowserUseAsync("one", "alice", "first", default);
+        await store.RecordBrowserUseAsync("one", "alice", "first", default);
+        await store.RecordBrowserUseAsync("one", "bob", "second", default);
+        Assert.Equal("first", Assert.Single(await store.BrowserUsesAsync("one", "alice", default)));
+        Assert.Empty(await store.BrowserUsesAsync("one", "bob", default));
+        Assert.Empty(await store.BrowserUsesAsync("two", "alice", default));
+        await store.ForgetBrowserUseAsync("alice", "first", default);
+        Assert.Empty(await store.BrowserUsesAsync("one", "alice", default));
+        await store.RecordBrowserUseAsync("one", "alice", "first", default);
+        await db.ExecuteAsync("UPDATE sessions SET owner='bob' WHERE id='one'");
+        Assert.Empty(await store.BrowserUsesAsync("one", "alice", default));
+        await store.RecordBrowserUseAsync("one", "bob", "second", default);
+        await db.ExecuteAsync("DELETE FROM sessions WHERE id='one'");
+        Assert.Empty(await store.BrowserUsesAsync("one", "bob", default));
+    }
+
     private static BrowserSecret Secret() => new("id-1", "shop-login", Site, false, Encoding.UTF8.GetBytes(Value));
     private static string? Code(ObjectResult result) => JsonSerializer.SerializeToElement(result.Value).GetProperty("code").GetString();
 
@@ -253,7 +276,8 @@ public sealed class BrowserSecretTests
     {
         public BrowserSecret? Secret;
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name == nameof(ISessionService.BrowserSecretAsync)
-            ? Task.FromResult(Secret) : throw new NotSupportedException(method.Name);
+            ? Task.FromResult(Secret) : method.Name == nameof(ISessionService.RememberBrowserUseAsync)
+                ? Task.CompletedTask : throw new NotSupportedException(method.Name);
     }
 
     private sealed class Lines : ILogger

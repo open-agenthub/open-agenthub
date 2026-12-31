@@ -93,6 +93,10 @@ public interface ISessionService
     /// hook sends on to the chat relays. Default unchanged, for test doubles without secrets.</summary>
     Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default)
         => Task.FromResult(text);
+    Task RememberBrowserUseAsync(Persistence.SessionRecord session, string secretId)
+        => throw new NotSupportedException();
+    Task<IReadOnlyList<BrowserSecret>> UsedBrowserSecretsAsync(Persistence.SessionRecord session, CancellationToken ct)
+        => throw new NotSupportedException();
     /// <summary>The secret of that name the session may have typed into its browser, with its value for the browser
     /// pod alone. Null when it has none, or one that is delivered another way.</summary>
     Task<BrowserSecret?> BrowserSecretAsync(Persistence.SessionRecord session, string name, CancellationToken ct = default)

@@ -68,7 +68,7 @@ public sealed class BrowserRuntimeClient(HttpClient client) : IBrowserRuntimeCli
         timeout.CancelAfter(RequestTimeout);
         using var message = new HttpRequestMessage(HttpMethod.Post, Control(podIp, "secret/type-v2"))
         {
-            Content = JsonContent.Create(new { text = System.Text.Encoding.UTF8.GetString(secret.Value), sites = secret.Sites, anyField = secret.AnyField })
+            Content = JsonContent.Create(new { secret.Name, text = System.Text.Encoding.UTF8.GetString(secret.Value), sites = secret.Sites, anyField = secret.AnyField })
         };
         message.Headers.Add("X-Browser-Lease", leaseId);
         using var response = await client.SendAsync(message, timeout.Token);

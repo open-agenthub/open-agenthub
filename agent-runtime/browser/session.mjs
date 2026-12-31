@@ -85,6 +85,7 @@ async function editorHolds(element, { value, before, patience }) {
 export class BrowserSession {
   constructor(backend, engine, connect = connectBrowser, probeTimeoutMs = PROBE_TIMEOUT_MS) {
     this.backend = backend;
+    this.mask = backend.mask ?? (text => text);
     this.probeTimeoutMs = probeTimeoutMs;
     this.engine = engine;
     this.connect = connect;
@@ -177,18 +178,18 @@ export class BrowserSession {
     if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('invalid_browser_url');
     const page = await this.#activePage();
     await page.goto(parsed.toString(), { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    return { url: page.url(), title: await page.title() };
+    return { url: this.mask(page.url(), true), title: this.mask(await page.title()) };
   }
 
   async snapshot() {
-    return accessibilitySnapshot(await this.#activePage(), this.refs);
+    return accessibilitySnapshot(await this.#activePage(), this.refs, this.mask);
   }
 
   async click(ref) {
     const locator = this.refs.resolve(ref);
     const page = await this.#activePage();
     await locator.click({ timeout: 10_000 });
-    return { clicked: ref, url: page.url() };
+    return { clicked: ref, url: this.mask(page.url(), true) };
   }
 
   async type(ref, value, submit = false) {
@@ -253,7 +254,7 @@ export class BrowserSession {
     }
     const pages = this.context.pages();
     return Promise.all(pages.map(async (page, tabIndex) => ({
-      index: tabIndex, active: page === this.page, title: await page.title(), url: page.url()
+      index: tabIndex, active: page === this.page, title: this.mask(await page.title()), url: this.mask(page.url(), true)
     })));
   }
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import { BrowserSession } from '../agent-runtime/browser/session.mjs';
@@ -34,9 +35,24 @@ const errors = new Set(['browser_field_unclear', 'browser_text_not_entered', 'br
 // connections because a process can disappear without closing its session.
 export class PageTools {
   clients = new Map();
+  active = new AsyncLocalStorage();
 
-  constructor(cdpEndpoint) {
-    this.backend = { start: async () => ({ cdpEndpoint }) };
+  // Playwright may reject a promise after the request that created it has
+  // returned. Keep the visible window and the other clients connected.
+  guard(processEvents = process) {
+    for (const event of ['unhandledRejection', 'uncaughtException']) {
+      processEvents.on(event, () => {
+        console.error('[browser-supervisor] ' + event);
+        const client = this.active.getStore();
+        if (!client || !this.clients.delete(client.id)) return;
+        for (const fail of client.failures) fail();
+        client.session.drop();
+      });
+    }
+  }
+
+  constructor(cdpEndpoint, mask) {
+    this.backend = { mask, start: async () => ({ cdpEndpoint }) };
   }
 
   close() {
@@ -55,29 +71,38 @@ export class PageTools {
         oldest.session.drop();
       }
       const session = new BrowserSession(this.backend, chromium);
-      client = { id: randomUUID(), session, pending: new Set() };
+      client = { id: randomUUID(), session, pending: new Set(), failures: new Set() };
       session.onDialog = () => { for (const notify of client.pending) notify(); };
     }
-    const { id, session, pending } = client;
+    const { id } = client;
     this.clients.delete(id);
     this.clients.set(id, client);
+    return this.active.run(client, () => this.execute(client, body));
+  }
+
+  async execute({ id, session, pending, failures }, body) {
     let notify;
+    let fail;
+    const fault = new Promise(resolve => {
+      fail = () => resolve({ error: 'browser_connection_lost' });
+      failures.add(fail);
+    });
     try {
-      if (action === 'open') {
-        await session.start();
-        return { clientId: id };
+      if (body.action === 'open') {
+        return await Promise.race([fault, session.start().then(() => ({ clientId: id, pageVersion: 2 }))]);
       }
       // A click can wait on the very dialog that the caller needs to answer.
       const dialog = new Promise(resolve => {
         notify = () => resolve({ dialogPending: true });
         pending.add(notify);
       });
-      return await Promise.race([dialog, run(session, body).then(value => ({ value }))]);
+      return await Promise.race([fault, dialog, run(session, body).then(value => ({ value }))]);
     } catch (error) {
       if (!this.clients.has(id) || await session.recover()) return { error: 'browser_connection_lost' };
       if (error?.name === 'TimeoutError') return { error: 'browser_action_timeout' };
       return { error: errors.has(error?.message) ? error.message : 'browser_operation_failed' };
     } finally {
+      failures.delete(fail);
       pending.delete(notify);
       if (!this.clients.has(id)) session.drop();
     }

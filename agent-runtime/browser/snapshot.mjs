@@ -28,15 +28,7 @@ export class SnapshotRefs {
 
 const MAX_TEXT = 12_000;
 const MAX_NAME = 300;
-// Read beyond the limits, so that a secret is whole when it is masked and not cut at the edge.
-const MARGIN = 16 * 1024;
-
-export function limitSnapshot(snapshot) {
-  return { ...snapshot, text: snapshot.text.slice(0, MAX_TEXT),
-    elements: snapshot.elements.map(element => ({ ...element, name: element.name.slice(0, MAX_NAME) })) };
-}
-
-export async function accessibilitySnapshot(page, refs) {
+export async function accessibilitySnapshot(page, refs, mask = text => text) {
   const title = await page.title();
   const url = page.url();
   const candidates = page.locator('a,button,input,textarea,select,[role],[contenteditable="true"]');
@@ -54,9 +46,9 @@ export async function accessibilitySnapshot(page, refs) {
       (await locator.getAttribute('placeholder')) ||
       (await locator.innerText().catch(() => '')) ||
       (await locator.getAttribute('name')) || '';
-    elements.push({ ref, role, name: name.trim().slice(0, MAX_NAME + 2_000) });
+    elements.push({ ref, role: mask(role), name: mask(name).trim().slice(0, MAX_NAME) });
   }
-  const text = (await page.locator('body').innerText({ timeout: 10_000 }).catch(() => ''))
-    .replace(/\n{3,}/g, '\n\n').slice(0, MAX_TEXT + MARGIN);
-  return { revision: refs.revision, title, url, elements, text };
+  const text = mask(await page.locator('body').innerText({ timeout: 10_000 }).catch(() => ''))
+    .replace(/\n{3,}/g, '\n\n').slice(0, MAX_TEXT);
+  return { revision: refs.revision, title: mask(title), url: mask(url, true), elements, text };
 }
