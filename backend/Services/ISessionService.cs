@@ -93,6 +93,10 @@ public interface ISessionService
     /// hook sends on to the chat relays. Default unchanged, for test doubles without secrets.</summary>
     Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default)
         => Task.FromResult(text);
+    /// <summary>The secret of that name the session may have typed into its browser, with its value for the browser
+    /// pod alone. Null when it has none, or one that is delivered another way.</summary>
+    Task<BrowserSecret?> BrowserSecretAsync(Persistence.SessionRecord session, string name, CancellationToken ct = default)
+        => Task.FromResult<BrowserSecret?>(null);
     /// <summary>What the session receives right now, grants included — the ceiling a spawned child
     /// is held to. Default: the selection alone, for test doubles without grants.</summary>
     Task<IReadOnlyList<string>> SessionSecretIdsAsync(string owner, Persistence.SessionRecord session,

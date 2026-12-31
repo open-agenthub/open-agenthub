@@ -1,0 +1,59 @@
+# Typing a secret into the browser by its name
+
+An agent that signs in to a website needs `browser_type`, which takes a text. The agent therefore had to
+read a password and pass it on, so the value went to the model endpoint and into the CLI's own
+transcript (#958). Now the agent names the secret, and the hub types it.
+
+## Who does what
+
+1. The owner stores a secret with the delivery **browser** and the websites it is for.
+2. The agent calls `browser_type` with the element and the secret's name.
+3. The hub checks that the session has this secret, reads the value and sends it with the allowed sites to
+   the browser pod, under the lease of exactly that browser.
+4. The browser supervisor finds the field in use ([browser-reliability.md](../browser-reliability.md)), checks
+   site and field, and types, all in one step inside that document.
+5. The agent hears that it was typed and where, or why not. No answer and no log line has the value.
+
+The value is never in the agent's container. Rejected: reading it there and typing it from the browser
+tool. It would stay out of the model's context, but any command the agent runs could still read it.
+
+## The site
+
+- A site is an exact https origin. A subdomain, another port or a look-alike name is another site.
+  Rejected: wildcards and "the whole domain", because on shared hosts subdomains belong to other people.
+- It is the origin of the document with the field, not of the page around it: a sign-in form in a frame
+  belongs to the frame's site.
+- http is refused, on the list or not, because others on the way could read the value.
+- Only the browser can tell the site, so the check is there. Rejected: comparing the address the agent or the
+  tab reports, which can differ from the document with the field.
+- Only the owner sets or changes sites, in the web app. The secret is bound to them, not the session, so a
+  revoked site counts for every session at once.
+
+## The field
+
+- Password fields always. Text fields, such as one for a user name or token, only if the owner allows it for
+  this secret, because pages show what is in them.
+- Never `contenteditable`, file, date or other fields.
+- The value must be a single line, and it must fit: a field that is too short is refused before anything is
+  typed, because the site would otherwise get a wrong password.
+- Afterwards the field must hold exactly the value. If not, the answer is `browser_secret_unconfirmed`.
+
+## Storage
+
+Browser secrets have an index of their own (`browser-index`) in the owner's store. A hub from before this
+drops index entries with a delivery it does not know whenever it writes the index, so after a rollback the
+next change of any secret would have deleted them.
+
+A session gets no copy. The hub reads the store for each request, so a revoked secret, or a changed value or
+site, counts from the next request on. The session's messages are masked with these values as well.
+
+## What this does not protect from
+
+- A page can still show what was typed.
+- An agent that deliberately inspects the browser, for example through its debugging port, can read the field.
+- A site the owner allows gets the value; that is the purpose.
+
+## Second factors
+
+Not included. Rejected for now: time-based codes from a stored seed. Password and second factor in the same
+place would be one factor. The person enters the code in the browser pane.

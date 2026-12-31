@@ -1,4 +1,5 @@
 using AgentHub.Api.Browser;
+using AgentHub.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -63,12 +64,22 @@ public sealed class BrowserController(
     [RequestSizeLimit(BrowserDialogApi.MaxRequestBytes)]
     public Task<IActionResult> Dialog(string id, [FromBody] BrowserDialogRequest request,
         [FromServices] IBrowserRuntimeClient runtime, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
+        await BrowserDialogApi.RunAsync(this, await TargetAsync(caller, lease, ct), request, runtime, ct), ct);
+
+    /// <summary>Types a secret of the session by its name (docs/design/browser-secrets.md).</summary>
+    [HttpPost("secret")]
+    [RequestSizeLimit(4096)]
+    public Task<IActionResult> Secret(string id, [FromBody] BrowserSecretRequest request, [FromServices] ISessionService sessions,
+        [FromServices] IBrowserRuntimeClient runtime, [FromServices] ILogger<BrowserController> log, CancellationToken ct) =>
+        ForCallerAsync(id, async (caller, lease) => await BrowserSecretApi.RunAsync(this, caller.Session,
+            await TargetAsync(caller, lease, ct), request.Name, sessions, runtime, log, ct), ct);
+
+    private async Task<(string, string)?> TargetAsync(BrowserCaller caller, BrowserLease? lease, CancellationToken ct)
     {
-        (string, string)? browser = lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (address, lease.LeaseId) : null;
-        if (caller.Run is null && await browsers.GetConnectionAsync(id, ct) is { } connection)
-            browser = (connection.PodIp, connection.LeaseId);
-        return await BrowserDialogApi.RunAsync(this, browser, request, runtime, ct);
-    }, ct);
+        if (caller.Run is null)
+            return await browsers.GetConnectionAsync(caller.Session.Id, ct) is { } connection ? (connection.PodIp, connection.LeaseId) : null;
+        return lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (address, lease.LeaseId) : null;
+    }
 
     [HttpDelete]
     public Task<IActionResult> Stop(string id, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>

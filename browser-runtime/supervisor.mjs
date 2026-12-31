@@ -107,7 +107,12 @@ export function typeIntoField(text, sites, anyField) {
   if (field.disabled || field.readOnly) return { refused: 'not_editable', site };
   if (field.maxLength >= 0 && field.maxLength < text.length) return { refused: 'too_long', site };
   field.select();
-  return document.execCommand('insertText', false, text) ? { typed: true, site } : { refused: 'not_editable', site };
+  // Selecting runs no script of the page, and nothing else can between these lines. Checked nonetheless,
+  // because the text cannot be taken back.
+  if (field.getRootNode().activeElement !== field) return { refused: 'no_field', site };
+  if (!document.execCommand('insertText', false, text)) return { refused: 'not_editable', site };
+  // The page can have changed it while it was typed.
+  return field.value === text ? { typed: true, site } : { refused: 'unconfirmed', site };
 }
 
 // The active element is a frame, or holds one in a closed shadow root, and which one is not known.

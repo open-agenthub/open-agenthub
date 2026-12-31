@@ -42,9 +42,12 @@ public static class SessionSecretConflicts
             .FirstOrDefault();
 
     /// <summary>Where the colliding secrets would land, as the agent would look for them.</summary>
-    public static string Place(Conflict c) => c.Delivery == SessionSecretDelivery.Env
-        ? $"the environment variable {c.Name}"
-        : $"the file ~/.secrets/{c.Name}";
+    public static string Place(Conflict c) => c.Delivery switch
+    {
+        SessionSecretDelivery.Env => $"the environment variable {c.Name}",
+        SessionSecretDelivery.Browser => $"the browser secret {c.Name}",
+        _ => $"the file ~/.secrets/{c.Name}"
+    };
 
     /// <summary>Throws when <paramref name="entries"/> hold two secrets landing in one place.
     /// <paramref name="subject"/> starts the sentence: "This session would receive".</summary>

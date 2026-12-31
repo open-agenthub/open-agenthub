@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using AgentHub.Api.Models;
 
 namespace AgentHub.Api.Browser;
 
@@ -14,6 +15,10 @@ public interface IBrowserRuntimeClient
     Task PasteAsync(string podIp, string text, CancellationToken ct = default);
 
     Task<string> CopyAsync(string podIp, bool cut, CancellationToken ct = default);
+
+    /// <summary>Refused (409) by a browser with another lease, and when it is not clear which field is in use.</summary>
+    Task<BrowserSecretAnswer> TypeSecretAsync(string podIp, string leaseId, BrowserSecret secret, CancellationToken ct = default)
+        => throw new NotSupportedException();
 }
 
 public sealed class BrowserRuntimeClient(HttpClient client) : IBrowserRuntimeClient
@@ -51,6 +56,20 @@ public sealed class BrowserRuntimeClient(HttpClient client) : IBrowserRuntimeCli
         response.EnsureSuccessStatusCode();
         var copied = await response.Content.ReadFromJsonAsync<BrowserClipboardText>(timeout.Token);
         return copied?.Text ?? "";
+    }
+
+    public async Task<BrowserSecretAnswer> TypeSecretAsync(string podIp, string leaseId, BrowserSecret secret, CancellationToken ct = default)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(RequestTimeout);
+        using var message = new HttpRequestMessage(HttpMethod.Post, Control(podIp, "secret/type"))
+        {
+            Content = JsonContent.Create(new { text = System.Text.Encoding.UTF8.GetString(secret.Value), sites = secret.Sites, anyField = secret.AnyField })
+        };
+        message.Headers.Add("X-Browser-Lease", leaseId);
+        using var response = await client.SendAsync(message, timeout.Token);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<BrowserSecretAnswer>(timeout.Token) ?? new(false, null, null);
     }
 
     public async Task<BrowserDialogState?> DialogAsync(string podIp, string leaseId, BrowserDialogRequest request, CancellationToken ct)

@@ -919,6 +919,7 @@ public sealed class InternalController : ControllerBase
         var selected = await _svc.ResolveSessionSecretIdsAsync(rec.Owner, rec.ProjectId,
             SessionSecretSelection.Parse(rec.SecretIdsJson), ct);
         return Ok(new { secrets = secrets.Select(s => new { id = s.Id, name = s.Name, delivery = s.Delivery, description = s.Description,
+            sites = s.Sites, anyField = s.Delivery == SessionSecretDelivery.Browser ? s.AnyField : (bool?)null,
             restartRequired = changed && s.Delivery == SessionSecretDelivery.Env,
             provenance = SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.Source ?? "project",
             inheritToChildren = selected.Contains(s.Id) || SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.InheritToChildren == true }) });
@@ -938,7 +939,7 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
 
         var delivery = string.IsNullOrWhiteSpace(body.Delivery) ? SessionSecretDelivery.Env : body.Delivery.Trim().ToLowerInvariant();
-        if (!SessionSecretDelivery.IsValid(delivery)) return BadRequest(new { error = "delivery must be 'env' or 'file'" });
+        if (delivery is not (SessionSecretDelivery.Env or SessionSecretDelivery.File)) return BadRequest(new { error = "delivery must be 'env' or 'file'" });
         var name = body.Name?.Trim() ?? "";
         if (SessionSecretStore.NameError(name, delivery) is { } nameError) return BadRequest(new { error = nameError });
         var purpose = CleanPurpose(body.Purpose);

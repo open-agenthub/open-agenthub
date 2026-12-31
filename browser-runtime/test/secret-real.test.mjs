@@ -26,6 +26,7 @@ const SITES = {
   'https://shadow.example': `<div id="host"></div><script>
     document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<input id="field" type="password">';
   </script>`,
+  'https://changing.example': '<input id="field" type="password" oninput="this.value = this.value.slice(1)">',
   'https://fields.example': `<input id="readonly" type="password" readonly><input id="short" type="password" maxlength="4">
     <input id="file" type="file"><button id="button"></button><textarea id="area"></textarea><p id="rich" contenteditable></p>`,
 };
@@ -99,6 +100,10 @@ test('real browser: a secret goes only into a fitting field on an allowed site',
     if (answer.typed) assert.deepEqual(values, [VALUE]);
     else assert.deepEqual(values, []);
     assert.equal(await page.frames()[1].locator('#field').inputValue(), '');
+  });
+  await t.test('a page that changes the text is reported', async () => {
+    const changing = 'https://changing.example';
+    assert.deepEqual((await type(changing))[0], { refused: 'unconfirmed', site: changing });
   });
   await t.test('a field in an open shadow root', async () => {
     const shadow = 'https://shadow.example';

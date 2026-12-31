@@ -425,7 +425,24 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             ? Encoding.UTF8.GetString(raw) : record?.McpConfigJson;
         return SecretMask.Apply(text, (files ?? new Dictionary<string, byte[]>())
             .Concat(env ?? new Dictionary<string, byte[]>())
+            .Concat(record is null ? [] : (await BrowserSecretsAsync(record, ct)).Select(s => KeyValuePair.Create(s.Name, s.Value)))
             .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config)));
+    }
+
+    public async Task<BrowserSecret?> BrowserSecretAsync(SessionRecord session, string name, CancellationToken ct = default)
+        // Two of one name are refused wherever a session's set is decided. Should two edits at once have produced
+        // them, neither is used, as in SessionSecretDeliveryFactory.
+        => (await BrowserSecretsAsync(session, ct)).Where(s => s.Name == name).ToList() is [var only] ? only : null;
+
+    // These have no copy per session: the pod never holds them, and a revoked one is gone with the next request.
+    private async Task<IReadOnlyList<BrowserSecret>> BrowserSecretsAsync(SessionRecord session, CancellationToken ct)
+    {
+        var store = (await ReadSecretOrNullAsync(UserSecretsName(session.Owner), ct))?.Data;
+        var stored = SessionSecretStore.Read(store).Where(e => e.Delivery == SessionSecretDelivery.Browser).ToList();
+        if (stored.Count == 0) return [];
+        var allowed = (await SecretAccessResolverAsync(session.Owner, store, ct)).Effective(session);
+        return stored.Where(e => allowed.Contains(e.Id))
+            .Select(e => new BrowserSecret(e.Id, e.Name, e.Sites ?? [], e.AnyField, SessionSecretStore.Value(store, e.Id)!)).ToList();
     }
 
     /// <summary>

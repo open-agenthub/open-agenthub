@@ -31,7 +31,9 @@ value, and the response type has no field one could end up in.
 ## Names, and which ones are reserved
 
 A secret is delivered either as an **environment variable** (`env`) or as a **file** in
-`~/.secrets` (`file`); its name is the variable's or the file's name. The id identifies a secret,
+`~/.secrets` (`file`); its name is the variable's or the file's name. A third delivery,
+`browser`, never reaches the pod: the hub types the value into the session's browser, on the websites
+its owner allows ([design/browser-secrets.md](design/browser-secrets.md)). The id identifies a secret,
 not the name: `POST /api/secrets` without an `id` stores a new one, with an `id` it changes that
 one — name, delivery, description, and the value if one is sent. The id survives every change,
 rename included, so project and session selections keep pointing at it.
