@@ -46,6 +46,7 @@ public sealed class DecisionRequestService(
     IDecisionRequestStore store,
     ISessionStore sessions,
     ISessionAccessService access,
+    ISessionService sessionTexts,
     IEnumerable<INotifier> notifiers,
     IEnumerable<IDecisionObserver> observers,
     ISessionEventBus? events = null,
@@ -79,18 +80,27 @@ public sealed class DecisionRequestService(
 
     public async Task<DecisionRequest> CreateAsync(SessionRecord session, DecisionRequestBody body, CancellationToken ct = default)
     {
-        var question = OneLine(body.Question, MaxQuestion);
-        if (question is null) throw new DecisionRefusedException(400, "question_required");
-        var options = (body.Options ?? [])
-            .Select(o => OneLine(o, MaxOption))
-            .OfType<string>()
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-        if (options.Count > MaxOptions) throw new DecisionRefusedException(400, "too_many_options");
+        if (OneLine(body.Question, MaxQuestion) is null) throw new DecisionRefusedException(400, "question_required");
+        // Told apart as the agent wrote them: the index of the answer is a place in this list.
+        var offered = (body.Options ?? []).Where(o => OneLine(o, MaxOption) is not null)
+            .DistinctBy(o => OneLine(o, MaxOption), StringComparer.Ordinal).ToList();
+        if (offered.Count > MaxOptions) throw new DecisionRefusedException(400, "too_many_options");
         var urgency = string.IsNullOrWhiteSpace(body.Urgency) ? DecisionUrgency.Normal : body.Urgency.Trim().ToLowerInvariant();
         if (!DecisionUrgency.IsValid(urgency)) throw new DecisionRefusedException(400, "invalid_urgency");
         if (body.DeadlineMinutes is < 1 or > MaxDeadlineMinutes) throw new DecisionRefusedException(400, "invalid_deadline");
         var now = _time.GetUtcNow().UtcDateTime;
+
+        // Once, before the first copy exists: the inbox, the chats, the history and people the session is
+        // shared with then all read the same text. Before the cut as well, which could split a value.
+        IReadOnlyList<string> texts;
+        try { texts = await sessionTexts.MaskSessionTextsAsync(session.Id, [session.Title, body.Question!, body.Context ?? "", .. offered], ct); }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            log?.LogWarning(e, "The texts of a decision request of session {Id} could not be prepared", session.Id);
+            throw new DecisionRefusedException(503, "temporarily_unavailable_try_again");
+        }
+        var question = OneLine(texts[1], MaxQuestion) ?? throw new DecisionRefusedException(400, "question_required");
+        var options = texts.Skip(3).Select(o => OneLine(o, MaxOption) ?? "").ToList();
 
         var open = (await store.ListBySessionAsync(session.Id, 500, ct)).Where(r => r.Status == DecisionRequest.Pending).ToList();
         // An agent that asks the same question again — a retried tool call, a resumed turn — waits
@@ -109,15 +119,16 @@ public sealed class DecisionRequestService(
             // whose answer is not among them could otherwise only pick a wrong one or not answer (#795).
             // Without options a typed answer is the only possible one.
             AllowText = options.Count == 0 || body.AllowText != false,
-            Context = Paragraphs(body.Context, MaxContext),
+            Context = Paragraphs(texts[2], MaxContext),
             Urgency = urgency,
             DeadlineAt = body.DeadlineMinutes is { } minutes ? now.AddMinutes(minutes) : null,
-            CreatedAt = now
+            CreatedAt = now,
+            SessionTitle = texts[0]
         };
         await store.CreateAsync(request, ct);
         await sessions.SetQuestionPendingAsync(session.Id, true, ct);
         await PublishAsync(session.Id, ct);
-        await NotifyOpenedAsync(session, request, ct);
+        await NotifyOpenedAsync(session.Titled(texts[0]), request, ct);
         return request;
     }
 
@@ -176,8 +187,7 @@ public sealed class DecisionRequestService(
         }
 
         var closed = await store.ResolveAsync(id, resolution, ct) ?? throw new DecisionRefusedException(409, "decision_closed");
-        await AfterResolvedAsync(closed, ct);
-        return closed;
+        return await AfterResolvedAsync(closed, ct);
     }
 
     /// <summary>
@@ -206,7 +216,7 @@ public sealed class DecisionRequestService(
         await ExpireDueAsync(ct);
         if (await store.GetAsync(id, ct) is not { } r) return null;
         var level = await LevelAsync(principal, r.SessionId, ct);
-        return level == SessionAccessLevel.None ? null : await ViewAsync(r, level, new(), ct);
+        return level == SessionAccessLevel.None ? null : await ViewAsync((await ShownAsync(r.SessionId, [r], ct))[0], level, new(), ct);
     }
 
     /// <summary>A session's requests of every state — who answered what, when and where.</summary>
@@ -217,7 +227,7 @@ public sealed class DecisionRequestService(
         await ExpireDueAsync(ct);
         var titles = new Dictionary<string, string?>(StringComparer.Ordinal);
         var list = new List<DecisionView>();
-        foreach (var r in await store.ListBySessionAsync(sessionId, 200, ct)) list.Add(await ViewAsync(r, level, titles, ct));
+        foreach (var r in await ShownAsync(sessionId, await store.ListBySessionAsync(sessionId, 200, ct), ct)) list.Add(await ViewAsync(r, level, titles, ct));
         return list;
     }
 
@@ -232,6 +242,40 @@ public sealed class DecisionRequestService(
     }
 
     // ------------------------------------------------------------------ internals
+
+    public const string NotShown = "(This text cannot be shown right now.)";
+
+    /// <summary>Requests as people read them, one or a session's history. A typed answer is prepared here and
+    /// not when it is stored, because the agent needs it as it was typed. The list of open requests has no
+    /// answers and is polled, so it does without the cluster reads.</summary>
+    private async Task<IReadOnlyList<DecisionRequest>> ShownAsync(string sessionId, IReadOnlyList<DecisionRequest> requests, CancellationToken ct)
+    {
+        if (requests.Count == 0) return requests;
+        IReadOnlyList<string>? texts = null;
+        try
+        {
+            var title = (await sessions.GetByIdAsync(sessionId, ct))?.Title;
+            texts = await sessionTexts.MaskSessionTextsAsync(sessionId,
+                [title ?? "", .. requests.SelectMany(r => (string[])[r.Question, r.Context ?? "", r.Answer ?? "", .. r.Options])], ct);
+        }
+        // The answer counts already; only its text stays away.
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        { log?.LogWarning(e, "The texts of the decision requests of session {Id} could not be prepared", sessionId); }
+        var at = 1;
+        string Next() => texts?[at++] ?? NotShown;
+        return requests.Select(r =>
+        {
+            string question = Next(), context = Next(), answer = Next();
+            return r with
+            {
+                SessionTitle = texts?[0],
+                Question = question,
+                Context = r.Context is null ? null : context,
+                Answer = r.Answer is null ? null : answer,
+                Options = r.Options.Select(_ => Next()).ToList()
+            };
+        }).ToList();
+    }
 
     private async Task<SessionAccessLevel> LevelAsync(string principal, string sessionId, CancellationToken ct)
         => (await access.ResolveUserAsync(principal, sessionId, ct))?.Level ?? SessionAccessLevel.None;
@@ -253,23 +297,26 @@ public sealed class DecisionRequestService(
     private async Task<DecisionView> ViewAsync(DecisionRequest r, SessionAccessLevel level,
         Dictionary<string, string?> titles, CancellationToken ct)
     {
-        if (!titles.TryGetValue(r.SessionId, out var title))
+        var title = r.SessionTitle;
+        if (title is null && !titles.TryGetValue(r.SessionId, out title))
             titles[r.SessionId] = title = (await sessions.GetByIdAsync(r.SessionId, ct))?.Title;
         return new DecisionView(r.Id, r.SessionId, title, r.Owner, r.Question, r.Options, r.AllowText, r.Context,
             r.Urgency, r.DeadlineAt, r.Status, r.Answer, r.AnswerOption, r.AnsweredBy, r.AnsweredVia, r.CreatedAt,
             r.ResolvedAt, level >= SessionAccessLevel.Collaborator && r.Status == DecisionRequest.Pending);
     }
 
-    private async Task AfterResolvedAsync(DecisionRequest closed, CancellationToken ct)
+    private async Task<DecisionRequest> AfterResolvedAsync(DecisionRequest closed, CancellationToken ct)
     {
         await ClearQuestionIfAnsweredAsync(closed.SessionId, closed.Owner, ct);
         await PublishAsync(closed.SessionId, ct);
+        var shown = (await ShownAsync(closed.SessionId, [closed], ct))[0];
         foreach (var observer in observers)
         {
-            try { await observer.ResolvedAsync(closed, ct); }
+            try { await observer.ResolvedAsync(shown, ct); }
             catch (Exception e) when (e is not OperationCanceledException)
             { log?.LogWarning(e, "A decision observer failed on a closed request"); }
         }
+        return shown;
     }
 
     // The session was flagged as waiting for its owner when it asked; once nothing it asked for

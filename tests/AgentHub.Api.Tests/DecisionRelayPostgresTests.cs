@@ -57,6 +57,25 @@ public class DecisionRelayPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task RelaysPostAndCloseWithThePreparedTexts()
+    {
+        const string value = "example-value-0123456789";
+        await using var rig = await Rig.CreateAsync();
+        rig.Texts.Value = value;
+        await rig.Db.ExecuteAsync($"UPDATE sessions SET title = 'Deploy {value}' WHERE id = 's1'");
+        var request = await rig.AskAsync(new($"Use {value}?", [$"Yes, {value}", "No"], true, $"Because {value}", null, null));
+        var prompt = (await rig.Requests.GetAsync(request.Id))!.Prompts.Single(p => p.Platform == "telegram").MessageRef;
+        await rig.TelegramAsync(new { update_id = 1, message = new { message_id = 9, text = $"Rather {value}2", from = new { id = 5 }, chat = new { id = 5, type = "private" },
+            reply_to_message = new { message_id = long.Parse(prompt), text = "x" } } });
+
+        Assert.Equal($"Rather {value}2", (await rig.Requests.GetAsync(request.Id))!.Answer);
+        Assert.Contains("Rather [secret:TOKEN]2", Assert.Single(rig.Telegram.Calls, c => c.Method == "editMessageText").Text);
+        Assert.Contains("Rather [secret:TOKEN]2", Assert.Single(rig.Slack.Posts, p => p.Method == "chat.update").Text);
+        Assert.All(rig.Telegram.Calls, c => Assert.DoesNotContain("example-value", c.Body));
+        Assert.All(rig.Slack.Posts, p => Assert.DoesNotContain("example-value", p.Body + p.Text));
+    }
+
+    [PostgreSqlFact]
     public async Task ATelegramButtonAnswers_AndClosesTheSlackCopyToo()
     {
         await using var rig = await Rig.CreateAsync();
@@ -457,6 +476,7 @@ public class DecisionRelayPostgresTests
         public required PermissionStore Permissions { get; init; }
         public required PostgresDecisionRequestStore Requests { get; init; }
         public required DecisionRequestService Decisions { get; init; }
+        public required SecretRequestFlowTests.Sessions Texts { get; init; }
         public required RecordingTelegram Telegram { get; init; }
         public required SlackThreadSenderPostgresTests.StandInSlack Slack { get; init; }
         public required SlackThreadSenderPostgresTests.RecordingPods Pods { get; init; }
@@ -500,12 +520,13 @@ public class DecisionRelayPostgresTests
             var slackClient = new SlackClient(new Factory(slack), slackOpts, NullLogger<SlackClient>.Instance);
 
             var notifier = new SecretRequestFlowTests.Notifier();
+            var texts = new SecretRequestFlowTests.Sessions();
             var observers = new IDecisionObserver[]
             {
-                new TelegramDecisionRelay(tgOpts, tg, bindings, users, requests, db.Sessions, NullLogger<TelegramDecisionRelay>.Instance),
+                new TelegramDecisionRelay(tgOpts, tg, bindings, users, requests, NullLogger<TelegramDecisionRelay>.Instance),
                 new SlackDecisionRelay(slackOpts, license, slackClient, new SlackTargetResolver(users, slackClient, slackOpts), threads, requests, NullLogger<SlackDecisionRelay>.Instance)
             };
-            var decisions = new DecisionRequestService(requests, db.Sessions, access, [notifier], observers);
+            var decisions = new DecisionRequestService(requests, db.Sessions, access, texts, [notifier], observers);
 
             var sessions = DispatchProxy.Create<ISessionService, SlackThreadSenderPostgresTests.RunningSessions>();
             ((SlackThreadSenderPostgresTests.RunningSessions)sessions).Store = db.Sessions;
@@ -522,7 +543,7 @@ public class DecisionRelayPostgresTests
             return new Rig
             {
                 Approvals = new SlackPermissionNotifier(slackOpts, license, slackClient, new SlackTargetResolver(users, slackClient, slackOpts), permissions, threads),
-                Db = db, Permissions = permissions, Requests = requests, Decisions = decisions, Telegram = telegram, Slack = slack, Pods = pods,
+                Db = db, Permissions = permissions, Requests = requests, Decisions = decisions, Texts = texts, Telegram = telegram, Slack = slack, Pods = pods,
                 Notifier = notifier, TelegramService = telegramService, SlackService = slackService
             };
         }
