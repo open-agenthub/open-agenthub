@@ -348,6 +348,28 @@ describe('a model list that cannot be read', () => {
     wrapper.unmount()
   })
 
+  it('gives a viewer who had to read again the model, not a picker', async () => {
+    const sessionModels = vi.fn(down)
+    const wrapper = await opened({ session: { ...running, resolvedCredentialId: undefined }, client: client({ sessionModels }) })
+    await flushPromises()
+    const dialog = wrapper.get('[data-model-switch-pop]')
+    expect(dialog.text()).toBe('The model list could not be read.Try again')
+    expect(dialog.attributes('aria-label')).toBe('Model list')
+    expect(dialog.find('input').exists()).toBe(false)
+    sessionModels.mockResolvedValue({ ...answered, canSwitch: false })
+    wrapper.get('[data-model-list-retry]').element.focus()
+    await wrapper.get('[data-model-list-retry]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-model-switch-pop], [data-model-switch-option], input').exists()).toBe(false)
+    expect(wrapper.get('[data-model-readonly]').text()).toBe('GPT-6.1-Sol')
+    expect(document.activeElement).toBe(wrapper.get('[data-model-readonly]').element)
+    // Nor later, should the person be allowed to switch by then.
+    sessionModels.mockResolvedValue(answered)
+    await wrapper.setProps({ session: { ...running, resolvedCredentialId: undefined, phase: 'Running' } })
+    expect(wrapper.find('[data-model-switch-pop]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it.each([['later', answered], ['from the first request', null]])('offers to try again when it fails %s', async (_, first) => {
     const sessionModels = vi.fn(down)
     if (first) sessionModels.mockResolvedValueOnce(first)

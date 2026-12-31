@@ -57,7 +57,7 @@ const detail = computed(() => {
   if (matchesSelected.value) return ''
   return (mode.value === 'restart' ? 'From the next restart: ' : 'Selected: ') + selected
 })
-const heading = computed(() => unread.value ? 'Model' : mode.value === 'live' ? 'Model from the next message on' : 'Model from the next restart on')
+const heading = computed(() => mode.value === 'live' ? 'Model from the next message on' : 'Model from the next restart on')
 const chipTitle = computed(() => description.value + newerText.value + (unread.value ? '' : ` — ${switchModeNote(mode.value, props.session.agent)}`))
 const description = computed(() => [
   label.value, shown.value !== label.value && shown.value, detail.value
@@ -109,9 +109,13 @@ async function load() {
   try {
     const answer = await props.client.sessionModels(props.session.id)
     if (asked !== generation) return
+    const held = open.value && root.value?.contains(document.activeElement)
     view.value = answer
     failed.value = false
+    // Opened to read again, and the answer is that this person only reads.
+    if (!canSwitch.value) open.value = false
     readForOpening.value = open.value
+    if (held && !open.value) { await nextTick(); root.value?.querySelector('[data-model-readonly]')?.focus() }
   } catch {
     if (asked !== generation) return
     view.value = withoutList()
@@ -202,12 +206,12 @@ onBeforeUnmount(() => {
       <span class="value" data-model-current>{{ label }}</span><NavIcon name="up" class="chevron" />
       <span v-if="newer" class="newer-mark" aria-hidden="true" data-model-newer-mark></span>
     </button>
-    <span v-else class="chip readonly" data-model-readonly :title="`The model this session runs on: ${description}`">
+    <span v-else class="chip readonly" tabindex="-1" data-model-readonly :title="`The model this session runs on: ${description}`">
       <span class="value" data-model-current>{{ label }}</span>
     </span>
-    <div v-if="open" class="pop" :class="placement" role="dialog" aria-label="Switch model" data-model-switch-pop>
-      <strong class="heading">{{ heading }}</strong>
-      <p v-if="reported" class="note" data-model-report>{{ description }}</p>
+    <div v-if="open && (canSwitch || unread)" class="pop" :class="placement" role="dialog" :aria-label="unread ? 'Model list' : 'Switch model'" data-model-switch-pop>
+      <strong v-if="!unread" class="heading">{{ heading }}</strong>
+      <p v-if="reported && !unread" class="note" data-model-report>{{ description }}</p>
       <p v-if="!unread" class="note" :class="mode" data-model-switch-mode>{{ switchModeNote(mode, session.agent) }}</p>
       <!-- Above the list, which scrolls: further down the entry could be out of sight. -->
       <button v-if="newerEntry" type="button" class="option newer" data-model-newer :disabled="applying || blocked" @click="pick(newerEntry.id)">
