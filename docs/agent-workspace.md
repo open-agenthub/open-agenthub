@@ -74,6 +74,11 @@ requests a turn interrupt on that same agent connection (#704). Attachments go a
 the form every pinned CLI takes an image in; they have no delivery receipt either, so a failed
 hand-over keeps the draft and its files (#148, `terminal-clipboard.md`).
 
+For Claude and Codex the pane waits for each file path or image marker at the live input
+before it sends Enter once, then checks that the prompt clears (#987). The status bar and
+history can repeat the same marker. A longer delay still races image decoding. A timeout
+keeps the draft for inspection because another Enter could submit a second message.
+
 ### Stop belongs to the runtime (#704)
 
 The terminal composer sends an interrupt frame with `stop: true`. The runtime uses the driver's

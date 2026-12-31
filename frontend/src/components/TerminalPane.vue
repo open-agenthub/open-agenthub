@@ -6,6 +6,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { api, getSharedTranscript, sharedTerminalUrl, shellUrl, terminalUrl } from '../api.js'
 import { limitHandshake } from '../lib/handshake.js'
 import { reconnectDelay, watchResume } from '../lib/reconnect.js'
+import { filePrompt, pastedFile } from '../lib/file-prompt.js'
 import { SUBMIT_ENTER_DELAY_MS } from '../lib/terminal-input.js'
 import { FILE_PASTE_NOTICE, attachTerminalClipboard } from '../lib/terminal-clipboard.js'
 import { terminalAttachmentPaths, terminalSafeFile, uploadAttachmentFiles } from '../lib/attachments.js'
@@ -62,7 +63,8 @@ function bracketed(text) {
 // Writes the pastes one after another on this pane's connection, then Enter when `submit` is
 // set. A connection that changes in between ends the sequence: what was already written stays in
 // the CLI's input box, and the error says to look there.
-function writePastes(pieces, submit) {
+function writePastes(pieces, submit, files = 0) {
+  const verify = files && ['Claude', 'Codex'].includes(props.session.agent)
   const socket = ws
   const generation = connectionGeneration
   // retryable: nothing was written, so the composer may send the same text again later.
@@ -77,15 +79,35 @@ function writePastes(pieces, submit) {
       else resolve()
     }
     cancelSubmission = () => finish(new Error('Connection changed. Check the agent terminal before retrying your draft.'))
+    const unavailable = () => generation !== connectionGeneration || socket !== ws ||
+      !canSend.value || socket.readyState !== WebSocket.OPEN
+    const uncertain = () => finish(new Error('Could not confirm the attachment. Check the agent terminal before retrying. Your draft and files are still here.'))
+    // An image can take seconds to decode. A timeout only returns control to the
+    // person: Enter may already have reached the CLI and must never be retried.
+    const waitFor = (ready, next) => {
+      const deadline = Date.now() + 15000
+      const check = () => {
+        if (unavailable()) return cancelSubmission?.()
+        if (lastMenu || Date.now() >= deadline) return uncertain()
+        if (ready(filePrompt(term, props.session.agent))) return next()
+        timer = setTimeout(check, 50)
+      }
+      timer = setTimeout(check, PATH_PASTE_GAP_MS)
+    }
     const step = index => {
-      if (index > 0 && (generation !== connectionGeneration || socket !== ws || !canSend.value || socket.readyState !== WebSocket.OPEN))
-        return cancelSubmission?.()
+      if (unavailable()) return cancelSubmission?.()
       try {
         if (index === pieces.length) {
+          if (verify && (lastMenu || !filePrompt(term, props.session.agent))) return uncertain()
           if (submit) socket.send(JSON.stringify({ type: 'input', data: '\r' }))
+          if (verify) return waitFor(prompt => prompt === '', finish)
           return finish()
         }
+        const checkFile = verify && index < files
+        const before = checkFile && filePrompt(term, props.session.agent)
+        if (checkFile && (lastMenu || before == null)) return uncertain()
         socket.send(JSON.stringify({ type: 'input', data: bracketed(pieces[index]) }))
+        if (checkFile) return waitFor(prompt => pastedFile(before, prompt, pieces[index]), () => step(index + 1))
         const last = index === pieces.length - 1
         if (last && !submit) return finish()
         timer = setTimeout(() => step(index + 1), last ? SUBMIT_ENTER_DELAY_MS : PATH_PASTE_GAP_MS)
@@ -103,7 +125,7 @@ function submitMessage(text, { paths = [] } = {}) {
   const value = String(text)
   if (!value.trim() && !paths.length) return Promise.reject(new Error('Enter a message.'))
   const pieces = [...paths, ...(value.trim() ? [paths.length ? ' ' + value : value] : [])]
-  return writePastes(pieces, true)
+  return writePastes(pieces, true, paths.length)
 }
 
 // An image pasted into the agent terminal: uploaded, materialized by the session agent, and its
