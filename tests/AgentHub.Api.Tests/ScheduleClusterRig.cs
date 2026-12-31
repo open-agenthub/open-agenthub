@@ -50,13 +50,13 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public (string Secret, TaskCompletionSource Arrived, TaskCompletionSource Release)? HoldNext;
     /// <summary>Awaited once, before the next pod is admitted: a create on its way.</summary>
     public (TaskCompletionSource Arrived, TaskCompletionSource Release)? HoldCreate;
-    /// <summary>What a pod create is answered with instead of admitting it.</summary>
+    /// <summary>What creating a pod or CronJob is answered with instead of admitting it.</summary>
     public int? CreateStatus;
-    /// <summary>The connection breaks off after the pod was admitted.</summary>
+    /// <summary>The connection breaks off after the pod or CronJob was admitted.</summary>
     public bool LoseCreateAnswer;
     /// <summary>The pod admitted without an answer.</summary>
     public V1Pod? Unanswered;
-    /// <summary>Reading a pod is answered with this instead.</summary>
+    /// <summary>Reading a pod or CronJob is answered with this instead.</summary>
     public int? ReadStatus;
     /// <summary>Runs once before the next secret is deleted: a write that got in first.</summary>
     public Action? BeforeSecretDelete;
@@ -81,6 +81,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     private bool _cronDeleted;
     /// <summary>Pods and CronJobs the service asked for.</summary>
     public readonly System.Collections.Concurrent.ConcurrentQueue<string> Started = new();
+    /// <summary>CronJobs that were created, by name. "session-sid" has one from the beginning, which is not among them.</summary>
+    public readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> CreatedSchedules = new();
     private int _version = 1;
     // Apart from the CronJob's, and well above the version SeedCopies gives.
     private int _secretVersion = 1000;
@@ -162,7 +164,9 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     private void MapCluster(WebApplication app)
     {
         const string cronPath = "/apis/batch/v1/namespaces/{ns}/cronjobs/{name}";
-        app.MapGet(cronPath, () => _cronDeleted ? Results.NotFound() : Results.Text(_cron.ToJsonString(), "application/json"));
+        app.MapGet(cronPath, (string name) => ReadStatus is { } status ? Results.Json(new V1Status { Code = status }, statusCode: status)
+            : name != "session-sid" ? CreatedSchedules.TryGetValue(name, out var made) ? Results.Text(made, "application/json") : Results.NotFound()
+            : _cronDeleted ? Results.NotFound() : Results.Text(_cron.ToJsonString(), "application/json"));
         app.MapGet("/apis/batch/v1/namespaces/{ns}/cronjobs", () => Results.Text(
             new JsonObject { ["apiVersion"] = "batch/v1", ["kind"] = "CronJobList", ["items"] = _cronDeleted ? new JsonArray() : new JsonArray(_cron.DeepClone()) }.ToJsonString(), "application/json"));
         app.MapMethods(cronPath, ["PATCH"], async (HttpRequest request) =>
@@ -208,10 +212,21 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         app.MapPost("/apis/batch/v1/namespaces/{ns}/cronjobs", async (HttpRequest request) =>
         {
             using var reader = new StreamReader(request.Body);
+            var body = await reader.ReadToEndAsync();
+            if (HoldCreate is { } hold) { HoldCreate = null; hold.Arrived.SetResult(); await hold.Release.Task; }
+            if (CreateStatus is { } status) return Results.Json(new V1Status { Code = status }, statusCode: status);
+            var name = KubernetesJson.Deserialize<V1CronJob>(body).Metadata.Name;
+            if (!CreatedSchedules.TryAdd(name, body)) return Results.Json(new V1Status { Code = 409, Reason = "AlreadyExists" }, statusCode: 409);
             Started.Enqueue("cronjob");
-            return Results.Text(await reader.ReadToEndAsync(), "application/json", statusCode: 201);
+            if (LoseCreateAnswer) request.HttpContext.Abort();
+            return Results.Text(body, "application/json", statusCode: 201);
         });
-        app.MapDelete(cronPath, () => { _cronDeleted = true; return Results.Json(new V1Status { Code = 200 }); });
+        app.MapDelete(cronPath, (string name) =>
+        {
+            if (name == "session-sid") _cronDeleted = true;
+            else if (!CreatedSchedules.TryRemove(name, out _)) return Results.NotFound();
+            return Results.Json(new V1Status { Code = 200 });
+        });
         app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => { SecretReads++; return SecretsUnreadable ? Fail(ScheduleFault.WriteSecretCopies) : _secrets.TryGetValue(name, out var s) ? Results.Json(s) : Results.NotFound(); });
         app.MapGet("/api/v1/namespaces/{ns}/secrets", (string? labelSelector) => Results.Json(new V1SecretList { ApiVersion = "v1", Kind = "SecretList",
             Items = SecretList().Where(secret => Matches(secret.Metadata.Labels, labelSelector)).ToList() }));
