@@ -1,5 +1,6 @@
 import { auth, getIdToken, getToken, login } from './auth.js'
 import { failureText, SIGN_IN_EXPIRED, UNREACHABLE } from './lib/errors.js'
+import { setHubTime } from './lib/clock.js'
 export { initAuth, auth, config } from './auth.js'
 
 // Bearer header from the current access token (empty in "auth disabled" mode), plus the ID
@@ -55,6 +56,8 @@ async function req(method, path, body, signal) {
   })
   if (res.status === 401) handle401()
   if (!res.ok) throw await responseError(res)
+  // The answer with the deadlines also says what time it is there.
+  if (method === 'GET' && path === '/sessions') setHubTime(res.headers?.get('Date'))
   return res.status === 204 ? null : res.json()
 }
 

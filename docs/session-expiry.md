@@ -198,3 +198,14 @@ one that was meant to stay for three months.
 
 The line follows the clock and the list poll that already runs, so it comes and goes without a reload. A
 deleted session disappears the same way; no extra push was needed.
+
+**The clock is the hub's.** The countdown compares a time of the hub with now, and a computer's clock can be
+wrong: 20 minutes slow, it promised half an hour to a session with ten minutes left and gave no warning
+(#925). The page takes the difference from the `Date` header of the session list's answer, which is loaded
+anyway. A separate request for the time was rejected as one more poll that says nothing else, and seconds
+left instead of `expiresAt` because they age while the list is not loaded. A proxy that sets its own `Date`
+header must have the right time.
+
+**People a session is shared with by name see the deadline, and cannot change it.** Without it the session
+vanished from their list without a word. A share link does not tell it: whoever holds the link would learn
+when the owner last worked.
