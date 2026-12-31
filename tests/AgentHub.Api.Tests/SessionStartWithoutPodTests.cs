@@ -1,3 +1,4 @@
+using k8s.Models;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
@@ -39,6 +40,45 @@ public class SessionStartWithoutPodTests
         public Task<int> CheckAsync(ISessionExpiryLock? locks = null) => new SessionInterruptionRecoveryService(new PostgresSessionInterruptionStore(Database.Configuration), Database.Sessions,
             Service, locks ?? Locks, new(), NullLogger<SessionInterruptionRecoveryService>.Instance).RunOnceAsync(default);
         public async ValueTask DisposeAsync() { await Rig.DisposeAsync(); await Database.DisposeAsync(); }
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("read first")]
+    [InlineData("recovery first")]
+    [InlineData("two reads")]
+    public async Task OutOfMemoryAdviceSurvivesReadsAndPodCollection(string order)
+    {
+        await using var scene = await Scene.StartAsync("Running");
+        var store = scene.Database.Sessions;
+        var token = (await scene.RowAsync()).CallbackToken;
+        var launch = Guid.NewGuid().ToString("N");
+        await store.BeginModelLaunchAsync("sid", token, launch);
+        const long gib = 1L << 30;
+        await store.SetAgentWorkingAsync("sid", token, memory: new(gib, gib, gib, 0, Limit: gib, Shmem: 0, Slab: 0), launch: launch);
+        var at = Assert.NotNull((await scene.RowAsync()).MemorySampleAt);
+        scene.Rig.LivePod = true;
+        scene.Rig.AgentPod = new V1Pod
+        {
+            Metadata = new() { Name = "session-sid", Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid" } },
+            Spec = new() { Containers = [new() { Name = "agent", Resources = new() { Limits = new Dictionary<string, ResourceQuantity> { ["memory"] = new("1Gi") } } }] },
+            Status = new() { Phase = "Failed", ContainerStatuses = [new() { Name = "agent", Image = "agent", ImageID = "agent",
+                State = new() { Terminated = new() { Reason = "OOMKilled", ExitCode = 137, StartedAt = at.AddMinutes(-1), FinishedAt = at.AddSeconds(12) } } }] }
+        };
+        async Task<string?> Detail() => (await scene.Service.GetSessionAsync("owner", "sid"))!.FailureReason;
+        async Task<string?> List() => (await scene.Service.ListSessionsAsync("owner")).Single(r => r.Id == "sid").FailureReason;
+        if (order == "recovery first") await scene.CheckAsync();
+        if (order == "read first") await List();
+        if (order == "two reads") { await Detail(); await Detail(); }
+        if (order != "recovery first") await scene.CheckAsync();
+        var reason = (await scene.RowAsync()).FailureReason;
+        Assert.Contains("1 of 1 GiB", reason);
+        Assert.EndsWith("Increase the session's memory limit, then resume it.", reason);
+        Assert.Equal(reason, await List());
+        Assert.Equal(reason, await Detail());
+        scene.Rig.LivePod = false;
+        Assert.Equal(reason, await Detail());
+        Assert.Equal(reason, await List());
+        Assert.Equal(reason, (await scene.RowAsync()).FailureReason);
     }
 
     [PostgreSqlTheory]

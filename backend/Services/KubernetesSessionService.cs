@@ -4016,7 +4016,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private static string EffectivePhase(SessionRecord record, V1Pod? pod)
         => LostByPlatform(record, pod) ? record.Status
-            : SessionStartupFailure.FromPod(pod, ParseRepos(record))?.Terminal == true
+            : SessionStartupFailure.FromPod(pod, ParseRepos(record), record: record)?.Terminal == true
             ? SessionStatus.Failed : pod?.Status?.Phase ?? record.Status;
 
     /// <summary>
@@ -4031,7 +4031,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task ObserveFailureAsync(SessionRecord record, V1Pod? pod, CancellationToken ct)
     {
-        var failure = SessionStartupFailure.FromPod(pod, ParseRepos(record), ResourceBounds.Memory(_opts).Ceiling);
+        var failure = SessionStartupFailure.FromPod(pod, ParseRepos(record), ResourceBounds.Memory(_opts).Ceiling, record);
         // Keep the last diagnostic when a finished pod is collected, but discard a transient
         // image/scheduling warning once the same pod becomes healthy.
         if (pod is null || LostByPlatform(record, pod)) return;

@@ -233,7 +233,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
 
     private List<V1Secret> SecretList() { lock (_secrets) return _secrets.Values.ToList(); }
 
-    private V1Pod SessionPod() => new() { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-sid",
+    public V1Pod? AgentPod;
+    private V1Pod SessionPod() => AgentPod ?? new V1Pod() { ApiVersion = "v1", Kind = "Pod", Metadata = new() { Name = "session-sid",
         Uid = "pod-uid", Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid", ["agenthub.dev/owner"] = KubernetesSessionService.OwnerKey("owner") } },
         Status = new() { Phase = "Running", PodIP = StartedPodIp } };
 
