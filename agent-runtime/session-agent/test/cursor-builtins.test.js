@@ -9,7 +9,7 @@ const { execFileSync } = require('node:child_process');
 const runtime = path.resolve(__dirname, '../..');
 const base = ['AGENTHUB_CALLBACK_URL', 'AGENTHUB_CALLBACK_TOKEN'];
 const expected = {
-  agenthub_sessions: [...base, 'AGENTHUB_SESSION_ID', 'AGENTHUB_CONTAINERS_ENABLED', 'AGENTHUB_SECRETS_DIR', 'HOME'],
+  agenthub_sessions: [...base, 'AGENTHUB_SESSION_ID', 'AGENTHUB_SECRET_ENV', 'AGENTHUB_CONTAINERS_ENABLED', 'AGENTHUB_SECRETS_DIR', 'HOME'],
   agenthub_network: base,
   agenthub_files: [...base, 'RUNTIME', 'AGENTHUB_WORKDIR', 'AGENTHUB_FILE_ROOT'],
   'skill-library': base
