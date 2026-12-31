@@ -15,3 +15,13 @@ instructions followed by environment context from typed input. A user can
 paste the same heading and tags, so text alone cannot identify that pair.
 An unknown kind or an extra user part must remain visible. For old recordings
 without kinds, keep only the known single-wrapper compatibility cases.
+
+## Reconnecting to an idle terminal
+
+Replaying Codex startup output makes xterm answer both standard and private
+mode queries. Counting a reply as typing blocks queued messages, context
+clears and provider switches until another prompt or a fresh runtime.
+Waiting longer cannot clear this guard. Accept complete terminal reports
+within one input event, including several together. xterm assembles split
+queries before emitting a reply. Never join partial input events or discard
+an entire event by prefix, since either could hide real draft text.
