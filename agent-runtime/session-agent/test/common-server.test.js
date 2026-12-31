@@ -802,6 +802,50 @@ test('a scheduled run names itself and repeats a lost report within one deadline
   assert.equal('X-Agent-Run' in other.statuses[0].headers || 'signal' in other.statuses[0], false);
 });
 
+test('no "Running" follows once a run reports its end (#974)', async () => {
+  const environment = { AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session', AGENTHUB_CALLBACK_TOKEN: 'synthetic', AGENTHUB_RUN_UID: 'run-a' };
+  const settled = async () => { for (let turn = 0; turn < 40; turn += 1) await tick(); };
+  const answer = status => ({ ok: status < 300, status, text: async () => '' });
+  const start = first => {
+    const reports = [];
+    const retries = [];
+    const harness = createHarness(environment, {}, {
+      fetchResponse: (url, options) => {
+        if (!url.endsWith('/status')) return answer(204);
+        const report = { status: JSON.parse(options.body).status };
+        reports.push(report);
+        return reports.length === 1 && first ? first : new Promise(resolve => { report.answer = () => resolve(answer(204)); });
+      },
+      setTimeout: (callback, ms) => { if (ms === 5000) retries.push(callback); else setImmediate(callback); return { unref() {} }; }
+    });
+    return { harness, reports, retries, sent: () => reports.map(report => report.status) };
+  };
+
+  // Not placed at first, then a short task ends and the answer to that is slow.
+  const waiting = start(answer(503));
+  await settled();
+  assert.equal(waiting.retries.length, 1);
+  waiting.harness.terminals[0].emitExit({ exitCode: 0, signal: 0 });
+  await waitForExport(() => waiting.reports.length === 2);
+  waiting.retries[0]();
+  await settled();
+  assert.deepEqual(waiting.sent(), ['Running', 'Succeeded']);
+  waiting.reports[1].answer();
+  await waitForExport(() => waiting.harness.exits.length === 1);
+
+  // Still under way: the hub could store it after the end, so the end waits for it.
+  const slow = start(null);
+  await settled();
+  slow.harness.terminals[0].emitExit({ exitCode: 0, signal: 0 });
+  await settled();
+  assert.deepEqual(slow.sent(), ['Running']);
+  slow.reports[0].answer();
+  await waitForExport(() => slow.reports.length === 2);
+  slow.reports[1].answer();
+  await waitForExport(() => slow.harness.exits.length === 1);
+  assert.deepEqual(slow.sent(), ['Running', 'Succeeded']);
+});
+
 test('common transport reports pod resource usage with the persistence heartbeat', () => {
   const harness = createHarness({
     AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session',

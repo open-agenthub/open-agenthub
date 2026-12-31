@@ -32,7 +32,9 @@ Jobs are found by the session's label, which they get from the pod template. Tha
 the Job template sets no labels of its own.
 
 The pod repeats a report that got no answer or 502 to 504, with one deadline of 60 seconds for all
-attempts and at most 10 seconds each. Then it exits. A repeated end changes nothing and notifies nobody;
+attempts and at most 10 seconds each. Then it exits. Once it reports its end, it repeats no "Running" any
+more, and one still under way is waited for: a run started by hand is not recorded, so the hub could not
+tell that it came too late. A repeated end changes nothing and notifies nobody;
 if the hub ends between storing it and sending the notification, that notification is lost, as before.
 A report that is not applied leaves one log line with the session and a fixed reason.
 

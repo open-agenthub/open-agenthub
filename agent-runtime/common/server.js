@@ -1397,10 +1397,24 @@ function createCommonServer(options = {}) {
   // The hub answers 503 when it cannot tell which run is the current one, and a restart of the hub loses a
   // report altogether. A run therefore repeats its report, but never past one deadline for all attempts, slow
   // answers included: the pod waits for the last one before it exits. A repeated report has no second effect.
+  // Once it reports its end, no "Running" may follow: neither a repeated one nor one the hub still works on.
+  let ending = false;
+  let runningReport = Promise.resolve();
   function postStatus(status, done, reason, deadline = now() + 60_000) {
     if (!callback) return done && done();
     const run = Boolean(env.AGENTHUB_RUN_UID);
-    fetchImpl(callback + '/status', {
+    if (run && status === 'Running') {
+      if (ending) return;
+      runningReport = sendStatus(status, done, reason, deadline);
+    } else if (run && !ending) {
+      ending = true;
+      runningReport.then(() => sendStatus(status, done, reason, deadline));
+    } else sendStatus(status, done, reason, deadline);
+  }
+
+  function sendStatus(status, done, reason, deadline) {
+    const run = Boolean(env.AGENTHUB_RUN_UID);
+    return fetchImpl(callback + '/status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...hubHeaders },
       // The stored transcript can still belong to yesterday's scheduled run.
