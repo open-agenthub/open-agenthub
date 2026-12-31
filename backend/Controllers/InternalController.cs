@@ -71,7 +71,7 @@ public sealed class InternalController : ControllerBase
     {
         _runs = runs;
         _interruptions = interruptions;
-        _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).ToArray();
+        _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedTelegramRelay).ToArray();
         _completions = _observers.Length > 0 ? completions : null;
         _decisions = decisions;
         _providerSwitches = providerSwitches;
@@ -99,18 +99,19 @@ public sealed class InternalController : ControllerBase
 
     private SharedTelegramRelay? SharedQuestions => _notifiers.OfType<SharedTelegramRelay>().FirstOrDefault();
 
-    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, bool ordinary = false)
+    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null)
     {
-        Func<string, string, Task>? record = null;
-        if (ordinary && ev == "question" && SharedQuestions is { } relay)
-            record = await relay.AskAsync(rec, message, ct);
+        var question = ordinary is { } id ? new SharedTelegramRelay.Prompt(id) : null;
         // Fan out in parallel: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing)
         // must not delay the others or the agent hook's POST. Every notifier catches
         // its own failures internally, so WhenAll never observes an exception.
-        await Task.WhenAll(_notifiers.Where(n => !skipChat || n is not ICompletionObserver)
-            .Select(n => record is not null && n is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram
-                ? telegram.NotifyAsync(rec, ev, message, ct, record)
+        await Task.WhenAll(_notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver))
+            .Select(n => question is not null && n is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram
+                ? telegram.NotifyAsync(rec, ev, message, ct, question.RecordAsync)
                 : n.NotifyAsync(rec, ev, message, ct)));
+        if (question is not null) await SharedQuestions!.AskAsync(rec, message, question);
+        if (!skipChat && SharedQuestions is { } relay)
+            await relay.NotifyAsync(rec, ev, message, ct);
     }
 
 
@@ -322,24 +323,35 @@ public sealed class InternalController : ControllerBase
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();
-        if (body.Idle == true && rec.Mode == SessionMode.Interactive && !string.IsNullOrWhiteSpace(body.Message))
-            foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
-                await relay.CompleteAsync(rec, body.Message, ct);
 
         // An idle notification still opens the chat thread (the relays create one only on a
         // "question"), but it asks nothing: pending, it put "waiting on you" on every idle Claude
         // session in agents_list, the sidebar and the Workspace until the next prompt (#343).
+        Guid? ordinary = null;
         if (body.Idle != true)
         {
-            if (rec.Mode != SessionMode.Scheduled || _runs is null) await _store.SetQuestionPendingAsync(id, true, ct);
-            else if (!await _runs.AskAsync(id, _run, ct)) return NoContent();
+            if (rec.Agent != AgentKind.Cursor && (body.Event ?? "question") == "question" && SharedQuestions?.Enabled == true)
+                ordinary = Guid.NewGuid();
+            if (rec.Mode == SessionMode.Scheduled && _runs is not null)
+            {
+                if (!await _runs.AskAsync(id, _run, ct, ordinary)) return NoContent();
+            }
+            else if (ordinary is { } key) await _store.AskAsync(id, key, ct);
+            else await _store.SetQuestionPendingAsync(id, true, ct);
         }
         // Codex's and Cursor's turn hooks send the agent's last message, which may quote a secret
         // the agent just read; the relays post it to a chat that outlives the session.
         await NotifyAllAsync(rec, body.Event ?? "question",
             string.IsNullOrWhiteSpace(body.Message)
                 ? "The agent is waiting for your reply."
-                : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion, ordinary: body.Idle != true);
+                : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion,
+                ordinary: ordinary);
+        // Cursor reports a turn end without the idle flag. Let the owner's hook finish
+        // first, since it only waits three seconds for all of its notifications.
+        if ((body.Idle == true || rec.Agent == AgentKind.Cursor) && rec.Mode == SessionMode.Interactive &&
+            !string.IsNullOrWhiteSpace(body.Message))
+            foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
+                await relay.CompleteAsync(rec, body.Message, ct);
         return NoContent();
     }
 

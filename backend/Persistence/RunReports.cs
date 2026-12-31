@@ -72,9 +72,10 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
     }
 
     /// <summary>Marks the session as waiting for its owner. False when another run took over.</summary>
-    public async Task<bool> AskAsync(string id, Entry entry, CancellationToken ct)
+    public async Task<bool> AskAsync(string id, Entry entry, CancellationToken ct, Guid? question = null)
     {
-        await using var cmd = _db.CreateCommand($"UPDATE sessions SET question_pending = true, updated_at = now() WHERE id = @id AND {Unchanged}");
+        await using var cmd = _db.CreateCommand($"UPDATE sessions SET question_pending = true, chat_question=@question, updated_at = now() WHERE id = @id AND {Unchanged}");
+        cmd.Parameters.AddWithValue("question", NpgsqlTypes.NpgsqlDbType.Uuid, (object?)question ?? DBNull.Value);
         Bind(cmd, id, entry);
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }

@@ -74,20 +74,22 @@ public partial class SharedTelegramTests
 
         foreach (var (label, reply) in new (string, Func<Task>)[] { ("Slack", Slack), ("Signal", Signal), ("Telegram", Telegram) })
         {
-            await a.Relay.AskAsync(session, "Which?", Ct);
+            await a.AskQuestion("Which?");
             var id = (await a.Store.ForOwnerAsync("s", "owner", null, Ct))!.Value;
             var copy = (await a.Store.ReceiptsAsync(null, null, null, Ct, id)).First();
             await reply();
+            await Task.WhenAll(a.Relay.DrainAsync(), b.Relay.DrainAsync());
             indicator.Stop("s");
             Assert.Equal(new[] { label, "\r" }, input.ToArray());
             input.Clear();
             await a.Handle(copy, text: "Late");
             Assert.Empty(input);
             Assert.Contains("Answered by owner", bot.Calls.Last().Text);
-            await b.Relay.AskAsync(session, "Which again?", Ct);
+            await b.AskQuestion("Which again?");
             id = (await b.Store.ForOwnerAsync("s", "owner", null, Ct))!.Value;
             copy = (await b.Store.ReceiptsAsync(null, null, null, Ct, id)).First();
             await Task.WhenAll(reply(), a.Handle(copy, text: "/clear"));
+            await Task.WhenAll(a.Relay.DrainAsync(), b.Relay.DrainAsync());
             indicator.Stop("s");
             Assert.Equal(2, input.Count);
             Assert.Contains(input.First(), new[] { label, $"[Reply from {copy.Target.Recipient}] /clear" });

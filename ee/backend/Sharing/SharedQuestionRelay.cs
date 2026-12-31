@@ -16,23 +16,33 @@ public sealed partial class SharedTelegramRelay
     private const string Closed = "This question is closed.";
     private sealed class ClaimLost : Exception;
 
-    public async Task<Func<string, string, Task>?> AskAsync(SessionRecord session, string message, CancellationToken ct)
+    // Collect owner message references in memory. Do not put database work or a
+    // Collaborator's Telegram request in front of the owner's notification.
+    public sealed class Prompt(Guid id)
     {
-        if (!Enabled) return null;
-        var targets = await store.CandidatesAsync(session.Id, session.Owner, ct);
-        var (previous, next) = await store.ReplaceAsync(session, targets.Count != 0, ct);
-        if (previous is { } old) await UpdateCopiesAsync(old, ct);
-        if (next is not { } id) return null;
-        await DeliverAsync(session, message + "\nReply to this message to answer.", null, ct, id);
-        return (await store.ReceiptsAsync(null, null, null, ct, id)).Count == 0
-            ? null : (chat, mid) => store.RecordOwnerAsync(id, chat, mid, ct);
+        public Guid Id => id;
+        public List<(string Chat, string Message)> Messages { get; } = [];
+        public Task RecordAsync(string chat, string message)
+        {
+            Messages.Add((chat, message));
+            return Task.CompletedTask;
+        }
     }
+
+    public Task AskAsync(SessionRecord session, string message, Prompt prompt) => Queue(async ct =>
+    {
+        var (previous, next) = await store.ReplaceAsync(session, prompt.Id, ct);
+        if (previous is { } old) await UpdateCopiesAsync(old, ct);
+        if (next is not { } id) return;
+        foreach (var (chat, mid) in prompt.Messages) await store.RecordOwnerAsync(id, chat, mid, ct);
+        await DeliverAsync(session, message + "\nReply to this message to answer.", null, ct, id);
+    });
 
     public async Task RetireAsync(SessionRecord session, CancellationToken ct)
     {
         if (!Enabled) return;
-        var (previous, _) = await store.ReplaceAsync(session, false, ct);
-        if (previous is { } id) await UpdateCopiesAsync(id, ct);
+        var (previous, _) = await store.ReplaceAsync(session, null, ct);
+        if (previous is { } id) await Queue(token => UpdateCopiesAsync(id, token));
     }
 
     private static string Name(string account) => new(account.Where(c =>
@@ -48,8 +58,8 @@ public sealed partial class SharedTelegramRelay
 
     private async Task UpdateCopiesAsync(Guid id, CancellationToken ct)
     {
-        foreach (var copy in await store.ReceiptsAsync(null, null, null, ct, id))
-            await UpdateCopyAsync(copy, ct);
+        var copies = await store.ReceiptsAsync(null, null, null, ct, id);
+        await Task.WhenAll(copies.Select(copy => ForRecipientAsync(token => UpdateCopyAsync(copy, token), ct)));
     }
 
     private async Task UpdateCopyAsync(SharedReceipt copy, CancellationToken ct)
@@ -64,23 +74,18 @@ public sealed partial class SharedTelegramRelay
             () => store.CurrentAsync(t, ct));
     }
 
-    private async Task AnswerCopyAsync(SharedReceipt copy, Guid id, string text, CancellationToken ct)
+    private async Task<string> AnswerCopyAsync(SharedReceipt copy, Guid id, string text, CancellationToken ct)
     {
         var t = copy.Target;
-        async Task Report(string result)
-        {
-            var masked = await sessions.MaskSessionSecretsAsync(t.Session, $"{t.Owner}\n{result}", ct);
-            await telegram.SendMessageAsync(t.Chat, Prefix + masked, null, null, ct, () => store.CurrentAsync(t, ct));
-        }
         var info = await sessions.GetSessionAsync(t.Owner, t.Session, ct);
-        if (info is not { Phase: "Running", PodIp.Length: > 0 })
-        {
-            await Report(Failed);
-            return;
-        }
+        if (info is not { Phase: "Running", PodIp.Length: > 0 }) return Failed;
         var input = $"[Reply from {Name(t.Recipient)}] {text}";
+        string result = "Answer accepted.";
+        Task Report(string message) { result = message; return Task.CompletedTask; }
         if (await SendAsync(id, t.Session, t.Recipient, info.PodIp, input, copy, null, Report, ct))
             await sessions.TouchActivityAsync(t.Owner, t.Session, ct);
+        if (!await store.CurrentAsync(t, ct)) return Invalid;
+        return await sessions.MaskSessionSecretsAsync(t.Session, result, ct);
     }
 
     // Null leaves ordinary chat input, including a session with no copies, on its existing path.
@@ -118,14 +123,14 @@ public sealed partial class SharedTelegramRelay
             if (claimed)
             {
                 await store.FinishAsync(id, false, CancellationToken.None);
-                await UpdateCopiesAsync(id, CancellationToken.None);
+                await Queue(token => UpdateCopiesAsync(id, token));
             }
             await report(claimed ? Uncertain : Failed);
             return false;
         }
 
         await store.FinishAsync(id, true, CancellationToken.None);
-        await UpdateCopiesAsync(id, CancellationToken.None);
+        await Queue(token => UpdateCopiesAsync(id, token));
         return true;
     }
 }

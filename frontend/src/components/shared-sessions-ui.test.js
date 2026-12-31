@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils'
 import { api } from '../api.js'
 import HomeView from './HomeView.vue'
 import SessionList from './SessionList.vue'
@@ -10,7 +10,7 @@ import { needsYou } from '../lib/status.js'
 import { detectAlerts } from '../lib/desktop-notify.js'
 
 enableAutoUnmount(afterEach)
-vi.mock('../api.js', () => ({ api: { setSessionMessages: vi.fn() }, config: { gitEnabled: false } }))
+vi.mock('../api.js', () => ({ api: { chatMe: vi.fn(), setSessionMessages: vi.fn() }, config: { gitEnabled: false } }))
 
 // #407/#410: what /api/sessions/shared returns for a parent shared with the viewer and the child
 // its agent started — the child inherits the parent's role and names it as its parent.
@@ -136,7 +136,10 @@ describe('shared sessions on home', () => {
 })
 
 it('offers a message switch only for a direct subscription and refreshes after saving', async () => {
+  api.chatMe.mockResolvedValueOnce({ telegram: { configured: true, linked: false } })
   const view = mount(HomeView, { props: { sessions: [{ ...parent, sendMessages: true }, child, own] } })
+  await flushPromises()
+  expect(view.text()).toContain('Link a private Telegram chat first')
   expect(view.findAll('[role=switch]')).toHaveLength(1)
   const control = view.get('[role=switch]')
   expect(control.attributes('aria-checked')).toBe('true')

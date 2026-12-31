@@ -265,7 +265,7 @@ public sealed class DecisionRequestService(
     {
         await ClearQuestionIfAnsweredAsync(closed.SessionId, closed.Owner, ct);
         await PublishAsync(closed.SessionId, ct);
-        foreach (var observer in observers)
+        foreach (var observer in observers.OrderBy(o => o is SharedTelegramRelay))
         {
             try { await observer.ResolvedAsync(closed, ct); }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -290,7 +290,7 @@ public sealed class DecisionRequestService(
 
     private async Task NotifyOpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct)
     {
-        foreach (var observer in observers)
+        foreach (var observer in observers.Where(o => o is not SharedTelegramRelay))
         {
             try { await observer.OpenedAsync(session, request, ct); }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -305,6 +305,8 @@ public sealed class DecisionRequestService(
             : $" Options: {string.Join(" | ", request.Options)}{(request.AllowText ? ", or your own words" : "")}.";
         await Task.WhenAll(notifiers.Select(n => n.NotifyAsync(session, EventType,
             $"The agent asks for a decision: {request.Question}{options} Answer in {link}", ct)));
+        foreach (var relay in observers.OfType<SharedTelegramRelay>())
+            await relay.OpenedAsync(session, request, ct);
     }
 
     // The agent's text goes into every chat relay; one line, bounded, so a question cannot fake

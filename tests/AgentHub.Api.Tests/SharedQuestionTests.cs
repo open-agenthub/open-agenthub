@@ -63,8 +63,7 @@ public partial class SharedTelegramTests
         var a = new Replica(db, bot, new LocalPod(), port);
         var b = new Replica(db, bot, new LocalPod(), port);
         var session = (await db.Sessions.GetByIdAsync("s"))!;
-        var record = await a.Relay.AskAsync(session, "Which private-value?", Ct);
-        await record!("1", "99");
+        await a.AskQuestion("Which private-value?", "99");
         var id = (await b.Store.ForOwnerAsync("s", "owner", "1/99", Ct))!.Value;
         var copies = await b.Store.ReceiptsAsync(null, null, null, Ct, id);
         Assert.Equal(2, copies.Count);
@@ -76,10 +75,11 @@ public partial class SharedTelegramTests
         var result = (await a.Store.QuestionAsync(id, Ct))!;
         Assert.Equal("sent", result.State);
         Assert.Equal(new[] { result.Actor == "owner" ? "Red" : $"[Reply from {result.Actor}] Blue", "\r" }, input.ToArray());
+        await Task.WhenAll(a.Relay.DrainAsync(), b.Relay.DrainAsync());
         var edits = bot.Calls.Where(c => c.Method == "editMessageText").ToList();
         Assert.Equal(2, edits.Count);
         Assert.All(edits, c => Assert.Contains($"Answered by {result.Actor}", c.Text));
-        await b.Relay.AskAsync(session, "New question", Ct);
+        await b.AskQuestion("New question");
         await a.Handle(copies[1], text: "Late");
         Assert.False(await b.Relay.OwnerAnswerAsync("s", "owner", "owner", "127.0.0.1", "Late", "1/99", null, Report, Ct));
         Assert.Contains($"Answered by {result.Actor}", notices.Last());
@@ -97,7 +97,7 @@ public partial class SharedTelegramTests
         var a = new Replica(db, bot, new SlackThreadSenderPostgresTests.RecordingPods());
         var b = new Replica(db, bot, new LocalPod(), new Uri(app.Urls.Single()).Port);
         var session = (await db.Sessions.GetByIdAsync("s"))!;
-        await a.Relay.AskAsync(session, "Choose", Ct);
+        await a.AskQuestion("Choose");
         var id = (await b.Store.ForOwnerAsync("s", "owner", null, Ct))!.Value;
         var copy = (await a.Store.ReceiptsAsync(null, null, null, Ct, id)).First();
         await a.Handle(copy, text: "Red");

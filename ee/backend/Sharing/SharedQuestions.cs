@@ -14,15 +14,16 @@ public sealed record SharedQuestion(Guid Id, string State, string? Actor);
 public sealed partial class SharedChatStore
 {
     // Serialise replacements on the session, even when there was no previous question to lock.
-    public async Task<(Guid? Previous, Guid? Next)> ReplaceAsync(SessionRecord session, bool open, CancellationToken ct)
+    public async Task<(Guid? Previous, Guid? Next)> ReplaceAsync(SessionRecord session, Guid? question, CancellationToken ct)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
         await using var locked = new NpgsqlCommand(
-            "SELECT id FROM sessions WHERE id=$1 AND owner=$2 AND execution_generation=$3 FOR UPDATE", conn, tx);
+            "SELECT id FROM sessions WHERE id=$1 AND owner=$2 AND execution_generation=$3 AND ($4 IS NULL OR chat_question=$4) FOR UPDATE", conn, tx);
         locked.Parameters.AddWithValue(session.Id);
         locked.Parameters.AddWithValue(session.Owner);
         locked.Parameters.AddWithValue(session.ExecutionGeneration);
+        locked.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)question ?? DBNull.Value);
         if (await locked.ExecuteScalarAsync(ct) is null) return default;
         await using var retire = new NpgsqlCommand("""
             UPDATE shared_questions SET current_question=false,
@@ -32,21 +33,30 @@ public sealed partial class SharedChatStore
         retire.Parameters.AddWithValue(session.Id);
         var previous = await retire.ExecuteScalarAsync(ct) as Guid?;
         Guid? next = null;
-        if (open)
+        if (question is not null)
         {
             await using var create = new NpgsqlCommand("""
-                INSERT INTO shared_questions(session_id,owner,generation,launch,run_id)
-                SELECT id,owner,execution_generation,model_launch,run_uid FROM sessions WHERE id=$1 RETURNING id
+                INSERT INTO shared_questions(id,session_id,owner,generation,launch,run_id)
+                SELECT chat_question,id,owner,execution_generation,model_launch,run_uid FROM sessions WHERE id=$1
+                  AND EXISTS(SELECT FROM session_shares WHERE session_id=$1 AND role='Collaborator' AND send_messages)
+                ON CONFLICT DO NOTHING RETURNING id
                 """, conn, tx);
             create.Parameters.AddWithValue(session.Id);
             next = await create.ExecuteScalarAsync(ct) as Guid?;
+        }
+        else
+        {
+            await using var clear = new NpgsqlCommand(
+                "UPDATE sessions SET chat_question=NULL WHERE id=$1 AND chat_question IS NOT NULL", conn, tx);
+            clear.Parameters.AddWithValue(session.Id);
+            await clear.ExecuteNonQueryAsync(ct);
         }
         await tx.CommitAsync(ct);
         return (previous, next);
     }
 
     private const string SameRun = """
-        s.id=q.session_id AND s.owner=q.owner AND s.execution_generation=q.generation
+        s.id=q.session_id AND s.chat_question=q.id AND s.owner=q.owner AND s.execution_generation=q.generation
         AND s.model_launch IS NOT DISTINCT FROM q.launch AND s.run_uid IS NOT DISTINCT FROM q.run_id
         """;
 
@@ -73,9 +83,15 @@ public sealed partial class SharedChatStore
     {
         // A reply to a retired prompt must never become input to its successor.
         await using var cmd = _db.CreateCommand("""
-            SELECT q.id FROM shared_questions q WHERE q.session_id=$1 AND q.owner=$2
+            WITH answered_before_delivery AS (
+                UPDATE sessions SET chat_question=NULL WHERE id=$1 AND owner=$2 AND chat_question IS NOT NULL
+                  AND NOT EXISTS (SELECT FROM shared_chat_receipts WHERE question_id=chat_question)
+                  AND NOT EXISTS (SELECT FROM shared_questions WHERE session_id=$1 AND $3=ANY(owner_messages))
+            )
+            SELECT q.id FROM shared_questions q JOIN sessions s ON s.id=q.session_id
+            WHERE q.session_id=$1 AND q.owner=$2
               AND (($3 IS NOT NULL AND $3=ANY(q.owner_messages)) OR
-                   (q.current_question AND EXISTS (SELECT FROM shared_chat_receipts WHERE question_id=q.id)))
+                   (q.current_question AND s.chat_question=q.id AND EXISTS (SELECT FROM shared_chat_receipts WHERE question_id=q.id)))
             ORDER BY ($3=ANY(q.owner_messages)) DESC LIMIT 1
             """);
         cmd.Parameters.AddWithValue(session);
