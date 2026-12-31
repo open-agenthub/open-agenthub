@@ -1,3 +1,5 @@
+import { streamNotice } from './notices.js'
+
 // Reducer for the Claude stream-json event log a chat session produces. Feed it
 // raw WebSocket frames or transcript text; it maintains a renderable item list.
 // Trimmed scrollback can start mid-line, so unparseable lines are skipped.
@@ -117,7 +119,10 @@ export function createChatLog() {
   }
 
   function handle(event) {
-    if (event.type === 'assistant') handleAssistant(event)
+    // What the CLI wrote itself (#1000). Under "You" the summary of a compaction read as the person's.
+    const notice = streamNotice(event)
+    if (notice) log.items.push({ kind: 'notice', note: notice })
+    else if (event.type === 'assistant') handleAssistant(event)
     else if (event.type === 'user') handleUser(event)
     else if (event.type === 'stream_event') handleStream(event)
     else if (event.type === 'result') {

@@ -24,6 +24,9 @@ public sealed record ConversationPage(
 {
     public string? ConversationId { get; init; }
 
+    // Changes when a release reads other entries out of the same transcript.
+    private const string EntriesIdentity = "entries-2";
+
     public const string NativeSource = "native";
     public const string ScrollbackSource = "scrollback";
     public const int DefaultMaxEntries = 500;
@@ -32,12 +35,16 @@ public sealed record ConversationPage(
     public static ConversationPage FromEntries(
         string sessionId, string phase, IReadOnlyList<TranscriptEntry> entries, int? offset, int? max)
     {
+        entries = [.. entries.Select(entry => entry.ForWorkspace())];
         var length = entries.Count;
         var boundary = entries.FirstOrDefault(entry => entry.Role == "boundary")?.Tool;
         // Switching native projections can replace earlier entries while increasing length.
         // Carry the pod source identity to the browser so its entry cursor resets too.
         var sourceId = entries.FirstOrDefault()?.SourceId;
         if (sourceId is not null) boundary = sourceId + ":" + boundary;
+        // Tasks that ended during a turn became entries of their own in 1.42 (#1000), which moved every
+        // later one. Without a new identity an open tab would append entries it already shows.
+        boundary = boundary is null ? EntriesIdentity : boundary + ":" + EntriesIdentity;
         var images = string.Join(',', entries.SelectMany((entry, index) =>
             (entry.Attachments ?? []).Select(file => index + ":" + file.Id)));
         var limit = Math.Clamp(max ?? DefaultMaxEntries, 1, MaxEntries);
