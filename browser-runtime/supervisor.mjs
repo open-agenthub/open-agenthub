@@ -55,7 +55,7 @@ class ClipboardTargetError extends ClipboardRequestError {
 // Of one line: a line break would end the field or send the form.
 export function validateSecret(value) {
   const { text, sites, anyField = false } = value ?? {};
-  if (typeof text !== 'string' || text === '' || /[\r\n\0]/.test(text) || typeof anyField !== 'boolean' ||
+  if (typeof text !== 'string' || [...text].length < 8 || /[\r\n\0]/.test(text) || typeof anyField !== 'boolean' ||
       !Array.isArray(sites) || !sites.every(site => typeof site === 'string')) throw new ClipboardRequestError('Secret request is invalid');
   return { text, sites, anyField };
 }
@@ -108,6 +108,8 @@ export function typeIntoField(text, sites, anyField) {
   }
   if (field.disabled || field.readOnly) return { refused: 'not_editable', site };
   if (field.maxLength >= 0 && field.maxLength < text.length) return { refused: 'too_long', site };
+  // The field can be focused by a person as well as by the page tool.
+  field.setAttribute('data-agenthub-secret', '');
   field.select();
   // Selecting runs no script of the page, and nothing else can between these lines. Checked nonetheless,
   // because the text cannot be taken back.

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -24,11 +25,13 @@ public static class BrowserSecretApi
         if (string.IsNullOrWhiteSpace(name) || name.Length > SessionSecretStore.MaxNameLength) return controller.BadRequest();
         if (browser is not { } target) return Refused("browser_not_running");
         if (await sessions.BrowserSecretAsync(session, name, ct) is not { } secret) return Refused("browser_secret_unknown");
+        if (Encoding.UTF8.GetString(secret.Value).EnumerateRunes().Take(8).Count() < 8)
+            return Refused("browser_secret_too_short");
+        // Even a lost response can mean the page accepted the value.
+        await sessions.RememberBrowserUseAsync(session, secret.Id);
         try
         {
             var answer = await runtime.TypeSecretAsync(target.PodIp, target.LeaseId, secret, ct);
-            if (answer.Typed || answer.Refused == "unconfirmed")
-                await sessions.RememberBrowserUseAsync(session, secret.Id);
             // The browser is not trusted with what goes into the log: a site is an origin or nothing.
             var site = answer.Site is { Length: <= 300 } reported && Uri.TryCreate(reported, UriKind.Absolute, out var uri)
                 && uri.GetLeftPart(UriPartial.Authority) == reported ? reported : null;

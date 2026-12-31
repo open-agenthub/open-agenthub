@@ -16,8 +16,8 @@ export const deliveryOf = value => DELIVERIES.some(d => d.value === value) ? val
 export const BROWSER_PROMISE = 'AgentHub types it only on websites you allow.'
 export const BROWSER_LIMIT = 'A page can still show what was typed, and an agent that deliberately inspects the browser can read it there. If a page shows the value as readable text, a screenshot can contain it.'
 // SecretMask.MinLength.
-export const SHORT_SECRET_NOTE = 'Short values (under 8 characters) can\'t be hidden if a page shows them as text.'
-export const isShortSecret = value => Boolean(value) && value.length < 8
+export const SHORT_SECRET_NOTE = 'Typing a browser secret by name requires at least 8 characters.'
+export const isShortSecret = value => Boolean(value) && [...value].length < 8
 
 /** The websites as typed, one per line. The hub checks them and reduces each to its origin. */
 export const parseSites = text => String(text || '').split(/[\s,]+/).filter(Boolean)

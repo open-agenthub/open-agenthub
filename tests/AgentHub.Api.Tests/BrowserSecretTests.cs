@@ -233,6 +233,21 @@ public sealed class BrowserSecretTests
     }
 
     [Fact]
+    public async Task UseIsRecordedBeforeTheBrowserReceivesTheRequest()
+    {
+        var handler = new Answer(HttpStatusCode.OK, """{"typed":true}""");
+        using var http = new HttpClient(handler);
+        bool recorded = false;
+        await RunAsync(new BrowserRuntimeClient(http), new Lines(), Secret(), onRecord: () =>
+        {
+            Assert.Null(handler.Uri);
+            recorded = true;
+        });
+        Assert.True(recorded);
+        Assert.NotNull(handler.Uri);
+    }
+
+    [Fact]
     public async Task AnUnknownName_OrNoBrowser_SendsNothing()
     {
         var handler = new Answer(HttpStatusCode.OK, "{}");
@@ -241,6 +256,8 @@ public sealed class BrowserSecretTests
 
         Assert.Equal("browser_secret_unknown", Code(await RunAsync(client, new Lines(), null)));
         Assert.Equal("browser_not_running", Code(await RunAsync(client, new Lines(), Secret(), running: false)));
+        var shortValue = new BrowserSecret("id-1", "shop-login", Site, false, Encoding.UTF8.GetBytes("123456😀"));
+        Assert.Equal("browser_secret_too_short", Code(await RunAsync(client, new Lines(), shortValue)));
         Assert.Null(handler.Uri);
     }
 
@@ -273,10 +290,11 @@ public sealed class BrowserSecretTests
     private static BrowserSecret Secret() => new("id-1", "shop-login", Site, false, Encoding.UTF8.GetBytes(Value));
     private static string? Code(ObjectResult result) => JsonSerializer.SerializeToElement(result.Value).GetProperty("code").GetString();
 
-    private static async Task<ObjectResult> RunAsync(IBrowserRuntimeClient runtime, ILogger log, BrowserSecret? secret, bool running = true)
+    private static async Task<ObjectResult> RunAsync(IBrowserRuntimeClient runtime, ILogger log, BrowserSecret? secret, bool running = true, Action? onRecord = null)
     {
         var sessions = DispatchProxy.Create<ISessionService, Sessions>();
         ((Sessions)sessions).Secret = secret;
+        ((Sessions)sessions).OnRecord = onRecord;
         var controller = new SecretsController(sessions) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
         return Assert.IsAssignableFrom<ObjectResult>(await BrowserSecretApi.RunAsync(controller,
             new SessionRecord { Id = "session-1", Owner = "alice", CallbackToken = "t" }, running ? ("10.0.0.9", "lease-1") : null, "shop-login", sessions, runtime, log, default));
@@ -285,9 +303,15 @@ public sealed class BrowserSecretTests
     public class Sessions : DispatchProxy
     {
         public BrowserSecret? Secret;
+        public Action? OnRecord;
+        private Task Record()
+        {
+            OnRecord?.Invoke();
+            return Task.CompletedTask;
+        }
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name == nameof(ISessionService.BrowserSecretAsync)
             ? Task.FromResult(Secret) : method.Name == nameof(ISessionService.RememberBrowserUseAsync)
-                ? Task.CompletedTask : throw new NotSupportedException(method.Name);
+                ? Record() : throw new NotSupportedException(method.Name);
     }
 
     private sealed class Lines : ILogger

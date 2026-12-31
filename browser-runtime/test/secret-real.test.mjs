@@ -68,9 +68,11 @@ test('real browser: a secret goes only into a fitting field on an allowed site',
 
   await t.test('typed, replacing what was there', async () => {
     assert.deepEqual(await type(signin), [{ typed: true, site: signin }, [VALUE]]);
+    assert.equal(await page.locator('#field').getAttribute('data-agenthub-secret'), '');
     await page.locator('#field').focus();
-    assert.equal((await send({ text: 'second', sites: [signin] })).status, 200);
-    assert.equal(await page.locator('#field').inputValue(), 'second');
+    assert.equal((await send({ text: '123456😀', sites: [signin] })).status, 400);
+    assert.equal((await send({ text: 'second value', sites: [signin] })).status, 200);
+    assert.equal(await page.locator('#field').inputValue(), 'second value');
   });
   await t.test('the site is the exact origin of the document with the field', async () => {
     for (const site of ['https://other.example', 'https://overrides.example', 'https://signin.example:8443', 'https://sub.signin.example'])

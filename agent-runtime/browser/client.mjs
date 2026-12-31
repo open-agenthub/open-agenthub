@@ -10,6 +10,7 @@ export const SECRET_ERRORS = Object.freeze({
   browser_not_a_password_field: 'The owner allows this secret in password fields only.',
   browser_field_not_editable: 'The field cannot be changed now. Take a new snapshot.',
   browser_field_unclear: 'It is not clear which field is in use. Nothing was typed. Take a new snapshot.',
+  browser_secret_too_short: 'Typing a browser secret by name requires at least 8 characters.',
   browser_secret_too_long: 'The field is too short for this secret. Nothing was typed.',
   browser_secret_failed: 'The secret was not typed. Take a new snapshot.',
   browser_secret_unconfirmed: 'It could not be confirmed that the field holds the secret. Take a new screenshot, and do not type it again before you have looked.',

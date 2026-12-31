@@ -34,8 +34,9 @@ tool. It would stay out of the model's context, but any command the agent runs c
 - Password fields always. Text fields, such as one for a user name or token, only if the owner allows it for
   this secret, because pages show what is in them.
 - Never `contenteditable`, file, date or other fields.
-- The value must be a single line, and it must fit: a field that is too short is refused before anything is
-  typed, because the site would otherwise get a wrong password.
+- Typing by name requires at least eight Unicode code points on one line. Short
+  values can still be saved. Use strong passwords because an allowed site
+  can repeat input on its page. Refuse a field that would truncate the value.
 - Afterwards the field must hold exactly the value. If not, the answer is `browser_secret_unconfirmed`.
 
 ## Asking for one
@@ -80,13 +81,14 @@ would lose the browser's page preparation. The hub accepts only page actions.
 Returning raw text to the session for a second formatting request would put
 page contents in the wrong process.
 
-A field that got a secret is marked, and screenshots cover it, because many sites have a button that shows the
+The supervisor marks the field before typing, and screenshots cover it, because many sites have a button that shows the
 password. Rejected: masking on the agent's side, which would need the value there.
 
 ## Restart
 
 Keep sign-in cookies so pausing a session does not force another interactive sign-in.
-The database records only the session, owner and secret IDs used together. Session
+The hub records only session, owner and secret IDs before requesting a write.
+Recording after a successful response would miss a write whose response was lost. Session
 deletion, transfer and secret deletion clear the corresponding records. Persisting
 values or their hashes would create another store of sensitive data.
 

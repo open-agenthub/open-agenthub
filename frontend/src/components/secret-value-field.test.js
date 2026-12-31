@@ -167,14 +167,14 @@ describe('the secret forms send a file value unchanged', () => {
 })
 
 describe('a secret for the browser (#958)', () => {
-  it('says that a short value cannot be hidden, and saves it all the same', async () => {
+  it('explains the minimum length for typing by name and still allows saving', async () => {
     const wrapper = mount(InlineSecret, { attachTo: document.body, props: { open: true, chosen: [] } })
     const [name, value] = [wrapper.get('input[maxlength]'), () => wrapper.get('input[type=password]')]
     await name.setValue('door-pin')
     await value().setValue('4711')
     expect(wrapper.find('[data-secret-value-short]').exists()).toBe(false)
     await wrapper.get('select').setValue('browser')
-    expect(wrapper.get('[data-secret-value-short]').text()).toBe("Short values (under 8 characters) can't be hidden if a page shows them as text.")
+    expect(wrapper.get('[data-secret-value-short]').text()).toBe('Typing a browser secret by name requires at least 8 characters.')
     expect(wrapper.get('button.primary').attributes('disabled')).toBeDefined()
     await wrapper.get('[data-secret-sites]').setValue('https://signin.example\n')
     await wrapper.get('form').trigger('submit')

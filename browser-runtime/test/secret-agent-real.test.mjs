@@ -79,9 +79,8 @@ test('real browser: the agent types a secret by its name and never sees the valu
     assert.equal((await session.screenshot()).data, covered);
   });
 
-  // Too short to be masked in a text, so nothing may read it from the field in the first place.
-  await t.test('the content of a filled field is in no snapshot or screenshot, however short it is', async () => {
-    secret = { text: '4711', anyField: true };
+  await t.test('the content of a filled field is in no snapshot or screenshot at the minimum length', async () => {
+    secret = { text: '47110000', anyField: true };
     for (const html of ['<input id="field" type="password" aria-label="Password">', '<input id="field" aria-label="Password">',
       '<input id="field" type="tel" name="Password">', '<textarea id="field" aria-label="Password"></textarea>', '<textarea id="field" name="Password"></textarea>']) {
       await run(session.navigate(`${SITE}/`));
@@ -89,9 +88,9 @@ test('real browser: the agent types a secret by its name and never sees the valu
       await run(session.snapshot());
       await run(session.typeSecret(await fieldRef(), 'shop-login'));
       const field = supervisor.context.pages()[0].locator('#field');
-      assert.equal(await field.inputValue(), '4711');
+      assert.equal(await field.inputValue(), '47110000');
       const snapshot = await run(session.snapshot());
-      assert.equal(JSON.stringify([snapshot.title, snapshot.text, snapshot.elements.map(({ name }) => name)]).includes('4711'), false, html);
+      assert.equal(JSON.stringify([snapshot.title, snapshot.text, snapshot.elements.map(({ name }) => name)]).includes('47110000'), false, html);
       await field.evaluate(element => element.blur());
       const covered = (await session.screenshot()).data;
       await field.evaluate(element => { element.value = ''; });
