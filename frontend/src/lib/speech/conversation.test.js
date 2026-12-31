@@ -579,3 +579,33 @@ it('does not switch the microphone on again in a hidden page', async () => {
   expect(other.listen).not.toHaveBeenCalled()
   expect(phase()).toBe('paused')
 })
+
+it('reads the answer once, whatever Claude Code adds around it', async () => {
+  const { finalAnswer, lastAsked } = await import('./final-answer.js')
+  const log = [['assistant', 'Earlier.']].map(([role, text], index) => ({ role, text, index }))
+  const show = (turn, ...lines) => {
+    for (const [role, text] of lines) log.push({ role, text, index: log.length })
+    conversation.update({ turn, asked: lastAsked(log), last: log.length - 1, answer: finalAnswer(log) })
+  }
+  show('idle')
+  conversation.start()
+  await say('Run the tests')
+  await tick(COUNTDOWN_S * 1000)
+  // The task ends right after the answer, before it is read.
+  show('idle', ['user', 'Run the tests'], ['assistant', 'They run in the background.'], ['note', 'Background task finished: tests'])
+  await tick(2000)
+  expect(output.spoken.map(part => part.text)).toEqual(['They run in the background.'])
+  output.end('done')
+  await tick(300)
+  expect(phase()).toBe('listening')
+  // Claude Code starts a turn of its own: the round goes on, and no old answer is read again.
+  show('working', ['note', 'System message'])
+  await say('And the build?')
+  await tick(COUNTDOWN_S * 1000)
+  show('idle', ['assistant', 'All tests pass.'], ['fleet', 'Report'])
+  await tick(30000)
+  expect(conversation.state.on).toBe(true)
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(output.spoken.map(part => part.text).join(' ')).not.toMatch(/Background task|System message|Report|background\. .*background\./)
+  expect(output.spoken.at(-1).text).toBe('All tests pass.')
+})

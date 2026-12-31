@@ -72,14 +72,10 @@ copy and paste text between their own clipboard and the remote page. Ctrl/Cmd+V,
 the browser pane are taken out of the VNC stream; the frontend calls
 `/api/sessions/{id}/browser/clipboard/{paste,copy}` (or the `/api/shared/{token}/…` twin), and
 the backend relays to the browser supervisor on TCP 6081, which only the backend can reach.
-The supervisor targets the page with native focus. With focus emulation, every tab reports
-itself focused and visible: in 0.13.0 the supervisor could select the initial blank tab,
-acknowledge the paste, and insert nothing into the page being viewed. The same selection error
-affected copy. Since playwright-core 1.66 enables the emulation for every client, the
-supervisor switches it off on each page before it reads focus, and falls back to Chromium's
-most recently activated tab when no page is focused (docs/browser-reliability.md). That lets
-the focused-frame check select the page the viewer is controlling, including a field inside a
-frame.
+The supervisor targets the front tab and the frame with native focus, and asks the browser
+for both rather than the page ([`browser-reliability.md`](browser-reliability.md#which-tab-and-frame-is-in-use)).
+This includes a field inside a frame. When it is not clear which one is in use, nothing is
+pasted or copied.
 
 The real browser regression runs paste, copy and cut over the supervisor HTTP route with
 the initial blank tab still open, both CDP clients connected (the agent's with the agent

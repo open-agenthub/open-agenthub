@@ -293,6 +293,21 @@ const cases = {
     assert.equal(await first.evaluate(() => window.mics.size), 0)
     await first.context().close(); hub.close()
   },
+  async 'lines the CLI adds itself are neither read nor in the way of the answer'() {
+    const hub = await startHub({ dist }), page = await open(hub)
+    const reply = hub.reply
+    hub.reply = text => {
+      reply(text)
+      hub.entries.push({ role: 'note', text: 'NICHT VORLESEN: Background task finished', notice: { kind: 'task', state: 'finished' } })
+    }
+    hub.answer = 'Der Build ist grün.'
+    await begin(page); await phase(page, 'speaking', 40000); await phase(page, 'listening', 40000)
+    const said = await page.evaluate(() => window.said)
+    assert.match(JSON.stringify(said), /Der Build ist grün/)
+    assert.doesNotMatch(JSON.stringify(said), /NICHT VORLESEN/)
+    await page.getByText('NICHT VORLESEN: Background task finished').waitFor()
+    await page.context().close(); hub.close()
+  },
   async 'a page in the background neither listens nor speaks'() {
     const hub = await startHub({ dist }), page = await open(hub, { size: 'phone' })
     await begin(page); await phase(page, 'listening')

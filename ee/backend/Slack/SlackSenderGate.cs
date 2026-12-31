@@ -38,7 +38,8 @@ public sealed class SlackSenderGate(ISlackUserEmails slack, UserDirectory users,
 {
     public const string UnlinkedNotice =
         ":lock: Only the session's owner can reply here or answer its prompts. Your Slack account is not linked to an " +
-        "AgentHub account: its Slack email has to match the email of exactly one AgentHub user.";
+        "AgentHub account: its Slack email has to match the email of exactly one AgentHub user. " +
+        "If the lookup failed, please try again.";
 
     public const string RefusedNotice =
         ":lock: Only the session's owner (or a Collaborator it is shared with) can reply here or answer its prompts.";

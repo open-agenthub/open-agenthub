@@ -11,6 +11,7 @@ on:
     paths: ["backend/**", "ee/backend/**", "helm/**", ".github/workflows/install-smoke.yml", "tests/InstallSmokeProof/**", "tests/BundledSpeechProof/**", "scripts/support-bundle.py", "tests/SupportBundleProof/**"]
   schedule:
     - cron: "23 3 * * *"
+    - cron: "17 5 * * 1"
   workflow_dispatch:
     inputs:
       prove_provider_switch:
@@ -26,9 +27,9 @@ on:
         type: boolean
         default: false
       provider_recovery_scope:
-        description: "Recovery proof: journal backend crashes or native runtime death/resume"
+        description: "Recovery proof: backend crashes, runtime restart, held cases or upgrade from 1.41.0"
         type: choice
-        options: [journal, runtime, held]
+        options: [journal, runtime, held, upgrade]
         default: journal
       prove_outage_recovery:
         description: "Kill the whole node with running Claude/Codex sessions; they must come back (#621)"
@@ -75,6 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
+      WEEKLY_PROVIDER: ${{ github.event_name == 'schedule' && github.event.schedule == '17 5 * * 1' }}
       AGENTHUB_CHART: ./helm/open-agenthub
       SCRIPTS: https://raw.githubusercontent.com/open-agenthub/open-agenthub.github.io/main
     steps:
@@ -145,7 +147,7 @@ jobs:
           cache-from: type=gha,scope=artifact-renderer-amd64
 
       - name: Build native Claude for provider replacement proof
-        if: github.event_name == 'workflow_dispatch' && (inputs.prove_provider_switch || inputs.prove_provider_recovery || inputs.prove_provider_emptydir || inputs.prove_outage_recovery)
+        if: env.WEEKLY_PROVIDER == 'true' || github.event_name == 'workflow_dispatch' && (inputs.prove_provider_switch || inputs.prove_provider_recovery || inputs.prove_provider_emptydir || inputs.prove_outage_recovery)
         uses: docker/build-push-action@v7
         with:
           context: ./agent-runtime
@@ -157,7 +159,7 @@ jobs:
           cache-from: type=gha,scope=agent-runtime-claude-amd64
 
       - name: Build native Codex for provider replacement proof
-        if: github.event_name == 'workflow_dispatch' && (inputs.prove_provider_switch || inputs.prove_provider_recovery || inputs.prove_provider_emptydir || inputs.prove_outage_recovery)
+        if: env.WEEKLY_PROVIDER == 'true' || github.event_name == 'workflow_dispatch' && (inputs.prove_provider_switch || inputs.prove_provider_recovery || inputs.prove_provider_emptydir || inputs.prove_outage_recovery)
         uses: docker/build-push-action@v7
         with:
           context: ./agent-runtime
@@ -239,14 +241,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.prove_workspace_pvc
         run: bash tests/ProviderWorkspaceProof/prove.sh
 
-      - name: Prove real native provider replacement
-        if: github.event_name == 'workflow_dispatch' && (inputs.prove_provider_switch || inputs.prove_provider_recovery || inputs.prove_provider_emptydir)
-        env:
-          PROOF_RECOVERY: ${{ inputs.prove_provider_recovery && '1' || '0' }}
-          PROOF_REPOSITORY: ${{ inputs.prove_provider_emptydir && '1' || '0' }}
-          PROOF_RECOVERY_SCOPE: ${{ inputs.provider_recovery_scope || 'journal' }}
-        run: bash tests/ProviderSwitchProof/prove.sh
-
       - name: Prove sessions come back after a node outage
         if: github.event_name == 'workflow_dispatch' && inputs.prove_outage_recovery
         timeout-minutes: 40
@@ -287,6 +281,16 @@ jobs:
           sh /tmp/install.sh
           bash tests/InstallSmokeProof/verify-images.sh "$next"
           bash /tmp/install-smoke.sh default
+
+      # Recovery swaps the backend image with kubectl. Run it last so the chart
+      # upgrade still owns the image field and can prove that every tag moves.
+      - name: Prove real native provider replacement
+        if: env.WEEKLY_PROVIDER == 'true' || github.event_name == 'workflow_dispatch' && (inputs.prove_provider_switch || inputs.prove_provider_recovery || inputs.prove_provider_emptydir)
+        env:
+          PROOF_RECOVERY: ${{ inputs.prove_provider_recovery && '1' || '0' }}
+          PROOF_REPOSITORY: ${{ inputs.prove_provider_emptydir && '1' || '0' }}
+          PROOF_RECOVERY_SCOPE: ${{ inputs.provider_recovery_scope || 'journal' }}
+        run: bash tests/ProviderSwitchProof/prove.sh
 
       - name: Diagnostics
         if: failure()

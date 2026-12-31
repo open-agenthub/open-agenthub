@@ -15,6 +15,7 @@ import { renderMermaidBlocks } from '../../lib/mermaid.js'
 import ChatAttachments from '../ChatAttachments.vue'
 import VoiceInput from './VoiceInput.vue'
 import ConversationButton from './ConversationButton.vue'
+import ConversationNotice from './ConversationNotice.vue'
 import { streamEntries } from '../../lib/speech/final-answer.js'
 import WorkLog from './WorkLog.vue'
 import MessageActions from './MessageActions.vue'
@@ -373,6 +374,7 @@ onBeforeUnmount(() => {
             <MessageActions v-if="item.blocks.some(b => b.type === 'text')"
               :text="item.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n')" :can-quote="canSend" @quote="quote" />
           </div>
+          <ConversationNotice v-else-if="item.kind === 'notice'" :item="item.note" />
           <div v-else-if="item.kind === 'stderr'" class="note err"><pre>{{ item.text }}</pre></div>
           <div v-else-if="item.kind === 'exit'" class="note">{{ item.text }}</div>
           <div v-else class="note">{{ item.text }}</div>
