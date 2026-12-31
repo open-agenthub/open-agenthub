@@ -24,6 +24,13 @@ public sealed class PermissionRequest
     public string? Channel { get; set; }
     public string? MessageTs { get; set; }
 
+    // A click can arrive before the posting replica has saved the message reference.
+    public bool MatchesPrompt(string platform, string? channel, string? message) =>
+        !string.IsNullOrEmpty(channel) && !string.IsNullOrEmpty(message) &&
+        (Platform is null || Platform == platform) && (MessageTs is null || MessageTs == message) &&
+        (Channel is null || Channel == channel ||
+            platform == "slack" && MessageTs == message && Ee.Slack.SlackTarget.IsAlias(Channel));
+
     /// <summary>
     /// The id of a request: random, or derived from the nonce of the hook run that sends it, so its
     /// own repetition is recognised. Session, tool, input and MCP server are part of it: a nonce used
@@ -160,7 +167,8 @@ public sealed class PermissionStore
     /// returns the request (for updating the chat prompt) or null. An allow of a tool the session's
     /// MCP sharing policy blocks is stored as "deny", so show the returned request's decision,
     /// not the one passed in.</summary>
-    public async Task<PermissionRequest?> ResolveAsync(string id, string decision, string? sessionId = null, CancellationToken ct = default)
+    public async Task<PermissionRequest?> ResolveAsync(string id, string decision, string? sessionId = null, CancellationToken ct = default,
+        string? owner = null)
     {
         // Here and not at each surface: web app, chat buttons, reactions and switching auto-approve on
         // all decide through this method.
@@ -169,12 +177,13 @@ public sealed class PermissionStore
             decision = "deny";
         await using var cmd = _db.CreateCommand($"""
             UPDATE permission_requests SET decision=@d, decided_at=now()
-            WHERE id=@id AND decision IS NULL{SessionFilter(sessionId)}
+            WHERE id=@id AND decision IS NULL{SessionFilter(sessionId)} AND (@owner IS NULL OR owner=@owner)
             RETURNING {Columns}
             """);
         cmd.Parameters.AddWithValue("d", decision);
         cmd.Parameters.AddWithValue("id", id);
         AddSessionParam(cmd, sessionId);
+        cmd.Parameters.AddWithValue("owner", NpgsqlTypes.NpgsqlDbType.Text, (object?)owner ?? DBNull.Value);
         PermissionRequest? resolved;
         await using (var r = await cmd.ExecuteReaderAsync(ct))
         {
