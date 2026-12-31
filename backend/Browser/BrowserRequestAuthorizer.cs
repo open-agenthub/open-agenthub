@@ -22,6 +22,7 @@ public interface IAgentPodIdentityResolver
         => throw new NotSupportedException();
 }
 
+/// <summary>The session, and for a scheduled one the run, that a browser request comes from.</summary>
 /// <param name="Run">Set for a scheduled session, null for any other.</param>
 public sealed record BrowserCaller(SessionRecord Session, ScheduledRun? Run = null);
 

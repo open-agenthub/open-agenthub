@@ -285,12 +285,12 @@ sealed class HoldDelete : DelegatingHandler
     public async Task<HttpStatusCode> ReplayAsync()
     {
         var (uri, body, type) = held!.Value;
-        var request = new HttpRequestMessage(HttpMethod.Delete, uri) { Content = new StringContent(body) };
+        using var request = new HttpRequestMessage(HttpMethod.Delete, uri) { Content = new StringContent(body) };
         if (type is not null) request.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(type);
         request.Headers.Authorization = authorization;
         return Replayed = (await base.SendAsync(request, CancellationToken.None)).StatusCode;
     }
-    private System.Net.Http.Headers.AuthenticationHeaderValue? authorization =
+    private readonly System.Net.Http.Headers.AuthenticationHeaderValue? authorization =
         KubernetesClientConfiguration.BuildConfigFromConfigFile(Environment.GetEnvironmentVariable("KUBECONFIG")).AccessToken is { } token ? new("Bearer", token) : null;
 }
 

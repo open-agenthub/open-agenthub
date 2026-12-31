@@ -286,8 +286,8 @@ public sealed partial class KubernetesBrowserServiceTests
         Status = new() { Phase = phase, PodIP = address }
     };
 
-    private static IConfiguration Settings(params (string Key, string Value)[] settings) => new ConfigurationBuilder()
-        .AddInMemoryCollection(settings.ToDictionary(s => s.Key, s => (string?)s.Value)).Build();
+    private static IConfiguration Settings(params (string Key, string? Value)[] settings) => new ConfigurationBuilder()
+        .AddInMemoryCollection(settings.ToDictionary(s => s.Key, s => s.Value)).Build();
 
     private static SessionRecord Routine(string id = "session-1", bool browser = true) => new()
     {
