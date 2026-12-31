@@ -52,7 +52,7 @@ async function req(method, path, body, signal, { cache, answered } = {}) {
   const res = await send(`/api${path}`, {
     method,
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-    body: body ? JSON.stringify(body) : undefined, signal, cache
+    body: body == null ? undefined : JSON.stringify(body), signal, cache
   })
   if (res.status === 401) handle401()
   if (!res.ok) throw await responseError(res)
@@ -190,6 +190,7 @@ export const api = {
   upsertProjectShare: (id, data) => req('PUT', `/ee/projects/${encodeURIComponent(id)}/shares`, data),
   deleteProjectShare: (id, subjectType, subject) => req('DELETE', `/ee/projects/${encodeURIComponent(id)}/shares/${encodeURIComponent(subjectType)}/${encodeURIComponent(subject)}`),
   findProjectShareRecipients: (id, query) => req('GET', `/ee/projects/${encodeURIComponent(id)}/shares/recipients?query=${encodeURIComponent(query)}`),
+  setSessionMessages: (id, enabled) => req('PUT', `/ee/sessions/${encodeURIComponent(id)}/messages`, enabled),
   listSessionShares: (id) => req('GET', `/ee/sessions/${encodeURIComponent(id)}/shares`),
   createShareUser: (id, data) => req('POST', `/ee/sessions/${encodeURIComponent(id)}/shares/users`, data),
   updateShareUser: (id, recipient, data) => req('PATCH', `/ee/sessions/${encodeURIComponent(id)}/shares/users/${encodeURIComponent(recipient)}`, data),

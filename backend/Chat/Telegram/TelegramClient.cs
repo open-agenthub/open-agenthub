@@ -48,10 +48,12 @@ public sealed class TelegramClient
     /// error and (null, null) on transport/parse errors (both logged). Retries ONCE when the API answers
     /// 429 with parameters.retry_after (capped at 30s) — enough for multi-chunk sends and indicator
     /// edits without a token bucket.</summary>
-    private async Task<(JsonDocument? Doc, string? Error)> PostAsync(string method, object body, CancellationToken ct)
+    private async Task<(JsonDocument? Doc, string? Error)> PostAsync(string method, object body, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         for (var attempt = 0; ; attempt++)
         {
+            // A rate-limit pause can span a change to the recipient's settings.
+            if (current is not null && !await current()) return (null, null);
             try
             {
                 var c = _http.CreateClient(TelegramOptions.HttpClientName);
@@ -85,7 +87,7 @@ public sealed class TelegramClient
 
     /// <summary>Sends a plain-text message (no parse_mode — avoids Markdown escaping bugs; emojis carry
     /// the formatting) and returns its message_id, or null on failure.</summary>
-    public async Task<string?> SendMessageAsync(string chatId, string text, string? threadId, object? replyMarkup, CancellationToken ct)
+    public async Task<string?> SendMessageAsync(string chatId, string text, string? threadId, object? replyMarkup, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         if (text.Length > MaxMessageLength)
         {
@@ -103,7 +105,7 @@ public sealed class TelegramClient
         if (threadId is not null) body["message_thread_id"] = AsId(threadId);
         if (replyMarkup is not null) body["reply_markup"] = replyMarkup;
 
-        using var doc = (await PostAsync("sendMessage", body, ct)).Doc;
+        using var doc = (await PostAsync("sendMessage", body, ct, current)).Doc;
         if (doc is null) return null;
         return doc.RootElement.TryGetProperty("result", out var result) && result.TryGetProperty("message_id", out var mid)
             ? mid.GetInt64().ToString(CultureInfo.InvariantCulture) : null;
@@ -112,7 +114,7 @@ public sealed class TelegramClient
     /// <summary>Replaces a message's text/markup. Returns false ONLY when the message is definitively
     /// gone/uneditable (the WorkingIndicator uses that to stop its loop); transient failures (429,
     /// network, unknown errors) and "not modified" no-ops return true.</summary>
-    public async Task<bool> EditMessageTextAsync(string chatId, string messageId, string text, object? replyMarkup, CancellationToken ct)
+    public async Task<bool> EditMessageTextAsync(string chatId, string messageId, string text, object? replyMarkup, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         var body = new Dictionary<string, object?>
         {
@@ -122,7 +124,7 @@ public sealed class TelegramClient
         };
         if (replyMarkup is not null) body["reply_markup"] = replyMarkup;
 
-        var (doc, error) = await PostAsync("editMessageText", body, ct);
+        var (doc, error) = await PostAsync("editMessageText", body, ct, current);
         if (doc is not null) { doc.Dispose(); return true; }
         if (error is null) return true; // transport/parse error — transient, keep going
 

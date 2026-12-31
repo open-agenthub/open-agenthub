@@ -71,7 +71,7 @@ public sealed class InternalController : ControllerBase
     {
         _runs = runs;
         _interruptions = interruptions;
-        _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).ToArray();
+        _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedTelegramRelay).ToArray();
         _completions = _observers.Length > 0 ? completions : null;
         _decisions = decisions;
         _providerSwitches = providerSwitches;
@@ -102,8 +102,11 @@ public sealed class InternalController : ControllerBase
         // Fan out in parallel: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing)
         // must not delay the others or the agent hook's POST. Every notifier catches
         // its own failures internally, so WhenAll never observes an exception.
-        await Task.WhenAll(_notifiers.Where(n => !skipChat || n is not ICompletionObserver)
+        await Task.WhenAll(_notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver))
             .Select(n => n.NotifyAsync(rec, ev, message, ct)));
+        if (!skipChat)
+            foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
+                await relay.NotifyAsync(rec, ev, message, ct);
     }
 
 
@@ -329,6 +332,12 @@ public sealed class InternalController : ControllerBase
             string.IsNullOrWhiteSpace(body.Message)
                 ? "The agent is waiting for your reply."
                 : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion);
+        // Cursor reports a turn end without the idle flag. Let the owner's hook finish
+        // first, since it only waits three seconds for all of its notifications.
+        if ((body.Idle == true || rec.Agent == AgentKind.Cursor) && rec.Mode == SessionMode.Interactive &&
+            !string.IsNullOrWhiteSpace(body.Message))
+            foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
+                await relay.CompleteAsync(rec, body.Message, ct);
         return NoContent();
     }
 
@@ -671,6 +680,8 @@ public sealed class InternalController : ControllerBase
         // same; a second row would be asked twice, and one of the two would answer nothing.
         if (!await _permissions.CreateAsync(req, ct)) return Ok(new { id = req.Id });
         await PermissionRelay.TryPostAsync(_permNotifiers, req, ct);
+        foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
+            await relay.ApprovalAsync(rec, ct);
         return Ok(new { id = req.Id });
     }
 

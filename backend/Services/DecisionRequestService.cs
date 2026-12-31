@@ -162,7 +162,7 @@ public sealed class DecisionRequestService(
     /// same question in the conversation. A viewer reads it and cannot answer.
     /// </summary>
     public async Task<DecisionRequest> AnswerAsync(string principal, string id, DecisionAnswerBody answer, string via,
-        CancellationToken ct = default)
+        CancellationToken ct = default, SharedReceipt? receipt = null)
     {
         await ExpireDueAsync(ct);
         if (await store.GetAsync(id, ct) is not { } request) throw new DecisionRefusedException(404, "not_found");
@@ -192,6 +192,7 @@ public sealed class DecisionRequestService(
             resolution = new DecisionResolution(DecisionRequest.Answered, text, null, principal, via, await AnswerTextAsync(request.SessionId, text, ct));
         }
 
+        if (receipt is not null) resolution = resolution with { Receipt = receipt };
         var closed = await store.ResolveAsync(id, resolution, ct) ?? throw new DecisionRefusedException(409, "decision_closed");
         return await AfterResolvedAsync(closed, ct);
     }
@@ -352,7 +353,7 @@ public sealed class DecisionRequestService(
         await ClearQuestionIfAnsweredAsync(closed.SessionId, closed.Owner, ct);
         await PublishAsync(closed.SessionId, ct);
         var shown = await ShownAsync(closed, ct);
-        foreach (var observer in observers)
+        foreach (var observer in observers.OrderBy(o => o is SharedTelegramRelay))
         {
             try { await observer.ResolvedAsync(shown, ct); }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -378,7 +379,7 @@ public sealed class DecisionRequestService(
 
     private async Task NotifyOpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct)
     {
-        foreach (var observer in observers)
+        foreach (var observer in observers.Where(o => o is not SharedTelegramRelay))
         {
             try { await observer.OpenedAsync(session, request, ct); }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -393,6 +394,8 @@ public sealed class DecisionRequestService(
             : $" Options: {string.Join(" | ", request.Options)}{(request.AllowText ? ", or your own words" : "")}.";
         await Task.WhenAll(notifiers.Select(n => n.NotifyAsync(session, EventType,
             $"The agent asks for a decision: {request.Question}{options} Answer in {link}", ct)));
+        foreach (var relay in observers.OfType<SharedTelegramRelay>())
+            await relay.OpenedAsync(session, request, ct);
     }
 
     // The agent's text goes into every chat relay; one line, bounded, so a question cannot fake

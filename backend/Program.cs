@@ -123,6 +123,13 @@ builder.Services.AddSingleton<ISessionAccessStore>(sp => sp.GetRequiredService<S
 builder.Services.AddSingleton<ISessionMcpPolicyReader>(sp => sp.GetRequiredService<SessionShareStore>());
 builder.Services.AddSingleton<ISessionShareStatus>(sp => sp.GetRequiredService<SessionShareStore>());
 builder.Services.AddSingleton<ISessionAccessService, SessionAccessService>();
+builder.Services.AddSingleton<SharedChatStore>();
+// The relay observes decisions, so resolve the service only when a delivery finishes late.
+builder.Services.AddSingleton<Func<AgentHub.Api.Services.DecisionRequestService>>(sp =>
+    () => sp.GetRequiredService<AgentHub.Api.Services.DecisionRequestService>());
+builder.Services.AddSingleton<SharedTelegramRelay>();
+builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier>(sp => sp.GetRequiredService<SharedTelegramRelay>());
+builder.Services.AddSingleton<IDecisionObserver>(sp => sp.GetRequiredService<SharedTelegramRelay>());
 builder.Services.AddSingleton<ISharedSessionHistory, SharedSessionHistory>();
 builder.Services.AddSingleton<ExternalShareLinkService>();
 // Every sharing surface (web, token API, MCP) goes through this one service, which holds the

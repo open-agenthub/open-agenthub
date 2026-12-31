@@ -209,3 +209,22 @@ messages, with the owner's secret store.
   looked for in titles.
 - *Rejected: the copies of each session, as for messages.* A list of 15 sessions would take 45 reads, and a
   deleted session has none.
+
+## Copies for direct Collaborators
+
+On Enterprise, an enabled private Telegram chat can receive results, failures
+and decisions from a session shared directly with its account as Collaborator.
+A command approval notice names the owner and offers no approval action.
+See [session sharing](session-sharing.md) for eligibility and removal.
+
+Send the owner's notifications before scheduling copies. An interactive hook
+can give up after three seconds, less than the time Telegram needs for a long
+answer. Sharing the request deadline would lose copies or the owner's message.
+The hub limits background work to 128 outstanding events. Each recipient has
+45 seconds and runs independently. Access and the current chat are checked
+again for each chunk, retry and edit. Decision replies use a delivery receipt
+and the same conditional update as a web answer.
+
+The queue is in memory. A restart or a full queue can drop a copy. We chose
+this over replay across restarts because the bot may already have accepted a
+message when the hub stops. Replaying could send it twice.
