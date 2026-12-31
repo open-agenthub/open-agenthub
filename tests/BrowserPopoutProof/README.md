@@ -32,3 +32,19 @@ For the single-browser check, run steps 1 and 2, start just the proof host from 
 then run `node tests/BrowserPopoutProof/viewer.mjs`. Both viewer modes, resize, clipboard
 and dialog status use the hub. File selection uses the runtime's automation connection.
 The fixture lease is shared by the proof host and the local entrypoint.
+
+For lifecycle and viewer header checks, stop the runtime first. In the isolated rig from
+step 1 run `RIG=/path/to/rig python3 tests/BrowserPopoutProof/lifecycle.py` from the
+repository root. It starts one instance at a time, verifies the fixture's HTTP and
+WebSocket responses, stops one required child in each run, and checks that the
+entrypoint and its listeners have stopped. The expected child exit status is 137.
+To run the plugin unit test with the distribution websockify package installed, use
+`cd browser-runtime && python3 -m unittest discover -s test`.
+
+For the retry screenshots, start the proof host and Vite with the runtime stopped.
+In a disposable frontend tree copy `harness.html` to `before.html` and `after.html`,
+import `./src/theme.css` before the stylesheet, and add `container-type:inline-size`
+to the app element. In the first page import the base revision's BrowserPane from
+a sibling file called BeforePane.vue. Run `node tests/BrowserPopoutProof/retry.mjs`
+with VIEWER_CDP set to the viewer endpoint, VIEWER_UI to the Vite origin and SHOTS
+to a directory outside the tree. The phone measurement uses touch emulation.
