@@ -369,7 +369,7 @@ describe('Cancel while a task starts (#946)', () => {
   const later = () => { let settle; const promise = new Promise((resolve, reject) => { settle = { resolve, reject } }); return Object.assign(settle, { promise }) }
   const cancel = async wrapper => { await wrapper.get('[data-new-cancel]').trigger('click'); await flushPromises() }
   // As the real one: asks right before the request leaves.
-  const hub = answer => { const left = vi.fn(); mocks.api.createSession = vi.fn(async (request, sending) => { if (!sending()) throw new DOMException('Cancelled', 'AbortError'); left(request); return answer.promise }); return left }
+  const hub = answer => { const left = vi.fn(); mocks.api.createSession = vi.fn(async (request, { sending }) => { if (!sending()) throw new DOMException('Cancelled', 'AbortError'); left(request); return answer.promise }); return left }
 
   it('starts nothing when it comes while the project is being created, and says that the project stays', async () => {
     const project = later()
@@ -465,5 +465,52 @@ describe('Cancel while a task starts (#946)', () => {
     expect(wrapper.get('[data-open-started]').text()).toBe('Open routine')
     wrapper.unmount()
   })
-})
 
+  const lost = () => Object.assign(new TypeError('The server cannot be reached.'))
+  const keys = () => mocks.api.createSession.mock.calls.map(call => call[1].key)
+
+  it('finds the session when the answer is lost, and starts no second one', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.api.createSession = vi.fn().mockRejectedValue(lost())
+      mocks.api.createdSession = vi.fn().mockRejectedValueOnce(Object.assign(new Error('no'), { status: 404 })).mockResolvedValue({ id: 'n1' })
+      const wrapper = await page()
+      await submit(wrapper)
+      expect(wrapper.get('[data-start-note]').text()).toBe('The connection was lost. Checking whether the session has started…')
+      expect(wrapper.get('[data-submit]').element.disabled).toBe(true)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(wrapper.emitted('created')[0][0]).toEqual({ id: 'n1' })
+      expect(mocks.api.createSession).toHaveBeenCalledOnce()
+      expect(mocks.api.createdSession).toHaveBeenCalledWith(keys()[0])
+      expect(keys()[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('repeats an unanswered start with its key, and takes a new one after an answer', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.api.createSession = vi.fn().mockRejectedValue(lost())
+      mocks.api.createdSession = vi.fn().mockRejectedValue(Object.assign(new Error('no'), { status: 404 }))
+      const wrapper = await page()
+      await submit(wrapper)
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(wrapper.get('[data-new-error]').text()).toMatch(/not known whether this was started\. Press Start task again/)
+      expect(wrapper.get('[data-start-note]').text()).toBe('')
+      // Changed since, while the first one had arrived.
+      mocks.api.createSession.mockRejectedValue(Object.assign(new Error('used'), { status: 409, code: 'creation_changed' }))
+      mocks.api.createdSession.mockResolvedValue({ id: 'n1', title: 'Before' })
+      await submit(wrapper)
+      expect(wrapper.get('[data-new-error]').text()).toMatch(/“Before” is in your list\. Your changes were not started/)
+      expect(wrapper.emitted('started')).toHaveLength(1)
+      expect(wrapper.emitted('created')).toBeUndefined()
+      mocks.api.createSession.mockResolvedValue({ id: 'n2' })
+      await submit(wrapper)
+      expect(wrapper.emitted('created')[0][0]).toEqual({ id: 'n2' })
+      const [first, second, third] = keys()
+      expect(second).toBe(first)
+      expect(third).not.toBe(first)
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+})

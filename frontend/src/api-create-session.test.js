@@ -13,7 +13,7 @@ it('asks after the login was renewed and right before the request leaves (#946)'
   const { api } = await import('./api.js')
   let wanted = true
   const sending = vi.fn(() => wanted)
-  const cancelled = expect(api.createSession({ title: 'a' }, sending)).rejects.toMatchObject({ name: 'AbortError' })
+  const cancelled = expect(api.createSession({ title: 'a' }, { sending, key: 'k1' })).rejects.toMatchObject({ name: 'AbortError' })
   await Promise.resolve()
   expect(sending).not.toHaveBeenCalled()
   wanted = false
@@ -21,9 +21,10 @@ it('asks after the login was renewed and right before the request leaves (#946)'
   await cancelled
   expect(fetch).not.toHaveBeenCalled()
   wanted = true
-  const created = api.createSession({ title: 'a' }, sending)
+  const created = api.createSession({ title: 'a' }, { sending, key: 'k1' })
   await Promise.resolve()
   release()
   expect(await created).toEqual({ id: 'n1' })
   expect(fetch).toHaveBeenCalledOnce()
+  expect(fetch.mock.lastCall[1].headers).toMatchObject({ 'Idempotency-Key': 'k1', Authorization: 'Bearer token' })
 })

@@ -145,6 +145,26 @@ public class SessionStartWithoutPodTests
     }
 
     [PostgreSqlFact]
+    public async Task OneKeyOfTwoOwners_IsTwoKeys()
+    {
+        await using var scene = await Scene.StartAsync();
+        var store = scene.Database.Sessions;
+        var key = Guid.NewGuid();
+        SessionRecord Of(string owner, int number = 1) => new() { Id = $"{owner}-{number}", Owner = owner, Title = owner, Mode = SessionMode.Interactive, AgentSessionId = owner, CallbackToken = owner };
+        await store.AddCreatedAsync(Of("alice"), [], new SessionCreation(key, "a"));
+        await store.AddCreatedAsync(Of("bob"), [], new SessionCreation(key, "b"));
+        Assert.Equal(("a", "alice-1"), await store.FindCreationAsync("alice", key));
+        Assert.Equal(("b", "bob-1"), await store.FindCreationAsync("bob", key));
+
+        // Neither a second one nor a failed one of bob's touches alice's.
+        await Assert.ThrowsAsync<SessionCreationTakenException>(() => store.AddCreatedAsync(Of("bob", 2), [], new SessionCreation(key, "c")));
+        Assert.Null(await store.GetByIdAsync("bob-2"));
+        await store.ForgetCreationAsync("bob", key);
+        Assert.Null(await store.FindCreationAsync("bob", key));
+        Assert.Equal(("a", "alice-1"), await store.FindCreationAsync("alice", key));
+    }
+
+    [PostgreSqlFact]
     public async Task ManyAtOnceWithOneKey_GiveOneSession()
     {
         await using var scene = await Scene.StartAsync();

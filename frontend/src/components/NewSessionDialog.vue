@@ -35,6 +35,7 @@ import SessionResourceFields from './SessionResourceFields.vue'
 import { resourceForm, resourcePayload } from '../lib/resources.js'
 import { placeholdersIn } from '../lib/onboarding.js'
 import { notify } from '../lib/toasts.js'
+import { creationKey, startSession } from '../lib/session-start.js'
 
 // started: a start that Cancel came too late for; the session exists, the page stays.
 const emit = defineEmits(['project-updated', 'close', 'created', 'started', 'touched'])
@@ -319,17 +320,34 @@ function selectPlaceholder() {
 const start = ref('')
 const started = computed(() => typeof start.value === 'object' ? start.value : null)
 let attempt = null
+// Kept while nobody knows whether a start arrived: pressed again, it is the same start and not a second one.
+let startKey = null
+const answerLost = ref(false)
 function cancel() {
   if (start.value === 'late') return
   if (start.value === 'sent') { start.value = 'late'; return }
   if (attempt) attempt.cancelled = true
   emit('close')
 }
-const startNote = computed(() => start.value === 'late'
+const startNote = computed(() => answerLost.value ? `The connection was lost. Checking whether the ${needsSchedule.value ? 'routine was saved' : 'session has started'}…`
+  : start.value === 'late'
   ? needsSchedule.value ? 'Too late to cancel: the routine is being saved. You can open it here in a moment and delete it there.'
     : 'Too late to cancel: the session is already starting. You can open it here in a moment and stop it there.'
   : started.value ? needsSchedule.value ? `The routine “${started.value.session.title}” was saved. Open it to change or delete it.`
     : `“${started.value.session.title}” has started and the agent can already be working. Open it to stop or delete it.` : '')
+
+// Only a start nobody answered keeps its key; after any answer the next press is a new start.
+async function failedStart(e) {
+  const button = needsSchedule.value ? 'Save routine' : 'Start task'
+  if (e.unanswered) return `${e.message} It is not known whether this was started. Press ${button} again: the same start never counts twice.`
+  const key = startKey
+  startKey = null
+  if (e.code !== 'creation_changed') return String(e.message || e)
+  // The start before this one had arrived after all, and the form was changed since.
+  const earlier = await api.createdSession(key).catch(() => null)
+  emit('started')
+  return `The start before had arrived after all${earlier?.title ? `: “${earlier.title}” is in your list` : ''}. Your changes were not started. Press ${button} again to start them as well.`
+}
 
 async function submit() {
   error.value = ''
@@ -425,16 +443,20 @@ async function submit() {
       const next = agentChoices.value[0]
       throw new Error(`${label} is not available on this hub, so nothing was started.` + (next ? ` ${next.label} is selected now. Check the agent and the billing, then start again.` : ''))
     }
-    const session = await api.createSession(request, () => { if (!mine.cancelled) start.value = 'sent'; return !mine.cancelled })
+    startKey ??= creationKey()
+    const session = await startSession(api, request, { key: startKey, onLost: () => { answerLost.value = true },
+      sending: () => { if (!mine.cancelled) start.value = 'sent'; return !mine.cancelled } })
+    startKey = null
     if (start.value === 'late') {
       start.value = { session: { title: request.title, ...session }, uiMode }
       emit('started')
     } else emit('created', session, uiMode)
   } catch (e) {
     if (mine.cancelled) return
-    error.value = String(e.message || e)
+    error.value = await failedStart(e)
     showError()
   } finally {
+    answerLost.value = false
     if (!started.value) {
       busy.value = false
       start.value = ''
