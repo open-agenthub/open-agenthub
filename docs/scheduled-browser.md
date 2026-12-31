@@ -110,7 +110,8 @@ behaviour. The rules for a scheduled session:
 check above refuses two if it happens), but a run that missed its time starts about a second after the
 previous one ends. Its browser can therefore find the old one still stopping. There is one browser per
 session, so the new start removes the old one and waits for it, up to 55 seconds. The delete
-reports when the pod is still there after that time: the lease and the policies stay, the start fails with `browser_previous_stopping`, and the reconciler goes on.
+reports when the pod is still there after that time: the lease and the policies stay, the start fails with `browser_previous_stopping`, and the reconciler goes on. The same
+code tells a run that asks while the reconciler or another hub is already waiting for the old browser.
 Without cookies to save, a browser normally stops within seconds.
 
 Rejected: a browser per run with its own name. It would need no waiting, but two could run side by

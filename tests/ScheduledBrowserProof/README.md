@@ -12,7 +12,8 @@ the real thing for its part.
 ```bash
 export KUBECONFIG=/path/to/kubeconfig   # of a disposable API server, never a cluster in use
 export AGENTHUB_TEST_POSTGRES_CONNECTION_STRING="Host=127.0.0.1;Username=postgres;Database=postgres"
-dotnet run --project tests/ScheduledBrowserProof      # 1:40 min, 55 s of it wait for a browser that does not stop
+dotnet run --project tests/ScheduledBrowserProof      # up to 2:30 min: 55 s for a browser that does not stop,
+                                                      # and up to a minute until the next run of a CronJob can start
 
 (cd browser-runtime && npm ci --ignore-scripts); (cd agent-runtime/session-agent && npm ci --ignore-scripts)
 export AGENTHUB_TEST_BROWSER_EXECUTABLE=/path/to/chrome

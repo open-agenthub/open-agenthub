@@ -58,7 +58,7 @@ public sealed class KubernetesBrowserService : IBrowserService
         await gate.WaitAsync(ct);
         try
         {
-            await using var distributedLock = await _sessionLock.AcquireAsync(session.Id, ct);
+            await using var distributedLock = await LockForStartAsync(session.Id, ct);
             // Read again under the lock: a request that waited for it may belong to a run that has ended meanwhile.
             var run = !scheduled ? null : await _pods!.FindRunAsync(session.Id, agentPodIp, session.CallbackToken, ct)
                 ?? throw new BrowserStartException(BrowserStartException.NotCurrentRun, "This is not the routine's current run.");
@@ -276,6 +276,17 @@ public sealed class KubernetesBrowserService : IBrowserService
         if (lease is not { Phase: BrowserPhase.Running, PodIp: not null })
             throw new InvalidOperationException("Browser is not running.");
         await _runtime.ResizeAsync(lease.PodIp, viewport, ct);
+    }
+
+    // Only a stop holds the lock for long: up to 55 seconds, and a database command waits 30. So the reconciler or another
+    // hub is stopping the previous browser. Without this the agent got an unexplained error instead of that.
+    private async Task<IAsyncDisposable> LockForStartAsync(string sessionId, CancellationToken ct)
+    {
+        try { return await _sessionLock.AcquireAsync(sessionId, ct); }
+        catch (Npgsql.NpgsqlException error) when (error.InnerException is TimeoutException)
+        {
+            throw new BrowserStartException(BrowserStartException.PreviousStopping, "The previous browser is still stopping. Try again in a minute.");
+        }
     }
 
     public Task StopAsync(string sessionId, CancellationToken ct = default) => StopAsync(sessionId, null, ct);

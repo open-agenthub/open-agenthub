@@ -181,18 +181,16 @@ Task CreateCronJob(string id) => k8s.BatchV1.CreateNamespacedCronJobAsync(new V1
     }
 }, ns);
 
-// The controller starts a run that is overdue, so nobody has to wait for the next minute.
+// The controller starts a run that is overdue. It names a Job after its minute, so a second run in the same minute has
+// to wait for the next one; asking again keeps the controller from backing off meanwhile.
 async Task<V1Pod> StartRun(string id, string address)
 {
-    var known = (await AgentPods(id)).Select(p => p.Metadata.Uid).ToHashSet();
-    await k8s.BatchV1.PatchNamespacedCronJobStatusAsync(new V1Patch(
-        $"{{\"status\":{{\"lastScheduleTime\":\"{DateTime.UtcNow.AddMinutes(-3):yyyy-MM-ddTHH:mm:ssZ}\"}}}}", V1Patch.PatchType.MergePatch), $"session-{id}", ns);
-    return await Running(id, known, address);
+    return await Running(id, address, () => k8s.BatchV1.PatchNamespacedCronJobStatusAsync(new V1Patch(
+        $"{{\"status\":{{\"lastScheduleTime\":\"{DateTime.UtcNow.AddMinutes(-3):yyyy-MM-ddTHH:mm:ssZ}\"}}}}", V1Patch.PatchType.MergePatch), $"session-{id}", ns));
 }
 
 async Task<V1Pod> StartByHand(string id, string address)
 {
-    var known = (await AgentPods(id)).Select(p => p.Metadata.Uid).ToHashSet();
     var cron = await k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{id}", ns);
     await k8s.BatchV1.CreateNamespacedJobAsync(new V1Job
     {
@@ -203,13 +201,16 @@ async Task<V1Pod> StartByHand(string id, string address)
         },
         Spec = cron.Spec.JobTemplate.Spec
     }, ns);
-    return await Running(id, known, address);
+    return await Running(id, address);
 }
 
-async Task<V1Pod> Running(string id, HashSet<string> known, string address)
+async Task<V1Pod> Running(string id, string address, Func<Task>? ask = null)
 {
-    for (var until = DateTime.UtcNow.AddSeconds(70); DateTime.UtcNow < until; await Task.Delay(100))
-        if ((await AgentPods(id)).FirstOrDefault(p => !known.Contains(p.Metadata.Uid)) is { } pod) { await Status(pod, "Running", address); return pod; }
+    for (var until = DateTime.UtcNow.AddSeconds(90); DateTime.UtcNow < until; await Task.Delay(1000))
+    {
+        if ((await AgentPods(id)).FirstOrDefault(p => p.Status.Phase == "Pending") is { } pod) { await Status(pod, "Running", address); return pod; }
+        if (ask is not null) await ask();
+    }
     throw new TimeoutException($"No pod for {id}");
 }
 

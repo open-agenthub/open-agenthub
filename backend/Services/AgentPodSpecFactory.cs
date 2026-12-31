@@ -258,9 +258,7 @@ public static class AgentPodSpecFactory
             new() { Name = "AGENTHUB_TRANSCRIPT_PUT_URL", Value = context.TranscriptPutUrl }
         };
 
-        // Every run has the same token. This tells its reports from the previous run's (RunReports).
-        if (request.Mode == SessionMode.Scheduled)
-            env.AddRange(AgentHub.Api.Browser.ScheduledTemplateBrowser.Identity());
+        if (request.Mode == SessionMode.Scheduled) env.AddRange(ScheduledTemplateUpdate.Variables());
 
         // Older hubs cannot coordinate the mod with concurrent inbox and priority takes.
         // Old runtimes ignore this capability and continue to own their local queue.

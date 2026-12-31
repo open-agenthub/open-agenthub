@@ -119,6 +119,23 @@ public sealed partial class KubernetesBrowserServiceTests
     }
 
     [PostgreSqlFact]
+    public async Task AStartThatWaitsTooLongForAStopElsewhere_SaysSo()
+    {
+        await using var db = await BrowserDatabase.CreateAsync();
+        var runs = new Runs(new("job-1", "pod-1"));
+        var cluster = new DelayedBrowserCluster { Ready = true };
+        // Another hub stops the previous browser, which can take longer than a database command may wait.
+        await using var stopping = await new PostgresBrowserSessionLock(db.Configuration).AcquireAsync("session-1");
+        var impatient = Settings(("ConnectionStrings:Postgres", db.Configuration["ConnectionStrings:Postgres"] + ";Command Timeout=1"));
+        var service = Service(db.Leases, cluster, new RecordingArtifacts(), new PostgresBrowserSessionLock(impatient), configuration: impatient, pods: runs);
+
+        var refused = await Assert.ThrowsAsync<BrowserStartException>(() => service.EnsureAsync(Routine(), FirstRun));
+
+        Assert.Equal(BrowserStartException.PreviousStopping, refused.Code);
+        Assert.Equal(0, cluster.Creates);
+    }
+
+    [PostgreSqlFact]
     public async Task FortyRunsAtOnceOnTwoHubs_StartFiveBrowsers()
     {
         await using var db = await BrowserDatabase.CreateAsync();
