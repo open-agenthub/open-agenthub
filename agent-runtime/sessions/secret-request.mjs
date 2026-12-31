@@ -29,13 +29,18 @@ export function availability(secret, env = process.env, exists = fs.existsSync) 
   const present = env.AGENTHUB_SECRET_ENV === undefined
     ? Object.hasOwn(env, secret.name)
     : env.AGENTHUB_SECRET_ENV.split(',').includes(secret.name);
-  return { availableAs: `$${secret.name}`, present };
+  // The hub compares the whole variable set. Presence proves only the name made it into this process.
+  const pending = secret.restartRequired === true
+    ? { restartRequired: true, note: 'Session variables changed after startup. Ask the owner to restart the session before using this variable. The current value may be outdated.' }
+    : {};
+  return { availableAs: `$${secret.name}`, present, ...pending };
 }
 
 function provided(answer, env, exists) {
-  const secret = { name: answer.name, delivery: answer.delivery };
+  const secret = { name: answer.name, delivery: answer.delivery, restartRequired: answer.restartRequired };
   const where = availability(secret, env, exists);
   const result = { status: 'provided', name: secret.name, delivery: secret.delivery, availableAs: where.availableAs };
+  if (where.restartRequired) return { ...result, restartRequired: true, note: where.note };
   if (where.present) return result;
   result.note = secret.delivery === 'file'
     ? 'The file is on its way into this pod and should appear within a minute or two.'

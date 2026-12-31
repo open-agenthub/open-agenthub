@@ -739,6 +739,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return live || (scheduledTemplate is not null && ScheduledTemplateSecrets.Names(scheduledTemplate) is not null);
     }
 
+    public async Task<bool> SecretEnvironmentChangedAsync(string sessionId, CancellationToken ct = default)
+        => await SecretsPendingRestartAsync(sessionId, await TryReadPodAsync($"session-{sessionId}", ct), ct);
+
     private async Task<bool> SecretsPendingRestartAsync(string id, V1Pod? pod, CancellationToken ct) =>
         pod is not null && SecretsPendingRestart(pod,
             (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.EnvSecretName(id), ct))?.Metadata?.ResourceVersion);

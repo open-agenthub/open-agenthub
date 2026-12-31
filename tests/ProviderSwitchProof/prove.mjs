@@ -94,6 +94,10 @@ if(process.env.PROOF_RECOVERY==='1'&&process.env.PROOF_RECOVERY_SCOPE==='journal
 try{
  await until(async()=>{await api('credentials');return true;},'backend ready');
  await api('credentials','PUT',{anthropicApiKey:'synthetic-claude-proof',openAiApiKey:'synthetic-codex-proof'},204);
+ if (!repositoryMode && process.env.PROOF_RECOVERY !== '1') {
+  const { proveVariableRestart } = await import('../SessionVariableRestartProof/prove.mjs');
+  await proveVariableRestart({ api, kubectl, json, ns, until, backendUrl, headers });
+ }
  let ownerKey;
  if(process.env.PROOF_RECOVERY_SCOPE==='held'){const {proveHeldRecovery}=await import('../ProviderRecoveryProof/held.mjs');await proveHeldRecovery({api,json,kubectl,openTerminal,openSourceShell,until,seedSubscriptions,headers,backendUrl,ns,control});}
  else for(const authMode of ['ApiKey','Subscription']){
