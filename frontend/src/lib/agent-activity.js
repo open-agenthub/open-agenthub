@@ -9,6 +9,7 @@ export function parseActivityFrame(data) {
       ['hooks', 'output'].includes(frame.source)
       ? { state: frame.state, source: frame.source,
           ...(typeof frame.ready === 'boolean' ? { ready: frame.ready } : {}),
+          ...(Number.isInteger(frame.guard) ? { guard: frame.guard } : {}),
           ...(['approval', 'answer'].includes(frame.reason) ? { reason: frame.reason } : {}),
           ...(frame.reason === 'answer' && Array.isArray(frame.questions) ? { questions: questionsOf(frame.questions) } : {}),
           ...(frame.reason === 'approval' && approvalOf(frame.approval) ? { approval: approvalOf(frame.approval) } : {}),
@@ -46,6 +47,15 @@ function approvalOf(value) {
   return { ...(text(value.id) ? { id: value.id } : {}), tool: value.tool, description: text(value.description), detail: text(value.detail),
     ...(more.length ? { more: more.map(({ name, value }) => ({ name, value })) } : {}), ...(value.complete === true && value.truncated !== true && more.length === given.length ? { complete: true } : {}),
     ...(value.truncated === true ? { truncated: true } : {}) }
+}
+
+// What the runtime did with an input message that carried a guard (#1032): false when a dialog was open.
+export function parseInputFrame(data) {
+  if (typeof data !== 'string' || !data.startsWith('{')) return null
+  try {
+    const frame = JSON.parse(data)
+    return frame?.type === 'agenthub' && frame.subtype === 'input' && typeof frame.accepted === 'boolean' ? { accepted: frame.accepted } : null
+  } catch { return null }
 }
 
 export function parsePersistenceFrame(data) {

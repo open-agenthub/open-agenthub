@@ -1,3 +1,4 @@
+import { viewerToken } from '../supervisor.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
@@ -33,7 +34,7 @@ test('real clipboard HTTP requests target the visible tab with both CDP clients 
     }
   });
   const endpoint = await launchBrowser(t, cleanup);
-  const supervisor = new BrowserSupervisor({ cdpUrl: endpoint });
+  const supervisor = new BrowserSupervisor({ cdpUrl: endpoint, token: 'lease-secret' });
   cleanup.push(() => supervisor.shutdown());
   await supervisor.start();
   const page = await supervisor.context.newPage();
@@ -45,14 +46,14 @@ test('real clipboard HTTP requests target the visible tab with both CDP clients 
     await locator.click();
     await locator.fill('');
     const response = await fetch('http://127.0.0.1:6081/clipboard/paste', {
-      method: 'POST', body: JSON.stringify({ text: 'local text\nsecond line' }),
+      method: 'POST', headers: { 'x-browser-viewer': viewerToken('lease-secret') }, body: JSON.stringify({ text: 'local text\nsecond line' }),
     });
     assert.equal(response.status, 204);
     assert.equal(await locator.inputValue(), 'local text\nsecond line');
     await locator.evaluate(element => element.select());
     for (const cut of [false, true]) {
       const copied = await fetch('http://127.0.0.1:6081/clipboard/copy', {
-        method: 'POST', body: JSON.stringify({ cut }),
+        method: 'POST', headers: { 'x-browser-viewer': viewerToken('lease-secret') }, body: JSON.stringify({ cut }),
       });
       assert.equal(copied.status, 200);
       assert.deepEqual(await copied.json(), { text: 'local text\nsecond line' });
@@ -78,7 +79,7 @@ test('real browser: with no page focused, the clipboard takes the tab switched t
     }
   });
   const endpoint = await launchBrowser(t, cleanup);
-  const supervisor = new BrowserSupervisor({ cdpUrl: endpoint });
+  const supervisor = new BrowserSupervisor({ cdpUrl: endpoint, token: 'lease-secret' });
   cleanup.push(() => supervisor.shutdown());
   await supervisor.start();
   const agent = await connectBrowser(await agentEngine(), endpoint);
@@ -125,7 +126,7 @@ async function start(t, { fold = true } = {}) {
     }
   });
   const endpoint = await launchBrowser(t, cleanup);
-  const supervisor = new BrowserSupervisor({ cdpUrl: endpoint });
+  const supervisor = new BrowserSupervisor({ cdpUrl: endpoint, token: 'lease-secret' });
   // A second window is otherwise turned into a tab.
   if (!fold) supervisor.keepInFirstWindow = async () => false;
   cleanup.push(() => supervisor.shutdown());
@@ -153,7 +154,7 @@ async function start(t, { fold = true } = {}) {
     },
   };
 }
-const send = (action, body) => fetch(`http://127.0.0.1:6081/clipboard/${action}`, { method: 'POST', body: JSON.stringify(body) });
+const send = (action, body) => fetch(`http://127.0.0.1:6081/clipboard/${action}`, { method: 'POST', headers: { 'x-browser-viewer': viewerToken('lease-secret') }, body: JSON.stringify(body) });
 async function pasteInto(field, others) {
   assert.equal((await send('paste', { text: 'pasted' })).status, 204);
   // Playwright reads a field outside the page's own scripts.

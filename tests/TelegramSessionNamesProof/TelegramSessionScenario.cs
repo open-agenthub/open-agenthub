@@ -21,7 +21,10 @@ public record WireMessage(string Method, JsonElement Body);
 
 public class SessionLookup : DispatchProxy
 {
-    public string? Title = "Build <b>& fix</b>_*";
+    // Not for a chat: every path below must show the prepared title.
+    public const string Raw = "example-value-0123456789";
+    public static string Prepared(string text) => text.Replace(Raw, "[secret:TOKEN]");
+    public string? Title = "Build <b>& fix</b>_* " + Raw;
     public bool Running;
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
@@ -33,6 +36,7 @@ public class SessionLookup : DispatchProxy
             nameof(ISessionService.ListSessionsAsync) => Task.FromResult<IReadOnlyList<SessionInfo>>([info]),
             nameof(ISessionService.CreateSessionAsync) => Task.FromResult(info),
             nameof(ISessionService.TouchActivityAsync) => Task.CompletedTask,
+            nameof(ISessionService.OwnerMaskAsync) => Task.FromResult<Func<string, string>>(Prepared),
             _ => throw new NotSupportedException(method.Name)
         };
     }
@@ -110,6 +114,13 @@ public static class TelegramSessionScenario
                         var frame = await socket.ReceiveAsync(buffer, stop.Token);
                         if (frame.MessageType == WebSocketMessageType.Close)
                         { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", stop.Token); break; }
+                        using var json = JsonDocument.Parse(buffer.AsMemory(0, frame.Count));
+                        if (json.RootElement.GetProperty("type").GetString() == "subscribe")
+                        {
+                            var idle = """{"type":"agenthub","subtype":"activity","state":"idle","source":"hooks"}"""u8.ToArray();
+                            await socket.SendAsync(idle, WebSocketMessageType.Text, true, stop.Token);
+                            continue;
+                        }
                     }
                     socket.Dispose();
                     continue;
@@ -163,10 +174,10 @@ public static class TelegramSessionScenario
                 await bindings.UpsertAsync(new("telegram", "ab121234", "previous-owner", "5", null, null, false));
             }
             var indicator = new WorkingIndicator(TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30));
-            var notifier = new TelegramNotifier(opts, tg, bindings, users, conversations, indicator, NullLogger<TelegramNotifier>.Instance);
+            var notifier = new TelegramNotifier(opts, tg, bindings, users, conversations, indicator, NullLogger<TelegramNotifier>.Instance, new ChatTitles(() => sessions));
             var store = DispatchProxy.Create<ISessionStore, StoredTitle>();
             ((StoredTitle)store).Lookup = lookup;
-            var editor = new TelegramPermissionNotifier(opts, tg, bindings, users, permissions, store);
+            var editor = new TelegramPermissionNotifier(opts, tg, bindings, users, permissions, store, new ChatTitles(() => sessions));
             var update = new TelegramUpdateService(opts, tg, bindings, new ChatLinkCodeStore(cfg), users,
                 permissions, sessions, conversations, new ChatRepoService(null!, NullLogger<ChatRepoService>.Instance),
                 indicator, new AgentPodRequests(new HttpClient(), new LocalPod()), cfg, NullLogger<TelegramUpdateService>.Instance);
@@ -218,17 +229,18 @@ public static class TelegramSessionScenario
                     (await bindings.GetActiveAsync("telegram", "5"))?.SessionId != "bbbb1234")
                     throw new Exception("Empty tag changed the active session");
                 if (wire.Count == 0) throw new Exception("No Bot API calls for " + path);
+                if (wire.Any(w => w.Body.GetRawText().Contains(SessionLookup.Raw))) throw new Exception("Unprepared title for " + path);
                 foreach (var item in wire.Where(w => w.Body.TryGetProperty("text", out _)))
                 {
                     var text = item.Body.GetProperty("text").GetString()!;
                     var expected = path switch
                     {
                         "fallback" => "#ab12",
-                        "long-title" => ChatFormatting.SessionLabel("ab121234", lookup.Title),
+                        "long-title" => ChatFormatting.SessionLabel("ab121234", ChatTitle.Prepared(lookup.Title)),
                         "use-empty" or "use-bang-empty" => "Usage: /use #ab12 or /use ab12.",
                         "use-unknown" or "use-other" => "No session matches that tag.",
                         "use-ambiguous" => "Ambiguous — be more specific.",
-                        _ => lookup.Title!
+                        _ => SessionLookup.Prepared(lookup.Title!)
                     };
                     if (!text.Contains(expected)) throw new Exception(path + " missing origin: " + text);
                     if (text.Length > 4096 || item.Body.TryGetProperty("parse_mode", out _)) throw new Exception("Unsafe wire formatting");

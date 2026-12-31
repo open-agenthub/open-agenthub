@@ -35,6 +35,7 @@ public class RunningSessions : DispatchProxy
         nameof(ISessionService.GetSessionAsync) => GetAsync((string)args![0]!, (string)args[1]!),
         nameof(ISessionService.ListSessionsAsync) => ListAsync((string)args![0]!),
         nameof(ISessionService.TouchActivityAsync) => Task.CompletedTask,
+        nameof(ISessionService.OwnerMaskAsync) => Task.FromResult<Func<string, string>>(text => text),
         _ => throw new NotSupportedException(method.Name)
     };
 
@@ -131,7 +132,7 @@ public static class PinnedSessionScenario
             var tg = new TelegramClient(factory, opts, NullLogger<TelegramClient>.Instance);
             var conversations = new TelegramConversationFactory(tg, bindings, users, cfg, NullLogger<TelegramConversationFactory>.Instance);
             var indicator = new WorkingIndicator(TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30));
-            var notifier = new TelegramNotifier(opts, tg, bindings, users, conversations, indicator, NullLogger<TelegramNotifier>.Instance);
+            var notifier = new TelegramNotifier(opts, tg, bindings, users, conversations, indicator, NullLogger<TelegramNotifier>.Instance, new ChatTitles(() => lookup));
             var update = new TelegramUpdateService(opts, tg, bindings, codes, users, permissions, lookup, conversations,
                 new ChatRepoService(null!, NullLogger<ChatRepoService>.Instance), indicator,
                 new AgentPodRequests(new HttpClient(), new LocalPod()), cfg, NullLogger<TelegramUpdateService>.Instance);
@@ -258,6 +259,12 @@ public static class PinnedSessionScenario
                     break;
                 }
                 using var json = JsonDocument.Parse(buffer.AsMemory(0, frame.Count));
+                if (json.RootElement.GetProperty("type").GetString() == "subscribe")
+                {
+                    var idle = """{"type":"agenthub","subtype":"activity","state":"idle","source":"hooks"}"""u8.ToArray();
+                    await socket.SendAsync(idle, WebSocketMessageType.Text, true, stop);
+                    continue;
+                }
                 lock (typed) typed.Add(json.RootElement.GetProperty("data").GetString()!);
             }
         }

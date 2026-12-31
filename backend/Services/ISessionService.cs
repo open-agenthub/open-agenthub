@@ -93,6 +93,9 @@ public interface ISessionService
     /// hook sends on to the chat relays. Default unchanged, for test doubles without secrets.</summary>
     Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default)
         => Task.FromResult(text);
+    /// <summary>The same with everything the owner stored, whichever session holds it: for texts about several
+    /// sessions, or about deleted ones. Kept for a short time.</summary>
+    Task<Func<string, string>> OwnerMaskAsync(string owner, CancellationToken ct = default) => Task.FromResult<Func<string, string>>(text => text);
     /// <summary>The same for several texts of one session, which share one look at its copies.</summary>
     async Task<IReadOnlyList<string>> MaskSessionTextsAsync(string sessionId, IReadOnlyList<string> texts, CancellationToken ct = default)
     {
