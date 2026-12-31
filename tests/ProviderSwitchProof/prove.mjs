@@ -26,7 +26,7 @@ async function until(fn, description, attempts=process.env.PROOF_RECOVERY==='1'?
 async function api(route,method='GET',body,expected=200){
  const idempotent=method==='GET'||(route.includes('/provider-switch')&&body?.requestId);
  // A rollout can finish before the Service stops routing to the retired backend.
- // Retry a refused connection only: an ambiguous response could replay an owner action.
+ // Retry only failures before connecting: an ambiguous response could replay an owner action.
  const attempts=upgrade?20:recovery&&idempotent?120:1;
  let last;
  for(let attempt=0;attempt<attempts;attempt++){
@@ -38,7 +38,7 @@ async function api(route,method='GET',body,expected=200){
    assert.equal(response.status,expected,method+' '+route+': '+text);
    return text?JSON.parse(text):null;
   }catch(error){
-   if(upgrade&&error.cause?.code==='ECONNREFUSED'&&attempt+1<attempts){last=error;await sleep(500);continue;}
+   if(upgrade&&['ECONNREFUSED','UND_ERR_CONNECT_TIMEOUT'].includes(error.cause?.code)&&attempt+1<attempts){last=error;await sleep(500);continue;}
    if(!recovery||!idempotent||!['TypeError','TimeoutError','AbortError'].includes(error.name)){error.message=method+' '+route+': '+error.message;throw error;}
    last=error;await sleep(500);
   }
