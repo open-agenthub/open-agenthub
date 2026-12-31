@@ -78,9 +78,9 @@ test('page actions share negotiation and a lost reply never repeats a click', as
   });
   const snapshots = await Promise.all([client.snapshot(), client.snapshot()]);
   assert.equal(snapshots[0].title, 'Title');
-  await assert.rejects(client.click('e3-1'), /browser_backend_http_404/);
+  await assert.rejects(client.click('e3-1'), /stale_browser_reference/);
   await client.snapshot();
-  assert.deepEqual(calls, ['open', 'snapshot', 'snapshot', 'click', 'open', 'snapshot']);
+  assert.deepEqual(calls, ['open', 'snapshot', 'snapshot', 'click', 'snapshot']);
 });
 
 test('a failed page negotiation does not open a direct connection on a temporary error', async () => {
@@ -90,4 +90,27 @@ test('a failed page negotiation does not open a direct connection on a temporary
     async page() { throw new Error('browser_backend_http_503'); }
   });
   await assert.rejects(client.snapshot(), /browser_backend_http_503/);
+});
+
+test('alternating hub versions use the connection that issued each snapshot reference', async () => {
+  const { PageClient } = await import('../../browser/page-client.mjs');
+  let calls = 0;
+  const client = new PageClient({
+    start: async () => ({}),
+    async page({ action }) {
+      if (++calls % 2 === 0) throw new Error('browser_backend_http_404');
+      return action === 'open' ? { clientId: 'running' } : { value: { title: 'supervisor' } };
+    }
+  });
+  client.direct.start = async () => {};
+  client.direct.snapshot = async () => ({ title: 'direct' });
+  client.direct.click = async ref => ({ clicked: ref });
+  await client.start();
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await client.snapshot()).title, 'direct');
+    assert.equal((await client.click('e3-1')).clicked, 'e3-1');
+    assert.equal((await client.snapshot()).title, 'supervisor');
+  }
+  assert.equal(calls, 5);
+  await assert.rejects(client.click('e3-1'), /stale_browser_reference/);
 });

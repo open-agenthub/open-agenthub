@@ -73,6 +73,16 @@ function signalBrowser(signal) {
 
 const results = [];
 console.log('start', JSON.stringify(await call('browser_start')));
+if (process.env.PROOF_ALTERNATE) {
+  for (let i = 0; i < 4; i++) {
+    const read = await call('browser_snapshot');
+    console.log('alternating snapshot', i + 1, read.ok);
+    if (!read.ok) process.exit(1);
+  }
+  await client.close();
+  fixtures.server.close();
+  process.exit(0);
+}
 const scenarios = (process.env.PROOF_SCENARIOS ??
   'nav,busy,close-self,replace,popup,download,file,alert,confirm-nav').split(',');
 for (const id of scenarios) {

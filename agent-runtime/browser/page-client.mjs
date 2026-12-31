@@ -14,24 +14,27 @@ export class PageClient {
 
   async open() {
     const connection = await this.backend.start();
+    this.connection = connection;
+    await this.negotiate();
+    return connection;
+  }
+
+  async negotiate() {
     let reply;
     try {
       reply = await this.backend.page({ action: 'open', clientId: this.clientId });
     } catch (error) {
-      // Only negotiation with an older hub or browser may switch protocols.
-      // An action whose reply was lost must never be repeated.
       if (error.message !== 'browser_backend_http_404') throw error;
       this.clientId = null;
-      return this.direct.start(connection);
+      return this.direct.start(this.connection);
     }
     if (!reply?.clientId) throw new Error(reply?.error ?? 'browser_operation_failed');
-    if (this.clientId === null) this.direct.drop();
     this.clientId = reply.clientId;
-    return connection;
   }
 
   drop() {
     this.clientId = undefined;
+    this.directRefs = false;
     this.direct.drop();
   }
 
@@ -40,11 +43,29 @@ export class PageClient {
   stop() { this.drop(); return this.backend.stop(); }
 
   async call(body, legacy) {
+    // A reference belongs to the connection that took the snapshot. Never
+    // resolve its number in a different connection, even during a rolling update.
+    if (body.ref && this.directRefs) return legacy(this.direct);
     if (this.clientId === undefined) await this.start();
-    if (this.clientId === null) return legacy(this.direct);
+    else if (!this.clientId) await this.negotiate();
+    const fallback = async () => {
+      if (body.ref) throw new Error('stale_browser_reference');
+      await this.direct.start(this.connection);
+      this.directRefs = body.action === 'snapshot';
+      return legacy(this.direct);
+    };
+    if (!this.clientId) return fallback();
     let reply;
     try { reply = await this.backend.page({ ...body, clientId: this.clientId }); }
-    catch (error) { this.drop(); throw error; }
+    catch (error) {
+      // Only a missing hub route means the action never ran. The hub maps
+      // errors from the browser itself to a different status.
+      if (error.message === 'browser_backend_http_404') return fallback();
+      this.drop();
+      throw error;
+    }
+    if (body.action === 'snapshot' || body.action === 'navigate' || body.action === 'tabs' && body.tab !== 'list')
+      this.directRefs = false;
     if (reply.dialogPending) {
       this.onDialog?.();
       return {};

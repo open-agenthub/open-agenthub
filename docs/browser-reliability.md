@@ -189,8 +189,14 @@ including the run identity for a scheduled session.
 Returning page data over the existing browser control channel gives one place to
 prepare page results. A separate implementation for older images would let snapshot
 and typing behaviour drift, so both images build from the same page code.
-Only a missing page route during initial negotiation selects direct browser access
-for mixed versions. Retrying a failed click over a different connection could click twice.
+During an update each call can reach a different hub. Only a missing route
+permits direct access for that call. A refusal or a timeout could follow an action
+that already ran. Retrying could click twice. References stay on the connection
+that issued them. If a click cannot reach that connection, take a fresh snapshot.
+
+The supervisor tracks the tool connection across asynchronous calls. A late
+exception closes that connection and fails its pending calls without ending the
+browser or the other connections. Only the event category goes to the log.
 
 The supervisor connects to Chromium locally on 9223. Updated page tools reach the
 supervisor through the hub on the browser control port. Session access to the

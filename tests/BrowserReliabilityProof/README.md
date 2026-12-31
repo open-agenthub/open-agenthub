@@ -46,3 +46,7 @@ The proof checks that the session and lease must both match. It times a large
 snapshot alongside an edit from the viewer's page, stalls one tab for the full
 navigation timeout, then restarts the browser during another navigation. It
 requires the interrupted call to fail and the next navigation to start a fresh connection automatically.
+
+Set `PROOF_ALTERNATE=1` for compare.mjs without --direct to alternate between
+a hub that has the page route and one that returns 404. Four consecutive
+snapshots must succeed after negotiation.

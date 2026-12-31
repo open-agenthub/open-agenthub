@@ -865,6 +865,7 @@ async function main() {
   process.once('SIGTERM', terminate);
   process.once('SIGINT', terminate);
   await supervisor.start();
+  supervisor.pageTools.guard();
   console.log('[browser-supervisor] ready');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
