@@ -1,5 +1,6 @@
 import { auth, getIdToken, getToken, login } from './auth.js'
 import { failureText, SIGN_IN_EXPIRED, UNREACHABLE } from './lib/errors.js'
+import { setHubTime } from './lib/clock.js'
 export { initAuth, auth, config } from './auth.js'
 
 // Bearer header from the current access token (empty in "auth disabled" mode), plus the ID
@@ -48,13 +49,14 @@ async function responseError(res) {
 }
 
 // `sending` is asked right before the request leaves: false drops it. The login may have to be renewed
-// first, which takes as long as the identity provider does.
-async function req(method, path, body, signal, sending) {
+// first, which takes as long as the identity provider does. `answered` gets a successful answer itself.
+async function req(method, path, body, signal, { cache, answered, sending } = {}) {
   const headers = { 'Content-Type': 'application/json', ...(await authHeaders()) }
   if (sending && !sending()) throw new DOMException('Cancelled before it was sent.', 'AbortError')
-  const res = await send(`/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal })
+  const res = await send(`/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal, cache })
   if (res.status === 401) handle401()
   if (!res.ok) throw await responseError(res)
+  answered?.(res)
   return res.status === 204 ? null : res.json()
 }
 
@@ -135,8 +137,9 @@ export const api = {
   },
   listSessions: async signal => {
     const [owned, shared] = await Promise.all([
-      req('GET', '/sessions', undefined, signal),
-      req('GET', '/sessions/shared', undefined, signal).catch(error => { if (error.status === 402) return []; throw error })
+      // The answer with the deadlines also says what time it is there.
+      req('GET', '/sessions', undefined, signal, { cache: 'no-store', answered: res => setHubTime(res.headers) }),
+      req('GET', '/sessions/shared', undefined, signal, { cache: 'no-store' }).catch(error => { if (error.status === 402) return []; throw error })
     ])
     return [...owned, ...shared.filter(session => !owned.some(item => item.id === session.id))]
   },
@@ -170,7 +173,7 @@ export const api = {
   getFilePresentation: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/files/presentation`),
   setFilePresentation: (id, fileId) => req('PUT', `/sessions/${encodeURIComponent(id)}/files/presentation`, { fileId }),
   previewSchedule: (schedule, timeZone) => req('GET', '/sessions/schedule/preview?' + new URLSearchParams({ schedule, timeZone })),
-  createSession: (data, sending) => req('POST', '/sessions', data, undefined, sending),
+  createSession: (data, sending) => req('POST', '/sessions', data, undefined, { sending }),
   updateSession: (id, data) => req('PATCH', `/sessions/${id}`, data),
   duplicateSession: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/duplicate`, data),
   listSessionOrder: signal => req('GET', '/session-organization/order', undefined, signal),
