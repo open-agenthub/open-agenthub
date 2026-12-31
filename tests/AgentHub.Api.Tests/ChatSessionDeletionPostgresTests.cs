@@ -162,6 +162,27 @@ public class ChatSessionDeletionPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task Signal_ShowsThePreparedTitleEverywhere()
+    {
+        const string raw = "example-value-0123456789";
+        await using var db = await PostgresPurgeDatabase.CreateAsync();
+        var signal = await SignalRig.CreateAsync(db);
+        await AddSession(db, "aaaa1111");
+        var session = (await db.Sessions.GetByIdAsync("aaaa1111"))!;
+        session.Title = $"Deploy {raw}";
+        await db.Sessions.UpsertAsync(session);
+        await signal.Notifier.NotifyAsync(session, "question", "Hello");
+        await signal.SendAsync("!sessions");
+        await signal.SendAsync("!use aaaa");
+        await db.Bindings.RemoveSessionAsync("aaaa1111", session.Title);
+        await db.Sessions.DeleteAsync("aaaa1111");
+        await signal.SendAsync("please continue");
+        // The header, the message, the list, the choice, and the answer for the deleted session.
+        Assert.Equal(5, signal.Sent.Count);
+        Assert.All(signal.Sent, text => { Assert.Contains("Deploy [secret:TOKEN]", text); Assert.DoesNotContain(raw, text); });
+    }
+
+    [PostgreSqlFact]
     public async Task Signal_ExpiryNoticeAfterTheDeleteStillReachesTheChat()
     {
         await using var db = await PostgresPurgeDatabase.CreateAsync();
@@ -330,7 +351,7 @@ public class ChatSessionDeletionPostgresTests
             var receiver = new SignalReceiveService(opts, client, db.Bindings, db.Users, permissions, sessions,
                 new ChatRepoService(null!, NullLogger<ChatRepoService>.Instance), indicator, null!, db.Config,
                 NullLogger<SignalReceiveService>.Instance);
-            var notifier = new SignalNotifier(opts, client, db.Bindings, db.Users, indicator, db.Config, NullLogger<SignalNotifier>.Instance);
+            var notifier = new SignalNotifier(opts, client, db.Bindings, db.Users, indicator, db.Config, NullLogger<SignalNotifier>.Instance, new ChatTitles(() => sessions));
             return new SignalRig { Sent = sent, Receiver = receiver, Notifier = notifier, Permissions = permissions };
         }
 
@@ -351,6 +372,7 @@ public class ChatSessionDeletionPostgresTests
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
             nameof(ISessionService.ListSessionsAsync) => ListAsync((string)args![0]!),
+            nameof(ISessionService.OwnerMaskAsync) => Task.FromResult<Func<string, string>>(text => text.Replace("example-value-0123456789", "[secret:TOKEN]")),
             nameof(ISessionService.GetSessionAsync) => GetAsync((string)args![0]!, (string)args[1]!),
             _ => throw new NotSupportedException(method.Name)
         };

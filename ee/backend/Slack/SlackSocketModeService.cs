@@ -44,6 +44,8 @@ public sealed class SlackSocketModeService : BackgroundService
     private readonly ChatCompletions? _completions;
     private readonly IDecisionRequestStore? _decisionRequests;
 
+    private readonly AgentHub.Api.Chat.ChatTitles _titles;
+
     public SlackSocketModeService(SlackOptions opts, IEnterpriseLicense license, SlackClient slack,
         SlackThreadStore threads, AgentHub.Api.Permissions.PermissionStore permissions,
         ISessionService sessions, UserDirectory users, ChatRepoService repos, WorkingIndicator indicator,
@@ -52,6 +54,7 @@ public sealed class SlackSocketModeService : BackgroundService
         ChatFollowUps? followUps = null)
     {
         _targets = targets;
+        _titles = new(() => sessions);
         _followUps = followUps;
         _completions = completions;
         _decisions = decisions; _decisionRequests = decisionRequests;
@@ -312,7 +315,7 @@ public sealed class SlackSocketModeService : BackgroundService
 
         // Open the session's thread right here (same header as the notifier's first
         // contact) so replies in it drive the session from the start.
-        var header = $":robot_face: *Open AgentHub* · *{Escape(info.Title)}* (`{info.Mode}`)\n" +
+        var header = $":robot_face: *Open AgentHub* · *{Escape((await _titles.ForChatAsync(user.Owner, info.Title, ct)).Or(info.Id))}* (`{info.Mode}`)\n" +
                      $"Session `{info.Id}` — owner `{user.Owner}`\n" +
                      (string.IsNullOrEmpty(_frontendOrigin) ? "" : $"<{_frontendOrigin}/s/{info.Id}|Open the session ↗>\n") +
                      "_Reply in this thread to talk to the agent. !status shows progress._";

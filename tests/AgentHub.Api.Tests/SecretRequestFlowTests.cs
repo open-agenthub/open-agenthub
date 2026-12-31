@@ -740,6 +740,9 @@ public class SecretRequestFlowTests
         public string? Value { get; set; }
         public bool CopiesUnreadable { get; set; }
         public int Looks { get; private set; }
+        public Task<Func<string, string>> OwnerMaskAsync(string owner, CancellationToken ct = default) =>
+            CopiesUnreadable ? Task.FromException<Func<string, string>>(new HttpRequestException("no cluster"))
+            : Task.FromResult<Func<string, string>>(text => Value is null ? text : text.Replace(Value, "[secret:TOKEN]"));
         public Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
             Looks++ < 0 || CopiesUnreadable ? Task.FromException<string>(new HttpRequestException("no cluster"))
             : Task.FromResult(Value is null ? text : text.Replace(Value, "[secret:TOKEN]"));

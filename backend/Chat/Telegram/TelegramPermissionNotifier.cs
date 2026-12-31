@@ -25,9 +25,11 @@ public sealed class TelegramPermissionNotifier : IPermissionNotifier, IPermissio
     // deadlocks on its own singleton lock at startup instead of throwing (#371).
     private readonly ISessionStore _sessions;
 
+    private readonly ChatTitles _titles;
+
     public TelegramPermissionNotifier(TelegramOptions opts, TelegramClient tg,
-        ChatBindingStore bindings, UserDirectory users, PermissionStore store, ISessionStore sessions)
-    { _opts = opts; _tg = tg; _bindings = bindings; _users = users; _store = store; _sessions = sessions; }
+        ChatBindingStore bindings, UserDirectory users, PermissionStore store, ISessionStore sessions, ChatTitles titles)
+    { _titles = titles; _opts = opts; _tg = tg; _bindings = bindings; _users = users; _store = store; _sessions = sessions; }
 
     public async Task<bool> PostAsync(PermissionRequest req, CancellationToken ct = default)
     {
@@ -94,7 +96,7 @@ public sealed class TelegramPermissionNotifier : IPermissionNotifier, IPermissio
         => $"⏰ Expired — {tool}. Please answer in the web terminal.";
 
     private async Task<string> OriginAsync(PermissionRequest req, CancellationToken ct)
-        => ChatFormatting.Header(req.SessionId, (await _sessions.GetAsync(req.Owner, req.SessionId, ct))?.Title);
+        => ChatFormatting.Header(req.SessionId, await _titles.ForChatAsync(req.Owner, (await _sessions.GetAsync(req.Owner, req.SessionId, ct))?.Title, ct));
 
     private static string Trim(string s, int max) => s.Length <= max ? s : s[..max] + " …";
 }

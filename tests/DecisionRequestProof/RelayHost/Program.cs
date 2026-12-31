@@ -47,6 +47,7 @@ if (completionProof)
 }
 var service = DispatchProxy.Create<ISessionService, Unused>();
 builder.Services.AddSingleton(service);
+builder.Services.AddSingleton(new ChatTitles(() => service));
 if (resume)
 {
     builder.Services.AddSingleton<ISessionExpiryLock, PostgresSessionExpiryLock>();
@@ -358,6 +359,7 @@ public class Unused : DispatchProxy
         {
             "MaskSessionSecretsAsync" => Task.FromResult(SecretMask.Apply((string)args![1]!,
                 SecretMask.SessionCredentials("proof-hidden-value", null))),
+            "OwnerMaskAsync" => Task.FromResult<Func<string, string>>(text => text),
             "MaskSessionTextsAsync" => Task.FromResult<IReadOnlyList<string>>(((IReadOnlyList<string>)args![1]!)
                 .Select(text => SecretMask.Apply(text, SecretMask.SessionCredentials("proof-hidden-value", null))).ToList()),
             "GetScrollbackAsync" when Resume is not null => Task.FromResult<string?>(null),

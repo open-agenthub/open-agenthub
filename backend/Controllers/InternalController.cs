@@ -149,7 +149,7 @@ public sealed class InternalController : ControllerBase
         var link = string.IsNullOrEmpty(_frontendOrigin) ? null : $"{_frontendOrigin}/s/{session.Id}";
         var text = string.Join("\n", new[]
         {
-            $"{ChatFormatting.SessionLabel(session.Id, title)} — {outcome}",
+            $"{ChatFormatting.SessionLabel(session.Id, ChatTitle.Prepared(title))} — {outcome}",
             ChatCompletions.Line(reason), ChatCompletions.Line(summary), link
         }.Where(line => !string.IsNullOrWhiteSpace(line)));
         return _observers.Select(observer => (observer.Platform, text)).ToList();
