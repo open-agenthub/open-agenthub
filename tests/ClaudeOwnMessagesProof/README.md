@@ -1,0 +1,19 @@
+# Claude Code's own messages (#1000)
+
+`record.mjs` runs the pinned Claude Code in a real terminal against a local stand-in for the model
+and has it write every message of its own we could provoke: background commands that finish, fail and
+end during a turn, a monitor, local commands, a shell line, a custom command, a scheduled prompt and a
+compaction. A person pasting such a block is in it as well, and the same through `-p` and chat mode's
+`stream-json`, where prompts carry no origin. No account and no real home are used; it takes about
+five minutes.
+
+```sh
+npm i @xterm/headless@5.5.0            # in a scratch directory
+XTERM=<that directory> node tests/ClaudeOwnMessagesProof/record.mjs <outdir>
+python3 tests/ClaudeOwnMessagesProof/fixture.py <outdir>/transcript.jsonl \
+  > tests/AgentHub.Api.Tests/Fixtures/claude-own-messages.jsonl
+```
+
+Repeat it after a version bump and read the difference: a new field or origin shows up here first.
+With 2.1.358 a command stopped by the agent or in `/tasks` leaves no message, so the tests check
+"stopped" with a written example.

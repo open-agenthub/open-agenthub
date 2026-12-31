@@ -171,8 +171,8 @@ public class NativeTranscriptTests
     [InlineData("<local-command-stdout>\u001b[1mSet model to Haiku 5.5\u001b[22m</local-command-stdout>", "note", "Model switched to Haiku 5.5")]
     [InlineData("<local-command-stdout>Kept model as `Opus 5.5`</local-command-stdout>", null, null)]
     [InlineData("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>", null, null)]
-    // Other local commands, and text that only contains the markup, stay as they were.
-    [InlineData("<local-command-stdout>Total cost: $0.01</local-command-stdout>", "user", "<local-command-stdout>Total cost: $0.01</local-command-stdout>")]
+    // Other local commands are notes too (#1000); text that only contains the markup stays as it was.
+    [InlineData("<local-command-stdout>Total cost: $0.01</local-command-stdout>", "note", "Command output: Total cost: $0.01")]
     [InlineData("<command-name>/model</command-name> typed by hand", "user", "<command-name>/model</command-name> typed by hand")]
     [InlineData("Why does <local-command-stdout>Set model to `X`</local-command-stdout> appear?", "user", "Why does <local-command-stdout>Set model to `X`</local-command-stdout> appear?")]
     public void Claude_RecognisesOnlyTheModelCommandsOwnLines(string content, string? role, string? text)

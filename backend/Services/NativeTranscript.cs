@@ -21,6 +21,9 @@ public sealed record TranscriptEntry(string Role, string Text, DateTime? At, str
     public long? Generation { get; init; }
     public string? Agent { get; init; }
     public IReadOnlyList<TranscriptAttachment>? Attachments { get; init; }
+    /// <summary>On a <c>note</c>: what kind it is and the text behind its line. The line alone is complete,
+    /// so a reader that does not know this shows it as it is.</summary>
+    public TranscriptNotice? Notice { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string? PromptId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
@@ -147,6 +150,7 @@ public static partial class NativeTranscript
             AddText(entries, "user", UnwrapPastes(ContentText(attachment, "prompt")), Timestamp(root, "timestamp"));
             return;
         }
+        if (ParseClaudeNotice(root, type, entries)) return;
         if (type is not ("user" or "assistant")) return;
         // Meta lines are the CLI talking to itself (command caveats, injected tool guidance);
         // sidechains are sub-agents whose turns the main conversation already summarises.
@@ -172,15 +176,6 @@ public static partial class NativeTranscript
         if (content.ValueKind == JsonValueKind.String)
         {
             var value = content.GetString();
-            // Clear commands are CLI bookkeeping; the Workspace renders its own readable boundary.
-            if (type == "user" && value is not null &&
-                (value.StartsWith("<command-name>/clear</command-name>", StringComparison.Ordinal) ||
-                 value.StartsWith("<command-name>/new</command-name>", StringComparison.Ordinal))) return;
-            if (type == "user" && value is not null && !TypedByPerson(root) && ModelCommand(value, out var note))
-            {
-                if (note is not null) entries.Add(new TranscriptEntry("note", note, at));
-                return;
-            }
             AddText(entries, type, type == "user" ? UnwrapPastes(value) : value, at);
             return;
         }
@@ -255,15 +250,10 @@ public static partial class NativeTranscript
     [GeneratedRegex(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])")]
     private static partial Regex AnsiEscape();
 
-    // Claude Code marks what the person typed with origin.kind "human"; the lines it records for
-    // a local command carry no origin. Typing the exact command markup by hand stays a prompt.
-    private static bool TypedByPerson(JsonElement root)
-        => root.TryGetProperty("origin", out var origin) && StringOr(origin, "kind") == "human";
-
     /// <summary>
     /// Whether <paramref name="value"/> is one of the lines Claude Code records for <c>/model</c>.
     /// The command line and a "kept" answer are dropped (<paramref name="note"/> null); a switch
-    /// becomes the note "Model switched to …". Other local commands are left as they were.
+    /// becomes the note "Model switched to …".
     /// </summary>
     private static bool ModelCommand(string value, out string? note)
     {
