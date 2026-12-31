@@ -71,9 +71,8 @@ public static class SessionInterruptionPolicy
         if (pod.Status?.Reason is "Evicted" or "Terminated" or "NodeShutdown" or "NodeLost" or "Shutdown")
             return PodCondition.Lost;
         var agent = pod.Status?.ContainerStatuses?.FirstOrDefault(c => c.Name == "agent");
-        // The OOM killer ends the session agent itself only when the session outgrew its memory
-        // limit; a new pod with the same limit runs into the same wall.
-        if (agent?.State?.Terminated?.Reason == "OOMKilled" || agent?.LastState?.Terminated?.Reason == "OOMKilled")
+        // Avoid an automatic restart loop under either node or session memory pressure.
+        if (agent?.State?.Terminated?.Reason == "OOMKilled")
             return PodCondition.AgentFailure;
         if (pod.Metadata?.DeletionTimestamp is { } deleting)
             // A pod on a node that is gone stays in deletion until somebody force-deletes it.
@@ -85,20 +84,49 @@ public static class SessionInterruptionPolicy
         return PodCondition.Healthy;
     }
 
-    /// <summary>
-    /// What an out-of-memory end says, with the limit the session hit: "Failed" alone sent people
-    /// looking for a bug in their agent when the remedy is one field in the session settings. At the
-    /// hub's ceiling that field refuses a higher value, so the reason must not send anyone there. With
-    /// the chart's defaults the ceiling is the default limit, so that is every session. The session page
-    /// offers the field only for the exact sentence that asks for it (SessionStoppedNotice.vue).
-    /// </summary>
-    public static string OutOfMemoryReason(V1Pod? pod, string? ceiling)
+    public static string OutOfMemoryReason(V1Pod? pod, string? ceiling, SessionRecord? record = null)
     {
         var limit = pod?.Spec?.Containers?.FirstOrDefault(c => c.Name == "agent")?.Resources?.Limits?
             .TryGetValue("memory", out var quantity) == true ? quantity.ToString() : null;
-        if (SessionResources.Parse(limit) is { } hit && SessionResources.Parse(ceiling) is { } most && hit >= most)
-            return $"Ran out of memory (limit {limit}), the most this hub allows for a session. Ask your administrator to raise it, or give the agent smaller steps.";
-        return $"Ran out of memory{(limit is null ? "" : $" (limit {limit})")}. Increase the session's memory limit, then resume it.";
+        const string prefix = "Ran out of memory";
+        const string unknown = ". It is not clear whether the session or its machine ran short. Resume it. If it happens again, ask your administrator to check the session limit and the machine running it.";
+        var agent = pod?.Status?.ContainerStatuses?.FirstOrDefault(c => c.Name == "agent");
+        var end = agent?.State?.Terminated;
+        // A resumed session keeps its row. Only the terminated container's lifetime identifies its samples.
+        if (record?.MemorySampleAt is not { } at || record.MemorySample is not { Current: >= 0 } sample ||
+            end?.StartedAt is not { } start || end.FinishedAt is not { } finish || at < start || at > finish)
+            return prefix + unknown;
+
+        var age = finish - at;
+        // File includes tmpfs. Anonymous memory alone misses that and unreclaimable kernel allocations.
+        if (sample is not { Anon: >= 0, Shmem: >= 0, Slab: >= 0 }) return prefix + unknown;
+        decimal retained = (decimal)sample.Anon.Value + sample.Shmem.Value + sample.Slab.Value;
+        if (retained > sample.Current) return prefix + unknown;
+
+        static string GiB(decimal bytes) => bytes is > 0 and < 10737418.24m ? "<0.01"
+            : FormattableString.Invariant($"{bytes / 1073741824m:0.##}");
+        var configured = SessionResources.Parse(limit);
+        var amount = configured is > 0 ? $"{GiB(retained)} of {GiB(configured.Value)}" : GiB(retained);
+        var detail = $"{amount} GiB, {(long)age.TotalSeconds} s before it stopped";
+        var reading = $"{prefix}. The last estimate was {detail}";
+        var podLimit = pod?.Spec?.Resources?.Limits?.TryGetValue("memory", out var shared) == true
+            ? SessionResources.Parse(shared.ToString()) : null;
+        // The kernel rounds down to a page. A genuinely different or shared cap makes attribution unsafe.
+        if (age > TimeSpan.FromSeconds(45) || configured is not { } cap || cap <= 0 ||
+            sample.Limit is not > 0 || cap - sample.Limit.Value is < 0 or >= 65536 || podLimit <= cap)
+            return reading + unknown;
+
+        if (retained >= cap * 0.9m)
+        {
+            // Keep the existing action sentence so the stopped notice offers the limit editor.
+            var likely = reading + ". The session probably reached its limit";
+            if (SessionResources.Parse(ceiling) is { } most && cap >= most)
+                return likely + ". Ask your administrator to raise the hub ceiling or give the agent smaller steps.";
+            return likely + ". Increase the session's memory limit, then resume it.";
+        }
+        if (sample.Peak >= sample.Current && sample.Peak <= cap / 2 && sample.Oom == 0 && sample.Max == 0)
+            return $"{prefix}, although the last estimate was only {detail}. Memory use may have risen quickly since then, or the machine ran short. Resume it. If it happens again, run fewer sessions at once, raise the session's memory request or add memory to the machine.";
+        return reading + unknown;
     }
 
     /// <summary>What a session says whose delete stopped its pod and did not get further.</summary>
@@ -139,7 +167,7 @@ public static class SessionInterruptionPolicy
         // The owner paused it meanwhile; the pause also forgets the interruption.
         if (record.Status == SessionStatus.Paused) return new(RecoveryAction.None);
 
-        if (pod == PodCondition.AgentFailure) return new(RecoveryAction.AgentFailure, OutOfMemoryReason(livePod, options.MemoryCeiling));
+        if (pod == PodCondition.AgentFailure) return new(RecoveryAction.AgentFailure, OutOfMemoryReason(livePod, options.MemoryCeiling, record));
         if (pod == PodCondition.Healthy)
         {
             // Back for good once the agent has said Running again and kept running for a while; a

@@ -8,7 +8,8 @@ import { inputUnavailable } from './input.js'
 const failed = reactive(new Set())
 /** Said where the person looks after a switch, until they speak again. */
 export const switched = ref(false)
-export const SWITCHED_NOTE = 'Your browser’s speech service did not work. Your voice now goes through this hub to its transcription service. Please say it again.'
+export const SWITCHED = 'Your browser’s speech service did not work. Your voice now goes through this hub to its transcription service.'
+export const SWITCHED_NOTE = SWITCHED + ' Please say it again.'
 
 /** What is left: the source to use first. The last one stays even if it cannot work, to name its reason. */
 export const speechSources = computed(() => {

@@ -8,12 +8,13 @@ import { createRequire } from 'node:module'
 const { WebSocketServer } = createRequire(new URL('../../agent-runtime/session-agent/package.json', import.meta.url))('ws')
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' }
 
-export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', dictation = 'http://127.0.0.1:8080', uiMode = 'terminal' }) {
-  const hub = { sent: [], transcribed: 0, entries: [], permissions: [], decided: [], answer: 'Fertig.', workMs: 900, state: 'idle' }
+export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', dictationSources = dictationMode === 'off' ? [] : [dictationMode], dictation = 'http://127.0.0.1:8080', uiMode = 'terminal' }) {
+  const hub = { sent: [], transcribed: 0, entries: [], permissions: [], decisions: [], secrets: [], interrupted: 0, decided: [], answer: 'Fertig.', workMs: 900, state: 'idle' }
   const session = { id: 's1', title: 'Release check', agent, phase: 'Running', status: 'Running', mode: 'Interactive', uiMode, accessRole: 'Owner', createdAt: new Date().toISOString(), repos: [] }
   const sockets = new Set()
   const frame = () => JSON.stringify({ type: 'agenthub', subtype: 'activity', state: hub.state, source: ['Cursor', 'OpenClaw'].includes(agent) ? 'output' : 'hooks', ready: true, ...(hub.state === 'waiting' ? { reason: 'approval' } : {}) })
   hub.set = state => { hub.state = state; for (const socket of sockets) socket.send(frame()) }
+  hub.screen = text => { for (const socket of sockets) socket.send(text) }
   hub.reply = text => { hub.entries.push({ role: 'assistant', text, at: new Date().toISOString() }); hub.set('idle') }
   let login
   const signIn = async () => (await fetch(dictation + '/api/login')).headers.get('set-cookie')?.split(';')[0] || ''
@@ -24,7 +25,7 @@ export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', 
     const url = req.url.split('?')[0], query = new URL(req.url, 'http://x').searchParams
     const json = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)) }
     const body = []; for await (const chunk of req) body.push(chunk)
-    if (url === '/api/config') return json({ authority: '', dictationMode })
+    if (url === '/api/config') return json({ authority: '', dictationMode, dictationSources })
     if (url === '/api/dictation') {
       const cookie = await (login ||= signIn())
       const answer = await fetch(dictation + req.url, { method: 'POST', headers: { cookie, 'content-type': req.headers['content-type'] }, body: Buffer.concat(body) })
@@ -40,8 +41,11 @@ export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', 
       const offset = Math.max(0, Number(query.get('offset')))
       return json({ source: ['Cursor', 'OpenClaw'].includes(agent) ? 'scrollback' : 'native', conversationId: 'c1', entries: hub.entries.slice(offset), text: '', offset, nextOffset: hub.entries.length, length: hub.entries.length, running: true })
     }
+    if (url === '/api/sessions/s1/decisions') return json(hub.decisions)
+    if (url === '/api/secret-requests') return json(hub.secrets)
+    if (url === '/api/secret-requests/history') return json(hub.secrets)
     if (url === '/api/needs-you') return json({ decisions: [], approvals: [] })
-    if (url.startsWith('/api/')) return json(/\/(messages|files|accounts|credentials|projects|sessions|shared|order|allowed|decisions|secret-requests|history)$/.test(url) ? [] : {})
+    if (url.startsWith('/api/')) return json(/\/(messages|files|accounts|credentials|projects|sessions|shared|order|allowed|decisions|secret-requests|secrets|history)$/.test(url) ? [] : {})
     const file = files.get(url) || files.get('/index.html')
     res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' }); fs.createReadStream(file).pipe(res)
   })
@@ -50,6 +54,7 @@ export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', 
     let typed = ''
     socket.on('close', () => sockets.delete(socket)).on('message', data => {
       let message; try { message = JSON.parse(data) } catch { return }
+      if (message.type === 'interrupt') { hub.interrupted += 1; hub.set('idle'); return uiMode === 'chat' && socket.send(JSON.stringify({ type: 'result' }) + '\n') }
       if (message.type === 'subscribe') return socket.send(frame())
       // Chat mode: the agent's own event stream instead of a terminal.
       if (message.type === 'chat') {
@@ -66,6 +71,7 @@ export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', 
         }, hub.workMs)
       }
       if (message.type !== 'input') return
+      if (message.data === '\x1b' || message.data === '\x03') { hub.interrupted += 1; return hub.set('idle') }
       typed += message.data
       if (!typed.endsWith('\r')) return
       const text = typed.replace(/\x1b\[20[01]~/g, '').trim(); typed = ''

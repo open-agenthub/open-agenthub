@@ -1,7 +1,12 @@
 using AgentHub.Api.Models;
 using Npgsql;
+using System.Text.Json;
 
 namespace AgentHub.Api.Persistence;
+
+public sealed record AgentMemory(long? Current, long? Peak, long? Anon, long? File,
+    long? Max = null, long? Oom = null, long? OomKill = null, long? High = null,
+    long? Low = null, long? OomGroupKill = null, long? Limit = null, long? Shmem = null, long? Slab = null);
 
 /// <summary>Persistent session record (registry/status). The actual Claude state lives in S3.</summary>
 public sealed class SessionRecord
@@ -137,6 +142,8 @@ public sealed class SessionRecord
     /// <summary>When the pod last reported that its agent works. Read only: written by
     /// <see cref="ISessionStore.SetAgentWorkingAsync"/> alone, never with the whole row.</summary>
     public DateTime? AgentWorkingAt { get; set; }
+    public AgentMemory? MemorySample { get; set; }
+    public DateTime? MemorySampleAt { get; set; }
     public string? ReportedModel { get; set; }
 }
 
@@ -231,9 +238,9 @@ public interface ISessionStore
     /// <summary>
     /// The agent works, or stopped working just now. By the hub's clock, and only for the pod that has this
     /// <paramref name="callbackToken"/>: a late report from before a handover says nothing about the session. Sets
-    /// <c>agent_working_at</c> and nothing else, as it comes every 30 seconds.
+    /// <c>agent_working_at</c> and the optional memory reading together.
     /// </summary>
-    Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default) => Task.CompletedTask;
+    Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null) => Task.CompletedTask;
     Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default) => Task.CompletedTask;
     Task SetReportedModelAsync(string id, string callbackToken, string? run, string? launch, string? model, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>
@@ -380,6 +387,7 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS question_title TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'Etc/UTC';
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_working_at TIMESTAMPTZ;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS memory_sample JSONB, ADD COLUMN IF NOT EXISTS memory_sample_at TIMESTAMPTZ;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS scheduled_browser BOOLEAN NOT NULL DEFAULT FALSE;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
@@ -762,7 +770,7 @@ public sealed class PostgresSessionStore : ISessionStore
     {
         // The callback token survives an ordinary resume. Only the new pod may report its model.
         await using var cmd = _db.CreateCommand(
-            "UPDATE sessions SET model_launch = $1, reported_model = NULL WHERE id = $2 AND callback_token = $3");
+            "UPDATE sessions SET model_launch = $1, reported_model = NULL, memory_sample = NULL, memory_sample_at = NULL WHERE id = $2 AND callback_token = $3");
         cmd.Parameters.AddWithValue(launch);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(callbackToken);
@@ -784,9 +792,18 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default)
+    public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null)
     {
-        await using var cmd = _db.CreateCommand("UPDATE sessions SET agent_working_at=now() WHERE id=@id AND callback_token=@token");
+        // A report without counters must not make an older reading look fresh.
+        await using var cmd = _db.CreateCommand("""
+            UPDATE sessions SET agent_working_at=now(),
+                memory_sample=CASE WHEN model_launch=@launch THEN COALESCE(@sample, memory_sample) ELSE memory_sample END,
+                memory_sample_at=CASE WHEN @sample IS NOT NULL AND model_launch=@launch THEN now() ELSE memory_sample_at END
+            WHERE id=@id AND callback_token=@token
+            """);
+        cmd.Parameters.AddWithValue("launch", NpgsqlTypes.NpgsqlDbType.Text, (object?)launch ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("sample", NpgsqlTypes.NpgsqlDbType.Jsonb,
+            memory is null ? DBNull.Value : JsonSerializer.Serialize(memory));
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("token", callbackToken);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -862,7 +879,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -988,6 +1005,8 @@ public sealed class PostgresSessionStore : ISessionStore
         WarningSaveTime = r.IsDBNull(56) ? null : r.GetDateTime(56),
         LastAgentActivityAt = r.IsDBNull(58) ? null : r.GetDateTime(58),
         MaintenanceUntil = r.IsDBNull(57) ? null : r.GetDateTime(57),
+        MemorySample = r.IsDBNull(64) ? null : JsonSerializer.Deserialize<AgentMemory>(r.GetString(64)),
+        MemorySampleAt = r.IsDBNull(65) ? null : r.GetDateTime(65),
         AgentWorkingAt = r.IsDBNull(61) ? null : r.GetDateTime(61),
         ReportedModel = r.IsDBNull(62) ? null : r.GetString(62)
     };

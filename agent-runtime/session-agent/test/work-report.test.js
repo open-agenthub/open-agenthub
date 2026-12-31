@@ -149,6 +149,7 @@ function server(extraEnv, driver) {
   s.h = createHarness({ ...env, ...extraEnv }, driver, { now: () => s.clock, fetchResponse: (url, options) => {
     if (!url.endsWith('/agent-state')) return undefined;
     assert.equal(options.headers['X-Agent-Token'], 'work-token');
+    s.launch = options.headers['X-Agent-Launch'];
     states.push(JSON.parse(options.body).state);
     return { ok: s.status < 300, status: s.status };
   } });
@@ -209,4 +210,11 @@ test('an unattended run works until it exits', async () => {
   const s = server({ AGENTHUB_MODE: 'autonomous' }, { turnHooks: true });
   await s.pass(5 * 60_000);
   assert.ok(s.states.length >= 10 && s.states.every(x => x === 'working'));
+});
+
+test('work reports identify the launch even when the callback token survives a resume', async () => {
+  const s = server({ AGENTHUB_MODEL_LAUNCH: 'launch-b' }, { turnHooks: true });
+  await s.turn('prompt');
+  await s.pass(5000);
+  assert.equal(s.launch, 'launch-b');
 });

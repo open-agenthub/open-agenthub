@@ -3,7 +3,7 @@ import ComposerIconButton from './ComposerIconButton.vue'
 import ComposerSendButton from './ComposerSendButton.vue'
 import ComposerStopButton from './ComposerStopButton.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { beginSend, clearSent, endSend, failSend, heldQueues, openDraftAttachments, releaseQueue, sendErrors, sending, setQueue, setText, workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
+import { addToDraft, beginSend, clearSent, endSend, failSend, heldQueues, openDraftAttachments, releaseQueue, sendErrors, sending, setQueue, setText, workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
 import { completeCommand, leadingCommand, rankCommands, slashQuery } from '../../lib/slash-commands.js'
 import { api } from '../../api.js'
 import { terminalSafeFile } from '../../lib/attachments.js'
@@ -43,7 +43,7 @@ const owner = Symbol('composer')
 const dictating = ref(false)
 function appendSpeech(words) {
   // Preserve edits made during transcription, including a deliberate trailing newline.
-  text.value += (/\S$/.test(text.value) ? ' ' : '') + words
+  addToDraft(drafts, props.sessionId, words)
   void nextTick(() => {
     input.value?.focus()
     input.value?.setSelectionRange(text.value.length, text.value.length)
@@ -179,7 +179,7 @@ async function submit() {
     text.value = ''
     attachments.clearReady()
     error.value = ''
-    return
+    return true
   }
   const id = props.sessionId, value = text.value, current = generation
   const sent = beginSend(id, { owner, at: new Date().toISOString(), text: value, keys: readyAttachments.value.map(item => item.key) })
@@ -200,6 +200,7 @@ async function submit() {
   sendErrors.delete(id)
   // Gone meanwhile, the composer now on screen goes on (watch(message) above).
   if (generation === current) void flush()
+  return true
 }
 function addFiles(list, pasted = false) {
   const files = Array.from(list || [])
@@ -320,16 +321,15 @@ function clearError() { error.value = '' }
 // The empty field offers conversation mode.
 const conversing = computed(() => !!props.conversation && props.conversation !== 'on' && !text.value && !attachmentItems.value.length
   && !dictating.value && accepting.value && !pending.value)
-// Conversation mode's words take the same way as typed ones: queue, errors and all. False: they are
-// still in the field.
+// Conversation mode's words take the same way as typed ones: queue, errors and all. 'draft': something
+// was put into the field meanwhile (a quote, a file), so the words join it and a person sends it.
+// False: they are in the field, with the reason next to it.
 async function sendWords(words) {
-  if (pending.value || !accepting.value) { toDraft(words); return false }
-  text.value = words
-  const id = props.sessionId
-  await submit()
-  return !sendErrors.get(id) && !drafts.get(id)
+  const occupied = !!text.value.trim() || attachmentItems.value.length > 0
+  addToDraft(drafts, props.sessionId, words)
+  if (occupied) return 'draft'
+  return await submit() === true
 }
-function toDraft(words) { appendSpeech(words) }
 // A restored message can share the draft with later edits. Only act on the preview
 // the person reviewed, even if an upload finishes while the dialog is open.
 const failedDraft = computed(() => {
@@ -349,7 +349,7 @@ function resolveDraft(preview, discard) {
   clearError()
   void flush()
 }
-defineExpose({ sendWords, toDraft, waiting: computed(() => queued.value.length > 0 || pending.value), quote, clearError, failedDraft, resolveDraft })
+defineExpose({ sendWords, waiting: computed(() => queued.value.length > 0 || pending.value), quote, clearError, failedDraft, resolveDraft })
 onBeforeUnmount(() => { generation += 1; leaveAttachments() })
 </script>
 <template>

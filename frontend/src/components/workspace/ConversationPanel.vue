@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { languageName } from '../../lib/speech/conversation.js'
 import { primary } from '../../lib/speech/text.js'
 
-const props = defineProps({ conversation: { type: Object, required: true }, sources: { type: Array, required: true } })
+const props = defineProps({ conversation: { type: Object, required: true }, sources: { type: Array, required: true }, canStopAgent: Boolean })
 const emit = defineEmits(['attention', 'left'])
 const state = props.conversation.state
 const panel = ref(null)
@@ -20,13 +20,17 @@ const label = computed(() => ({
   confirm: state.left === null ? 'Send this?' : `Sending in ${state.left} s`, sending: 'Sending…', working: 'The agent is working',
   attention: 'The agent needs you', speaking: 'Reading the answer', paused: 'Paused'
 })[state.phase] || '')
-// Said once per state: with the seconds in it, a screen reader would talk over the countdown.
-const announcement = computed(() => !state.on ? state.note
-  : state.phase === 'confirm' ? `You said: ${state.text}. ${counting.value ? 'It is sent in a few seconds. Press any key here to stop that.' : 'Send it?'}`
-  : [label.value, ['paused', 'opening', 'listening'].includes(state.phase) ? state.note : ''].filter(Boolean).join('. '))
-// Once per text: stopping the countdown must not read the whole message again.
-const counting = ref(false)
-watch(() => state.phase, phase => { if (phase === 'confirm') counting.value = state.left !== null }, { flush: 'sync' })
+// What a screen reader hears: once per state, without the seconds, which would talk over themselves. After
+// the render, when the state has settled: read while it changed, it said "Send it?" over a countdown.
+const announcement = ref('')
+const counting = computed(() => state.left !== null)
+watch([() => state.on, () => state.phase, () => state.note, counting], ([on, phase], [, before]) => {
+  announcement.value = !on ? state.note
+    : phase !== 'confirm' ? [label.value, ['paused', 'opening', 'listening'].includes(phase) ? state.note : ''].filter(Boolean).join('. ')
+    // The words were just read out; only what changed is said.
+    : before === 'confirm' ? 'The countdown stopped. Nothing is sent until you select Send now.'
+    : `You said: ${state.text}. ${counting.value ? `It is sent in ${state.left} seconds. Press any key here to stop that.` : 'Select Send now to send it.'}`
+}, { flush: 'post', immediate: true })
 
 // One main button that stays in the page while its words change, so the keyboard keeps its place.
 const action = computed(() => ({
@@ -58,15 +62,15 @@ watch(() => state.on, async on => {
       <div class="head">
         <span class="mark" :class="state.phase" aria-hidden="true"></span>
         <strong aria-hidden="true">{{ label }}</strong>
-        <button type="button" class="stop" data-conversation-stop @click="conversation.stop()">
-          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2" fill="currentColor" /></svg>Stop</button>
+        <!-- Not "Stop": next to "The agent is working" that reads as stopping the agent. -->
+        <button type="button" class="stop" data-conversation-stop :aria-label="state.phase === 'notice' ? undefined : 'End conversation mode'" @click="conversation.stop()">{{ state.phase === 'notice' ? 'Cancel' : 'End conversation' }}</button>
       </div>
       <div v-if="state.phase === 'notice'" class="body">
         <p>You speak, the agent answers, and its answer is read aloud. After a pause your words are sent.</p>
         <p v-if="sources[0] === 'browser'"><strong>Your voice</strong> is processed by your browser’s speech service, which may send it to the browser vendor.
           <template v-if="sources.includes('hub')">If that does not work, it goes through this hub to the transcription service your administrator chose, which may be external.</template></p>
         <p v-else><strong>Your voice</strong> goes through this hub to the transcription service your administrator chose. It may be external.</p>
-        <p><strong>Answers</strong> are spoken by a voice on this device. Their text is sent to no speech service.</p>
+        <p><strong>Answers</strong> are spoken by a voice on this device. Their text is sent to no speech service. Everything in an answer is read, also confidential text: mind who is listening.</p>
       </div>
       <div v-else class="body live">
         <p v-if="shownText" class="said" dir="auto" data-conversation-text>{{ shownText }}</p>
@@ -80,6 +84,8 @@ watch(() => state.on, async on => {
           <button type="button" data-conversation-edit @click="conversation.edit">Edit</button>
           <button type="button" data-conversation-discard @click="conversation.listen">Discard</button>
         </template>
+        <!-- The composer and its Stop are away while the mode is on. -->
+        <button v-if="canStopAgent && ['working', 'attention'].includes(state.phase)" type="button" class="halt" data-conversation-halt @click="conversation.endTurn">Stop the agent</button>
         <button v-if="state.rest.length && ['opening', 'listening', 'paused'].includes(state.phase)" type="button" data-conversation-more @click="conversation.readOn">Read on</button>
         <button v-if="state.repeatable && ['opening', 'listening', 'paused'].includes(state.phase)" type="button" data-conversation-repeat @click="conversation.repeat">Repeat</button>
         <details class="options">
@@ -107,7 +113,8 @@ watch(() => state.on, async on => {
 .mark:is(.attention, .confirm) { background: var(--warn); }
 @media (prefers-reduced-motion: no-preference) { .mark:is(.listening, .speaking) { animation: conversation-mark 1.6s ease-in-out infinite; } }
 @keyframes conversation-mark { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 25%, transparent); } }
-.stop { display: inline-flex; align-items: center; gap: 8px; flex: none; color: var(--danger-strong, var(--danger)); font-weight: 700; }
+.stop { flex: none; }
+.halt { color: var(--danger-strong, var(--danger)); }
 /* One height for every state, so the buttons stay where the thumb is. */
 .body.live { min-height: 48px; max-height: min(30dvh, 168px); overflow-y: auto; }
 .body p { margin: 0; line-height: 1.5; font-size: 14px; }

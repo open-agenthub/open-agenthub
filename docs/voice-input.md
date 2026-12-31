@@ -28,6 +28,29 @@ model choice and isolation are in `bundled-speech.md`.
 Conversation mode (`conversation-mode.md`) does send speech, after a visible countdown, and only
 because the person switched it on for that.
 
+## Two places, in one direction
+
+`dictation.order: "browser,server"` uses the browser's recognition first and moves on to the server when the
+browser has none, or when its service does not work (no connection, blocked, language not supported, never
+starting). The owner decided this order (#828): the browser is faster and costs the hub nothing, and the
+server works where the browser does not. The server is `dictation.endpoint` or the bundled service.
+
+- **It is a setting of its own and off by default.** Both could be configured before it existed, and then only
+  the server was used. Reading that combination as an order would have started to send audio to browser
+  vendors with an update.
+- **Never from the server to the browser.** The backend does not start with `server,browser`, the chart does not
+  render it, and the page drops a browser listed after the hub. An operator with a service of their own has
+  chosen where audio goes; an outage must not change that.
+- **The notice names both places before the first word,** so the move needs no second question. The page says when
+  it happened. Silence, a refused microphone or a missing one move nothing: the next place would not hear more.
+- **The move lasts until the page is loaded again.** Trying the broken service first for every message would cost
+  each of them a failed attempt.
+- **Words heard before the failure are not sent by themselves;** they wait for a tap.
+- An order that names the server without a usable one stops the start, instead of quietly being the browser alone.
+
+Rejected: `browserSpeechRecognition: true` beside an endpoint as the way to ask for this (see above), and
+choosing per person: where audio may go is the operator's decision.
+
 ## Capture and recognition can fail independently
 
 A browser can expose a recognizer and grant site access to a working microphone,

@@ -34,6 +34,9 @@ public interface ISessionService
     /// description, never a value. Default empty for test doubles that store none.</summary>
     Task<IReadOnlyList<SessionSecretInfo>> ListSessionSecretsAsync(string owner, CancellationToken ct = default)
         => Task.FromResult<IReadOnlyList<SessionSecretInfo>>(Array.Empty<SessionSecretInfo>());
+    /// <summary>The pod snapshots all variables together. A changed copy cannot identify which one changed.</summary>
+    Task<bool> SecretEnvironmentChangedAsync(string sessionId, CancellationToken ct = default)
+        => Task.FromResult(false);
     /// <summary>Stores a secret or updates the one with the same name, then brings every running
     /// session that receives it up to date. Throws <see cref="ArgumentException"/> for an invalid
     /// name, delivery or value.</summary>

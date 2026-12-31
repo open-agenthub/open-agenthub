@@ -135,6 +135,51 @@ it('names why there is no microphone', () => {
   expect(inputUnavailable('hub', { document: { permissionsPolicy: { allowsFeature: () => false } } })).toMatch(/page policy/)
 })
 
+it('hands over words from before an error as cut off, never as finished', async () => {
+  stubRecognition()
+  const heard = browserInput().listen({ language: 'en' })
+  recognition.onstart()
+  recognition.onresult(results('Delete the'))
+  recognition.onerror({ error: 'network' })
+  recognition.onend()
+  await expect(heard).rejects.toMatchObject({ heard: 'Delete the', silent: false })
+})
+it('closes the browser\u2019s recognition at once and keeps the words so far', async () => {
+  stubRecognition()
+  const abort = vi.fn()
+  const input = browserInput()
+  const heard = input.listen({ language: 'en' })
+  recognition.abort = abort
+  recognition.onstart()
+  recognition.onresult(results('Half a'))
+  input.suspend()
+  expect(abort).toHaveBeenCalledOnce()
+  await expect(heard).rejects.toMatchObject({ heard: 'Half a', silent: true })
+})
+it('lets the microphone go at once and still transcribes what was recorded', async () => {
+  let level = 0.001
+  const track = stubRecorder({ levels: () => level })
+  vi.spyOn(api, 'transcribe').mockResolvedValue('So far')
+  const input = serverInput()
+  input.prepare()
+  const heard = input.listen({ language: 'en' })
+  await vi.advanceTimersByTimeAsync(500)
+  level = 0.2
+  await vi.advanceTimersByTimeAsync(500)
+  input.suspend()
+  expect(track.stop).toHaveBeenCalled()
+  expect(await heard).toBe('So far')
+})
+it('gives up while the browser still asks for the microphone, and releases it when it comes', async () => {
+  const track = stubRecorder()
+  const input = serverInput()
+  const heard = expect(input.listen({ language: 'en' })).rejects.toMatchObject({ silent: true })
+  input.suspend()
+  await heard
+  await vi.advanceTimersByTimeAsync(0)
+  expect(track.stop).toHaveBeenCalled()
+})
+
 it('says that the service is broken, not the person, when recognition never starts or has no connection', async () => {
   stubRecognition()
   for (const error of [undefined, 'network', 'service-not-allowed', 'language-not-supported']) {

@@ -7,19 +7,22 @@ import { api } from '../../api.js'
  *   prepare()                          called inside the tap that starts the mode
  *   listen({ language, signal, onListening, onPartial, onEnd }) -> Promise<text>
  *   finish()                           ends the current utterance now, as a pause would
+ *   suspend()                          closes the microphone at once; listen() ends with what was heard so far
  *   close()
  *
  * listen() ends by itself when the person pauses. It rejects with a SpeechError: `silent` when nothing
- * was said, `final` when another try cannot help, `service` when the recogniser itself does not work, so
- * that another source may. A further source, such as a model in the browser,
+ * was said, `final` when another try cannot help, with `heard` for words from before an error, `service`
+ * when the recogniser itself does not work, so that another source may. A further source, such as a model in the browser,
  * is another object with these functions.
  */
 export class SpeechError extends Error {
-  constructor(message, { silent = false, final = false, service = false } = {}) { super(message); Object.assign(this, { silent, final, service }) }
+  constructor(message, { silent = false, final = false, heard = '', service = false } = {}) { super(message); Object.assign(this, { silent, final, heard, service }) }
 }
 
 const DENIED = 'Microphone access denied. Allow microphone access for this site and browser, then try again.'
 const NO_CAPTURE = 'Could not capture audio. Check that your microphone is connected and available.'
+// Errors of the service, not of the person or the microphone.
+const BROKEN = error => !['no-speech', 'aborted', 'not-allowed', 'audio-capture'].includes(error)
 export const LONGEST_MS = 45000
 const NOTHING_SAID_MS = 9000
 
@@ -62,7 +65,7 @@ const release = stream => stream?.getTracks().forEach(track => track.stop())
 
 /** The browser's own recognition. It decides itself when the person has paused. */
 export function browserInput() {
-  let recognition = null, stream = null, timer
+  let recognition = null, stream = null, timer, suspend = null
   const messages = {
     'service-not-allowed': 'This browser blocks its speech service. Check browser settings or use another browser.',
     network: 'The browser could not reach its speech service. Check your connection.',
@@ -79,6 +82,7 @@ export function browserInput() {
     unavailable: () => inputUnavailable('browser'),
     prepare() {},
     finish() { try { recognition?.stop() } catch { /* already ended */ } },
+    suspend() { suspend?.() },
     close: drop,
     listen({ language, signal, onListening, onPartial, onEnd }) {
       return utterance(signal, ({ done, fail, over }) => {
@@ -88,6 +92,8 @@ export function browserInput() {
           recognition = new Recognition()
           recognition.lang = language
           recognition.interimResults = true
+          // Not stop(): that asks the service to finish and leaves the input open until it did.
+          suspend = () => heard ? fail(new SpeechError('', { silent: true, heard })) : fail(new SpeechError('Interrupted.', { silent: true }))
           recognition.onstart = () => { started = true; clearTimeout(timer); timer = setTimeout(() => this.finish(), LONGEST_MS); onListening?.() }
           recognition.onresult = event => {
             heard = Array.from(event.results, result => result[0].transcript.trim()).join(' ').trim()
@@ -97,7 +103,8 @@ export function browserInput() {
           recognition.onerror = event => { error = event.error }
           // The one event every engine sends, and Safari its results without `isFinal`: judged here.
           recognition.onend = async () => {
-            if (heard) return done(heard)
+            if (heard && !error) return done(heard)
+            if (heard) return fail(new SpeechError('Speech recognition was cut off. Check the text.', { heard, service: BROKEN(error) }))
             // Some browsers cannot open their default input although the site can (docs/voice-input.md).
             if (error === 'audio-capture' && !track && navigator.mediaDevices?.getUserMedia) {
               try {
@@ -146,7 +153,7 @@ export function pauseDetector({ pauseMs = 1700, startMs = 150, stepMs = 50, room
 
 /** A recording sent through the hub. The service takes whole recordings, so the page finds the pause. */
 export function serverInput() {
-  let context = null, recorder = null, stream = null, source = null, tick, limit
+  let context = null, recorder = null, stream = null, source = null, tick, limit, suspend = null
   const drop = () => {
     clearInterval(tick); clearTimeout(limit)
     if (recorder) { recorder.ondataavailable = recorder.onstop = recorder.onerror = null; if (recorder.state !== 'inactive') try { recorder.stop() } catch { /* gone */ } }
@@ -165,9 +172,12 @@ export function serverInput() {
       void context.resume?.()?.catch?.(() => {})
     },
     finish,
+    suspend() { suspend?.() },
     close() { drop(); void context?.close?.()?.catch?.(() => {}); context = null },
     listen({ language, signal, onListening, onEnd }) {
       return utterance(signal, async ({ done, fail, over }) => {
+        // While the browser still asks for permission; replaced once there is a recording.
+        suspend = () => fail(new SpeechError('Interrupted.', { silent: true }))
         try {
           const live = await capture()
           if (over()) return release(live)
@@ -191,6 +201,8 @@ export function serverInput() {
             } catch { fail(new SpeechError('Transcription failed.')) }
           }
           this.finish = () => { asked = true; finish() }
+          // The recording is transcribed; the track must not wait for the recorder's own end.
+          suspend = () => { finish(); release(live) }
           recorder.start()
           onListening?.()
           limit = setTimeout(finish, LONGEST_MS)

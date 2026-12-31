@@ -46,8 +46,14 @@ try {
     printf 'untracked contents\\n' > untracked
   done`);
   const fingerprint = () => run('cd /workspace; find . -type f -exec sha256sum {} \\; | sort');
+  // The proof image has no session agent, so nothing can confirm a save: the hub has to ask first (#862).
+  const pause = async () => {
+    const unsaved = await api('sessions/' + id + '/pause', 'POST', undefined, 409);
+    assert.equal(unsaved.code, 'save_confirmation_required');
+    await api('sessions/' + id + '/pause?acceptSave=' + encodeURIComponent(unsaved.version), 'POST');
+  };
   const before = fingerprint();
-  await api('sessions/' + id + '/pause', 'POST');
+  await pause();
   await until(() => { try { pod(); return false; } catch { return true; } });
   assert.equal(json('-n', ns, 'get', 'pvc', claim).metadata.uid, volume.metadata.uid);
   await api('sessions/' + id + '/resume', 'POST');
@@ -61,7 +67,7 @@ try {
   // A port-forward selects one pod and exits when that pod is replaced by this rollout.
   replacementForward = spawn('kubectl', ['-n', control, 'port-forward', 'service/agenthub-backend', '18880:80'], { stdio: 'ignore' });
   await until(async () => { await api('credentials'); return true; });
-  await api('sessions/' + id + '/pause', 'POST');
+  await pause();
   await until(() => { try { pod(); return false; } catch { return true; } });
   await api('sessions/' + id + '/resume', 'POST');
   await ready();

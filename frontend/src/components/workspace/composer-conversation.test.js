@@ -43,10 +43,29 @@ it('sends spoken words like typed ones, through the queue too, and keeps them wh
   expect(await wrapper.vm.sendWords('Later')).toBe(true)
   expect(wrapper.vm.waiting).toBe(true)
   await wrapper.setProps({ enabled: false, queueable: false })
+  workspaceDrafts.clear()
   expect(await wrapper.vm.sendWords('Never')).toBe(false)
-  workspaceQueues.clear()
   await wrapper.setProps({ enabled: true, send: vi.fn(async () => { throw new Error('Not sent.') }) })
   await wrapper.get('textarea').setValue('')
   expect(await wrapper.vm.sendWords('Kept')).toBe(false)
   expect(wrapper.get('textarea').element.value).toBe('Kept')
+})
+
+it('adds to a quote or a file put into the hidden field, and leaves sending to a hand', async () => {
+  setup({ conversation: 'on' })
+  wrapper.vm.quote('important')
+  expect(await wrapper.vm.sendWords('Fix this')).toBe('draft')
+  expect(wrapper.get('textarea').element.value).toBe('> important\n\nFix this')
+  expect(wrapper.props('send')).not.toHaveBeenCalled()
+})
+
+it('calls a message sent although a quote came in while it was on its way', async () => {
+  let done
+  setup({ conversation: 'on', send: vi.fn(() => new Promise(resolve => { done = resolve })) })
+  const sent = wrapper.vm.sendWords('Go')
+  await Promise.resolve()
+  wrapper.vm.quote('later')
+  done()
+  expect(await sent).toBe(true)
+  expect(wrapper.get('textarea').element.value).toContain('> later')
 })
