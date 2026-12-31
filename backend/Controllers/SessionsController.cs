@@ -65,7 +65,8 @@ public sealed class SessionsController : ControllerBase
         { return StatusCode(StatusCodes.Status502BadGateway, "context_clear_unavailable"); }
     }
 
-    [HttpGet]
+    // The page takes the hub's time from this answer (docs/session-expiry.md), so nothing may keep it.
+    [HttpGet, ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IReadOnlyList<SessionInfo>> List(CancellationToken ct)
         => await _svc.ListSessionsAsync(Owner, ct);
 

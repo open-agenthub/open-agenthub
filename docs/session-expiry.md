@@ -203,8 +203,11 @@ deleted session disappears the same way; no extra push was needed.
 wrong: 20 minutes slow, it promised half an hour to a session with ten minutes left and gave no warning
 (#925). The page takes the difference from the `Date` header of the session list's answer, which is loaded
 anyway. A separate request for the time was rejected as one more poll that says nothing else, and seconds
-left instead of `expiresAt` because they age while the list is not loaded. A proxy that sets its own `Date`
-header must have the right time.
+left instead of `expiresAt` because they age while the list is not loaded. Neither the browser nor
+a proxy may keep that answer (`no-store`), and an `Age` header is added to `Date`. An old `Date` without
+`Age` cannot be told from a wrong clock, and a proxy that sets its own `Date` must have the right time.
+Between two answers the page counts on with whichever of the computer's clocks moved more: one ignores
+that somebody set the time back, the other goes on during sleep.
 
 **People a session is shared with by name see the deadline, and cannot change it.** Without it the session
 vanished from their list without a word. A share link does not tell it: whoever holds the link would learn

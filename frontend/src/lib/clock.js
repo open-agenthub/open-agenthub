@@ -1,18 +1,27 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
-// How far the hub's clock is ahead of this computer's. Deadlines are the hub's times: beside a computer
-// clock that was 20 minutes slow, a session with 10 minutes left said 30 and warned of nothing (#925).
-let offset = 0
+// The hub's time at its last answer, and both clocks of this computer at that moment. Deadlines are the hub's
+// times: beside a computer clock that was 20 minutes slow, a session with 10 minutes left said 30 and warned
+// of nothing (#925).
+let answer = null
+// The clock that has moved more since then: performance.now() does not notice when somebody sets the
+// computer's clock back, and the computer's clock goes on during sleep, when the other can stand still.
+const hubNow = () => answer ? answer.hub + Math.max(performance.now() - answer.page, Date.now() - answer.wall) : Date.now()
 const now = ref(Date.now())
 let users = 0, timer
-const tick = () => { now.value = Date.now() + offset }
+const tick = () => { now.value = hubNow() }
 
-/** Takes the hub's time from the `Date` header of an answer that has just arrived. */
-export function setHubTime(date) {
-  const ahead = Date.parse(date) - Date.now()
-  if (!Number.isFinite(ahead)) return
+// A day: nobody keeps a session list longer, and a larger number is a broken proxy.
+const MAX_AGE = 86_400
+
+/** Takes the hub's time from an answer that has just arrived: `Date`, and `Age` if something kept it for a while. */
+export function setHubTime(headers) {
+  const age = headers?.get('Age')
+  const kept = /^\d+$/.test(age ?? '') && Number(age) <= MAX_AGE ? Number(age) * 1000 : 0
+  const hub = Date.parse(headers?.get('Date')) + kept, wall = Date.now()
+  if (!Number.isFinite(hub)) return
   // The header has whole seconds and the answer was under way; less than this is no wrong clock.
-  offset = Math.abs(ahead) < 5000 ? 0 : ahead
+  answer = { hub: Math.abs(hub - wall) < 5000 ? wall : hub, wall, page: performance.now() }
   tick()
 }
 

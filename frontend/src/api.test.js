@@ -221,12 +221,12 @@ describe('what a failure says', () => {
 })
 
 describe('the hub’s time (#925)', () => {
-  const deadline = { expiresAt: '2026-10-10T12:10:00Z', autoDeleteAfterSeconds: 7200, autoDeleteFrom: 'lastActivity' }
+  const deadline = { expiresAt: '2026-10-10T12:10:30Z', autoDeleteAfterSeconds: 7200, autoDeleteFrom: 'lastActivity' }
   let scope
-  const hubSays = (date, url = '/api/sessions') => { globalThis.fetch = vi.fn(async asked => ({ ok: true, status: 200, json: async () => [], headers: new Headers(asked === url && date ? { Date: date } : {}) })) }
+  const hubSays = (date, url = '/api/sessions', age) => { globalThis.fetch = vi.fn(async asked => ({ ok: true, status: 200, json: async () => [], headers: new Headers(asked === url && date ? { Date: date, ...(age === undefined ? {} : { Age: age }) } : {}) })) }
   const shown = () => { const now = scope.run(useClock).value; return [deletesIn(deadline, now), deletesSoon(deadline, now)] }
   beforeEach(() => { scope = effectScope(); vi.spyOn(console, 'warn').mockImplementation(() => {}) })
-  afterEach(() => { scope.stop(); vi.useRealTimers(); vi.restoreAllMocks(); setHubTime(new Date().toUTCString()) })
+  afterEach(() => { scope.stop(); vi.useRealTimers(); vi.restoreAllMocks(); setHubTime(new Headers({ Date: new Date().toUTCString() })) })
 
   it.each([['20 minutes slow', -20], ['20 minutes fast', 20], ['right', 0], ['a day behind', -1440]])('counts by it when the computer’s clock is %s', async (_, minutes) => {
     vi.useFakeTimers({ now: Date.parse('2026-10-10T12:00:00Z') + minutes * 60_000, toFake: ['Date'] })
@@ -254,11 +254,33 @@ describe('the hub’s time (#925)', () => {
     expect(shown()[0]).toBe('Deletes in 10 min')
   })
 
+  it.each([['1200', 'Deletes in 10 min'], ['0', 'Deletes in 30 min'], ['-1200', 'Deletes in 30 min'], ['soon', 'Deletes in 30 min'], ['99999999', 'Deletes in 30 min']])('adds an Age of %s to a kept answer', async (age, text) => {
+    vi.useFakeTimers({ now: Date.parse('2026-10-10T12:00:00Z'), toFake: ['Date'] })
+    hubSays('Sat, 10 Oct 2026 11:40:00 GMT', '/api/sessions', age)
+    await api.listSessions()
+    expect(shown()[0]).toBe(text)
+    expect(globalThis.fetch.mock.calls.map(([, init]) => init.cache)).toEqual(['no-store', 'no-store'])
+  })
+
+  it('goes on when the computer’s clock is set back, and after sleep', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-10-10T12:00:00Z'), toFake: ['Date', 'performance'] })
+    hubSays('Sat, 10 Oct 2026 12:00:00 GMT')
+    await api.listSessions()
+    vi.advanceTimersByTime(4 * 60_000)
+    vi.setSystemTime(Date.parse('2026-10-10T11:44:00Z'))
+    expect(shown()).toEqual(['Deletes in 6 min', true])
+    // Asleep: only the computer's clock went on.
+    hubSays('Sat, 10 Oct 2026 12:04:00 GMT')
+    await api.listSessions()
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    expect(shown()[0]).toBe('Deletes in 1 min')
+  })
+
   it('takes a second or two for the way of the answer, not for a wrong clock', async () => {
     vi.useFakeTimers({ now: Date.parse('2026-10-10T12:00:02.900Z'), toFake: ['Date'] })
     hubSays('Sat, 10 Oct 2026 12:00:00 GMT')
     await api.listSessions()
-    expect(scope.run(useClock).value).toBe(Date.now())
+    expect(scope.run(useClock).value).toBeCloseTo(Date.now(), -2)
   })
 })
 
