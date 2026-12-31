@@ -8,6 +8,7 @@ import { fullMessageTime, isoMessageTime, shortMessageTime } from '../../lib/mes
 import { groupWork } from '../../lib/work-steps.js'
 import { groupNotices } from '../../lib/notices.js'
 import ConversationNotice from './ConversationNotice.vue'
+import NoticeMark from './NoticeMark.vue'
 import WorkLog from './WorkLog.vue'
 import MessageActions from './MessageActions.vue'
 import ConversationImage from './ConversationImage.vue'
@@ -123,7 +124,8 @@ function rangesIn(element, text) {
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
     // The Copy and Quote buttons and the time stamps are on every message: matching "copy" or
     // "pm" there would count the page's chrome, not the conversation.
-    acceptNode: node => node.parentElement?.closest('button, time') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    // Text of a row inside this one is counted there: an output sits inside its command.
+    acceptNode: node => node.parentElement?.closest('button, time') || node.parentElement?.closest('[data-find-index]') !== element ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
   })
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const value = node.nodeValue
@@ -252,7 +254,7 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
           <!-- Something the CLI did on its own, such as a model switch: a line of the record, not a turn. -->
           <ConversationNotice v-else-if="item.role === 'note'" :item="item" :current="foundIndex" />
           <details v-else-if="item.role === 'tasks'" class="task-group" data-task-group :data-notice-state="item.state">
-            <summary>{{ item.label }}</summary>
+            <summary><NoticeMark v-if="item.state === 'failed'" state="failed" />{{ item.label }}</summary>
             <ConversationNotice v-for="task in item.items" :key="task.index" :item="task" :current="foundIndex" />
           </details>
           <!-- What the agent did between two messages is one line (#783); each call opens inside it. -->
@@ -320,9 +322,9 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
 .conversation-boundary::before, .conversation-boundary::after { content: ""; flex: 1; border-top: 1px solid var(--border-2); }
 .conversation-note { margin: 0; color: var(--muted-3); font-size: 12px; text-align: center; overflow-wrap: anywhere; }
 .conversation-note.decided { text-align: left; font-family: var(--mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.task-group > summary { display: flex; justify-content: center; align-items: center; min-height: 24px; padding: 2px 6px; border-radius: 6px; color: var(--muted-3); font-size: 12px; text-align: center; list-style: none; cursor: pointer; }
+.task-group > summary { display: flex; justify-content: center; align-items: center; min-height: 24px; padding: 2px 6px; border-radius: 6px; color: var(--muted-3); font-size: 12px; text-align: center; gap: 6px; list-style: none; cursor: pointer; }
 .task-group > summary::-webkit-details-marker { display: none; }
-.task-group > summary::after { content: '›'; margin-left: 6px; font-size: 16px; line-height: 1; }
+.task-group > summary::after { content: '›'; font-size: 16px; line-height: 1; }
 .task-group[open] > summary::after { transform: rotate(90deg); }
 .task-group > summary:hover { color: var(--strong); }
 .task-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

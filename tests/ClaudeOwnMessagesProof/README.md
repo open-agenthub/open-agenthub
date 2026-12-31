@@ -15,8 +15,8 @@ python3 tests/ClaudeOwnMessagesProof/fixture.py <outdir>/transcript.jsonl \
 ```
 
 Repeat it after a version bump and read the difference: a new field or origin shows up here first.
-With 2.1.358 a command stopped by the agent or in `/tasks` leaves no message, so the tests check
-"stopped" with a written example.
+A command stopped in `/tasks` is recorded with the status "killed", without an origin and only as an
+attachment. One the agent stops with TaskStop leaves no message.
 
 For the pictures, print the recording as the hub serves it, run Vite on port 5865 from `frontend` and
 

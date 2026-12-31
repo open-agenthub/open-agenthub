@@ -11,7 +11,7 @@ const entries = page_.entries.map(entry => {
   return known ? { ...entry, text: known[1] } : entry
 })
 const short = entries.filter(entry => !(entry.role === 'user' && entry.text.startsWith('DO ')) && !['tool', 'result'].includes(entry.role))
-// Written, not recorded: the pinned CLI leaves no message for a stopped task.
+// Written, not recorded: four in a row, for the picture of a group.
 const at = entries.at(-1).at
 const more = [['finished', 'Install the packages'], ['finished', 'Lint'], ['failed', 'Unit tests (exit code 1)'], ['stopped', 'Watch the log']]
   .map(([state, name]) => ({ role: 'note', text: `Background task ${state}: ${name}`, at, notice: { kind: 'task', state, body: `Background command "${name}"\nTask: example` } }))

@@ -11,7 +11,7 @@ took their words away.
 
 | Recorded beside the text | Shown as |
 |---|---|
-| `origin.kind` `task-notification` | background task, with how it ended |
+| `origin.kind` `task-notification`, or a queued command of that mode without an origin | background task, with how it ended |
 | `isCompactSummary` | boundary "Earlier conversation was summarised" |
 | `isMeta` with `turnOrigin` `scheduled` | "Scheduled prompt" |
 | no origin and no `promptSource`, and the whole text is command markup | command, output |
@@ -25,8 +25,11 @@ command such as `/deploy now` carries origin `human` but no `promptSource`; it i
 Other meta lines, a hook's answer among them, are guidance for the model and stay hidden.
 
 A task that ends while the agent works is recorded as an attachment, which was not shown at all.
-Should the CLI record one both ways, it appears once. The whole text is compared, not the task's id:
-an agent sent on its way again ends a second time under the same id.
+Should the CLI record one both ways, it appears once, paired one to one. The whole text is compared, not
+the task's id: an agent sent on its way again ends a second time under the same id.
+
+Recordings of old versions have neither origin nor source. A person who then sent nothing but, say,
+`<bash-input>hi</bash-input>` cannot be told from the CLI, and the message shows as a shell line.
 
 ## What is sent
 
@@ -40,13 +43,20 @@ Chat mode reads the CLI's stream in the browser, where the same things are marke
 
 ## Positions
 
-Callers of the remote API and the MCP tools keep a character position. Printing only the line there made
-the text shorter, by many thousand characters for a summary, and a poller carried over the update
-would have skipped answers. The recorded text therefore stays, only its heading changes from "User" to
-"Note", which has the same length. New lines only move later text back, so an old position repeats
-something and never skips; a test compares every position with what 1.41 printed. A versioned position
-was rejected: every caller would have to learn it for a shorter text. Open conversations in the browser
-count entries and are read again once, because the conversation's id changes.
+Callers of the remote API and the MCP tools keep a character position. The plain text stays what 1.41
+printed, character for character, except that a heading became "Note", which is as long as "User".
+What 1.41 did not read (tasks that ended during a turn, scheduled prompts, some command output) is
+left out of it and shown in the Workspace only. Two other forms were built and dropped. Printing only the
+line made the text shorter, and a poller carried over the update skipped answers. Printing the new
+records as well made it longer, and with two versions running during an update a position from the
+new one skipped text of the old one. A versioned position was rejected: every caller would have to
+learn it.
+
+After an agent change the entries come from the database. They are stored with their recorded text, in
+the form 1.41 wrote, so both versions print the same from them.
+
+Open conversations in the browser count entries and are read again when the conversation's id changes,
+which it does once with the update.
 
 ## Other agents
 

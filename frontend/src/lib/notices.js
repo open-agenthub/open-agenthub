@@ -23,11 +23,11 @@ export function streamNotice(event) {
     const summary = one(event.summary, 2000)
     if (!summary) return note('Background task', 'task', '')
     const state = TASK_STATES[event.status] || null
-    const known = /^(Background command|Agent|Monitor event|Monitor):? "(.+)"(.*)$/.exec(summary)
+    const known = /^(Background command|Task|Agent|Monitor event|Monitor):? "(.+)"(.*)$/.exec(summary)
     const code = /\bexit code (-?\d{1,10})\b/.exec(known?.[3] || '')
     const reason = /^\s*was (?:stopped|killed) (\S.*)$/.exec(known?.[3] || '')
     const why = state === 'finished' ? '' : code ? ` (exit code ${code[1]})` : reason ? ` (${one(reason[1])})` : ''
-    const text = known && state ? `${known[1] === 'Background command' ? 'Background task' : known[1]} ${state}: ${one(known[2])}${why}`
+    const text = known && state ? `${['Background command', 'Task'].includes(known[1]) ? 'Background task' : known[1]} ${state}: ${one(known[2])}${why}`
       : known ? `${known[1]}: ${one(known[2])}` : `Background task${state ? ` ${state}` : ''}: ${one(summary)}`
     const body = [summary, event.task_id && `Task: ${one(event.task_id)}`, event.output_file && `Output: ${one(event.output_file)}`].filter(Boolean).join('\n')
     return note(text, 'task', cut(body, 2000), state)
@@ -70,6 +70,8 @@ export function taskGroupState(items) {
 export function groupNotices(rows) {
   const out = []
   for (const row of rows) {
+    // The CLI recorded one end of a task twice.
+    if (row.notice?.repeated) continue
     const last = out.at(-1)
     const kind = row.role === 'note' ? row.notice?.kind : null
     if (kind === 'output' && last?.role === 'note' && last.notice?.kind === 'command' && !last.output) {

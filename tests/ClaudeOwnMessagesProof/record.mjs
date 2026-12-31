@@ -97,7 +97,7 @@ await say(run('sleep 2; echo built', { description: 'Build <the> "page" & more' 
 await say(run('sleep 2; echo broken; exit 3', { description: 'Run the checks' }), 9000)
 await say(run('sleep 300', { description: 'Watch the log' }), 5000)
 await say('DO ["TaskStop",{"task_id":"$LAST"}]', 7000)
-// A person stops a command in the task list; the agent's own TaskStop above leaves no notification.
+// A person stops a command in the task list. The agent's own TaskStop above leaves no message.
 await say(run('sleep 301', { description: 'Serve the preview' }), 5000)
 await say('/tasks', 3000)
 fs.writeFileSync(path.join(out, 'tasks.txt'), screen())

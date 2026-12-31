@@ -28,6 +28,7 @@ public class ClaudeNoticesTests
         [
             ("task", "finished", "Background task finished: Build <the> \"page\" & more"),
             ("task", "failed", "Background task failed: Run the checks (exit code 3)"),
+            ("task", "stopped", "Background task stopped: Serve the preview (by the user)"),
             ("task", "finished", "Monitor finished: Wait for the build"),
             ("task", "finished", "Background task finished: Finish during a turn"),
             (null, null, "Model switched to Sonnet 5.5"),
@@ -41,9 +42,9 @@ public class ClaudeNoticesTests
             ("output", null, "Command output: Compacted (ctrl+o to see full summary)"),
         ], notes.Select(entry => (entry.Notice?.Kind, entry.Notice?.State, entry.Text)));
         Assert.All(notes, entry => Assert.NotNull(entry.At));
-        Assert.StartsWith("ready\n\nMonitor \"Wait for the build\" stream ended\nTask: ", notes[2].Notice!.Body);
-        Assert.Equal("Scheduled hello", notes[9].Notice!.Body);
-        Assert.StartsWith("This session is being continued from a previous conversation", notes[10].Notice!.Body);
+        Assert.StartsWith("ready\n\nMonitor \"Wait for the build\" stream ended\nTask: ", notes[3].Notice!.Body);
+        Assert.Equal("Scheduled hello", notes[10].Notice!.Body);
+        Assert.StartsWith("This session is being continued from a previous conversation", notes[11].Notice!.Body);
         Assert.DoesNotContain(notes, entry => (entry.Text + entry.Notice?.Body).Contains('\u001b'));
     }
 
@@ -68,30 +69,64 @@ public class ClaudeNoticesTests
         Assert.Equal("pasted", Assert.Single(text.Split("## User\n<task-notification>\n<task-id>").Skip(1))[..6]);
     }
 
-    // Callers of the remote API and the MCP tools keep a character position between two polls. The
-    // file is what release 1.41 printed for the same recording.
+    // Callers of the remote API and the MCP tools keep a character position between two polls, and during
+    // an update they may ask either version. The file is what release 1.41 printed for this recording.
     [Fact]
-    public void APositionFromBeforeTheUpdateNeverSkipsText()
+    public void ThePlainTextIsTheOneOf141ExceptForTheHeading()
     {
         var before = File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-own-messages.1.41.txt"));
-        var after = NativeTranscript.Render(NativeTranscript.Parse(Recorded));
-        string[] Blocks(string text) => text.Split("\n\n## ").Select(block => block[(block.IndexOf('\n') + 1)..].TrimEnd()).ToArray();
-        var old = Blocks(before);
-        Assert.True(old.Length > 40);
-        Assert.True(after.Length > before.Length);
+        var entries = NativeTranscript.Parse(Recorded);
+        var after = NativeTranscript.Render(entries);
 
-        for (var position = 0; position <= before.Length; position++)
+        Assert.Equal(before.Length, after.Length);
+        Assert.Equal(before.Replace("## Note\n", "## User\n"), after.Replace("## Note\n", "## User\n"));
+        Assert.Contains(entries, entry => entry.WorkspaceOnly);
+        // The same after an agent change, when the entries come back from the database.
+        var stored = entries.Select(entry => JsonSerializer.Serialize(entry, StoredTranscriptConverter.Options)).ToList();
+        var restored = stored.Select(json => JsonSerializer.Deserialize<TranscriptEntry>(json, StoredTranscriptConverter.Options)!).ToList();
+        Assert.Equal(after, NativeTranscript.Render(restored));
+        Assert.Equal(entries.Select(entry => (entry.Role, entry.Text, entry.At, entry.Notice)), restored.Select(entry => (entry.Role, entry.Text, entry.At, entry.Notice)));
+
+        // One page from either version, the next from the other, from every position.
+        for (var position = 0; position <= before.Length; position += 1)
         {
-            // What the poller has not seen yet, as whole blocks, must all come in the next pages.
-            var unseen = before[position..].Split("\n\n## ").Skip(1).Select(block => block[(block.IndexOf('\n') + 1)..].TrimEnd());
-            var page = TranscriptPage.From("s", "Running", after, position, null);
-            var at = 0;
-            foreach (var block in unseen)
-            {
-                var found = page.Text.IndexOf(block, at, StringComparison.Ordinal);
-                Assert.True(found >= 0, $"skipped from {position}: {block}");
-                at = found + block.Length;
-            }
+            var (old, current) = (TranscriptPage.From("s", "Running", before, position, null), TranscriptPage.From("s", "Running", after, position, null));
+            Assert.Equal((old.Offset, old.NextOffset, old.Length), (current.Offset, current.NextOffset, current.Length));
+        }
+    }
+
+    [Fact]
+    public void AReplicaOf141ReadsAStoredNoteAsItAlwaysDid()
+    {
+        var note = NativeTranscript.Parse(Recorded).First(entry => entry.Notice is { State: "failed" });
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(note, StoredTranscriptConverter.Options));
+        Assert.Equal("user", json.RootElement.GetProperty("Role").GetString());
+        Assert.StartsWith("<task-notification>", json.RootElement.GetProperty("Text").GetString());
+    }
+
+    [Theory]
+    [InlineData("null")] [InlineData("7")] [InlineData("true")] [InlineData("[null]")] [InlineData("[7,[null],{}]")] [InlineData("{}")]
+    [InlineData("{\"content\":null}")] [InlineData("[{\"type\":7,\"text\":null}]")] [InlineData("[{\"type\":\"text\",\"text\":{}}]")] [InlineData("[{\"type\":\"tool_use\",\"name\":3}]")]
+    public void ABrokenLineCostsItselfAndNothingElse(string value)
+    {
+        string[] shapes =
+        [
+            """{"type":"attachment","attachment":{"type":"queued_command","commandMode":"task-notification","origin":{"kind":"task-notification"},"prompt":VALUE}}""",
+            """{"type":"attachment","attachment":VALUE}""", """{"type":"user","isSidechain":false,"message":{"role":"user","content":VALUE}}""",
+            """{"type":"user","message":VALUE}""", """{"type":"user","origin":VALUE,"message":{"role":"user","content":"x"}}""",
+            """{"type":"user","origin":{"kind":VALUE},"promptSource":VALUE,"message":{"role":"user","content":"x"}}""",
+            """{"type":"user","origin":{"kind":"task-notification"},"message":{"content":VALUE}}""",
+            """{"type":"user","isCompactSummary":true,"message":{"content":VALUE}}""", """{"type":"user","isMeta":true,"turnOrigin":"scheduled","message":{"content":VALUE}}""",
+            """{"type":"system","subtype":"local_command","content":VALUE}""", """{"type":VALUE,"payload":VALUE}""",
+            """{"type":"assistant","timestamp":VALUE,"message":{"role":"assistant","content":VALUE}}""",
+            """{"type":"response_item","payload":{"type":"message","role":"user","content":VALUE}}""", """{"type":"response_item","payload":{"type":"function_call_output","output":VALUE}}""",
+        ];
+        const string good = """{"type":"assistant","message":{"role":"assistant","content":"Still here."}}""";
+        foreach (var shape in shapes)
+        {
+            var entries = NativeTranscript.Parse(good + "\n" + shape.Replace("VALUE", value) + "\n" + good);
+            Assert.Equal(2, entries.Count(entry => entry.Text == "Still here."));
+            _ = NativeTranscript.Render(entries);
         }
     }
 
@@ -109,8 +144,14 @@ public class ClaudeNoticesTests
         var during = new { type = "attachment", attachment = new { type = "queued_command", commandMode = "task-notification", prompt = text, origin = new { kind = "task-notification" } } };
         string Lines(params object[] rows) => string.Join('\n', rows.Select(row => JsonSerializer.Serialize(row)));
 
-        Assert.Single(NativeTranscript.Parse(Lines(during, Task(text))));
-        Assert.Single(NativeTranscript.Append(NativeTranscript.Parse(Lines(Task(text))), Lines(during)));
+        // The line keeps its place in the plain text and is marked for the Workspace.
+        var both = NativeTranscript.Parse(Lines(during, Task(text)));
+        Assert.Equal([false, true], both.Select(entry => entry.Notice!.Repeated));
+        Assert.Equal(NativeTranscript.Render(NativeTranscript.Parse(Lines(Task(text)))), NativeTranscript.Render(both));
+        Assert.Equal([false, true], NativeTranscript.Append(NativeTranscript.Parse(Lines(Task(text))), Lines(during)).Select(entry => entry.Notice!.Repeated));
+        // One against one, however they are ordered.
+        Assert.Equal([false, true, false], NativeTranscript.Parse(Lines(during, Task(text), Task(text))).Select(entry => entry.Notice!.Repeated));
+        Assert.Equal([false, false, true, true], NativeTranscript.Parse(Lines(during, during, Task(text), Task(text))).Select(entry => entry.Notice!.Repeated));
         // An agent sent on its way again ends twice under one id.
         Assert.Equal(2, NativeTranscript.Parse(Lines(Task(text), Task(text))).Count);
         Assert.Equal(2, NativeTranscript.Parse(Lines(during, Task(text.Replace("completed</status>", "failed</status>")))).Count);
@@ -135,6 +176,32 @@ public class ClaudeNoticesTests
     }
 
     [Fact]
+    public void AStoredChatStreamReadsAsTheBrowserShowsIt()
+    {
+        // The hub falls back to the stream when there is no native file. The same list is in chat.test.js.
+        using var rows = JsonDocument.Parse(File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-chat-stream.json")));
+        var entries = NativeTranscript.Parse(string.Join('\n', rows.RootElement.EnumerateArray().Select(row => JsonSerializer.Serialize(row))));
+        Assert.Equal(
+        [
+            ("task", "finished", "Background task finished: From chat mode"),
+            ("task", "failed", "Background task failed: Fails in chat mode (exit code 4)"),
+            ("compaction", null, "Earlier conversation was summarised"),
+            ("command", null, "Command: /compact"),
+        ], entries.Where(entry => entry.Role == "note").Select(entry => (entry.Notice!.Kind, entry.Notice.State, entry.Text)));
+        Assert.DoesNotContain(entries, entry => entry.Role == "user");
+        Assert.DoesNotContain("Fails in chat mode\" failed", NativeTranscript.Render(entries));
+    }
+
+    [Fact]
+    public void AQueuedMessageOfThePersonIsNeverATask()
+    {
+        object Queued(string? origin) => new { type = "attachment", attachment = new { type = "queued_command", commandMode = "task-notification", humanTurn = true,
+            prompt = "<task-notification><summary>x</summary></task-notification>", origin = origin is null ? null : new { kind = origin } } };
+        Assert.Equal("task", Assert.Single(Parse(Queued(null))).Notice!.Kind);
+        Assert.Empty(Parse(Queued("human")));
+    }
+
+    [Fact]
     public void AChatStreamKeepsThePersonsWordsAndFoldsTheClisOwn()
     {
         // The session agent's copy of a message sent in chat mode: no origin, no source.
@@ -143,7 +210,7 @@ public class ClaudeNoticesTests
         Assert.Equal("compaction", Parse(new { type = "user", isSynthetic = true, message = new { role = "user",
             content = "This session is being continued from a previous conversation that ran out of context." } }).Single().Notice!.Kind);
         Assert.Equal("system", Parse(new { type = "user", isSynthetic = true, message = new { role = "user", content = "Anything else" } }).Single().Notice!.Kind);
-        Assert.Equal("output", Parse(new { type = "user", isReplay = true, local_command_run = new { command = "compact" },
+        Assert.Equal("command", Parse(new { type = "user", isReplay = true, local_command_run = new { command = "compact" },
             message = new { role = "user", content = "<local-command-stdout>Compacted </local-command-stdout>" } }).Single().Notice!.Kind);
     }
 

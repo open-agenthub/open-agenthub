@@ -39,6 +39,7 @@ describe('what Claude Code writes into the conversation itself (#1000)', () => {
     const group = wrapper.get('[data-task-group]')
     expect(group.get('summary').text()).toBe('4 background tasks: 2 finished, 1 failed, 1 stopped')
     expect(group.findAll('[data-notice="task"]')).toHaveLength(4)
+    expect(group.get('summary').find('[data-notice-mark="failed"]').exists()).toBe(true)
     // The answer in between keeps the last one on its own.
     expect(wrapper.findAll('[data-notice="task"]')).toHaveLength(5)
     expect(wrapper.findAll('[data-task-group]')).toHaveLength(1)
@@ -83,6 +84,17 @@ describe('what Claude Code writes into the conversation itself (#1000)', () => {
     await vi.waitFor(() => expect(wrapper.get('[data-find-count]').text()).toBe('1 of 1'))
     await vi.waitFor(() => expect(wrapper.get('[data-task-group]').element.open).toBe(true))
     expect(wrapper.findAll('[data-notice="task"]')[1].element.open).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('counts text inside a command once, and leaves out an end recorded twice', async () => {
+    const { wrapper } = show([{ role: 'note', text: 'Command: /find needle', notice: { kind: 'command' } }, { role: 'note', text: 'Command output: needle', notice: { kind: 'output', body: 'one needle' } },
+      task('finished', 'A'), { ...task('finished', 'A'), notice: { kind: 'task', state: 'finished', body: 'x', repeated: true } }])
+    expect(wrapper.findAll('[data-notice="task"]')).toHaveLength(1)
+    expect(wrapper.find('[data-task-group]').exists()).toBe(false)
+    await wrapper.vm.openFind()
+    await wrapper.get('[data-find-input]').setValue('needle')
+    await vi.waitFor(() => expect(wrapper.get('[data-find-count]').text()).toBe('2 of 2'))
     wrapper.unmount()
   })
 

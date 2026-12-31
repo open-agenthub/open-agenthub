@@ -119,6 +119,44 @@ public class SessionExecutionTests
     }
 
     [PostgreSqlFact]
+    public async Task ASealedHistoryPrintsTheTextItPrintedBefore()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("AGENTHUB_TEST_POSTGRES_CONNECTION_STRING")!;
+        var schema = "execution_" + Guid.NewGuid().ToString("N");
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using (var create = new NpgsqlCommand($"CREATE SCHEMA {schema}", connection)) await create.ExecuteNonQueryAsync();
+        try
+        {
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+            {
+                ["ConnectionStrings:Postgres"] = new NpgsqlConnectionStringBuilder(connectionString) { SearchPath = schema, Pooling = false }.ConnectionString
+            }).Build();
+            var sessions = new PostgresSessionStore(config);
+            var store = new PostgresSessionExecutionStore(config);
+            await sessions.InitializeAsync(); await store.InitializeAsync();
+            await sessions.UpsertAsync(new SessionRecord { Id = "s", Owner = "alice", CallbackToken = "synthetic", AgentSessionId = "same-id" });
+            await store.EnsureLegacyAsync("alice", "s");
+            var entries = NativeTranscript.Parse(File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-own-messages.jsonl")));
+            var before = NativeTranscript.Render(entries);
+
+            await store.AdvanceAsync("alice", "s", 0, AgentKind.Codex, "next-id", null, entries);
+            var history = (await store.ReadAsync("alice", "s"))!;
+            var after = NativeTranscript.Render(ExecutionConversation.Compose(history, [new TranscriptEntry("assistant", "New answer", null)]));
+
+            // A caller at the old end gets everything that came since, the new answer included.
+            Assert.StartsWith(before, after);
+            Assert.Contains("New answer", after[before.Length..]);
+            Assert.Equal(entries.Count(entry => entry.Notice is not null), history.Previous.Count(entry => entry.Notice is not null));
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP SCHEMA {schema} CASCADE", connection);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PostgreSqlFact]
     public async Task DurableExecutionAdvanceIsAtomicScopedAndRejectsLateWrites()
     {
         var connectionString = Environment.GetEnvironmentVariable("AGENTHUB_TEST_POSTGRES_CONNECTION_STRING")!;

@@ -2,6 +2,7 @@
 // One thing the CLI did on its own (#1000): a line of the record, not a turn. The text behind it comes
 // from commands, other agents and the model, so it is only ever shown as plain text.
 import { computed } from 'vue'
+import NoticeMark from './NoticeMark.vue'
 import { fullMessageTime, isoMessageTime, shortMessageTime } from '../../lib/message-time.js'
 const props = defineProps({ item: { type: Object, required: true }, current: { type: Number, default: null } })
 const kind = computed(() => props.item.notice?.kind || '')
@@ -18,8 +19,7 @@ const isCurrent = index => index === props.current
     :data-notice="kind" :data-notice-state="state || null">
     <summary>
       <span class="line">
-        <svg v-if="kind === 'task'" class="mark" :class="state" aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path :d="state === 'finished' ? 'm2.500 7.500 3 3 6-7' : state === 'failed' ? 'm3 3 8 8M11 3l-8 8' : state === 'stopped' ? 'M3.500 3.500h7v7h-7z' : 'M4 7h6'" /></svg>
+        <NoticeMark v-if="kind === 'task'" :state="state" />
         <span class="text">{{ item.text }}</span><time v-if="item.at" class="time" :datetime="isoMessageTime(item.at)" :title="fullMessageTime(item.at)">{{ shortMessageTime(item.at) }}</time>
       </span>
     </summary>
@@ -42,9 +42,6 @@ summary:focus-visible, pre:focus-visible { outline: 2px solid var(--accent); out
 .line::after { content: '›'; flex: none; font-size: 16px; line-height: 1; }
 details[open] > summary .line::after { transform: rotate(90deg); }
 .text { min-width: 0; overflow-wrap: anywhere; }
-.mark { flex: none; }
-.mark.finished { color: var(--ok); }
-.mark.failed { color: var(--danger); }
 .time { flex: none; margin-left: 8px; cursor: default; }
 .line .time { margin-left: 2px; }
 /* The start of a new context reads like the other boundaries of the conversation. */

@@ -532,7 +532,7 @@ public sealed partial class KubernetesSessionService
         var retained = new List<TranscriptEntry>(); var chars = 0;
         foreach (var entry in entries.Reverse())
         {
-            var size = JsonSerializer.Serialize(entry with { Generation = generation, Agent = agent.ToString() }).Length;
+            var size = JsonSerializer.Serialize(entry with { Generation = generation, Agent = agent.ToString() }, StoredTranscriptConverter.Options).Length;
             if (retained.Count >= 4998 || chars + size > 990_000) break;
             retained.Add(entry); chars += size;
         }

@@ -124,7 +124,7 @@ public sealed class PostgresSessionExecutionStore(IConfiguration configuration) 
                 var json = reader.GetString(0);
                 if (result.Count == MaxHistoryEntries || chars + json.Length > MaxHistoryChars) { omitted = true; break; }
                 chars += json.Length;
-                result.Add(JsonSerializer.Deserialize<TranscriptEntry>(json)!);
+                result.Add(JsonSerializer.Deserialize<TranscriptEntry>(json, StoredTranscriptConverter.Options)!);
             }
         }
         result.Reverse();
@@ -170,7 +170,7 @@ public sealed class PostgresSessionExecutionStore(IConfiguration configuration) 
             throw new ArgumentException("Invalid target execution.");
         if (expectedGeneration < 0 || expectedGeneration == long.MaxValue) throw new ArgumentException("Invalid generation.");
         var next = expectedGeneration + 1;
-        var json = finalEntries.Select(e => JsonSerializer.Serialize(e with { Generation = expectedGeneration })).ToArray();
+        var json = finalEntries.Select(e => JsonSerializer.Serialize(e with { Generation = expectedGeneration }, StoredTranscriptConverter.Options)).ToArray();
         if (json.Length > MaxHistoryEntries || json.Sum(e => (long)e.Length) > MaxHistoryChars)
             throw new ArgumentException("Seal exceeds retained history bounds; an explicit omission segment is required.");
         await using var connection = await _db.OpenConnectionAsync(ct);
@@ -196,7 +196,7 @@ public sealed class PostgresSessionExecutionStore(IConfiguration configuration) 
                 { Generation = expectedGeneration, Agent = previousAgent }));
             await boundaryInsert.ExecuteNonQueryAsync(ct);
         }
-        json = finalEntries.Select(e => JsonSerializer.Serialize(e with { Generation = expectedGeneration, Agent = previousAgent })).ToArray();
+        json = finalEntries.Select(e => JsonSerializer.Serialize(e with { Generation = expectedGeneration, Agent = previousAgent }, StoredTranscriptConverter.Options)).ToArray();
         if (json.Sum(e => (long)e.Length) > MaxHistoryChars) throw new ArgumentException("Seal exceeds retained history bounds.");
         for (var index = 0; index < json.Length; index++)
         {

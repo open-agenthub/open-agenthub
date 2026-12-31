@@ -33,7 +33,7 @@ public sealed class PostgresProviderSwitchStore(IConfiguration configuration, IE
     AgentHub.Api.Permissions.PermissionStore? permissions = null) : IProviderSwitchStore
 {
     private readonly NpgsqlDataSource _db = PostgresDataSources.Shared(configuration);
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Converters = { new StoredTranscriptConverter() } };
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         await SchemaScript.ApplyAsync(_db, nameof(PostgresProviderSwitchStore), """

@@ -26,10 +26,14 @@ public sealed record TranscriptEntry(string Role, string Text, DateTime? At, str
     public TranscriptNotice? Notice { get; init; }
     /// <summary>What <see cref="NativeTranscript.Render"/> prints instead of <see cref="Text"/>: the text the
     /// CLI recorded. Callers of the remote API and the MCP tools hold a character position in that
-    /// rendering. Printing the short line there made it shorter, and a poller carried over the update
-    /// would have skipped what came after a summary.</summary>
+    /// rendering, and during an update they get answers of both versions. It therefore stays what 1.41
+    /// printed, character for character; only a heading became "Note", which is as long as "User".</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? Recorded { get; init; }
+    /// <summary>1.41 did not read this record. The Workspace shows it, the plain text leaves it out, or every
+    /// later position in it would move.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool WorkspaceOnly { get; init; }
     /// <summary>Which of the CLI's two ways of recording a task's end this came from.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? SourceKind { get; init; }
@@ -98,10 +102,11 @@ public static partial class NativeTranscript
                 else
                     ParseClaudeLine(root, entries);
             }
-            catch (JsonException)
+            catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or ArgumentException)
             {
                 // A truncated last line while the agent is still writing, or a cap cut that
-                // landed inside a record: nothing to recover from it.
+                // landed inside a record: nothing to recover from it. The other three come from a
+                // field of an unexpected type; one such line must not cost the conversation.
             }
         }
         return entries;
@@ -117,6 +122,8 @@ public static partial class NativeTranscript
         var sb = new StringBuilder();
         foreach (var entry in entries)
         {
+            // An empty message was never printed; the Workspace has a line for it now.
+            if (entry.WorkspaceOnly || entry.Recorded is { } recorded && string.IsNullOrWhiteSpace(recorded)) continue;
             if (sb.Length > 0) sb.Append('\n');
             sb.Append("## ").Append(entry.Role switch
             {
@@ -196,7 +203,7 @@ public static partial class NativeTranscript
         var text = new StringBuilder();
         foreach (var part in content.EnumerateArray())
         {
-            var partType = part.TryGetProperty("type", out var pt) ? pt.GetString() : null;
+            var partType = StringOr(part, "type");
             switch (partType)
             {
                 case "file":
@@ -391,7 +398,7 @@ public static partial class NativeTranscript
                 return string.Join('\n', value.EnumerateArray()
                     .Select(part => part.ValueKind == JsonValueKind.String
                         ? part.GetString()
-                        : part.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null)
+                        : part.ValueKind == JsonValueKind.Object && part.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null)
                     .Where(s => !string.IsNullOrEmpty(s)));
             case JsonValueKind.Object:
                 // Codex wraps a tool's output as {content, success}.
@@ -405,7 +412,7 @@ public static partial class NativeTranscript
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     private static bool IsTrue(JsonElement element, string property)
-        => element.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.True;
+        => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.True;
 
     private static DateTime? Timestamp(JsonElement element, string property)
         => element.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.String
