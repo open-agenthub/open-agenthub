@@ -11,9 +11,9 @@ namespace AgentHub.Api.Ee.Sharing;
 
 public sealed record SharedTarget(string Session, string Owner, string Recipient, Guid Grant, Guid Link,
     string Chat, bool Introduced);
-public sealed record SharedReceipt(SharedTarget Target, string Message, string? Decision);
+public sealed record SharedReceipt(SharedTarget Target, string Message, string? Decision, Guid? Question = null);
 
-public sealed class SharedChatStore(IConfiguration configuration, ISessionAccessService access)
+public sealed partial class SharedChatStore(IConfiguration configuration, ISessionAccessService access)
 {
     private readonly NpgsqlDataSource _db = PostgresDataSources.Shared(configuration);
 
@@ -86,7 +86,7 @@ public sealed class SharedChatStore(IConfiguration configuration, ISessionAccess
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
-    public async Task RecordAsync(SharedTarget t, string message, string? decision, CancellationToken ct)
+    public async Task RecordAsync(SharedTarget t, string message, string? decision, CancellationToken ct, Guid? question = null)
     {
         // Revocation during the network call must not attach a delivery to a later grant.
         await using var cmd = _db.CreateCommand("""
@@ -96,12 +96,13 @@ public sealed class SharedChatStore(IConfiguration configuration, ISessionAccess
                   AND d.message_grant=$4 AND u.owner=$3 AND u.telegram_link_id=$5 AND u.telegram_chat_id=$6
                 RETURNING d.session_id
             )
-            INSERT INTO shared_chat_receipts(session_id,session_owner,recipient_owner,message_grant,link_id,chat_id,message_id,decision_id)
-            SELECT session_id,$2,$3,$4,$5,$6,$7,$8 FROM sent ON CONFLICT DO NOTHING
+            INSERT INTO shared_chat_receipts(session_id,session_owner,recipient_owner,message_grant,link_id,chat_id,message_id,decision_id,question_id)
+            SELECT session_id,$2,$3,$4,$5,$6,$7,$8,$9 FROM sent ON CONFLICT DO NOTHING
             """);
         Bind(cmd, t);
         cmd.Parameters.AddWithValue(message);
         cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)decision ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)question ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -119,17 +120,18 @@ public sealed class SharedChatStore(IConfiguration configuration, ISessionAccess
               AND d.role='Collaborator' AND d.send_messages AND u.telegram_enabled AND NOT u.telegram_forum)
         """;
 
-    public async Task<List<SharedReceipt>> ReceiptsAsync(string? decision, string? chat, string? message, CancellationToken ct)
+    public async Task<List<SharedReceipt>> ReceiptsAsync(string? decision, string? chat, string? message, CancellationToken ct, Guid? question = null)
     {
         await using var cmd = _db.CreateCommand("""
-            SELECT session_id, session_owner, recipient_owner, message_grant, link_id, chat_id, true, message_id, decision_id
-            FROM shared_chat_receipts WHERE decision_id=$1 OR (chat_id=$2 AND message_id=$3)
+            SELECT session_id, session_owner, recipient_owner, message_grant, link_id, chat_id, true, message_id, decision_id, question_id
+            FROM shared_chat_receipts WHERE decision_id=$1 OR (chat_id=$2 AND message_id=$3) OR question_id=$4
             """);
         foreach (var value in new[] { decision, chat, message })
             cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)value ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)question ?? DBNull.Value);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         var result = new List<SharedReceipt>();
-        while (await reader.ReadAsync(ct)) result.Add(new(Read(reader), reader.GetString(7), reader[8] as string));
+        while (await reader.ReadAsync(ct)) result.Add(new(Read(reader), reader.GetString(7), reader[8] as string, reader[9] as Guid?));
         return result;
     }
 }
