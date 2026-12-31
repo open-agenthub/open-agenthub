@@ -3168,6 +3168,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     (meta.Annotations ??= new Dictionary<string, string>())[SecretEnvVersionAnnotation] = envVersion;
                 var start = Guid.NewGuid().ToString("n");
                 (meta.Annotations ??= new Dictionary<string, string>())[StartAnnotation] = start;
+                podSpec.Containers.First(c => c.Name == "agent").Env.Add(new V1EnvVar { Name = "AGENTHUB_MODEL_LAUNCH", Value = start });
+                await _store.BeginModelLaunchAsync(rec.Id, rec.CallbackToken, start, ct);
                 await CreateMarkedAsync(owner, rec.Id, token => _k8s.CoreV1.CreateNamespacedPodAsync(new V1Pod { Metadata = meta, Spec = podSpec },
                         _opts.Namespace, cancellationToken: token),
                     created => _k8s.CoreV1.DeleteNamespacedPodAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid)), ct,

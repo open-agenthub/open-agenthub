@@ -88,12 +88,22 @@ public sealed class SessionExpiryWorkingPostgresTests
         Assert.IsType<UnauthorizedResult>(await scene.Controller("wrong").ReportModel("s", new("other"), default));
         foreach (var invalid in new[] { "", "bad value", "<tag>", "a\n", new string('x', 201) })
             Assert.IsType<BadRequestResult>(await controller.ReportModel("s", new(invalid), default));
+        var launch = Guid.NewGuid().ToString("N");
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", before.CallbackToken, launch);
+        controller.Request.Headers["X-Agent-Launch"] = launch;
         await controller.ReportModel("s", new("demo/model-v1"), default);
         var after = (await scene.Db.Sessions.GetByIdAsync("s"))!;
         Assert.Equal("demo/model-v1", after.ReportedModel);
         Assert.Equal((before.ModelName, before.LastActivityAt), (after.ModelName, after.LastActivityAt));
         await scene.Db.ExecuteAsync("UPDATE sessions SET status='Paused' WHERE id='s'");
         Assert.Null((await scene.Db.Sessions.GetByIdAsync("s"))!.ReportedModel);
+        var next = Guid.NewGuid().ToString("N");
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", before.CallbackToken, next);
+        var resumed = scene.Controller("token-s");
+        resumed.Request.Headers["X-Agent-Launch"] = next;
+        await resumed.ReportModel("s", new("demo/model-v2"), default);
+        await controller.ReportModel("s", new("late"), default);
+        Assert.Equal("demo/model-v2", (await scene.Db.Sessions.GetByIdAsync("s"))!.ReportedModel);
     }
 
     [PostgreSqlFact]

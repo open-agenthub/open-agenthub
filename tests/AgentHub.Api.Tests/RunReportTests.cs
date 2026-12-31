@@ -32,7 +32,7 @@ public class RunReportTests
         Assert.Null(row.ReportedModel);
         await second.Controller.ReportModel("s1", new("two"), default);
         await first.Controller.ReportModel("s1", new("late"), default);
-        await db.Sessions.SetReportedModelAsync("s1", row.CallbackToken, A, "late", default);
+        await db.Sessions.SetReportedModelAsync("s1", row.CallbackToken, A, null, "late", default);
         Assert.Equal("two", (await db.Sessions.GetByIdAsync("s1"))!.ReportedModel);
     }
 

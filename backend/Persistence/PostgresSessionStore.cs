@@ -232,7 +232,8 @@ public interface ISessionStore
     /// <c>agent_working_at</c> and nothing else, as it comes every 30 seconds.
     /// </summary>
     Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default) => Task.CompletedTask;
-    Task SetReportedModelAsync(string id, string callbackToken, string? run, string? model, CancellationToken ct = default) => Task.CompletedTask;
+    Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default) => Task.CompletedTask;
+    Task SetReportedModelAsync(string id, string callbackToken, string? run, string? launch, string? model, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>
     /// Sessions whose self-deletion deadline has passed, across every owner — the one query on
     /// the table that is not owner-scoped, which is why it is its own method rather than a filter
@@ -382,9 +383,11 @@ public sealed class PostgresSessionStore : ISessionStore
         // A report belongs to one launch. Clear it also when an older hub starts the next pod.
         await SchemaScript.ApplyAsync(_db, "ReportedModel", """
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS reported_model TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_launch TEXT;
             CREATE OR REPLACE FUNCTION reset_reported_model() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
                 NEW.reported_model := NULL;
+                NEW.model_launch := NULL;
                 RETURN NEW;
             END $$;
             CREATE OR REPLACE TRIGGER reset_reported_model BEFORE UPDATE OF callback_token, run_uid, agent, status, execution_generation ON sessions
@@ -752,17 +755,29 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task SetReportedModelAsync(string id, string callbackToken, string? run, string? model, CancellationToken ct = default)
+    public async Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default)
+    {
+        // The callback token survives an ordinary resume. Only the new pod may report its model.
+        await using var cmd = _db.CreateCommand(
+            "UPDATE sessions SET model_launch = $1, reported_model = NULL WHERE id = $2 AND callback_token = $3");
+        cmd.Parameters.AddWithValue(launch);
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(callbackToken);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task SetReportedModelAsync(string id, string callbackToken, string? run, string? launch, string? model, CancellationToken ct = default)
     {
         // The next run can take over between the cluster check and this write.
         await using var cmd = _db.CreateCommand("""
             UPDATE sessions SET reported_model = @model WHERE id = @id AND callback_token = @token
-              AND (@run IS NULL OR (run_uid = @run AND NOT run_ended))
+              AND ((@run IS NULL AND model_launch = @launch) OR (run_uid = @run AND NOT run_ended))
             """);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("token", callbackToken);
         cmd.Parameters.AddWithValue("model", NpgsqlTypes.NpgsqlDbType.Text, (object?)model ?? DBNull.Value);
         cmd.Parameters.AddWithValue("run", NpgsqlTypes.NpgsqlDbType.Text, (object?)run ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("launch", NpgsqlTypes.NpgsqlDbType.Text, (object?)launch ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

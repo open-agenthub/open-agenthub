@@ -227,7 +227,8 @@ function createCommonServer(options = {}) {
     ? require('./reported-model').createModelReporter({
       agent: driver.name, files: fs.promises, home, env, mask: value => secretMask.mask(value),
       send: model => fetchImpl(callback + '/reported-model', {
-        method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json' },
+        method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json',
+          ...(env.AGENTHUB_MODEL_LAUNCH ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
         body: JSON.stringify({ model }), redirect: 'error', signal: AbortSignal.timeout(5000)
       }).then(response => response.ok || [401, 404].includes(response.status))
     }) : null;

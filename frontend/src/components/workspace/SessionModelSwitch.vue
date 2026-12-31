@@ -40,21 +40,33 @@ const current = computed(() => currentModel(view.value, confirmed.value))
 const reported = computed(() => confirmed.value || props.session.reportedModel)
 const shown = computed(() => reported.value || current.value)
 const listed = computed(() => models.value.find(m => m.id === shown.value) ||
+  // The default and a named alias can resolve to the same id.
+  models.value.find(m => !m.isDefault && m.resolvedId === shown.value) ||
   models.value.find(m => m.resolvedId === shown.value))
 const highlighted = computed(() => listed.value?.id || shown.value)
 const label = computed(() => listed.value?.label || shown.value || 'CLI default')
+const matchesSelected = computed(() => {
+  const selected = view.value?.selected
+  return selected === reported.value || models.value.some(m => m.id === selected && m.resolvedId === reported.value)
+})
 const detail = computed(() => {
   if (!reported.value) return ''
   const selected = view.value?.selected
   if (!selected) return 'CLI default'
-  if (selected === reported.value || listed.value?.id === selected) return ''
-  return 'Selected: ' + selected
+  if (matchesSelected.value) return ''
+  return (mode.value === 'restart' ? 'From the next restart: ' : 'Selected: ') + selected
 })
-const description = computed(() => [label.value, detail.value].filter(Boolean).join(' · '))
+const description = computed(() => [
+  label.value, shown.value !== label.value && shown.value, detail.value
+].filter(Boolean).join(' · '))
 const mode = computed(() => view.value?.switchMode || 'unsupported')
 const canSwitch = computed(() => view.value?.canSwitch === true && mode.value !== 'unsupported')
 const choice = computed(() => String(draft.value || '').trim())
-const unchanged = computed(() => !!choice.value && choice.value === highlighted.value)
+// Pinning the active model or reverting a pending restart is still a change.
+const unchanged = computed(() => !!choice.value && choice.value === view.value?.selected &&
+  (!reported.value || matchesSelected.value))
+const pending = computed(() => mode.value === 'restart' && reported.value && !matchesSelected.value
+  ? view.value?.selected : null)
 const blocked = computed(() => mode.value === 'live' && !!props.busy)
 const ready = computed(() => canSwitch.value && !applying.value && validModelId(choice.value) && !unchanged.value && !blocked.value)
 
@@ -155,7 +167,9 @@ onBeforeUnmount(() => {
         <li v-for="model in models" :key="model.id">
           <button type="button" class="option" :class="{ on: model.id === highlighted }" :aria-pressed="model.id === highlighted"
             :disabled="applying || (blocked && model.id !== highlighted)" :data-model-switch-option="model.id" @click="pick(model.id)">
-            <span class="about"><span class="name">{{ model.id }}<span v-if="model.isDefault && model.id !== highlighted" class="tag"> · default</span></span>
+            <span class="about"><span class="name">{{ model.id }}<span v-if="pending && model.id === highlighted" class="tag"> · in use</span>
+                <span v-else-if="pending && model.id === pending" class="tag"> · from the next restart</span>
+                <span v-else-if="model.isDefault && model.id !== highlighted" class="tag"> · default</span></span>
               <span v-if="model.description || capabilityText(model)" class="caps">{{ model.description || capabilityText(model) }}</span></span>
             <svg v-if="model.id === highlighted" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 9.500 3.500 3.500L14 5.500" /></svg>
           </button>
@@ -193,7 +207,7 @@ onBeforeUnmount(() => {
    the whole touch height rather than reaching past its edge (#654, review of #713). */
 @media (pointer: coarse) { .pop :is(button, input) { min-height: var(--composer-hit, 44px); box-sizing: border-box; } }
 .heading { display: block; margin: 0 4px 4px; color: var(--muted); font-size: 14px; font-weight: 500; }
-.note { margin: 0 4px 8px; font-size: 12px; line-height: 1.5; color: var(--muted-3); }
+.note { overflow-wrap: anywhere; margin: 0 4px 8px; font-size: 12px; line-height: 1.5; color: var(--muted-3); }
 .note.restart { color: var(--warn); }
 .options { display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow-y: auto; margin: 0 0 8px; padding: 0; list-style: none; }
 .option { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 12px; border: 0; border-radius: 12px; background: none; color: var(--text); font-size: 15px; text-align: left; }

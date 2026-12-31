@@ -51,6 +51,8 @@ async function record(browser, width, theme) {
     await page.evaluate(() => { window.fixture.reportedModel = 'demo-' + 'x'.repeat(190) })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
     assert.equal((await button.boundingBox()).height, box.height)
+    await snapshot('long')
+    console.log('long id', await button.locator('.value').evaluate(el => [el.clientWidth, el.scrollWidth, getComputedStyle(el).textOverflow]))
   }
   await page.close()
 }

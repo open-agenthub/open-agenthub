@@ -340,7 +340,9 @@ public sealed class InternalController : ControllerBase
             if (await OtherRunAsync(session, ct) is { } other) return other;
             if (_run.Unrecorded) return NoContent();
         }
-        await _store.SetReportedModelAsync(id, session.CallbackToken, _run.Recorded, body.Model, ct);
+        var launch = Request.Headers["X-Agent-Launch"].ToString();
+        if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
+        await _store.SetReportedModelAsync(id, session.CallbackToken, _run.Recorded, launch, body.Model, ct);
         return NoContent();
     }
 

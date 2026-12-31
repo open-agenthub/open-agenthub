@@ -23,6 +23,43 @@ async function opened(props) {
 }
 
 describe('session model switch', () => {
+  it.each([
+    ['restart', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-6-luna'],
+    ['restart', null, 'gpt-6-luna', 'gpt-6-luna'],
+    ['live', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-6.1-sol']
+  ])('allows %s with selected %s and reported %s to pick %s', async (switchMode, selected, reportedModel, pick) => {
+    const api = client({ sessionModels: vi.fn().mockResolvedValue(catalog({ switchMode, selected })),
+      switchSessionModel: vi.fn().mockResolvedValue({ mode: switchMode, model: pick }) })
+    const wrapper = await opened({ session: { ...session, modelName: selected, reportedModel }, client: api })
+    const option = id => wrapper.get(`[data-model-switch-option="${id}"]`)
+    await option(pick).trigger('click')
+    await flushPromises()
+    expect(api.switchSessionModel).toHaveBeenCalledWith('s1', pick)
+    wrapper.unmount()
+  })
+
+  it('distinguishes the next start from the model answering now', async () => {
+    const wrapper = await opened({ session: { ...session, reportedModel: 'gpt-6-luna' },
+      client: client({ sessionModels: vi.fn().mockResolvedValue(catalog({ switchMode: 'restart' })) }) })
+    expect(wrapper.get('[data-model-switch-option="gpt-6-luna"]').text()).toContain('in use')
+    expect(wrapper.get('[data-model-switch-option="gpt-6.1-sol"]').text()).toContain('from the next restart')
+    wrapper.unmount()
+  })
+
+  it('uses the exact resolved id for an alias, keeping unrelated ids literal', async () => {
+    const view = catalog({ selected: 'opus', catalog: { models: [
+      { id: 'default', isDefault: true, label: 'Default (recommended)', resolvedId: 'claude-opus-5-6' },
+      { id: 'opus', label: 'Opus', resolvedId: 'claude-opus-5-6' }
+    ] } })
+    const wrapper = await opened({ session: { ...session, reportedModel: 'claude-opus-5-6' },
+      client: client({ sessionModels: vi.fn().mockResolvedValue(view) }) })
+    expect(wrapper.get('[data-model-current]').text()).toBe('Opus')
+    expect(wrapper.get('[data-model-report]').text()).toBe('Opus · claude-opus-5-6')
+    await wrapper.setProps({ session: { ...session, reportedModel: 'claude-opus-5-5' } })
+    expect(wrapper.get('[data-model-current]').text()).toBe('claude-opus-5-5')
+    wrapper.unmount()
+  })
+
   it('displays the reported label without copying the report into the model choice', async () => {
     const view = catalog()
     view.catalog.models[1].label = 'Luna'

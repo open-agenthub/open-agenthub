@@ -17,3 +17,12 @@ take until the next answer. The CLI cannot prove an endpoint's internal routing.
 We rejected inferring models from screen text, which includes conversation content, and
 from the default in a catalog, which need not match a running session. Cursor stays on the
 chosen value or CLI default until there is reliable evidence. Labels come from the catalog.
+
+Ordinary resume can reuse a callback token. Pair it with the pod's existing start id,
+stored before creation and matched again in the update. For routines, use the current
+run check and test the recorded run in the update. A signed-in viewer gets the observation
+alongside shared session data. Anonymous link views have no picker and omit it.
+
+The launch choice and the active model can both be useful. In restart mode mark a pending
+choice separately. A choice is redundant only when it is already saved and no observation
+contradicts it. Otherwise a person could neither pin the default nor undo a pending change.

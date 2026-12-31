@@ -45,8 +45,15 @@ function createModelReporter({ agent, files, home, env, send, mask }) {
     const id = env.AGENTHUB_OPENCLAW_AGENT_ID || 'main';
     const dir = path.join(env.OPENCLAW_STATE_DIR || path.join(home, '.openclaw'), 'agents', id, 'sessions');
     const index = path.join(dir, 'sessions.json');
-    if ((await files.stat(index)).size > 1024 * 1024) return;
-    const sessions = JSON.parse(await files.readFile(index, 'utf8'));
+    const handle = await files.open(index, 'r');
+    let sessions;
+    try {
+      const { size } = await handle.stat();
+      if (size > 1024 * 1024) return;
+      const bytes = Buffer.alloc(size);
+      if ((await handle.read(bytes, 0, size, 0)).bytesRead !== size) return;
+      sessions = JSON.parse(bytes.toString());
+    } finally { await handle.close(); }
     const key = env.AGENTHUB_OPENCLAW_SESSION_ID || 'main';
     const sid = sessions['agent:' + id + ':' + key]?.sessionId;
     if (typeof sid === 'string' && /^[a-zA-Z0-9_-]+$/.test(sid)) return path.join(dir, sid + '.jsonl');
@@ -61,12 +68,12 @@ function createModelReporter({ agent, files, home, env, send, mask }) {
     try {
       if (agent === 'OpenClaw') file = await clawFile();
       if (!file || !['Claude', 'Codex', 'OpenClaw'].includes(agent)) return;
-      const { size, mtimeMs } = await files.stat(file);
+      handle = await files.open(file, 'r');
+      const { size, mtimeMs } = await handle.stat();
       const mark = file + ':' + size + ':' + mtimeMs;
       if (!size || previous === mark || mtimeMs < since) return;
       const offset = Math.max(0, size - 256 * 1024);
       const bytes = Buffer.alloc(size - offset);
-      handle = await files.open(file, 'r');
       const read = await handle.read(bytes, 0, bytes.length, offset);
       if (read.bytesRead !== bytes.length || generation !== epoch) return;
       previous = mark;
