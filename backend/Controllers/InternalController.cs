@@ -54,6 +54,7 @@ public sealed class InternalController : ControllerBase
     private readonly ChatCompletions? _completions;
     private readonly ICompletionObserver[] _observers;
     private readonly DecisionRequestService? _decisions;
+    private readonly RunReports? _runs;
 
     public InternalController(ISessionStore store, IEnumerable<INotifier> notifiers, ISessionService svc,
         PermissionStore permissions, IEnumerable<IPermissionNotifier> permNotifiers,
@@ -66,8 +67,9 @@ public sealed class InternalController : ControllerBase
         ISessionContextClear? contextClear = null, ISessionAccessService? access = null, ISessionSharingService? sharing = null,
         ISessionModelCatalogs? modelCatalogs = null, ISessionExecutionStore? executions = null, IProviderSwitchStore? providerSwitches = null,
         ISessionInterruptionStore? interruptions = null,
-        DecisionRequestService? decisions = null, ChatCompletions? completions = null)
+        DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null)
     {
+        _runs = runs;
         _interruptions = interruptions;
         _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).ToArray();
         _completions = _observers.Length > 0 ? completions : null;
@@ -124,6 +126,12 @@ public sealed class InternalController : ControllerBase
     private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
     {
         if (_completions is null) return;
+        foreach (var (platform, text) in await CompletionNoticesAsync(session, outcome, summary, reason, ct))
+            await _completions.QueueAsync(session, platform, text, ct);
+    }
+
+    private async Task<IReadOnlyList<(string Platform, string Text)>> CompletionNoticesAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
+    {
         // Mask before taking a line or clipping. Otherwise a truncated secret no longer matches.
         string title;
         try
@@ -144,8 +152,7 @@ public sealed class InternalController : ControllerBase
             $"{ChatFormatting.SessionLabel(session.Id, title)} — {outcome}",
             ChatCompletions.Line(reason), ChatCompletions.Line(summary), link
         }.Where(line => !string.IsNullOrWhiteSpace(line)));
-        foreach (var observer in _observers)
-            await _completions.QueueAsync(session, observer.Platform, text, ct);
+        return _observers.Select(observer => (observer.Platform, text)).ToList();
     }
 
     public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null);
@@ -191,6 +198,7 @@ public sealed class InternalController : ControllerBase
     {
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
+        if (rec.Mode == SessionMode.Scheduled && _runs is not null) return await RunStatusAsync(rec, body, _runs, ct);
 
         await _store.UpdateStatusAsync(id, body.Status, ct);
         if (body.Status == "Running" && _completions is not null)
@@ -206,15 +214,8 @@ public sealed class InternalController : ControllerBase
             var unattended = _completions is not null && rec.Mode != SessionMode.Interactive;
             if (unattended)
             {
-                var transcript = body.HasTranscript == false ? null
-                    : rec.ExecutionGeneration > 0 && _executions is not null
-                        ? (await _executions.SnapshotAsync(rec.Owner, id, rec.ExecutionGeneration, ct))?.Transcript
-                        : await _store.GetTranscriptAsync(id, ct);
-                var last = NativeTranscript.Parse(transcript)
-                    .LastOrDefault(e => e.Role is "assistant" or "user" or "boundary");
-                await CompleteAsync(rec, body.Status == "Succeeded" ? "done" : "failed",
-                    last?.Role == "assistant" ? last.Text : null,
-                    body.Status == "Failed" ? body.Reason ?? rec.FailureReason ?? "Agent exited unsuccessfully." : null, ct);
+                foreach (var (platform, text) in await FinalNoticesAsync(rec, body, ct))
+                    await _completions!.QueueAsync(rec, platform, text, ct);
             }
             await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
                 body.Status == "Succeeded" ? "Task completed." : "Session failed.", ct, skipChat: unattended);
@@ -222,11 +223,63 @@ public sealed class InternalController : ControllerBase
         return NoContent();
     }
 
+    /// <summary>A scheduled session's report changes only the run it comes from (#974).</summary>
+    private async Task<IActionResult> RunStatusAsync(SessionRecord rec, StatusBody body, RunReports runs, CancellationToken ct)
+    {
+        var ends = body.Status is "Succeeded" or "Failed";
+        var notices = _completions is null ? null : ends ? await FinalNoticesAsync(rec, body, ct) : [];
+        bool applied;
+        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null), ct); }
+        catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
+        if (!applied || !ends) return NoContent();
+        // The end is stored, and a repeated report changes nothing. A pod that stops waiting for the answer
+        // must therefore not take these with it.
+        if (_browsers is not null) await _browsers.StopAsync(rec.Id, CancellationToken.None);
+        await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
+            body.Status == "Succeeded" ? "Task completed." : "Session failed.", CancellationToken.None, skipChat: _completions is not null);
+        return NoContent();
+    }
+
+    private async Task<IReadOnlyList<(string Platform, string Text)>> FinalNoticesAsync(SessionRecord rec, StatusBody body, CancellationToken ct)
+    {
+        var transcript = body.HasTranscript == false ? null
+            : rec.ExecutionGeneration > 0 && _executions is not null
+                ? (await _executions.SnapshotAsync(rec.Owner, rec.Id, rec.ExecutionGeneration, ct))?.Transcript
+                : await _store.GetTranscriptAsync(rec.Id, ct);
+        var last = NativeTranscript.Parse(transcript)
+            .LastOrDefault(e => e.Role is "assistant" or "user" or "boundary");
+        return await CompletionNoticesAsync(rec, body.Status == "Succeeded" ? "done" : "failed",
+            last?.Role == "assistant" ? last.Text : null,
+            body.Status == "Failed" ? body.Reason ?? rec.FailureReason ?? "Agent exited unsuccessfully." : null, ct);
+    }
+
+    // Which run the pod says it is. No credential: the token is, and it is the same for every run.
+    private string? Run => Request.Headers.TryGetValue("X-Agent-Run", out var run) && run.ToString() is { Length: > 0 and <= 64 } uid ? uid : null;
+
+    // What OtherRunAsync decided for this request.
+    private RunReports.Entry _run;
+
+    private static bool ClusterSilent(Exception e, CancellationToken ct) =>
+        e is RunUnsettledException or k8s.Autorest.HttpOperationException or HttpRequestException || e is OperationCanceledException && !ct.IsCancellationRequested;
+
+    /// <summary>For what a run reports besides its status: null when it may go on, else the answer.</summary>
+    private async Task<IActionResult?> OtherRunAsync(SessionRecord rec, CancellationToken ct)
+    {
+        if (rec.Mode != SessionMode.Scheduled || _runs is null) return null;
+        try
+        {
+            _run = await _runs.EnterAsync(rec.Id, Run, ct);
+            return _run.Counts ? null : NoContent();
+        }
+        catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
+    }
+
     [HttpPost("turn-started")]
     public async Task<IActionResult> TurnStarted(string id, CancellationToken ct)
     {
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
+        if (await OtherRunAsync(rec, ct) is { } other) return other;
         if (_completions is not null) await _completions.ResetAsync(id, false, ct);
         await _store.RecordTurnAsync(id, ct);
         // A reply can start another turn without reattaching the terminal. The old question
@@ -242,6 +295,7 @@ public sealed class InternalController : ControllerBase
     {
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
+        if (await OtherRunAsync(rec, ct) is { } other) return other;
 
         var stop = body.Event == "turn-ended";
         if (stop) await _store.RecordTurnAsync(id, ct);
@@ -258,7 +312,11 @@ public sealed class InternalController : ControllerBase
         // An idle notification still opens the chat thread (the relays create one only on a
         // "question"), but it asks nothing: pending, it put "waiting on you" on every idle Claude
         // session in agents_list, the sidebar and the Workspace until the next prompt (#343).
-        if (body.Idle != true) await _store.SetQuestionPendingAsync(id, true, ct);
+        if (body.Idle != true)
+        {
+            if (rec.Mode != SessionMode.Scheduled || _runs is null) await _store.SetQuestionPendingAsync(id, true, ct);
+            else if (!await _runs.AskAsync(id, _run, ct)) return NoContent();
+        }
         // Codex's and Cursor's turn hooks send the agent's last message, which may quote a secret
         // the agent just read; the relays post it to a chat that outlives the session.
         await NotifyAllAsync(rec, body.Event ?? "question",
@@ -315,6 +373,7 @@ public sealed class InternalController : ControllerBase
     {
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
+        if (await OtherRunAsync(rec, ct) is { } other) return other;
 
         string? title = null;
         if (body.Open)

@@ -1,0 +1,66 @@
+# Reports of a scheduled run (#974)
+
+A scheduled session has one record and one callback token for all its runs. A final report of run A that
+was still being handled when run B had started set the finished status, cleared B's question and queued
+the completion message. Reproduced with two hubs on one PostgreSQL (`RunReportTests`).
+
+## Rules
+
+The pod names its run: `AGENTHUB_RUN_UID` is the UID of its Job, from the pod's label through the
+downward API, and goes along as `X-Agent-Run`. It is no credential. The session records its current run
+(`run_uid`) and whether that has ended. Only `RunReports` writes the two columns.
+
+Status, question, interruption and completion message of a report are one transaction. Its first
+statement changes the session only if the recorded run is still the one the decision was made for. No
+row changed means no effect at all, no notification either.
+
+| Report | What happens |
+|---|---|
+| Of the recorded run | Applied until it has ended, without asking the cluster. |
+| Of the run the CronJob lists | That run is recorded, then as above. |
+| While another run is listed | Dropped. |
+| Two runs listed, or a Job that is not listed yet | 503, nothing changes. |
+| Of a run started by hand, none listed | Applied, but the run is never recorded. Of several at once the last report counts, as before. |
+| Without a run, none ever recorded | Applied as before. |
+| Without a run, while the recorded run is live | Dropped. |
+| Without a run, the recorded one has ended or is not the listed one any more | Applied, without changing which run is recorded. The routine may have gone back to an older image. |
+| The cluster has to be asked and does not answer | 503, nothing changes. |
+
+A Job counts as listed only while it is unfinished and belongs to the CronJob by UID. One started with
+`kubectl create job --from=cronjob/...` has the annotation `cronjob.kubernetes.io/instantiate: manual`.
+Jobs are found by the session's label, which they get from the pod template. That works only as long as
+the Job template sets no labels of its own.
+
+The pod repeats a report that got no answer or 502 to 504, with one deadline of 60 seconds for all
+attempts and at most 10 seconds each. Then it exits. Once it reports its end, it repeats no "Running" any
+more, and one still under way is waited for: a run started by hand is not recorded, so the hub could not
+tell that it came too late. A repeated end changes nothing and notifies nobody;
+if the hub ends between storing it and sending the notification, that notification is lost, as before.
+A report that is not applied leaves one log line with the session and a fixed reason.
+
+Questions and starting turns follow the same rules. The mark "waiting for you" is written only for the
+run it was decided for; the others are checked just before, which leaves a gap of one request.
+
+## Limits
+
+- Two runs that name none are not told apart, as before.
+- A late report of an older image can still replace the status of a newer run, if it is held until that
+  run has begun and ended. This needs a routine whose image was changed just before.
+- While hubs are being replaced, an old one still writes without this check.
+- Usage, transcripts and files are not covered. Sessions of other modes behave as before.
+
+## Rejected
+
+- **Checking first and writing afterwards.** The next run can begin in between, which is this bug.
+- **A lock held while a report is handled.** Losing its database connection would lose the guarantee
+  halfway, and the next run's first report would wait for chat platforms.
+- **A token per run.** The template is the same for every run, so handing out the token needs the same
+  look at the cluster first.
+- **Placing a report without a run by its sender's address.** The next run's pod can have the same one.
+- **Taking a report without a run only with proof that the routine went back to an older image.** The hub
+  sets the variable for every image, so the template does not show it, and the end of such runs was
+  never recorded again. That is worse than the rare late report above.
+- **Forgetting the recorded run when the image changes.** A run that is going at that moment is recorded
+  again with its next report, and then the older image's reports are dropped after all.
+- **Ordering runs by the creation time of their Jobs.** It has whole seconds, and the CronJob's list
+  already says which run is the current one.

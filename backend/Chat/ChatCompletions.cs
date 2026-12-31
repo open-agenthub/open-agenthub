@@ -75,10 +75,16 @@ public sealed class ChatCompletions(IConfiguration cfg)
 
     public async Task ResetAsync(string id, bool newRun, CancellationToken ct)
     {
+        await using var conn = await _db.OpenConnectionAsync(ct);
+        await ResetAsync(conn, null, id, newRun, ct);
+    }
+
+    internal static async Task ResetAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, string id, bool newRun, CancellationToken ct)
+    {
         // A forwarded prompt arrives after BeginAsync. Preserve its unanswered channels.
-        await using var cmd = _db.CreateCommand("""
+        await using var cmd = new NpgsqlCommand("""
             DELETE FROM chat_completions WHERE session_id=$1 AND ($2 OR answered OR due IS NOT NULL)
-            """);
+            """, conn, tx);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(newRun);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -108,13 +114,19 @@ public sealed class ChatCompletions(IConfiguration cfg)
 
     public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct)
     {
-        await using var cmd = _db.CreateCommand("""
+        await using var conn = await _db.OpenConnectionAsync(ct);
+        await QueueAsync(conn, null, session, platform, notice, ct);
+    }
+
+    internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("""
             INSERT INTO chat_completions(session_id,platform,owner,notice,due)
             SELECT $1,$2,$3,$4,now()+interval '3 seconds'
             WHERE $5 OR EXISTS(SELECT FROM chat_completions WHERE session_id=$1 AND platform=$2 AND owner=$3)
             ON CONFLICT(session_id,platform) DO UPDATE SET notice=$4, due=excluded.due
             WHERE NOT chat_completions.answered AND chat_completions.owner=$3
-            """);
+            """, conn, tx);
         cmd.Parameters.AddWithValue(session.Id);
         cmd.Parameters.AddWithValue(platform);
         cmd.Parameters.AddWithValue(session.Owner);
