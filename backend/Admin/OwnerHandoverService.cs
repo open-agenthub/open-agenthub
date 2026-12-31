@@ -49,7 +49,7 @@ public sealed class OwnerHandoverService(
 {
     public static readonly TimeSpan TokenLifetime = TimeSpan.FromMinutes(15);
     private sealed record Plan(string From, string To, bool Credentials, Dictionary<string, long> Moves, DateTime CreatedAt,
-        int BrowserSignIns, int ScheduledSignIns);
+        int? BrowserSignIns, int? ScheduledSignIns);
 
     /// <summary>Only an OIDC install has users to hand data to.</summary>
     public bool Available => hubAuth?.Mode == Auth.HubAuthMode.Oidc;
@@ -91,12 +91,15 @@ public sealed class OwnerHandoverService(
         if (DateTime.UtcNow - plan.CreatedAt > TokenLifetime || plan.CreatedAt > DateTime.UtcNow.AddMinutes(1))
             throw new HandoverRefusedException(409, "preview_expired", "The preview expired. Preview again.");
 
+        if (plan.BrowserSignIns is null || plan.ScheduledSignIns is null)
+            throw new HandoverRefusedException(409, "preview_stale", new HandoverStaleException().Message);
+
         await FinishPendingAsync(ct);
         var (from, to) = await ValidateAsync(plan.From, plan.To, ct);
         // Two previews can choose different credential options for the same destination.
         // Serialize preparation too, before either attempt writes the target's objects.
-        var applyKey = $"handover:apply:{from}";
-        await using var applying = locks is null ? null : await locks.TryAcquireAsync(applyKey, ct);
+        var applyKey = ApplyKey(from);
+        await using var applying = locks is null ? null : await locks.TryAcquireWithoutReacquireAsync(applyKey, ct);
         if (locks is not null && applying is null)
             throw new HandoverRefusedException(409, "handover_busy", "A handover is already in progress. Try again shortly.");
         await RefuseLiveAsync(from, ct);
@@ -114,40 +117,47 @@ public sealed class OwnerHandoverService(
         // and write to the source's prefix after its objects were copied.
         if (runtime is not null && scheduled.Count > 0) await runtime.SuspendSchedulesAsync(scheduled, true, ct);
         HandoverAuditEntry entry;
+        var prepared = new List<string>();
+        var commitStarted = false;
         try
         {
             // Check browser leases before preparing any copies and recheck under the gate at the switch.
             var observed = await store.ObserveAsync(from, ct);
             if (plan.Credentials && runtime is not null) await runtime.CopyCredentialsAsync(from, to, ct);
-            await ProcessObjectsAsync(from, inventory.Sessions, ct, plan);
+            await ProcessObjectsAsync(from, inventory.Sessions, ct, plan, prepared);
             await RefuseLiveAsync(from, ct);
             if (locks is not null) await locks.EnsureKeptAsync(applyKey, ct);
-            entry = await store.ApplyAsync(admin, from, to, plan.Credentials, plan.Moves, ct, observed);
+            entry = await store.ApplyAsync(admin, from, to, plan.Credentials, plan.Moves, ct, observed,
+                beforeCommit: () => commitStarted = true);
+        }
+        catch (SessionLockLostException) when (!commitStarted)
+        {
+            throw new HandoverRefusedException(409, "handover_busy", "Nothing was changed for the sessions. Preview again.");
         }
         catch (HandoverBusyException e)
         {
-            await RestoreSchedulesAsync(scheduled);
             throw new HandoverRefusedException(409, "sessions_busy", e.Message, e.Sessions.Select(s => s.Id).ToList());
         }
         catch (Npgsql.PostgresException e) when (e.SqlState == Npgsql.PostgresErrorCodes.LockNotAvailable)
         {
-            await RestoreSchedulesAsync(scheduled);
             throw new HandoverRefusedException(409, "data_busy", "The data is being changed right now. Nothing was handed over. Try again in a moment.");
         }
         catch (HandoverAnswersInProgressException e)
         {
-            await RestoreSchedulesAsync(scheduled);
             throw new HandoverRefusedException(409, "answers_in_progress", e.Message);
         }
         catch (HandoverStaleException e)
         {
-            await RestoreSchedulesAsync(scheduled);
             throw new HandoverRefusedException(409, "preview_stale", e.Message);
         }
-        catch
+        finally
         {
-            await RestoreSchedulesAsync(scheduled);
-            throw;
+            // A missing commit acknowledgement does not tell us whether the switch went through.
+            if (!commitStarted)
+            {
+                await RemovePreparedAsync(applyKey, prepared);
+                await RestoreSchedulesAsync(scheduled);
+            }
         }
         log.LogInformation("Owner handover {Id} committed: {From} -> {To}, {Counts}", entry.Id, Safe(from), Safe(to),
             string.Join(", ", entry.Counts.Where(kv => kv.Value > 0).Select(kv => $"{kv.Key}={kv.Value}")));
@@ -255,13 +265,38 @@ public sealed class OwnerHandoverService(
         yield return ($"sessions/{Uri.EscapeDataString(from)}/{Uri.EscapeDataString(id)}/", $"sessions/{Uri.EscapeDataString(to)}/{Uri.EscapeDataString(id)}/");
     }
 
+    private static string ApplyKey(string from) => $"handover:apply:{from}";
+
+    // Confirm the lock directly before each change: another handover may have taken over. A request already sent cannot be recalled.
+    private Task ConfirmAsync(string key, CancellationToken ct) =>
+        locks?.EnsureKeptAsync(key, ct) ?? Task.CompletedTask;
+
+    private async Task RemovePreparedAsync(string key, List<string> prepared)
+    {
+        if (prepared.Count == 0 || locks is null) return;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            foreach (var destination in prepared)
+            {
+                await ConfirmAsync(key, limit.Token);
+                await artifacts.DeleteAsync(destination, limit.Token);
+            }
+        }
+        catch (Exception)
+        {
+            // The next apply reconciles the destination. Preserve the original refusal.
+            log.LogWarning("Owner handover preparation could not be fully cleared");
+        }
+    }
+
     private static string SignInKey(string owner, string id) =>
         IArtifactStore.BrowserCookiesKey(KubernetesSessionService.OwnerKey(owner), id);
 
     // Preview and apply classify the same objects. Website sign-ins are counted separately
     // because their destination depends on both the choice and the session mode.
     private async Task<HandoverStorage> ProcessObjectsAsync(string from, IReadOnlyList<HandoverSession> sessions,
-        CancellationToken ct, Plan? plan = null)
+        CancellationToken ct, Plan? plan = null, List<string>? prepared = null)
     {
         if (!artifacts.IsConfigured) return new HandoverStorage(false, 0, 0);
         var signIns = new Dictionary<string, long>();
@@ -305,9 +340,16 @@ public sealed class OwnerHandoverService(
         {
             var destination = SignInKey(plan.To, session.Id);
             if (plan.Credentials && signIns.TryGetValue(session.Id, out var size))
+            {
+                await ConfirmAsync(ApplyKey(from), ct);
+                prepared!.Add(destination);
                 await artifacts.CopyObjectAsync(SignInKey(from, session.Id), destination, size, ct);
+            }
             else if (await artifacts.HeadAsync(destination, ct) is not null)
+            {
+                await ConfirmAsync(ApplyKey(from), ct);
                 await artifacts.DeleteAsync(destination, ct);
+            }
         }
         log.LogInformation("Owner handover copy done: {Copied} objects ({Bytes} bytes) copied, {Skipped} already there",
             copied, bytes, skipped);

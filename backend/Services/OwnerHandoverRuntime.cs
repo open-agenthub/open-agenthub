@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AgentHub.Api.Admin;
 using AgentHub.Api.Models;
+using AgentHub.Api.Persistence;
 using k8s;
 using k8s.Models;
 
@@ -45,18 +46,24 @@ public sealed partial class KubernetesSessionService : IOwnerHandoverRuntime
     {
         var pods = await _k8s.CoreV1.ListNamespacedPodAsync(_opts.Namespace,
             labelSelector: $"{OwnerLabel}={Sanitize(owner)},{ComponentLabel}=agent", cancellationToken: ct);
+        var sessions = await _store.ListAsync(owner, ct);
+        // Browser pods carry a session label only. A browser pod that is still stopping counts as live.
+        var browsers = await _k8s.CoreV1.ListNamespacedPodAsync(_opts.Namespace,
+            labelSelector: $"{ComponentLabel}=browser", cancellationToken: ct);
+        var browserIds = browsers.Items.Select(p => p.Metadata.Labels?.TryGetValue(SessionLabel, out var id) == true ? id : null)
+            .OfType<string>().Intersect(sessions.Select(s => s.Id), StringComparer.Ordinal);
         // A terminating pod still uploads its state to the old owner's prefix, so it counts as live.
         return pods.Items
             .Where(p => p.Status?.Phase is not ("Succeeded" or "Failed") || p.Metadata.DeletionTimestamp is not null)
             .Select(p => p.Metadata.Labels?.TryGetValue(SessionLabel, out var id) == true ? id : null)
-            .OfType<string>().Concat(await UnfinishedRunsAsync(owner, ct)).Distinct().Order(StringComparer.Ordinal).ToList();
+            .OfType<string>().Concat(browserIds).Concat(await UnfinishedRunsAsync(sessions, ct)).Distinct().Order(StringComparer.Ordinal).ToList();
     }
 
     /// <summary>The scheduled sessions with a run that has not ended, also one whose pod does not exist yet:
     /// suspending a schedule stops no Job that is already there, and its controller creates the pod later.</summary>
-    private async Task<IEnumerable<string>> UnfinishedRunsAsync(string owner, CancellationToken ct)
+    private async Task<IEnumerable<string>> UnfinishedRunsAsync(IReadOnlyList<SessionRecord> sessions, CancellationToken ct)
     {
-        var schedules = (await _store.ListAsync(owner, ct)).Where(s => s.Mode == SessionMode.Scheduled).ToDictionary(s => $"session-{s.Id}", s => s.Id);
+        var schedules = sessions.Where(s => s.Mode == SessionMode.Scheduled).ToDictionary(s => $"session-{s.Id}", s => s.Id);
         if (schedules.Count == 0) return [];
         return (await _k8s.BatchV1.ListNamespacedJobAsync(_opts.Namespace, cancellationToken: ct)).Items
             .Where(job => job.Status?.Conditions?.Any(c => c.Type is "Complete" or "Failed" && c.Status == "True") != true)

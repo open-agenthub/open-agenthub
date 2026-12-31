@@ -31,9 +31,10 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
 {
     public enum Outcome { Taken, Busy, GateClosed }
 
-    private sealed class Entry(string id)
+    private sealed class Entry(string id, bool reacquire)
     {
         public string Id { get; } = id;
+        public bool Reacquire { get; } = reacquire;
         /// <summary>The connection the lock was granted on, null when it is not held. Another one than the
         /// current has to be replaced: by taking the lock back.</summary>
         public Backend? On;
@@ -112,9 +113,9 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
     }
 
     /// <summary>One attempt, never waiting for another holder.</summary>
-    public async Task<(Outcome Outcome, IAsyncDisposable? Lease)> TryTakeAsync(string id, CancellationToken ct)
+    public async Task<(Outcome Outcome, IAsyncDisposable? Lease)> TryTakeAsync(string id, CancellationToken ct, bool reacquire = true)
     {
-        var entry = new Entry(id);
+        var entry = new Entry(id, reacquire);
         lock (_entries) if (!_entries.TryAdd(id, entry)) return (Outcome.Busy, null);
         var kept = false;
         try
@@ -335,6 +336,10 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
         await EndAbandonedAsync(connection);
         Entry[] held;
         lock (_entries) held = [.. _entries.Values.Where(e => e.On is not null && e.On != _backend && !e.Lost)];
+        // Some callers require uninterrupted ownership even if the same key is free again.
+        foreach (var entry in held)
+            if (!entry.Reacquire) entry.Lost = true;
+        held = [.. held.Where(e => !e.Lost)];
         if (held.Length == 0) return;
         var back = new HashSet<string>(StringComparer.Ordinal);
         var elsewhere = new Dictionary<string, int>(StringComparer.Ordinal);

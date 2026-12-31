@@ -16,6 +16,7 @@ on its own when the install switches to OIDC (#501, follow-up of #492 and `docs/
   Data Protection, bound to the admin who previewed, valid 15 minutes, that fixes source, target,
   the credentials choice and the counts. Apply recounts inside the transaction and refuses a
   changed count (409 `preview_stale`), so what is applied is what the admin saw.
+  Run only one handover for a source at a time, and preview again after an interruption.
 - **Running sessions block** (409 `sessions_running`, and the preview names them). A live pod
   keeps its presigned URLs and archives into the old owner's prefix, which the cleanup removes.
   Scheduled sessions cannot be paused; their CronJobs are suspended for the duration instead.
