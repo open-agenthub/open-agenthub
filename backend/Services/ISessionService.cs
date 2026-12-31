@@ -93,6 +93,13 @@ public interface ISessionService
     /// hook sends on to the chat relays. Default unchanged, for test doubles without secrets.</summary>
     Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default)
         => Task.FromResult(text);
+    /// <summary>The same for several texts of one session, which share one look at its copies.</summary>
+    async Task<IReadOnlyList<string>> MaskSessionTextsAsync(string sessionId, IReadOnlyList<string> texts, CancellationToken ct = default)
+    {
+        var masked = new List<string>(texts.Count);
+        foreach (var text in texts) masked.Add(await MaskSessionSecretsAsync(sessionId, text, ct));
+        return masked;
+    }
     /// <summary>What the session receives right now, grants included — the ceiling a spawned child
     /// is held to. Default: the selection alone, for test doubles without grants.</summary>
     Task<IReadOnlyList<string>> SessionSecretIdsAsync(string owner, Persistence.SessionRecord session,

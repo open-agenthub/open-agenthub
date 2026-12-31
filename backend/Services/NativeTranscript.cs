@@ -25,6 +25,26 @@ public sealed record TranscriptEntry(string Role, string Text, DateTime? At, str
     public string? PromptId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string? SourceId { get; init; }
+    /// <summary>On an entry of <see cref="ForWorkspace"/>: what kind of note it is and the text behind its line.
+    /// The line alone is complete, so a reader that does not know this shows it as it is.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TranscriptNotice? Notice { get; init; }
+
+    // The entry itself stays what release 1.41 read out of the line. The plain text, positions in it, the
+    // first turn of a handover, the bounds of a retained history and its rows in the database all
+    // rest on that, and during an update both versions work on them (docs/design/claude-notices.md).
+    // How the Workspace shows it is kept beside it.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public WorkspaceView? View { get; init; }
+    /// <summary>1.41 read nothing here. Only the Workspace shows it; everything else passes over it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool WorkspaceOnly { get; init; }
+    /// <summary>The end of a task as recorded, to recognise the second record of the same one.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public (string Text, bool DuringTurn)? Task { get; init; }
+
+    /// <summary>The entry as the Workspace and the conversation API show it.</summary>
+    public TranscriptEntry ForWorkspace() => View is null ? this : this with { Role = View.Role, Text = View.Text, Notice = View.Notice, View = null };
 }
 
 /// <summary>
@@ -61,7 +81,7 @@ public static partial class NativeTranscript
     // Workspace hides native notices. During replacement they must never let a later
     // matching prompt stand in for an unexpected first turn.
     public static string? FirstHandoverTurn(string? jsonl) =>
-        Append([], jsonl, verifyingHandover: true).FirstOrDefault(entry => entry.Role == "user")?.Text;
+        Append([], jsonl, verifyingHandover: true).FirstOrDefault(entry => entry is { Role: "user", WorkspaceOnly: false })?.Text;
 
     public static IReadOnlyList<TranscriptEntry> Append(IReadOnlyList<TranscriptEntry> previous, string? jsonl) =>
         Append(previous, jsonl, verifyingHandover: false);
@@ -90,12 +110,17 @@ public static partial class NativeTranscript
                 else if (root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object)
                     ParseCodexLine(root, payload, entries, verifyingHandover);
                 else
+                {
+                    var first = entries.Count;
                     ParseClaudeLine(root, entries);
+                    AddClaudeView(root, first, entries);
+                }
             }
-            catch (JsonException)
+            catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or ArgumentException)
             {
                 // A truncated last line while the agent is still writing, or a cap cut that
-                // landed inside a record: nothing to recover from it.
+                // landed inside a record: nothing to recover from it. The other three come from a
+                // field of an unexpected type; one such line must not cost the conversation.
             }
         }
         return entries;
@@ -109,11 +134,13 @@ public static partial class NativeTranscript
     public static string Render(IReadOnlyList<TranscriptEntry> entries)
     {
         var sb = new StringBuilder();
-        foreach (var entry in entries)
+        foreach (var entry in entries.Where(entry => !entry.WorkspaceOnly))
         {
             if (sb.Length > 0) sb.Append('\n');
             sb.Append("## ").Append(entry.Role switch
             {
+                // As long as "User": a caller's position in the text stays right.
+                "user" when entry.View?.Role == "note" => "Note",
                 "user" => "User",
                 "assistant" => "Assistant",
                 "tool" => "Tool: " + (entry.Tool ?? "?"),
@@ -198,7 +225,7 @@ public static partial class NativeTranscript
         var text = new StringBuilder();
         foreach (var part in content.EnumerateArray())
         {
-            var partType = part.TryGetProperty("type", out var pt) ? pt.GetString() : null;
+            var partType = StringOr(part, "type");
             switch (partType)
             {
                 case "file":
@@ -269,7 +296,8 @@ public static partial class NativeTranscript
     /// <summary>
     /// Whether <paramref name="value"/> is one of the lines Claude Code records for <c>/model</c>.
     /// The command line and a "kept" answer are dropped (<paramref name="note"/> null); a switch
-    /// becomes the note "Model switched to …". Other local commands are left as they were.
+    /// becomes the note "Model switched to …". What the Workspace shows for other local commands is decided in
+    /// <see cref="AddClaudeView"/>.
     /// </summary>
     private static bool ModelCommand(string value, out string? note)
     {
@@ -427,7 +455,7 @@ public static partial class NativeTranscript
                 return string.Join('\n', value.EnumerateArray()
                     .Select(part => part.ValueKind == JsonValueKind.String
                         ? part.GetString()
-                        : part.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null)
+                        : part.ValueKind == JsonValueKind.Object && part.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null)
                     .Where(s => !string.IsNullOrEmpty(s)));
             case JsonValueKind.Object:
                 // Codex wraps a tool's output as {content, success}.
@@ -441,7 +469,7 @@ public static partial class NativeTranscript
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     private static bool IsTrue(JsonElement element, string property)
-        => element.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.True;
+        => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.True;
 
     private static DateTime? Timestamp(JsonElement element, string property)
         => element.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.String

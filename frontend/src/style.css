@@ -182,6 +182,13 @@ label { display: block; font-size: 12px; color: var(--muted-2); margin: 0 0 6px;
      its name ("CLI defa…", council S5). */
   .message-composer :is(.composer-controls, .composer-row) [data-session-account] { display: none; }
 }
+/* A phone's row has no room for conversation mode and for Stop, which keeps its place while nothing runs:
+   they share it, and a running turn needs Stop. Without this the model's name was cut to one letter. The
+   button that only gives a reason belongs to agents whose Stop never goes. */
+@media (max-width: 640px) {
+  .message-composer .conversation-start + .composer-stop.idle { display: none; }
+  .message-composer .conversation-start:not([aria-disabled]):has(+ .composer-stop:not(.idle)) { display: none; }
+}
 /* The hit area grows past the drawn control: up and down to --composer-hit, sideways by half the
    gap. The offsets are from the padding edge, inside the 1 px border. With a pointer it is the
    drawn square itself: a rounded corner (the round Send above all) is not hit-tested as part of

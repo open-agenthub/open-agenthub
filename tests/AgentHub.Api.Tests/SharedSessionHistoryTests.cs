@@ -147,6 +147,22 @@ public class SharedSessionHistoryTests
     }
 
     [Fact]
+    public void Sanitize_CoversTheFoldedTextOfANote_AndCountsIt()
+    {
+        var record = new SessionRecord { Id = SessionId, Owner = Owner, CallbackToken = CallbackToken };
+        TranscriptEntry Note(string body) => new("note", "Background task failed: Deploy", null) { Notice = new("task", "failed", body) };
+
+        var page = SharedSessionHistory.Sanitize(ConversationPage.FromEntries(SessionId, "Stopped",
+            [Note($"used {CallbackToken} here")], 0, null), record);
+        var notice = Assert.Single(page.Entries).Notice!;
+        Assert.Equal(("task", "failed", $"used {SharedSessionHistory.Redacted} here"), (notice.Kind, notice.State, notice.Body));
+
+        var large = Enumerable.Repeat(Note(new string('x', SharedSessionHistory.MaxPageChars / 3)), 4).ToList();
+        var cut = SharedSessionHistory.Sanitize(ConversationPage.FromEntries(SessionId, "Stopped", large, 0, null), record);
+        Assert.Equal((2, true), (cut.Entries.Count, cut.Truncated));
+    }
+
+    [Fact]
     public void Sanitize_WithholdsTheCallbackTokenAndMcpCredentials_AndKeepsShortValues()
     {
         var record = new SessionRecord

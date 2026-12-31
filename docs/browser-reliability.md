@@ -36,10 +36,46 @@ focus belongs to the page, and the last `Emulation.setFocusEmulationEnabled` fro
 wins; visibility is held by the session that turned the emulation on, until that session
 detaches. So the supervisor switches focus emulation off on each page right before it reads
 which frame has focus, and from then on the page reports the browser's real focus again. Once
-is not enough, because the next client to attach turns it back on. Visibility it cannot undo:
-with no frame focused (focus in the address bar), the supervisor takes the tab that Chromium
-lists first in `/json/list`, which is ordered by last activation, and only then the first
-visible tab.
+is not enough, because the next client to attach turns it back on. Visibility it cannot undo, so
+visibility decides nothing.
+
+### Which tab and frame is in use
+
+The browser answers this, not the pages:
+
+1. **The front tab of each window** comes from `/json/list`, which Chromium orders by last
+   activation, and `Browser.getWindowForTarget`. Tabs behind it are not asked. A tab filled in over
+   CDP keeps reporting focus after it has left the front, so focus alone would find two tabs.
+2. **The frame** is read in an isolated world of every frame: the document is the page's, the
+   JavaScript objects are not, so scripts of the page do not take part in the answer. The way leads
+   from the active element of the top document into the frame it shows, and on from there. The last
+   frame on it is the one in use. A frame in another process has a CDP session of its own, and the
+   text or shortcut goes to that session.
+3. **Between two windows** the focus decides, because the list does not follow a click from one
+   window into another. With one window and the focus in the address bar, it is the front tab.
+   Its documents then report no focus, but text still goes to the active element, so the same way
+   through the frames is followed.
+
+All of it is read a second time right before the text goes in, from a new list of frames. Nothing
+happens, and the viewer reads that the paste or copy failed, when:
+
+- the way is not the same in both reads. A frame keeps its id when it loads another document, so the
+  loader of every document on the way is compared too;
+- a frame on the way cannot be read. That is never taken for "no focus". Other frames may fail,
+  because pages contain frames that come, go or stay broken;
+- the page has the focus and a frame that is not on the way reports it as well;
+- the page has no focus and its active element holds a frame in a closed shadow root, because then
+  nothing tells which frame it is;
+- four seconds have passed. The hub stops waiting after five and must not report a failure for text
+  that still arrives.
+
+Measured with raw X input on Chromium's own window: the list stayed right while the agent connected,
+took screenshots, filled in fields and reloaded tabs in the background.
+
+Rejected: falling back to the first visible or first listed tab, which is a guess. Also rejected:
+inserting the text from the isolated world in the same step as the check. It would close the last
+gap of a few milliseconds, but `execCommand` treats line breaks and rich editors differently from
+Chromium's own input.
 
 Rejected: holding playwright-core at 1.65 in both packages and excluding 1.66 from Dependabot
 (the #627 approach). The agent runtime already shipped 1.66.1, every later release would need
@@ -119,3 +155,24 @@ page-scoped protocol listener reads it from the opening event and forgets it on
 close. Only the parsed web origin is exposed. Falling back to the top-level
 address could attribute a frame's question to a different site, so opaque or
 unavailable origins have an explicit unknown label.
+
+## Typing into a field
+
+`browser_type` selects a text field and types into it in one step in the page. Selection, focus and
+the order of `input` and `change` are those of Playwright's `fill`, which needs two calls for the
+same; `browser-runtime/test/type-real.test.mjs` runs both in Chromium and compares them. When the
+field takes no text, the agent gets `browser_text_not_entered` instead of a success. That includes a
+page that passes the focus on to another field. When the field is empty or unchanged afterwards, the
+answer is `browser_text_unconfirmed`: look first, do not type again blindly. A text cut by
+`maxlength` counts as typed, and the answer names the length that was kept.
+
+The one difference is that `execCommand` sends no `beforeinput`. Rich editors
+(`contenteditable`) build on that event, so they keep `fill`, and what they hold is then compared
+with the text and with what they held before. Only letters and digits count, without regard to case,
+because editors change quotes, line breaks and Markdown; a text without any is compared by its
+visible characters. In doubt the answer is `browser_text_unconfirmed`. An emoji shown as an image, for
+example, cannot be confirmed. Date, colour and range fields also keep `fill`, which sets
+their value directly.
+
+Setting `value` and sending the events ourselves was rejected: frameworks that watch the value
+setter drop such an event, and undo in the field is lost.

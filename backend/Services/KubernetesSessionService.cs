@@ -416,9 +416,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     /// <summary>Masks with what the session's own copies hold — exactly the values the pod can
     /// see, rather than the whole store, whose other values the session never had.</summary>
-    public async Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default)
+    public async Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
+        (await MaskSessionTextsAsync(sessionId, [text], ct))[0];
+
+    public async Task<IReadOnlyList<string>> MaskSessionTextsAsync(string sessionId, IReadOnlyList<string> texts, CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(text)) return text;
+        if (texts.All(string.IsNullOrEmpty)) return texts;
         var files = (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.FilesSecretName(sessionId), ct))?.Data;
         var env = (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.EnvSecretName(sessionId), ct))?.Data;
         var record = await _store.GetByIdAsync(sessionId, ct);
@@ -426,9 +429,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var mcp = (await ReadSecretOrNullAsync($"mcp-{sessionId}", ct))?.Data;
         var config = mcp is not null && mcp.TryGetValue("mcp.json", out var raw)
             ? Encoding.UTF8.GetString(raw) : record?.McpConfigJson;
-        return SecretMask.Apply(text, (files ?? new Dictionary<string, byte[]>())
+        var values = (files ?? new Dictionary<string, byte[]>())
             .Concat(env ?? new Dictionary<string, byte[]>())
-            .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config)));
+            .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config)).ToList();
+        return texts.Select(text => SecretMask.Apply(text, values)).ToList();
     }
 
     /// <summary>

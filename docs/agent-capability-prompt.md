@@ -97,8 +97,9 @@ Cursor also reads the project's own `.cursor/mcp.json`. If that file has an entr
 entry and drops ours. It does not load the project's entry before somebody has approved it, so the session has neither.
 
 The entrypoint looks for such names after the clone. The agent is then not told about the missing server, but that the
-project's file uses a reserved name, which has to be renamed there. The file is only read, and whatever is wrong with it, the
-session starts: it can be missing, broken, larger than 1 MiB or a pipe. A file that is broken in more than comments and
+project's file uses a reserved name, which has to be renamed there. The file is only read, and whatever is wrong with it, this
+check does not stop the start: it can be missing, broken, larger than 1 MiB or a pipe. Cursor reads the file itself later, and
+what it makes of such a file is not covered here. A file that is broken in more than comments and
 trailing commas is not checked, although Cursor may still find an entry in it.
 
 - **Editing or hiding the project's file** was rejected: it belongs to the repository, and the agent could commit the change.

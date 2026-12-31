@@ -8,17 +8,22 @@ import { api, getSharedTranscript, sharedTerminalUrl, terminalUrl } from '../../
 import { limitHandshake } from '../../lib/handshake.js'
 import { reconnectDelay, watchResume } from '../../lib/reconnect.js'
 import { createChatLog } from '../../lib/chat.js'
-import { beginSend, chatDrafts as sessionDrafts, endSend, openDraftAttachments, sendErrors, sending, setText } from '../../lib/session-drafts.js'
+import { addToDraft, beginSend, chatDrafts as sessionDrafts, endSend, openDraftAttachments, sendErrors, sending, setText } from '../../lib/session-drafts.js'
 import { DELIVERY_LOST, followDelivery, takeDelivery } from '../../lib/chat-delivery.js'
 import { renderMarkdown } from '../../lib/markdown.js'
 import { renderMermaidBlocks } from '../../lib/mermaid.js'
 import ChatAttachments from '../ChatAttachments.vue'
 import VoiceInput from './VoiceInput.vue'
+import ConversationButton from './ConversationButton.vue'
+import ConversationNotice from './ConversationNotice.vue'
+import { streamEntries } from '../../lib/speech/final-answer.js'
 import WorkLog from './WorkLog.vue'
 import MessageActions from './MessageActions.vue'
 
-const props = defineProps({ dictation: String, session: Object, readonly: { type: Boolean, default: false }, sharedToken: { type: String, default: null } })
-const emit = defineEmits(['status', 'activity'])
+const props = defineProps({ dictation: String, session: Object, readonly: { type: Boolean, default: false }, sharedToken: { type: String, default: null },
+  // As in WorkspaceComposer: 'on', null or { reason }.
+  conversation: { type: [Object, String], default: null } })
+const emit = defineEmits(['status', 'activity', 'converse', 'converse-refused', 'entries'])
 
 const scroller = ref(null)
 const text = computed({ get: () => sessionDrafts.get(props.session.id) || '', set: value => setText(sessionDrafts, props.session.id, value) })
@@ -35,7 +40,7 @@ function fitInput() {
 watch(text, () => { void nextTick(fitInput) })
 const dictating = ref(false)
 function appendSpeech(words) {
-  text.value += (/\S$/.test(text.value) ? ' ' : '') + words
+  addToDraft(sessionDrafts, props.session.id, words)
   void nextTick(() => composerInput.value?.focus())
 }
 const connectionStatus = ref('connecting…')
@@ -58,6 +63,9 @@ const items = computed(() => { void version.value; return log.items.slice() })
 const drafts = computed(() => { void version.value; return log.drafts.filter(d => d.text) })
 const busy = computed(() => { void version.value; return log.busy })
 watch(busy, value => emit('activity', { state: value ? 'working' : 'idle', source: 'stream' }))
+
+// Only for the mode: a stream event arrives many times a second.
+watch([version, () => props.conversation], () => { if (props.conversation === 'on') emit('entries', streamEntries(log.items)) })
 
 const isLive = computed(() => ['Running', 'Pending'].includes(props.session?.phase))
 const canSend = computed(() => isLive.value && !props.readonly)
@@ -245,6 +253,22 @@ function submit() {
   } catch { sendErrors.set(props.session.id, 'Could not send. Your draft and attachments are still here.') }
 }
 
+// Conversation mode's words, as in WorkspaceComposer.
+async function sendWords(words) {
+  const occupied = !!text.value.trim() || attachmentItems.value.length > 0
+  addToDraft(sessionDrafts, props.session.id, words)
+  if (occupied) return 'draft'
+  if (!canSubmit.value) return false
+  submit()
+  const id = props.session.id, turn = sending.get(id)
+  if (!turn) return false
+  await new Promise(resolve => {
+    const done = watch(() => sending.get(id), now => { if (now !== turn) { done(); resolve() } })
+  })
+  return !sendErrors.get(id)
+}
+defineExpose({ sendWords, interrupt, waiting: computed(() => !!pendingTurn.value), entries: () => streamEntries(log.items) })
+
 function interrupt() {
   if (canSend.value && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'interrupt' }))
 }
@@ -350,6 +374,7 @@ onBeforeUnmount(() => {
             <MessageActions v-if="item.blocks.some(b => b.type === 'text')"
               :text="item.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n')" :can-quote="canSend" @quote="quote" />
           </div>
+          <ConversationNotice v-else-if="item.kind === 'notice'" :item="item.note" />
           <div v-else-if="item.kind === 'stderr'" class="note err"><pre>{{ item.text }}</pre></div>
           <div v-else-if="item.kind === 'exit'" class="note">{{ item.text }}</div>
           <div v-else class="note">{{ item.text }}</div>
@@ -371,7 +396,7 @@ onBeforeUnmount(() => {
          session's Workspace (#686): mounted under it, it pushed the input row 28 px up at every turn
          start and back at its end, so a tap aimed at Send or Stop could land elsewhere. -->
     <slot name="activity" />
-    <div v-if="canSend" class="composer message-composer" @dragover.prevent @drop.prevent="dropFiles">
+    <div v-if="canSend" v-show="conversation !== 'on'" class="composer message-composer" @dragover.prevent @drop.prevent="dropFiles">
       <ChatAttachments v-if="attachmentItems.length" :items="attachmentItems"
         :retry="attachmentQueue.retry" :remove="attachmentQueue.remove" />
       <textarea ref="composerInput" v-model="text" :disabled="!canSend" data-chat-input rows="1" aria-label="Message the agent" placeholder="Message to the agent · paste, drop or attach files"
@@ -389,6 +414,8 @@ onBeforeUnmount(() => {
         <VoiceInput v-if="!sharedToken && !pendingTurn && ['hub', 'browser'].includes(dictation)"
           :key="session.id + ':' + dictation" :mode="dictation"
           @busy="dictating = $event" @transcript="appendSpeech" />
+        <ConversationButton v-if="conversation && conversation !== 'on' && !text && !attachmentItems.length && !dictating && !pendingTurn" :reason="conversation.reason"
+          @start="emit('converse')" @refused="emit('converse-refused', $event)" />
         <ComposerStopButton :working="busy" :disabled="!busy" data-chat-stop @click="interrupt" />
         <ComposerSendButton type="button" data-chat-send :aria-label="pendingTurn ? 'Sending…' : 'Send'" :title="pendingTurn ? 'Sending…' : 'Send'" :aria-busy="pendingTurn ? 'true' : undefined" :disabled="!canSubmit" @click="submit" />
       </div>
