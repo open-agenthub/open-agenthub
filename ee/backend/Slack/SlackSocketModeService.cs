@@ -400,14 +400,25 @@ public sealed class SlackSocketModeService : BackgroundService
         // A click only carries the request id; the request names its session and owner, and
         // the clicker must be allowed to write to that session before anything is decided —
         // or even reported, since "Already decided" would rewrite the owner's prompt.
-        var request = await _permissions.GetAsync(reqId, ct: ct);
-        if (request is null) return;
         var threadTs = container.ValueKind == JsonValueKind.Object && container.TryGetProperty("thread_ts", out var tts)
             ? tts.GetString() : null;
-        if (await AllowedPrincipalAsync(slackUserId, request.Owner, request.SessionId, channel ?? request.Channel, threadTs, ct) is null)
+        PermissionRequest? request;
+        try
+        {
+            request = await _permissions.GetAsync(reqId, ct: ct);
+            if (request is null || !request.MatchesPrompt("slack", channel, ts) ||
+                await AllowedPrincipalAsync(slackUserId, request.Owner, request.SessionId, channel, threadTs, ct) is null)
+                return;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _log.LogWarning(ex, "Slack button check failed");
+            await NotifyDecisionAsync(channel, slackUserId, threadTs, RetryButton, ct);
             return;
+        }
 
-        var resolved = await _permissions.ResolveAsync(reqId, decision, request.SessionId, ct);
+        // Notification preferences govern updates to the channel, not the sender's identity.
+        var resolved = await _permissions.ResolveAsync(reqId, decision, request.SessionId, ct, request.Owner);
         if (_targets is not null && await _targets.ForThreadAsync(request.Owner,
             await _threads.GetBySessionAsync(request.SessionId, ct), ct) != (channel ?? request.Channel)) return;
         if (resolved is null)
@@ -415,7 +426,8 @@ public sealed class SlackSocketModeService : BackgroundService
             // Already decided or expired (or unknown) — reflect the final state instead
             // of leaving the click apparently dead.
             var existing = await _permissions.GetAsync(reqId, ct: ct);
-            if (existing is { Channel: not null, MessageTs: not null })
+            if (existing is { Channel: not null, MessageTs: not null } && existing.Owner == request.Owner &&
+                existing.MatchesPrompt("slack", channel, ts))
                 await _slack.UpdateMessageAsync(existing.Channel, existing.MessageTs,
                     existing.Decision == "expired"
                         ? SlackPermissionNotifier.ExpiredMessage(existing.Tool)
@@ -442,10 +454,24 @@ public sealed class SlackSocketModeService : BackgroundService
     private async Task HandleDecisionClickAsync(JsonElement p, string id, int? option, CancellationToken ct)
     {
         if (_decisions is null || _decisionRequests is null) return;
-        if (await _decisionRequests.GetAsync(id, ct) is not { } request) return;
         var slackUser = SlackUserId(p);
         var (channel, threadTs) = Container(p);
-        var principal = await DecisionSenderAsync(slackUser, request, channel, threadTs, ct);
+        DecisionRequest? request;
+        string? principal;
+        try
+        {
+            request = await _decisionRequests.GetAsync(id, ct);
+            if (request is null || channel is null || !p.TryGetProperty("container", out var container) ||
+                !container.TryGetProperty("message_ts", out var ts) || ts.GetString() is not { } message ||
+                !request.MatchesPrompt(SlackDecisionRelay.Platform, channel, message)) return;
+            principal = await DecisionSenderAsync(slackUser, request, channel, threadTs, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _log.LogWarning(ex, "Slack decision check failed");
+            await NotifyDecisionAsync(channel, slackUser, threadTs, RetryButton, ct);
+            return;
+        }
         if (principal is null) return;
 
         if (option is null)
@@ -508,8 +534,8 @@ public sealed class SlackSocketModeService : BackgroundService
     {
         var decision = await _senders.CheckAsync(slackUser, request.Owner, request.SessionId, ct);
         if (decision.Allowed) return decision.Principal;
-        if (decision.Notice is { } notice && channel is not null && slackUser is not null)
-            await _slack.PostEphemeralAsync(channel, slackUser, notice, threadTs, ct);
+        if (decision.Notice is not null || channel is null)
+            await NotifyDecisionAsync(channel, slackUser, threadTs, decision.Notice ?? "This answer was not accepted.", ct);
         return null;
     }
 
@@ -523,8 +549,12 @@ public sealed class SlackSocketModeService : BackgroundService
         }
     }
 
+    private const string RetryButton = "Could not check this button. Please try again.";
+
     private Task NotifyDecisionAsync(string? channel, string? slackUser, string? threadTs, string text, CancellationToken ct)
-        => channel is null || slackUser is null ? Task.CompletedTask
+        // A modal can arrive before its prompt reference. Address the sender directly then.
+        => slackUser is null ? Task.CompletedTask
+            : channel is null ? _slack.PostMessageAsync(slackUser, text, null, ct)
             : _slack.PostEphemeralAsync(channel, slackUser, $":information_source: {text}", threadTs, ct);
 
     private static string? SlackUserId(JsonElement p) =>

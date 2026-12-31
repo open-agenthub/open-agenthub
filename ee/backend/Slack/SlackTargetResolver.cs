@@ -16,6 +16,11 @@ namespace AgentHub.Api.Ee.Slack;
 /// </summary>
 public static class SlackTarget
 {
+    // Posting accepts a channel name or user id, but an interaction reports the
+    // conversation id. Only stored conversation ids can be compared directly.
+    public static bool IsAlias(string target) =>
+        target is not ['C' or 'G' or 'D', ..] || !target.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c));
+
     public static (string? channel, bool lookupEmail) Decide(AppUser? user, string? fallbackChannel)
     {
         if (user is { SlackEnabled: false }) return (null, false);                 // user opted out
