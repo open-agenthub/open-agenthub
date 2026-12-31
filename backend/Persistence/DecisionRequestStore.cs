@@ -40,6 +40,12 @@ public sealed record DecisionRequest
     public DateTime? ResolvedAt { get; init; }
     /// <summary>Where the chat relays posted the request, so every copy can be closed with it.</summary>
     public IReadOnlyList<DecisionPrompt> Prompts { get; init; } = [];
+
+    // A posting replica may still be recording the reference, or may have sent several copies.
+    public bool MatchesPrompt(string platform, string channel, string message) =>
+        !Prompts.Any(p => p.Platform == platform) ||
+        Prompts.Any(p => p.Platform == platform && p.MessageRef == message &&
+            (p.Channel == channel || platform == "slack" && Ee.Slack.SlackTarget.IsAlias(p.Channel)));
 }
 
 /// <summary>One relay's copy of a request: the platform, its conversation and the message.</summary>

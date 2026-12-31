@@ -122,6 +122,9 @@ public sealed class TelegramUpdateService : BackgroundService
 
     // ------------------------------------------------------------------ callbacks
 
+    private const string InvalidButton = "This button is no longer valid";
+    private const string RetryButton = "Could not check this button. Please try again.";
+
     /// <summary>Permission button press (perm:&lt;decision&gt;:&lt;id&gt;).</summary>
     private async Task HandleCallbackAsync(TelegramUpdate u, CancellationToken ct)
     {
@@ -136,19 +139,42 @@ public sealed class TelegramUpdateService : BackgroundService
             return;
         }
 
-        // No sessionId here — a button press only carries the request id.
-        var resolved = await _permissions.ResolveAsync(reqId, decision, ct: ct);
+        async Task<bool> CurrentAsync(PermissionRequest? request) =>
+            request is not null && request.MatchesPrompt("telegram", u.ChatId, u.MessageId) &&
+            await _users.IsTelegramTargetAsync(request.Owner, u.ChatId, ct);
+
+        PermissionRequest? request;
+        try
+        {
+            request = await _permissions.GetAsync(reqId, ct: ct);
+            if (request is null || !await CurrentAsync(request))
+            {
+                await _tg.AnswerCallbackAsync(u.CallbackId!, InvalidButton, ct);
+                return;
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _log.LogWarning(ex, "Telegram button check failed");
+            await _tg.AnswerCallbackAsync(u.CallbackId!, RetryButton, ct);
+            return;
+        }
+
+        var resolved = await _permissions.ResolveAsync(reqId, decision, request.SessionId, ct, request.Owner);
+        var existing = resolved ?? await _permissions.GetAsync(reqId, request.SessionId, ct);
+        if (existing is null || existing.Owner != request.Owner || !await CurrentAsync(existing))
+        {
+            await _tg.AnswerCallbackAsync(u.CallbackId!, InvalidButton, ct);
+            return;
+        }
         if (resolved is null)
         {
-            // Already decided or expired (or unknown) — reflect the final state
-            // instead of leaving the press apparently dead.
-            var existing = await _permissions.GetAsync(reqId, ct: ct);
-            var origin = existing is null ? "" : ChatFormatting.SessionLabel(existing.SessionId,
+            var origin = ChatFormatting.SessionLabel(existing.SessionId,
                 (await _sessions.GetSessionAsync(existing.Owner, existing.SessionId, ct))?.Title) + "\n";
             await _tg.AnswerCallbackAsync(u.CallbackId!, origin + (
-                existing?.Decision == "expired"
+                existing.Decision == "expired"
                     ? "Expired — answer in the web terminal"
-                    : $"Already decided ({existing?.Decision ?? "unknown"})"), ct);
+                    : $"Already decided ({existing.Decision ?? "unknown"})"), ct);
             return;
         }
 
@@ -543,11 +569,16 @@ public sealed class TelegramUpdateService : BackgroundService
     private async Task<string> AnswerDecisionAsync(TelegramUpdate u, string id, DecisionAnswerBody answer, CancellationToken ct)
     {
         if (_decisions is null) return "Decisions are not available on this instance.";
-        var linked = await _users.GetByTelegramChatAsync(u.ChatId, ct);
-        if (linked is null) return "This chat is not linked to an AgentHub account. Use /link.";
+        bool submitted = false;
         try
         {
-            var closed = await _decisions.AnswerAsync(linked.Owner, id, answer, TelegramDecisionRelay.Platform, ct);
+            if (_decisionRequests is null || await _decisionRequests.GetAsync(id, ct) is not { } request ||
+                !await _users.IsTelegramTargetAsync(request.Owner, u.ChatId, ct)) return InvalidButton;
+            var message = u.Kind == TelegramUpdateKind.Callback ? u.MessageId : u.ReplyToMessageId;
+            if (message is null || !request.MatchesPrompt(TelegramDecisionRelay.Platform, u.ChatId, message))
+                return InvalidButton;
+            submitted = true;
+            var closed = await _decisions.AnswerAsync(request.Owner, id, answer, TelegramDecisionRelay.Platform, ct);
             // A typed reply gets a message of its own, which is read apart from the prompt; a button's toast is
             // shown on it and has room for the answer only.
             return answer.Text is null ? $"✅ Sent: {closed.Answer}" : $"✅ Sent: {closed.Answer}\n❓ {closed.Question}";
@@ -555,6 +586,11 @@ public sealed class TelegramUpdateService : BackgroundService
         catch (DecisionRefusedException refused)
         {
             return DecisionRelayText.Refused(refused.Code);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _log.LogWarning(ex, "Telegram decision check failed");
+            return submitted ? "Check the session for the result." : RetryButton;
         }
     }
 
