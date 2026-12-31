@@ -28,8 +28,10 @@ public sealed record BrowserCaller(SessionRecord Session, ScheduledRun? Run = nu
 
 public interface IBrowserRequestAuthorizer
 {
+    /// <param name="claimed">The run and pod the request names. Needed for a scheduled session and never enough: they have
+    /// to be the ones that the cluster has at this address.</param>
     Task<BrowserCaller?> AuthorizeAsync(string sessionId, string? token, IPAddress sourceIp,
-        CancellationToken ct = default);
+        ScheduledRun? claimed = null, CancellationToken ct = default);
 }
 
 public sealed class BrowserRequestAuthorizer(
@@ -40,7 +42,7 @@ public sealed class BrowserRequestAuthorizer(
     private static readonly TimeSpan RunListed = TimeSpan.FromSeconds(5);
 
     public async Task<BrowserCaller?> AuthorizeAsync(string sessionId, string? token,
-        IPAddress sourceIp, CancellationToken ct = default)
+        IPAddress sourceIp, ScheduledRun? claimed = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(token)) return null;
         var session = await sessions.GetByCallbackTokenAsync(token, ct);
@@ -48,10 +50,13 @@ public sealed class BrowserRequestAuthorizer(
             return null;
         if (session.Mode != Models.SessionMode.Scheduled)
             return await pods.IsLiveSessionPodAsync(sessionId, sourceIp, ct) ? new(session) : null;
+        // An address alone can already be the next run's when a late request of the previous one is looked at.
+        if (claimed is null)
+            throw new BrowserStartException(BrowserStartException.RuntimeOutdated, "The runtime of this routine is too old for the browser. Its owner has to update it.");
         var waited = System.Diagnostics.Stopwatch.StartNew();
         while (true)
         {
-            if (await pods.FindRunAsync(sessionId, sourceIp, token, ct) is { } run) return new(session, run);
+            if (await pods.FindRunAsync(sessionId, sourceIp, token, ct) is { } run && run.Is(claimed)) return new(session, run);
             if (waited.Elapsed >= RunListed) return null;
             await Task.Delay(TimeSpan.FromSeconds(1), ct);
         }

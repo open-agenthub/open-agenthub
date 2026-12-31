@@ -5,10 +5,12 @@ import { computed, useId } from 'vue'
 import { config } from '../auth.js'
 const on = defineModel({ type: Boolean, required: true })
 // updatesRuntime: saving this switch brings an outdated runtime up to date. ownImage: the hub does not do that.
-const props = defineProps({ autoApprove: Boolean, updatesRuntime: Boolean, ownImage: Boolean })
-const allowed = computed(() => !!config.scheduledBrowserEnabled)
+const props = defineProps({ autoApprove: Boolean, updatesRuntime: Boolean, ownImage: Boolean, agent: String })
+// The Cursor runtime has no browser tools yet, and the hub refuses the switch for it.
+const cursor = computed(() => props.agent === 'Cursor')
+const allowed = computed(() => !!config.scheduledBrowserEnabled && !cursor.value)
 const hint = useId()
-const text = computed(() => !allowed.value
+const text = computed(() => cursor.value ? 'Not available for Cursor yet.' : !allowed.value
   ? 'Your administrator has switched the browser off for routines. This one can read pages that need no sign-in, but it cannot click, type or sign in.'
   : 'It works without you and starts signed out every time. If a site asks for a code or a captcha, the run cannot continue there. People who can open this routine see the pages.')
 </script>

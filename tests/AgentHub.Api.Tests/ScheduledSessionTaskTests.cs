@@ -62,6 +62,27 @@ public class ScheduledSessionTaskTests
     }
 
     [Fact]
+    public async Task ACursorRoutine_IsRefusedTheBrowser_AndACopyForCursorStartsWithoutIt()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        rig.Record.ScheduledBrowser = true;
+        CreateSessionRequest Copy(AgentKind agent) => SessionDuplication.CopyableRequest(rig.Record, new("Copy", null, false, agent, AgentAuthMode.ApiKey));
+        Assert.True(Copy(AgentKind.Codex).ScheduledBrowser);
+        Assert.False(Copy(AgentKind.Cursor).ScheduledBrowser);
+
+        rig.Record.ScheduledBrowser = false;
+        rig.Record.Agent = AgentKind.Cursor;
+        var update = await Assert.ThrowsAsync<ArgumentException>(() =>
+            rig.Service.UpdateSessionAsync("owner", "sid", new UpdateSessionRequest { ScheduledBrowser = true }));
+        var create = await Assert.ThrowsAsync<ArgumentException>(() => rig.Service.CreateSessionAsync("owner",
+            new CreateSessionRequest { Prompt = "x", Mode = SessionMode.Scheduled, Schedule = "0 3 * * *", Agent = AgentKind.Cursor, AuthMode = AgentAuthMode.ApiKey, ScheduledBrowser = true }));
+
+        Assert.Equal(SessionUpdateValidator.NoBrowserForCursor, update.Message);
+        Assert.Equal(update.Message, create.Message);
+        Assert.False(rig.Record.ScheduledBrowser);
+    }
+
+    [Fact]
     public async Task TaskAndScheduleInOneEdit_BothApply()
     {
         await using var rig = await ScheduleClusterRig.Start();

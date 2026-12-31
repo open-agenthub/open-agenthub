@@ -187,13 +187,15 @@ public sealed class BrowserReconcileServiceTests
     private sealed class ReconcileBrowser(ReconcileLeaseStore leases, ReconcileCluster cluster) : IBrowserService
     {
         public int StopCalls { get; private set; }
-        public Task<BrowserConnection> EnsureAsync(SessionRecord session, IPAddress agentPodIp, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<BrowserConnection> EnsureAsync(BrowserCaller caller, IPAddress agentPodIp, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<BrowserSummary> GetSummaryAsync(string id, CancellationToken ct = default) => Task.FromResult(BrowserSummary.Stopped);
         public Task<IReadOnlyDictionary<string, BrowserSummary>> GetSummariesAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) => Task.FromResult<IReadOnlyDictionary<string, BrowserSummary>>(new Dictionary<string, BrowserSummary>());
         public Task<BrowserConnection?> GetConnectionAsync(string id, CancellationToken ct = default) => Task.FromResult<BrowserConnection?>(null);
         public Task ResizeAsync(string sessionId, BrowserViewport viewport, CancellationToken ct = default) => Task.CompletedTask;
         public async Task StopAsync(string id, CancellationToken ct = default) { StopCalls++; await cluster.DeleteAsync("sessions", id, ct); if (leases.Item is { } lease) await leases.DeleteAsync(lease.LeaseId, ct); }
-        public Task<string?> RunLeaseAsync(string id, ScheduledRun run, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<BrowserSummary> GetSummaryAsync(BrowserLease? lease, CancellationToken ct = default) =>
+            Task.FromResult(lease is null ? BrowserSummary.Stopped : new BrowserSummary(BrowserPhase.Running));
+        public Task<BrowserLease?> RunLeaseAsync(string id, ScheduledRun run, CancellationToken ct = default) => throw new NotSupportedException();
         public Task StopLeaseAsync(string id, string lease, CancellationToken ct = default) => leases.Item?.LeaseId == lease ? StopAsync(id, ct) : Task.CompletedTask;
         public Task<BrowserStateUrls?> MintStateUrlsAsync(string id, string token, CancellationToken ct = default) => Task.FromResult<BrowserStateUrls?>(null);
         public Task DeleteStateAsync(SessionRecord session, CancellationToken ct = default) => Task.CompletedTask;

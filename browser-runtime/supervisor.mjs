@@ -144,6 +144,7 @@ export class BrowserSupervisor {
 
   constructor(options = {}) {
     this.callbackUrl = options.callbackUrl ?? process.env.AGENTHUB_BROWSER_CALLBACK_URL ?? '';
+    this.leaseId = options.leaseId ?? process.env.AGENTHUB_BROWSER_LEASE_ID ?? '';
     this.token = options.token ?? process.env.AGENTHUB_BROWSER_LEASE_TOKEN ?? '';
     this.maxBytes = positiveInt(options.maxBytes ?? process.env.AGENTHUB_BROWSER_COOKIE_MAX_BYTES, DEFAULT_MAX_BYTES);
     this.checkpointSeconds = positiveInt(options.checkpointSeconds ?? process.env.AGENTHUB_BROWSER_COOKIE_CHECKPOINT_SECONDS, 60);
@@ -395,6 +396,13 @@ export class BrowserSupervisor {
   async handleDialog(request, response) {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Content-Type', 'application/json');
+    // Meant for the browser that had this address before.
+    const lease = request.headers['x-browser-lease'];
+    if (lease && lease !== this.leaseId) {
+      response.statusCode = 409;
+      response.end();
+      return;
+    }
     try {
       const body = await readJsonRequestBounded(request, 65536);
       const [dialog, id] = this.dialogs.entries().next().value ?? [];

@@ -278,7 +278,7 @@ public class RunReportTests
         var stopped = new List<string>();
         var browsers = RuntimeProofProxy.Make<IBrowserService>((method, args) => method.Name switch
         {
-            nameof(IBrowserService.RunLeaseAsync) => Task.FromResult(((ScheduledRun)args![1]!).Owns(lease) ? lease.LeaseId : null),
+            nameof(IBrowserService.RunLeaseAsync) => Task.FromResult(((ScheduledRun)args![1]!).Owns(lease) ? lease : null),
             nameof(IBrowserService.StopLeaseAsync) => Record((string)args![1]!),
             _ => throw new NotSupportedException(method.Name)
         });

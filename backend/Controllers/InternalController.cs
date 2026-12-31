@@ -238,7 +238,7 @@ public sealed class InternalController : ControllerBase
         // both IDs it is left to the reconciler.
         if (_browsers is not null && Run is { } job && PodUid is { } pod
             && await _browsers.RunLeaseAsync(rec.Id, new(job, pod), CancellationToken.None) is { } lease)
-            await _browsers.StopLeaseAsync(rec.Id, lease, CancellationToken.None);
+            await _browsers.StopLeaseAsync(rec.Id, lease.LeaseId, CancellationToken.None);
         await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
             body.Status == "Succeeded" ? "Task completed." : "Session failed.", CancellationToken.None, skipChat: _completions is not null);
         return NoContent();

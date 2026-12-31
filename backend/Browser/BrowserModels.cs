@@ -21,7 +21,9 @@ public sealed record BrowserSummary(
 public sealed record BrowserConnection(
     BrowserSummary Browser,
     string CdpEndpoint,
-    string PodIp);
+    string PodIp,
+    // For the hub's own requests to the browser; the agent has no use for it.
+    [property: System.Text.Json.Serialization.JsonIgnore] string LeaseId);
 
 public sealed record BrowserStateUrls(string GetUrl, string PutUrl);
 

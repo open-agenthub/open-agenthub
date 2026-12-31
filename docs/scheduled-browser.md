@@ -29,6 +29,9 @@ already decided for C.
   within minutes, when the owner turns the switch off during a run. A second value,
   `browser.scheduled.maxRunning`, default 5, limits how many runs have a browser at the same time.
 
+A routine with Cursor cannot have it yet, because that runtime has no browser tools: the switch is disabled with
+that reason, the API refuses it, and a copy made for Cursor starts without it. A switch that does nothing would be worse.
+
 Only the owner can change the switch. An agent cannot turn it on: the session tools do not offer the
 field and say so.
 

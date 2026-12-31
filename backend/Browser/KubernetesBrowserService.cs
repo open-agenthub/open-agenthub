@@ -45,8 +45,9 @@ public sealed class KubernetesBrowserService : IBrowserService
     }
 
     public async Task<BrowserConnection> EnsureAsync(
-        SessionRecord session, IPAddress agentPodIp, CancellationToken ct = default)
+        BrowserCaller caller, IPAddress agentPodIp, CancellationToken ct = default)
     {
+        var session = caller.Session;
         if (!_options.Enabled)
             throw new BrowserStartException(BrowserStartException.Disabled, "Integrated browsers are disabled.");
         var scheduled = session.Mode == Models.SessionMode.Scheduled;
@@ -59,9 +60,11 @@ public sealed class KubernetesBrowserService : IBrowserService
         try
         {
             await using var distributedLock = await LockForStartAsync(session.Id, ct);
-            // Read again under the lock: a request that waited for it may belong to a run that has ended meanwhile.
-            var run = !scheduled ? null : await _pods!.FindRunAsync(session.Id, agentPodIp, session.CallbackToken, ct)
-                ?? throw new BrowserStartException(BrowserStartException.NotCurrentRun, "This is not the routine's current run.");
+            // Read again under the lock: a request that waited for it may belong to a run that has ended meanwhile, and its
+            // address may be the next run's. So it has to be the run that was authorized, not just any.
+            var run = !scheduled ? null : await _pods!.FindRunAsync(session.Id, agentPodIp, session.CallbackToken, ct);
+            if (scheduled && run?.Is(caller.Run) != true)
+                throw new BrowserStartException(BrowserStartException.NotCurrentRun, "This is not the routine's current run.");
             var existing = await _leases.GetBySessionAsync(session.Id, ct);
             // The caller is the current run, so whatever another run or an earlier pod left behind goes.
             if (run is not null && existing is not null && !run.Owns(existing))
@@ -213,9 +216,11 @@ public sealed class KubernetesBrowserService : IBrowserService
     }
 
     public async Task<BrowserSummary> GetSummaryAsync(
-        string sessionId, CancellationToken ct = default)
+        string sessionId, CancellationToken ct = default) =>
+        await GetSummaryAsync(await _leases.GetBySessionAsync(sessionId, ct), ct);
+
+    public async Task<BrowserSummary> GetSummaryAsync(BrowserLease? lease, CancellationToken ct = default)
     {
-        var lease = await _leases.GetBySessionAsync(sessionId, ct);
         if (lease is { Phase: BrowserPhase.Running } && !await PodServesAsync(lease, ct))
         {
             // A run's lease is only stored as failed once its pod is confirmed gone, because it counts until then.
@@ -291,8 +296,8 @@ public sealed class KubernetesBrowserService : IBrowserService
 
     public Task StopAsync(string sessionId, CancellationToken ct = default) => StopAsync(sessionId, null, ct);
 
-    public async Task<string?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
-        await _leases.GetBySessionAsync(sessionId, ct) is { } lease && run.Owns(lease) ? lease.LeaseId : null;
+    public async Task<BrowserLease?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
+        await _leases.GetBySessionAsync(sessionId, ct) is { } lease && run.Owns(lease) ? lease : null;
 
     public Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default) => StopAsync(sessionId, leaseId, ct);
 
@@ -368,7 +373,7 @@ public sealed class KubernetesBrowserService : IBrowserService
 
     private BrowserConnection Connection(BrowserLease lease) => new(
         lease.ToSummary(_options.ScreenWidth, _options.ScreenHeight),
-        $"http://{lease.PodIp}:9222", lease.PodIp!);
+        $"http://{lease.PodIp}:9222", lease.PodIp!, lease.LeaseId);
 
     private static byte[] HashToken(string token) =>
         SHA256.HashData(Encoding.UTF8.GetBytes(token));

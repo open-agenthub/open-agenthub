@@ -47,14 +47,16 @@ public class ProofProxy : DispatchProxy {
 }
 // Provisioning is outside this UI proof: the actual runtime is started by entrypoint.sh.
 public class ProofBrowser(IBrowserRuntimeClient runtime) : IBrowserService {
-    static readonly BrowserConnection Connection = new(new(BrowserPhase.Running), "http://127.0.0.1:9223", "127.0.0.1");
+    static readonly BrowserConnection Connection = new(new(BrowserPhase.Running), "http://127.0.0.1:9223", "127.0.0.1", "");
     public Task<BrowserConnection?> GetConnectionAsync(string id, CancellationToken ct = default) => Task.FromResult<BrowserConnection?>(Connection);
     public Task<BrowserSummary> GetSummaryAsync(string id, CancellationToken ct = default) => Task.FromResult(Connection.Browser);
     public Task ResizeAsync(string id, BrowserViewport viewport, CancellationToken ct = default) => runtime.ResizeAsync(Connection.PodIp, viewport, ct);
-    public Task<BrowserConnection> EnsureAsync(SessionRecord session, System.Net.IPAddress ip, CancellationToken ct = default) => Task.FromResult(Connection);
+    public Task<BrowserConnection> EnsureAsync(BrowserCaller caller, System.Net.IPAddress ip, CancellationToken ct = default) => Task.FromResult(Connection);
     public Task<IReadOnlyDictionary<string, BrowserSummary>> GetSummariesAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) => throw new NotSupportedException();
     public Task StopAsync(string id, CancellationToken ct = default) => throw new NotSupportedException();
-    public Task<string?> RunLeaseAsync(string id, ScheduledRun run, CancellationToken ct = default) => throw new NotSupportedException();
+    public Task<BrowserSummary> GetSummaryAsync(BrowserLease? lease, CancellationToken ct = default) =>
+        Task.FromResult(lease is null ? BrowserSummary.Stopped : new BrowserSummary(BrowserPhase.Running));
+    public Task<BrowserLease?> RunLeaseAsync(string id, ScheduledRun run, CancellationToken ct = default) => throw new NotSupportedException();
     public Task StopLeaseAsync(string id, string lease, CancellationToken ct = default) => throw new NotSupportedException();
     public Task<BrowserStateUrls?> MintStateUrlsAsync(string lease, string token, CancellationToken ct = default) => throw new NotSupportedException();
     public Task DeleteStateAsync(SessionRecord session, CancellationToken ct = default) => throw new NotSupportedException();

@@ -178,7 +178,7 @@ function skillProxyToml(env = process.env, nodeBin = process.execPath) {
 // variables named in env_vars, so the interpreter must be an absolute path and
 // PATH/RUNTIME must be forwarded explicitly or the server dies before initialize.
 const BUILTIN_SERVERS = [
-  { name: 'agenthub_browser', dir: 'browser', flag: 'AGENTHUB_BROWSER_ENABLED', extraEnv: ['AGENTHUB_MODE'] },
+  { name: 'agenthub_browser', dir: 'browser', flag: 'AGENTHUB_BROWSER_ENABLED', extraEnv: ['AGENTHUB_MODE', 'AGENTHUB_RUN_UID', 'AGENTHUB_POD_UID'] },
   // AGENTHUB_CONTAINERS_ENABLED decides whether the server registers the container tools
   // (docs/session-containers.md); with the cleared environment they would never appear in Codex.
   // decision_request, decision_wait and secret_request wait up to 30 minutes for a person. Codex

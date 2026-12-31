@@ -69,7 +69,7 @@ async Task<string> Start()
     try
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        return (await service.EnsureAsync(session, IPAddress.Parse("10.0.0.2"), timeout.Token)).CdpEndpoint;
+        return (await service.EnsureAsync(new(session), IPAddress.Parse("10.0.0.2"), timeout.Token)).CdpEndpoint;
     }
     catch (Exception error) { return $"error: {error.Message}"; }
 }

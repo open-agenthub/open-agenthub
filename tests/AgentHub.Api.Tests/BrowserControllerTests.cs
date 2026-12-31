@@ -154,7 +154,7 @@ public sealed class BrowserControllerTests
     };
 
     private static BrowserConnection Connection() => new(
-        new BrowserSummary(BrowserPhase.Running), "http://10.0.0.9:9222", "10.0.0.9");
+        new BrowserSummary(BrowserPhase.Running), "http://10.0.0.9:9222", "10.0.0.9", "lease-1");
 
     private sealed class CallbackStore(SessionRecord session) : ISessionStore
     {
@@ -178,7 +178,7 @@ public sealed class BrowserControllerTests
     private sealed class FixedAuthorizer(SessionRecord? session, ScheduledRun? run = null) : IBrowserRequestAuthorizer
     {
         public Task<BrowserCaller?> AuthorizeAsync(string sessionId, string? token,
-            IPAddress sourceIp, CancellationToken ct = default) =>
+            IPAddress sourceIp, ScheduledRun? claimed = null, CancellationToken ct = default) =>
             Task.FromResult(session?.Id == sessionId ? new BrowserCaller(session, run) : null);
     }
 
@@ -190,7 +190,7 @@ public sealed class BrowserControllerTests
         public IPAddress? AgentPodIp { get; private set; }
         public int MintCalls { get; private set; }
         public BrowserStateUrls? StateUrls { get; init; }
-        public Task<BrowserConnection> EnsureAsync(SessionRecord session, IPAddress agentPodIp, CancellationToken ct = default)
+        public Task<BrowserConnection> EnsureAsync(BrowserCaller caller, IPAddress agentPodIp, CancellationToken ct = default)
         { EnsureCalls++; AgentPodIp = agentPodIp; return Error is null ? Task.FromResult(Connection) : Task.FromException<BrowserConnection>(Error); }
         public Task<BrowserSummary> GetSummaryAsync(string sessionId, CancellationToken ct = default) =>
             Task.FromResult(Connection.Browser);
@@ -205,8 +205,10 @@ public sealed class BrowserControllerTests
         public BrowserLease? Lease { get; init; }
         public Exception? Error { get; init; }
         public List<string> Stopped { get; } = [];
-        public Task<string?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
-            Task.FromResult(Lease is { } lease && run.Owns(lease) ? lease.LeaseId : null);
+        public Task<BrowserSummary> GetSummaryAsync(BrowserLease? lease, CancellationToken ct = default) =>
+            Task.FromResult(lease is null ? BrowserSummary.Stopped : new BrowserSummary(BrowserPhase.Running));
+        public Task<BrowserLease?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
+            Task.FromResult(Lease is { } lease && run.Owns(lease) ? lease : null);
         public Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default)
         { Stopped.Add(leaseId); return Task.CompletedTask; }
         public Task<BrowserStateUrls?> MintStateUrlsAsync(string leaseId, string token,

@@ -16,8 +16,11 @@ public sealed class BrowserController(
         Request.Headers.TryGetValue("X-Agent-Token", out var token);
         var source = HttpContext.Connection.RemoteIpAddress;
         return source is null ? null : await authorizer.AuthorizeAsync(
-            id, token.FirstOrDefault(), source, ct);
+            id, token.FirstOrDefault(), source, Claimed, ct);
     }
+
+    private ScheduledRun? Claimed => Uid("X-Agent-Run") is { } job && Uid("X-Agent-Pod") is { } pod ? new(job, pod) : null;
+    private string? Uid(string header) => Request.Headers.TryGetValue(header, out var value) && value.ToString() is { Length: > 0 and <= 64 } uid ? uid : null;
 
     [HttpPost]
     public async Task<IActionResult> Start(string id, CancellationToken ct)
@@ -25,7 +28,7 @@ public sealed class BrowserController(
         try
         {
             return await AuthorizedAsync(id, ct) is { } caller
-                ? Ok(await browsers.EnsureAsync(caller.Session, HttpContext.Connection.RemoteIpAddress!, ct)) : Unauthorized();
+                ? Ok(await browsers.EnsureAsync(caller, HttpContext.Connection.RemoteIpAddress!, ct)) : Unauthorized();
         }
         catch (BrowserStartException error) { return Refused(error.Code, error.Message); }
         catch (TimeoutException error) { return Refused("startup_timeout", error.Message); }
@@ -40,30 +43,38 @@ public sealed class BrowserController(
     private ObjectResult Refused(string code, string message, int status = StatusCodes.Status409Conflict) =>
         StatusCode(status, new { code, error = message });
 
-    [HttpGet]
-    public async Task<IActionResult> Status(string id, CancellationToken ct)
+    /// <summary>The caller, and for a run its own browser. Every answer comes from this one reading: looking the browser up
+    /// again by session could find the next run's.</summary>
+    private async Task<IActionResult> ForCallerAsync(string id, Func<BrowserCaller, BrowserLease?, Task<IActionResult>> answer, CancellationToken ct)
     {
-        if (await AuthorizedAsync(id, ct) is not { } caller) return Unauthorized();
-        return Ok(caller.Run is { } run && await browsers.RunLeaseAsync(id, run, ct) is null
-            ? BrowserSummary.Stopped : await browsers.GetSummaryAsync(id, ct));
+        try
+        {
+            if (await AuthorizedAsync(id, ct) is not { } caller) return Unauthorized();
+            return await answer(caller, caller.Run is { } run ? await browsers.RunLeaseAsync(id, run, ct) : null);
+        }
+        catch (BrowserStartException error) { return Refused(error.Code, error.Message); }
     }
+
+    [HttpGet]
+    public Task<IActionResult> Status(string id, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
+        Ok(caller.Run is null ? await browsers.GetSummaryAsync(id, ct) : await browsers.GetSummaryAsync(lease, ct)), ct);
 
     [HttpPost("dialog")]
     [RequestSizeLimit(BrowserDialogApi.MaxRequestBytes)]
-    public async Task<IActionResult> Dialog(string id, [FromBody] BrowserDialogRequest request,
-        [FromServices] IBrowserRuntimeClient runtime, CancellationToken ct)
+    public Task<IActionResult> Dialog(string id, [FromBody] BrowserDialogRequest request,
+        [FromServices] IBrowserRuntimeClient runtime, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
     {
-        if (await AuthorizedAsync(id, ct) is not { } caller) return Unauthorized();
-        if (caller.Run is { } run && await browsers.RunLeaseAsync(id, run, ct) is null) return Conflict();
-        return await BrowserDialogApi.RunAsync(this, id, request, browsers, runtime, ct);
-    }
+        (string, string)? browser = lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (address, lease.LeaseId) : null;
+        if (caller.Run is null && await browsers.GetConnectionAsync(id, ct) is { } connection)
+            browser = (connection.PodIp, connection.LeaseId);
+        return await BrowserDialogApi.RunAsync(this, browser, request, runtime, ct);
+    }, ct);
 
     [HttpDelete]
-    public async Task<IActionResult> Stop(string id, CancellationToken ct)
+    public Task<IActionResult> Stop(string id, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
     {
-        if (await AuthorizedAsync(id, ct) is not { } caller) return Unauthorized();
-        if (caller.Run is not { } run) await browsers.StopAsync(id, ct);
-        else if (await browsers.RunLeaseAsync(id, run, ct) is { } lease) await browsers.StopLeaseAsync(id, lease, ct);
+        if (caller.Run is null) await browsers.StopAsync(id, ct);
+        else if (lease is not null) await browsers.StopLeaseAsync(id, lease.LeaseId, ct);
         return NoContent();
-    }
+    }, ct);
 }

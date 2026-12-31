@@ -72,15 +72,15 @@ async Task TwoRuns()
         && env["AGENTHUB_POD_UID"].ValueFrom.FieldRef.FieldPath == "metadata.uid"
         && env["AGENTHUB_RUN_UID"].ValueFrom.FieldRef.FieldPath.Contains("controller-uid"));
     Check("the hub recognises the pod as the current run",
-        (await caller.AuthorizeAsync("r1", "token-r1", IPAddress.Parse("10.9.0.1")))?.Run is { } run && run.PodUid == first.Metadata.Uid);
+        (await caller.AuthorizeAsync("r1", "token-r1", IPAddress.Parse("10.9.0.1"), Run(first)))?.Run is { } run && run.PodUid == first.Metadata.Uid);
 
     var hand = await StartByHand("r1", "10.9.0.77");
     Check("a Job made by hand from the CronJob gets no browser",
-        await caller.AuthorizeAsync("r1", "token-r1", IPAddress.Parse("10.9.0.77")) is null
-        && await Code(() => service.EnsureAsync(session, IPAddress.Parse("10.9.0.77"))) == BrowserStartException.NotCurrentRun);
+        await caller.AuthorizeAsync("r1", "token-r1", IPAddress.Parse("10.9.0.77"), Run(hand)) is null
+        && await Code(() => service.EnsureAsync(new(session, Run(hand)), IPAddress.Parse("10.9.0.77"))) == BrowserStartException.NotCurrentRun);
     await End(hand);
 
-    await service.EnsureAsync(session, IPAddress.Parse("10.9.0.1"));
+    await service.EnsureAsync(new(session, Run(first)), IPAddress.Parse("10.9.0.1"));
     var lease = (await leases.GetBySessionAsync("r1"))!;
     var browser = await k8s.CoreV1.ReadNamespacedPodAsync("browser-r1", ns);
     var policies = await Policies("r1");
@@ -94,9 +94,12 @@ async Task TwoRuns()
     var second = await StartRun("r1", "10.9.0.1");
     var selected = await Selected(policies.Single(p => p.Metadata.Name.EndsWith("-cdp-out", StringComparison.Ordinal)));
     Check("the policies of the first run select its pod only", selected.SequenceEqual([first.Metadata.Uid]));
+    var late = await Code(() => service.EnsureAsync(new(session, Run(first)), IPAddress.Parse("10.9.0.1")));
+    Check("a late request of the first run from the same address is refused and changes nothing",
+        late == BrowserStartException.NotCurrentRun && (await leases.GetBySessionAsync("r1"))!.LeaseId == lease.LeaseId);
     // Its first delete is answered late: the API server gets it once the second run has its browser.
     hold.Arm($"/pods/browser-r1");
-    await service.EnsureAsync(session, IPAddress.Parse("10.9.0.1"));
+    await service.EnsureAsync(new(session, Run(second)), IPAddress.Parse("10.9.0.1"));
     var next = (await leases.GetBySessionAsync("r1"))!;
     var fresh = await k8s.CoreV1.ReadNamespacedPodAsync("browser-r1", ns);
     Check("the second run replaced the browser of the first", next.LeaseId != lease.LeaseId
@@ -129,23 +132,25 @@ async Task Stuck()
     var service = Service(session);
     await CreateCronJob("r2");
     var first = await StartRun("r2", "10.9.1.1");
-    await service.EnsureAsync(session, IPAddress.Parse("10.9.1.1"));
+    await service.EnsureAsync(new(session, Run(first)), IPAddress.Parse("10.9.1.1"));
     var old = (await leases.GetBySessionAsync("r2"))!;
     await Finalizers("[\"example.com/proof\"]");
     await End(first);
-    await StartRun("r2", "10.9.1.2");
+    var second = await StartRun("r2", "10.9.1.2");
     var started = DateTime.UtcNow;
-    var code = await Code(() => service.EnsureAsync(session, IPAddress.Parse("10.9.1.2")));
+    var code = await Code(() => service.EnsureAsync(new(session, Run(second)), IPAddress.Parse("10.9.1.2")));
     var kept = await leases.GetBySessionAsync("r2");
     Check($"a browser that does not stop is reported after {(DateTime.UtcNow - started).TotalSeconds:0} s; its lease and policies stay",
         code == BrowserStartException.PreviousStopping && kept?.LeaseId == old.LeaseId && kept.Phase == BrowserPhase.Stopping && (await Policies("r2")).Count == 6);
     await Finalizers("null");
-    await service.EnsureAsync(session, IPAddress.Parse("10.9.1.2"));
+    await service.EnsureAsync(new(session, Run(second)), IPAddress.Parse("10.9.1.2"));
     Check("once it is gone the run gets its own", (await leases.GetBySessionAsync("r2"))!.LeaseId != old.LeaseId);
 
     Task Finalizers(string value) => k8s.CoreV1.PatchNamespacedPodAsync(
         new V1Patch($"{{\"metadata\":{{\"finalizers\":{value}}}}}", V1Patch.PatchType.MergePatch), "browser-r2", ns);
 }
+
+static ScheduledRun Run(V1Pod pod) => new(pod.Metadata.OwnerReferences.Single().Uid, pod.Metadata.Uid);
 
 async Task Kubelet()
 {

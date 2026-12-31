@@ -29,6 +29,22 @@ test('lifecycle sends the session token only in X-Agent-Token', async () => {
   assert.equal(calls[0].init.method, 'POST');
 });
 
+test('every request of a routine names its run and pod, and one of another session names none', async () => {
+  const { BrowserBackendClient } = await import('../../browser/client.mjs');
+  for (const [extra, expected] of [
+    [{ AGENTHUB_RUN_UID: 'job-1', AGENTHUB_POD_UID: 'pod-1' }, ['job-1', 'pod-1']],
+    [{ AGENTHUB_POD_UID: 'pod-1' }, [undefined, undefined]]
+  ]) {
+    const seen = [];
+    const client = new BrowserBackendClient({ ...env(), ...extra }, async (_, init) => {
+      seen.push([init.headers['X-Agent-Run'], init.headers['X-Agent-Pod']]);
+      return Response.json({});
+    });
+    await client.start(); await client.status(); await client.dialog(); await client.stop();
+    assert.deepEqual(seen, [expected, expected, expected, expected]);
+  }
+});
+
 test('lifecycle rejects oversized backend responses', async () => {
   const { BrowserBackendClient } = await import('../../browser/client.mjs');
   const client = new BrowserBackendClient(env(), async () =>

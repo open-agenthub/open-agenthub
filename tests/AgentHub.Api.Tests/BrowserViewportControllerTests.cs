@@ -143,7 +143,7 @@ public sealed class BrowserViewportControllerTests
         }
 
         public Task<BrowserConnection> EnsureAsync(
-            SessionRecord session, System.Net.IPAddress agentPodIp, CancellationToken ct = default) =>
+            BrowserCaller caller, System.Net.IPAddress agentPodIp, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<BrowserSummary> GetSummaryAsync(string sessionId, CancellationToken ct = default) =>
             throw new NotSupportedException();
@@ -154,7 +154,9 @@ public sealed class BrowserViewportControllerTests
             throw new NotSupportedException();
         public Task StopAsync(string sessionId, CancellationToken ct = default) =>
             throw new NotSupportedException();
-        public Task<string?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
+        public Task<BrowserSummary> GetSummaryAsync(BrowserLease? lease, CancellationToken ct = default) =>
+            Task.FromResult(lease is null ? BrowserSummary.Stopped : new BrowserSummary(BrowserPhase.Running));
+        public Task<BrowserLease?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default) =>
             throw new NotSupportedException();

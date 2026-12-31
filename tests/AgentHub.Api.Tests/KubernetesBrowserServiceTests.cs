@@ -22,7 +22,7 @@ public sealed partial class KubernetesBrowserServiceTests
         var service = Service(leases, cluster, new RecordingArtifacts(), distributedLock);
 
         var connections = await Task.WhenAll(
-            service.EnsureAsync(Session(), IPAddress.Parse("10.0.0.8")), service.EnsureAsync(Session(), IPAddress.Parse("10.0.0.8")));
+            service.EnsureAsync(new(Session()), IPAddress.Parse("10.0.0.8")), service.EnsureAsync(new(Session()), IPAddress.Parse("10.0.0.8")));
 
         Assert.Equal(1, cluster.CreateCalls);
         Assert.Single(leases.Items);
@@ -42,7 +42,7 @@ public sealed partial class KubernetesBrowserServiceTests
         var service = Service(leases, cluster, new RecordingArtifacts());
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            service.EnsureAsync(Session(), IPAddress.Parse("10.0.0.8")));
+            service.EnsureAsync(new(Session()), IPAddress.Parse("10.0.0.8")));
 
         Assert.Equal(1, cluster.DeleteCalls);
         Assert.Empty(leases.Items);
@@ -58,7 +58,7 @@ public sealed partial class KubernetesBrowserServiceTests
         var service = Service(leases, cluster, new RecordingArtifacts());
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            service.EnsureAsync(Session(), IPAddress.Parse("10.0.0.8")));
+            service.EnsureAsync(new(Session()), IPAddress.Parse("10.0.0.8")));
 
         Assert.Equal(1, cluster.DeleteCalls);
         Assert.Empty(leases.Items);
@@ -73,7 +73,7 @@ public sealed partial class KubernetesBrowserServiceTests
         var cluster = new RecordingBrowserCluster();
         var service = Service(leases, cluster, new RecordingArtifacts());
 
-        var connection = await service.EnsureAsync(Session(), IPAddress.Parse("10.0.0.8"));
+        var connection = await service.EnsureAsync(new(Session()), IPAddress.Parse("10.0.0.8"));
 
         Assert.Equal(1, cluster.DeleteCalls);
         Assert.Equal(1, cluster.CreateCalls);
@@ -93,7 +93,7 @@ public sealed partial class KubernetesBrowserServiceTests
         var service = Service(leases, cluster, new RecordingArtifacts());
 
         await Assert.ThrowsAsync<BrowserStartException>(() =>
-            service.EnsureAsync(Session(), IPAddress.Parse("10.0.0.8")));
+            service.EnsureAsync(new(Session()), IPAddress.Parse("10.0.0.8")));
 
         Assert.Equal(1, cluster.DeleteCalls);
         Assert.Equal(BrowserPhase.Failed, leases.Items.Values.Single().Phase);
@@ -185,7 +185,7 @@ public sealed partial class KubernetesBrowserServiceTests
         };
         var service = Service(leases, cluster, new RecordingArtifacts());
 
-        var connection = await service.EnsureAsync(Session(), IPAddress.Parse("10.0.0.8"));
+        var connection = await service.EnsureAsync(new(Session()), IPAddress.Parse("10.0.0.8"));
 
         Assert.Equal(1, cluster.DeleteCalls);
         Assert.Equal(1, cluster.CreateCalls);
@@ -203,7 +203,7 @@ public sealed partial class KubernetesBrowserServiceTests
         { Get = _ => Task.FromResult<BrowserPodSnapshot?>(new("10.0.0.5", true, null, "lease-1")) };
         var service = Service(leases, cluster, new RecordingArtifacts());
 
-        var connection = await service.EnsureAsync(Session(), IPAddress.Parse("10.0.0.8"));
+        var connection = await service.EnsureAsync(new(Session()), IPAddress.Parse("10.0.0.8"));
 
         Assert.Equal(0, cluster.CreateCalls);
         Assert.Equal(0, cluster.DeleteCalls);
@@ -326,7 +326,7 @@ public sealed partial class KubernetesBrowserServiceTests
         }
         public Task PasteAsync(string podIp, string text, CancellationToken ct = default) =>
             throw new NotSupportedException();
-        public Task<BrowserDialogState?> DialogAsync(string podIp, BrowserDialogRequest request, CancellationToken ct) =>
+        public Task<BrowserDialogState?> DialogAsync(string podIp, string leaseId, BrowserDialogRequest request, CancellationToken ct) =>
             throw new NotSupportedException();
         public Task<string> CopyAsync(string podIp, bool cut, CancellationToken ct = default) =>
             throw new NotSupportedException();

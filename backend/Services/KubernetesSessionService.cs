@@ -1381,7 +1381,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         if (req.Mode is SessionMode.Autonomous or SessionMode.Scheduled && string.IsNullOrWhiteSpace(req.Prompt))
             throw new ArgumentException("A prompt is required for Autonomous/Scheduled sessions.");
-        if (req.ScheduledBrowser && req.Mode != SessionMode.Scheduled) throw new ArgumentException(SessionUpdateValidator.BrowserIsForRoutines);
+        if (req.ScheduledBrowser) SessionUpdateValidator.ValidateBrowser(req.Mode, req.Agent);
         var schedule = SessionSchedule.Normalize(req.Mode, req.Schedule);
         var timeZone = SessionSchedule.ValidateZone(req.Mode, req.TimeZone);
         if (allowMigratedClaudeAuto)
@@ -3770,14 +3770,15 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await _fileCleanup.DeleteSessionAsync(id, liveSession, ct);
         }
         await EnsureLockKeptAsync(id, ct);
-        await _browsers.StopAsync(id, ct);
-        await EnsureLockKeptAsync(id, ct);
-        await _browsers.DeleteStateAsync(rec, ct);
-        await EnsureLockKeptAsync(id, ct);
         // Dynamic port-request NetworkPolicies (and their grant rows) die with the session.
         if (_networkCleanup is not null) await _networkCleanup.CleanupSessionAsync(id, ct);
         if (_containerCleanup is not null) await _containerCleanup.CleanupSessionAsync(id, ct);
         await ProducerCleanup(id).DeleteAsync(id, ct);
+        // After the agent, which could otherwise start another browser in between.
+        await EnsureLockKeptAsync(id, ct);
+        await _browsers.StopAsync(id, ct);
+        await EnsureLockKeptAsync(id, ct);
+        await _browsers.DeleteStateAsync(rec, ct);
         // A retained row must show that its producers are stopped, including when storage
         // fails or the request is cancelled after this point. This does not touch idle time.
         await EnsureLockKeptAsync(id, ct);

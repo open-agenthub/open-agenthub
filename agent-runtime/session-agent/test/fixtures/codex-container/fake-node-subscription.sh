@@ -38,7 +38,7 @@ if [ "$1" = "/opt/session-agent/common/server.js" ]; then
   # Runtime-owned MCP servers must forward the backend callback variables,
   # because Codex spawns MCP subprocesses with a cleared environment.
   grep -Fx '[mcp_servers.agenthub_browser]' "$CODEX_HOME/config.toml" >/dev/null
-  grep -Fx 'env_vars = ["PATH", "RUNTIME", "AGENTHUB_CALLBACK_URL", "AGENTHUB_CALLBACK_TOKEN", "AGENTHUB_MODE"]' \
+  grep -Fx 'env_vars = ["PATH", "RUNTIME", "AGENTHUB_CALLBACK_URL", "AGENTHUB_CALLBACK_TOKEN", "AGENTHUB_MODE", "AGENTHUB_RUN_UID", "AGENTHUB_POD_UID"]' \
     "$CODEX_HOME/config.toml" >/dev/null
   grep -Fx '[mcp_servers.agenthub_sessions]' "$CODEX_HOME/config.toml" >/dev/null
   grep -Fx 'env_vars = ["PATH", "RUNTIME", "AGENTHUB_CALLBACK_URL", "AGENTHUB_CALLBACK_TOKEN", "AGENTHUB_SESSION_ID", "AGENTHUB_SECRET_ENV", "AGENTHUB_CONTAINERS_ENABLED"]' \

@@ -16,7 +16,7 @@ public sealed partial class KubernetesBrowserServiceTests
         var cluster = new DelayedBrowserCluster();
         var services = Enumerable.Range(0, 3).Select(_ => db.Service(cluster)).ToArray();
         var starts = Enumerable.Range(0, 24).Select(i => services[i % 3].EnsureAsync(
-            Session($"s-{i}"), IPAddress.Loopback)).ToArray();
+            new(Session($"s-{i}")), IPAddress.Loopback)).ToArray();
         try
         {
             await UntilAsync(() => cluster.Pods.Count == 24);
@@ -37,7 +37,7 @@ public sealed partial class KubernetesBrowserServiceTests
         await using var db = await BrowserDatabase.CreateAsync();
         var cluster = new DelayedBrowserCluster();
         var starts = Enumerable.Range(0, 6).Select(_ => db.Service(cluster).EnsureAsync(
-            Session(), IPAddress.Loopback)).ToArray();
+            new(Session()), IPAddress.Loopback)).ToArray();
         try
         {
             await UntilAsync(() => cluster.Reads >= 6);
@@ -54,11 +54,11 @@ public sealed partial class KubernetesBrowserServiceTests
     {
         await using var db = await BrowserDatabase.CreateAsync();
         var cluster = new DelayedBrowserCluster { HoldRead = true, HoldDelete = true };
-        var first = db.Service(cluster).EnsureAsync(Session(), IPAddress.Loopback);
+        var first = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback);
         await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var stop = db.Service(cluster).StopAsync(Session().Id);
         await cluster.DeleteEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var replacement = db.Service(cluster).EnsureAsync(Session(), IPAddress.Loopback);
+        var replacement = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback);
         Assert.Equal(1, cluster.Creates);
         cluster.AllowDelete.TrySetResult();
         await stop.WaitAsync(TimeSpan.FromSeconds(5));
@@ -78,7 +78,7 @@ public sealed partial class KubernetesBrowserServiceTests
     {
         await using var db = await BrowserDatabase.CreateAsync();
         var cluster = new DelayedBrowserCluster();
-        var start = db.Service(cluster).EnsureAsync(Session(), IPAddress.Loopback);
+        var start = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback);
         await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await db.Service(cluster).StopAsync(Session().Id).WaitAsync(TimeSpan.FromSeconds(5));
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => start);
@@ -93,10 +93,10 @@ public sealed partial class KubernetesBrowserServiceTests
         await using var db = await BrowserDatabase.CreateAsync();
         var cluster = new DelayedBrowserCluster { HoldRead = true };
         using var cancel = new CancellationTokenSource();
-        var first = db.Service(cluster).EnsureAsync(Session(), IPAddress.Loopback, cancel.Token);
+        var first = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback, cancel.Token);
         await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await db.Service(cluster).StopAsync(Session().Id);
-        var replacement = db.Service(cluster).EnsureAsync(Session(), IPAddress.Loopback);
+        var replacement = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback);
         await UntilAsync(() => cluster.Creates == 2);
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
@@ -197,6 +197,13 @@ public sealed partial class KubernetesBrowserServiceTests
         public KubernetesBrowserService Service(IBrowserClusterClient cluster, IAgentPodIdentityResolver? pods = null) =>
             KubernetesBrowserServiceTests.Service(Leases, cluster, new RecordingArtifacts(),
                 new PostgresBrowserSessionLock(config), configuration: config, pods: pods);
+        public async Task ExecAsync(string sql)
+        {
+            await using var connection = new NpgsqlConnection(config["ConnectionStrings:Postgres"]);
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(sql, connection);
+            await command.ExecuteNonQueryAsync();
+        }
         public async ValueTask DisposeAsync()
         {
             await using var connection = new NpgsqlConnection(admin);

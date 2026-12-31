@@ -773,6 +773,27 @@ test('a page in a second window is reopened as a tab of the first and its window
   assert.deepEqual(events, [['close', 'https://example.com/popup'], ['newPage'], ['goto', 'https://example.com/popup']]);
 });
 
+test('a dialog request for the browser that had the address before is refused, an empty one too', async () => {
+  let answered = 0;
+  const dialog = { page: () => ({}), type: () => 'confirm', message: () => 'Delete?', defaultValue: () => '', accept: async () => { answered++; } };
+  const supervisor = makeSupervisor({ leaseId: 'lease-b' });
+  supervisor.dialogs.set(dialog, 'd1');
+  const send = async (body, lease) => {
+    const request = Readable.from([Buffer.from(JSON.stringify(body))]);
+    request.headers = lease ? { 'x-browser-lease': lease } : {};
+    const response = { statusCode: 200, body: '', setHeader() {}, end(text = '') { this.body += text; } };
+    await supervisor.handleDialog(request, response);
+    return response;
+  };
+  for (const body of [{}, { id: 'd1', accept: true }]) {
+    const refused = await send(body, 'lease-a');
+    assert.deepEqual([refused.statusCode, refused.body, answered], [409, '', 0]);
+  }
+  assert.match((await send({}, 'lease-b')).body, /Delete/);
+  assert.equal((await send({ id: 'd1', accept: true }, 'lease-b')).statusCode, 204);
+  assert.equal(answered, 1);
+});
+
 test('dialog origin uses the initiating URL without credentials or page details', () => {
   assert.equal(supervisorModule.dialogOrigin('https://user@example.com:8443/path?q=1#part'),
     'https://example.com:8443');

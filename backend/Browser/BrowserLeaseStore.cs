@@ -29,7 +29,7 @@ public sealed class PostgresBrowserLeaseStore(IConfiguration configuration) : IB
     {
         const string sql = """
             CREATE TABLE IF NOT EXISTS browser_leases (
-                session_id   TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                session_id   TEXT PRIMARY KEY,
                 lease_id     TEXT NOT NULL UNIQUE,
                 token_hash   BYTEA NOT NULL,
                 phase        TEXT NOT NULL,
@@ -41,6 +41,9 @@ public sealed class PostgresBrowserLeaseStore(IConfiguration configuration) : IB
             CREATE INDEX IF NOT EXISTS idx_browser_leases_lease_id ON browser_leases(lease_id);
             ALTER TABLE browser_leases ADD COLUMN IF NOT EXISTS run_uid TEXT;
             ALTER TABLE browser_leases ADD COLUMN IF NOT EXISTS agent_pod_uid TEXT;
+            -- Deleting a session took the lease with it while its pod could still be running, so the limit counted
+            -- one browser too few. The reconciler removes such a lease once the pod is gone.
+            ALTER TABLE browser_leases DROP CONSTRAINT IF EXISTS browser_leases_session_id_fkey;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresBrowserLeaseStore), sql, ct);
     }
@@ -75,10 +78,12 @@ public sealed class PostgresBrowserLeaseStore(IConfiguration configuration) : IB
         return created;
     }
 
+    // Only for a session that exists: nothing else would refuse a start that arrives after the delete.
     private const string Insert = """
         INSERT INTO browser_leases
             (session_id, lease_id, token_hash, phase, pod_ip, failure_code, created_at, updated_at, run_uid, agent_pod_uid)
-        VALUES (@session, @lease, @hash, @phase, @pod, @failure, @created, @updated, @run, @agentPod)
+        SELECT id, @lease, @hash, @phase, @pod, @failure, @created, @updated, @run, @agentPod
+          FROM sessions WHERE id = @session FOR KEY SHARE
         ON CONFLICT (session_id) DO NOTHING;
         """;
 

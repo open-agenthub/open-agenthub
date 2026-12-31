@@ -7,6 +7,14 @@ namespace AgentHub.Api.Services;
 public static class SessionUpdateValidator
 {
     public const string BrowserIsForRoutines = "The browser setting is only for scheduled sessions; others have the browser anyway.";
+    public const string NoBrowserForCursor = "The browser is not available for Cursor routines yet.";
+
+    public static void ValidateBrowser(SessionMode mode, AgentKind agent)
+    {
+        if (mode != SessionMode.Scheduled) throw new ArgumentException(BrowserIsForRoutines);
+        // The Cursor runtime has no browser tools, so the switch would do nothing.
+        if (agent == AgentKind.Cursor) throw new ArgumentException(NoBrowserForCursor);
+    }
 
     public static void Validate(SessionRecord record, UpdateSessionRequest request)
     {
@@ -16,8 +24,7 @@ public static class SessionUpdateValidator
 
         if (request.Prompt is not null)
             ScheduledTemplatePrompt.Validate(record.Mode, request.Prompt);
-        if (request.ScheduledBrowser == true && record.Mode != SessionMode.Scheduled)
-            throw new ArgumentException(BrowserIsForRoutines);
+        if (request.ScheduledBrowser == true) ValidateBrowser(record.Mode, record.Agent);
         if (request.TimeZone is not null)
             SessionSchedule.ValidateZone(record.Mode, request.TimeZone);
         if (request.Schedule is not null)
