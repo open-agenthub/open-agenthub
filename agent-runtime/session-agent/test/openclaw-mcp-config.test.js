@@ -73,15 +73,15 @@ test('an HTTP server keeps its transport and rejects credentials in the URL', ()
   assert.equal(servers.remote.transport, 'streamable-http');
   assert.equal(servers.remote.url, 'https://mcp.example.com/mcp');
 
-  assert.throws(() => mcp.convertMcp(JSON.stringify({
+  assert.deepEqual(mcp.convertMcp(JSON.stringify({
     mcpServers: { remote: { url: 'https://user:pw@mcp.example.com/mcp' } }
-  })), /credentials are unsafe/);
+  })), {});
 });
 
 test('a literal Authorization secret is refused, an env-backed one is kept', () => {
-  assert.throws(() => mcp.convertMcp(JSON.stringify({
+  assert.deepEqual(mcp.convertMcp(JSON.stringify({
     mcpServers: { r: { url: 'https://x.example.com', headers: { Authorization: 'Bearer hunter2' } } }
-  })), /Literal Authorization secrets/);
+  })), {});
 
   const servers = mcp.convertMcp(JSON.stringify({
     mcpServers: { r: { url: 'https://x.example.com', bearerTokenEnvVar: 'TOKEN_VAR' } }
@@ -93,9 +93,9 @@ test('a malformed user document is rejected rather than silently dropped', () =>
   assert.throws(() => mcp.convertMcp('not json'), /must be valid JSON/);
   assert.throws(() => mcp.convertMcp(JSON.stringify({ mcpServers: {}, other: 1 })),
     /Unsupported top-level security configuration/);
-  assert.throws(() => mcp.convertMcp(JSON.stringify({
+  assert.deepEqual(mcp.convertMcp(JSON.stringify({
     mcpServers: { s: { command: 'node', url: 'https://x.example.com' } }
-  })), /ambiguous/);
+  })), {});
 });
 
 test('builtin servers carry env references, never literal secrets', () => {

@@ -73,6 +73,8 @@ function result(direction, port, protocol, decision, reason) {
 }
 
 function safeError(error) {
+  if (error?.tryAgain) return 'Open AgentHub could not take this request right now, so nobody was asked. '
+    + 'Wait about half a minute, then call this tool again with the same input.';
   const message = error instanceof Error ? error.message : '';
   const stable = [
     'network_backend_not_configured', 'network_backend_invalid_url',

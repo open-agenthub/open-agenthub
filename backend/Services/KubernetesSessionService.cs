@@ -418,6 +418,15 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public async Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
         (await MaskSessionTextsAsync(sessionId, [text], ct))[0];
 
+    private readonly OwnerMasks _ownerMasks = new();
+
+    public Task<Func<string, string>> OwnerMaskAsync(string owner, CancellationToken ct = default) => _ownerMasks.GetAsync(owner, async limit =>
+    {
+        var data = (await ReadSecretOrNullAsync(UserSecretsName(owner), limit))?.Data;
+        var values = SessionSecretStore.Read(data).Select(e => new KeyValuePair<string, byte[]>(e.Name, SessionSecretStore.Value(data!, e.Id))).ToList();
+        return text => SecretMask.Apply(text, values);
+    }, ct);
+
     public async Task<IReadOnlyList<string>> MaskSessionTextsAsync(string sessionId, IReadOnlyList<string> texts, CancellationToken ct = default)
     {
         if (texts.All(string.IsNullOrEmpty)) return texts;
@@ -949,6 +958,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 // The kind only, as in the log lines (FailureKind).
                 throw new InvalidOperationException($"The secret store could not be written ({FailureKind(e)}). Try again.");
             }
+            finally { _ownerMasks.Forget(owner); }
         }
     }
 
@@ -4127,6 +4137,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId, Prompt = r.Prompt, AllowedTools = ParsePolicy(r).AllowedTools,
         Agent = r.Agent, AuthMode = r.AuthMode, OpenClawApiKeySource = r.OpenClawApiKeySource,
         ModelEndpointUrl = r.ModelEndpointUrl, ModelName = r.ModelName, ReportedModel = r.ReportedModel,
+        RuntimeMcpProblems = r.RuntimeMcpProblems,
         CredentialId = r.CredentialId, ResolvedCredentialId = r.ResolvedCredentialId,
         GitPatIds = GitPatSelection.Parse(r.GitPatIdsJson),
         SecretIds = SessionSecretSelection.Parse(r.SecretIdsJson),

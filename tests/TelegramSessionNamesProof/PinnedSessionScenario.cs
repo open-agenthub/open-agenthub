@@ -35,6 +35,7 @@ public class RunningSessions : DispatchProxy
         nameof(ISessionService.GetSessionAsync) => GetAsync((string)args![0]!, (string)args[1]!),
         nameof(ISessionService.ListSessionsAsync) => ListAsync((string)args![0]!),
         nameof(ISessionService.TouchActivityAsync) => Task.CompletedTask,
+        nameof(ISessionService.OwnerMaskAsync) => Task.FromResult<Func<string, string>>(text => text),
         _ => throw new NotSupportedException(method.Name)
     };
 
@@ -131,7 +132,7 @@ public static class PinnedSessionScenario
             var tg = new TelegramClient(factory, opts, NullLogger<TelegramClient>.Instance);
             var conversations = new TelegramConversationFactory(tg, bindings, users, cfg, NullLogger<TelegramConversationFactory>.Instance);
             var indicator = new WorkingIndicator(TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30));
-            var notifier = new TelegramNotifier(opts, tg, bindings, users, conversations, indicator, NullLogger<TelegramNotifier>.Instance);
+            var notifier = new TelegramNotifier(opts, tg, bindings, users, conversations, indicator, NullLogger<TelegramNotifier>.Instance, new ChatTitles(() => lookup));
             var update = new TelegramUpdateService(opts, tg, bindings, codes, users, permissions, lookup, conversations,
                 new ChatRepoService(null!, NullLogger<ChatRepoService>.Instance), indicator,
                 new AgentPodRequests(new HttpClient(), new LocalPod()), cfg, NullLogger<TelegramUpdateService>.Instance);

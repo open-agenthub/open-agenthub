@@ -31,7 +31,7 @@ public sealed class TelegramConversationFactory
     /// The binding is stored with Active=false (store contract) — callers flip it via
     /// <see cref="ChatBindingStore.FollowAsync"/> or <see cref="ChatBindingStore.ChooseAsync"/>.
     /// </summary>
-    public async Task<ChatBinding?> CreateBindingAsync(string sessionId, string title, string owner,
+    public async Task<ChatBinding?> CreateBindingAsync(string sessionId, ChatTitle title, string owner,
         SessionMode mode, CancellationToken ct)
     {
         var user = await _users.GetAsync(owner, ct);

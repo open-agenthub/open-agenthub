@@ -22,9 +22,12 @@ public sealed class SignalNotifier : INotifier
     private readonly string _frontendOrigin;
     private readonly ILogger<SignalNotifier> _log;
 
+    private readonly ChatTitles _titles;
+
     public SignalNotifier(SignalOptions opts, SignalClient signal, ChatBindingStore bindings,
-        UserDirectory users, WorkingIndicator indicator, IConfiguration cfg, ILogger<SignalNotifier> log)
+        UserDirectory users, WorkingIndicator indicator, IConfiguration cfg, ILogger<SignalNotifier> log, ChatTitles titles)
     {
+        _titles = titles;
         _opts = opts; _signal = signal; _bindings = bindings; _users = users; _indicator = indicator;
         _frontendOrigin = (cfg["FrontendOrigin"] ?? "").TrimEnd('/');
         _log = log;
@@ -86,7 +89,7 @@ public sealed class SignalNotifier : INotifier
             // unless the user chose a session with !use, which a notification must not undo.
             await _bindings.FollowAsync("signal", binding.ChatId, s.Id, s.Owner, ct);
 
-            var messages = ChatFormatting.BuildAnswerMessages(s.Id, s.Title, message);
+            var messages = ChatFormatting.BuildAnswerMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), message);
             for (var i = 0; i < messages.Count; i++)
             {
                 if (i > 0) await Task.Delay(1100, ct); // pace multi-message answers
@@ -112,7 +115,7 @@ public sealed class SignalNotifier : INotifier
         var user = await _users.GetAsync(s.Owner, ct);
         if (user is not { SignalEnabled: true, SignalVerified: true, SignalNumber: not null }) return null;
 
-        var header = ChatFormatting.Header(s.Id, s.Title) + $" ({s.Mode})\n" +
+        var header = ChatFormatting.Header(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct)) + $" ({s.Mode})\n" +
                      (string.IsNullOrEmpty(_frontendOrigin) ? "" : $"{_frontendOrigin}/s/{s.Id}\n") +
                      "Quote a message of this session to answer it; plain replies go to the newest session unless you chose one with !use. !status shows progress.";
 

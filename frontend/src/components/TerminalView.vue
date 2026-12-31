@@ -20,6 +20,7 @@ import { END_KEYS, PAGE_KEYS, withApproval } from '../lib/cli-approval.js'
 import { visibleText } from '../lib/visible-text.js'
 import { CANCEL_KEYS, CONFIRM_KEYS, keysForAnswer, keysForOption, keysForStep, withQuestions } from '../lib/cli-menu.js'
 import ConvertSessionCard from './ConvertSessionCard.vue'
+import RuntimeMcpNote from './RuntimeMcpNote.vue'
 import ProjectMcpNote from './ProjectMcpNote.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SessionStartupFailure from './SessionStartupFailure.vue'
@@ -60,6 +61,7 @@ import ConversationPanel from './workspace/ConversationPanel.vue'
 import { createConversation } from '../lib/speech/conversation.js'
 import { finalAnswer, lastAsked } from '../lib/speech/final-answer.js'
 import { inputUnavailable } from '../lib/speech/input.js'
+import { giveUp, speechSources } from '../lib/speech/sources.js'
 
 const progress = useProgressWarnings()
 const now = useClock()
@@ -149,9 +151,10 @@ const secretProblems = computed(() => !managesSession.value ? 0
   : (props.session.secretsWithdrawn ? 1 : 0) + (props.session.scheduleSecretsOutdated || props.session.secretsPendingRestart ? 1 : 0))
 const startupFailure = computed(() => props.session.failureReason || '')
 // The hub lists these to the owner only; a recipient learns nothing about the owner's project.
+const runtimeMcpProblems = computed(() => managesSession.value ? props.session.runtimeMcpProblems || [] : [])
 const projectMcpProblems = computed(() => managesSession.value ? props.session.projectMcpProblems || [] : [])
 const problemCount = computed(() => [startupFailure.value, saveWarning.value, historyGap.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
-  + secretProblems.value + gitSignIn.refused.value.length + projectMcpProblems.value.length)
+  + secretProblems.value + gitSignIn.refused.value.length + projectMcpProblems.value.length + runtimeMcpProblems.value.length)
 const problemsMenu = ref(null)
 const secretNote = ref(null)
 // Viewers without manage rights get no Edit session, so this is where they see what the session holds.
@@ -848,7 +851,7 @@ function cancelCliMenu() {
 }
 // Conversation mode (#833, docs/conversation-mode.md). It lives here and not in a composer: a question
 // sheet takes the composer's place, and the mode has to go on under it.
-const voiceMode = computed(() => props.sharedToken ? 'off' : config.dictationMode)
+const voiceMode = computed(() => (!props.sharedToken && speechSources.value[0]) || 'off')
 const stream = ref(null)
 const streamed = ref([])
 const talksTo = () => isChat.value ? stream.value : composer.value
@@ -893,7 +896,7 @@ function startVoice(refused) {
   const here = () => props.session.id === id && !voiceGone.value
   const toDraft = words => addToDraft(drafts, id, words)
   voice.value ||= createConversation({
-    mode: voiceMode.value, allowed: here, toDraft,
+    sources: speechSources.value.slice(), onSwitch: giveUp, allowed: here, toDraft,
     send: words => here() && talksTo() ? talksTo().sendWords(words) : (toDraft(words), false),
     stopAgent: () => Promise.resolve().then(() => isChat.value ? stream.value.interrupt() : interruptWorkspaceAgent()).catch(() => { if (voice.value) voice.value.state.note = 'Could not stop the agent. Open the terminal to check the connection.' })
   })
@@ -903,7 +906,9 @@ function startVoice(refused) {
   voice.value.start(voiceSees())
 }
 function endVoice() { voice.value?.dispose(); voice.value = null; streamed.value = [] }
-watch([() => props.session.id, voiceMode], endVoice, { flush: 'sync' })
+watch(() => props.session.id, endVoice, { flush: 'sync' })
+// The mode itself moves on to the next source; a mode at rest starts anew with what is left.
+watch(voiceMode, () => { if (!talking.value) endVoice() })
 const onVoiceShown = () => voice.value?.shown()
 document.addEventListener('visibilitychange', onVoiceShown)
 onBeforeUnmount(() => { document.removeEventListener('visibilitychange', onVoiceShown); endVoice() })
@@ -1213,7 +1218,7 @@ function interruptWorkspaceAgent() {
           <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
             :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
         </div>
-        <ConversationPanel v-if="voice" :conversation="voice" :mode="voiceMode" :can-stop-agent="turnRunning || isChat" @attention="showAttention" @left="leaveVoice" />
+        <ConversationPanel v-if="voice" :conversation="voice" :sources="voice.sources" :can-stop-agent="turnRunning || isChat" @attention="showAttention" @left="leaveVoice" />
         <WorkspaceComposer v-if="composerShown"
           :dictation="voiceMode" :conversation="voiceOffer" @converse="startVoice" @converse-refused="startVoice"
           ref="composer" :session-id="session.id" :enabled="canCompose" :queueable="canTask && !canCompose" :working="turnRunning"
@@ -1305,6 +1310,7 @@ function interruptWorkspaceAgent() {
           <button type="button" class="menu-item" data-git-sign-in-button @click="gitSignIn.signIn(p)">Sign in to {{ p.displayName }} again</button>
           <small v-if="gitSignIn.error.value" class="problem-error" role="alert">{{ gitSignIn.error.value }}</small>
         </div>
+        <RuntimeMcpNote v-if="runtimeMcpProblems.length" :problems="runtimeMcpProblems" />
         <ProjectMcpNote v-if="projectMcpProblems.length" :problems="projectMcpProblems" :routine="session.mode === 'Scheduled'" />
         <div v-if="saveWarning" class="menu-info" data-save-warning>
           <strong>Conversation save</strong>

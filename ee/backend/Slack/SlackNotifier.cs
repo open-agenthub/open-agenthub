@@ -33,11 +33,14 @@ public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier
     private readonly string _frontendOrigin;
     private readonly ILogger<SlackNotifier> _log;
 
+    private readonly AgentHub.Api.Chat.ChatTitles _titles;
+
     public SlackNotifier(SlackOptions opts, IEnterpriseLicense license, SlackClient slack,
         SlackThreadStore threads, ISlackTargetResolver resolver, AgentHub.Api.Chat.WorkingIndicator indicator,
-        IConfiguration cfg, ILogger<SlackNotifier> log, ChatCompletions? completions = null, UserDirectory? users = null)
+        IConfiguration cfg, ILogger<SlackNotifier> log, AgentHub.Api.Chat.ChatTitles titles, ChatCompletions? completions = null, UserDirectory? users = null)
     {
         _completions = completions;
+        _titles = titles;
         _users = users;
         _opts = opts; _license = license; _slack = slack; _threads = threads; _resolver = resolver;
         _indicator = indicator;
@@ -130,7 +133,7 @@ public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier
             // conversation (their Slack DM, an override, or the fallback channel).
             if (thread is null)
             {
-                var header = $":robot_face: *Open AgentHub* · *{Escape(s.Title)}* (`{s.Mode}`)\n" +
+                var header = $":robot_face: *Open AgentHub* · *{Escape((await _titles.ForChatAsync(s.Owner, s.Title, ct)).Or(s.Id))}* (`{s.Mode}`)\n" +
                              $"Session `{s.Id}` — owner `{s.Owner}`\n" +
                              (string.IsNullOrEmpty(_frontendOrigin) ? "" : $"<{_frontendOrigin}/s/{s.Id}|Open the session ↗>\n") +
                              "_Your coding agent needs you. Reply in this thread to answer it._";

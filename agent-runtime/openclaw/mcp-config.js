@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { convertEach, refuse, saveReport, serversOf } = require('../common/mcp-entries');
 
 /**
  * Writes the session's MCP servers into OpenClaw's own config — `mcp.servers` in
@@ -35,47 +36,53 @@ const MANAGED_FLAG = 'agenthubManaged';
 
 function record(value, label) {
   if (value === null || Array.isArray(value) || typeof value !== 'object') {
-    throw new Error(label + ' must be an object');
+    refuse('shape', label + ' must be an object');
   }
   return value;
 }
 
 function stringValue(value, label) {
-  if (typeof value !== 'string' || value.length === 0) throw new Error(label + ' must be a non-empty string');
+  if (typeof value !== 'string') refuse('shape', label + ' must be a string');
+  if (value.length === 0) refuse('empty', label + ' must not be empty');
   return value;
 }
 
 function stringArray(value, label) {
-  if (!Array.isArray(value)) throw new Error(label + ' must be an array');
+  if (!Array.isArray(value)) refuse('shape', label + ' must be an array');
   const result = value.map(item => stringValue(item, label + ' item'));
-  if (new Set(result).size !== result.length) throw new Error(label + ' contains duplicate values');
+  if (new Set(result).size !== result.length) refuse('shape', label + ' contains duplicate values');
   return result;
 }
 
+// Unlike a list of tools, arguments repeat: "--header", "A", "--header", "B".
+function argumentList(value) {
+  if (!Array.isArray(value)) refuse('shape', 'args must be an array');
+  return value.map(item => { if (typeof item !== 'string') refuse('shape', 'args must be strings'); return item; });
+}
+
 function envName(value, label) {
-  if (typeof value !== 'string' || !ENV_NAME.test(value)) throw new Error(label + ' must be an environment variable name');
+  if (typeof value !== 'string' || !ENV_NAME.test(value)) refuse('variable', label + ' must be an environment variable name');
   return value;
 }
 
 function convertServer(name, input) {
-  if (!SERVER_NAME.test(name)) throw new Error('Invalid server name');
+  if (!SERVER_NAME.test(name)) refuse('name', 'Invalid server name');
   const server = record(input, 'MCP server');
-  for (const key of Object.keys(server)) {
-    if (!SERVER_FIELDS.has(key)) throw new Error('Unsupported MCP server field');
-  }
+  const unknown = Object.keys(server).filter(key => !SERVER_FIELDS.has(key));
+  if (unknown.length) refuse('fields', 'Unsupported MCP server field');
 
   const hasCommand = server.command !== undefined;
   const hasUrl = server.url !== undefined;
-  if (hasCommand && hasUrl) throw new Error('MCP server is ambiguous: both command and URL are set');
+  if (hasCommand && hasUrl) refuse('both', 'MCP server is ambiguous: both command and URL are set');
   let type = server.type;
   if (type === undefined) type = hasCommand ? 'stdio' : hasUrl ? 'http' : undefined;
   if (type === 'streamable-http') type = 'http';
-  if (type !== 'stdio' && type !== 'http') throw new Error('Unsupported transport');
+  if (type !== 'stdio' && type !== 'http') refuse('transport', 'Unsupported transport');
 
   // Enabled unless the caller disabled it. Stated rather than left out: the default is not ours to
   // rely on, and `openclaw mcp add --disabled` shows the field is what decides.
   const out = { enabled: server.enabled === undefined ? true : server.enabled };
-  if (typeof out.enabled !== 'boolean') throw new Error('enabled must be a boolean');
+  if (typeof out.enabled !== 'boolean') refuse('shape', 'enabled must be a boolean');
   // OpenClaw filters tools with toolFilter.include / .exclude, not with the flat lists the
   // AgentHub document uses.
   const filter = {};
@@ -86,12 +93,12 @@ function convertServer(name, input) {
   if (type === 'stdio') {
     if (hasUrl || server.headers !== undefined || server.envHeaders !== undefined ||
         server.bearerTokenEnvVar !== undefined) {
-      throw new Error('stdio transport contains HTTP-only fields');
+      refuse('shape', 'stdio transport contains HTTP-only fields');
     }
     // No explicit transport: a command is what makes an entry stdio, confirmed by a server
     // configured with command/args alone being listed and spawned.
     out.command = stringValue(server.command, 'command');
-    if (server.args !== undefined) out.args = stringArray(server.args, 'args');
+    if (server.args !== undefined) out.args = argumentList(server.args);
     if (server.env !== undefined) {
       const values = record(server.env, 'env');
       const env = {};
@@ -105,13 +112,13 @@ function convertServer(name, input) {
   }
 
   if (hasCommand || server.args !== undefined || server.env !== undefined) {
-    throw new Error('HTTP transport contains stdio-only fields');
+    refuse('shape', 'HTTP transport contains stdio-only fields');
   }
   const urlText = stringValue(server.url, 'url');
   let url;
-  try { url = new URL(urlText); } catch { throw new Error('URL must be valid HTTP or HTTPS'); }
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('URL must be valid HTTP or HTTPS');
-  if (url.username || url.password) throw new Error('URL credentials are unsafe');
+  try { url = new URL(urlText); } catch { refuse('url', 'URL must be valid HTTP or HTTPS'); }
+  if (!['http:', 'https:'].includes(url.protocol)) refuse('url', 'URL must be valid HTTP or HTTPS');
+  if (url.username || url.password) refuse('url', 'URL credentials are unsafe');
   out.url = urlText;
   out.transport = 'streamable-http';
 
@@ -122,10 +129,10 @@ function convertServer(name, input) {
 
   if (server.envHeaders !== undefined) {
     for (const [header, variable] of Object.entries(record(server.envHeaders, 'envHeaders'))) {
-      if (!HEADER_NAME.test(header)) throw new Error('Invalid HTTP header name');
+      if (!HEADER_NAME.test(header)) refuse('header', 'Invalid HTTP header name');
       const canonicalHeader = header.toLowerCase();
-      if (seenHeaders.has(canonicalHeader)) throw new Error('Ambiguous duplicate header source');
-      if (canonicalHeader === 'authorization' && bearer) throw new Error('Ambiguous duplicate bearer token source');
+      if (seenHeaders.has(canonicalHeader)) refuse('header', 'Ambiguous duplicate header source');
+      if (canonicalHeader === 'authorization' && bearer) refuse('header', 'Ambiguous duplicate bearer token source');
       seenHeaders.add(canonicalHeader);
       if (canonicalHeader === 'authorization') {
         bearer = envName(variable, 'envHeaders value');
@@ -136,17 +143,17 @@ function convertServer(name, input) {
   }
   if (server.headers !== undefined) {
     for (const [header, value] of Object.entries(record(server.headers, 'headers'))) {
-      if (!HEADER_NAME.test(header)) throw new Error('Invalid HTTP header name');
+      if (!HEADER_NAME.test(header)) refuse('header', 'Invalid HTTP header name');
       stringValue(value, 'header value');
       const canonicalHeader = header.toLowerCase();
-      if (seenHeaders.has(canonicalHeader)) throw new Error('Ambiguous duplicate header source');
+      if (seenHeaders.has(canonicalHeader)) refuse('header', 'Ambiguous duplicate header source');
       seenHeaders.add(canonicalHeader);
       const authorization = canonicalHeader === 'authorization';
       const environmentMatch = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
       const bearerMatch = /^Bearer \$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
       if (authorization) {
-        if (!bearerMatch) throw new Error('Literal Authorization secrets are not allowed');
-        if (bearer) throw new Error('Ambiguous duplicate bearer token source');
+        if (!bearerMatch) refuse('token', 'Literal Authorization secrets are not allowed');
+        if (bearer) refuse('header', 'Ambiguous duplicate bearer token source');
         bearer = bearerMatch[1];
         headers[header] = 'Bearer ${' + bearer + '}';
       } else if (environmentMatch) {
@@ -164,26 +171,14 @@ function convertServer(name, input) {
 }
 
 /** Converts an AgentHub MCP document to OpenClaw server entries, dropping runtime-owned names. */
-function convertMcp(agentHubJson, reservedServers = [], env = process.env, nodeBin = process.execPath) {
-  let parsed = agentHubJson;
-  if (typeof agentHubJson === 'string') {
-    try { parsed = JSON.parse(agentHubJson); } catch { throw new Error('MCP configuration must be valid JSON'); }
-  }
-  const root = record(parsed, 'MCP configuration');
-  if (Object.keys(root).some(key => key !== 'mcpServers')) {
-    throw new Error('Unsupported top-level security configuration');
-  }
-  const servers = record(root.mcpServers, 'mcpServers');
+/** The user's servers as OpenClaw entries. `report` collects what was left out (common/mcp-entries.js). */
+function convertMcp(agentHubJson, reservedServers = [], env = process.env, nodeBin = process.execPath, report = []) {
   const reserved = new Set(reservedServers);
+  const servers = Object.fromEntries(Object.entries(serversOf(agentHubJson)).filter(([name]) => !reserved.has(name)));
   const runtime = env.RUNTIME || '/opt/session-agent';
-  const out = {};
-  for (const name of Object.keys(servers).sort()) {
-    if (reserved.has(name)) continue;
-    out[name] = isSkillProxy(name, servers[name], runtime)
-      ? localServer(servers[name].args[0], ['TMPDIR', 'HOME'], env, nodeBin)
-      : convertServer(name, servers[name]);
-  }
-  return out;
+  return convertEach(servers, (name, entry) => isSkillProxy(name, entry, runtime)
+    ? localServer(entry.args[0], ['TMPDIR', 'HOME'], env, nodeBin)
+    : convertServer(name, entry), report);
 }
 
 // The same builtins the Claude, Codex and OpenCode images register. Each entry still checks its
@@ -341,14 +336,16 @@ function readJson(file) {
 /**
  * Rewrites `mcp.servers` from the session's effective MCP document plus the enabled builtins.
  *
- * A malformed user document is fatal, matching the Codex and Cursor converters: a session that
- * silently drops the servers it was configured with looks like the tools are broken.
+ * A server that cannot be used is left out and reported, like in the other runtimes. A document that
+ * is no MCP configuration at all is still fatal.
  */
 function writeConfig(configPath, userMcpPath, reservedServers = [], env = process.env,
   envFile = env.AGENTHUB_OPENCLAW_MCP_ENV_FILE) {
+  const report = [];
   const converted = userMcpPath && fs.existsSync(userMcpPath)
-    ? convertMcp(fs.readFileSync(userMcpPath, 'utf8'), reservedServers, env)
+    ? convertMcp(fs.readFileSync(userMcpPath, 'utf8'), reservedServers, env, process.execPath, report)
     : {};
+  saveReport(report, 'openclaw-mcp', env);
   const { servers: userServers, values } = externalizeValues(converted);
   if (envFile) writeEnvFile(envFile, values);
   else if (Object.keys(values).length) throw new Error('MCP values need an env file outside the state directory');

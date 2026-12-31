@@ -101,6 +101,9 @@ public interface ISessionService
     /// pod alone. Null when it has none, or one that is delivered another way.</summary>
     Task<BrowserSecret?> BrowserSecretAsync(Persistence.SessionRecord session, string name, CancellationToken ct = default)
         => Task.FromResult<BrowserSecret?>(null);
+    /// <summary>The same with everything the owner stored, whichever session holds it: for texts about several
+    /// sessions, or about deleted ones. Kept for a short time.</summary>
+    Task<Func<string, string>> OwnerMaskAsync(string owner, CancellationToken ct = default) => Task.FromResult<Func<string, string>>(text => text);
     /// <summary>The same for several texts of one session, which share one look at its copies.</summary>
     async Task<IReadOnlyList<string>> MaskSessionTextsAsync(string sessionId, IReadOnlyList<string> texts, CancellationToken ct = default)
     {

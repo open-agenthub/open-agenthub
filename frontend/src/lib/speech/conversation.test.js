@@ -49,7 +49,7 @@ beforeEach(() => {
   conversation.update({ loaded: true })
 })
 afterEach(() => { conversation.dispose(); vi.restoreAllMocks(); vi.useRealTimers() })
-const make = (channel = null) => createConversation({ mode: 'hub', allowed: () => allowed, send, toDraft, input, output, channel })
+const make = (channel = null) => createConversation({ sources: ['hub'], allowed: () => allowed, send, toDraft, inputs: [input], output, channel })
 const phase = () => conversation.state.phase
 const answered = (text, more = {}) => conversation.update({ turn: 'idle', asked: 1, last: 2, answer: { index: 2, text }, ...more })
 
@@ -365,7 +365,7 @@ it('begins with the question that waits already, and never reads an answer from 
 it('stops the agent, not the mode, on request', async () => {
   const stopAgent = vi.fn()
   conversation.dispose()
-  conversation = createConversation({ mode: 'hub', send, toDraft, stopAgent, input, output, channel: null })
+  conversation = createConversation({ sources: ['hub'], send, toDraft, stopAgent, inputs: [input], output, channel: null })
   await toWorking()
   conversation.endTurn()
   expect(stopAgent).toHaveBeenCalledOnce()
@@ -373,7 +373,7 @@ it('stops the agent, not the mode, on request', async () => {
 })
 
 it('announces the countdown while it is on the screen, and that it stopped', async () => {
-  const panel = mount(ConversationPanel, { props: { conversation, mode: 'hub' }, attachTo: document.body })
+  const panel = mount(ConversationPanel, { props: { conversation, sources: ['hub'] }, attachTo: document.body })
   const status = () => panel.get('[data-conversation-status]').text()
   conversation.start()
   await tick(0)
@@ -514,6 +514,73 @@ it.each(table)('%s, then %s: no open microphone, nothing sent, nothing lost', as
   await tick(60000)
   expect(conversation.state).toMatchObject({ phase: 'confirm', text: WORDS, left: null })
   expect(send).toHaveBeenCalledTimes(before)
+})
+
+it('goes on with the next source when the first does not work, and never back', async () => {
+  const other = { ...input, prepare: vi.fn(), close: vi.fn(), listen: vi.fn(() => new Promise(() => {})) }
+  const onSwitch = vi.fn()
+  conversation.dispose()
+  conversation = createConversation({ sources: ['browser', 'hub'], onSwitch, send, toDraft, inputs: [input, other], output, channel: null })
+  conversation.start()
+  // The notice for both places is another one than for the hub alone, which was accepted above.
+  expect(phase()).toBe('notice')
+  conversation.accept()
+  expect(other.prepare).toHaveBeenCalled()
+  input.fail(new SpeechError('network', { service: true }))
+  await tick(0)
+  expect(onSwitch).toHaveBeenCalledExactlyOnceWith('browser')
+  expect(other.listen).toHaveBeenCalledOnce()
+  expect(conversation.state.note).toMatch(/now goes through this hub/)
+  conversation.listen()
+  expect(other.listen).toHaveBeenCalledTimes(2)
+  conversation.stop()
+  conversation.start()
+  expect(phase()).toBe('opening')
+})
+
+it('stays with the only source when it fails', async () => {
+  conversation.start()
+  input.fail(new SpeechError('Transcription failed.', { service: true }))
+  await tick(0)
+  expect(conversation.state).toMatchObject({ phase: 'paused', note: 'Transcription failed.' })
+})
+
+it.each([['silent', { silent: true }], ['final', { final: true }]])('does not take a person who is %s for a broken service', async (_, kind) => {
+  const other = { ...input, prepare() {}, close() {}, listen: vi.fn() }
+  sessionStorage.setItem('agenthub.conversationNotice.browser+hub', 'accepted')
+  conversation.dispose()
+  conversation = createConversation({ sources: ['browser', 'hub'], send, toDraft, inputs: [input, other], output, channel: null })
+  conversation.start()
+  input.fail(new SpeechError('', kind))
+  await tick(0)
+  expect(other.listen).not.toHaveBeenCalled()
+})
+
+it('keeps words from before the service broke for a tap, and says where the next ones go', async () => {
+  const other = { ...input, prepare() {}, close() {}, listen: vi.fn(() => new Promise(() => {})) }
+  sessionStorage.setItem('agenthub.conversationNotice.browser+hub', 'accepted')
+  conversation.dispose()
+  conversation = createConversation({ sources: ['browser', 'hub'], send, toDraft, inputs: [input, other], output, channel: null })
+  conversation.start()
+  input.fail(new SpeechError('Cut off.', { heard: 'Delete the', service: true }))
+  await tick(60000)
+  expect(conversation.state).toMatchObject({ phase: 'confirm', text: 'Delete the', left: null })
+  expect(conversation.state.note).toMatch(/^Cut off\. .*through this hub/)
+  expect(send).not.toHaveBeenCalled()
+  expect(other.listen).not.toHaveBeenCalled()
+})
+
+it('does not switch the microphone on again in a hidden page', async () => {
+  const other = { ...input, prepare() {}, close() {}, listen: vi.fn(() => new Promise(() => {})) }
+  sessionStorage.setItem('agenthub.conversationNotice.browser+hub', 'accepted')
+  conversation.dispose()
+  conversation = createConversation({ sources: ['browser', 'hub'], send, toDraft, inputs: [input, other], output, channel: null })
+  conversation.start()
+  visibility = 'hidden'
+  input.fail(new SpeechError('network', { service: true }))
+  await tick(60000)
+  expect(other.listen).not.toHaveBeenCalled()
+  expect(phase()).toBe('paused')
 })
 
 it('reads the answer once, whatever Claude Code adds around it', async () => {
