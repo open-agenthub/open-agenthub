@@ -11,7 +11,7 @@ it('finds the pause after speech, in a quiet room and beside a fan', () => {
   for (const noise of [0.001, 0.02]) {
     const detect = pauseDetector()
     run(detect, noise, 1000)
-    expect(run(detect, 0.15, 800)).toEqual({ spoke: true, ended: false })
+    expect(run(detect, 0.15, 800)).toMatchObject({ spoke: true, ended: false })
     // Between words.
     expect(run(detect, noise, 700).ended).toBe(false)
     run(detect, 0.15, 500)
@@ -21,7 +21,7 @@ it('finds the pause after speech, in a quiet room and beside a fan', () => {
 it('takes a click for no speech, and a steady noise for none in the end', () => {
   const detect = pauseDetector()
   detect(0.4)
-  expect(run(detect, 0.001, 3000)).toEqual({ spoke: false, ended: false })
+  expect(run(detect, 0.001, 3000)).toMatchObject({ spoke: false, ended: false })
 })
 
 let recognition

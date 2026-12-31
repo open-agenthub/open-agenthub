@@ -53,10 +53,23 @@ async function run(mode, seed) {
   browser()
   const sent = [], delivered = new Set(), drafts = [], log = []
   let speaking = null, last = -1, tapped = false, taken
-  const output = { prepare() {}, stop() { speaking?.('stopped'); speaking = null }, speak: () => new Promise(resolve => { speaking = resolve }) }
+  const output = { prepare() {}, stop() { speaking?.('stopped'); speaking = null }, speak: () => {
+    // Kept for check(): thrown here, it would end up in the mode's own code.
+    if (world.dropped && !tapped) world.cut = true
+    return new Promise(resolve => { speaking = resolve })
+  } }
   const input = mode === 'browser' ? browserInput() : serverInput(), listen = input.listen
   // Every round starts clean; anything that interrupts it taints its words.
-  input.listen = function (options) { world.tainted = world.heard = false; return listen.call(this, options) }
+  input.listen = function (options) {
+    world.tainted = world.heard = world.dropped = false
+    // A round that ends for something to be read, although the person had begun.
+    // The recording knows a voice by its rise from the quiet of the same round, after two samples.
+    const speaks = () => mode === 'browser' ? world.heard : world.voice > world.quiet + 200 && Date.now() - world.voice > 150
+    world.voice = 0; world.quiet = Infinity
+    let over = false
+    options.signal.addEventListener('abort', () => { world.dropped = !over && speaks(); queueMicrotask(() => { world.dropped = false }) })
+    return listen.call(this, options).finally(() => { over = true })
+  }
   const conversation = createConversation({ mode, allowed: () => world.allowed, input, output,
     send: async text => { sent.push({ text, byHand: tapped, tainted: world.tainted }); await Promise.resolve(); if (next() < 0.1) return false; delivered.add(text); last += 1; world.asked = last; return true },
     toDraft: text => drafts.push(text), channel: { claim() {}, onTaken(handler) { taken = handler }, close() {} } })
@@ -84,7 +97,7 @@ async function run(mode, seed) {
     'engine ends': engine(target => { world.live.delete(target); target.onend() }),
     'engine fails': engine(target => { world.live.delete(target); if (world.heard) world.tainted = true; target.onerror({ error: pick(['network', 'no-speech', 'audio-capture', 'aborted']) }); target.onend() }),
     'something late arrives': () => { if (world.pending.length) world.pending.splice(Math.floor(next() * world.pending.length), 1)[0]() },
-    speaks: () => { world.level = 0.2 }, 'is quiet': () => { world.level = 0.001 },
+    speaks: () => { if (world.level < 0.1) world.voice = Date.now(); world.level = 0.2 }, 'is quiet': () => { world.level = 0.001; world.voice = 0; world.quiet = Date.now() },
     unplugged: () => { for (const track of world.live) if (track.unplug) { world.tainted = true; track.unplug() } },
     'voice ends': () => { const end = speaking; speaking = null; end?.(pick(['done', 'done', 'failed', 'no-voice'])) },
     'moment passes': () => vi.advanceTimersByTimeAsync(300), 'seconds pass': () => vi.advanceTimersByTimeAsync(2500), 'long time passes': () => vi.advanceTimersByTimeAsync(50000)
@@ -101,6 +114,7 @@ async function run(mode, seed) {
     const facts = { on: state.on, allowed: world.allowed, visible: world.visible, covered: world.covered, attention: world.attention, paused: world.latched || state.phase === 'paused' }
     const where = `seed ${seed} ${mode}: ${log.slice(-(process.env.SEED ? STEPS : 14)).join(' > ')} [${state.phase}]`
     if (world.live.size && !mayListen(facts)) throw new Error(`open microphone (${[...world.live].map(item => item.start ? "recognition" : "track")}): ${where}`)
+    if (world.cut) throw new Error(`cut the person off: ${where}`)
     if (world.live.size && speaking) throw new Error(`listens to itself: ${where}`)
     for (const { text, byHand, tainted } of sent) if (!byHand && tainted) throw new Error(`"${text}" went by itself: ${where}`)
     for (const text of drafts) if (delivered.has(text)) throw new Error(`"${text}" was sent and is in the field again: ${where}`)

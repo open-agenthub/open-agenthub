@@ -16,10 +16,11 @@ beforeEach(() => {
   allowed = true
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
   input = { open: false, rounds: 0, unavailable: () => '', prepare: vi.fn(), close: vi.fn(), finish: vi.fn(),
-    listen({ signal, onListening, onPartial, onEnd, language }) {
+    listen({ signal, onListening, onPartial, onVoice, onEnd, language }) {
       // The rule everything else rests on: no open microphone while a voice speaks.
       expect(output.speaking).toBe(false)
       Object.assign(input, { open: true, language, heard: '', rounds: input.rounds + 1, ready: onListening, ended() { input.recorded = true; onEnd() }, recorded: false })
+      input.voice = onVoice
       input.partial = value => { input.heard = value; onPartial(value) }
       if (!input.asks) onListening()
       return new Promise((resolve, reject) => {
@@ -541,4 +542,174 @@ it('reads the answer once, whatever Claude Code adds around it', async () => {
   expect(send).toHaveBeenCalledTimes(2)
   expect(output.spoken.map(part => part.text).join(' ')).not.toMatch(/Background task|System message|Report|background\. .*background\./)
   expect(output.spoken.at(-1).text).toBe('All tests pass.')
+})
+
+// An answer nobody asked for in this moment: a background task ended, and the agent went on by itself.
+async function later() {
+  const { finalAnswer, lastAsked } = await import('./final-answer.js')
+  const log = []
+  const show = (turn, ...lines) => {
+    for (const [role, text] of lines) log.push({ role, text, index: log.length })
+    conversation.update({ turn, asked: lastAsked(log), last: log.length - 1, answer: finalAnswer(log) })
+  }
+  show('idle', ['user', 'Old question'], ['assistant', 'Old answer.'])
+  conversation.start()
+  await say('Run the tests')
+  await tick(COUNTDOWN_S * 1000)
+  show('working', ['user', 'Run the tests'], ...Array.from({ length: 50 }, (_, i) => [['tool', 'Bash ' + i], ['note', 'Background task ' + i], ['fleet', 'Report ' + i]]).flat())
+  show('idle', ['assistant', 'Tests started.'])
+  await tick(2000)
+  expect(said()).toEqual(['Tests started.'])
+  output.end('done')
+  await tick(300)
+  expect(phase()).toBe('listening')
+  return { show, done: () => show('idle', ['note', 'Task finished'], ['assistant', 'All tests passed.']) }
+}
+const said = () => output.spoken.map(part => part.text)
+
+it('reads an answer that comes by itself, once, and listens again', async () => {
+  const { show, done } = await later()
+  show('working', ['note', 'Task finished'])
+  await tick(3000)
+  expect(phase()).toBe('listening')
+  done()
+  await tick(1000)
+  expect(said()).toEqual(['Tests started.'])
+  await tick(1000)
+  expect(phase()).toBe('speaking')
+  expect(input.open).toBe(false)
+  output.end('done')
+  await tick(300)
+  expect(phase()).toBe('listening')
+  await tick(5000)
+  show('idle', ['note', 'System message'])
+  await tick(5000)
+  expect(said()).toEqual(['Tests started.', 'All tests passed.'])
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it('does not read what is not finished, and of several only the newest', async () => {
+  const { show, done } = await later()
+  done()
+  await tick(1000)
+  show('working', ['note', 'Task two'], ['assistant', 'Let me look.'], ['tool', 'cat'])
+  await tick(5000)
+  expect(said()).toEqual(['Tests started.'])
+  show('idle', ['assistant', 'The build is green.'])
+  await tick(2000)
+  expect(said()).toEqual(['Tests started.', 'The build is green.'])
+})
+
+it.each([
+  ['a sound before there are words', () => input.voice(true)],
+  ['words that are recognised', () => input.partial('And what')]
+])('never cuts the person off: %s', async (_, speak) => {
+  const { show, done } = await later()
+  speak()
+  done()
+  await tick(5000)
+  expect(phase()).toBe('listening')
+  await say('And what about the build?')
+  expect(phase()).toBe('confirm')
+  await tick(3000)
+  expect(said()).toEqual(['Tests started.'])
+  // Sent: the late answer stays in the chat, and the new one is read.
+  await tick(COUNTDOWN_S * 1000)
+  show('idle', ['user', 'And what about the build?'], ['assistant', 'It is green.'])
+  await tick(2000)
+  expect(said()).toEqual(['Tests started.', 'It is green.'])
+})
+
+it('reads it after words that were discarded, or a sound that was no speech', async () => {
+  const { done } = await later()
+  input.voice(true)
+  done()
+  await tick(5000)
+  input.voice(false)
+  await tick(500)
+  expect(said().at(-1)).toBe('All tests passed.')
+  output.end('done')
+  await tick(300)
+  const second = await (async () => { conversation.dispose(); output.spoken = []; conversation = make(); return later() })()
+  await say('Never mind')
+  second.done()
+  await tick(2000)
+  expect(phase()).toBe('confirm')
+  conversation.listen()
+  await tick(500)
+  expect(said().at(-1)).toBe('All tests passed.')
+})
+
+it('reads it while the microphone rests after silence, and leaves it closed', async () => {
+  const { done } = await later()
+  for (let i = 0; i < 2; i++) { input.fail(new SpeechError('Nothing was heard.', { silent: true })); await tick(0) }
+  expect(phase()).toBe('paused')
+  done()
+  await tick(2000)
+  expect(said().at(-1)).toBe('All tests passed.')
+  output.end('done')
+  await tick(5000)
+  expect([phase(), input.open]).toEqual(['paused', false])
+  expect(conversation.state.note).toMatch(/Nothing was heard/)
+})
+
+it('can be interrupted there as anywhere', async () => {
+  const { done } = await later()
+  for (let i = 0; i < 2; i++) { input.fail(new SpeechError('Nothing was heard.', { silent: true })); await tick(0) }
+  done()
+  await tick(2000)
+  conversation.listen()
+  await tick(0)
+  expect([phase(), input.open]).toEqual(['listening', true])
+})
+
+it('stays silent in a hidden page and reads it after Continue', async () => {
+  const { done } = await later()
+  visibility = 'hidden'
+  conversation.shown()
+  done()
+  await tick(60000)
+  visibility = 'visible'
+  conversation.shown()
+  await tick(5000)
+  expect(said()).toEqual(['Tests started.'])
+  conversation.resume()
+  await tick(0)
+  expect(said()).toEqual(['Tests started.', 'All tests passed.'])
+  expect(input.open).toBe(false)
+})
+
+it('reads nothing from before: loaded late, read again, cleared, or another conversation', async () => {
+  const old = (last, more = {}) => conversation.update({ turn: 'idle', asked: 0, last, answer: { index: last, text: 'Old answer.' }, ...more })
+  conversation.start()
+  await tick(1000)
+  old(7, { log: 'a' })
+  await tick(5000)
+  conversation.update({ last: -1, answer: null, log: null })
+  await tick(1000)
+  old(7, { log: 'a' })
+  await tick(5000)
+  old(3)
+  await tick(5000)
+  old(9, { log: 'b' })
+  await tick(5000)
+  expect(said()).toEqual([])
+  expect(phase()).toBe('listening')
+  // What comes without a connection is still new.
+  conversation.update({ last: -1, answer: null, log: null })
+  await tick(1000)
+  conversation.update({ turn: 'idle', last: 11, answer: { index: 11, text: 'New answer.' }, log: 'b' })
+  await tick(2000)
+  expect(said()).toEqual(['New answer.'])
+})
+
+it('reads nothing later when answers are not read aloud, also after that is switched on', async () => {
+  const { done } = await later()
+  conversation.setAloud(false)
+  done()
+  await tick(5000)
+  expect(phase()).toBe('listening')
+  conversation.setAloud(true)
+  await tick(5000)
+  expect(said()).toEqual(['Tests started.'])
 })

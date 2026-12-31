@@ -239,6 +239,32 @@ const cases = {
     await page.getByText('NICHT VORLESEN: Background task finished').waitFor()
     await page.context().close(); hub.close()
   },
+  async 'an answer that comes by itself is read too, also after the page was away'() {
+    const hub = await startHub({ dist }), page = await open(hub, { size: 'phone' })
+    const goesOn = text => { hub.entries.push({ role: 'note', text: 'NICHT VORLESEN: Task finished', notice: { kind: 'task', state: 'finished' } }); hub.reply(text) }
+    const said = () => page.evaluate(() => JSON.stringify(window.said))
+    const heard = async text => { for (let i = 0; i < 80 && !(await said()).includes(text); i++) await page.waitForTimeout(250); assert.ok((await said()).includes(text), text + ': ' + await said()) }
+    hub.answer = 'Die Tests laufen.'
+    // Long enough for the next answer to be complete. Once the page listens, the recording speaks again.
+    await page.evaluate(() => { window.speechMs = 4000 })
+    await begin(page); await phase(page, 'speaking', 40000)
+    goesOn('Alle Tests sind grün.')
+    await heard('Alle Tests sind grün.')
+    assert.equal(await page.evaluate(() => window.mics.size), 0)
+    const hide = hidden => page.evaluate(value => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value ? 'hidden' : 'visible' }); document.dispatchEvent(new Event('visibilitychange')) }, hidden)
+    await hide(true); await phase(page, 'paused')
+    goesOn('Der Build ist fertig.')
+    await page.waitForTimeout(4000)
+    assert.ok(!(await said()).includes('Der Build ist fertig.'))
+    await hide(false); await page.waitForTimeout(1500)
+    assert.ok(!(await said()).includes('Der Build ist fertig.'))
+    await press(page, '[data-conversation-main]')
+    await heard('Der Build ist fertig.')
+    // The second one was cut short by the page going away, so Continue starts its sentence again.
+    for (const [text, times] of [['Die Tests laufen.', 1], ['Alle Tests sind grün.', 2], ['Der Build ist fertig.', 1]]) assert.equal((await said()).split(text).length - 1, times, text)
+    assert.ok(!(await said()).includes('NICHT VORLESEN'))
+    await page.context().close(); hub.close()
+  },
   async 'a page in the background neither listens nor speaks'() {
     const hub = await startHub({ dist }), page = await open(hub, { size: 'phone' })
     await begin(page); await phase(page, 'listening')

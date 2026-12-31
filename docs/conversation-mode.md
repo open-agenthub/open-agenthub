@@ -53,6 +53,18 @@ read and never count as the person's. The text before one of them ended a turn, 
 that waits at the end does not hide the answer. What was read once is not read again when the agent goes on
 by itself.
 
+An answer nobody waits for is read too: a background task ends, and the agent writes "All tests passed" by
+itself, which is what somebody on the move wants to hear. It waits for the person, never the other way round.
+
+- Finished, newer than what was read last, and only the newest of several. Nothing from before the mode
+  started, nothing after a reload or in another conversation.
+- Not while somebody makes a sound, nor while recognised words are not sent. If they are sent, the answer
+  stays in the chat and the next one is read.
+- After two silent rounds the microphone is off, and the answer is still read; it stays off afterwards. In a
+  hidden or covered page it waits for "Continue".
+- *Rejected: read whatever is new in the conversation.* A conversation loads late, loads again and can be
+  cleared, and each time old answers would have been read aloud.
+
 A long answer is read for about 45 seconds; "Read on" reads the next part.
 
 ## Output only by voices on the device
