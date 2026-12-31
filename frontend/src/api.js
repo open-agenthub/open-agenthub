@@ -47,12 +47,12 @@ async function responseError(res) {
   return err
 }
 
-async function req(method, path, body, signal) {
-  const res = await send(`/api${path}`, {
-    method,
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-    body: body ? JSON.stringify(body) : undefined, signal
-  })
+// `sending` is asked right before the request leaves: false drops it. The login may have to be renewed
+// first, which takes as long as the identity provider does.
+async function req(method, path, body, signal, sending) {
+  const headers = { 'Content-Type': 'application/json', ...(await authHeaders()) }
+  if (sending && !sending()) throw new DOMException('Cancelled before it was sent.', 'AbortError')
+  const res = await send(`/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal })
   if (res.status === 401) handle401()
   if (!res.ok) throw await responseError(res)
   return res.status === 204 ? null : res.json()
@@ -170,7 +170,7 @@ export const api = {
   getFilePresentation: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/files/presentation`),
   setFilePresentation: (id, fileId) => req('PUT', `/sessions/${encodeURIComponent(id)}/files/presentation`, { fileId }),
   previewSchedule: (schedule, timeZone) => req('GET', '/sessions/schedule/preview?' + new URLSearchParams({ schedule, timeZone })),
-  createSession: (data) => req('POST', '/sessions', data),
+  createSession: (data, sending) => req('POST', '/sessions', data, undefined, sending),
   updateSession: (id, data) => req('PATCH', `/sessions/${id}`, data),
   duplicateSession: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/duplicate`, data),
   listSessionOrder: signal => req('GET', '/session-organization/order', undefined, signal),

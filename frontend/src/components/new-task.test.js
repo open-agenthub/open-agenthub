@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { resetToasts, toasts } from '../lib/toasts.js'
 import NewSessionDialog from './NewSessionDialog.vue'
 const mocks = vi.hoisted(() => ({ api: {}, config: { browserEnabled: true, scheduledBrowserEnabled: true } }))
 vi.mock('../api.js', () => ({ api: mocks.api, config: mocks.config }))
@@ -15,6 +16,7 @@ async function page(props = {}) {
 const sent = () => mocks.api.createSession.mock.calls.at(-1)[0]
 const submit = async wrapper => { await wrapper.get('[data-submit]').trigger('click'); await flushPromises() }
 beforeEach(() => {
+  resetToasts()
   mocks.config.browserEnabled = mocks.config.scheduledBrowserEnabled = true
   Object.assign(mocks.api, { sessionDefaults: vi.fn().mockResolvedValue({ autoApprove: false }), getCredentialStatus: vi.fn().mockResolvedValue({ claudeSubscription: true, anthropicApiKey: true }),
     listProviderAccounts: vi.fn().mockResolvedValue({}), getAllowedAgents: vi.fn().mockResolvedValue({ agents: ['Claude'] }), mcpServers: vi.fn().mockResolvedValue([]), listSecrets: vi.fn().mockResolvedValue([]),
@@ -362,3 +364,106 @@ describe('New task page (#783)', () => {
     wrapper.unmount()
   })
 })
+
+describe('Cancel while a task starts (#946)', () => {
+  const later = () => { let settle; const promise = new Promise((resolve, reject) => { settle = { resolve, reject } }); return Object.assign(settle, { promise }) }
+  const cancel = async wrapper => { await wrapper.get('[data-new-cancel]').trigger('click'); await flushPromises() }
+  // As the real one: asks right before the request leaves.
+  const hub = answer => { const left = vi.fn(); mocks.api.createSession = vi.fn(async (request, sending) => { if (!sending()) throw new DOMException('Cancelled', 'AbortError'); left(request); return answer.promise }); return left }
+
+  it('starts nothing when it comes while the project is being created, and says that the project stays', async () => {
+    const project = later()
+    mocks.api.createProject = vi.fn(() => project.promise)
+    const left = hub(later())
+    const wrapper = await page()
+    await wrapper.get('select[aria-label="Project"]').setValue('__new__')
+    await wrapper.get('#new-project-name').setValue('Website')
+    await submit(wrapper)
+    await cancel(wrapper)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    project.resolve({ id: 'p1', name: 'Website' })
+    await flushPromises()
+    expect(mocks.api.createSession).not.toHaveBeenCalled()
+    expect(left).not.toHaveBeenCalled()
+    expect(wrapper.emitted('created')).toBeUndefined()
+    expect(toasts.map(toast => toast.text)).toEqual(['Nothing was started. The project “Website” had already been created and stays.'])
+    wrapper.unmount()
+  })
+
+  it('says nothing about a project that failed after Cancel', async () => {
+    const project = later()
+    mocks.api.createProject = vi.fn(() => project.promise)
+    const wrapper = await page()
+    await wrapper.get('select[aria-label="Project"]').setValue('__new__')
+    await wrapper.get('#new-project-name').setValue('Website')
+    await submit(wrapper)
+    await cancel(wrapper)
+    project.reject(new Error('no'))
+    await flushPromises()
+    expect(toasts).toHaveLength(0)
+    expect(wrapper.find('[data-new-error]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('stays and offers to open the session when the request had left', async () => {
+    const answer = later()
+    hub(answer)
+    const wrapper = await page()
+    await wrapper.get('[data-new-task]').setValue('Compare prices')
+    await submit(wrapper)
+    wrapper.get('[data-new-cancel]').element.focus()
+    await cancel(wrapper)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.get('[data-start-note]').text()).toMatch(/^Too late to cancel: the session is already starting/)
+    // A second press changes nothing, and the focus has not been lost.
+    await cancel(wrapper)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(document.activeElement).toBe(wrapper.get('[data-new-cancel]').element)
+    answer.resolve({ id: 'n1', title: 'Compare prices' })
+    await flushPromises()
+    expect(wrapper.emitted('created')).toBeUndefined()
+    expect(wrapper.emitted('started')).toHaveLength(1)
+    expect(wrapper.get('[data-start-note]').text()).toBe('“Compare prices” has started and the agent can already be working. Open it to stop or delete it.')
+    expect(wrapper.find('[data-submit]').exists()).toBe(false)
+    expect(wrapper.get('[data-new-fields]').element.inert).toBe(true)
+    await wrapper.get('[data-open-started]').trigger('click')
+    expect(wrapper.emitted('created')[0][0]).toMatchObject({ id: 'n1' })
+    expect(wrapper.get('[data-new-cancel]').text()).toBe('Close')
+    await cancel(wrapper)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(mocks.api.createSession).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('gives the page back when the start fails after a late Cancel', async () => {
+    const answer = later()
+    hub(answer)
+    const wrapper = await page()
+    await submit(wrapper)
+    await cancel(wrapper)
+    answer.reject(new Error('Session limit reached.'))
+    await flushPromises()
+    expect(wrapper.get('[data-new-error]').text()).toBe('Session limit reached.')
+    expect(wrapper.get('[data-start-note]').text()).toBe('')
+    expect(wrapper.get('[data-submit]').text()).toBe('Start task')
+    await cancel(wrapper)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('names a routine as one', async () => {
+    const answer = later()
+    hub(answer)
+    const wrapper = await page({ initialMode: 'Scheduled' })
+    await wrapper.get('[data-routine-time]').setValue('07:30')
+    await wrapper.get('[data-new-task]').setValue('Write the report')
+    await submit(wrapper)
+    await cancel(wrapper)
+    expect(wrapper.get('[data-start-note]').text()).toMatch(/the routine is being saved/)
+    answer.resolve({ id: 'r1', title: 'Write the report' })
+    await flushPromises()
+    expect(wrapper.get('[data-open-started]').text()).toBe('Open routine')
+    wrapper.unmount()
+  })
+})
+
