@@ -154,7 +154,7 @@ public sealed class BrowserControllerTests
     };
 
     private static BrowserConnection Connection() => new(
-        new BrowserSummary(BrowserPhase.Running), "http://10.0.0.9:9222", "10.0.0.9", "lease-1");
+        new BrowserSummary(BrowserPhase.Running), "http://10.0.0.9:9222", new("10.0.0.9", [1]), "lease-1");
 
     private sealed class CallbackStore(SessionRecord session) : ISessionStore
     {

@@ -194,11 +194,12 @@ async function connect() {
       connectionState.value = 'connected'
       queueViewportResize()
     })
-    connection.addEventListener('disconnect', event => {
+    connection.addEventListener('disconnect', () => {
       if (rfb !== connection) return
       rfb = undefined
-      if (event?.detail?.clean) connectionState.value = 'waiting'
-      else scheduleReconnect(currentGeneration)
+      // A replica can close the socket cleanly during an update. Local closes
+      // already clear rfb, so only a remote close reaches this point.
+      scheduleReconnect(currentGeneration)
     })
     connection.addEventListener('securityfailure', () => {
       if (rfb === connection) connectionState.value = 'failed'
@@ -286,9 +287,10 @@ onBeforeUnmount(() => {
       <button type="button" @click="bringBack">Bring back</button>
     </div>
     <div v-else-if="phase !== 'Running' || connectionState !== 'connected'" class="browser-overlay" aria-live="polite">
-      <span class="orbit" aria-hidden="true"></span>
+      <span v-if="connectionState !== 'reconnecting'" class="orbit" aria-hidden="true"></span>
       <strong>{{ statusLabel }}</strong>
-      <small v-if="phase === 'Pending'">The agent requested a browser. It appears here automatically.</small>
+      <small v-if="phase === 'Running' && connectionState === 'reconnecting'">The browser connection closed. We’ll retry automatically.</small>
+      <small v-else-if="phase === 'Pending'">The agent requested a browser. It appears here automatically.</small>
     </div>
   </section>
 </template>

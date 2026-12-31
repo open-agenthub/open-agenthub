@@ -1,3 +1,4 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { execFile as execFileCallback } from 'node:child_process';
 import http from 'node:http';
 import { promisify } from 'node:util';
@@ -5,6 +6,11 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const execFile = promisify(execFileCallback);
+
+export function viewerToken(lease) {
+  const key = createHash('sha256').update(lease).digest();
+  return createHmac('sha256', key).update('browser-viewer-v1').digest('hex');
+}
 
 export const COOKIE_STATE_VERSION = 1;
 export const MIN_VIEWPORT = { width: 480, height: 320 };
@@ -578,12 +584,20 @@ export class BrowserSupervisor {
   }
 
   async handleRequest(request, response) {
+    const health = request.method === 'GET' && request.url === '/healthz';
+    const supplied = Buffer.from(request.headers['x-browser-viewer'] ?? '');
+    if ('origin' in request.headers || (!health && (!this.token || supplied.length !== 64 ||
+        !timingSafeEqual(supplied, Buffer.from(viewerToken(this.token)))))) {
+      response.writeHead(403);
+      response.end();
+      return;
+    }
     if (request.method === 'POST' && request.url === '/dialog' &&
         request.headers['content-type']?.split(';')[0] === 'application/json') {
       await this.handleDialog(request, response);
       return;
     }
-    if (request.method === 'GET' && request.url === '/healthz') {
+    if (health) {
       response.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
       response.end('ok');
       return;

@@ -280,7 +280,7 @@ public sealed class KubernetesBrowserService : IBrowserService
         var lease = await _leases.GetBySessionAsync(sessionId, ct);
         if (lease is not { Phase: BrowserPhase.Running, PodIp: not null })
             throw new InvalidOperationException("Browser is not running.");
-        await _runtime.ResizeAsync(lease.PodIp, viewport, ct);
+        await _runtime.ResizeAsync(new BrowserTarget(lease.PodIp, lease.TokenHash), viewport, ct);
     }
 
     // Only a stop holds the lock for long: up to 55 seconds, and a database command waits 30. So the reconciler or another
@@ -373,7 +373,7 @@ public sealed class KubernetesBrowserService : IBrowserService
 
     private BrowserConnection Connection(BrowserLease lease) => new(
         lease.ToSummary(_options.ScreenWidth, _options.ScreenHeight),
-        $"http://{lease.PodIp}:9222", lease.PodIp!, lease.LeaseId);
+        $"http://{lease.PodIp}:9222", new(lease.PodIp!, lease.TokenHash), lease.LeaseId);
 
     private static byte[] HashToken(string token) =>
         SHA256.HashData(Encoding.UTF8.GetBytes(token));

@@ -26,9 +26,9 @@ public static class BrowserClipboardApi
         if (request.Text is null) return controller.BadRequest("Clipboard text is missing.");
         if (request.Text.Length > MaxTextLength)
             return controller.StatusCode(StatusCodes.Status413PayloadTooLarge);
-        return await RunAsync(controller, access, browsers, ct, async podIp =>
+        return await RunAsync(controller, access, browsers, ct, async target =>
         {
-            await runtime.PasteAsync(podIp, request.Text, ct);
+            await runtime.PasteAsync(target, request.Text, ct);
             return controller.NoContent();
         });
     }
@@ -36,16 +36,16 @@ public static class BrowserClipboardApi
     public static Task<IActionResult> CopyAsync(ControllerBase controller,
         SessionAccessResult? access, BrowserClipboardCopyRequest request,
         IBrowserService browsers, IBrowserRuntimeClient runtime, CancellationToken ct) =>
-        RunAsync(controller, access, browsers, ct, async podIp =>
+        RunAsync(controller, access, browsers, ct, async target =>
         {
-            var text = await runtime.CopyAsync(podIp, request.Cut, ct);
+            var text = await runtime.CopyAsync(target, request.Cut, ct);
             controller.Response.Headers.CacheControl = "no-store";
             return controller.Ok(new BrowserClipboardText(text));
         });
 
     private static async Task<IActionResult> RunAsync(ControllerBase controller,
         SessionAccessResult? access, IBrowserService browsers, CancellationToken ct,
-        Func<string, Task<IActionResult>> action)
+        Func<BrowserTarget, Task<IActionResult>> action)
     {
         if (access is null) return controller.NotFound();
         if (!SessionAccessRules.CanWriteTerminal(access.Level))
@@ -55,7 +55,7 @@ public static class BrowserClipboardApi
 
         try
         {
-            return await action(connection.PodIp);
+            return await action(connection.Target);
         }
         catch (HttpRequestException e) when (e.StatusCode is
             System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.RequestEntityTooLarge)
