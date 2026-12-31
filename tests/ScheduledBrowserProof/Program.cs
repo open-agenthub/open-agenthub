@@ -109,11 +109,12 @@ async Task TwoRuns()
     Check($"a delete meant for the first browser that arrives late is refused ({(int)await hold.ReplayAsync()})",
         hold.Replayed == HttpStatusCode.Conflict && (await k8s.CoreV1.ReadNamespacedPodAsync("browser-r1", ns)).Metadata.DeletionTimestamp is null);
 
-    var reconciler = new BrowserReconcileService(config, leases, Stub<ISessionStore>.With(session), cluster, service,
+    // It looks at every lease, so it has to know the routine of the other half as well: it stops a deleted one's browser.
+    var reconciler = new BrowserReconcileService(config, leases, Stub<ISessionStore>.With(session, Routine("r2")), cluster, service,
         new PostgresBrowserSessionLock(config), pods, NullLogger<BrowserReconcileService>.Instance);
     await reconciler.ReconcileRunsAsync(CancellationToken.None);
     Check("the reconciler leaves the browser of a live run", await leases.GetBySessionAsync("r1") is not null);
-    var unreachable = new BrowserReconcileService(config, leases, Stub<ISessionStore>.With(session), cluster, service,
+    var unreachable = new BrowserReconcileService(config, leases, Stub<ISessionStore>.With(session, Routine("r2")), cluster, service,
         new PostgresBrowserSessionLock(config), new KubernetesAgentPodIdentityResolver(
             new Kubernetes(new KubernetesClientConfiguration { Host = "http://127.0.0.1:9" }), ns), NullLogger<BrowserReconcileService>.Instance);
     await unreachable.ReconcileRunsAsync(CancellationToken.None);
@@ -302,17 +303,17 @@ sealed class HoldDelete : DelegatingHandler
 // The session by its ID or token; everything else answers with a default.
 class Stub<T> : DispatchProxy where T : class
 {
-    private SessionRecord? session;
-    public static T With(SessionRecord session)
+    private SessionRecord[] sessions = [];
+    public static T With(params SessionRecord[] sessions)
     {
         var proxy = Create<T, Stub<T>>();
-        ((Stub<T>)(object)proxy).session = session;
+        ((Stub<T>)(object)proxy).sessions = sessions;
         return proxy;
     }
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         if (method!.Name is "GetByIdAsync" or "GetByCallbackTokenAsync")
-            return Task.FromResult(args![0] as string == session!.Id || args[0] as string == session.CallbackToken ? session : null);
+            return Task.FromResult(sessions.FirstOrDefault(x => args![0] as string == x.Id || args[0] as string == x.CallbackToken));
         var type = method.ReturnType;
         if (type == typeof(Task)) return Task.CompletedTask;
         if (type == typeof(string)) return "http://storage.example.com/x";
