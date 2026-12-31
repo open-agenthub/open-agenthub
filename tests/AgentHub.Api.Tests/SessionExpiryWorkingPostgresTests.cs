@@ -15,6 +15,22 @@ namespace AgentHub.Api.Tests;
 /// <summary>Auto-delete and an agent at work (#916): the real sweep, lock and stores.</summary>
 public sealed class SessionExpiryWorkingPostgresTests
 {
+    [PostgreSqlFact]
+    public async Task MissingCountersDoNotRefreshThePreviousSample()
+    {
+        await using var scene = await Scene.StartAsync();
+        await scene.AddAsync("s", TimeSpan.FromHours(5));
+        var memory = new AgentMemory(42, 55, 30, 10, 0, 0);
+        var controller = scene.Controller("token-s");
+        await controller.AgentState("s", new("working", memory), default);
+        var first = (await scene.Db.Sessions.GetByIdAsync("s"))!;
+        Assert.Equal(memory, first.MemorySample);
+        Assert.NotNull(first.MemorySampleAt);
+        await scene.ReportAsync("s");
+        var last = (await scene.Db.Sessions.GetByIdAsync("s"))!;
+        Assert.Equal(first.MemorySampleAt, last.MemorySampleAt);
+    }
+
     private const int Hour = 3600;
 
     [PostgreSqlFact]

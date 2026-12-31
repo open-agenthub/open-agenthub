@@ -780,7 +780,7 @@ function createCommonServer(options = {}) {
   let stallProgress = '';
   const workReport = callback && token ? createWorkReport({ now, sample: workSample, send: state =>
     fetchImpl(callback + '/agent-state', { method: 'POST', headers: { 'X-Agent-Token': token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ state }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
+      body: JSON.stringify({ state, memory: require('./memory').memorySample() }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
       .then(response => response.ok ? 'taken' : [401, 404].includes(response.status) ? 'refused' : 'lost') }) : null;
   function activityFrame(details = false) {
     const source = nextTurn ? 'hooks' : 'output';

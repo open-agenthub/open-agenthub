@@ -54,24 +54,35 @@ public class SessionInterruptionRecoveryTests
     }
 
     [Theory]
-    [InlineData("2Gi", null)]
-    [InlineData("2Gi", "lots")]
-    [InlineData("2Gi", "2049Mi")]
-    [InlineData("900Mi", "1Gi")]
-    public void AnOutOfMemoryEnd_NamesTheLimit(string limit, string? ceiling)
-        => AssertOutOfMemory(limit, ceiling, $"Ran out of memory (limit {limit}). Increase the session's memory limit, then resume it.");
-
-    [Theory]
-    [InlineData("20Gi", "20Gi")]
-    [InlineData("20480Mi", "20Gi")]
-    [InlineData("20Gi", "20480Mi")]
-    [InlineData("20Gi", "16Gi")] // lowered since this pod started
-    public void AnOutOfMemoryEnd_AtTheHubsCeiling_DoesNotAskForMore(string limit, string ceiling)
-        => AssertOutOfMemory(limit, ceiling, $"Ran out of memory (limit {new ResourceQuantity(limit)}), the most this hub allows for a session. Ask your administrator to raise it, or give the agent smaller steps.");
+    [InlineData(3, 4, 40, "probably short")]
+    [InlineData(3, 4, 46, "unclear")]
+    [InlineData(3, 19, 10, "unclear")]
+    [InlineData(18, 19, 10, "probably reached")]
+    public void MemoryAdviceRequiresRecentEvidence(long anon, long peak, int seconds, string expected)
+    {
+        const long gib = 1L << 30;
+        var pod = Pod("Failed", terminatedReason: "OOMKilled");
+        pod.Spec = new V1PodSpec { Containers = [new V1Container { Name = "agent",
+            Resources = new V1ResourceRequirements { Limits = new Dictionary<string, ResourceQuantity> { ["memory"] = new("20Gi") } } }] };
+        var end = pod.Status.ContainerStatuses.Single().State.Terminated;
+        end.StartedAt = Now.AddMinutes(-1);
+        end.FinishedAt = Now;
+        var record = Record();
+        record.MemorySampleAt = Now.AddSeconds(-seconds);
+        record.MemorySample = new((anon + 1) * gib, peak * gib, (anon - 1) * gib, gib, 0, 0, Limit: 20 * gib, Shmem: gib, Slab: 0);
+        var reason = SessionInterruptionPolicy.Decide(record, null, PodCondition.AgentFailure, Now, new(), pod).Reason;
+        Assert.Contains(expected, reason);
+        Assert.Contains($"{seconds} s before", reason);
+        if (anon == 18) Assert.Contains("administrator", SessionInterruptionPolicy.OutOfMemoryReason(pod, "20Gi", record));
+        pod.Spec.Resources = new V1ResourceRequirements { Limits = new Dictionary<string, ResourceQuantity> { ["memory"] = new("10Gi") } };
+        Assert.Contains("Effective limit 10 GiB", SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
+        record.MemorySampleAt = Now.AddMinutes(-2);
+        Assert.DoesNotContain("Last report", SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
+    }
 
     [Fact]
-    public void AnOutOfMemoryEnd_WithoutAKnownLimit_KeepsTheAdvice()
-        => Assert.Equal("Ran out of memory. Increase the session's memory limit, then resume it.", SessionInterruptionPolicy.OutOfMemoryReason(null, "4Gi"));
+    public void MissingSampleKeepsTheCauseOpen()
+        => AssertOutOfMemory("2Gi", "4Gi", "Ran out of memory (limit 2Gi). The cause is unclear. Check session and node memory before resuming.");
 
     [Theory]
     [InlineData(null, null, "4Gi")]

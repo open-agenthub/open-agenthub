@@ -352,7 +352,7 @@ public sealed class InternalController : ControllerBase
         return NoContent();
     }
 
-    public record AgentStateBody(string? State);
+    public record AgentStateBody(string? State, AgentMemory? Memory = null);
 
     /// <summary>
     /// What the agent is doing, as the Workspace shows it (docs/session-expiry.md). The pod sends <c>working</c>
@@ -366,7 +366,7 @@ public sealed class InternalController : ControllerBase
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
         if (body.State is not ("working" or "waiting" or "idle")) return BadRequest();
-        await _store.SetAgentWorkingAsync(id, rec.CallbackToken, ct);
+        await _store.SetAgentWorkingAsync(id, rec.CallbackToken, ct, body.Memory);
         return NoContent();
     }
 
