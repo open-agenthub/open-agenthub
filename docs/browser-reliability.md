@@ -119,3 +119,19 @@ page-scoped protocol listener reads it from the opening event and forgets it on
 close. Only the parsed web origin is exposed. Falling back to the top-level
 address could attribute a frame's question to a different site, so opaque or
 unavailable origins have an explicit unknown label.
+
+## Typing into a field
+
+`browser_type` selects a text field and types into it in one step in the page. Selection, focus and
+the order of `input` and `change` are those of Playwright's `fill`, which needs two calls for the
+same; `browser-runtime/test/type-real.test.mjs` runs both in Chromium and compares them. When the
+field takes no text, the agent gets `browser_text_not_entered` instead of a success.
+
+The one difference is that `execCommand` sends no `beforeinput`. Rich editors
+(`contenteditable`) build on that event, so they keep `fill`, and the field is then checked for the
+longest word of the text. Comparing the whole text was rejected, because editors turn quotes, line
+breaks and Markdown into something else. Date, colour and range fields also keep `fill`, which sets
+their value directly.
+
+Setting `value` and sending the events ourselves was rejected: frameworks that watch the value
+setter drop such an event, and undo in the field is lost.

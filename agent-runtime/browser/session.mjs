@@ -6,6 +6,60 @@ import { SnapshotRefs, accessibilitySnapshot } from './snapshot.mjs';
 // leaves the WebSocket open with nobody behind it, and Playwright still reports it connected.
 const PROBE_TIMEOUT_MS = 5_000;
 
+const FILL_TIMEOUT_MS = 10_000;
+// Editors that render on their own schedule show the text a moment later.
+const EDITOR_SETTLE_MS = 2_000;
+
+// Selects a text field and types into it in one step (docs/browser-reliability.md), with the same
+// selection, focus and events as Playwright's fill except beforeinput, which execCommand does not
+// send. Rich editors build on that event and keep fill, followed by a look whether the text arrived.
+async function fillField(field, value) {
+  // What fill waits for; a read-only or disabled field runs into the same timeout.
+  const deadline = Date.now() + FILL_TIMEOUT_MS;
+  for (const state of ['visible', 'editable'])
+    await field.waitForElementState(state, { timeout: Math.max(1, deadline - Date.now()) });
+  const outcome = await field.evaluate(typeInOneStep, value);
+  if (outcome === 'typed') return;
+  if (outcome === 'failed') throw new Error('browser_text_not_entered');
+  await field.fill(value, { timeout: FILL_TIMEOUT_MS });
+  if (outcome === 'editor') {
+    try { await field.evaluate(waitForText, [value, EDITOR_SETTLE_MS]); }
+    catch { throw new Error('browser_text_not_entered'); }
+  }
+}
+
+// Runs in the page.
+function typeInOneStep(element, value) {
+  if (!element.isConnected) return 'failed';
+  if (element.isContentEditable) return 'editor';
+  const input = element.nodeName.toLowerCase() === 'input';
+  if (!input && element.nodeName.toLowerCase() !== 'textarea') return 'other';
+  if (input && !['text', 'email', 'number', 'password', 'search', 'tel', 'url'].includes(element.type)) return 'other';
+  if (input && element.type === 'number') {
+    value = value.trim();
+    // fill has the error for this.
+    if (isNaN(Number(value))) return 'other';
+  }
+  // Nothing to insert: fill presses Delete.
+  if (!value) return 'other';
+  if (input) element.select();
+  else element.setSelectionRange(0, element.value.length);
+  element.focus();
+  // Acts on this document only. False when it has no field in use that takes text.
+  return document.execCommand('insertText', false, value) ? 'typed' : 'failed';
+}
+
+// Runs in the page. Editors turn quotes, line breaks and Markdown into something else, so the longest
+// word stands for the text, which arrives as a whole or not at all.
+async function waitForText(element, [value, patience]) {
+  const word = (value.match(/[\p{L}\p{N}]+/gu) ?? []).reduce((longest, next) => next.length > longest.length ? next : longest, '');
+  const deadline = Date.now() + patience;
+  while (!element.textContent.includes(word)) {
+    if (Date.now() > deadline) throw new Error('not there');
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
 export class BrowserSession {
   constructor(backend, engine, connect = connectBrowser, probeTimeoutMs = PROBE_TIMEOUT_MS) {
     this.backend = backend;
@@ -118,7 +172,7 @@ export class BrowserSession {
   async type(ref, value, submit = false) {
     const locator = this.refs.resolve(ref);
     await this.#activePage();
-    await locator.fill(value, { timeout: 10_000 });
+    await fillField(locator, value);
     if (submit) await locator.press('Enter');
     return { typed: ref, submitted: submit };
   }

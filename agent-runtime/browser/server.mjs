@@ -13,6 +13,10 @@ const text = value => ({
 });
 const image = (data, mimeType) => ({ content: [{ type: 'image', data, mimeType }] });
 
+const ACTION_ERRORS = {
+  browser_text_not_entered: 'The text did not arrive in the field. Take a new snapshot and check the page before you go on.'
+};
+
 const backend = new BrowserBackendClient();
 const browser = new BrowserSession(backend, chromium);
 const actions = new Set();
@@ -55,7 +59,7 @@ const register = (name, config, handler) => server.registerTool(name, config, as
   try { return await Promise.race([lifecycle ? run() : pageAction(run), faulted]); }
   catch (error) {
     const code = await browser.recover() ? 'browser_connection_lost' : safeError(error);
-    return { ...text({ error: code, message: START_ERRORS[code] }), isError: true };
+    return { ...text({ error: code, message: START_ERRORS[code] ?? ACTION_ERRORS[code] }), isError: true };
   } finally {
     inFlight.delete(fault);
   }
@@ -124,7 +128,7 @@ register('browser_tabs', {
 
 function safeError(error) {
   const message = error instanceof Error ? error.message : '';
-  if (Object.hasOwn(START_ERRORS, message)) return message;
+  if (Object.hasOwn(START_ERRORS, message) || Object.hasOwn(ACTION_ERRORS, message)) return message;
   const stable = [
     'browser_backend_not_configured', 'browser_backend_invalid_url',
     'browser_backend_response_too_large', 'browser_backend_invalid_json',
