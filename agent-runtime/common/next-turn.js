@@ -236,7 +236,7 @@ function createNextTurnDelivery(options) {
    * is out). False means the text may still sit in the prompt box, null that nothing was typed.
    * A dialog can open during the pause, so each write checks again (#1032).
    */
-  async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen } = {}) {
+  async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen, id } = {}) {
     const render = async () => (await renderScreen(scrollback(), screenSize, Terminal())).join('\n');
     if (interrupt) {
       for (const key of interruptKeys) {
@@ -249,6 +249,11 @@ function createNextTurnDelivery(options) {
     if (!await guard('')) {
       log('next-turn: a dialog is open; nothing typed');
       return null;
+    }
+    // Only the paste consumes this id. A message held back by a dialog must still be taken at Stop.
+    if (typeof id === 'string' && id) {
+      typedIds.add(id);
+      if (typedIds.size > 64) typedIds.delete(typedIds.values().next().value);
     }
     // A body that carried the end marker would end the paste early and turn the rest into keys.
     term.write(PASTE_START + text.split(PASTE_START).join('').split(PASTE_END).join('') + PASTE_END);
@@ -344,16 +349,12 @@ function createNextTurnDelivery(options) {
    */
   async function typeMessage(term, text, scrollback, screenSize, { interrupt = false, id } = {}) {
     while (typing) await typing.catch(() => {});
-    if (typeof id === 'string' && id) {
-      typedIds.add(id);
-      if (typedIds.size > 64) typedIds.delete(typedIds.values().next().value);
-    }
     // During a turn the CLI queues the Enter and reports the prompt only when the turn ends —
     // Codex 0.160.0 when the running turn was done, which can be any time later. There is no
     // event to wait for then; the paste on the screen is the check.
     const confirm = interrupt || state !== 'busy';
     typedSubmitted = false;
-    typing = typeAndSubmit(term, text, scrollback, screenSize, { interrupt, confirm })
+    typing = typeAndSubmit(term, text, scrollback, screenSize, { interrupt, confirm, id })
       .then(async submitted => { await wait(SUBMIT_PAUSE_MS); return submitted; });
     try {
       const submitted = await typing;

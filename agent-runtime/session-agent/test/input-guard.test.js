@@ -73,8 +73,8 @@ test('a peer message is not typed into a dialog, whichever way it takes', async 
     const send = async (id, interrupt = false) => JSON.parse((await requestHttp(h, 'POST', '/agenthub/messages', headers,
       JSON.stringify({ id, from: null, body: 'later', priority: true, interrupt }))).body);
     draw(APPROVAL);
-    assert.deepEqual(await send('m-1'), { delivered: 'unavailable', reason: 'not_submitted' });
-    assert.deepEqual(await send('interrupt', true), { delivered: 'unavailable', reason: 'not_submitted' });
+    assert.deepEqual(await send('m-1'), { delivered: 'unavailable', reason: 'dialog_open' });
+    assert.deepEqual(await send('interrupt', true), { delivered: 'unavailable', reason: 'dialog_open' });
     assert.deepEqual(writes, []);
     draw(['❯ ']);
     onPause = ms => { if (ms === 300) draw(APPROVAL); };

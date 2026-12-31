@@ -2381,6 +2381,8 @@ function createCommonServer(options = {}) {
       acknowledge({ delivered: 'pty', deferred: true });
       return;
     }
+    // Tell the queue why it should wait. The write still checks again after any pause.
+    if (!await noDialog('')) return unavailable('dialog_open');
     if (nextTurn) {
       // Typed as plain keys, a message of 1 KB or more stayed in one TUI's prompt for good and
       // took another 15 s and more to arrive (#222, docs/priority-messages.md). Not taken, it
