@@ -307,6 +307,9 @@ public sealed partial class KubernetesBrowserServiceTests
     public async Task ADeletedSession_CountsUntilItsBrowserIsGone_AndStartsNoOther()
     {
         await using var db = await BrowserDatabase.CreateAsync();
+        // A table of an earlier version, where the lease went with the session.
+        await db.ExecAsync($"ALTER TABLE browser_leases ADD FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE; DELETE FROM {SchemaScript.TrackingTable}");
+        await db.Leases.InitializeAsync();
         ScheduledRun run = new("job-1", "pod-1");
         var runs = new Runs(run);
         var cluster = new DelayedBrowserCluster { Ready = true };

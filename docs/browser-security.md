@@ -324,6 +324,8 @@ Common failure codes:
   events.
 - `image_pull`: verify the browser repository/tag and `imagePullSecrets`.
 - `unschedulable`: increase cluster capacity or reduce browser requests/limits.
+- `browser_runtime_outdated`: the run does not say which one it is, because its runtime is too old. Update the routine's
+  runtime, or rebuild its own image on a newer one.
 - `browser_limit_reached`: as many scheduled runs as `browser.scheduled.maxRunning` have a browser. The run
   can try again.
 - `browser_previous_stopping`: the browser of the previous run is still there after 55 seconds. Look at

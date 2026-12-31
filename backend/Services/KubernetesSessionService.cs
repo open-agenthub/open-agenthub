@@ -2718,7 +2718,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             // and "replace" fails on a member that is not there.
             if (prompt is not null) operations.Add(new { op = "add", path = ScheduledTemplatePrompt.ValuePath(spec), value = prompt });
             if (browser is { } on) operations.AddRange(ScheduledTemplateBrowser.Operations(spec, on));
-            // An older runtime would tell the agent that somebody watches the browser, and it would wait for help at a sign-in.
+            // An older runtime does not name its run, so the hub would refuse it the browser (BrowserRequestAuthorizer).
             if (browser == true && string.IsNullOrWhiteSpace(record.Image))
                 operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages)));
             try

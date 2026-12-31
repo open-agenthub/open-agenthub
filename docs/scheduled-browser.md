@@ -96,8 +96,16 @@ with the gap described above, and it needs the API server for every report.
 `browser_leases` gets `run_uid` and `agent_pod_uid`, both empty for other sessions, which keep their
 behaviour. The rules for a scheduled session:
 
+- **The request names its run and pod** (`X-Agent-Run`, `X-Agent-Pod`), and the hub compares both with the pod it finds
+  at the address. Neither is enough alone. The IDs are no secret, and an address can already be the next run's when a late
+  request of the previous one is looked at. A run that names none has an older runtime and is refused with
+  `browser_runtime_outdated`.
 - **Check inside the lock.** The run is read again after the session's browser lock is held and before
-  anything changes. A request that waited there may belong to a run that has ended meanwhile.
+  anything changes, and has to be the one that was authorized. A request that waited there may belong to a run that has
+  ended meanwhile, and its address to another.
+- **One reading.** Status, dialog and stop use the lease they checked and do not look up the session's browser again. A
+  dialog request also names the lease to the browser, which refuses another's (409), because the address can change hands
+  on the way. Holding the lock for the request instead would occupy one of its few connections for seconds.
 - **Reuse** only for the same Job UID and pod UID. Status, dialog and stop check the same. If the Job
   has a new pod, that pod gets a new browser and the old lease is stopped, once the old pod is gone.
 - **Replace** a lease of another run only after the caller is confirmed as the current run under the
@@ -116,6 +124,11 @@ session, so the new start removes the old one and waits for it, up to 55 seconds
 reports when the pod is still there after that time: the lease and the policies stay, the start fails with `browser_previous_stopping`, and the reconciler goes on. The same
 code tells a run that asks while the reconciler or another hub is already waiting for the old browser.
 Without cookies to save, a browser normally stops within seconds.
+
+**A deleted session** keeps its lease until the browser is confirmed gone, so that the limit counts it; the table no longer
+follows the session's row. The agent is stopped before the browser, or it could start another in between, and a lease is only
+stored for a session that exists. The reconciler removes what is left. Other sessions are not counted, and a browser of
+theirs that stays behind is removed by the reconciler as before.
 
 Rejected: a browser per run with its own name. It would need no waiting, but two could run side by
 side, twice the memory for an overlap that is excluded otherwise. Rejected: an owner reference from
@@ -170,8 +183,8 @@ repeat a refused password; stop the browser when done. If a sign-in, a code or a
 work, begin the last message with "Stopped at a sign-in:", the site and what it asked for.
 
 The texts come with the runtime image, so switching the browser on also updates the runtime of a routine that has an
-older one, in the same patch and from its next run. A hint to press *Update now* first would be missed, and the agent
-would wait for help that does not come. An image of the owner's own is left alone, and the dialog says what that means.
+older one, in the same patch and from its next run. A hint to press *Update now* first would be missed, and an older
+runtime gets no browser: it does not name its run. An image of the owner's own is left alone, and the dialog says that.
 
 Rejected: a flag of its own in the template. Every template already says the mode, so a second value
 could only be missing from an old one or contradict it.

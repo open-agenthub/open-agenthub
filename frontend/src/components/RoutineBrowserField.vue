@@ -19,8 +19,8 @@ const text = computed(() => cursor.value ? 'Not available for Cursor yet.' : !al
     <label><input v-model="on" type="checkbox" :disabled="!allowed && !on" :aria-describedby="hint" data-routine-browser-switch />
       <span>Let this routine use the browser</span></label>
     <small :id="hint" class="hint" data-routine-browser>{{ text }}</small>
-    <small v-if="allowed && on && props.updatesRuntime" class="hint" role="status" data-routine-browser-update>Saving also updates this routine's runtime, from the next run on. The older one does not tell the agent that nobody is watching.</small>
-    <small v-if="allowed && on && props.ownImage" class="hint" role="status" data-routine-browser-image>This routine has a container image of its own, which is not updated for you. If it is built on an older runtime, the agent does not know that nobody is watching.</small>
+    <small v-if="allowed && on && props.updatesRuntime" class="hint" role="status" data-routine-browser-update>Saving also updates this routine's runtime, from the next run on. The older one cannot use the browser in a routine.</small>
+    <small v-if="allowed && on && props.ownImage" class="hint" role="status" data-routine-browser-image>This routine has a container image of its own, which is not updated for you. If it is built on an older runtime, the routine gets no browser.</small>
     <small v-if="allowed && on && !props.autoApprove" class="hint" role="status" data-routine-browser-approve>Auto approve is off, so the browser tools must be on the list of allowed tools. Otherwise they are denied.</small>
   </div>
 </template>

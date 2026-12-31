@@ -536,7 +536,7 @@ describe('agent-aware session dialogs', () => {
     [{}, false, false]
   ])('says at the switch what happens to the runtime of %o', async (session, updates, own) => {
     const wrapper = mount(EditSessionDialog, { props: { session: { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', ...session }, projects: [] }, ...mountOptions })
-    if (!session.scheduledBrowser) expect(wrapper.text()).not.toContain('nobody is watching')
+    if (!session.scheduledBrowser) expect(wrapper.text()).not.toContain('older')
     await wrapper.get('[data-routine-browser-switch]').setValue(true)
     expect(wrapper.find('[data-routine-browser-update]').exists()).toBe(updates)
     expect(wrapper.find('[data-routine-browser-image]').exists()).toBe(own)
