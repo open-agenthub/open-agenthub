@@ -337,8 +337,7 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
         Entry[] held;
         lock (_entries) held = [.. _entries.Values.Where(e => e.On is not null && e.On != _backend && !e.Lost)];
         // Some callers require uninterrupted ownership even if the same key is free again.
-        foreach (var entry in held)
-            if (!entry.Reacquire) entry.Lost = true;
+        foreach (var entry in held.Where(e => !e.Reacquire)) entry.Lost = true;
         held = [.. held.Where(e => !e.Lost)];
         if (held.Length == 0) return;
         var back = new HashSet<string>(StringComparer.Ordinal);
