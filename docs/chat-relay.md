@@ -201,7 +201,9 @@ only that type, so a new relay cannot pass the title by mistake. `ChatTitles` pr
 messages, with the owner's secret store.
 
 - One read of the store serves all sessions of an owner, also deleted ones, and is kept for 60 seconds. A
-  change of a secret forgets it at once on the same replica. Several messages at once share one read.
+  change of a secret forgets it at once on the same replica. Several messages at once share one read, and a
+  list asks once. At most 500 owners are kept; the one read first makes room, so sharing and the pause below
+  always apply.
 - Without the store the message goes out with the short session id, and the next read waits 30 seconds.
 - Credentials of MCP servers and the session's own token are not part of the owner's store and are not
   looked for in titles.

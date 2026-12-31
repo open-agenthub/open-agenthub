@@ -27,10 +27,17 @@ public readonly record struct ChatTitle
 /// <param name="sessions">Asked for late, because the session service needs the approval relays.</param>
 public sealed class ChatTitles(Func<ISessionService> sessions)
 {
-    public async Task<ChatTitle> ForChatAsync(string owner, string? title, CancellationToken ct = default)
+    public async Task<ChatTitle> ForChatAsync(string owner, string? title, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(title) ? default : (await ForOwnerAsync(owner, ct))(title);
+
+    /// <summary>For a list: asks once, however many titles there are and however long the cluster takes.</summary>
+    public async Task<Func<string?, ChatTitle>> ForOwnerAsync(string owner, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(title)) return default;
-        try { return ChatTitle.Prepared((await sessions().OwnerMaskAsync(owner, ct))(title)); }
-        catch (Exception) when (!ct.IsCancellationRequested) { return default; }
+        try
+        {
+            var mask = await sessions().OwnerMaskAsync(owner, ct);
+            return title => string.IsNullOrWhiteSpace(title) ? default : ChatTitle.Prepared(mask(title));
+        }
+        catch (Exception) when (!ct.IsCancellationRequested) { return _ => default; }
     }
 }

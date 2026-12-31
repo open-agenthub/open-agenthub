@@ -4,7 +4,7 @@ namespace AgentHub.Api.Services;
 /// Keeps what an owner's texts are prepared with for a short time, so that not every chat message reads the
 /// cluster. One read at a time per owner. After a failed read nobody asks again for a while; callers get the
 /// error at once. What is kept holds secret values: an entry leaves memory when its time is over, whether or
-/// not anybody asks, and there are never more than <see cref="Most"/>.
+/// not anybody asks, and there are never more than <see cref="Most"/>: the one that was read first makes room.
 /// </summary>
 public sealed class OwnerMasks(TimeProvider? time = null)
 {
@@ -18,10 +18,12 @@ public sealed class OwnerMasks(TimeProvider? time = null)
         public Task<Func<string, string>> Mask = null!;
         /// <summary>Null while the read runs.</summary>
         public DateTimeOffset? Until;
+        public long Read;
         public ITimer? End;
     }
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private long _reads;
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
 
     public int Count { get { lock (_entries) return _entries.Count; } }
@@ -34,8 +36,14 @@ public sealed class OwnerMasks(TimeProvider? time = null)
             if (_entries.TryGetValue(owner, out var entry) && entry.Until <= _time.GetUtcNow()) { Remove(owner, entry); entry = null; }
             if (entry is null)
             {
-                // Full: nobody else's entry has to go, and this one costs a read each time until there is room.
-                if (_entries.Count >= Most) return LimitedAsync(read).WaitAsync(ct);
+                if (_entries.Count >= Most)
+                {
+                    // A read that runs is shared by its callers and stays. Only running ones: the cluster has
+                    // enough to do, and the caller goes on without.
+                    if (_entries.Where(e => e.Value.Until is not null).MinBy(e => e.Value.Read) is not { Value: { } first } oldest)
+                        return Task.FromException<Func<string, string>>(new InvalidOperationException("Too many reads at the same time."));
+                    Remove(oldest.Key, first);
+                }
                 entry = new Entry();
                 _entries[owner] = entry;
                 entry.Mask = ReadAsync(owner, entry, read);
@@ -83,6 +91,7 @@ public sealed class OwnerMasks(TimeProvider? time = null)
             // Forgotten while the read ran.
             if (!_entries.TryGetValue(owner, out var current) || !ReferenceEquals(current, entry)) return;
             entry.Until = _time.GetUtcNow() + time;
+            entry.Read = ++_reads;
             entry.End = _time.CreateTimer(_ => Remove(owner, entry), null, time, Timeout.InfiniteTimeSpan);
         }
     }

@@ -112,20 +112,57 @@ public class ChatTitleTests
     }
 
     [Fact]
-    public async Task AFullCacheReadsWithoutKeeping()
+    public async Task AFullCacheMakesRoom_AndStillSharesAndPauses()
     {
         var masks = new OwnerMasks();
         var reads = 0;
         Task<Func<string, string>> Read(CancellationToken _) { Interlocked.Increment(ref reads); return Task.FromResult(Mask); }
-        await Task.WhenAll(Enumerable.Range(0, 2500).Select(i => masks.GetAsync($"owner{i}", Read, default)));
+        for (var i = 0; i < 2500; i++) await masks.GetAsync($"owner{i}", Read, default);
         Assert.Equal((OwnerMasks.Most, 2500), (masks.Count, reads));
-        Assert.Equal("[secret:TOKEN]", (await masks.GetAsync("late", Read, default))(Value));
-        Assert.Equal("[secret:TOKEN]", (await masks.GetAsync("late", Read, default))(Value));
+        // The newest are there, the first to be read went first.
+        await masks.GetAsync("owner2499", Read, default);
+        await masks.GetAsync("owner2000", Read, default);
+        Assert.Equal(2500, reads);
+        await masks.GetAsync("owner1999", Read, default);
+        Assert.Equal((OwnerMasks.Most, 2501), (masks.Count, reads));
+
+        var gate = new TaskCompletionSource();
+        var held = Enumerable.Range(0, 20).Select(_ => masks.GetAsync("late", async _ => { Interlocked.Increment(ref reads); await gate.Task; return Mask; }, default)).ToList();
+        gate.SetResult();
+        await Task.WhenAll(held);
         Assert.Equal((OwnerMasks.Most, 2502), (masks.Count, reads));
-        masks.Forget("owner0");
-        await masks.GetAsync("late", Read, default);
-        await masks.GetAsync("late", Read, default);
+        for (var i = 0; i < 20; i++)
+            await Assert.ThrowsAsync<HttpRequestException>(() => masks.GetAsync("failing", _ => { reads++; throw new HttpRequestException(); }, default));
         Assert.Equal((OwnerMasks.Most, 2503), (masks.Count, reads));
+    }
+
+    [Fact]
+    public async Task WhileEveryPlaceIsBeingRead_ACallerGoesOnWithout()
+    {
+        var masks = new OwnerMasks();
+        var gate = new TaskCompletionSource();
+        var reading = Enumerable.Range(0, OwnerMasks.Most).Select(i => masks.GetAsync($"owner{i}", async _ => { await gate.Task; return Mask; }, default)).ToList();
+        var refused = masks.GetAsync("late", _ => throw new HttpRequestException("must not be read"), default);
+        Assert.True(refused.IsFaulted);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => refused);
+        // The ones that run are still shared, and there is room once they are done.
+        var shared = masks.GetAsync("owner0", _ => throw new HttpRequestException("must be shared"), default);
+        gate.SetResult();
+        await Task.WhenAll(reading);
+        Assert.Equal("[secret:TOKEN]", (await shared)(Value));
+        Assert.Equal("[secret:TOKEN]", (await masks.GetAsync("late", _ => Task.FromResult(Mask), default))(Value));
+        Assert.Equal(OwnerMasks.Most, masks.Count);
+    }
+
+    [Fact]
+    public async Task AListAsksOnce()
+    {
+        var sessions = new SecretRequestFlowTests.Sessions { Value = Value };
+        var title = await new ChatTitles(() => sessions).ForOwnerAsync("alice");
+        Assert.Equal(["Deploy [secret:TOKEN]", null, "Other"], new[] { $"Deploy {Value}", " ", "Other" }.Select(t => title(t).Text));
+        sessions.CopiesUnreadable = true;
+        title = await new ChatTitles(() => sessions).ForOwnerAsync("alice");
+        Assert.Equal(default, title($"Deploy {Value}"));
     }
 
     private sealed class TimerTime : TimeProvider

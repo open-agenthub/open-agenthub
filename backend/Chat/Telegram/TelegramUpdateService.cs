@@ -308,11 +308,9 @@ public sealed class TelegramUpdateService : BackgroundService
         // One listing instead of a lookup per binding; a session missing from it was deleted
         // and is left out rather than shown as "Unknown".
         var live = (await _sessions.ListSessionsAsync(linked.Owner, ct)).ToDictionary(s => s.Id);
-        var titles = new Dictionary<string, ChatTitle>();
-        foreach (var b in bindings.Where(b => live.ContainsKey(b.SessionId)))
-            titles[b.SessionId] = await _titles.ForChatAsync(linked.Owner, live[b.SessionId].Title, ct);
+        var title = await _titles.ForOwnerAsync(linked.Owner, ct);
         var rows = bindings.Where(b => live.ContainsKey(b.SessionId))
-            .Select(b => new ChatSessionRow(b.SessionId, titles[b.SessionId], live[b.SessionId].Phase,
+            .Select(b => new ChatSessionRow(b.SessionId, title(live[b.SessionId].Title), live[b.SessionId].Phase,
                 live[b.SessionId].LastActivityAt, b.Active))
             .ToList();
         if (rows.Count == 0)
