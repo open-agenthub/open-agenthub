@@ -43,6 +43,7 @@ describe('stopped session notice', () => {
     const failed = { ...session, phase: 'Failed', failureReason: "Ran out of memory (limit 20Gi). Increase the session's memory limit, then resume it." }
     const offered = (extra, props) => mount(SessionStoppedNotice, { props: { session: { ...failed, ...extra }, ...props } }).find('[data-stopped-memory-limit]').exists()
     expect(offered({})).toBe(true)
+    expect(offered({ failureReason: "Ran out of memory. It used 19.2 of 20 GiB, 12 s before it stopped. The session probably reached its limit. Increase the session's memory limit, then resume it." })).toBe(true)
     for (const extra of [{ accessRole: 'Collaborator' }, { accessRole: 'Viewer' }, { mode: 'Scheduled' }, { phase: 'Paused' },
       { failureReason: 'clone: the script said: Ran out of memory' }, { interruption: { state: 'gaveUp' } }]) expect(offered(extra), JSON.stringify(extra)).toBe(false)
     expect(offered({}, { sharedToken: 'view-token' })).toBe(false)

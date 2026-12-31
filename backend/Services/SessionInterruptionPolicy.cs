@@ -88,8 +88,8 @@ public static class SessionInterruptionPolicy
     {
         var limit = pod?.Spec?.Containers?.FirstOrDefault(c => c.Name == "agent")?.Resources?.Limits?
             .TryGetValue("memory", out var quantity) == true ? quantity.ToString() : null;
-        var prefix = "Ran out of memory" + (limit is null ? "" : $" (limit {limit})");
-        const string unknown = ". The cause is unclear. Check session and node memory before resuming.";
+        const string prefix = "Ran out of memory";
+        const string unknown = ". It is not clear whether the session or its node ran short. Resume it. If it happens again, raise the memory limit or ask your administrator to check the node.";
         var agent = pod?.Status?.ContainerStatuses?.FirstOrDefault(c => c.Name == "agent");
         var end = agent?.State?.Terminated?.Reason == "OOMKilled"
             ? agent.State.Terminated : agent?.LastState?.Terminated;
@@ -99,38 +99,34 @@ public static class SessionInterruptionPolicy
             return prefix + unknown;
 
         var age = finish - at;
-        static string Size(long bytes) => bytes is > 0 and < 10737419 ? "<0.01 GiB"
-            : FormattableString.Invariant($"{bytes / 1073741824m:0.##} GiB");
-        var detail = $"used {Size(sample.Current.Value)} total";
         // File includes tmpfs. Anonymous memory alone misses that and unreclaimable kernel allocations.
-        decimal? retained = sample is { Anon: >= 0, Shmem: >= 0, Slab: >= 0 }
-            ? (decimal?)sample.Anon + sample.Shmem + sample.Slab : null;
-        if (retained is >= 0 && retained <= sample.Current)
-            detail = $"about {Size((long)retained)} hard to reclaim of {Size(sample.Current.Value)} total";
-        detail += $", {(long)age.TotalSeconds} s before stopping";
-        var reading = $"{prefix}. Last report: {detail}";
+        if (sample is not { Anon: >= 0, Shmem: >= 0, Slab: >= 0 }) return prefix + unknown;
+        decimal retained = (decimal)sample.Anon.Value + sample.Shmem.Value + sample.Slab.Value;
+        if (retained > sample.Current) return prefix + unknown;
+
+        static string GiB(decimal bytes) => bytes is > 0 and < 10737418.24m ? "<0.01"
+            : FormattableString.Invariant($"{bytes / 1073741824m:0.##}");
+        var configured = SessionResources.Parse(limit);
+        var amount = configured is > 0 ? $"{GiB(retained)} of {GiB(configured.Value)}" : GiB(retained);
+        var detail = $"{amount} GiB, {(long)age.TotalSeconds} s before it stopped";
+        var reading = $"{prefix}. It used {detail}";
         var podLimit = pod?.Spec?.Resources?.Limits?.TryGetValue("memory", out var shared) == true
             ? SessionResources.Parse(shared.ToString()) : null;
-        var configured = SessionResources.Parse(limit);
-        var effective = sample.Limit;
-        if (podLimit is > 0 && podLimit <= long.MaxValue && (effective is null || podLimit < effective))
-            effective = (long)podLimit;
-        if (effective is > 0 && configured != effective)
-            return reading + $". Effective limit {Size(effective.Value)}. Check pod and session limits.";
+        // The kernel rounds down to a page. A genuinely different or shared cap makes attribution unsafe.
         if (age > TimeSpan.FromSeconds(45) || configured is not { } cap || cap <= 0 ||
-            effective is null or <= 0 || retained is null || retained > sample.Current || podLimit <= cap)
+            sample.Limit is not > 0 || cap - sample.Limit.Value is < 0 or >= 65536 || podLimit <= cap)
             return reading + unknown;
 
         if (retained >= cap * 0.9m)
         {
             // Keep the existing action sentence so the stopped notice offers the limit editor.
-            var likely = $"Ran out of memory (limit {limit} probably reached, {detail})";
+            var likely = reading + ". The session probably reached its limit";
             if (SessionResources.Parse(ceiling) is { } most && cap >= most)
                 return likely + ". Ask your administrator to raise the hub ceiling or give the agent smaller steps.";
             return likely + ". Increase the session's memory limit, then resume it.";
         }
         if (sample.Peak >= sample.Current && sample.Peak <= cap / 2 && sample.Oom == 0 && sample.Max == 0)
-            return reading + ". The node was probably short of memory. Raise the request, run fewer sessions or add node memory.";
+            return $"{prefix}, although it used only {detail}. The node was probably short of memory. Resume it. If it happens again, run fewer sessions at once, raise the session's memory request or add memory.";
         return reading + unknown;
     }
 

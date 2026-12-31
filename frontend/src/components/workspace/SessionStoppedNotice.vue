@@ -24,7 +24,7 @@ const canResume = computed(() => canManage.value && props.session.canResume)
 const outOfMemory = computed(() => props.session.phase === 'Failed' && !props.session.interruption && /^Ran out of memory\b/.test(props.session.failureReason || ''))
 // Only the whole sentence that asks for a higher limit. At the hub's maximum it says something else, and
 // the field would refuse a higher value.
-const asksForMore = computed(() => /^Ran out of memory(?: \(limit [^()]+\))?\. Increase the session's memory limit, then resume it\.$/.test(props.session.failureReason || ''))
+const asksForMore = computed(() => /^Ran out of memory(?: \(limit [^()]+\)|\. It used [\d.<]+ of [\d.<]+ GiB, \d+ s before it stopped\. The session probably reached its limit)?\. Increase the session's memory limit, then resume it\.$/.test(props.session.failureReason || ''))
 const canRaise = computed(() => outOfMemory.value && asksForMore.value && canManage.value && props.session.mode !== 'Scheduled')
 </script>
 <template>

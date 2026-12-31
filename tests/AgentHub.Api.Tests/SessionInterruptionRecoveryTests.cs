@@ -55,8 +55,8 @@ public class SessionInterruptionRecoveryTests
 
     [Theory]
     [InlineData(3, 4, 40, "probably short")]
-    [InlineData(3, 4, 46, "unclear")]
-    [InlineData(3, 19, 10, "unclear")]
+    [InlineData(3, 4, 46, "not clear")]
+    [InlineData(3, 19, 10, "not clear")]
     [InlineData(18, 19, 10, "probably reached")]
     public void MemoryAdviceRequiresRecentEvidence(long anon, long peak, int seconds, string expected)
     {
@@ -74,15 +74,21 @@ public class SessionInterruptionRecoveryTests
         Assert.Contains(expected, reason);
         Assert.Contains($"{seconds} s before", reason);
         if (anon == 18) Assert.Contains("administrator", SessionInterruptionPolicy.OutOfMemoryReason(pod, "20Gi", record));
+        Assert.Contains($"{anon} of 20 GiB", reason);
+        record.MemorySample = record.MemorySample with { Limit = 20 * gib - 65535 };
+        Assert.Contains(expected, SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
+        record.MemorySample = record.MemorySample with { Limit = 20 * gib - 65536 };
+        Assert.Contains("not clear", SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
+        record.MemorySample = record.MemorySample with { Limit = 20 * gib };
         pod.Spec.Resources = new V1ResourceRequirements { Limits = new Dictionary<string, ResourceQuantity> { ["memory"] = new("10Gi") } };
-        Assert.Contains("Effective limit 10 GiB", SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
+        Assert.Contains("not clear", SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
         record.MemorySampleAt = Now.AddMinutes(-2);
-        Assert.DoesNotContain("Last report", SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
+        Assert.DoesNotContain("GiB", SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
     }
 
     [Fact]
     public void MissingSampleKeepsTheCauseOpen()
-        => AssertOutOfMemory("2Gi", "4Gi", "Ran out of memory (limit 2Gi). The cause is unclear. Check session and node memory before resuming.");
+        => AssertOutOfMemory("2Gi", "4Gi", "Ran out of memory. It is not clear whether the session or its node ran short. Resume it. If it happens again, raise the memory limit or ask your administrator to check the node.");
 
     [Theory]
     [InlineData(null, null, "4Gi")]
