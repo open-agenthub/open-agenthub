@@ -32,7 +32,7 @@ public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions o
         DeliverAsync(session, $"An approval is waiting for {session.Owner}.", null, ct);
 
     public Task OpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct = default) =>
-        DeliverAsync(session, TelegramDecisionRelay.Text(session.Id, session.Title, request), request, ct);
+        DeliverAsync(session, TelegramDecisionRelay.Body(request), request, ct);
 
     private static object Keyboard(DecisionRequest? question)
     {
@@ -52,9 +52,9 @@ public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions o
             var targets = await store.CandidatesAsync(session.Id, session.Owner, ct);
             if (targets.Count == 0) return;
             // Mask before splitting. Button labels use numbers so an option cannot bypass masking.
-            var header = await sessions.MaskSessionSecretsAsync(session.Id,
-                Prefix + session.Owner + "\n" + ChatFormatting.Header(session.Id, session.Title) + "\n", ct);
-            var intro = await sessions.MaskSessionSecretsAsync(session.Id,
+            var header = Prefix + await sessions.MaskSessionSecretsAsync(session.Id,
+                session.Owner + "\n" + ChatFormatting.Header(session.Id, session.Title) + "\n", ct);
+            var intro = targets.All(t => t.Introduced) ? "" : await sessions.MaskSessionSecretsAsync(session.Id,
                 $"{session.Owner} shared this session with you. Turn off messages below or in Shared with you.\n", ct);
             var body = await sessions.MaskSessionSecretsAsync(session.Id, message, ct);
             var chunks = ChatFormatting.Split(body, 4000 - header.Length - intro.Length);
@@ -95,8 +95,8 @@ public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions o
     {
         var target = receipt.Target;
         if (request.SessionId != target.Session || request.Owner != target.Owner) return;
-        var text = await sessions.MaskSessionSecretsAsync(target.Session,
-            $"{Prefix}{target.Owner}\n{request.Question}\n{DecisionRelayText.Closed(request)}", ct);
+        var text = Prefix + await sessions.MaskSessionSecretsAsync(target.Session,
+            $"{target.Owner}\n{request.Question}\n{DecisionRelayText.Closed(request)}", ct);
         await telegram.EditMessageTextAsync(target.Chat, receipt.Message, text, null, ct,
             () => store.CurrentAsync(target, ct));
     }

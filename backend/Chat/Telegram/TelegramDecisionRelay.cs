@@ -59,9 +59,12 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
     }
 
     /// <summary>The prompt's text (plain, no parse_mode, so the agent's text goes out verbatim).</summary>
-    public static string Text(string sessionId, string? title, DecisionRequest r)
+    public static string Text(string sessionId, string? title, DecisionRequest r) =>
+        ChatFormatting.Header(sessionId, title) + "\n" + Body(r);
+
+    internal static string Body(DecisionRequest r)
     {
-        var lines = new List<string> { ChatFormatting.Header(sessionId, title), $"❓ {DecisionRelayText.Urgency(r)}Decision needed: {r.Question}" };
+        var lines = new List<string> { $"❓ {DecisionRelayText.Urgency(r)}Decision needed: {r.Question}" };
         if (DecisionRelayText.Context(r) is { } context) lines.Add(context);
         for (var i = 0; i < r.Options.Count; i++) lines.Add($"{i + 1}. {r.Options[i]}");
         if (DecisionRelayText.Hint(r, ReplyHint) is { } hint) lines.Add(hint);
