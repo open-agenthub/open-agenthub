@@ -58,6 +58,7 @@ public static class BrowserSecretApi
         ["site_not_allowed"] = "browser_site_not_allowed", ["not_https"] = "browser_site_not_https",
         ["no_field"] = "browser_no_text_field", ["not_a_password_field"] = "browser_not_a_password_field",
         ["not_editable"] = "browser_field_not_editable", ["too_long"] = "browser_secret_too_long",
+        ["reopen_page"] = "browser_reopen_page",
         ["unconfirmed"] = Unconfirmed
     };
 }

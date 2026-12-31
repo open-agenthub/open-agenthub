@@ -78,7 +78,7 @@ that frame is unknown, the dialog text stays unavailable.
 
 Before comparing a field, keep only the output length plus room for the
 longest encoded value crossing the cut. This covers the boundary without
-searching the rest of the page. It remembers values in memory for the life
+searching the rest of the page. The supervisor remembers values in memory for the life
 of the browser, including earlier values after an edit or deletion. It recognizes
 literal text, common URL, form, HTML and JSON spellings, case changes and collapsed
 spaces. For a transformed match it can hide the entire field. Normalized offsets
@@ -92,6 +92,28 @@ page contents in the wrong process.
 
 The supervisor marks the field before typing, and screenshots cover it, because many sites have a button that shows the
 password. Rejected: masking on the agent's side, which would need the value there.
+
+## Browser access
+
+The supervisor launches Chromium with a fresh profile and keeps the browser
+lease token out of the child environment. Chromium listens on loopback.
+The supervisor opens the compatibility port only after the hub confirms that
+this session has neither a browser grant nor a recorded use. A routine gets
+the access mode without stored values or cookie access.
+
+The first named request after a later grant closes the listener and existing
+connections. The supervisor restarts Chromium with cookies only, then asks
+the agent to reopen the page. Closing only the listener would keep existing
+connections and site state. Keeping the old tabs would also retain that state.
+Deleting cookies would require another sign-in and often a second factor.
+
+## Decision replies
+
+The hub identifies repeat requests with a keyed digest of the original
+question and options. When the owner has a browser secret, the hub returns
+the chosen index regardless of the label. The requesting tool keeps its own
+labels. If it restarts, the index still identifies the choice. Storing another
+copy of the original labels would duplicate the text kept for people.
 
 ## Restart
 
@@ -123,7 +145,8 @@ site, counts from the next request on. The session's messages are masked with th
 
 - A page can still show what was typed. If a page shows the value as readable text, a screenshot can contain it: the
   supervisor masks text, and only the field itself is covered in pictures. The web app says so.
-- An agent that deliberately inspects the browser, for example through its debugging port, can read the field.
+- An allowed site can echo input and let the agent compare what is shown. Use
+  a strong password. Text on other origins is outside the masking scope.
 - A site the owner allows gets the value; that is the purpose.
 
 ## Second factors

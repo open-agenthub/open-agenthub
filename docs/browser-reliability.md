@@ -198,12 +198,11 @@ The supervisor tracks the tool connection across asynchronous calls. A late
 exception closes that connection and fails its pending calls without ending the
 browser or the other connections. Only the event category goes to the log.
 
-The supervisor connects to Chromium locally on 9223. Updated page tools reach the
-supervisor through the hub on the browser control port. Session access to the
-forwarded debugging port 9222 is still used by older session images and the direct
-fallback when either the hub or the browser lacks the page route. The standalone
-image smoke test also uses the forwarded port from its host. Removing the forward
-would require retiring that compatibility path and adapting the smoke test.
+Chromium listens on loopback port 9223. The supervisor owns the compatibility
+listener on 9222 for older sessions and the standalone smoke test. It starts
+closed and opens only for an ordinary browser after startup preparation.
+The supervisor closes existing connections and replaces the browser with a
+fresh profile before using a later grant. See [browser secrets](design/browser-secrets.md).
 
 A navigation waits up to 30 seconds. The hub gives the supervisor 50 seconds and
 the tool gives the hub 55 seconds. Page responses are limited to 32 MiB to allow

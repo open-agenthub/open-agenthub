@@ -759,7 +759,7 @@ function startContext() {
 }
 function startSupervisor(context, store, options) {
   return makeSupervisor({ healthPort: 0, connect: async () => ({ contexts: () => [context], close: async () => {} }),
-    fetch: (url, init) => url.endsWith('/json/version') ? new Response('{}') : url.endsWith('/values') ? jsonResponse([]) : store.fetch(url, init), ...options });
+    fetch: (url, init) => url.endsWith('/json/version') ? new Response('{}') : url.endsWith('/values') ? jsonResponse({ restricted: false, entries: [] }) : store.fetch(url, init), ...options });
 }
 function storedCookies(cookies) {
   return jsonResponse({ version: COOKIE_STATE_VERSION, cookies });

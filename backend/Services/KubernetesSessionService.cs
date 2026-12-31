@@ -447,11 +447,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public Task RememberBrowserUseAsync(SessionRecord session, string secretId)
         => _store.RecordBrowserUseAsync(session.Id, session.Owner, secretId, CancellationToken.None);
 
-    public async Task<IReadOnlyList<BrowserSecret>> UsedBrowserSecretsAsync(SessionRecord session, CancellationToken ct)
+    public async Task<(bool Restricted, IReadOnlyList<BrowserSecret> Used)> PrepareBrowserAsync(SessionRecord session, CancellationToken ct)
     {
         var used = await _store.BrowserUsesAsync(session.Id, session.Owner, ct);
-        if (used.Count == 0) return [];
-        return (await BrowserSecretsAsync(session, ct)).Where(secret => used.Contains(secret.Id)).ToList();
+        var granted = await BrowserSecretsAsync(session, ct);
+        // A routine always starts without cookies. It needs the access mode only.
+        return (granted.Count != 0 || used.Count != 0, session.Mode == SessionMode.Scheduled
+            ? [] : granted.Where(secret => used.Contains(secret.Id)).ToList());
     }
 
     public async Task<BrowserSecret?> BrowserSecretAsync(SessionRecord session, string name, CancellationToken ct = default)

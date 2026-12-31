@@ -95,7 +95,7 @@ public interface ISessionService
         => Task.FromResult(text);
     Task RememberBrowserUseAsync(Persistence.SessionRecord session, string secretId)
         => throw new NotSupportedException();
-    Task<IReadOnlyList<BrowserSecret>> UsedBrowserSecretsAsync(Persistence.SessionRecord session, CancellationToken ct)
+    Task<(bool Restricted, IReadOnlyList<BrowserSecret> Used)> PrepareBrowserAsync(Persistence.SessionRecord session, CancellationToken ct)
         => throw new NotSupportedException();
     /// <summary>The secret of that name the session may have typed into its browser, with its value for the browser
     /// pod alone. Null when it has none, or one that is delivered another way.</summary>

@@ -11,18 +11,19 @@ test('a fresh browser keeps sign-in cookies and waits for page preparation', {
     while (cleanup.length) await cleanup.pop()();
   }
   t.after(stop);
+  const compatibility = { open: () => assert.fail('Unexpected compatibility port'), close: async () => {} };
   let cookies;
   let available = true;
   const text = 'fixture ' + 'q'.repeat(3200);
   const callbackUrl = 'https://example.com/state';
   async function start() {
     const cdpUrl = await launchBrowser(t, cleanup);
-    const supervisor = new BrowserSupervisor({ cdpUrl, healthPort: 0, leaseId: 'running',
+    const supervisor = new BrowserSupervisor({ cdpUrl, compatibility, healthPort: 0, leaseId: 'running',
       token: 'browser', callbackUrl, fetch: async (url, options) => {
         if (url.startsWith(cdpUrl)) return fetch(url, options);
         if (url.startsWith(callbackUrl)) assert.equal(options.headers['X-Browser-Token'], 'browser');
         if (url === callbackUrl + '/values') return available
-          ? Response.json(cookies ? [{ name: 'login', text, sites: ['https://example.com'] }] : []) : new Response('', { status: 503 });
+          ? Response.json({ restricted: true, entries: cookies ? [{ name: 'login', text, sites: ['https://example.com'] }] : [] }) : new Response('', { status: 503 });
         if (url === callbackUrl) return Response.json({ getUrl: 'https://example.com/get', putUrl: 'https://example.com/put' });
         if (options.method === 'PUT') { cookies = options.body; return new Response(); }
         return cookies ? new Response(cookies) : new Response(null, { status: 404 });

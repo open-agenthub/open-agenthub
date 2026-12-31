@@ -66,7 +66,7 @@ public sealed class BrowserRuntimeClient(HttpClient client) : IBrowserRuntimeCli
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(RequestTimeout);
-        using var message = new HttpRequestMessage(HttpMethod.Post, Control(podIp, "secret/type-v2"))
+        using var message = new HttpRequestMessage(HttpMethod.Post, Control(podIp, "secret/type-v3"))
         {
             Content = JsonContent.Create(new { secret.Name, text = System.Text.Encoding.UTF8.GetString(secret.Value), sites = secret.Sites, anyField = secret.AnyField })
         };

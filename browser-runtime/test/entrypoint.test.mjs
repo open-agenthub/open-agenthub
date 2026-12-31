@@ -43,11 +43,11 @@ if [ ! -e "$AGENTHUB_BROWSER_X11_SOCKET_DIR/X99" ]; then
   exit 42
 fi
 echo "$name" >> "$AGENTHUB_TEST_EVENTS"
-if [ "$name" = "x11vnc" ] || [ "$name" = "chromium" ]; then echo "$name-args:$*" >> "$AGENTHUB_TEST_EVENTS"; fi
+if [ "$name" = "x11vnc" ] || [ "$name" = "node" ]; then echo "$name-args:$*" >> "$AGENTHUB_TEST_EVENTS"; fi
 trap 'exit 0' TERM INT
 while :; do sleep 1; done
 `;
-    for (const name of ['chromium', 'x11vnc', 'websockify', 'socat', 'node']) {
+    for (const name of ['x11vnc', 'websockify', 'node']) {
       await writeExecutable(path.join(binDirectory, name), dependentStub);
     }
 
@@ -94,9 +94,9 @@ while :; do sleep 1; done
     assert.ok(vncArguments.every(event => / -nosel /.test(event)),
       `x11vnc processes would share the browser clipboard with every viewer: ${vncArguments.join(', ')}`);
 
-    const chromiumArguments = events.filter(event => event.startsWith('chromium-args:'));
+    const chromiumArguments = events.filter(event => event.startsWith('node-args:/opt/browser/supervisor.mjs chromium'));
     assert.equal(chromiumArguments.length, 1, `Expected one Chromium process: ${events.join(', ')}`);
-    const switches = chromiumArguments[0].slice('chromium-args:'.length).split(' ');
+    const switches = chromiumArguments[0].slice('node-args:/opt/browser/supervisor.mjs chromium'.length).split(' ');
     // A pod has no GPU, and without this opt-in Chromium hands out no WebGL context at all.
     assert.ok(switches.includes('--enable-unsafe-swiftshader'),
       `Chromium is not opted into software WebGL, so getContext('webgl') returns null: ${switches.join(' ')}`);
@@ -110,7 +110,7 @@ while :; do sleep 1; done
     assert.ok(switches.includes('--no-sandbox'), `Chromium cannot start in the pod without --no-sandbox: ${switches.join(' ')}`);
 
     const readyIndex = events.indexOf('Xvfb-ready');
-    for (const name of ['chromium', 'x11vnc', 'websockify', 'socat', 'node']) {
+    for (const name of ['x11vnc', 'websockify', 'node']) {
       const index = events.indexOf(name);
       assert.ok(index > readyIndex, `${name} started before Xvfb: ${events.join(', ')}`);
     }

@@ -18,7 +18,7 @@ public interface IBrowserService
     Task<BrowserLease?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default);
     /// <summary>Stops the browser only while the session still has this lease.</summary>
     Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default);
-    Task<SessionRecord?> LeaseSessionAsync(string leaseId, string token, CancellationToken ct)
+    Task<SessionRecord?> LeaseSessionAsync(string leaseId, string token, CancellationToken ct, bool prepare = false)
         => Task.FromResult<SessionRecord?>(null);
     Task<BrowserStateUrls?> MintStateUrlsAsync(
         string leaseId, string token, CancellationToken ct = default);

@@ -89,7 +89,7 @@ export class PageTools {
     });
     try {
       if (body.action === 'open') {
-        return await Promise.race([fault, session.start().then(() => ({ clientId: id, pageVersion: 2 }))]);
+        return await Promise.race([fault, session.start().then(() => ({ clientId: id, pageVersion: 3 }))]);
       }
       // A click can wait on the very dialog that the caller needs to answer.
       const dialog = new Promise(resolve => {

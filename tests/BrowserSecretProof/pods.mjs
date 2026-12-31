@@ -3,7 +3,6 @@
 // directory, /secrets included, because this machine may have a login of its own there.
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
-import net from 'node:net'
 import path from 'node:path'
 
 const { REPO, KUBECTL = 'kubectl', KUBECONFIG_ADMIN, RIG, CHROME, CLAUDE_BIN_DIR, CODEX_BIN_DIR } = process.env
@@ -67,14 +66,11 @@ function startSession(pod, dir) {
 
 function startBrowser(pod, dir) {
   const env = envOf(pod, pod.spec.containers[0])
-  const chromium = spawn(CHROME, ['--remote-debugging-port=9223', `--user-data-dir=${path.join(RIG, 'profiles', pod.metadata.uid)}`, '--no-first-run', '--no-default-browser-check',
-    '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-sync', '--ignore-certificate-errors',
-    '--host-resolver-rules=MAP signin.example 127.0.0.1:18443, MAP other.example 127.0.0.1:18443', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
-  const forward = net.createServer(from => { const to = net.connect(9223, '127.0.0.1'); from.pipe(to).pipe(from); from.on('error', () => to.destroy()); to.on('error', () => from.destroy()) }).listen(9222, '127.0.0.1')
-  const supervisor = spawn(process.execPath, [path.join(REPO, 'browser-runtime/supervisor.mjs')], { env: { ...own, ...env, HOME: path.join(dir, 'home') }, stdio: ['ignore', 'pipe', 'pipe'] })
-  chromium.stderr.on('data', chunk => fs.appendFileSync(path.join(dir, 'chromium.log'), chunk))
-  supervisor.on('exit', () => { chromium.kill('SIGTERM'); forward.close() })
-  return supervisor
+  return spawn(process.execPath, [path.join(REPO, 'browser-runtime/supervisor.mjs'), CHROME,
+    '--no-first-run', '--no-default-browser-check', '--no-sandbox', '--disable-gpu', '--disable-background-networking',
+    '--disable-sync', '--ignore-certificate-errors',
+    '--host-resolver-rules=MAP signin.example 127.0.0.1:18443, MAP other.example 127.0.0.1:18443'],
+  { env: { ...own, ...env, HOME: path.join(dir, 'home'), AGENTHUB_BROWSER_DATA_DIR: dir }, stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
 /** Follows the pods until `stop`; `dirs` has the directory of each. */

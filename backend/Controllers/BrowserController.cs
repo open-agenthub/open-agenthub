@@ -93,7 +93,7 @@ public sealed class BrowserController(
         await BrowserDialogApi.RunAsync(this, await TargetAsync(caller, lease, ct), request, runtime, ct), ct);
 
     /// <summary>Types a secret of the session by its name (docs/design/browser-secrets.md).</summary>
-    [HttpPost("secret-v2")]
+    [HttpPost("secret-v3")]
     [RequestSizeLimit(4096)]
     public Task<IActionResult> Secret(string id, [FromBody] BrowserSecretRequest request, [FromServices] ISessionService sessions,
         [FromServices] IBrowserRuntimeClient runtime, [FromServices] ILogger<BrowserController> log, CancellationToken ct) =>

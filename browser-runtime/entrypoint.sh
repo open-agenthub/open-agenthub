@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+lease_token=${AGENTHUB_BROWSER_LEASE_TOKEN:-}
+unset AGENTHUB_BROWSER_LEASE_TOKEN
 export DISPLAY=:99
 SCREEN="${AGENTHUB_BROWSER_SCREEN:-2560x1600}"
 X11_SOCKET_DIR="${AGENTHUB_BROWSER_X11_SOCKET_DIR:-/tmp/.X11-unix}"
@@ -71,19 +73,18 @@ done
 # --ignore-gpu-blocklist also yield a context, but put every page's compositing on a CPU
 # rasteriser and more than double the CPU of a page that never asks for WebGL.
 # docs/browser-security.md says what "unsafe" means for this pod.
-start_child chromium \
+export AGENTHUB_BROWSER_LEASE_TOKEN="$lease_token"
+start_child node /opt/browser/supervisor.mjs chromium \
   --display=:99 \
-  --remote-debugging-address=127.0.0.1 \
-  --remote-debugging-port=9223 \
-  --user-data-dir="$DATA_DIR/chromium" \
   --no-first-run \
   --no-default-browser-check \
   --no-sandbox \
   --disable-background-networking \
   --disable-component-update \
   --disable-sync \
-  --enable-unsafe-swiftshader \
-  about:blank
+  --enable-unsafe-swiftshader
+SUPERVISOR_PID=$CHILD_PID
+unset AGENTHUB_BROWSER_LEASE_TOKEN lease_token
 # -nosel: x11vnc would otherwise push every copy made in Chromium to all connected viewers,
 # view-only ones included. The clipboard goes through the supervisor instead, per request and
 # only for a viewer allowed to control the browser.
@@ -91,10 +92,6 @@ start_child x11vnc -display :99 -localhost -forever -shared -nosel -xrandr resiz
 start_child x11vnc -display :99 -localhost -forever -shared -nosel -viewonly -xrandr resize -nopw -rfbport 5901
 start_child websockify 0.0.0.0:6080 127.0.0.1:5900
 start_child websockify 0.0.0.0:6082 127.0.0.1:5901
-start_child socat TCP-LISTEN:9222,fork,reuseaddr TCP:127.0.0.1:9223
-start_child node /opt/browser/supervisor.mjs
-SUPERVISOR_PID=$CHILD_PID
-
 while :; do
   for pid in $PIDS; do
     if ! kill -0 "$pid" 2>/dev/null; then

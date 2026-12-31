@@ -34,7 +34,7 @@ test('real browser: the agent types a secret by its name and never sees the valu
     async typeSecret(name) {
       assert.equal(name, 'shop-login');
       const { text, anyField } = secret;
-      const response = await fetch('http://127.0.0.1:6081/secret/type-v2', {
+      const response = await fetch('http://127.0.0.1:6081/secret/type-v3', {
         method: 'POST', headers: { 'X-Browser-Lease': 'lease' }, body: JSON.stringify({ text, anyField, sites: [SITE] }),
       });
       assert.equal(response.status, 200);

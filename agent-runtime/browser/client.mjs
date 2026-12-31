@@ -14,6 +14,7 @@ export const SECRET_ERRORS = Object.freeze({
   browser_secret_too_long: 'The field is too short for this secret. Nothing was typed.',
   browser_secret_failed: 'The secret was not typed. Take a new snapshot.',
   browser_secret_unconfirmed: 'It could not be confirmed that the field holds the secret. Take a new screenshot, and do not type it again before you have looked.',
+  browser_reopen_page: 'The browser restarted with its sign-in cookies. Open the page again before typing by name.',
   browser_restart_needed: 'This browser was started before an update. Call browser_stop, then browser_start, and sign in again.'
 });
 
@@ -55,7 +56,7 @@ export class BrowserBackendClient {
   async stop() { await this.#request('DELETE'); return { phase: 'Stopped' }; }
 
   dialog(body = {}) { return this.#request('POST', body); }
-  typeSecret(name) { return this.#request('POST', { name }, '/secret-v2'); }
+  typeSecret(name) { return this.#request('POST', { name }, '/secret-v3'); }
 
   page(body) { return this.#request('POST', body, '/page'); }
 

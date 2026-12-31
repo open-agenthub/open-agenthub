@@ -75,7 +75,7 @@ test('a secret is asked for by name, and a refusal comes with its reason and sit
   const calls = [];
   const typed = { typed: 'shop-login', site: 'https://signin.example' };
   assert.deepEqual(await (await answering(200, typed, calls)).typeSecret('shop-login'), typed);
-  assert.deepEqual(calls, [['http://backend/internal/sessions/session-1/browser/secret-v2', 'POST', { name: 'shop-login' }]]);
+  assert.deepEqual(calls, [['http://backend/internal/sessions/session-1/browser/secret-v3', 'POST', { name: 'shop-login' }]]);
 
   const refused = await answering(409, { code: 'browser_site_not_allowed', site: 'https://other.example', more: 'text' });
   await assert.rejects(refused.typeSecret('shop-login'), error => {
@@ -152,7 +152,7 @@ test('named typing requires supervisor page support and stays on that connection
   });
   await client.start();
   await assert.rejects(client.typeSecret('e3-1', 'login'), /browser_restart_needed/);
-  version = 2;
+  version = 3;
   await client.start();
   await client.typeSecret('e3-1', 'login');
   missing = true;

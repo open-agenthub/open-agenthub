@@ -33,7 +33,7 @@ test('restore retries without returning page data while startup is pending', asy
       assert.equal(url, 'https://example.com/state/values');
       assert.equal(options.headers['X-Browser-Token'], 'test');
       return ++tries === 1 ? new Response('', { status: 503 }) :
-        Response.json([{ name: 'first', text: 'sample value', sites: ['https://example.com'] }]);
+        Response.json({ restricted: true, entries: [{ name: 'first', text: 'sample value', sites: ['https://example.com'] }] });
     }
   });
   assert.equal(await supervisor.prepareText(), false);

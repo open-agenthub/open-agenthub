@@ -1,3 +1,4 @@
+import { BrowserPort, BrowserProcess } from './browser-process.mjs';
 import { PageText } from './page-text.mjs';
 import { PageTools } from './page-tools.mjs';
 import { execFile as execFileCallback } from 'node:child_process';
@@ -330,7 +331,12 @@ export class BrowserSupervisor {
     this.clipboardBudgetMs = options.clipboardBudgetMs ?? CLIPBOARD_BUDGET_MS;
     this.pageText = new PageText();
     this.pageTools = new PageTools(this.cdpUrl, this.pageText.read);
-    this.textReady = !this.callbackUrl;
+    this.preparationUrl = options.preparationUrl ?? (process.env.AGENTHUB_BROWSER_PREPARATION_URL ||
+      (this.callbackUrl ? this.callbackUrl + '/values' : ''));
+    this.process = options.launcher;
+    this.port = options.compatibility;
+    this.textReady = !this.preparationUrl;
+    this.restricted = false;
     this.healthPort = options.healthPort ?? 6081;
     this.sleep = options.sleep ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
     this.resizeTail = Promise.resolve();
@@ -564,6 +570,12 @@ export class BrowserSupervisor {
       if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) throw new ClipboardTargetError('Another browser is meant');
       if (!await this.prepareText()) return response.writeHead(503).end();
       const secret = validateSecret(body);
+      if (this.exposed) {
+        this.restarting ??= this.restartPrivate();
+        await this.restarting;
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        return response.end(JSON.stringify({ refused: 'reopen_page' }));
+      }
       // A lost response can leave the value in the document.
       this.pageText.remember(secret.text, body.name, secret.sites);
       const answer = await this.typeSecret(secret);
@@ -674,6 +686,7 @@ export class BrowserSupervisor {
   }
 
   async handleRequest(request, response) {
+    if (this.restarting && request.url !== '/healthz') return response.writeHead(503).end();
     if (request.method === 'POST' && request.url === '/page' &&
         request.headers['content-type']?.split(';')[0] === 'application/json') {
       if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) {
@@ -700,7 +713,7 @@ export class BrowserSupervisor {
       response.end('ok');
       return;
     }
-    if (request.method === 'POST' && request.url === '/secret/type-v2') {
+    if (request.method === 'POST' && request.url === '/secret/type-v3') {
       await this.handleSecretRequest(request, response);
       return;
     }
@@ -725,8 +738,7 @@ export class BrowserSupervisor {
     response.end();
   }
 
-  async start() {
-    const deadline = Date.now() + this.startBudgetMs;
+  async attach(deadline) {
     await waitForCdp(this.cdpUrl, this.fetch, Math.min(CDP_READY_TIMEOUT_MS, this.startBudgetMs));
     // Playwright reads a timeout of 0 as none.
     this.browser = await this.connect(this.cdpUrl, Math.max(1, deadline - Date.now()));
@@ -742,8 +754,36 @@ export class BrowserSupervisor {
     await Promise.all(this.context.pages().map(page => this.watchDialogPage(page)));
     await this.context.addInitScript(openPopupsAsTabs);
     this.context.on('page', page => void this.keepInFirstWindow(page).catch(() => undefined));
+  }
+
+  async restartPrivate() {
+    await this.port.close();
+    this.pageTools.close();
+    this.dialogs.clear();
+    const checkpoint = this.mayCheckpoint;
+    this.mayCheckpoint = false;
+    await this.checkpointTail;
+    const cookies = await this.context.cookies();
+    await this.process.stop();
+    await this.process.start();
+    await this.attach(Date.now() + this.startBudgetMs);
+    await this.context.addCookies(cookies);
+    this.mayCheckpoint = checkpoint;
+    this.exposed = false;
+    this.restricted = true;
+    this.restarting = null;
+  }
+
+  async start() {
+    const deadline = Date.now() + this.startBudgetMs;
+    await this.process?.start();
+    await this.attach(deadline);
     await this.prepareText(Math.max(1, Math.min(3000, deadline - Date.now())));
     await this.restore(Math.min(this.restoreBudgetMs, deadline - Date.now()));
+    if (this.textReady && !this.restricted && this.port) {
+      await this.port.open();
+      this.exposed = true;
+    }
     this.timer = this.setInterval(() => void this.checkpoint(), this.checkpointSeconds * 1000);
     this.timer.unref?.();
     this.healthServer = http.createServer((request, response) => {
@@ -765,15 +805,17 @@ export class BrowserSupervisor {
   async loadText(signal) {
     if (!this.token) return false;
     try {
-      const response = await this.fetch(this.callbackUrl + '/values', {
+      const response = await this.fetch(this.preparationUrl, {
         headers: { 'X-Browser-Token': this.token }, redirect: 'error', signal
       });
       if (!response.ok) return false;
-      const entries = await readJsonBounded(response, 8 * 1024 * 1024);
+      const { restricted, entries } = await readJsonBounded(response, 8 * 1024 * 1024);
+      if (typeof restricted !== 'boolean') return false;
       if (signal.aborted) return false;
       if (!Array.isArray(entries) || !entries.every(item => typeof item?.text === 'string' &&
           item.text && typeof item.name === 'string' && Array.isArray(item.sites) && item.sites.every(site => typeof site === 'string'))) return false;
       for (const { text, name, sites } of entries) this.pageText.remember(text, name, sites);
+      this.restricted = restricted || entries.length > 0;
       this.textReady = true;
       return true;
     } catch { return false; }
@@ -898,11 +940,13 @@ export class BrowserSupervisor {
   async shutdown() {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    await this.port?.close();
     this.pageTools.close();
     if (this.timer) this.clearInterval(this.timer);
     await Promise.race([this.checkpoint(), new Promise(resolve => { const timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS); timer.unref?.(); })]);
     if (this.healthServer) await new Promise(resolve => this.healthServer.close(resolve));
     await this.browser?.close().catch(error => diagnostic('browser disconnect failed', error));
+    await this.process?.stop();
   }
 }
 
@@ -986,7 +1030,11 @@ function errorCategory(error) {
 }
 
 async function main() {
-  const supervisor = new BrowserSupervisor();
+  const [, , command, ...args] = process.argv;
+  const launcher = command ? new BrowserProcess(command, args, process.env.AGENTHUB_BROWSER_DATA_DIR || '/data',
+    () => process.exit(1)) : null;
+  const supervisor = new BrowserSupervisor({ launcher, compatibility: new BrowserPort() });
+  delete process.env.AGENTHUB_BROWSER_LEASE_TOKEN;
   const terminate = async () => { await supervisor.shutdown(); process.exit(0); };
   process.once('SIGTERM', terminate);
   process.once('SIGINT', terminate);

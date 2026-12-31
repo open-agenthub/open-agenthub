@@ -161,19 +161,22 @@ public sealed class BrowserSecretTests
         Assert.Equal("[secret:shop-login] and synthetic value 2",
             await rig.Service.MaskSessionSecretsAsync("sid", $"{Value} and synthetic value 2"));
 
+        var start = await rig.Service.PrepareBrowserAsync(rig.Record, default);
+        Assert.True(start.Restricted);
+        Assert.Empty(start.Used);
         rig.BrowserUses.Add(other.Id);
-        Assert.Empty(await rig.Service.UsedBrowserSecretsAsync(rig.Record, default));
+        Assert.Empty((await rig.Service.PrepareBrowserAsync(rig.Record, default)).Used);
         rig.BrowserUses.Clear();
         rig.BrowserUses.Add(given.Id);
         await rig.Service.GrantSessionSecretAsync("owner", "sid", other.Id);
         await rig.Service.UpsertSessionSecretAsync("owner", Browser(value: "replacement value") with { Id = given.Id });
-        var restored = Assert.Single(await rig.Service.UsedBrowserSecretsAsync(rig.Record, default));
+        var restored = Assert.Single((await rig.Service.PrepareBrowserAsync(rig.Record, default)).Used);
         Assert.Equal((given.Id, "replacement value"), (restored.Id, Encoding.UTF8.GetString(restored.Value)));
 
         await rig.Service.UpsertSessionSecretAsync("owner", Browser(value: null) with { Id = given.Id, Sites = ["https://moved.example"] });
         Assert.Equal(["https://moved.example"], (await rig.Service.BrowserSecretAsync(rig.Record, "shop-login"))!.Sites);
         await rig.Service.DeleteSessionSecretAsync("owner", given.Id);
-        Assert.Empty(await rig.Service.UsedBrowserSecretsAsync(rig.Record, default));
+        Assert.Empty((await rig.Service.PrepareBrowserAsync(rig.Record, default)).Used);
         Assert.Null(await rig.Service.BrowserSecretAsync(rig.Record, "shop-login"));
     }
 
@@ -201,7 +204,7 @@ public sealed class BrowserSecretTests
         var answer = await client.TypeSecretAsync("10.0.0.9", "lease-1", Secret());
 
         Assert.Equal(new(true, null, "https://signin.example"), answer);
-        Assert.Equal("http://10.0.0.9:6081/secret/type-v2", handler.Uri);
+        Assert.Equal("http://10.0.0.9:6081/secret/type-v3", handler.Uri);
         Assert.Equal("lease-1", handler.Lease);
         Assert.Equal("""{"name":"shop-login","text":"synthetic value 1","sites":["https://signin.example"],"anyField":false}""", handler.Body);
     }

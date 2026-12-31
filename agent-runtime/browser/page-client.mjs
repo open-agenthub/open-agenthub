@@ -41,8 +41,8 @@ export class PageClient {
       return this.direct.start(this.connection);
     }
     if (!reply?.clientId) throw new Error(reply?.error ?? 'browser_operation_failed');
-    if (this.protectedPages && reply.pageVersion !== 2) throw new Error('browser_text_unavailable');
-    this.protectedPages = reply.pageVersion === 2;
+    if (this.protectedPages && reply.pageVersion !== 3) throw new Error('browser_text_unavailable');
+    this.protectedPages = reply.pageVersion === 3;
     this.clientId = reply.clientId;
   }
 
