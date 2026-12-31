@@ -75,9 +75,11 @@ public static partial class NativeTranscript
     }
 
     // Workspace hides native notices. During replacement they must never let a later
-    // matching prompt stand in for an unexpected first turn.
+    // matching prompt stand in for an unexpected first turn. That includes the messages Claude Code
+    // records as user lines and the Workspace shows as notes (#1000).
     public static string? FirstHandoverTurn(string? jsonl) =>
-        Append([], jsonl, verifyingHandover: true).FirstOrDefault(entry => entry.Role == "user")?.Text;
+        Append([], jsonl, verifyingHandover: true)
+            .FirstOrDefault(entry => entry.Role == "user" || entry.Recorded is not null && !entry.WorkspaceOnly) is { } first ? first.Recorded ?? first.Text : null;
 
     public static IReadOnlyList<TranscriptEntry> Append(IReadOnlyList<TranscriptEntry> previous, string? jsonl) =>
         Append(previous, jsonl, verifyingHandover: false);

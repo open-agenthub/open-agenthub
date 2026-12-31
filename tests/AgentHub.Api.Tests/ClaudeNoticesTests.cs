@@ -193,6 +193,15 @@ public class ClaudeNoticesTests
     }
 
     [Fact]
+    public void ANoteIsNotSkippedWhenAHandoverIsVerified()
+    {
+        string Lines(params object[] rows) => string.Join('\n', rows.Select(row => JsonSerializer.Serialize(row)));
+        Assert.Equal("Hand over", NativeTranscript.FirstHandoverTurn(Lines(User("Hand over", "human", "typed"), Task("<task-notification><summary>x</summary></task-notification>"))));
+        // Something else came first: it must be reported, not passed over in favour of the match behind it.
+        Assert.Equal("<bash-input>ls</bash-input>", NativeTranscript.FirstHandoverTurn(Lines(User("<bash-input>ls</bash-input>"), User("Hand over", "human", "typed"))));
+    }
+
+    [Fact]
     public void AQueuedMessageOfThePersonIsNeverATask()
     {
         object Queued(string? origin) => new { type = "attachment", attachment = new { type = "queued_command", commandMode = "task-notification", humanTurn = true,
