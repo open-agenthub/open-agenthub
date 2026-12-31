@@ -1541,10 +1541,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         {
             // Reported as failed, so the same request must not find it as created.
             if (once is not null) await _store.ForgetCreationAsync(owner, once.Key, CancellationToken.None);
-            await _ephemeralApiMcps.DeleteBySessionAsync(id, ct);
+            await _ephemeralApiMcps.DeleteBySessionAsync(id, once is null ? ct : CancellationToken.None);
             throw;
         }
-        return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: ct);
+        // The start may have used up its time. What became of it is still to be told.
+        using var answer = new CancellationTokenSource(SettleLimit);
+        return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: once is null ? ct : answer.Token);
     }
 
     public async Task<SessionInfo> DuplicateSessionAsync(string owner, string id, DuplicateSessionRequest request, CancellationToken ct = default)

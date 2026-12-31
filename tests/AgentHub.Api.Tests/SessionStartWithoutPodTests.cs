@@ -115,7 +115,7 @@ public class SessionStartWithoutPodTests
 
     // ---- The same creation request more than once (docs/session-creation.md)
 
-    private static CreateSessionRequest Task(string title = "new") =>
+    private static CreateSessionRequest Asked(string title = "new") =>
         new() { Title = title, Prompt = "Do it", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Interactive };
 
     [PostgreSqlFact]
@@ -124,13 +124,13 @@ public class SessionStartWithoutPodTests
         await using var scene = await Scene.StartAsync();
         var key = Guid.NewGuid();
         Assert.Null(await scene.Service.FindCreatedAsync("owner", key));
-        var first = await scene.Service.CreateSessionOnceAsync("owner", Task(), key);
-        Assert.Equal(first.Id, (await scene.Service.CreateSessionOnceAsync("owner", Task(), key)).Id);
+        var first = await scene.Service.CreateSessionOnceAsync("owner", Asked(), key);
+        Assert.Equal(first.Id, (await scene.Service.CreateSessionOnceAsync("owner", Asked(), key)).Id);
         Assert.Equal(first.Id, (await scene.Service.FindCreatedAsync("owner", key))!.Id);
         Assert.Equal(["pod"], scene.Rig.Started);
 
         // Another task with the same key is refused, and nothing about the first one changes.
-        var changed = await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Task("other"), key));
+        var changed = await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Asked("other"), key));
         Assert.Equal((409, "creation_changed"), (changed.Status, changed.Code));
         Assert.Equal("new", (await scene.RowAsync(first.Id)).Title);
 
@@ -138,7 +138,7 @@ public class SessionStartWithoutPodTests
         Assert.Null(await scene.Service.FindCreatedAsync("stranger", key));
 
         await scene.Service.DeleteSessionAsync("owner", first.Id);
-        var gone = await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Task(), key));
+        var gone = await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Asked(), key));
         Assert.Equal((410, "creation_deleted"), (gone.Status, gone.Code));
         await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.FindCreatedAsync("owner", key));
         Assert.Equal(["pod"], scene.Rig.Started);
@@ -152,7 +152,7 @@ public class SessionStartWithoutPodTests
         var other = scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(scene.Database.Configuration),
             startMarker: new PostgresSessionStartMarker(scene.Database.Configuration), interruptions: new PostgresSessionInterruptionStore(scene.Database.Configuration),
             lifecycle: new PostgresSessionExpiryLock(scene.Database.Configuration));
-        var created = await System.Threading.Tasks.Task.WhenAll(Enumerable.Range(0, 8).Select(i => (i % 2 == 0 ? scene.Service : other).CreateSessionOnceAsync("owner", Task(), key)));
+        var created = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => (i % 2 == 0 ? scene.Service : other).CreateSessionOnceAsync("owner", Asked(), key)));
         Assert.Single(created.Select(s => s.Id).Distinct());
         Assert.Equal(["pod"], scene.Rig.Started);
         Assert.Equal(2, (await scene.Database.Sessions.ListAsync("owner")).Count);
@@ -166,7 +166,7 @@ public class SessionStartWithoutPodTests
         scene.Rig.HoldCreate = (arrived, release);
         using var caller = new CancellationTokenSource();
         var key = Guid.NewGuid();
-        var start = scene.Service.CreateSessionOnceAsync("owner", Task(), key, caller.Token);
+        var start = scene.Service.CreateSessionOnceAsync("owner", Asked(), key, caller.Token);
         await arrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
         caller.Cancel();
         // Found while its start is still running.
@@ -182,7 +182,7 @@ public class SessionStartWithoutPodTests
     {
         await using var scene = await Scene.StartAsync();
         var key = Guid.NewGuid();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scene.Service.CreateSessionOnceAsync("owner", Task(), key, new CancellationToken(true)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scene.Service.CreateSessionOnceAsync("owner", Asked(), key, new CancellationToken(true)));
         Assert.Null(await scene.Service.FindCreatedAsync("owner", key));
         Assert.Single(await scene.Database.Sessions.ListAsync("owner"));
     }
@@ -197,7 +197,7 @@ public class SessionStartWithoutPodTests
             lifecycle: scene.Locks, lifetime: life);
         TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         scene.Rig.HoldCreate = (arrived, release);
-        var start = service.CreateSessionOnceAsync("owner", Task(), Guid.NewGuid());
+        var start = service.CreateSessionOnceAsync("owner", Asked(), Guid.NewGuid());
         await arrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
         life.StopApplication();
         var watch = System.Diagnostics.Stopwatch.StartNew();
