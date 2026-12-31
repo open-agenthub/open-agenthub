@@ -206,10 +206,11 @@ onBeforeUnmount(() => {
 .model-switch { position: relative; display: inline-flex; }
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; padding: 5px 10px; border: 1px solid var(--border-2); border-radius: 8px; background: none; color: var(--text); font-size: 12px; }
 .chip.readonly { color: var(--muted); }
-/* Over the corner, so the button keeps its width on the smallest phone. */
+/* In the button's own padding, so it takes no width on the smallest phone. Inside rather than over
+   the corner: the composer's button has no border, and the dot looked like it belonged to nothing. */
 .chip { position: relative; }
 .newer-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.chip .newer-mark { position: absolute; top: -3px; right: -3px; box-shadow: 0 0 0 2px var(--panel); }
+.chip .newer-mark { position: absolute; top: 4px; right: 4px; }
 .mark { display: none; }
 /* The smallest phones left one letter of the name. The button's own name still says it all. */
 @container chat (max-width: 340px) { button.chip .mark { display: block; } button.chip .value { display: none; } }
@@ -234,6 +235,7 @@ onBeforeUnmount(() => {
 .option:hover { background: var(--panel-2); }
 .option.on { background: var(--soft); }
 .option.newer { margin-bottom: 8px; border: 1px solid var(--border-2); }
+.newer .caps { font-weight: 400; }
 .tag { color: var(--muted); font-weight: 400; font-size: 13px; }
 .caps { display: block; color: var(--muted); font-size: 13px; }
 .row { display: flex; gap: 6px; }
