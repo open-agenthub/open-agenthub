@@ -186,19 +186,248 @@ test('viewport HTTP handler reports runtime failures without terminating the ser
   assert.equal((await invokeViewport(supervisor, JSON.stringify({ width: 900, height: 700 }))).status, 204);
 });
 
-test('corrupt restore state is ignored without interrupting startup', async () => {
-  const context = fakeContext();
-  const requests = [];
-  const supervisor = makeSupervisor({ context, fetch: async (url, options = {}) => {
-    requests.push({ url, options });
-    if (url.endsWith('/state-urls')) return jsonResponse({ getUrl: 'https://store.test/get', putUrl: 'https://store.test/put' });
-    return new Response('{broken', { status: 200 });
-  } });
-  await supervisor.restore();
+const maintenancePage = () => new Response('<html>maintenance</html>', { status: 200 });
+let outage = 0;
+for (const [name, answers] of [
+  ['an HTML page with status 200', { get: maintenancePage }],
+  ['an error followed by an HTML page', { get: () => outage++ < 3 ? new Response(null, { status: 503 }) : maintenancePage() }],
+  ['broken JSON', { get: () => new Response('{broken') }],
+  ['an empty body', { get: () => new Response('') }],
+  ['an unknown version', { get: () => jsonResponse({ version: 99, cookies: [] }) }],
+  ['no usable cookie in the list', { get: () => storedCookies([{ name: 'session' }]) }],
+  ['more than the size limit', { get: () => new Response('x'.repeat(2_000)) }],
+  ['a declared length over the limit', { get: () => new Response('{}', { headers: { 'Content-Length': '2000' } }) }],
+  ['an HTML page instead of the state URLs', { urls: maintenancePage }],
+]) test(`what could not be read is never replaced: ${name}`, async () => {
+  const store = cookieStore(answers);
+  const context = fakeContext([validCookie]);
+  const supervisor = makeSupervisor({ context, fetch: store.fetch, sleep: async () => {}, maxBytes: 1_000 });
+  assert.equal(await supervisor.restore(), false);
   assert.equal(context.addCookiesCalls.length, 0);
-  assert.equal(requests[0].options.headers['X-Browser-Token'], 'lease-secret');
-  assert.ok(!requests[0].url.includes('lease-secret'));
-  assert.equal(requests[1].options.headers, undefined);
+  assert.equal(store.requests.filter(request => request.url.endsWith('/state-urls')).length, 4);
+  store.recover();
+  assert.equal(await supervisor.checkpoint(), false);
+  await supervisor.shutdown();
+  assert.deepEqual(store.puts, []);
+});
+
+test('restore sends the lease token to the hub only', async () => {
+  const store = cookieStore({ get: () => new Response(null, { status: 404 }) });
+  await makeSupervisor({ context: fakeContext(), fetch: store.fetch }).restore();
+  assert.equal(store.requests[0].options.headers['X-Browser-Token'], 'lease-secret');
+  assert.ok(!store.requests[0].url.includes('lease-secret'));
+  assert.equal(store.requests[1].options.headers, undefined);
+});
+
+for (const [name, answers] of [
+  ['storage answers with an error', { get: () => new Response(null, { status: 503 }) }],
+  ['storage refuses access', { get: () => new Response(null, { status: 403 }) }],
+  ['storage is unreachable', { get: () => { throw new Error('connect ECONNREFUSED'); } }],
+  ['the hub is unreachable', { urls: () => { throw new Error('connect ECONNREFUSED'); } }],
+  ['the hub answers with an error', { urls: () => new Response(null, { status: 502 }) }],
+]) test(`stored cookies are kept when ${name} during the restore`, async () => {
+  const store = cookieStore(answers);
+  const supervisor = makeSupervisor({ context: fakeContext([]), fetch: store.fetch, sleep: async () => {} });
+  assert.equal(await supervisor.restore(), false);
+  // Everything works again by the time of the checkpoints.
+  store.recover();
+  assert.equal(await supervisor.checkpoint(), false);
+  await supervisor.shutdown();
+  assert.deepEqual(store.puts, []);
+});
+
+test('a restore that succeeds on a later attempt restores and saves', async () => {
+  let failures = 2;
+  const store = cookieStore({ get: () => failures-- > 0 ? new Response(null, { status: 503 }) : storedCookies([validCookie]) });
+  const context = fakeContext([validCookie]);
+  const delays = [];
+  const supervisor = makeSupervisor({ context, fetch: store.fetch, sleep: async delay => { delays.push(delay); } });
+  assert.equal(await supervisor.restore(), true);
+  assert.deepEqual(delays, [1_000, 2_000]);
+  assert.deepEqual(context.addCookiesCalls, [[validCookie]]);
+  assert.equal(await supervisor.checkpoint(), true);
+  assert.equal(store.puts.length, 1);
+});
+
+test('an empty store and a hub without object storage are answered at once', async () => {
+  const sleep = async () => assert.fail('no retry expected');
+  const empty = cookieStore({ get: () => new Response(null, { status: 404 }) });
+  const supervisor = makeSupervisor({ context: fakeContext([validCookie]), fetch: empty.fetch, sleep });
+  assert.equal(await supervisor.restore(), false);
+  assert.equal(await supervisor.checkpoint(), true);
+  const none = cookieStore({ urls: () => jsonResponse({ getUrl: '', putUrl: '' }) });
+  const without = makeSupervisor({ context: fakeContext(), fetch: none.fetch, sleep });
+  assert.equal(await without.restore(), false);
+  assert.equal(none.gets, 0);
+  // The hub got object storage later. What is stored there was never read.
+  none.recover();
+  assert.equal(await without.checkpoint(), false);
+});
+
+test('a restore that never answers ends within its budget, stops reading and saves nothing', async () => {
+  // Headers arrive, the body never ends. The signal is what ends it in a real fetch.
+  let signal;
+  const store = cookieStore({ get: () => new Response(new ReadableStream({})) });
+  const supervisor = makeSupervisor({ context: fakeContext([]), restoreBudgetMs: 50, fetch: (url, options) => {
+    if (url.endsWith('/get')) signal = options.signal;
+    return store.fetch(url, options);
+  } });
+  assert.equal(await supervisor.restore(), false);
+  assert.equal(signal.aborted, true);
+  store.recover();
+  assert.equal(await supervisor.checkpoint(), false);
+  assert.deepEqual(store.puts, []);
+});
+
+test('an answer after the time limit adds no cookies', async () => {
+  let answer;
+  const store = cookieStore({ get: () => new Promise(resolve => { answer = resolve; }) });
+  const context = fakeContext([]);
+  const supervisor = makeSupervisor({ context, fetch: store.fetch, restoreBudgetMs: 30 });
+  assert.equal(await supervisor.restore(), false);
+  answer(storedCookies([validCookie]));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(context.addCookiesCalls, []);
+  assert.equal(await supervisor.checkpoint(), false);
+});
+
+test('a wait between two attempts ends at the time limit', async () => {
+  const store = cookieStore({ get: () => new Response(null, { status: 503 }) });
+  const supervisor = makeSupervisor({ context: fakeContext([]), fetch: store.fetch, restoreBudgetMs: 1_050, sleep: () => new Promise(() => {}) });
+  const started = Date.now();
+  assert.equal(await supervisor.restore(), false);
+  assert.ok(Date.now() - started < 3_000);
+  assert.equal(store.gets, 1);
+});
+
+test('a cookie call under way is waited for past the time limit, and no further one is sent', async () => {
+  const store = cookieStore({ get: () => storedCookies([{ ...validCookie, name: 'a' }, { ...validCookie, name: 'b' }]) });
+  const calls = [];
+  let finished = 0;
+  const context = { cookies: async () => [], async addCookies(cookies) {
+    calls.push(cookies.map(cookie => cookie.name));
+    if (cookies.length > 1) throw new Error('Invalid cookie fields');
+    await new Promise(resolve => setTimeout(resolve, 80));
+    finished += 1;
+  } };
+  const supervisor = makeSupervisor({ context, fetch: store.fetch, restoreBudgetMs: 30 });
+  assert.equal(await supervisor.restore(), false);
+  assert.equal(finished, 1);
+  assert.deepEqual(calls, [['a', 'b'], ['a']]);
+  assert.equal(await supervisor.checkpoint(), false);
+  assert.deepEqual(store.puts, []);
+});
+
+test('a browser whose cookie call never returns is not reported ready', async () => {
+  const store = cookieStore();
+  const context = { ...startContext(), addCookies: () => new Promise(() => {}) };
+  const supervisor = startSupervisor(context, store, { restoreBudgetMs: 20, addCookiesSettleMs: 20 });
+  await assert.rejects(supervisor.start(), /did not finish a cookie call/);
+  assert.equal(supervisor.healthServer, null);
+  await supervisor.shutdown();
+  assert.deepEqual(store.puts, []);
+});
+
+test('the restore gets only what Chromium left of the start budget', async () => {
+  const store = cookieStore({ get: () => new Promise(() => {}) });
+  let connectTimeout;
+  const supervisor = startSupervisor(startContext(), store, { startBudgetMs: 400, restoreBudgetMs: 10_000,
+    connect: async (_, timeout) => {
+      connectTimeout = timeout;
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return { contexts: () => [startContext()], close: async () => {} };
+    } });
+  const started = Date.now();
+  await supervisor.start();
+  try {
+    assert.ok(connectTimeout > 0 && connectTimeout <= 400);
+    assert.ok(Date.now() - started < 2_000, 'the restore took its own budget on top');
+    assert.ok(supervisor.healthServer.listening);
+    assert.equal(supervisor.mayCheckpoint, false);
+  } finally { await supervisor.shutdown(); }
+  assert.deepEqual(store.puts, []);
+});
+
+test('a start budget already used up skips the restore and saves nothing', async () => {
+  const store = cookieStore();
+  const supervisor = makeSupervisor({ context: fakeContext([]), fetch: store.fetch });
+  assert.equal(await supervisor.restore(-5), false);
+  assert.deepEqual(store.requests, []);
+  assert.equal(await supervisor.checkpoint(), false);
+});
+
+test('stored cookies are kept when the browser refuses every one of them', async () => {
+  const store = cookieStore({ get: () => storedCookies([validCookie, { ...validCookie, name: 'other' }]) });
+  const supervisor = makeSupervisor({ fetch: store.fetch, context: {
+    addCookies: async () => { throw new Error('Invalid cookie fields'); }, cookies: async () => [],
+  } });
+  assert.equal(await supervisor.restore(), false);
+  assert.equal(await supervisor.checkpoint(), false);
+  await supervisor.shutdown();
+  assert.deepEqual(store.puts, []);
+});
+
+test('log lines hold categories and counts, never an error message or cookie data', async () => {
+  const marker = 'synthetic-marker';
+  const failure = () => { throw new Error(`failure ${marker}`); };
+  const lines = [];
+  const warn = console.warn;
+  console.warn = (...parts) => lines.push(parts.join(' '));
+  try {
+    const partly = cookieStore({ get: () => storedCookies([{ ...validCookie, value: marker }, validCookie]) });
+    const some = makeSupervisor({ fetch: partly.fetch, context: {
+      addCookies: async cookies => { if (cookies.some(cookie => cookie.value === marker)) failure(); }, cookies: failure,
+    } });
+    assert.equal(await some.restore(), true);
+    assert.equal(await some.checkpoint(), false);
+    for (const answers of [{ urls: failure }, { get: failure }, { get: () => new Response(marker) },
+      { get: () => { throw Object.assign(new TypeError(`fetch failed ${marker}`), { cause: { code: 'ECONNREFUSED' } }); } }])
+      await makeSupervisor({ context: fakeContext(), fetch: cookieStore(answers).fetch, sleep: async () => {} }).restore();
+    await makeSupervisor({ context: { addCookies: async () => failure() }, fetch: partly.fetch }).restore();
+  } finally { console.warn = warn; }
+  assert.ok(lines.length > 5);
+  assert.deepEqual(lines.filter(line => line.includes(marker) || line.includes('failure')), []);
+  assert.ok(lines.some(line => line.endsWith('1 of 2 stored cookies refused')));
+  assert.ok(lines.some(line => line.endsWith('all 2 stored cookies refused')));
+  assert.ok(lines.some(line => line.endsWith(': ECONNREFUSED')));
+});
+
+test('a checkpoint before the restore has finished saves nothing', async () => {
+  let answer;
+  const store = cookieStore({ get: () => new Promise(resolve => { answer = resolve; }) });
+  const supervisor = makeSupervisor({ context: fakeContext([]), fetch: store.fetch });
+  assert.equal(await supervisor.checkpoint(), false);
+  const restoring = supervisor.restore();
+  while (!answer) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await supervisor.checkpoint(), false);
+  answer(storedCookies([validCookie]));
+  assert.equal(await restoring, true);
+  assert.deepEqual(store.puts, []);
+});
+
+test('one stored cookie the browser refuses does not lose the others', async () => {
+  const bad = { ...validCookie, name: 'bad' };
+  const store = cookieStore({ get: () => storedCookies([bad, validCookie]) });
+  const context = fakeContext([validCookie]);
+  const added = [];
+  context.addCookies = async cookies => {
+    if (cookies.some(cookie => cookie.name === 'bad')) throw new Error('Invalid cookie fields');
+    added.push(...cookies);
+  };
+  const supervisor = makeSupervisor({ context, fetch: store.fetch });
+  assert.equal(await supervisor.restore(), true);
+  assert.deepEqual(added, [validCookie]);
+  assert.equal(await supervisor.checkpoint(), true);
+});
+
+test('stored cookies are kept when the browser does not answer during the restore', async () => {
+  const store = cookieStore({ get: () => storedCookies([validCookie]) });
+  const gone = async () => { throw new Error('Target closed'); };
+  const supervisor = makeSupervisor({ context: { addCookies: gone, cookies: gone }, fetch: store.fetch, sleep: async () => {} });
+  assert.equal(await supervisor.restore(), false);
+  supervisor.context = fakeContext([]);
+  assert.equal(await supervisor.checkpoint(), false);
+  assert.deepEqual(store.puts, []);
 });
 
 test('checkpoint places lease token only on callback and uploads no credentials', async () => {
@@ -209,6 +438,7 @@ test('checkpoint places lease token only on callback and uploads no credentials'
     if (url.endsWith('/state-urls')) return jsonResponse({ getUrl: 'https://store.test/get', putUrl: 'https://store.test/put' });
     return new Response(null, { status: 200 });
   } });
+  supervisor.mayCheckpoint = true;
   assert.equal(await supervisor.checkpoint(), true);
   assert.equal(requests[0].options.headers['X-Browser-Token'], 'lease-secret');
   assert.ok(!requests[0].url.includes('lease-secret'));
@@ -235,6 +465,7 @@ test('checkpoint calls are serialized so the final cookie state wins', async () 
     return new Response(null, { status: 200 });
   } });
 
+  supervisor.mayCheckpoint = true;
   const periodic = supervisor.checkpoint();
   await new Promise(resolve => setImmediate(resolve));
   const final = supervisor.checkpoint();
@@ -424,6 +655,34 @@ function makeSupervisor(overrides = {}) {
 }
 function fakeContext(cookies = []) {
   return { addCookiesCalls: [], async addCookies(value) { this.addCookiesCalls.push(value); }, async cookies() { return cookies; } };
+}
+// Enough of a browser for start(), on a port the system picks.
+function startContext() {
+  return { ...fakeContext([]), on() {}, pages: () => [], async addInitScript() {} };
+}
+function startSupervisor(context, store, options) {
+  return makeSupervisor({ healthPort: 0, connect: async () => ({ contexts: () => [context], close: async () => {} }),
+    fetch: (url, init) => url.endsWith('/json/version') ? new Response('{}') : store.fetch(url, init), ...options });
+}
+function storedCookies(cookies) {
+  return jsonResponse({ version: COOKIE_STATE_VERSION, cookies });
+}
+// The hub's state URLs and the object behind them. recover() ends whatever failure was given.
+function cookieStore(answers = {}) {
+  const store = {
+    gets: 0, puts: [], requests: [],
+    recover() { answers = {}; },
+    async fetch(url, options = {}) {
+      store.requests.push({ url, options });
+      if (url.endsWith('/state-urls')) {
+        return answers.urls ? answers.urls() : jsonResponse({ getUrl: 'https://store.test/get', putUrl: 'https://store.test/put' });
+      }
+      if (options.method === 'PUT') { store.puts.push(options.body); return new Response(null, { status: 200 }); }
+      store.gets += 1;
+      return answers.get ? answers.get() : storedCookies([validCookie]);
+    },
+  };
+  return store;
 }
 function jsonResponse(value) {
   return new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } });
