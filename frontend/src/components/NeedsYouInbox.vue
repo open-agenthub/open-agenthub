@@ -93,6 +93,10 @@ function onKey(event) {
   // Only while the list itself has the focus, which is when the ring shows. On a button Enter and
   // Space are the button's own: handled here as well, they opened a session instead of answering.
   if (event.target !== root.value || event.repeat || busy.value) return
+  runShortcut(event)
+}
+
+function runShortcut(event) {
   const item = selectedItem.value
   const action = inboxKey(event, item)
   if (!action || (!item && !action.move)) return
@@ -110,11 +114,29 @@ function onKey(event) {
   else if (action.text) answers.get(item.key)?.focusText()
 }
 
-// The list takes the keyboard as soon as it is there, which is what j/k and the number keys are
-// for. The first question often arrives after the page does; it must not take the focus from a
-// field or button the person has reached by then.
-watch(root, list => {
-  if (list && (!document.activeElement || document.activeElement === document.body)) list.focus({ preventScroll: true })
+// A question can arrive after the person has already reached another control.
+watch(root, (list, _, onCleanup) => {
+  if (!list || document.activeElement !== document.body) return
+  if (!window.matchMedia?.('(pointer: coarse)').matches) {
+    list.focus({ preventScroll: true })
+    return
+  }
+
+  // Let Tab follow the page order. A first movement key can navigate immediately,
+  // but never answer a question before the person has seen the selection.
+  function firstKey(event) {
+    if (event.target !== document.body || event.defaultPrevented || event.repeat || event.isComposing ||
+        event.metaKey || event.ctrlKey || event.altKey || ['Tab', 'Shift'].includes(event.key)) return
+    list.focus({ preventScroll: true })
+    if (!busy.value && inboxKey(event, selectedItem.value)?.move) runShortcut(event)
+  }
+  function stop() {
+    document.removeEventListener('keydown', firstKey)
+    document.removeEventListener('focusin', stop)
+  }
+  document.addEventListener('keydown', firstKey)
+  document.addEventListener('focusin', stop)
+  onCleanup(stop)
 }, { flush: 'post' })
 
 onMounted(() => {
