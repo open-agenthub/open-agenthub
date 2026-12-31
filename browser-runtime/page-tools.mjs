@@ -51,8 +51,8 @@ export class PageTools {
     }
   }
 
-  constructor(cdpEndpoint, mask) {
-    this.backend = { mask, start: async () => ({ cdpEndpoint }) };
+  constructor(cdpEndpoint, readPage) {
+    this.backend = { readPage, start: async () => ({ cdpEndpoint }) };
   }
 
   close() {

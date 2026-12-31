@@ -26,22 +26,77 @@ function decoded(text) {
   return result;
 }
 
+const unchanged = text => text;
+
 export class PageText {
+  #origins = new Map();
+  #revision = 0;
+
+  remember(text, name, sites) {
+    for (const site of sites) {
+      if (!this.#origins.has(site)) this.#origins.set(site, new SiteText());
+      this.#origins.get(site).remember(text, name);
+    }
+    this.#revision++;
+  }
+
+  get active() { return this.#origins.size > 0; }
+
+  forDialog(origin) {
+    // The dialog can precede attachment to a new tab. Until the source is
+    // known there is no document against which to prepare the dialog text.
+    if (!origin && this.#origins.size) return text => text ? '[unavailable]' : text;
+    return this.forOrigin(origin);
+  }
+
+  forOrigin(origin) {
+    return this.#origins.get(origin)?.mask ?? unchanged;
+  }
+
+  // The snapshot reads the main document only. Check its loader on both
+  // sides of the read so a navigation cannot mix two documents in one reply.
+  read = async (page, collect) => {
+    const revision = this.#revision;
+    if (!this.#origins.size) {
+      const result = await collect(unchanged);
+      if (revision !== this.#revision) throw new Error('browser_operation_failed');
+      return result;
+    }
+    const session = await page.context().newCDPSession(page);
+    try {
+      const frame = async () => (await session.send('Page.getFrameTree')).frameTree.frame;
+      const before = await frame();
+      if (!before.loaderId || !before.securityOrigin) throw new Error('browser_operation_failed');
+      const result = await collect(this.forOrigin(before.securityOrigin));
+      const after = await frame();
+      if (revision !== this.#revision || before.loaderId !== after.loaderId ||
+          before.id !== after.id || before.securityOrigin !== after.securityOrigin)
+        throw new Error('browser_operation_failed');
+      return result;
+    } finally { await session.detach(); }
+  };
+}
+
+class SiteText {
+  #longest = 0;
   #values = new Map();
 
   remember(text, name) {
     if (!text) return;
+    // A code unit can appear as an HTML numeric entity or percent-encoded UTF-8.
+    this.#longest = Math.max(this.#longest, text.length * 12);
     this.#values.set(text, { folded: fold(text), label: name ? '[secret:' + name + ']' : '[secret]' });
   }
 
-  mask = (text, address = false) => {
+  mask = (text, address = false, limit = 65536) => {
     if (!text || !this.#values.size) return text;
+    text = text.slice(0, limit + this.#longest);
     const variants = decoded(text);
     const matches = [...this.#values].filter(([, entry]) => {
       for (const variant of variants) if (variant.includes(entry.folded)) return true;
       return false;
     });
-    if (!matches.length) return text;
+    if (!matches.length) return text.slice(0, limit);
     if (address) {
       // Query strings and paths can contain a mix of literal and encoded bytes.
       try {
@@ -59,6 +114,6 @@ export class PageText {
     const remaining = decoded(result);
     for (const [, entry] of matches)
       for (const variant of remaining) if (variant.includes(entry.folded)) return entry.label;
-    return result;
+    return result.slice(0, limit);
   };
 }

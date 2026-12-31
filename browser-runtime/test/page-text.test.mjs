@@ -5,19 +5,24 @@ import { BrowserSupervisor } from '../supervisor.mjs';
 
 test('page text retains earlier entries and covers common presentation formats', () => {
   const page = new PageText();
+  const sites = ['https://example.com'];
+  const mask = (...args) => page.forOrigin(sites[0])(...args);
   const first = 'Example  ü +!&="';
-  assert.equal(page.mask(first), first);
-  page.remember(first, 'first');
-  page.remember('second value', 'second');
-  assert.equal(page.mask('Welcome ' + first), 'Welcome [secret:first]');
-  assert.equal(page.mask('another second value'), 'another [secret:second]');
+  assert.equal(mask(first), first);
+  page.remember(first, 'first', sites);
+  page.remember('second value', 'second', sites);
+  assert.equal(page.forOrigin('https://other.example.com')(first), first);
+  assert.equal(mask('123' + first, false, 6), '123[se');
+  assert.equal(mask('x'.repeat(1000) + encodeURIComponent(first), false, 6), 'xxxxxx');
+  assert.equal(mask('Welcome ' + first), 'Welcome [secret:first]');
+  assert.equal(mask('another second value'), 'another [secret:second]');
   for (const variant of [first.toUpperCase(), first.replace('  ', ' '), encodeURIComponent(first),
     encodeURIComponent(first).replaceAll('%20', '+').replace('!', '%21'),
     encodeURIComponent(first).replace('%C3%BC', '%fc').replace('%3D', '='),
     new URLSearchParams({ q: first }).toString(), JSON.stringify(first),
     'Example  ü +!&amp;=&quot;']) {
-    assert.equal(page.mask(variant), '[secret:first]');
-    assert.equal(page.mask('https://example.com/?q=' + variant, true), 'https://example.com/[secret]');
+    assert.equal(mask(variant), '[secret:first]');
+    assert.equal(mask('https://example.com/?q=' + variant, true), 'https://example.com/[secret]');
   }
 });
 
@@ -28,12 +33,12 @@ test('restore retries without returning page data while startup is pending', asy
       assert.equal(url, 'https://example.com/state/values');
       assert.equal(options.headers['X-Browser-Token'], 'test');
       return ++tries === 1 ? new Response('', { status: 503 }) :
-        Response.json([{ name: 'first', text: 'sample value' }]);
+        Response.json([{ name: 'first', text: 'sample value', sites: ['https://example.com'] }]);
     }
   });
   assert.equal(await supervisor.prepareText(), false);
   assert.deepEqual(await Promise.all([supervisor.prepareText(), supervisor.prepareText()]), [true, true]);
-  assert.equal(supervisor.pageText.mask('sample value'), '[secret:first]');
+  assert.equal(supervisor.pageText.forOrigin('https://example.com')('sample value'), '[secret:first]');
   assert.equal(tries, 2);
 });
 

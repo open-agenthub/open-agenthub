@@ -68,8 +68,17 @@ therefore also logs the secret's ID and outcome. The site stays in the user-faci
 
 ## What the agent sees
 
-The supervisor reads each page and masks its title, address, dialog, visible text and
-element names before shortening them. It remembers values in memory for the life
+The supervisor prepares titles, addresses, dialog text, visible text and element
+names. Each remembered value belongs to the allowed origins for that write.
+All tabs at those origins use it. Comparing a whole browser ignores the
+document boundary, and limiting it to a single tab misses a second tab on
+the same site. Snapshots read the main document and check its loader before
+and after the read. A dialog uses its initiating frame's security origin. If
+that frame is unknown, the dialog text stays unavailable.
+
+Before comparing a field, keep only the output length plus room for the
+longest encoded value crossing the cut. This covers the boundary without
+searching the rest of the page. It remembers values in memory for the life
 of the browser, including earlier values after an edit or deletion. It recognizes
 literal text, common URL, form, HTML and JSON spellings, case changes and collapsed
 spaces. For a transformed match it can hide the entire field. Normalized offsets

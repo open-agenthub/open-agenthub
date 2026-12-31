@@ -329,7 +329,7 @@ export class BrowserSupervisor {
     this.addCookiesSettleMs = options.addCookiesSettleMs ?? ADD_COOKIES_SETTLE_MS;
     this.clipboardBudgetMs = options.clipboardBudgetMs ?? CLIPBOARD_BUDGET_MS;
     this.pageText = new PageText();
-    this.pageTools = new PageTools(this.cdpUrl, this.pageText.mask);
+    this.pageTools = new PageTools(this.cdpUrl, this.pageText.read);
     this.textReady = !this.callbackUrl;
     this.healthPort = options.healthPort ?? 6081;
     this.sleep = options.sleep ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
@@ -565,9 +565,9 @@ export class BrowserSupervisor {
       if (!await this.prepareText()) return response.writeHead(503).end();
       const secret = validateSecret(body);
       // A lost response can leave the value in the document.
-      this.pageText.remember(secret.text, body.name);
+      this.pageText.remember(secret.text, body.name, secret.sites);
       const answer = await this.typeSecret(secret);
-      if (answer.site) answer.site = this.pageText.mask(answer.site, true);
+      if (answer.site) answer.site = this.pageText.forOrigin(answer.site)(answer.site, true);
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(answer));
     } catch (error) {
@@ -612,11 +612,19 @@ export class BrowserSupervisor {
     // initiating frame. A tab can close before the extra session attaches.
     try {
       const session = await this.context.newCDPSession(page);
+      const origins = new Map();
+      session.on('Page.frameNavigated', ({ frame }) => origins.set(frame.id, frame.securityOrigin));
+      session.on('Page.frameDetached', ({ frameId }) => origins.delete(frameId));
       session.on('Page.javascriptDialogOpening', event => {
-        this.dialogOrigins.set(page, dialogOrigin(event.url));
+        this.dialogOrigins.set(page, { site: dialogOrigin(event.url), origin: origins.get(event.frameId) });
       });
       session.on('Page.javascriptDialogClosed', () => this.dialogOrigins.delete(page));
       await session.send('Page.enable');
+      function remember({ frame, childFrames }) {
+        if (!origins.has(frame.id)) origins.set(frame.id, frame.securityOrigin);
+        childFrames?.forEach(remember);
+      }
+      remember((await session.send('Page.getFrameTree')).frameTree);
     } catch { this.dialogOrigins.delete(page); }
   }
 
@@ -634,10 +642,17 @@ export class BrowserSupervisor {
       const body = await readJsonRequestBounded(request, 65536);
       const [dialog, id] = this.dialogs.entries().next().value ?? [];
       if (body?.accept == null && body?.id == null) {
+        // The dialog and its frame information arrive on separate connections.
+        if (dialog && this.pageText.active) {
+          for (let n = 0; n < 20 && !this.dialogOrigins.has(dialog.page()); n++) await this.sleep(5);
+          if (!this.dialogs.has(dialog)) return response.end(JSON.stringify({ pending: null }));
+        }
+        const source = dialog && this.dialogOrigins.get(dialog.page());
+        const mask = this.pageText.forDialog(source?.origin);
         const pending = dialog ? {
-          id, origin: this.pageText.mask(this.dialogOrigins.get(dialog.page()), true) ?? null,
-          type: dialog.type(), message: this.pageText.mask(dialog.message()).slice(0, 4096),
-          defaultPrompt: this.pageText.mask(dialog.defaultValue()).slice(0, 4096)
+          id, origin: mask(source?.site, true) ?? null,
+          type: dialog.type(), message: mask(dialog.message(), false, 4096).slice(0, 4096),
+          defaultPrompt: mask(dialog.defaultValue(), false, 4096).slice(0, 4096)
         } : null;
         response.end(JSON.stringify({ pending }));
         return;
@@ -757,8 +772,8 @@ export class BrowserSupervisor {
       const entries = await readJsonBounded(response, 8 * 1024 * 1024);
       if (signal.aborted) return false;
       if (!Array.isArray(entries) || !entries.every(item => typeof item?.text === 'string' &&
-          item.text && typeof item.name === 'string')) return false;
-      for (const { text, name } of entries) this.pageText.remember(text, name);
+          item.text && typeof item.name === 'string' && Array.isArray(item.sites) && item.sites.every(site => typeof site === 'string'))) return false;
+      for (const { text, name, sites } of entries) this.pageText.remember(text, name, sites);
       this.textReady = true;
       return true;
     } catch { return false; }

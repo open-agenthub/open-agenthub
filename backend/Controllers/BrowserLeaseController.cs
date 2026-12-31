@@ -18,7 +18,7 @@ public sealed class BrowserLeaseController(IBrowserService browsers) : Controlle
             token[0] is not { Length: > 0 and <= 512 } value ||
             await browsers.LeaseSessionAsync(leaseId, value, ct) is not { } session) return Unauthorized();
         var used = await sessions.UsedBrowserSecretsAsync(session, ct);
-        return Ok(used.Select(secret => new { secret.Name, text = System.Text.Encoding.UTF8.GetString(secret.Value) }));
+        return Ok(used.Select(secret => new { secret.Name, secret.Sites, text = System.Text.Encoding.UTF8.GetString(secret.Value) }));
     }
 
     [HttpGet]
