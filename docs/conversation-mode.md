@@ -48,6 +48,11 @@ has already: the provider's conversation for Claude, Codex and OpenCode, the eve
 Cursor and OpenClaw report no turns and give only terminal text, where an answer has no beginning and no
 end. There the button stays and names the reason.
 
+Lines the CLI adds by itself (a background task that ended, a summary) and messages of other agents are never
+read and never count as the person's. The text before one of them ended a turn, so it still counts, and one
+that waits at the end does not hide the answer. What was read once is not read again when the agent goes on
+by itself.
+
 A long answer is read for about 45 seconds; "Read on" reads the next part.
 
 ## Output only by voices on the device

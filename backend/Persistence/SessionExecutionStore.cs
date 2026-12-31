@@ -63,6 +63,8 @@ public sealed class PostgresSessionExecutionStore(IConfiguration configuration) 
                 PRIMARY KEY(session_id, generation, ordinal),
                 FOREIGN KEY(session_id, generation) REFERENCES session_executions(session_id, generation) ON DELETE CASCADE
             );
+            -- Last and nullable: the version before inserts four values and never reads this one.
+            ALTER TABLE session_execution_entries ADD COLUMN IF NOT EXISTS workspace JSONB;
             """, ct);
     }
 
@@ -111,20 +113,22 @@ public sealed class PostgresSessionExecutionStore(IConfiguration configuration) 
             return new(execution, [], false, snapshot);
         }
         await using var entries = new NpgsqlCommand("""
-            SELECT entry::text FROM session_execution_entries WHERE session_id=@id AND generation < @generation
+            SELECT entry::text, workspace::text FROM session_execution_entries WHERE session_id=@id AND generation < @generation
             ORDER BY generation DESC, ordinal DESC LIMIT @limit
             """, connection, transaction);
         entries.Parameters.AddWithValue("id", id); entries.Parameters.AddWithValue("generation", execution.Generation);
         entries.Parameters.AddWithValue("limit", MaxHistoryEntries + 1);
-        var result = new List<TranscriptEntry>(); var chars = 0; var omitted = false;
+        // Bounded by the entries alone, as 1.41 does: with another cut the two would print different texts.
+        var result = new List<TranscriptEntry>(); var chars = 0; var rows = 0; var omitted = false;
         await using (var reader = await entries.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))
             {
                 var json = reader.GetString(0);
-                if (result.Count == MaxHistoryEntries || chars + json.Length > MaxHistoryChars) { omitted = true; break; }
-                chars += json.Length;
-                result.Add(JsonSerializer.Deserialize<TranscriptEntry>(json)!);
+                if (rows == MaxHistoryEntries || chars + json.Length > MaxHistoryChars) { omitted = true; break; }
+                chars += json.Length; rows++;
+                var extra = reader.IsDBNull(1) ? null : JsonSerializer.Deserialize<WorkspaceExtra>(reader.GetString(1));
+                result.AddRange(StoredTranscript.Join(JsonSerializer.Deserialize<TranscriptEntry>(json)!, extra).Reverse());
             }
         }
         result.Reverse();
@@ -170,7 +174,8 @@ public sealed class PostgresSessionExecutionStore(IConfiguration configuration) 
             throw new ArgumentException("Invalid target execution.");
         if (expectedGeneration < 0 || expectedGeneration == long.MaxValue) throw new ArgumentException("Invalid generation.");
         var next = expectedGeneration + 1;
-        var json = finalEntries.Select(e => JsonSerializer.Serialize(e with { Generation = expectedGeneration })).ToArray();
+        var (rows, extras) = StoredTranscript.Split(finalEntries);
+        var json = rows.Select(e => JsonSerializer.Serialize(e with { Generation = expectedGeneration })).ToArray();
         if (json.Length > MaxHistoryEntries || json.Sum(e => (long)e.Length) > MaxHistoryChars)
             throw new ArgumentException("Seal exceeds retained history bounds; an explicit omission segment is required.");
         await using var connection = await _db.OpenConnectionAsync(ct);
@@ -196,15 +201,16 @@ public sealed class PostgresSessionExecutionStore(IConfiguration configuration) 
                 { Generation = expectedGeneration, Agent = previousAgent }));
             await boundaryInsert.ExecuteNonQueryAsync(ct);
         }
-        json = finalEntries.Select(e => JsonSerializer.Serialize(e with { Generation = expectedGeneration, Agent = previousAgent })).ToArray();
+        json = rows.Select(e => JsonSerializer.Serialize(e with { Generation = expectedGeneration, Agent = previousAgent })).ToArray();
         if (json.Sum(e => (long)e.Length) > MaxHistoryChars) throw new ArgumentException("Seal exceeds retained history bounds.");
         for (var index = 0; index < json.Length; index++)
         {
             await using var insert = new NpgsqlCommand("""
-                INSERT INTO session_execution_entries VALUES (@id,@generation,@ordinal,@entry)
+                INSERT INTO session_execution_entries VALUES (@id,@generation,@ordinal,@entry,@workspace)
                 """, connection, transaction);
             insert.Parameters.AddWithValue("id", id); insert.Parameters.AddWithValue("generation", expectedGeneration);
             insert.Parameters.AddWithValue("ordinal", index); insert.Parameters.AddWithValue("entry", NpgsqlDbType.Jsonb, json[index]);
+            insert.Parameters.AddWithValue("workspace", NpgsqlDbType.Jsonb, extras[index] is { } extra ? JsonSerializer.Serialize(extra) : DBNull.Value);
             await insert.ExecuteNonQueryAsync(ct);
         }
         await using var start = new NpgsqlCommand("""

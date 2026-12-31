@@ -282,10 +282,12 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
     if (seen.turn !== 'idle' || seen.queued) { idleSince = 0; return }
     idleSince ||= now
     const answer = seen.answer?.index > baseline ? seen.answer : null
-    const key = answer ? `${answer.index}:${answer.text.length}` : ''
+    // An automatic turn can follow an answer that was read already.
+    const text = answer?.parts ? answer.parts.filter(part => part.index > baseline).map(part => part.text).join('\n\n') : answer?.text
+    const key = answer ? `${answer.index}:${text.length}` : ''
     if (key !== answerKey) { answerKey = key; answerSince = now }
     const settled = now - Math.max(idleSince, answerSince) >= SETTLE_MS
-    if (answer && settled && (seen.asked > baseline || now - idleSince >= UNSEEN_MS)) speak(answer.text)
+    if (answer && settled && (seen.asked > baseline || now - idleSince >= UNSEEN_MS)) speak(text)
     else if (!answer && now - idleSince >= NO_ANSWER_MS) { waiting = false; state.note = 'The agent finished without a message.'; next() }
   }
   async function attend() {
