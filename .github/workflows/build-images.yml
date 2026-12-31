@@ -168,7 +168,13 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           mkdir -p "${{ runner.temp }}/digests"
-          digest="${{ steps.again.outputs.digest || steps.build.outputs.digest }}"
+          # By outcome: a failed attempt can report a digest too.
+          if [ "${{ steps.build.outcome }}" = success ]; then
+            digest="${{ steps.build.outputs.digest }}"
+          else
+            digest="${{ steps.again.outputs.digest }}"
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest from the build"; exit 1; }
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
       - name: Upload digest
