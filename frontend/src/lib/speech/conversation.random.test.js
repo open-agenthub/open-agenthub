@@ -46,7 +46,8 @@ function browser() {
   vi.spyOn(api, 'transcribe').mockImplementation(() => new Promise((resolve, reject) => pending.push(() => { const luck = world.next(); if (luck < 0.8) resolve(world.text()); else if (luck < 0.9) resolve(''); else reject(new Error()) })))
 }
 
-async function run(mode, seed) {
+async function run(sources, seed) {
+  const mode = sources.join('+')
   const next = random(seed), pick = list => list[Math.floor(next() * list.length)]
   let count = 0
   world = { visible: true, covered: false, allowed: true, attention: null, live: new Set(), pending: [], level: 0.001, text: () => 'words ' + ++count, asked: 0, latched: false, tainted: false, log: 'log 0', answer: null, gap: false, start: -1, next }
@@ -66,19 +67,22 @@ async function run(mode, seed) {
     if (world.dropped && !tapped) world.cut = true
     return new Promise(resolve => { speaking = resolve })
   } }
-  const input = mode === 'browser' ? browserInput() : serverInput(), listen = input.listen
+  const inputs = sources.map(source => source === 'browser' ? browserInput() : serverInput())
   // Every round starts clean; anything that interrupts it taints its words.
-  input.listen = function (options) {
-    world.tainted = world.heard = world.dropped = false
-    // A round that ends for something to be read, although the person had begun.
-    // The recording knows a voice by its rise from the quiet of the same round, after two samples.
-    const speaks = () => mode === 'browser' ? world.heard : world.voice > world.quiet + 200 && Date.now() - world.voice > 150
-    world.voice = 0; world.quiet = Infinity
-    let over = false
-    options.signal.addEventListener('abort', () => { world.dropped = !over && speaks(); queueMicrotask(() => { world.dropped = false }) })
-    return listen.call(this, options).finally(() => { over = true })
+  for (const [index, input] of inputs.entries()) {
+    const listen = input.listen, mode = sources[index]
+    input.listen = function (options) {
+      world.tainted = world.heard = world.dropped = false
+      // A round that ends for something to be read, although the person had begun.
+      // The recording knows a voice by its rise from the quiet of the same round, after two samples.
+      const speaks = () => mode === 'browser' ? world.heard : world.voice > world.quiet + 200 && Date.now() - world.voice > 150
+      world.voice = 0; world.quiet = Infinity
+      let over = false
+      options.signal.addEventListener('abort', () => { world.dropped = !over && speaks(); queueMicrotask(() => { world.dropped = false }) })
+      return listen.call(this, options).finally(() => { over = true })
+    }
   }
-  const conversation = createConversation({ mode, allowed: () => world.allowed, input, output,
+  const conversation = createConversation({ sources, onSwitch: () => { world.switched = true }, allowed: () => world.allowed, inputs, output,
     send: async text => { sent.push({ text, byHand: tapped, tainted: world.tainted }); await Promise.resolve(); if (next() < 0.1) return false; delivered.add(text); last += 1; world.asked = last; return true },
     toDraft: text => drafts.push(text), channel: { claim() {}, onTaken(handler) { taken = handler }, close() {} } })
   const { state } = conversation
@@ -125,6 +129,8 @@ async function run(mode, seed) {
   }
   const names = Object.keys(events)
   const check = () => {
+    // Once the hub has the microphone, the browser vendor hears nothing any more.
+    if (world.switched && [...world.live].some(item => item.start)) throw new Error(`back to the browser: seed ${seed}: ${log.slice(-14).join(' > ')}`)
     const facts = { on: state.on, allowed: world.allowed, visible: world.visible, covered: world.covered, attention: world.attention, paused: world.latched || state.phase === 'paused' }
     const where = `seed ${seed} ${mode}: ${log.slice(-(process.env.SEED ? STEPS : 14)).join(' > ')} [${state.phase}]`
     if (world.live.size && !mayListen(facts)) throw new Error(`open microphone (${[...world.live].map(item => item.start ? "recognition" : "track")}): ${where}`)
@@ -156,20 +162,20 @@ async function run(mode, seed) {
   world.pending.splice(0).forEach(act => act())
   await vi.advanceTimersByTimeAsync(60000)
   if (world.live.size) throw new Error(`open after the end: seed ${seed} ${mode}: ${log.join(' > ')} [${state.phase}]`)
-  return { sent: sent.length, alone: sent.filter(entry => !entry.byHand).length }
+  return { switched: Number(!!world.switched), sent: sent.length, alone: sent.filter(entry => !entry.byHand).length }
 }
 
-it.each(['browser', 'hub'])('%s: no order of events opens a microphone or sends words it may not', async mode => {
+it.each([[['browser']], [['hub']], [['browser', 'hub']]])('%s: no order of events opens a microphone or sends words it may not', async sources => {
   const seeds = process.env.SEED ? [Number(process.env.SEED)] : Array.from({ length: RUNS }, (_, i) => i + 1)
-  const total = { sent: 0, alone: 0 }
+  const total = { sent: 0, alone: 0, switched: 0 }
   for (const seed of seeds) {
-    const result = await run(mode, seed)
-    total.sent += result.sent; total.alone += result.alone
+    const result = await run(sources, seed)
+    total.sent += result.sent; total.alone += result.alone; total.switched += result.switched
     vi.clearAllTimers()
   }
   // Otherwise the rules hold because nothing ever happens.
-  if (!process.env.SEED) { expect(total.sent).toBeGreaterThan(RUNS / 4); expect(total.alone).toBeGreaterThan(RUNS / 50) }
-  if (process.env.SHOW) console.log(mode, total)
+  if (!process.env.SEED) { expect(total.sent).toBeGreaterThan(RUNS / 4); expect(total.alone).toBeGreaterThan(RUNS / 50); if (sources.length > 1) expect(total.switched).toBeGreaterThan(RUNS / 20) }
+  if (process.env.SHOW) console.log(sources, total)
 }, 120000)
 
 it('listens only when every fact allows it', () => {
