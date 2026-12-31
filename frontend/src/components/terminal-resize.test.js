@@ -168,15 +168,32 @@ describe('terminal fit/resize stability', () => {
     try {
       const wrapper = await mountRunningPane()
       const socket = mocks.sockets[0]
+      await wrapper.setProps({ session: { id: 's1', phase: 'Running', agent: 'Claude' } })
+      const terminal = mocks.terminals[0]
+      const draw = value => {
+        terminal.lines = ['────', '❯ ' + value, '────']
+        Object.assign(terminal.buffer.active, { cursorY: 1, cursorX: 2 + value.length })
+      }
+      draw('')
       const delivery = wrapper.vm.submitMessage('What is this?', { paths: ['/workspace/a.png', '/workspace/b.png'] })
+      await vi.advanceTimersByTimeAsync(800)
+      draw('[Image #1]')
       await vi.advanceTimersByTimeAsync(150)
+      draw('[Image #1] [Image #2]')
       await vi.advanceTimersByTimeAsync(150)
+      draw('[Image #1] [Image #2] What is this?')
+      await vi.advanceTimersByTimeAsync(150)
+      draw('')
       await vi.advanceTimersByTimeAsync(150)
       await delivery
       expect(socket.sent.filter(value => value.type === 'input').map(value => value.data)).toEqual([
         '\u001b[200~/workspace/a.png\u001b[201~', '\u001b[200~/workspace/b.png\u001b[201~',
         '\u001b[200~ What is this?\u001b[201~', '\r'])
       const imageOnly = wrapper.vm.submitMessage('', { paths: ['/workspace/c.png'] })
+      await vi.advanceTimersByTimeAsync(150)
+      draw('[Image #3]')
+      await vi.advanceTimersByTimeAsync(150)
+      draw('')
       await vi.advanceTimersByTimeAsync(150)
       await imageOnly
       expect(socket.sent.slice(-2).map(value => value.data)).toEqual(['\u001b[200~/workspace/c.png\u001b[201~', '\r'])
@@ -212,6 +229,28 @@ describe('terminal fit/resize stability', () => {
       await vi.advanceTimersByTimeAsync(200)
       await sent
       expect(inputs()).toHaveLength(3)
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('leaves a previous file in the terminal alone and never submits on timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = await mountRunningPane()
+      await wrapper.setProps({ session: { id: 's1', phase: 'Running', agent: 'Codex' } })
+      const terminal = mocks.terminals[0], socket = mocks.sockets[0]
+      terminal.lines = ['› [Image #1]']
+      Object.assign(terminal.buffer.active, { cursorY: 0, cursorX: 12 })
+      const submit = () => wrapper.vm.submitMessage('', { paths: ['/a.png'] })
+      await expect(submit()).rejects.toThrow('input box')
+      expect(socket.sent.filter(item => item.type === 'input')).toHaveLength(0)
+      terminal.lines = ['› Ask anything']
+      terminal.buffer.active.cursorX = 2
+      const failed = expect(submit()).rejects.toThrow('input box')
+      await vi.advanceTimersByTimeAsync(20000)
+      await failed
+      expect(socket.sent.filter(item => item.type === 'input').map(item => item.data))
+        .toEqual(['\u001b[200~/a.png\u001b[201~'])
       wrapper.unmount()
     } finally { vi.useRealTimers() }
   })

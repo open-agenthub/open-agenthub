@@ -13,6 +13,7 @@ assert.ok(dir && process.env.LOCAL_FIXTURE === 'yes')
     page.on('pageerror', console.error)
     await page.goto(origin + '/src/theme.css')
     await page.setContent('<meta name="viewport" content="width=device-width"><main id="app"></main>')
+    await page.addStyleTag({ path: 'frontend/node_modules/@xterm/xterm/css/xterm.css' })
     await page.evaluate(async ({ agent, port, theme }) => {
       document.documentElement.dataset.theme = theme
       window.framesSent = []
@@ -26,6 +27,8 @@ assert.ok(dir && process.env.LOCAL_FIXTURE === 'yes')
           super.send(data)
         }
       }
+      await import('/src/fonts.js')
+      await document.fonts.load('13px "JetBrains Mono"')
       await import('/src/theme.css')
       await import('/src/style.css')
       const { default: Pane } = await import('/src/components/TerminalPane.vue')
@@ -35,9 +38,9 @@ assert.ok(dir && process.env.LOCAL_FIXTURE === 'yes')
     }, { agent, port, theme: process.env.THEME || 'light' })
     await page.waitForFunction(() => window.state === 'connected')
     await page.waitForTimeout(2000)
-    const result = await page.evaluate(async paths => {
-      try { await window.pane.submitMessage('', { paths }) } catch (e) { return e.message }
-    }, process.argv.slice(2).map(name => dir + '/' + name))
+    const result = await page.evaluate(async ({ paths, text }) => {
+      try { await window.pane.submitMessage(text, { paths }) } catch (e) { return e.message }
+    }, { paths: process.argv.slice(2).map(name => dir + '/' + name), text: process.env.TEXT || '' })
     await page.waitForTimeout(2000)
     const frames = await page.evaluate(() => window.framesSent)
     console.log(agent, width, result, frames)

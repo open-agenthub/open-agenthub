@@ -64,7 +64,7 @@ function bracketed(text) {
 // set. A connection that changes in between ends the sequence: what was already written stays in
 // the CLI's input box, and the error says to look there.
 function writePastes(pieces, submit, files = 0) {
-  const verify = files && ['Claude', 'Codex'].includes(props.session.agent)
+  const verify = files > 0
   const socket = ws
   const generation = connectionGeneration
   // retryable: nothing was written, so the composer may send the same text again later.
@@ -81,7 +81,7 @@ function writePastes(pieces, submit, files = 0) {
     cancelSubmission = () => finish(new Error('Connection changed. Check the agent terminal before retrying your draft.'))
     const unavailable = () => generation !== connectionGeneration || socket !== ws ||
       !canSend.value || socket.readyState !== WebSocket.OPEN
-    const uncertain = () => finish(new Error('Could not confirm the attachment. Check the agent terminal before retrying. Your draft and files are still here.'))
+    const uncertain = () => finish(new Error('The file may still be in the input box. Check the agent terminal before retrying. Your draft and files are still here.'))
     // An image can take seconds to decode. A timeout only returns control to the
     // person: Enter may already have reached the CLI and must never be retried.
     const waitFor = (ready, next) => {
@@ -105,7 +105,10 @@ function writePastes(pieces, submit, files = 0) {
         }
         const checkFile = verify && index < files
         const before = checkFile && filePrompt(term, props.session.agent)
-        if (checkFile && (lastMenu || before == null)) return uncertain()
+        if (checkFile && (lastMenu || before == null || (index === 0 && before))) return uncertain()
+        // Two ordinary paths would otherwise run together. Keep each image in its own paste.
+        if (checkFile && before && !/\[Image#?\d+\]$/.test(before))
+          socket.send(JSON.stringify({ type: 'input', data: ' ' }))
         socket.send(JSON.stringify({ type: 'input', data: bracketed(pieces[index]) }))
         if (checkFile) return waitFor(prompt => pastedFile(before, prompt, pieces[index]), () => step(index + 1))
         const last = index === pieces.length - 1
