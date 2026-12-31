@@ -1,6 +1,7 @@
 <script setup>
 // The Inbox (#783): questions first, then what is running, whose turn it is and what ended.
 import { computed, nextTick, ref } from 'vue'
+import { api } from '../api.js'
 import NeedsYouInbox from './NeedsYouInbox.vue'
 import SessionSearch from './SessionSearch.vue'
 import SessionMark from './SessionMark.vue'
@@ -28,6 +29,22 @@ const projectName = computed(() => Object.fromEntries(props.projects.map(p => [p
 function where(s) {
   return [projectName.value[s.projectId], s.description].filter(Boolean).join(' · ')
 }
+const savingMessages = ref(null)
+const messageError = ref(null)
+async function toggleMessages(session) {
+  if (savingMessages.value) return
+  savingMessages.value = session.id
+  messageError.value = null
+  try {
+    await api.setSessionMessages(session.id, !session.sendMessages)
+    emit('changed')
+  } catch (error) {
+    messageError.value = { id: session.id, text: error.message }
+  } finally {
+    savingMessages.value = null
+  }
+}
+
 function sharedLine(s) {
   return [statusWithAgent(s), s.accessRole, `shared by ${s.sharedBy}`, s.sharedViaProject ? `via project ${s.sharedViaProject}` : s.sharedViaGroup && `via group ${groupLabel(s.sharedViaGroup)}`].filter(Boolean).join(' · ')
 }
@@ -118,10 +135,18 @@ function removeOld() {
         </section>
         <section v-if="sections.shared.length" data-home-shared>
           <h3>Shared with you</h3>
-          <button v-for="s in sections.shared" :key="s.id" type="button" class="line pick" :data-home-session="s.id" @click="$emit('select', s.id)">
-            <SessionMark :session="s" />
-            <span class="text"><span class="name">{{ s.title }}</span><span class="sub" :title="sharedLine(s)">{{ sharedLine(s) }}</span></span>
-          </button>
+          <div v-for="s in sections.shared" :key="s.id" class="shared">
+            <button type="button" class="line pick" :data-home-session="s.id" @click="$emit('select', s.id)">
+              <SessionMark :session="s" />
+              <span class="text"><span class="name">{{ s.title }}</span><span class="sub" :title="sharedLine(s)">{{ sharedLine(s) }}</span></span>
+            </button>
+            <button v-if="typeof s.sendMessages === 'boolean'" type="button" class="soft" role="switch"
+              :aria-label="`Send me messages for ${s.title} on Telegram`" :aria-checked="s.sendMessages"
+              :aria-disabled="!!savingMessages" @click="toggleMessages(s)">
+              Send me messages · {{ s.sendMessages ? 'On' : 'Off' }}
+            </button>
+            <span v-if="messageError?.id === s.id" role="alert" class="sub failed wrap">{{ messageError.text }}</span>
+          </div>
         </section>
         <section v-if="!lists.length && !sections.shared.length" data-inbox-section="finished"><h3>Finished since yesterday</h3><p class="none">Nothing finished since yesterday.</p></section>
       </div>
@@ -167,6 +192,9 @@ header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content:
 section { min-width: 0; }
 h3 { margin: 0 0 8px; font-size: 22px; }
 .line { display: flex; align-items: center; gap: 14px; width: 100%; box-sizing: border-box; min-height: 68px; padding: 12px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--text); font: inherit; text-align: left; }
+.shared { display: flex; flex-wrap: wrap; align-items: center; column-gap: 14px; border-top: 1px solid var(--border); }
+.shared .line { flex: 1 1 280px; min-width: 0; border-top: 0; }
+.shared .soft { margin-block: 4px; }
 .line.pick:hover .name { text-decoration: underline; }
 .text { flex: 1; min-width: 0; }
 .name, .sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { api } from '../api.js'
 import HomeView from './HomeView.vue'
 import SessionList from './SessionList.vue'
 import SessionsView from './SessionsView.vue'
@@ -9,7 +10,7 @@ import { needsYou } from '../lib/status.js'
 import { detectAlerts } from '../lib/desktop-notify.js'
 
 enableAutoUnmount(afterEach)
-vi.mock('../api.js', () => ({ api: {}, config: { gitEnabled: false } }))
+vi.mock('../api.js', () => ({ api: { setSessionMessages: vi.fn() }, config: { gitEnabled: false } }))
 
 // #407/#410: what /api/sessions/shared returns for a parent shared with the viewer and the child
 // its agent started — the child inherits the parent's role and names it as its parent.
@@ -132,4 +133,19 @@ describe('shared sessions on home', () => {
     await wrapper.setProps({ sessions: [own] })
     expect(wrapper.find('[data-home-shared]').exists()).toBe(false)
   })
+})
+
+it('offers a message switch only for a direct subscription and refreshes after saving', async () => {
+  const view = mount(HomeView, { props: { sessions: [{ ...parent, sendMessages: true }, child, own] } })
+  expect(view.findAll('[role=switch]')).toHaveLength(1)
+  const control = view.get('[role=switch]')
+  expect(control.attributes('aria-checked')).toBe('true')
+  await control.trigger('click')
+  expect(api.setSessionMessages).toHaveBeenCalledWith('p', false)
+  expect(view.emitted('changed')).toHaveLength(1)
+  expect(view.emitted('select')).toBeUndefined()
+  api.setSessionMessages.mockRejectedValueOnce(new Error('Please retry'))
+  await control.trigger('click')
+  expect(view.get('[role=alert]').text()).toBe('Please retry')
+  expect(control.attributes('aria-checked')).toBe('true')
 })
