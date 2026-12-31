@@ -111,6 +111,17 @@ describe('HandoverCard', () => {
     expect(wrapper.find('[data-handover-done]').text()).toContain('Handed over to alice.')
   })
 
+  it('explains when only the browser is still stopping', async () => {
+    mocks.api.previewHandover.mockResolvedValue(preview({ liveSessions: ['s1'], browsersOnly: true, token: null }))
+    const wrapper = mount(HandoverCard)
+    await flushPromises()
+    await choose(wrapper)
+    await wrapper.get('[data-handover-preview]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-handover-live]').text()).toBe('The browser is still stopping for s1. Try again in a few minutes.')
+    expect(wrapper.find('[data-handover-apply]').exists()).toBe(false)
+  })
+
   it('blocks while sessions run and forgets a preview when the choice changes', async () => {
     mocks.api.previewHandover.mockResolvedValue(preview({ liveSessions: ['s1'], token: null }))
     const wrapper = mount(HandoverCard)

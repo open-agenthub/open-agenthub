@@ -408,6 +408,7 @@ public class SessionStartMarkerTests
             Status = new() { Phase = "Failed" }
         };
         Assert.Equal(["sid"], await scene.Service.LiveSessionIdsAsync("owner"));
+        Assert.True((await scene.Service.HandoverActivityAsync("owner")).BrowsersOnly);
         Assert.Empty(await scene.Service.LiveSessionIdsAsync("next"));
         scene.Rig.BrowserPod = null;
         Assert.Empty(await scene.Service.LiveSessionIdsAsync("owner"));

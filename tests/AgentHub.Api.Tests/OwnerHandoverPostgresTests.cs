@@ -242,6 +242,32 @@ public class OwnerHandoverPostgresTests
         Assert.Contains(BrowserKey(From, "s1"), storage.Keys);
     }
 
+    [PostgreSqlFact]
+    public async Task BrowserHandover_RestoresSchedulesWhenCommitIsRefused()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        // Deferral exercises the commit itself, after all writes in the transaction have succeeded.
+        await db.ExecAsync("""
+            CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'fixture'; END $$;
+            CREATE CONSTRAINT TRIGGER refuse_commit AFTER INSERT ON owner_handovers
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_commit();
+            """);
+        var runtime = new FakeRuntime();
+        var storage = new MemoryStorage();
+        storage.Put(BrowserKey(From, "s1"), 7);
+        var service = db.Service(runtime, storage, locks: new PostgresSessionExpiryLock(db.Config));
+        var preview = await service.PreviewAsync("root", From, To, true, default);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => service.ApplyAsync("root", preview.Token!, default));
+        Assert.Equal("fixture", error.MessageText);
+        Assert.Equal(["suspend:s3", "copy:admin->alice", "restore:s3"], runtime.Calls);
+        Assert.Empty(await db.Store().ListAsync(1));
+        Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
+        Assert.Contains(BrowserKey(From, "s1"), storage.Keys);
+        Assert.Contains(BrowserKey(To, "s1"), storage.Keys);
+    }
+
     private static string BrowserKey(string owner, string id) =>
         IArtifactStore.BrowserCookiesKey(KubernetesSessionService.OwnerKey(owner), id);
 
@@ -975,11 +1001,10 @@ public class OwnerHandoverPostgresTests
         public int Copies => Calls.Count(c => c.StartsWith("copy:"));
         public int Deletes => Calls.Count(c => c.StartsWith("delete:"));
 
-        public Task<IReadOnlyList<string>> LiveSessionIdsAsync(string owner, CancellationToken ct = default) => LiveAsync();
-        private async Task<IReadOnlyList<string>> LiveAsync()
+        public async Task<HandoverActivity> HandoverActivityAsync(string owner, CancellationToken ct = default)
         {
             if (OnLiveCheck is not null) await OnLiveCheck(++_liveChecks);
-            return Live;
+            return new HandoverActivity(Live, false);
         }
         public Task<IReadOnlyList<CredentialKindPreview>> CredentialPreviewAsync(string from, string to, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<CredentialKindPreview>>([new(OwnerHandoverCredentials.GitPats, 2, 0)]);

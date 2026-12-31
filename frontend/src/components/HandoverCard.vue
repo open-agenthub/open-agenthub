@@ -158,7 +158,12 @@ const total = (counts) => Object.values(counts || {}).reduce((a, b) => a + b, 0)
       </ul>
 
       <p v-if="preview.liveSessions.length" class="err" data-handover-live>
-        Pause these sessions first: {{ preview.liveSessions.join(', ') }}. A running session keeps writing to {{ preview.from }}'s storage.
+        <template v-if="preview.browsersOnly">
+          The browser is still stopping for {{ preview.liveSessions.join(', ') }}. Try again in a few minutes.
+        </template>
+        <template v-else>
+          Pause these sessions first: {{ preview.liveSessions.join(', ') }}. A running session keeps writing to {{ preview.from }}'s storage.
+        </template>
       </p>
       <button v-else class="primary" :disabled="busy || !preview.token" data-handover-apply @click="apply">
         Hand over to {{ preview.to }}

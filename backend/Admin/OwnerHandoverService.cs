@@ -16,7 +16,8 @@ public sealed record HandoverPreview(
     string From, string To, bool IncludeCredentials,
     IReadOnlyDictionary<string, long> Moves, IReadOnlyDictionary<string, long> Stays,
     IReadOnlyList<HandoverRename> Renames, IReadOnlyList<CredentialKindPreview> Credentials,
-    HandoverStorage Storage, long ScheduledSessions, IReadOnlyList<string> LiveSessions, string? Token);
+    HandoverStorage Storage, long ScheduledSessions, IReadOnlyList<string> LiveSessions, string? Token,
+    bool BrowsersOnly = false);
 
 /// <summary>The outcome of an apply. <see cref="CleanupPending"/>: the data is the target's, but removing
 /// the source's copies or rebuilding a schedule failed; it is finished regularly and by the next preview or apply.</summary>
@@ -69,14 +70,14 @@ public sealed class OwnerHandoverService(
         await FinishPendingAsync(ct);
         (from, to) = await ValidateAsync(from, to, ct);
         var inventory = await store.InventoryAsync(from, to, ct);
-        var live = runtime is null ? [] : await runtime.LiveSessionIdsAsync(from, ct);
+        var activity = runtime is null ? new HandoverActivity([], false) : await runtime.HandoverActivityAsync(from, ct);
         var credentials = runtime is null ? [] : await runtime.CredentialPreviewAsync(from, to, ct);
         var storage = await ProcessObjectsAsync(from, inventory.Sessions, ct);
-        var token = live.Count > 0 ? null : Protector(admin).Protect(JsonSerializer.Serialize(
+        var token = activity.SessionIds.Count > 0 ? null : Protector(admin).Protect(JsonSerializer.Serialize(
             new Plan(from, to, includeCredentials, new Dictionary<string, long>(inventory.Moves), DateTime.UtcNow,
                 storage.BrowserSignIns, storage.ScheduledSignIns)));
         return new HandoverPreview(from, to, includeCredentials, inventory.Moves, inventory.Stays, inventory.Renames,
-            credentials, storage, inventory.Sessions.Count(s => s.Mode == "Scheduled"), live, token);
+            credentials, storage, inventory.Sessions.Count(s => s.Mode == "Scheduled"), activity.SessionIds, token, activity.BrowsersOnly);
     }
 
     public async Task<HandoverResult> ApplyAsync(string admin, string token, CancellationToken ct)
@@ -119,6 +120,7 @@ public sealed class OwnerHandoverService(
         HandoverAuditEntry entry;
         var prepared = new List<string>();
         var commitStarted = false;
+        var committed = false;
         try
         {
             // Check browser leases before preparing any copies and recheck under the gate at the switch.
@@ -129,8 +131,9 @@ public sealed class OwnerHandoverService(
             if (locks is not null) await locks.EnsureKeptAsync(applyKey, ct);
             entry = await store.ApplyAsync(admin, from, to, plan.Credentials, plan.Moves, ct, observed,
                 beforeCommit: () => commitStarted = true);
+            committed = true;
         }
-        catch (SessionLockLostException) when (!commitStarted)
+        catch (Exception e) when (!commitStarted && e is SessionLockLostException or DatabaseBusyException)
         {
             throw new HandoverRefusedException(409, "handover_busy", "Nothing was changed for the sessions. Preview again.");
         }
@@ -153,11 +156,8 @@ public sealed class OwnerHandoverService(
         finally
         {
             // A missing commit acknowledgement does not tell us whether the switch went through.
-            if (!commitStarted)
-            {
-                await RemovePreparedAsync(applyKey, prepared);
-                await RestoreSchedulesAsync(scheduled);
-            }
+            if (!commitStarted) await RemovePreparedAsync(applyKey, prepared);
+            if (!committed) await RestoreSchedulesAsync(scheduled);
         }
         log.LogInformation("Owner handover {Id} committed: {From} -> {To}, {Counts}", entry.Id, Safe(from), Safe(to),
             string.Join(", ", entry.Counts.Where(kv => kv.Value > 0).Select(kv => $"{kv.Key}={kv.Value}")));
@@ -251,7 +251,10 @@ public sealed class OwnerHandoverService(
     private async Task RefuseLiveAsync(string from, CancellationToken ct)
     {
         if (runtime is null) return;
-        var live = await runtime.LiveSessionIdsAsync(from, ct);
+        var (live, browsersOnly) = await runtime.HandoverActivityAsync(from, ct);
+        if (browsersOnly)
+            throw new HandoverRefusedException(409, "sessions_running",
+                "The session browser is still stopping. Try again in a few minutes.", live);
         if (live.Count > 0)
             throw new HandoverRefusedException(409, "sessions_running",
                 "Pause these sessions first; a running session keeps writing to the old owner's storage.", live);

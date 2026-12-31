@@ -7,6 +7,8 @@ using k8s.Models;
 
 namespace AgentHub.Api.Services;
 
+public sealed record HandoverActivity(IReadOnlyList<string> SessionIds, bool BrowsersOnly);
+
 /// <summary>
 /// The cluster half of an owner handover (docs/apikey-handover.md): which sessions are live, the
 /// stored credentials, and scheduled sessions' CronJobs. All of these are named or labelled after
@@ -15,7 +17,7 @@ namespace AgentHub.Api.Services;
 public interface IOwnerHandoverRuntime
 {
     /// <summary>Sessions of the owner with a pod that is not finished: running, starting or a scheduled run.</summary>
-    Task<IReadOnlyList<string>> LiveSessionIdsAsync(string owner, CancellationToken ct = default);
+    Task<HandoverActivity> HandoverActivityAsync(string owner, CancellationToken ct = default);
     /// <summary>What <see cref="CopyCredentialsAsync"/> would do, without values.</summary>
     Task<IReadOnlyList<CredentialKindPreview>> CredentialPreviewAsync(string from, string to, CancellationToken ct = default);
     /// <summary>Merges the source's stored credentials into the target's secrets. Leaves the source's
@@ -42,7 +44,10 @@ public sealed partial class KubernetesSessionService : IOwnerHandoverRuntime
     private static readonly AgentKind[] ProviderAgents =
         [AgentKind.Claude, AgentKind.Codex, AgentKind.Cursor, AgentKind.OpenClaw, AgentKind.OpenCode];
 
-    public async Task<IReadOnlyList<string>> LiveSessionIdsAsync(string owner, CancellationToken ct = default)
+    public async Task<IReadOnlyList<string>> LiveSessionIdsAsync(string owner, CancellationToken ct = default) =>
+        (await HandoverActivityAsync(owner, ct)).SessionIds;
+
+    public async Task<HandoverActivity> HandoverActivityAsync(string owner, CancellationToken ct = default)
     {
         var pods = await _k8s.CoreV1.ListNamespacedPodAsync(_opts.Namespace,
             labelSelector: $"{OwnerLabel}={Sanitize(owner)},{ComponentLabel}=agent", cancellationToken: ct);
@@ -53,10 +58,12 @@ public sealed partial class KubernetesSessionService : IOwnerHandoverRuntime
         var browserIds = browsers.Items.Select(p => p.Metadata.Labels?.TryGetValue(SessionLabel, out var id) == true ? id : null)
             .OfType<string>().Intersect(sessions.Select(s => s.Id), StringComparer.Ordinal);
         // A terminating pod still uploads its state to the old owner's prefix, so it counts as live.
-        return pods.Items
+        var running = pods.Items
             .Where(p => p.Status?.Phase is not ("Succeeded" or "Failed") || p.Metadata.DeletionTimestamp is not null)
             .Select(p => p.Metadata.Labels?.TryGetValue(SessionLabel, out var id) == true ? id : null)
-            .OfType<string>().Concat(browserIds).Concat(await UnfinishedRunsAsync(sessions, ct)).Distinct().Order(StringComparer.Ordinal).ToList();
+            .OfType<string>().Concat(await UnfinishedRunsAsync(sessions, ct)).ToList();
+        var live = running.Union(browserIds).Order(StringComparer.Ordinal).ToList();
+        return new HandoverActivity(live, running.Count == 0 && live.Count > 0);
     }
 
     /// <summary>The scheduled sessions with a run that has not ended, also one whose pod does not exist yet:
