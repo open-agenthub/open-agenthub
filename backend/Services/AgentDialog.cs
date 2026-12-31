@@ -11,7 +11,9 @@ public sealed record AgentDialog(string Reason, IReadOnlyList<AgentDialog.Questi
 {
     /// <summary>One report of the pod. <paramref name="Guard"/> counts its questions; null is a pod from before 1.43,
     /// which writes whatever it gets.</summary>
-    public sealed record Report(AgentDialog? Open, int? Guard);
+    public sealed record Report(AgentDialog? Open, int? Guard, string? Launch = null, bool Idle = false);
+
+    public sealed record Identity(string Launch, int Number);
 
     public sealed record Question(bool MultiSelect, IReadOnlyList<string> Options);
 
@@ -64,7 +66,8 @@ public sealed record AgentDialog(string Reason, IReadOnlyList<AgentDialog.Questi
             }
             report = new(!Is(root, "state", "waiting") ? null : new(root.TryGetProperty("reason", out var reason) ? reason.GetString() ?? "" : "",
                 root.TryGetProperty("questions", out var questions) && questions.ValueKind == JsonValueKind.Array
-                    ? [.. questions.EnumerateArray().Select(Read)] : []), guard);
+                    ? [.. questions.EnumerateArray().Select(Read)] : []), guard,
+                root.TryGetProperty("launch", out var launch) ? launch.GetString() : null, Is(root, "state", "idle"));
             return true;
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException or FormatException) { return false; }

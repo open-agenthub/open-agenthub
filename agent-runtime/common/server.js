@@ -647,7 +647,8 @@ function createCommonServer(options = {}) {
   let hubQuestionCalls = Promise.resolve();
   function hubCall(pathName, body) {
     hubQuestionCalls = hubQuestionCalls.then(() => fetchImpl(callback + pathName, { method: 'POST',
-      headers: { ...hubHeaders, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { ...hubHeaders, ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(env.AGENTHUB_MODEL_LAUNCH ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(5000) })).catch(() => {});
     return hubQuestionCalls;
   }
@@ -675,7 +676,7 @@ function createCommonServer(options = {}) {
     const message = secretMask.mask(text || 'The agent is asking a question.').slice(0, 12000).replace(/[\uD800-\uDBFF]$/, '');
     // One Enter cannot finish a multi-select or advance through a whole questionnaire.
     const singleReply = questions.length === 1 && !questions[0].multiSelect;
-    void hubCall('/notify', { event: 'question', message, singleReply });
+    void hubCall('/notify', { event: 'question', message, singleReply, questionNumber });
   }
   function closeHubQuestion() {
     reportQuestionDialog(null);
@@ -765,6 +766,7 @@ function createCommonServer(options = {}) {
       else await new Promise(resolve => setTimeoutImpl(resolve, 100));
     }
     accepted = accepted && await mayType(guardedText.get(socket) || '', question)
+      && (message.launch == null || message.launch === env.AGENTHUB_MODEL_LAUNCH)
       && term === target && !exited && !runtimeDraining && restartReason === null && !nextTurn?.isTyping();
     if (accepted) {
       guardedText.set(socket, message.data === '\r' ? '' : message.data);
@@ -848,7 +850,7 @@ function createCommonServer(options = {}) {
     // was already reading keys (#306). See agentReady for when that is.
     const ready = agentReady && Boolean(term) && !exited && restartReason === null && !runtimeDraining;
     const stalled = stallWatch && stallBusy() ? stallWatch.stalled() : null;
-    return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, guard: questionNumber, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
+    return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, guard: questionNumber, launch: env.AGENTHUB_MODEL_LAUNCH, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
       ...(approval ? { approval } : {}), ...(approvals.length ? { approvals } : {}),
       ...(stalled ? { stalled } : {}) });
   }

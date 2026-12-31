@@ -27,7 +27,8 @@ public partial class SharedTelegramTests
             HttpCompletionOption completion, TimeSpan timeout, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private static async Task<WebApplication> Terminal(ConcurrentQueue<string> input, bool refuseFirst = false, bool otherDialog = false)
+    private static async Task<WebApplication> Terminal(ConcurrentQueue<string> input, bool refuseFirst = false, bool otherDialog = false,
+        string launch = "launch-a", int number = 1, bool idle = false)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -55,9 +56,18 @@ public partial class SharedTelegramTests
                             await socket.SendAsync("""{"type":"agenthub","subtype":"activity","state":"waiting","reason":"unknown","guard":2}"""u8.ToArray(), WebSocketMessageType.Text, true, Ct);
                             continue;
                         }
-                        await socket.SendAsync("""{"type":"agenthub","subtype":"activity","state":"waiting","reason":"answer","questions":[{"multiSelect":false,"options":[]}],"guard":1}"""u8.ToArray(), WebSocketMessageType.Text, true, Ct);
+                        var activity = JsonSerializer.SerializeToUtf8Bytes(new
+                        {
+                            type = "agenthub", subtype = "activity", state = idle ? "idle" : "waiting", reason = "answer",
+                            questions = new[] { new { multiSelect = false, options = Array.Empty<string>() } }, guard = number, launch
+                        });
+                        await socket.SendAsync(activity, WebSocketMessageType.Text, true, Ct);
                         continue;
                     }
+                    var guard = frame.RootElement.GetProperty("guard");
+                    if (idle ? guard.ValueKind != JsonValueKind.True :
+                        guard.GetInt32() != number || frame.RootElement.GetProperty("launch").GetString() != launch)
+                        throw new InvalidOperationException("The terminal write did not identify its destination.");
                     if (refuseFirst)
                     {
                         refuseFirst = false;
@@ -90,13 +100,14 @@ public partial class SharedTelegramTests
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };
             controller.Request.Headers["X-Agent-Token"] = "callback-s";
+            controller.Request.Headers["X-Agent-Launch"] = "launch-a";
             return controller;
         }
 
         foreach (var dialog in new[] { true, false })
         {
             using var hook = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await Controller(a).Notify("s", new("Which?", "question", false, SingleReply: true), hook.Token);
+            await Controller(a).Notify("s", new("Which?", "question", false, SingleReply: true, QuestionNumber: 1), hook.Token);
             Assert.Equal("Which?", Assert.Single(owner.Events).Message);
             owner.Events.Clear();
             hook.Cancel();
@@ -134,7 +145,7 @@ public partial class SharedTelegramTests
         var bot = new DecisionRelayPostgresTests.RecordingTelegram();
         var a = new Replica(db, bot);
         var b = new Replica(db, bot);
-        var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid(), singleReply: false);
+        var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid(), dialog: null);
         await db.Sessions.AskAsync("s", prompt.Id, Ct);
         await a.Relay.AskAsync((await db.Sessions.GetByIdAsync("s"))!, "Choose several", prompt);
         await a.Relay.DrainAsync();
@@ -180,7 +191,7 @@ public partial class SharedTelegramTests
         var a = new Replica(db, bot);
         var b = new Replica(db, bot);
         var session = (await db.Sessions.GetByIdAsync("s"))!;
-        var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid());
+        var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid(), new("launch-a", 1));
         await db.Sessions.AskAsync("s", prompt.Id, Ct);
         await prompt.RecordAsync("1", "99");
         Assert.Null(await b.Relay.OwnerAnswerAsync(AgentKind.Claude, "s", "owner", "owner", "127.0.0.1", "Red",
@@ -191,10 +202,69 @@ public partial class SharedTelegramTests
 
         var pending = Guid.NewGuid();
         await db.Sessions.AskAsync("s", pending, Ct);
-        await a.Store.ReplaceAsync(session, pending, Ct);
+        await a.Store.ReplaceAsync(session, pending, Ct, new("launch-a", 1));
         await a.Store.RecordOwnerAsync(pending, "1", "100", Ct);
         Assert.Null(await b.Store.ForOwnerAsync("s", "owner", "1/100", Ct));
         Assert.False(await a.Store.OpenAsync(pending, Ct));
+    }
+
+    [PostgreSqlFact]
+    public async Task ACopyKeepsTheLaunchAndQuestionThatIssuedIt()
+    {
+        await using var db = await Setup();
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = new Replica(db, bot);
+        await a.AskQuestion("Which?", "99");
+        var id = (await a.Store.ForOwnerAsync("s", "owner", "1/99", Ct))!.Value;
+        var copy = (await a.Store.ReceiptsAsync(null, null, null, Ct, id)).First();
+        foreach (var (launch, number) in new[] { ("launch-a", 2), ("launch-b", 1) })
+        {
+            var input = new ConcurrentQueue<string>();
+            await using var app = await Terminal(input, launch: launch, number: number);
+            var b = new Replica(db, bot, new LocalPod(), new Uri(app.Urls.Single()).Port);
+            await b.Handle(copy, text: "Blue");
+            Assert.Empty(input);
+            Assert.Equal("open", (await a.Store.QuestionAsync(id, Ct))!.State);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task AnIdlePromptTakesAnOrdinaryOwnerMessageWhenBothCloseReportsAreLost()
+    {
+        await using var db = await Setup();
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = new Replica(db, bot);
+        var input = new ConcurrentQueue<string>();
+        await using var app = await Terminal(input, idle: true);
+        var b = new Replica(db, bot, new LocalPod(), new Uri(app.Urls.Single()).Port);
+        await a.AskQuestion("Which?", "99");
+        var id = (await a.Store.ForOwnerAsync("s", "owner", "1/99", Ct))!.Value;
+        Task<bool?> Send(string? reference) => b.Relay.OwnerAnswerAsync(AgentKind.Claude, "s", "owner", "owner",
+            "127.0.0.1", "New task", reference, null, _ => Task.CompletedTask, Ct);
+        Assert.False(await Send("1/99"));
+        Assert.Empty(input);
+        Assert.True(await Send(null));
+        await b.Relay.DrainAsync();
+        Assert.Equal(new[] { "New task", "\r" }, input.ToArray());
+        Assert.Equal("closed", (await a.Store.QuestionAsync(id, Ct))!.State);
+    }
+
+    [PostgreSqlFact]
+    public async Task TheOwnerReceivesThePreparedNameOnAnAnsweredCopy()
+    {
+        await using var db = await Setup();
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = new Replica(db, bot);
+        await a.AskQuestion("Which?", "99");
+        var id = (await a.Store.ForOwnerAsync("s", "owner", "1/99", Ct))!.Value;
+        var claim = Guid.NewGuid();
+        Assert.True(await a.Store.ClaimAsync(id, "private-value", null, claim, Ct));
+        Assert.True(await a.Store.BeginWriteAsync(id, claim, Ct));
+        await a.Store.FinishAsync(id, claim, true, Ct);
+        string? status = null;
+        Assert.False(await a.Relay.OwnerAnswerAsync(AgentKind.Claude, "s", "owner", "owner", "127.0.0.1",
+            "New task", "1/99", null, text => { status = text; return Task.CompletedTask; }, Ct));
+        Assert.Equal("Answered by ***.", status);
     }
 
     [PostgreSqlFact]

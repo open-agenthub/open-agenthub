@@ -20,10 +20,10 @@ public sealed partial class SharedTelegramRelay
 
     // Collect owner message references in memory. Do not put database work or a
     // Collaborator's Telegram request in front of the owner's notification.
-    public sealed class Prompt(Guid id, bool singleReply = true)
+    public sealed class Prompt(Guid id, AgentDialog.Identity? dialog = null)
     {
         public Guid Id => id;
-        public bool SingleReply => singleReply;
+        public AgentDialog.Identity? Dialog => dialog;
         public List<(string Chat, string Message)> Messages { get; } = [];
         public Task RecordAsync(string chat, string message)
         {
@@ -34,10 +34,10 @@ public sealed partial class SharedTelegramRelay
 
     public Task AskAsync(SessionRecord session, string message, Prompt prompt) => Queue(async ct =>
     {
-        var (previous, next) = await store.ReplaceAsync(session, prompt.Id, ct, prompt.SingleReply);
+        var (previous, next) = await store.ReplaceAsync(session, prompt.Id, ct, prompt.Dialog);
         if (previous is { } old) await UpdateCopiesAsync(old, ct);
         if (next is not { } id) return;
-        if (!prompt.SingleReply)
+        if (prompt.Dialog is null)
         {
             var link = SessionUrl.For(configuration?["FrontendOrigin"], session.Id);
             await DeliverAsync(session, $"{message}\nPlease answer this one in AgentHub. {link}", null, ct, id);
@@ -103,11 +103,12 @@ public sealed partial class SharedTelegramRelay
         string? reference, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         if (await store.ForOwnerAsync(session, owner, reference, ct) is not { } id) return null;
-        return await SendAsync(agent, id, session, actor, ip, text, null, beforeSubmit, report, ct, current);
+        return await SendAsync(agent, id, session, actor, ip, text, null, beforeSubmit, report, ct, current, ordinary: reference is null);
     }
 
     private async Task<bool> SendAsync(AgentKind? agent, Guid id, string session, string actor, string ip, string input,
-        SharedReceipt? copy, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct, Func<Task<bool>>? current = null)
+        SharedReceipt? copy, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct, Func<Task<bool>>? current = null,
+        bool ordinary = false)
     {
         var claim = Guid.NewGuid();
         var claimed = false;
@@ -118,11 +119,17 @@ public sealed partial class SharedTelegramRelay
             claimed = await store.BeginWriteAsync(id, claim, ct);
             if (!claimed) throw new ClaimLost();
         }
+        async Task Idle()
+        {
+            if (current is not null && !await current()) throw new ClaimLost();
+            if (await store.RetireIdleAsync(id, ct)) await Queue(token => UpdateCopiesAsync(id, token));
+        }
         try
         {
-            if (!await store.OpenAsync(id, ct)) throw new ClaimLost();
+            if (!await store.OpenAsync(id, ct) || (await store.QuestionAsync(id, ct))?.Dialog is not { } expected)
+                throw new ClaimLost();
             await AgentTerminal.SendInputAsync(pods!, session, ip, configuration?.GetValue("AgentHub:AgentPort", 7681) ?? 7681,
-                agent, input, ct, beforeSubmit, Claim);
+                agent, input, ct, beforeSubmit, Claim, expected, ordinary ? Idle : null);
         }
         catch (AgentDialogOpenException e) when (!claimed || e.FirstWriteRefused)
         {
@@ -134,7 +141,8 @@ public sealed partial class SharedTelegramRelay
         {
             var question = await store.QuestionAsync(id, ct);
             if (current is null || await current())
-                await report(question?.State is "closed" or "open" ? Failed + " " + Closed : Status(question));
+                await report(await sessions.MaskSessionSecretsAsync(session,
+                    question?.State is "closed" or "open" ? Failed + " " + Closed : Status(question), ct));
             return false;
         }
         catch (Exception ex)
@@ -149,6 +157,7 @@ public sealed partial class SharedTelegramRelay
             return false;
         }
 
+        if (!claimed) return true;
         await store.FinishAsync(id, claim, true, CancellationToken.None);
         await Queue(token => UpdateCopiesAsync(id, token));
         return true;

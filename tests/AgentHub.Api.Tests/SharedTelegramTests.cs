@@ -346,6 +346,7 @@ public partial class SharedTelegramTests
     {
         var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
         await db.AddSessionAsync("owner", "s");
+        await db.Sessions.BeginModelLaunchAsync("s", "callback-s", "launch-a");
         var users = new UserDirectory(db.Configuration);
         foreach (var (name, chat) in new[] { ("one", "21"), ("two", "22"), ("reader", "23") })
         {
@@ -387,7 +388,7 @@ public partial class SharedTelegramTests
 
         public async Task AskQuestion(string message, string? ownerMessage = null)
         {
-            var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid());
+            var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid(), new("launch-a", 1));
             await _db.Sessions.AskAsync("s", prompt.Id, Ct);
             if (ownerMessage is not null) await prompt.RecordAsync("1", ownerMessage);
             await Relay.AskAsync((await _db.Sessions.GetByIdAsync("s"))!, message, prompt);

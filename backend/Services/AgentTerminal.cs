@@ -28,7 +28,8 @@ public static class AgentTerminal
     /// The pod is asked on the connection that types: what the hub has stored can be late or lost.
     /// </summary>
     public static async Task SendInputAsync(IAgentPodRequests pods, string sessionId, string podIp, int port,
-        AgentKind? agent, string text, CancellationToken ct, Func<Task>? beforeSubmit = null, Func<Task>? beforeWrite = null)
+        AgentKind? agent, string text, CancellationToken ct, Func<Task>? beforeSubmit = null, Func<Task>? beforeWrite = null,
+        AgentDialog.Identity? expected = null, Func<Task>? onIdle = null)
     {
         await pods.ConfirmAsync(sessionId, podIp, ct);
         using var ws = new ClientWebSocket();
@@ -47,8 +48,14 @@ public static class AgentTerminal
             // Only a live question can take a reserved reply. Ordinary messages also work at an idle prompt.
             if (beforeWrite is not null)
             {
-                if (before.Open is null) throw Refused(null);
-                await beforeWrite();
+                if (before.Idle && before.Guard is not null && onIdle is not null)
+                    await onIdle();
+                else
+                {
+                    if (expected is null || before.Open is null || before.Launch != expected.Launch ||
+                        before.Guard != expected.Number) throw Refused(null);
+                    await beforeWrite();
+                }
             }
             // Between two messages a dialog can open. A pod that can, checks and writes in one step.
             object? guard = before.Guard is not { } number ? null : before.Open is null ? true : number;
@@ -77,7 +84,7 @@ public static class AgentTerminal
                     return;
                 }
                 var answer = pod.NextAnswer();
-                await SendAsync(ws, new { type = "input", data, guard }, ct);
+                await SendAsync(ws, new { type = "input", data, guard, launch = before.Launch }, ct);
                 if (!await answer.WaitAsync(PodWrite, ct)) throw Refused(pod.Report?.Open, !wrote);
                 wrote = true;
             }

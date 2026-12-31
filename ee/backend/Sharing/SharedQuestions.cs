@@ -5,25 +5,27 @@
 // (see ee/LICENSE); a valid subscription is required for production use.
 // -----------------------------------------------------------------------------
 using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
 using Npgsql;
 
 namespace AgentHub.Api.Ee.Sharing;
 
-public sealed record SharedQuestion(Guid Id, string State, string? Actor);
+public sealed record SharedQuestion(Guid Id, string State, string? Actor, AgentDialog.Identity? Dialog);
 
 public sealed partial class SharedChatStore
 {
     // Serialise replacements on the session, even when there was no previous question to lock.
-    public async Task<(Guid? Previous, Guid? Next)> ReplaceAsync(SessionRecord session, Guid? question, CancellationToken ct, bool singleReply = true)
+    public async Task<(Guid? Previous, Guid? Next)> ReplaceAsync(SessionRecord session, Guid? question, CancellationToken ct, AgentDialog.Identity? dialog = null)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
         await using var locked = new NpgsqlCommand(
-            "SELECT id FROM sessions WHERE id=$1 AND owner=$2 AND execution_generation=$3 AND ($4 IS NULL OR chat_question=$4) FOR UPDATE", conn, tx);
+            "SELECT id FROM sessions WHERE id=$1 AND owner=$2 AND execution_generation=$3 AND ($4 IS NULL OR chat_question=$4) AND ($5 IS NULL OR model_launch=$5) FOR UPDATE", conn, tx);
         locked.Parameters.AddWithValue(session.Id);
         locked.Parameters.AddWithValue(session.Owner);
         locked.Parameters.AddWithValue(session.ExecutionGeneration);
         locked.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)question ?? DBNull.Value);
+        locked.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)dialog?.Launch ?? DBNull.Value);
         if (await locked.ExecuteScalarAsync(ct) is null) return default;
         await using var retire = new NpgsqlCommand("""
             UPDATE shared_questions SET current_question=false,
@@ -36,13 +38,14 @@ public sealed partial class SharedChatStore
         if (question is not null)
         {
             await using var create = new NpgsqlCommand("""
-                INSERT INTO shared_questions(id,session_id,owner,generation,launch,run_id,state)
-                SELECT chat_question,id,owner,execution_generation,model_launch,run_uid,$2 FROM sessions WHERE id=$1
+                INSERT INTO shared_questions(id,session_id,owner,generation,launch,run_id,state,dialog_number)
+                SELECT chat_question,id,owner,execution_generation,model_launch,run_uid,$2,$3 FROM sessions WHERE id=$1
                   AND EXISTS(SELECT FROM session_shares WHERE session_id=$1 AND role='Collaborator' AND send_messages)
                 ON CONFLICT DO NOTHING RETURNING id
                 """, conn, tx);
             create.Parameters.AddWithValue(session.Id);
-            create.Parameters.AddWithValue(singleReply ? "open" : "notice");
+            create.Parameters.AddWithValue(dialog is null ? "notice" : "open");
+            create.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Integer, (object?)dialog?.Number ?? DBNull.Value);
             next = await create.ExecuteScalarAsync(ct) as Guid?;
         }
         else
@@ -123,11 +126,11 @@ public sealed partial class SharedChatStore
         // An ordinary message after delivery belongs to the owner even if the
         // terminal's turn-start report never arrived. Only exact replies above
         // remain associated with the answered question.
-        await using var check = new NpgsqlCommand("""
-            SELECT CASE WHEN state IN ('sent','uncertain','notice','closed')
-                     OR (state='sending' AND (deadline IS NULL OR deadline<=clock_timestamp())) THEN 'ordinary'
-                   WHEN copied THEN 'claim' END
-            FROM shared_questions WHERE id=$1 FOR UPDATE
+        await using var check = new NpgsqlCommand($"""
+            SELECT CASE WHEN q.state IN ('sent','uncertain','notice','closed')
+                     OR (q.state='sending' AND (q.deadline IS NULL OR q.deadline<=clock_timestamp())) THEN 'ordinary'
+                   WHEN q.copied AND q.dialog_number IS NOT NULL AND q.launch IS NOT NULL THEN 'claim' END
+            FROM shared_questions q JOIN sessions s ON {SameRun} WHERE q.id=$1 FOR UPDATE OF q
             """, conn, tx);
         check.Parameters.AddWithValue(current);
         var route = await check.ExecuteScalarAsync(ct);
@@ -182,6 +185,18 @@ public sealed partial class SharedChatStore
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
+    // A missed close report leaves the old receipt in place. Never retire
+    // the next question if its hook arrived after the terminal reported idle.
+    public async Task<bool> RetireIdleAsync(Guid id, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand($"""
+            UPDATE shared_questions q SET state='closed',current_question=false,claim=NULL,deadline=NULL
+            FROM sessions s WHERE q.id=$1 AND q.current_question AND q.state IN ('open','reserved') AND {SameRun}
+            """);
+        cmd.Parameters.AddWithValue(id);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
     // Only an explicit refusal of the first write proves the terminal received no input.
     public async Task ReopenAsync(Guid id, Guid claim, CancellationToken ct)
     {
@@ -207,9 +222,10 @@ public sealed partial class SharedChatStore
     public async Task<SharedQuestion?> QuestionAsync(Guid id, CancellationToken ct)
     {
         await ExpireAsync(id, ct);
-        await using var cmd = _db.CreateCommand("SELECT state,actor FROM shared_questions WHERE id=$1");
+        await using var cmd = _db.CreateCommand("SELECT state,actor,launch,dialog_number FROM shared_questions WHERE id=$1");
         cmd.Parameters.AddWithValue(id);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? new(id, reader.GetString(0), reader[1] as string) : null;
+        return await reader.ReadAsync(ct) ? new(id, reader.GetString(0), reader[1] as string,
+            reader[2] is string launch && reader[3] is int number ? new(launch, number) : null) : null;
     }
 }

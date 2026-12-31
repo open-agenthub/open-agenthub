@@ -257,10 +257,10 @@ test('a question tool sets the hub question with its text and clears it once ans
   await settle();
   assert.deepEqual(calls, [
     { path: '/turn-started', body: null },
-    { path: '/notify', body: { event: 'question', singleReply: true, message: 'Mode: Which way?\n1. Fast — at once\n2. Safe' } },
+    { path: '/notify', body: { event: 'question', singleReply: true, questionNumber: 1, message: 'Mode: Which way?\n1. Fast — at once\n2. Safe' } },
     { path: '/turn-started', body: null },
     { path: '/turn-started', body: null },
-    { path: '/notify', body: { event: 'question', singleReply: false, message: 'The agent is asking a question.' } },
+    { path: '/notify', body: { event: 'question', singleReply: false, questionNumber: 2, message: 'The agent is asking a question.' } },
     { path: '/turn-started', body: null }
   ]);
 });
@@ -422,9 +422,9 @@ test('autonomous runs log permission retries without accepting interactive turns
 
 test('only one single-select question can finish with one chat reply', async () => {
   const calls = [];
-  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_CALLBACK_URL: 'https://example.com/internal/sessions/s1' },
+  const h = createHarness({ AGENTHUB_MODEL_LAUNCH: 'launch-a', AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_CALLBACK_URL: 'https://example.com/internal/sessions/s1' },
     { turnHooks: true }, { fetchResponse: (url, options) => {
-      if (url.endsWith('/notify')) calls.push(JSON.parse(options.body).singleReply);
+      if (url.endsWith('/notify')) calls.push([options.headers['X-Agent-Launch'], JSON.parse(options.body)]);
     } });
   const first = { question: 'Colour?', options: [{ label: 'Red' }, { label: 'Blue' }] };
   for (const questions of [[first], [first, { question: 'Size?' }], [{ ...first, multiSelect: true }],
@@ -432,5 +432,7 @@ test('only one single-select question can finish with one chat reply', async () 
     await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'question', questions }), '127.0.0.1');
     await turn(h, 'answered');
   }
-  assert.deepEqual(calls, [true, false, false, false, true]);
+  assert.deepEqual(calls.map(([, body]) => body.singleReply), [true, false, false, false, true]);
+  assert.deepEqual(calls.map(([launch, body]) => [launch, body.questionNumber]),
+    [1, 2, 3, 4, 5].map(number => ['launch-a', number]));
 });

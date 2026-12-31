@@ -74,6 +74,7 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
                 owner_messages text[] NOT NULL DEFAULT '{}'
             );
             ALTER TABLE shared_questions ADD COLUMN IF NOT EXISTS copied boolean NOT NULL DEFAULT false;
+            ALTER TABLE shared_questions ADD COLUMN IF NOT EXISTS dialog_number integer;
             ALTER TABLE shared_questions ADD COLUMN IF NOT EXISTS claim uuid;
             ALTER TABLE shared_questions ADD COLUMN IF NOT EXISTS deadline timestamptz;
             CREATE UNIQUE INDEX IF NOT EXISTS shared_question_current

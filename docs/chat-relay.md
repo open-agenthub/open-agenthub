@@ -246,7 +246,14 @@ A Collaborator's free text arrives as `[Reply from account] text`. This makes
 the author visible and keeps a leading slash such as `/clear` from running as a
 command. Structured decision options keep their existing values.
 
-The live terminal check runs before the shared claim. The same dialog rules
+The hook supplies the launch ID and question number when it issues the
+question. Store both with the question referenced by each receipt. A dialog
+number alone starts over on a new launch. Reading the number for the first
+time when a reply arrives would identify the next question if two hooks
+were delayed. Without both identifiers the copy links to the web app.
+
+The live terminal check matches both identifiers before the shared claim.
+The pod checks them again for each write, including the final Enter. The same dialog rules
 apply to the owner and to a Collaborator. A copy also requires the question
 to still be open. An idle prompt cannot take a reply to an old question.
 If the pod explicitly refuses the first write, the same question can reopen.
@@ -271,8 +278,10 @@ text. Treating a successful terminal write as an answer there would mislead
 the person who replied.
 
 The owner's ordinary chat messages resume immediately after delivery. Only
-an explicit reply to the recorded prompt still gets its outcome. Waiting for
-a turn report would block unrelated messages if that one report were lost.
+an explicit reply to the recorded prompt still gets its outcome. If the
+terminal reports idle, ordinary owner input retires only that stale question
+and goes to the guarded prompt. Waiting for either the turn report or the
+dialog close would block unrelated messages if both reports were lost.
 
 A reservation expires after 60 seconds by the database clock. Before the
 first write a second conditional update checks the reservation ID, deadline

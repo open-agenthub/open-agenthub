@@ -70,13 +70,14 @@ public class SharedChatTests
         var b = Store(db);
         var session = (await db.Sessions.GetByIdAsync("s"))!;
         var target = Assert.Single(await a.CandidatesAsync("s", "owner", ct));
+        await db.Sessions.BeginModelLaunchAsync("s", "callback-s", "launch-a");
         var key = Guid.NewGuid();
         await db.Sessions.AskAsync("s", key, ct);
         Assert.Null(await b.ForOwnerAsync("s", "owner", null, ct));
-        Assert.Null((await a.ReplaceAsync(session, key, ct)).Next);
+        Assert.Null((await a.ReplaceAsync(session, key, ct, new("launch-a", 1))).Next);
         key = Guid.NewGuid();
         await db.Sessions.AskAsync("s", key, ct);
-        var first = (await a.ReplaceAsync(session, key, ct)).Next!.Value;
+        var first = (await a.ReplaceAsync(session, key, ct, new("launch-a", 1))).Next!.Value;
         await a.RecordAsync(target, "1", null, ct, first);
         await a.RecordOwnerAsync(first, "12", "2", ct);
         var copy = Assert.Single(await b.ReceiptsAsync(null, "11", "1", ct));
@@ -89,7 +90,7 @@ public class SharedChatTests
         Assert.Equal(winners[0] ? "owner" : "writer", (await b.QuestionAsync(first, ct))!.Actor);
         key = Guid.NewGuid();
         await db.Sessions.AskAsync("s", key, ct);
-        var (old, next) = await b.ReplaceAsync(session, key, ct);
+        var (old, next) = await b.ReplaceAsync(session, key, ct, new("launch-a", 2));
         Assert.Equal(first, old);
         await b.RecordAsync(target, "3", null, ct, next);
         Assert.Equal(first, await a.ForOwnerAsync("s", "owner", "12/2", ct));
