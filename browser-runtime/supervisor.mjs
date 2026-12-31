@@ -35,6 +35,8 @@ const ALLOWED_SAME_SITE = new Set(['Strict', 'Lax', 'None']);
 // supervisor and Chromium's input pipeline; far above anything typed into a form.
 export const MAX_CLIPBOARD_CHARS = 262_144;
 const MAX_CLIPBOARD_REQUEST_BYTES = 2 * 1024 * 1024;
+// A secret has at most 16 KiB; JSON can write each byte as six.
+const MAX_SECRET_REQUEST_BYTES = 128 * 1024;
 // An error whose message is written in this file and holds at most a number. Only these messages
 // reach the log: those of Playwright and of a parser can quote the data they failed on.
 class SupervisorError extends Error {}
@@ -46,6 +48,14 @@ class ClipboardRequestError extends Error {
 }
 class ClipboardTargetError extends ClipboardRequestError {
   constructor(message) { super(message, 409); }
+}
+
+// Of one line: a line break would end the field or send the form.
+export function validateSecret(value) {
+  const { text, sites, anyField = false } = value ?? {};
+  if (typeof text !== 'string' || text === '' || /[\r\n\0]/.test(text) || typeof anyField !== 'boolean' ||
+      !Array.isArray(sites) || !sites.every(site => typeof site === 'string')) throw new ClipboardRequestError('Secret request is invalid');
+  return { text, sites, anyField };
 }
 
 export function validateClipboardText(value) {
@@ -76,6 +86,28 @@ export function readActiveElement() {
   let active = document.activeElement;
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
   return active;
+}
+
+// Also in the isolated world. Checks the site and the field and types in one step, so nothing can
+// change in between, and only the document that was checked can get the text: execCommand acts on its
+// own document, while Input.insertText follows the focus. The site is the origin of this very
+// document, not of the page around it: a sign-in form in a frame belongs to the frame's site.
+export function typeIntoField(text, sites, anyField) {
+  const site = self.origin;
+  if (!site.startsWith('https://')) return { refused: 'not_https', site };
+  if (!sites.includes(site)) return { refused: 'site_not_allowed', site };
+  let field = document.activeElement;
+  while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+  const input = field instanceof HTMLInputElement;
+  if (!input && !(field instanceof HTMLTextAreaElement)) return { refused: 'no_field', site };
+  if (!(input && field.type === 'password')) {
+    if (input && !['text', 'email', 'tel', 'url', 'search', 'number'].includes(field.type)) return { refused: 'no_field', site };
+    if (!anyField) return { refused: 'not_a_password_field', site };
+  }
+  if (field.disabled || field.readOnly) return { refused: 'not_editable', site };
+  if (field.maxLength >= 0 && field.maxLength < text.length) return { refused: 'too_long', site };
+  field.select();
+  return document.execCommand('insertText', false, text) ? { typed: true, site } : { refused: 'not_editable', site };
 }
 
 // The active element is a frame, or holds one in a closed shadow root, and which one is not known.
@@ -390,7 +422,7 @@ export class BrowserSupervisor {
       const now = await this.locateFocus(opened);
       if (now.key !== found.key) throw new ClipboardTargetError('The focus moved');
       if (Date.now() > deadline) throw new ClipboardTargetError('Chromium took too long');
-      return await action(now.frame.session, now.frame.text);
+      return await action(now.frame.session, now.frame.text, now.frame);
     } finally {
       // Not awaited: a stuck page may never answer.
       for (const focus of opened.values()) focus.close();
@@ -496,6 +528,38 @@ export class BrowserSupervisor {
     });
   }
 
+  // Types a stored secret into the field in use, on the sites its owner allows
+  // (docs/session-secrets.md). The hub sends both, and neither it nor the agent can tell which site
+  // the field is on; only this place can. The answer never holds the value.
+  async typeSecret({ text, sites, anyField }) {
+    return this.withFocusedFrame(async (session, _, frame) => {
+      const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agenthub-focus' });
+      const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+        functionDeclaration: typeIntoField.toString(), executionContextId, returnByValue: true,
+        arguments: [text, sites, anyField].map(value => ({ value })),
+      });
+      if (exceptionDetails || !result?.value) throw new SupervisorError('The field could not be read');
+      return result.value;
+    });
+  }
+
+  // Errors are reported by status only: a parser's message can quote the value.
+  async handleSecretRequest(request, response) {
+    response.setHeader('Cache-Control', 'no-store');
+    try {
+      const body = await readJsonRequestBounded(request, MAX_SECRET_REQUEST_BYTES, ClipboardRequestError);
+      // Required, unlike for a dialog: by the time a value arrives, another browser can have the address.
+      if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) throw new ClipboardTargetError('Another browser is meant');
+      const answer = await this.typeSecret(validateSecret(body));
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(answer));
+    } catch (error) {
+      if (error instanceof ClipboardTargetError) diagnostic(`secret not typed: ${error.message}`);
+      response.writeHead(error instanceof ClipboardRequestError ? error.status : error instanceof SyntaxError ? 400 : 500);
+      response.end();
+    }
+  }
+
   // Clipboard text is the user's own data: a failure is reported by status only and the text
   // never reaches a log line.
   async handleClipboardRequest(request, response) {
@@ -586,6 +650,10 @@ export class BrowserSupervisor {
     if (request.method === 'GET' && request.url === '/healthz') {
       response.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
       response.end('ok');
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/secret/type') {
+      await this.handleSecretRequest(request, response);
       return;
     }
     if (request.method === 'POST' && (request.url === '/clipboard/paste' || request.url === '/clipboard/copy')) {
