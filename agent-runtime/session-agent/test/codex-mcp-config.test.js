@@ -23,6 +23,8 @@ test('Codex builtin servers use an absolute interpreter and forward PATH and RUN
   assert.match(toml, /args = \["\/opt\/agenthub\/session-agent\/browser\/server\.mjs"\]/);
   const envVarLines = toml.split('\n').filter(line => line.startsWith('env_vars'));
   assert.equal(envVarLines.length, 3);
+  assert.deepEqual(envVarLines.filter(line => line.includes('"AGENTHUB_SECRET_ENV"')),
+    envVarLines.filter(line => line.includes('"AGENTHUB_SESSION_ID"')));
   for (const line of envVarLines) {
     for (const required of ['PATH', 'RUNTIME', 'AGENTHUB_CALLBACK_URL', 'AGENTHUB_CALLBACK_TOKEN']) {
       assert.match(line, new RegExp('"' + required + '"'), line);

@@ -34,6 +34,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public SessionRecord Record = null!;
     public ScheduleFault? Fault;
     public bool ActiveRun;
+    public V1Pod? BrowserPod;
     // The session is hidden while Start stores the secrets, so their syncs leave the template and
     // copies as the test set them up.
     private bool _ready;
@@ -179,7 +180,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             : Results.Json(new V1JobList { ApiVersion = "batch/v1", Kind = "JobList", Items = ActiveRun ? [new V1Job { Metadata = new() { Name = "run-1",
                 OwnerReferences = [new V1OwnerReference { Kind = "CronJob", Name = "session-sid", ApiVersion = "batch/v1", Uid = "u" }] } }] : [] }));
         app.MapDelete("/apis/batch/v1/namespaces/{ns}/jobs/{name}", (string name) => { Deleted.Add("job/" + name); return Results.Json(new V1Status { Code = 200 }); });
-        app.MapGet("/api/v1/namespaces/{ns}/pods", () => Results.Json(new V1PodList { ApiVersion = "v1", Kind = "PodList", Items = ActiveRun
+        app.MapGet("/api/v1/namespaces/{ns}/pods", (string? labelSelector) => Results.Json(new V1PodList { ApiVersion = "v1", Kind = "PodList",
+            Items = labelSelector == "agenthub.dev/component=browser" ? (BrowserPod is null ? [] : [BrowserPod]) : ActiveRun
             ? [new V1Pod { Metadata = new() { Name = "run-1-pod" }, Status = new() { Phase = "Pending" } }] : LivePod ? [SessionPod()] : [] }));
         app.MapDelete("/api/v1/namespaces/{ns}/pods/{name}", async (string name) =>
         {

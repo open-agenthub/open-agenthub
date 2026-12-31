@@ -135,6 +135,13 @@ At every spawn the backend writes two secrets for the session from the store and
   A copy whose session row is gone (a delete that failed half-way) is removed by the same pass,
   also when only one of the two is left.
 
+At startup the common entrypoint narrows that list to names actually present in the
+container, because an optional reference may have disappeared. The sessions server
+uses the list for both tools. Cursor, Codex and OpenClaw pass the list through their
+filtered MCP environments by reference. Checking only the server process missed
+variables that the agent had. Forwarding each variable would unnecessarily share its
+value with another process. A name confirms presence, not the version of its value.
+
 ### One writer per session
 
 Everything that writes or deletes a session's copies goes through one method, as the holder of a lock

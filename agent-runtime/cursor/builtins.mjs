@@ -16,7 +16,7 @@ function add(name, merge, extra = []) {
 
 if (env.AGENTHUB_SPAWN_MCP_ENABLED === '1')
   add('agenthub_sessions', (await import('../sessions/configure.mjs')).mergeSessionsMcp,
-    ['AGENTHUB_SESSION_ID', 'AGENTHUB_CONTAINERS_ENABLED', 'AGENTHUB_SECRETS_DIR', 'HOME']);
+    ['AGENTHUB_SESSION_ID', 'AGENTHUB_SECRET_ENV', 'AGENTHUB_CONTAINERS_ENABLED', 'AGENTHUB_SECRETS_DIR', 'HOME']);
 if (env.AGENTHUB_NETWORK_MCP_ENABLED === '1')
   add('agenthub_network', (await import('../network/configure.mjs')).mergeNetworkMcp);
 if (env.AGENTHUB_FILES_MCP_ENABLED === '1')

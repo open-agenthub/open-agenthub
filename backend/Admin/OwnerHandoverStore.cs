@@ -91,7 +91,7 @@ public sealed class OwnerHandoverStore
 
     private static readonly string[] KnownTables =
     [
-        "sessions", "projects", "project_shares", "skills", "mcp_servers", "webhook_triggers",
+        "sessions", "browser_leases", "projects", "project_shares", "skills", "mcp_servers", "webhook_triggers",
         "session_files", "session_executions", "session_usage", "usage_monthly", "session_messages",
         "secret_requests", "decision_requests", "permission_requests", "session_sidebar_order", "ephemeral_api_mcp",
         "session_transfer_tickets", "session_shares", "library_shares", "api_tokens",
@@ -223,8 +223,10 @@ public sealed class OwnerHandoverStore
     /// </summary>
     /// <param name="observed">What <see cref="ObserveAsync"/> returned before the caller checked that
     /// nothing runs. Refused when a session was started or changed since.</param>
+    /// <param name="beforeCommit">Stops rollback cleanup once the commit outcome could be unknown.</param>
     public async Task<HandoverAuditEntry> ApplyAsync(string admin, string from, string to, bool credentials,
-        IReadOnlyDictionary<string, long> expected, CancellationToken ct = default, string? observed = null)
+        IReadOnlyDictionary<string, long> expected, CancellationToken ct = default, string? observed = null,
+        Action? beforeCommit = null)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -263,6 +265,8 @@ public sealed class OwnerHandoverStore
                 c.Parameters.AddWithValue("scope", rename.Scope);
             }, ct);
         }
+
+        await step.RunAsync("browser_leases", "DELETE FROM browser_leases WHERE session_id = ANY(@ids)", ct: ct);
 
         // Shares that would point the target at its own data now, removed before the owners change.
         await step.RunAsync("project_shares", """
@@ -388,6 +392,7 @@ public sealed class OwnerHandoverStore
             await r.ReadAsync(ct);
             id = r.GetInt64(0); at = r.GetDateTime(1);
         }
+        beforeCommit?.Invoke();
         await tx.CommitAsync(ct);
         return new HandoverAuditEntry(id, admin, from, to, credentials, inventory.Moves, ids, scheduled,
             "committed", at, null);

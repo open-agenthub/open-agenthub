@@ -25,7 +25,11 @@ export function availability(secret, env = process.env, exists = fs.existsSync) 
     const file = path.join(secretsDir(env), secret.name);
     return { availableAs: file, present: exists(file) };
   }
-  return { availableAs: `$${secret.name}`, present: typeof env[secret.name] === 'string' };
+  // Older runtimes can supply only the process environment.
+  const present = env.AGENTHUB_SECRET_ENV === undefined
+    ? Object.hasOwn(env, secret.name)
+    : env.AGENTHUB_SECRET_ENV.split(',').includes(secret.name);
+  return { availableAs: `$${secret.name}`, present };
 }
 
 function provided(answer, env, exists) {
