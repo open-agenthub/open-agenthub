@@ -154,6 +154,12 @@ public interface ISessionStore
     /// <summary>The same, for a record that was just given <paramref name="secretIds"/>. Throws
     /// <see cref="ArgumentException"/> when one of them was removed since it was checked.</summary>
     Task UpsertSelectingAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, CancellationToken ct = default) => UpsertAsync(r, ct);
+    /// <summary>Adds a session together with the request it comes from. Throws <see cref="SessionCreationTakenException"/>,
+    /// with nothing written, when that request has a session.</summary>
+    Task AddCreatedAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, SessionCreation creation, CancellationToken ct = default) => throw new NotSupportedException();
+    Task<(string Content, string SessionId)?> FindCreationAsync(string owner, Guid key, CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>For a creation that failed after its row was written: the same request may try again.</summary>
+    Task ForgetCreationAsync(string owner, Guid key, CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>Writes only the named fields of a session that is still its owner's, and gives the record the project the
     /// row has now. False, with nothing written, when the session is gone or belongs to somebody else.</summary>
     async Task<bool> UpdateFieldsAsync(SessionRecord r, IReadOnlyCollection<string> fields, CancellationToken ct = default)
@@ -422,13 +428,37 @@ public sealed class PostgresSessionStore : ISessionStore
         await SchemaScript.ApplyAsync(_db, nameof(RemovedAnswerSecrets), RemovedAnswerSecrets.Ddl, ct);
         // Storing a session reads its project's row.
         await SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), PostgresProjectStore.Ddl, ct);
+        await SchemaScript.ApplyAsync(_db, nameof(SessionCreation), SessionCreation.Ddl, ct);
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStartMarker), PostgresSessionStartMarker.Ddl, ct);
         await StoredFailureReasons.RewriteSessionsAsync(_db, ct);
     }
 
     public Task UpsertAsync(SessionRecord r, CancellationToken ct = default) => UpsertSelectingAsync(r, [], ct);
 
-    public async Task UpsertSelectingAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, CancellationToken ct = default)
+    public Task UpsertSelectingAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, CancellationToken ct = default) =>
+        WriteAsync(r, secretIds, null, ct);
+
+    public Task AddCreatedAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, SessionCreation creation, CancellationToken ct = default) =>
+        WriteAsync(r, secretIds, creation, ct);
+
+    public async Task<(string Content, string SessionId)?> FindCreationAsync(string owner, Guid key, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("SELECT content, session_id FROM session_creations WHERE owner = @owner AND key = @key");
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("key", key);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? (r.GetString(0), r.GetString(1)) : null;
+    }
+
+    public async Task ForgetCreationAsync(string owner, Guid key, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("DELETE FROM session_creations WHERE owner = @owner AND key = @key");
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("key", key);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private async Task WriteAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, SessionCreation? creation, CancellationToken ct)
     {
         // The project's row is locked in the statement that enters it: a deletion marks the row first, so it either
         // finds this session among the project's or this statement finds the mark. A session that is in the project
@@ -500,6 +530,20 @@ public sealed class PostgresSessionStore : ISessionStore
             await gate.ExecuteNonQueryAsync(ct);
         // After the gate: whoever holds a secret here never waits for a handover.
         if (secretIds.Count > 0) await RemovedAnswerSecrets.EnsurePresentAsync(transaction, secretIds, ct);
+        if (creation is not null)
+        {
+            // Waits for another transaction with the same key; one of the two writes nothing. A page asks
+            // again within minutes, so a week is plenty.
+            await using var once = new NpgsqlCommand("""
+                WITH old AS (DELETE FROM session_creations WHERE owner = @owner AND created_at < now() - interval '7 days')
+                INSERT INTO session_creations (owner, key, content, session_id) VALUES (@owner, @key, @content, @id) ON CONFLICT DO NOTHING
+                """, connection, transaction);
+            once.Parameters.AddWithValue("owner", r.Owner);
+            once.Parameters.AddWithValue("key", creation.Key);
+            once.Parameters.AddWithValue("content", creation.Content);
+            once.Parameters.AddWithValue("id", r.Id);
+            if (await once.ExecuteNonQueryAsync(ct) == 0) throw new SessionCreationTakenException();
+        }
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
         Bind(cmd, r);
         if (await cmd.ExecuteNonQueryAsync(ct) == 0) throw new ProjectDeletingException();

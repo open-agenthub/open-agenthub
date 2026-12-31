@@ -113,6 +113,110 @@ public class SessionStartWithoutPodTests
         Assert.Equal("Failed", (await scene.RowAsync(info.Id)).Status);
     }
 
+    // ---- The same creation request more than once (docs/session-creation.md)
+
+    private static CreateSessionRequest Task(string title = "new") =>
+        new() { Title = title, Prompt = "Do it", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Interactive };
+
+    [PostgreSqlFact]
+    public async Task OneCreationKey_GivesOneSession()
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        Assert.Null(await scene.Service.FindCreatedAsync("owner", key));
+        var first = await scene.Service.CreateSessionOnceAsync("owner", Task(), key);
+        Assert.Equal(first.Id, (await scene.Service.CreateSessionOnceAsync("owner", Task(), key)).Id);
+        Assert.Equal(first.Id, (await scene.Service.FindCreatedAsync("owner", key))!.Id);
+        Assert.Equal(["pod"], scene.Rig.Started);
+
+        // Another task with the same key is refused, and nothing about the first one changes.
+        var changed = await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Task("other"), key));
+        Assert.Equal((409, "creation_changed"), (changed.Status, changed.Code));
+        Assert.Equal("new", (await scene.RowAsync(first.Id)).Title);
+
+        // The key means nothing to anybody else.
+        Assert.Null(await scene.Service.FindCreatedAsync("stranger", key));
+
+        await scene.Service.DeleteSessionAsync("owner", first.Id);
+        var gone = await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Task(), key));
+        Assert.Equal((410, "creation_deleted"), (gone.Status, gone.Code));
+        await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.FindCreatedAsync("owner", key));
+        Assert.Equal(["pod"], scene.Rig.Started);
+    }
+
+    [PostgreSqlFact]
+    public async Task ManyAtOnceWithOneKey_GiveOneSession()
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        var other = scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(scene.Database.Configuration),
+            startMarker: new PostgresSessionStartMarker(scene.Database.Configuration), interruptions: new PostgresSessionInterruptionStore(scene.Database.Configuration),
+            lifecycle: new PostgresSessionExpiryLock(scene.Database.Configuration));
+        var created = await System.Threading.Tasks.Task.WhenAll(Enumerable.Range(0, 8).Select(i => (i % 2 == 0 ? scene.Service : other).CreateSessionOnceAsync("owner", Task(), key)));
+        Assert.Single(created.Select(s => s.Id).Distinct());
+        Assert.Equal(["pod"], scene.Rig.Started);
+        Assert.Equal(2, (await scene.Database.Sessions.ListAsync("owner")).Count);
+    }
+
+    [PostgreSqlFact]
+    public async Task ACallerWhoLeavesAfterTheSessionIsStored_StillGetsItStarted()
+    {
+        await using var scene = await Scene.StartAsync();
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Rig.HoldCreate = (arrived, release);
+        using var caller = new CancellationTokenSource();
+        var key = Guid.NewGuid();
+        var start = scene.Service.CreateSessionOnceAsync("owner", Task(), key, caller.Token);
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        caller.Cancel();
+        // Found while its start is still running.
+        Assert.Equal("Pending", (await scene.Service.FindCreatedAsync("owner", key))!.Phase);
+        release.SetResult();
+        var info = await start;
+        Assert.Equal(("Pending", (string?)null), (info.Phase, (await scene.RowAsync(info.Id)).FailureReason));
+        Assert.Equal(["pod"], scene.Rig.Started);
+    }
+
+    [PostgreSqlFact]
+    public async Task ACallerWhoLeavesBeforeTheSessionIsStored_LeavesNothing()
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scene.Service.CreateSessionOnceAsync("owner", Task(), key, new CancellationToken(true)));
+        Assert.Null(await scene.Service.FindCreatedAsync("owner", key));
+        Assert.Single(await scene.Database.Sessions.ListAsync("owner"));
+    }
+
+    [PostgreSqlFact]
+    public async Task AHubThatStops_EndsAnUnattendedStart()
+    {
+        await using var scene = await Scene.StartAsync();
+        var life = new Lifetime();
+        var service = scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(scene.Database.Configuration),
+            startMarker: new PostgresSessionStartMarker(scene.Database.Configuration), interruptions: new PostgresSessionInterruptionStore(scene.Database.Configuration),
+            lifecycle: scene.Locks, lifetime: life);
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Rig.HoldCreate = (arrived, release);
+        var start = service.CreateSessionOnceAsync("owner", Task(), Guid.NewGuid());
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        life.StopApplication();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var info = await start.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.InRange(watch.Elapsed.TotalSeconds, 15, 50);
+        // Not left at "starting".
+        Assert.Equal("Failed", info.Phase);
+        release.SetResult();
+    }
+
+    private sealed class Lifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime
+    {
+        private readonly CancellationTokenSource _stopping = new();
+        public CancellationToken ApplicationStarted => default;
+        public CancellationToken ApplicationStopping => _stopping.Token;
+        public CancellationToken ApplicationStopped => default;
+        public void StopApplication() => _stopping.Cancel();
+    }
+
     [PostgreSqlFact]
     public async Task APodThatWasCreatedWithoutAnAnswer_CountsAsStarted()
     {

@@ -60,6 +60,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private readonly Chat.IChatSessionCleanup? _chatCleanup;
     private readonly ISessionSecretCopyLock _secretCopyLock;
     private readonly ISessionStartMarker? _startMarker;
+    private readonly IHostApplicationLifetime? _lifetime;
     private readonly ILogger<KubernetesSessionService> _log;
     private readonly AgentHubOptions _opts;
     private readonly string _callbackBaseUrl;
@@ -97,8 +98,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         IDecisionRequestStore? decisionRequests = null,
         ISessionSecretCopyLock? secretCopyLock = null,
         ISessionStartMarker? startMarker = null,
-        SessionInterruptionOptions? interruptionOptions = null)
+        SessionInterruptionOptions? interruptionOptions = null,
+        IHostApplicationLifetime? lifetime = null)
     {
+        _lifetime = lifetime;
         _interruptionOptions = interruptionOptions ?? new();
         _startMarker = startMarker;
         _secretCopyLock = secretCopyLock ?? new LocalSessionSecretCopyLock();
@@ -1380,7 +1383,38 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public Task<SessionInfo> CreateSessionAsync(string owner, CreateSessionRequest req, CancellationToken ct = default)
         => CreateSessionCoreAsync(owner, req, allowMigratedClaudeAuto: false, ct);
 
-    private async Task<SessionInfo> CreateSessionCoreAsync(string owner, CreateSessionRequest req, bool allowMigratedClaudeAuto, CancellationToken ct)
+    public async Task<SessionInfo> CreateSessionOnceAsync(string owner, CreateSessionRequest req, Guid key, CancellationToken ct = default)
+    {
+        var creation = SessionCreation.For(key, req);
+        if (await CreatedAsync(owner, creation, ct) is { } before) return before;
+        try { return await CreateSessionCoreAsync(owner, req, allowMigratedClaudeAuto: false, ct, creation); }
+        // The same request on another connection was faster. It may also have used up the limit this one ran into.
+        catch (Exception e) when (e is SessionCreationTakenException or SessionLimitExceededException)
+        {
+            if (await CreatedAsync(owner, creation, ct) is { } meanwhile) return meanwhile;
+            throw;
+        }
+    }
+
+    public async Task<SessionInfo?> FindCreatedAsync(string owner, Guid key, CancellationToken ct = default) =>
+        await CreatedAsync(owner, new SessionCreation(key, ""), ct);
+
+    private async Task<SessionInfo?> CreatedAsync(string owner, SessionCreation creation, CancellationToken ct)
+    {
+        if (await _store.FindCreationAsync(owner, creation.Key, ct) is not { } stored) return null;
+        if (creation.Content.Length > 0 && stored.Content != creation.Content)
+            throw new SessionCreationRefusedException(409, "creation_changed", "This request was already used for another task. Start the changed task as a new one.");
+        // Deleted, or handed over to somebody else.
+        return await GetSessionAsync(owner, stored.SessionId, ct)
+            ?? throw new SessionCreationRefusedException(410, "creation_deleted", "This session was created and has been deleted since.");
+    }
+
+    // What a sender without a connection still gets: the start it asked for, for as long as the hub gives a
+    // cluster call, and a little less when the hub itself stops.
+    private static readonly TimeSpan UnattendedStart = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan StoppingStart = TimeSpan.FromSeconds(20);
+
+    private async Task<SessionInfo> CreateSessionCoreAsync(string owner, CreateSessionRequest req, bool allowMigratedClaudeAuto, CancellationToken ct, SessionCreation? once = null)
     {
         if (req.Mode is SessionMode.Autonomous or SessionMode.Scheduled && string.IsNullOrWhiteSpace(req.Prompt))
             throw new ArgumentException("A prompt is required for Autonomous/Scheduled sessions.");
@@ -1474,12 +1508,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (_runtimeUpdateLock is not null && creation is null) throw new InvalidOperationException("Session maintenance is already in progress.");
         // Persist session row before registering ephemerals so a failed Upsert
         // cannot leave orphaned session-scoped API sources.
-        await _store.UpsertSelectingAsync(rec, [.. secretIds ?? [], .. secretGrants.Select(g => g.SecretId)], ct);
+        IReadOnlyCollection<string> selected = [.. secretIds ?? [], .. secretGrants.Select(g => g.SecretId)];
+        if (once is null) await _store.UpsertSelectingAsync(rec, selected, ct);
+        else await _store.AddCreatedAsync(rec, selected, once, ct);
+        // From here on there is a session. Its start does not end with the connection of the page that asked for it.
+        using var unattended = new CancellationTokenSource(UnattendedStart);
+        await using var stopping = _lifetime?.ApplicationStopping.Register(() => unattended.CancelAfter(StoppingStart)) ?? default;
+        if (once is not null) ct = unattended.Token;
         // Both were checked before the write, which may have waited for a handover that moved them.
         if ((rec.ProjectId is not null && await _projects.GetAsync(owner, rec.ProjectId, ct) is null)
             || (rec.ParentSessionId is not null && await _store.GetByIdAsync(rec.ParentSessionId, ct) is { } parent && parent.Owner != owner))
         {
             await _store.DeleteAsync(rec, CancellationToken.None);
+            if (once is not null) await _store.ForgetCreationAsync(owner, once.Key, CancellationToken.None);
             throw new ArgumentException("The project or the parent session now belongs to another owner. The session was not created.");
         }
 
@@ -1494,6 +1535,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         catch (Exception e) when (rec.Mode != SessionMode.Scheduled && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
         catch
         {
+            // Reported as failed, so the same request must not find it as created.
+            if (once is not null) await _store.ForgetCreationAsync(owner, once.Key, CancellationToken.None);
             await _ephemeralApiMcps.DeleteBySessionAsync(id, ct);
             throw;
         }

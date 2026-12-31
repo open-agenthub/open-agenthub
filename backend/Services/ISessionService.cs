@@ -187,6 +187,12 @@ public interface ISessionService
         CancellationToken ct = default) => throw new NotSupportedException();
 
     Task<SessionInfo> CreateSessionAsync(string owner, CreateSessionRequest req, CancellationToken ct = default);
+    /// <summary>The same for a sender that may have to ask again because it got no answer: one key, one session
+    /// (docs/session-creation.md). Goes on when the sender's connection ends after the session was stored.</summary>
+    Task<SessionInfo> CreateSessionOnceAsync(string owner, CreateSessionRequest req, Guid key, CancellationToken ct = default) =>
+        CreateSessionAsync(owner, req, ct);
+    /// <summary>The session of a creation request, or null when none is stored for it.</summary>
+    Task<SessionInfo?> FindCreatedAsync(string owner, Guid key, CancellationToken ct = default) => Task.FromResult<SessionInfo?>(null);
     Task<SessionInfo> DuplicateSessionAsync(string owner, string id, DuplicateSessionRequest request, CancellationToken ct = default);
     Task<SessionInfo> UpdateRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
         => throw new NotSupportedException();
