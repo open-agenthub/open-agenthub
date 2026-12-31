@@ -1,73 +1,53 @@
-using System.Net;
 using k8s;
 using k8s.Models;
 
 namespace AgentHub.Api.Services;
 
-/// <summary>One run of a scheduled session: the UID of its Job, when that was created, and whether the CronJob lists it.
-/// One it does not list was started by hand, or only a moment ago.</summary>
-public sealed record ScheduledRun(string Uid, DateTime Created, bool Listed);
+/// <summary>What a run of a scheduled session is right now: the one its CronJob lists, one started by hand while none
+/// is listed, or neither.</summary>
+public enum RunPlace { No, Current, Manual }
 
-/// <summary>Which run is the current one cannot be told right now. Not the same as "not live": nothing may be concluded
-/// from it, and asking again can help.</summary>
-public sealed class RunUnsettledException() : Exception("More than one run is live.");
+/// <summary>Which run is the current one cannot be told right now. Nothing may be concluded from it; asking again
+/// can help.</summary>
+public sealed class RunUnsettledException(string reason) : Exception(reason);
 
-/// <summary>The runs of a scheduled session as the cluster knows them.</summary>
+/// <summary>The runs of a scheduled session as the cluster knows them. Throws what the client throws when the cluster
+/// does not answer, because unknown is not gone.</summary>
 public interface IScheduledRuns
 {
-    /// <summary>The run with this UID, if it is live and its reports count. Without a UID the only live run, if the
-    /// report came from <paramref name="sender"/>, the address of its pod. Null when it is certainly not. Throws <see cref="RunUnsettledException"/>, or what the client throws when the cluster does not
-    /// answer, because unknown is not gone.</summary>
-    Task<ScheduledRun?> FindAsync(string sessionId, string? runUid, IPAddress? sender, CancellationToken ct = default);
+    Task<RunPlace> PlaceAsync(string sessionId, string runUid, CancellationToken ct = default);
 }
 
-public sealed class KubernetesScheduledRuns : IScheduledRuns
+public sealed class KubernetesScheduledRuns(IKubernetes k8s, string podNamespace) : IScheduledRuns
 {
-    private readonly IKubernetes _k8s;
-    private readonly string _namespace;
+    public async Task<RunPlace> PlaceAsync(string sessionId, string runUid, CancellationToken ct = default) =>
+        await ReadAsync(sessionId, ct) is var (cron, jobs) ? Place(cron, jobs, runUid) : RunPlace.No;
 
-    public KubernetesScheduledRuns(IConfiguration configuration) : this(
-        new Kubernetes(KubernetesClientConfiguration.IsInCluster()
-            ? KubernetesClientConfiguration.InClusterConfig()
-            : KubernetesClientConfiguration.BuildConfigFromConfigFile()),
-        configuration["AgentHub:Namespace"] ?? "agenthub-sessions") { }
-
-    private KubernetesScheduledRuns(IKubernetes k8s, string podNamespace) => (_k8s, _namespace) = (k8s, podNamespace);
-
-    public static KubernetesScheduledRuns For(IKubernetes k8s, string podNamespace) => new(k8s, podNamespace);
-
-    public async Task<ScheduledRun?> FindAsync(string sessionId, string? runUid, IPAddress? sender, CancellationToken ct = default)
+    public static RunPlace Place(V1CronJob cron, IEnumerable<V1Job> jobs, string uid)
     {
-        V1CronJob cron;
-        try { cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{sessionId}", _namespace, cancellationToken: ct); }
-        catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound) { return null; }
-        if (cron.Metadata.DeletionTimestamp is not null) return null;
-        var listed = cron.Status?.Active?.Select(a => a.Uid).ToHashSet() ?? [];
-        var live = (await _k8s.BatchV1.ListNamespacedJobAsync(_namespace, cancellationToken: ct)).Items
-            .Where(job => job.Metadata.DeletionTimestamp is null
-                && job.Metadata.OwnerReferences?.Any(o => o.Kind == "CronJob" && o.Uid == cron.Metadata.Uid) == true
-                && job.Status?.Conditions?.Any(c => c.Type is "Complete" or "Failed" && c.Status == "True") != true)
-            .Select(job => new ScheduledRun(job.Metadata.Uid, job.Metadata.CreationTimestamp ?? default, listed.Contains(job.Metadata.Uid)));
-        var run = Choose(live.ToList(), runUid);
-        if (run is null || runUid is not null) return run;
-        if (sender is null) return null;
-        // That a run is live does not say the report is its own: a late one of an earlier run looks the same. Its
-        // pod's address does.
-        var pods = await _k8s.CoreV1.ListNamespacedPodAsync(_namespace, labelSelector: $"batch.kubernetes.io/controller-uid={run.Uid}",
-            fieldSelector: "status.phase=Running", cancellationToken: ct);
-        return pods.Items.Any(p => p.Metadata.DeletionTimestamp is null && IPAddress.TryParse(p.Status?.PodIP, out var ip)
-            && Browser.IpAddressNormalization.Equals(ip, sender)) ? run : null;
+        var live = Live(cron, jobs);
+        var listed = Listed(cron, live);
+        if (listed.Count > 1) throw new RunUnsettledException("more than one run is listed");
+        if (listed.Count == 1) return listed[0].Metadata.Uid == uid ? RunPlace.Current : RunPlace.No;
+        if (live.FirstOrDefault(j => j.Metadata.Uid == uid) is not { } job) return RunPlace.No;
+        // Set by "kubectl create job --from=cronjob/...". Without it the controller has only not listed the Job yet.
+        return job.Metadata.Annotations?.TryGetValue("cronjob.kubernetes.io/instantiate", out var how) == true && how == "manual"
+            ? RunPlace.Manual : throw new RunUnsettledException("the run is not listed yet");
     }
 
-    /// <param name="live">The unfinished runs.</param>
-    public static ScheduledRun? Choose(IReadOnlyList<ScheduledRun> live, string? uid)
+    private static List<V1Job> Live(V1CronJob cron, IEnumerable<V1Job> jobs) => jobs.Where(job => job.Metadata.DeletionTimestamp is null
+        && job.Metadata.OwnerReferences?.Any(o => o.Kind == "CronJob" && o.Uid == cron.Metadata.Uid) == true
+        && job.Status?.Conditions?.Any(c => c.Type is "Complete" or "Failed" && c.Status == "True") != true).ToList();
+
+    private static List<V1Job> Listed(V1CronJob cron, List<V1Job> live) =>
+        live.Where(job => cron.Status?.Active?.Any(a => a.Uid == job.Metadata.Uid) == true).ToList();
+
+    private async Task<(V1CronJob Cron, IList<V1Job> Jobs)?> ReadAsync(string sessionId, CancellationToken ct)
     {
-        var listed = live.Where(r => r.Listed).ToList();
-        if (listed.Count > 1) throw new RunUnsettledException();
-        var asked = live.FirstOrDefault(r => r.Uid == uid);
-        if (listed.Count == 1)
-            return uid is null || listed[0].Uid == uid ? listed[0] : asked is null ? null : throw new RunUnsettledException();
-        if (uid is not null) return asked;
-        return live.Count > 1 ? throw new RunUnsettledException() : live.FirstOrDefault();
+        V1CronJob cron;
+        try { cron = await k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{sessionId}", podNamespace, cancellationToken: ct); }
+        catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound) { return null; }
+        // The Job template sets no labels, so the API server gives each Job those of the pod template.
+        return (cron, (await k8s.BatchV1.ListNamespacedJobAsync(podNamespace, labelSelector: $"agenthub.dev/session={sessionId}", cancellationToken: ct)).Items);
     }
 }

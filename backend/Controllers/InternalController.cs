@@ -229,7 +229,7 @@ public sealed class InternalController : ControllerBase
         var ends = body.Status is "Succeeded" or "Failed";
         var notices = _completions is null ? null : ends ? await FinalNoticesAsync(rec, body, ct) : [];
         bool applied;
-        try { applied = await runs.ApplyAsync(rec, Run, HttpContext.Connection.RemoteIpAddress, new(body.Status, notices, _interruptions is not null), ct); }
+        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null), ct); }
         catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
         if (!applied || !ends) return NoContent();
         // The end is stored, and a repeated report changes nothing. A pod that stops waiting for the answer
@@ -256,8 +256,8 @@ public sealed class InternalController : ControllerBase
     // Which run the pod says it is. No credential: the token is, and it is the same for every run.
     private string? Run => Request.Headers.TryGetValue("X-Agent-Run", out var run) && run.ToString() is { Length: > 0 and <= 64 } uid ? uid : null;
 
-    // The run this request counts for, once OtherRunAsync let it through.
-    private string? _run;
+    // What OtherRunAsync decided for this request.
+    private RunReports.Entry _run;
 
     private static bool ClusterSilent(Exception e, CancellationToken ct) =>
         e is RunUnsettledException or k8s.Autorest.HttpOperationException or HttpRequestException || e is OperationCanceledException && !ct.IsCancellationRequested;
@@ -268,9 +268,8 @@ public sealed class InternalController : ControllerBase
         if (rec.Mode != SessionMode.Scheduled || _runs is null) return null;
         try
         {
-            var entry = await _runs.EnterAsync(rec.Id, Run, HttpContext.Connection.RemoteIpAddress, ct);
-            _run = entry.Uid;
-            return entry.Counts ? null : NoContent();
+            _run = await _runs.EnterAsync(rec.Id, Run, ct);
+            return _run.Counts ? null : NoContent();
         }
         catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
     }

@@ -6,35 +6,46 @@ the completion message. Reproduced with two hubs on one PostgreSQL (`RunReportTe
 
 ## Rules
 
-- The pod names its run: `AGENTHUB_RUN_UID` is the UID of its Job, from the pod's label through the
-  downward API, and goes along as `X-Agent-Run`. It is no credential.
-- The session records its current run: `run_uid`, the creation time of the Job and whether it ended.
-  `RunReports` alone writes these columns; an edit of the session never carries an old copy along.
-- Status, question, interruption and completion message of a report are one transaction. Its first
-  statement changes the session only if it still belongs to that run and the run has not ended. No row
-  changed means no effect at all, no notification either.
-- A run the hub has not heard of becomes the current one if it is live. It takes the place of exactly
-  the run that was recorded before the cluster was asked, so one looked up earlier cannot replace one
-  admitted since, even with Jobs from the same second.
-- Live means: owned by the session's CronJob, unfinished and not being deleted. While the CronJob lists
-  a run, that is the current one, whatever is recorded and however old it is. A Job started by hand is
-  owned by the CronJob but never listed. Its reports count as long as no listed run is live, which is
-  asked for each of them; of two started by hand the newer one counts.
-- **Unknown is not gone.** If more than one run is live, or the cluster does not answer, the hub answers
-  503 and concludes nothing. A recorded run that the CronJob listed needs no cluster.
-- The pod repeats a report that got no answer or 502 to 504, with one deadline of 60 seconds for all
-  attempts and at most 10 seconds each. Then it exits. A repeated report has no second effect. So if the
-  hub ends between storing the end and sending the notification, that notification is lost, as before.
-- A report without a run comes from an older image, or from a routine whose template is older than this
-  change. As long as the session never recorded a run it counts as before. After that it counts for the
-  one run that is live, and only if it came from the address of that run's pod.
-- A report that is not applied leaves one log line with the session and a fixed reason.
-- Questions and starting turns follow the same rule. The mark "waiting for you" is written only on the
-  current run; the other ones are checked before they are applied, which leaves a gap of one request.
+The pod names its run: `AGENTHUB_RUN_UID` is the UID of its Job, from the pod's label through the
+downward API, and goes along as `X-Agent-Run`. It is no credential. The session records its current run
+(`run_uid`) and whether that has ended. Only `RunReports` writes the two columns.
 
-Two runs of an older image in a row are not told apart, as before. While hubs are being replaced, an old
-one still writes without this check. Usage, transcripts and files are not covered. Sessions of other
-modes behave as before.
+Status, question, interruption and completion message of a report are one transaction. Its first
+statement changes the session only if the recorded run is still the one the decision was made for. No
+row changed means no effect at all, no notification either.
+
+| Report | What happens |
+|---|---|
+| Of the recorded run | Applied until it has ended, without asking the cluster. |
+| Of the run the CronJob lists | That run is recorded, then as above. |
+| While another run is listed | Dropped. |
+| Two runs listed, or a Job that is not listed yet | 503, nothing changes. |
+| Of a run started by hand, none listed | Applied, but the run is never recorded. Of several at once the last report counts, as before. |
+| Without a run, none ever recorded | Applied as before. |
+| Without a run, while the recorded run is live | Dropped. |
+| Without a run, the recorded one has ended or is not the listed one any more | Applied, without changing which run is recorded. The routine may have gone back to an older image. |
+| The cluster has to be asked and does not answer | 503, nothing changes. |
+
+A Job counts as listed only while it is unfinished and belongs to the CronJob by UID. One started with
+`kubectl create job --from=cronjob/...` has the annotation `cronjob.kubernetes.io/instantiate: manual`.
+Jobs are found by the session's label, which they get from the pod template. That works only as long as
+the Job template sets no labels of its own.
+
+The pod repeats a report that got no answer or 502 to 504, with one deadline of 60 seconds for all
+attempts and at most 10 seconds each. Then it exits. A repeated end changes nothing and notifies nobody;
+if the hub ends between storing it and sending the notification, that notification is lost, as before.
+A report that is not applied leaves one log line with the session and a fixed reason.
+
+Questions and starting turns follow the same rules. The mark "waiting for you" is written only for the
+run it was decided for; the others are checked just before, which leaves a gap of one request.
+
+## Limits
+
+- Two runs that name none are not told apart, as before.
+- A late report of an older image can still replace the status of a newer run, if it is held until that
+  run has begun and ended. This needs a routine whose image was changed just before.
+- While hubs are being replaced, an old one still writes without this check.
+- Usage, transcripts and files are not covered. Sessions of other modes behave as before.
 
 ## Rejected
 
@@ -43,9 +54,11 @@ modes behave as before.
   halfway, and the next run's first report would wait for chat platforms.
 - **A token per run.** The template is the same for every run, so handing out the token needs the same
   look at the cluster first.
-- **Clearing the recorded run when a routine is set back to an older image.** Every way to change the
-  image would have to remember it.
-- **Taking a report without a run once the recorded run is over, or for whichever run is live.** A late
-  failure of an old run then replaced the success of a newer one, or ended the one that just began.
-- **Reading from the pod template whether a routine uses an older image.** The hub sets the variable for
-  every image; whether the image sends it on cannot be seen there.
+- **Placing a report without a run by its sender's address.** The next run's pod can have the same one.
+- **Taking a report without a run only with proof that the routine went back to an older image.** The hub
+  sets the variable for every image, so the template does not show it, and the end of such runs was
+  never recorded again. That is worse than the rare late report above.
+- **Forgetting the recorded run when the image changes.** A run that is going at that moment is recorded
+  again with its next report, and then the older image's reports are dropped after all.
+- **Ordering runs by the creation time of their Jobs.** It has whole seconds, and the CronJob's list
+  already says which run is the current one.
