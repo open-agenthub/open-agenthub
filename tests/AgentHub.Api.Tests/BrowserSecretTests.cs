@@ -188,7 +188,8 @@ public sealed class BrowserSecretTests
     public async Task TheBrowser_GetsValueAndSites_WithItsLease()
     {
         var handler = new Answer(HttpStatusCode.OK, """{"typed":true,"site":"https://signin.example"}""");
-        var client = new BrowserRuntimeClient(new HttpClient(handler));
+        using var http = new HttpClient(handler);
+        var client = new BrowserRuntimeClient(http);
 
         var answer = await client.TypeSecretAsync("10.0.0.9", "lease-1", Secret());
 
@@ -212,7 +213,8 @@ public sealed class BrowserSecretTests
     public async Task TheAgent_HearsWhatHappened_AndNeverTheValue(HttpStatusCode status, string body, int expected, string? code, string? site)
     {
         var log = new Lines();
-        var result = await RunAsync(new BrowserRuntimeClient(new HttpClient(new Answer(status, body))), log, Secret());
+        using var http = new HttpClient(new Answer(status, body));
+        var result = await RunAsync(new BrowserRuntimeClient(http), log, Secret());
 
         Assert.Equal(expected, result.StatusCode);
         var json = JsonSerializer.SerializeToElement(result.Value);
@@ -227,7 +229,8 @@ public sealed class BrowserSecretTests
     public async Task AnUnknownName_OrNoBrowser_SendsNothing()
     {
         var handler = new Answer(HttpStatusCode.OK, "{}");
-        var client = new BrowserRuntimeClient(new HttpClient(handler));
+        using var http = new HttpClient(handler);
+        var client = new BrowserRuntimeClient(http);
 
         Assert.Equal("browser_secret_unknown", Code(await RunAsync(client, new Lines(), null)));
         Assert.Equal("browser_not_running", Code(await RunAsync(client, new Lines(), Secret(), running: false)));
@@ -243,7 +246,7 @@ public sealed class BrowserSecretTests
     private static async Task<ObjectResult> RunAsync(IBrowserRuntimeClient runtime, ILogger log, BrowserSecret? secret, bool running = true)
     {
         var sessions = DispatchProxy.Create<ISessionService, Sessions>();
-        ((Sessions)(object)sessions).Secret = secret;
+        ((Sessions)sessions).Secret = secret;
         var controller = new SecretsController(sessions) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
         return Assert.IsAssignableFrom<ObjectResult>(await BrowserSecretApi.RunAsync(controller,
             new SessionRecord { Id = "session-1", Owner = "alice", CallbackToken = "t" }, running ? ("10.0.0.9", "lease-1") : null, "shop-login", sessions, runtime, log, default));
