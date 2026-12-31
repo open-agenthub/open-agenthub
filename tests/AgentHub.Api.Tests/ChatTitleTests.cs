@@ -91,6 +91,63 @@ public class ChatTitleTests
     }
 
     [Fact]
+    public async Task EntriesLeaveByThemselves()
+    {
+        var clock = new TimerTime();
+        var masks = new OwnerMasks(clock);
+        await masks.GetAsync("alice", _ => Task.FromResult(Mask), default);
+        await Assert.ThrowsAsync<HttpRequestException>(() => masks.GetAsync("bob", _ => throw new HttpRequestException(), default));
+        Assert.Equal(2, masks.Count);
+        Assert.Equal([OwnerMasks.Kept, OwnerMasks.Pause], clock.Timers.Select(t => t.Due));
+        // Nobody asks any more.
+        clock.Timers[1].Fire();
+        Assert.Equal(1, masks.Count);
+        // A timer of a forgotten entry does not take the new one.
+        masks.Forget("alice");
+        await masks.GetAsync("alice", _ => Task.FromResult(Mask), default);
+        clock.Timers[0].Fire();
+        Assert.Equal(1, masks.Count);
+        clock.Timers[2].Fire();
+        Assert.Equal(0, masks.Count);
+    }
+
+    [Fact]
+    public async Task AFullCacheReadsWithoutKeeping()
+    {
+        var masks = new OwnerMasks();
+        var reads = 0;
+        Task<Func<string, string>> Read(CancellationToken _) { Interlocked.Increment(ref reads); return Task.FromResult(Mask); }
+        await Task.WhenAll(Enumerable.Range(0, 2500).Select(i => masks.GetAsync($"owner{i}", Read, default)));
+        Assert.Equal((OwnerMasks.Most, 2500), (masks.Count, reads));
+        Assert.Equal("[secret:TOKEN]", (await masks.GetAsync("late", Read, default))(Value));
+        Assert.Equal("[secret:TOKEN]", (await masks.GetAsync("late", Read, default))(Value));
+        Assert.Equal((OwnerMasks.Most, 2502), (masks.Count, reads));
+        masks.Forget("owner0");
+        await masks.GetAsync("late", Read, default);
+        await masks.GetAsync("late", Read, default);
+        Assert.Equal((OwnerMasks.Most, 2503), (masks.Count, reads));
+    }
+
+    private sealed class TimerTime : TimeProvider
+    {
+        public List<Timer> Timers { get; } = [];
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new Timer(callback, dueTime);
+            lock (Timers) Timers.Add(timer);
+            return timer;
+        }
+        public sealed class Timer(TimerCallback callback, TimeSpan due) : ITimer
+        {
+            public TimeSpan Due { get; } = due;
+            public void Fire() => callback(null);
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => default;
+        }
+    }
+
+    [Fact]
     public async Task TheWebhookGetsThePreparedTitle()
     {
         var seen = new Webhook();
