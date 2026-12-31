@@ -1,0 +1,136 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { api } from '../../api.js'
+import { browserInput, inputUnavailable, pauseDetector, serverInput } from './input.js'
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete window.webkitSpeechRecognition })
+const run = (detect, level, ms) => { let state; for (let i = 0; i < ms / 50; i++) state = detect(level); return state }
+
+it('finds the pause after speech, in a quiet room and beside a fan', () => {
+  for (const noise of [0.001, 0.02]) {
+    const detect = pauseDetector()
+    run(detect, noise, 1000)
+    expect(run(detect, 0.15, 800)).toEqual({ spoke: true, ended: false })
+    // Between words.
+    expect(run(detect, noise, 700).ended).toBe(false)
+    run(detect, 0.15, 500)
+    expect(run(detect, noise, 1600).ended).toBe(true)
+  }
+})
+it('takes a click for no speech, and a steady noise for none in the end', () => {
+  const detect = pauseDetector()
+  detect(0.4)
+  expect(run(detect, 0.001, 3000)).toEqual({ spoke: false, ended: false })
+})
+
+let recognition
+function stubRecognition() {
+  window.webkitSpeechRecognition = class { constructor() { recognition = this } start(track) { this.track = track; this.started = true } stop() { this.onend() } abort() {} }
+}
+const results = (...texts) => ({ results: texts.map(transcript => [{ transcript }]) })
+
+it('shows words as they come and returns them at the end, also without Safari’s final flag', async () => {
+  stubRecognition()
+  const partial = vi.fn()
+  const heard = browserInput().listen({ language: 'de-DE', onPartial: partial })
+  expect(recognition).toMatchObject({ lang: 'de-DE', interimResults: true, started: true })
+  recognition.onstart()
+  recognition.onresult(results('Starte'))
+  recognition.onresult(results('Starte die', ' Tests '))
+  recognition.onend()
+  expect(await heard).toBe('Starte die Tests')
+  expect(partial).toHaveBeenLastCalledWith('Starte die Tests')
+})
+it('tells silence, refusal and a service without connection apart', async () => {
+  stubRecognition()
+  for (const [error, expected] of [['no-speech', { silent: true, final: false }], ['not-allowed', { silent: false, final: true }], ['network', { silent: false, final: false }]]) {
+    const heard = browserInput().listen({ language: 'en' })
+    recognition.onerror({ error })
+    recognition.onend()
+    await expect(heard).rejects.toMatchObject(expected)
+  }
+})
+it('retries a default input the browser cannot open once, with the site’s own microphone', async () => {
+  stubRecognition()
+  const stop = vi.fn(), track = { stop }
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] })) } })
+  const heard = browserInput().listen({ language: 'en' })
+  recognition.onerror({ error: 'audio-capture' })
+  recognition.onend()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(recognition.track).toBe(track)
+  recognition.onresult(results('hi'))
+  recognition.onend()
+  expect(await heard).toBe('hi')
+  expect(stop).toHaveBeenCalled()
+})
+it('ignores what a cancelled recognition still reports', async () => {
+  stubRecognition()
+  const controller = new AbortController(), partial = vi.fn()
+  const heard = browserInput().listen({ language: 'en', signal: controller.signal, onPartial: partial })
+  controller.abort()
+  await expect(heard).rejects.toMatchObject({ name: 'AbortError' })
+  expect(recognition.onresult).toBeNull()
+})
+
+function stubRecorder({ levels = () => 0, denied } = {}) {
+  const track = { stop: vi.fn(), addEventListener: vi.fn() }
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: denied ? vi.fn().mockRejectedValue(Object.assign(new Error(), { name: 'NotAllowedError' }))
+    : vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] })) } })
+  vi.stubGlobal('MediaRecorder', window.MediaRecorder = class {
+    static isTypeSupported(type) { return type === 'audio/webm' }
+    state = 'inactive'
+    start() { this.state = 'recording' }
+    stop() { this.state = 'inactive'; this.ondataavailable?.({ data: new Blob(['a']) }); this.onstop?.() }
+  })
+  window.AudioContext = class {
+    resume() { return Promise.resolve() } close() { return Promise.resolve() }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createAnalyser() { return { getFloatTimeDomainData: samples => samples.fill(levels()) } }
+  }
+  return track
+}
+it('records until the pause, sends it in the chosen language and lets the microphone go', async () => {
+  let level = 0.001
+  const track = stubRecorder({ levels: () => level })
+  const transcribe = vi.spyOn(api, 'transcribe').mockResolvedValue(' Bitte testen ')
+  const input = serverInput()
+  input.prepare()
+  const onEnd = vi.fn()
+  const heard = input.listen({ language: 'de-DE', onEnd })
+  await vi.advanceTimersByTimeAsync(500)
+  level = 0.2
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(transcribe).not.toHaveBeenCalled()
+  level = 0.001
+  await vi.advanceTimersByTimeAsync(1600)
+  expect(await heard).toBe('Bitte testen')
+  expect(transcribe.mock.calls[0][2]).toBe('de-DE')
+  expect(track.stop).toHaveBeenCalled()
+  expect(onEnd).toHaveBeenCalledOnce()
+})
+it('sends no recording in which nobody spoke', async () => {
+  stubRecorder({ levels: () => 0.001 })
+  const transcribe = vi.spyOn(api, 'transcribe')
+  const input = serverInput()
+  input.prepare()
+  const heard = expect(input.listen({ language: 'en' })).rejects.toMatchObject({ silent: true })
+  await vi.advanceTimersByTimeAsync(10000)
+  await heard
+  expect(transcribe).not.toHaveBeenCalled()
+})
+it('reports a refused and an unplugged microphone', async () => {
+  stubRecorder({ denied: true })
+  await expect(serverInput().listen({ language: 'en' })).rejects.toMatchObject({ final: true })
+  const track = stubRecorder()
+  const heard = expect(serverInput().listen({ language: 'en' })).rejects.toThrow('disconnected')
+  await vi.advanceTimersByTimeAsync(0)
+  track.addEventListener.mock.calls[0][1]()
+  await heard
+})
+it('names why there is no microphone', () => {
+  expect(inputUnavailable('hub', { isSecureContext: false })).toMatch(/HTTPS/)
+  expect(inputUnavailable('browser', {})).toMatch(/does not support speech recognition/)
+  expect(inputUnavailable('hub', { document: { permissionsPolicy: { allowsFeature: () => false } } })).toMatch(/page policy/)
+})

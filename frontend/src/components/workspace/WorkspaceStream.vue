@@ -14,11 +14,15 @@ import { renderMarkdown } from '../../lib/markdown.js'
 import { renderMermaidBlocks } from '../../lib/mermaid.js'
 import ChatAttachments from '../ChatAttachments.vue'
 import VoiceInput from './VoiceInput.vue'
+import ConversationButton from './ConversationButton.vue'
+import { streamEntries } from '../../lib/speech/final-answer.js'
 import WorkLog from './WorkLog.vue'
 import MessageActions from './MessageActions.vue'
 
-const props = defineProps({ dictation: String, session: Object, readonly: { type: Boolean, default: false }, sharedToken: { type: String, default: null } })
-const emit = defineEmits(['status', 'activity'])
+const props = defineProps({ dictation: String, session: Object, readonly: { type: Boolean, default: false }, sharedToken: { type: String, default: null },
+  // As in WorkspaceComposer: 'on', null or { reason }.
+  conversation: { type: [Object, String], default: null } })
+const emit = defineEmits(['status', 'activity', 'converse', 'converse-refused', 'entries'])
 
 const scroller = ref(null)
 const text = computed({ get: () => sessionDrafts.get(props.session.id) || '', set: value => setText(sessionDrafts, props.session.id, value) })
@@ -58,6 +62,9 @@ const items = computed(() => { void version.value; return log.items.slice() })
 const drafts = computed(() => { void version.value; return log.drafts.filter(d => d.text) })
 const busy = computed(() => { void version.value; return log.busy })
 watch(busy, value => emit('activity', { state: value ? 'working' : 'idle', source: 'stream' }))
+
+// Only for the mode: a stream event arrives many times a second.
+watch([version, () => props.conversation], () => { if (props.conversation === 'on') emit('entries', streamEntries(log.items)) })
 
 const isLive = computed(() => ['Running', 'Pending'].includes(props.session?.phase))
 const canSend = computed(() => isLive.value && !props.readonly)
@@ -245,6 +252,20 @@ function submit() {
   } catch { sendErrors.set(props.session.id, 'Could not send. Your draft and attachments are still here.') }
 }
 
+// Conversation mode's words, sent like typed ones; false when they stayed in the field.
+async function sendWords(words) {
+  text.value = words
+  if (!canSubmit.value) return false
+  submit()
+  const id = props.session.id, turn = sending.get(id)
+  if (!turn) return false
+  await new Promise(resolve => {
+    const done = watch(() => sending.get(id), now => { if (now !== turn) { done(); resolve() } })
+  })
+  return !sendErrors.get(id)
+}
+defineExpose({ sendWords, toDraft: appendSpeech, waiting: computed(() => !!pendingTurn.value), entries: () => streamEntries(log.items) })
+
 function interrupt() {
   if (canSend.value && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'interrupt' }))
 }
@@ -371,7 +392,7 @@ onBeforeUnmount(() => {
          session's Workspace (#686): mounted under it, it pushed the input row 28 px up at every turn
          start and back at its end, so a tap aimed at Send or Stop could land elsewhere. -->
     <slot name="activity" />
-    <div v-if="canSend" class="composer message-composer" @dragover.prevent @drop.prevent="dropFiles">
+    <div v-if="canSend" v-show="conversation !== 'on'" class="composer message-composer" @dragover.prevent @drop.prevent="dropFiles">
       <ChatAttachments v-if="attachmentItems.length" :items="attachmentItems"
         :retry="attachmentQueue.retry" :remove="attachmentQueue.remove" />
       <textarea ref="composerInput" v-model="text" :disabled="!canSend" data-chat-input rows="1" aria-label="Message the agent" placeholder="Message to the agent · paste, drop or attach files"
@@ -389,6 +410,8 @@ onBeforeUnmount(() => {
         <VoiceInput v-if="!sharedToken && !pendingTurn && ['hub', 'browser'].includes(dictation)"
           :key="session.id + ':' + dictation" :mode="dictation"
           @busy="dictating = $event" @transcript="appendSpeech" />
+        <ConversationButton v-if="conversation && conversation !== 'on' && !text && !attachmentItems.length && !dictating && !pendingTurn" :reason="conversation.reason"
+          @start="emit('converse')" @refused="emit('converse-refused', $event)" />
         <ComposerStopButton :working="busy" :disabled="!busy" data-chat-stop @click="interrupt" />
         <ComposerSendButton type="button" data-chat-send :aria-label="pendingTurn ? 'Sending…' : 'Send'" :title="pendingTurn ? 'Sending…' : 'Send'" :aria-busy="pendingTurn ? 'true' : undefined" :disabled="!canSubmit" @click="submit" />
       </div>
