@@ -40,9 +40,9 @@ public sealed class OwnerMasks(TimeProvider? time = null)
                 {
                     // A read that runs is shared by its callers and stays. Only running ones: the cluster has
                     // enough to do, and the caller goes on without.
-                    if (_entries.Where(e => e.Value.Until is not null).MinBy(e => e.Value.Read) is not { Value: { } first } oldest)
-                        return Task.FromException<Func<string, string>>(new InvalidOperationException("Too many reads at the same time."));
-                    Remove(oldest.Key, first);
+                    var first = _entries.Where(e => e.Value.Until is not null).OrderBy(e => e.Value.Read).FirstOrDefault();
+                    if (first.Value is null) return Task.FromException<Func<string, string>>(new InvalidOperationException("Too many reads at the same time."));
+                    Remove(first.Key, first.Value);
                 }
                 entry = new Entry();
                 _entries[owner] = entry;
