@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { convertEach, refuse, saveReport, serversOf } = require('../common/mcp-entries');
 
 const SERVER_NAME = /^[A-Za-z0-9_-]+$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -12,25 +13,32 @@ const SERVER_FIELDS = new Set([
 
 function record(value, label) {
   if (value === null || Array.isArray(value) || typeof value !== 'object') {
-    throw new Error(label + ' must be an object');
+    refuse('shape', label + ' must be an object');
   }
   return value;
 }
 
 function stringValue(value, label) {
-  if (typeof value !== 'string' || value.length === 0) throw new Error(label + ' must be a non-empty string');
+  if (typeof value !== 'string') refuse('shape', label + ' must be a string');
+  if (value.length === 0) refuse('empty', label + ' must not be empty');
   return value;
 }
 
 function stringArray(value, label) {
-  if (!Array.isArray(value)) throw new Error(label + ' must be an array');
+  if (!Array.isArray(value)) refuse('shape', label + ' must be an array');
   const result = value.map(item => stringValue(item, label + ' item'));
-  if (new Set(result).size !== result.length) throw new Error(label + ' contains duplicate values');
+  if (new Set(result).size !== result.length) refuse('shape', label + ' contains duplicate values');
   return result;
 }
 
+// Unlike a list of tools, arguments repeat: "--header", "A", "--header", "B".
+function argumentList(value) {
+  if (!Array.isArray(value)) refuse('shape', 'args must be an array');
+  return value.map(item => { if (typeof item !== 'string') refuse('shape', 'args must be strings'); return item; });
+}
+
 function envName(value, label) {
-  if (typeof value !== 'string' || !ENV_NAME.test(value)) throw new Error(label + ' must be an environment variable name');
+  if (typeof value !== 'string' || !ENV_NAME.test(value)) refuse('variable', label + ' must be an environment variable name');
   return value;
 }
 
@@ -41,23 +49,22 @@ function inlineTable(values) {
 }
 
 function convertServer(name, input) {
-  if (!SERVER_NAME.test(name)) throw new Error('Invalid server name');
+  if (!SERVER_NAME.test(name)) refuse('name', 'Invalid server name');
   const server = record(input, 'MCP server');
-  for (const key of Object.keys(server)) {
-    if (!SERVER_FIELDS.has(key)) throw new Error('Unsupported MCP server field');
-  }
+  const unknown = Object.keys(server).filter(key => !SERVER_FIELDS.has(key));
+  if (unknown.length) refuse('fields', 'Unsupported MCP server field', unknown);
 
   const hasCommand = server.command !== undefined;
   const hasUrl = server.url !== undefined;
-  if (hasCommand && hasUrl) throw new Error('MCP server is ambiguous: both command and URL are set');
+  if (hasCommand && hasUrl) refuse('both', 'MCP server is ambiguous: both command and URL are set');
   let type = server.type;
   if (type === undefined) type = hasCommand ? 'stdio' : hasUrl ? 'http' : undefined;
   if (type === 'streamable-http') type = 'http';
-  if (type !== 'stdio' && type !== 'http') throw new Error('Unsupported transport');
+  if (type !== 'stdio' && type !== 'http') refuse('transport', 'Unsupported transport');
 
   const lines = ['[mcp_servers.' + name + ']'];
   if (server.enabled !== undefined) {
-    if (typeof server.enabled !== 'boolean') throw new Error('enabled must be a boolean');
+    if (typeof server.enabled !== 'boolean') refuse('shape', 'enabled must be a boolean');
     lines.push('enabled = ' + server.enabled);
   }
   if (server.enabledTools !== undefined) lines.push('enabled_tools = ' + array(stringArray(server.enabledTools, 'enabledTools')));
@@ -65,10 +72,10 @@ function convertServer(name, input) {
 
   if (type === 'stdio') {
     if (hasUrl || server.headers !== undefined || server.envHeaders !== undefined || server.bearerTokenEnvVar !== undefined) {
-      throw new Error('stdio transport contains HTTP-only fields');
+      refuse('shape', 'stdio transport contains HTTP-only fields');
     }
     lines.push('command = ' + quoted(stringValue(server.command, 'command')));
-    if (server.args !== undefined) lines.push('args = ' + array(stringArray(server.args, 'args')));
+    if (server.args !== undefined) lines.push('args = ' + array(argumentList(server.args)));
     if (server.env !== undefined) {
       const values = record(server.env, 'env');
       for (const [key, value] of Object.entries(values)) {
@@ -81,13 +88,13 @@ function convertServer(name, input) {
   }
 
   if (hasCommand || server.args !== undefined || server.env !== undefined) {
-    throw new Error('HTTP transport contains stdio-only fields');
+    refuse('shape', 'HTTP transport contains stdio-only fields');
   }
   const urlText = stringValue(server.url, 'url');
   let url;
-  try { url = new URL(urlText); } catch { throw new Error('URL must be valid HTTP or HTTPS'); }
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('URL must be valid HTTP or HTTPS');
-  if (url.username || url.password) throw new Error('URL credentials are unsafe');
+  try { url = new URL(urlText); } catch { refuse('url', 'URL must be valid HTTP or HTTPS'); }
+  if (!['http:', 'https:'].includes(url.protocol)) refuse('url', 'URL must be valid HTTP or HTTPS');
+  if (url.username || url.password) refuse('url', 'URL credentials are unsafe');
   lines.push('url = ' + quoted(urlText));
 
   let bearer = server.bearerTokenEnvVar === undefined ? undefined :
@@ -97,27 +104,27 @@ function convertServer(name, input) {
   const seenHeaders = new Set();
   if (server.envHeaders !== undefined) {
     for (const [header, variable] of Object.entries(record(server.envHeaders, 'envHeaders'))) {
-      if (!HEADER_NAME.test(header)) throw new Error('Invalid HTTP header name');
+      if (!HEADER_NAME.test(header)) refuse('header', 'Invalid HTTP header name');
       const canonicalHeader = header.toLowerCase();
-      if (seenHeaders.has(canonicalHeader)) throw new Error('Ambiguous duplicate header source');
-      if (canonicalHeader === 'authorization' && bearer) throw new Error('Ambiguous duplicate bearer token source');
+      if (seenHeaders.has(canonicalHeader)) refuse('header', 'Ambiguous duplicate header source');
+      if (canonicalHeader === 'authorization' && bearer) refuse('header', 'Ambiguous duplicate bearer token source');
       seenHeaders.add(canonicalHeader);
       environmentHeaders[header] = envName(variable, 'envHeaders value');
     }
   }
   if (server.headers !== undefined) {
     for (const [header, value] of Object.entries(record(server.headers, 'headers'))) {
-      if (!HEADER_NAME.test(header)) throw new Error('Invalid HTTP header name');
+      if (!HEADER_NAME.test(header)) refuse('header', 'Invalid HTTP header name');
       stringValue(value, 'header value');
       const canonicalHeader = header.toLowerCase();
-      if (seenHeaders.has(canonicalHeader)) throw new Error('Ambiguous duplicate header source');
+      if (seenHeaders.has(canonicalHeader)) refuse('header', 'Ambiguous duplicate header source');
       seenHeaders.add(canonicalHeader);
       const authorization = canonicalHeader === 'authorization';
       const environmentMatch = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
       const bearerMatch = /^Bearer \$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
       if (authorization) {
-        if (!bearerMatch) throw new Error('Literal Authorization secrets are not allowed');
-        if (bearer) throw new Error('Ambiguous duplicate bearer token source');
+        if (!bearerMatch) refuse('token', 'Literal Authorization secrets are not allowed');
+        if (bearer) refuse('header', 'Ambiguous duplicate bearer token source');
         bearer = bearerMatch[1];
       } else if (environmentMatch) {
         environmentHeaders[header] = environmentMatch[1];
@@ -141,25 +148,20 @@ function isHubSkillLibrary(entry) {
   return entry.type === undefined || entry.type === 'http' || entry.type === 'streamable-http';
 }
 
-function convertMcp(agentHubJson, reservedServers = [], env = process.env, nodeBin = process.execPath) {
-  let parsed = agentHubJson;
-  if (typeof agentHubJson === 'string') {
-    try { parsed = JSON.parse(agentHubJson); } catch { throw new Error('MCP configuration must be valid JSON'); }
-  }
-  const root = record(parsed, 'MCP configuration');
-  const keys = Object.keys(root);
-  if (keys.some(key => key !== 'mcpServers')) throw new Error('Unsupported top-level security configuration');
-  const servers = record(root.mcpServers, 'mcpServers');
+const warn = message => console.error('[codex-mcp] ' + message);
+
+/** The user's servers as TOML. `report` collects what was left out (common/mcp-entries.js). */
+function convertMcp(agentHubJson, reservedServers = [], env = process.env, nodeBin = process.execPath, report = []) {
   const reserved = new Set(reservedServers);
-  const names = Object.keys(servers).filter(name => !reserved.has(name)).sort();
+  const servers = Object.fromEntries(Object.entries(serversOf(agentHubJson, warn)).filter(([name]) => !reserved.has(name)));
   // The hub's skill-library server is replaced by the local stdio proxy, which adds the
   // path and out_dir arguments and forwards everything else to that same url. Keyed off
   // the injected entry, so it follows the hub's own switch for the feature.
   const useSkillProxy = env.AGENTHUB_SKILLS_MCP_ENABLED === '1';
-  const blocks = names.map(name =>
-    useSkillProxy && name === SKILL_LIBRARY && isHubSkillLibrary(servers[name])
+  const blocks = Object.values(convertEach(servers, (name, entry) =>
+    useSkillProxy && name === SKILL_LIBRARY && isHubSkillLibrary(entry)
       ? skillProxyToml(env, nodeBin)
-      : convertServer(name, servers[name]));
+      : convertServer(name, entry), report));
   return blocks.join('\n\n') + (blocks.length ? '\n' : '');
 }
 
@@ -211,7 +213,9 @@ if (require.main === module) {
     process.stdout.write(builtinToml());
   } else {
     try {
-      process.stdout.write(convertMcp(fs.readFileSync(process.argv[2], 'utf8'), process.argv.slice(3)));
+      const report = [];
+      process.stdout.write(convertMcp(fs.readFileSync(process.argv[2], 'utf8'), process.argv.slice(3), process.env, process.execPath, report));
+      saveReport(report, 'codex-mcp');
     } catch (error) {
       console.error('[codex-mcp] MCP configuration rejected: ' + error.message);
       process.exit(1);

@@ -94,6 +94,8 @@ if [ "${AGENTHUB_RESUME:-0}" = "1" ] && [ -n "${AGENTHUB_STATE_GET_URL:-}" ]; th
   fi
 fi
 
+# /tmp outlives a restart of the container: a report of the start before would be told again.
+rm -f /tmp/agenthub-mcp-report.json
 MCP_SOURCE=""
 if [ "${AGENTHUB_HAS_MCP:-0}" = "1" ] && [ -f /secrets/mcp/mcp.json ]; then
   MCP_SOURCE=/secrets/mcp/mcp.json
