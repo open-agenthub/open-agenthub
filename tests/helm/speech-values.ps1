@@ -66,6 +66,21 @@ foreach ($case in @(
     if ($result.Ok -or $result.Text -notmatch $case[1]) { throw "expected a render failure mentioning '$($case[1])'" }
 }
 
+# The order of the speech sources (docs/voice-input.md). A comma inside --set-string needs a backslash.
+if ($default.Text -notmatch 'Dictation__Order: ""') { throw 'without an order the sources must stay as they were' }
+$ordered = Render @('--set', 'dictation.bundled.enabled=true', '--set-string', 'dictation.order=Browser\, server')
+if (-not $ordered.Ok -or $ordered.Text -notmatch 'Dictation__Order: "browser,server"') { throw "browser before server must render: $($ordered.Text)" }
+foreach ($case in @(
+    @('server\,browser', 'must not put browser after server'),
+    @('browser\,cloud', 'is not one of'),
+    @('browser\,server\,browser', 'is not one of')
+)) {
+    $result = Render @('--set', 'dictation.bundled.enabled=true', '--set-string', "dictation.order=$($case[0])")
+    if ($result.Ok -or $result.Text -notmatch $case[1]) { throw "dictation.order=$($case[0]) must be refused with '$($case[1])'" }
+}
+$nowhere = Render @('--set-string', 'dictation.order=browser\,server')
+if ($nowhere.Ok -or $nowhere.Text -notmatch 'names server') { throw 'an order with server needs a server' }
+
 Write-Output 'Bundled speech-to-text Helm assertions passed.'
 # The expected render failures above leave LASTEXITCODE at 1, which the runner would report.
 exit 0

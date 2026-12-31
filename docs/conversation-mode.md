@@ -29,9 +29,8 @@ hand, the microphone is closed.
 `frontend/src/lib/speech/input.js` describes a source by what the mode needs: `listen()` returns the text
 of one utterance and ends at the pause. There are two: the browser's recognition, which finds the pause
 itself, and the hub's transcription service, which takes whole recordings, so the page finds it. A
-model in the browser (#828) becomes a third. The source is the one the operator configured. If it fails the
-mode says so and does not try another, since audio must never move from the operator's service to a
-browser vendor.
+model in the browser (#828) becomes a third. The operator configures the sources and their order
+(`voice-input.md`); audio never moves from the operator's service to a browser vendor.
 
 The pause is found against the quietest moment of the last four seconds. The first version compared with a
 running average, passed every made-up test, and ended 24 of 48 recorded sentences before their end:

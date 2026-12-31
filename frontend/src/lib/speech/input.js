@@ -1,4 +1,5 @@
 import { api } from '../../api.js'
+import { judge } from './judge.js'
 
 /**
  * Speech input behind one interface, whatever recognises it (docs/conversation-mode.md):
@@ -12,11 +13,12 @@ import { api } from '../../api.js'
  *
  * listen() ends by itself when the person pauses. It asks `may()` before it opens anything and once more
  * when the browser has answered, which can take as long as a person needs to find the button. It rejects with a SpeechError: `silent` when nothing
- * was said, `final` when another try cannot help, with `heard` for words from before an error. A further source, such as a model in the browser,
+ * was said, `final` when another try cannot help, with `heard` for words from before an error, `service`
+ * when the recogniser itself does not work, so that another source may. A further source, such as a model in the browser,
  * is another object with these functions.
  */
 export class SpeechError extends Error {
-  constructor(message, { silent = false, final = false, heard = '' } = {}) { super(message); Object.assign(this, { silent, final, heard }) }
+  constructor(message, { silent = false, final = false, heard = '', service = false } = {}) { super(message); Object.assign(this, { silent, final, heard, service }) }
 }
 
 const DENIED = 'Microphone access denied. Allow microphone access for this site and browser, then try again.'
@@ -59,7 +61,7 @@ function utterance(signal, begin, cleanup) {
 
 const capture = async () => {
   try { return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }) }
-  catch (error) { throw ['NotAllowedError', 'SecurityError'].includes(error?.name) ? new SpeechError(DENIED, { final: true }) : new SpeechError(NO_CAPTURE, { final: true }) }
+  catch (error) { throw new SpeechError(judge({ error }).kind === 'refused' ? DENIED : NO_CAPTURE, { final: true }) }
 }
 const release = stream => stream?.getTracks().forEach(track => track.stop())
 
@@ -88,14 +90,24 @@ export function browserInput() {
       return utterance(signal, ({ done, fail, over }) => {
         const start = track => {
           const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
-          let heard = '', error = null, tooLong = false
+          let heard = '', error = null, started = false, tooLong = false
           if (!may()) return fail(interrupted())
           recognition = new Recognition()
           recognition.lang = language
           recognition.interimResults = true
+          const ended = (failure, timedOut = false) => {
+            const { kind, moves } = judge({ error: failure, started, heard, timedOut })
+            if (kind === 'heard') return done(heard)
+            if (kind === 'cut') return fail(new SpeechError('Speech recognition was cut off. Check the text.', { heard, service: moves }))
+            if (kind === 'silence') return fail(new SpeechError('Nothing was heard.', { silent: true }))
+            if (kind === 'refused') return fail(new SpeechError(DENIED, { final: true }))
+            if (kind === 'no-device') return fail(new SpeechError(NO_CAPTURE, { final: true }))
+            fail(new SpeechError(messages[failure] || (kind === 'failed' ? 'Speech recognition failed.' : 'Speech recognition did not start. Try again.'),
+              { final: failure === 'service-not-allowed', service: moves }))
+          }
           // Not stop(): that asks the service to finish and leaves the input open until it did.
           suspend = () => fail(interrupted(heard))
-          recognition.onstart = () => { clearTimeout(timer); timer = setTimeout(() => { tooLong = true; this.finish() }, LONGEST_MS); onListening?.() }
+          recognition.onstart = () => { started = true; clearTimeout(timer); timer = setTimeout(() => { tooLong = true; this.finish() }, LONGEST_MS); onListening?.() }
           recognition.onspeechstart = () => onVoice?.(true)
           recognition.onresult = event => {
             heard = Array.from(event.results, result => result[0].transcript.trim()).join(' ').trim()
@@ -109,10 +121,8 @@ export function browserInput() {
             recognition.onend = null
             release(stream)
             if (heard && tooLong) return fail(new SpeechError(TOO_LONG, { heard }))
-            if (heard && !error) return done(heard)
-            if (heard) return fail(new SpeechError('Speech recognition was cut off. Check the text.', { heard }))
             // Some browsers cannot open their default input although the site can (docs/voice-input.md).
-            if (error === 'audio-capture' && !track && navigator.mediaDevices?.getUserMedia) {
+            if (error === 'audio-capture' && !heard && !track && navigator.mediaDevices?.getUserMedia) {
               if (!may()) return fail(interrupted())
               try {
                 const live = await capture()
@@ -122,14 +132,10 @@ export function browserInput() {
                 return start(live.getAudioTracks()[0])
               } catch (failure) { return fail(failure) }
             }
-            if (!error || error === 'no-speech' || error === 'aborted') return fail(new SpeechError('Nothing was heard.', { silent: true }))
-            if (error === 'not-allowed') return fail(new SpeechError(DENIED, { final: true }))
-            if (error === 'audio-capture') return fail(new SpeechError(NO_CAPTURE, { final: true }))
-            fail(new SpeechError(messages[error] || 'Speech recognition failed.', { final: error === 'service-not-allowed' }))
+            ended(error)
           }
-          timer = setTimeout(() => fail(new SpeechError('Speech recognition did not start. Try again.')), 30000)
-          try { if (track) recognition.start(track); else recognition.start() }
-          catch { fail(new SpeechError('Could not start speech recognition.')) }
+          timer = setTimeout(() => ended(null, true), 30000)
+          try { if (track) recognition.start(track); else recognition.start() } catch (thrown) { ended(thrown) }
         }
         start()
       }, drop)
