@@ -9,3 +9,7 @@ Read the policy through the authenticated session callback once at startup. Baki
 Store account preferences centrally so a second browser and API-created sessions inherit them. A Community Edition opt-out at any level disables the line. An administrator enabling the feature cannot undo a personal or session opt-out. Enterprise Edition uses its own instance value exclusively, initially off. Separating the two keys prevents a previous Community setting enabling attribution on upgrade.
 
 A PATH change in the entrypoint alone missed two real shell paths. Login shells reset PATH before a command runs, so the stock images also install a conditional login profile. OpenClaw reconstructs its execution environment separately, so its generated exec policy prepends the same directory when enabled. Neither path writes to a repository. Absolute Git paths, embedded Git implementations and custom profiles can bypass this optional behavior.
+
+Use the same settings link as Git connections for administrators. Opening Session defaults
+in another tab keeps unfinished task and edit forms mounted. A full-page navigation would
+discard unsaved edits. Read the instance setting again on return without writing a preference.

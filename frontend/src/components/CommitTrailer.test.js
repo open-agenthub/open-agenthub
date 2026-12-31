@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { ref } from 'vue'
 import { expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import CommitTrailer from './CommitTrailer.vue'
@@ -6,9 +7,9 @@ import { api } from '../api.js'
 
 vi.mock('../api.js', () => ({ api: { trailer: vi.fn(), setTrailer: vi.fn() } }))
 
-async function show(scope, policy, modelValue = null) {
+async function show(scope, policy, modelValue = null, isAdmin = false) {
   api.trailer.mockResolvedValueOnce(policy)
-  const wrapper = mount(CommitTrailer, { props: { scope, modelValue } })
+  const wrapper = mount(CommitTrailer, { props: { scope, modelValue }, global: { provide: { isAdmin: ref(isAdmin) } } })
   await flushPromises()
   return wrapper
 }
@@ -46,5 +47,19 @@ it.each(['session', 'personal'])('allows Community %s opt-out even when globally
 it.each(['session', 'personal'])('locks Enterprise %s and explains why', async scope => {
   const view = await show(scope, { enterprise: true, instance: true, personal: false })
   expect(view.get('input').element.disabled).toBe(true)
-  expect(view.text()).toContain('Set by your administrator')
+  expect(view.text()).toContain('On for this instance. Administrators set it for everyone in Settings → Session defaults → Commits.')
+  expect(view.find('a').exists()).toBe(false)
+})
+
+it.each(['session', 'personal'])('opens defaults for an administrator without replacing the %s page', async scope => {
+  const view = await show(scope, { enterprise: true, instance: false }, null, true)
+  expect(view.text()).toContain('Off for this instance.')
+  expect(view.get('a').attributes()).toMatchObject({ href: '/settings/session-defaults', target: '_blank', rel: 'opener' })
+  api.trailer.mockResolvedValueOnce({ enterprise: true, instance: true })
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  expect(view.text()).toContain('On for this instance.')
+  expect(view.get('input').element.disabled).toBe(true)
+  expect(view.emitted('update:modelValue')).toBeUndefined()
+  view.unmount()
 })
