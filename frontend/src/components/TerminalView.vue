@@ -881,7 +881,7 @@ function voiceSees() {
   return {
     turn: statuses.agent === 'connected' ? agentActivity.value.state : 'unknown', attention: voiceAttention.value, covered: voiceCovered.value,
     answer: finalAnswer(entries), asked: lastAsked(entries), last: entries.at(-1)?.index ?? -1, queued: !!talksTo()?.waiting,
-    log: isChat.value ? null : conversation.value?.conversationId || null
+    log: isChat.value ? null : conversation.value?.conversationId || null, loaded: isChat.value || conversation.value?.source === 'native'
   }
 }
 // Sync for what closes the microphone: a render later is a render too late.

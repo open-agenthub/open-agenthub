@@ -49,11 +49,19 @@ function browser() {
 async function run(mode, seed) {
   const next = random(seed), pick = list => list[Math.floor(next() * list.length)]
   let count = 0
-  world = { visible: true, covered: false, allowed: true, attention: null, live: new Set(), pending: [], level: 0.001, text: () => 'words ' + ++count, asked: 0, latched: false, tainted: false, next }
+  world = { visible: true, covered: false, allowed: true, attention: null, live: new Set(), pending: [], level: 0.001, text: () => 'words ' + ++count, asked: 0, latched: false, tainted: false, log: 'log 0', answer: null, gap: false, start: -1, next }
   browser()
   const sent = [], delivered = new Set(), drafts = [], log = []
+  // Every answer there ever was, with the conversation it is in and what was there when the mode started.
+  const answers = new Map()
+  const answer = more => { const id = 'Answer ' + answers.size; answers.set(id, { log: world.log, index: last, start: world.start, ...more }); world.answer = { index: last, text: `${id}. ` + 'It is done and the build is fine. '.repeat(pick([1, 60])) } }
   let speaking = null, last = -1, tapped = false, taken
-  const output = { prepare() {}, stop() { speaking?.('stopped'); speaking = null }, speak: () => {
+  const output = { prepare() {}, stop() { speaking?.('stopped'); speaking = null }, speak: sentences => {
+    for (const id of sentences.join(' ').match(/Answer \d+/g) || []) {
+      const answer = answers.get(id)
+      if (!answer.read && (answer.old || answer.log !== world.log || answer.index <= answer.start)) world.stale = id
+      answer.read = true
+    }
     // Kept for check(): thrown here, it would end up in the mode's own code.
     if (world.dropped && !tapped) world.cut = true
     return new Promise(resolve => { speaking = resolve })
@@ -85,11 +93,17 @@ async function run(mode, seed) {
     asks: () => { world.attention = { kind: pick(['approval', 'question']), key: 'k' + Math.floor(next() * 3) }; report({ turn: 'waiting' }) },
     answered: () => { world.attention = null; report({ turn: pick(['working', 'idle']) }) },
     works: () => report({ turn: 'working' }), idle: () => report({ turn: 'idle' }),
-    answers: () => { last += 1; report({ turn: 'idle', last, asked: world.asked, answer: { index: last, text: 'It is done and the build is fine. '.repeat(pick([1, 60])) } }) },
-    start: tap(() => { if (!state.on) { world.latched = false; world.tainted = false } conversation.start({ covered: world.covered, attention: world.attention, last }) }),
+    answers: () => { last += 1; answer(); if (!world.gap) report({ turn: 'idle', last, asked: world.asked, answer: world.answer, log: world.log }) },
+    // Without a connection nothing is loaded; what comes back is the same conversation or another one.
+    'connection lost': () => { world.gap = true; report({ last: -1, asked: -1, answer: null, log: null }) },
+    'connection back': () => { world.gap = false; report({ turn: 'idle', last, asked: world.asked, answer: world.answer, log: world.log }) },
+    'other conversation': () => { world.log = 'log ' + (answers.size + 1); last = pick([0, 3, last + 2]); world.asked = -1; world.start = -1; answer({ old: true }); if (!world.gap) report({ turn: 'idle', last, asked: -1, answer: world.answer, log: world.log }) },
+    'aloud or not': () => conversation.setAloud(!state.aloud),
+    start: tap(() => { if (!state.on) { world.latched = false; world.tainted = false } if (!state.on) { world.start = last; for (const entry of answers.values()) entry.old = true } conversation.start({ covered: world.covered, attention: world.attention, ...(world.gap ? { last: -1, asked: -1, answer: null, log: null } : { last, asked: world.asked, answer: world.answer, log: world.log }) }) }),
     continue: tap(() => { if (state.phase === 'paused') { world.latched = false; conversation.resume() } }),
     'send now': tap(() => conversation.submit()), listen: tap(() => conversation.listen()), done: tap(() => conversation.finish()), hold: () => conversation.hold(),
-    repeat: tap(() => conversation.repeat()), 'read on': tap(() => { if (state.rest.length) conversation.readOn() }), language: tap(() => conversation.setLanguage(pick(['de', 'en']))),
+    // A hand may hear again what was only shown, with "aloud" off. From then on none of them is a surprise.
+    repeat: tap(() => { for (const entry of answers.values()) entry.read = true; conversation.repeat() }), 'read on': tap(() => { if (state.rest.length) conversation.readOn() }), language: tap(() => conversation.setLanguage(pick(['de', 'en']))),
     end: tap(() => conversation.stop()), 'stop agent': tap(() => { if (['working', 'attention'].includes(state.phase)) conversation.endTurn() }),
     'other tab': () => { if (next() < 0.2) taken() },
     'engine starts': engine(target => target.onstart()), 'speech ends': engine(target => target.onspeechend()),
@@ -114,6 +128,7 @@ async function run(mode, seed) {
     const facts = { on: state.on, allowed: world.allowed, visible: world.visible, covered: world.covered, attention: world.attention, paused: world.latched || state.phase === 'paused' }
     const where = `seed ${seed} ${mode}: ${log.slice(-(process.env.SEED ? STEPS : 14)).join(' > ')} [${state.phase}]`
     if (world.live.size && !mayListen(facts)) throw new Error(`open microphone (${[...world.live].map(item => item.start ? "recognition" : "track")}): ${where}`)
+    if (world.stale) throw new Error(`read "${world.stale}" from before or from elsewhere: ${where}`)
     if (world.cut) throw new Error(`cut the person off: ${where}`)
     if (world.live.size && speaking) throw new Error(`listens to itself: ${where}`)
     for (const { text, byHand, tainted } of sent) if (!byHand && tainted) throw new Error(`"${text}" went by itself: ${where}`)
