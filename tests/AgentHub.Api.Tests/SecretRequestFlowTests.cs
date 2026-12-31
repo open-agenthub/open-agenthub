@@ -595,6 +595,39 @@ public class SecretRequestFlowTests
         Assert.Throws<ArgumentException>(() => SessionSecretStore.Upsert(data, new("EXTRA", "env", "test", null), DateTime.UtcNow));
     }
 
+    [Fact]
+    public async Task ThePurposeIsPreparedOnce_BeforeItIsStoredSentOrCut()
+    {
+        const string value = "example-value-0123456789";
+        var world = new World { Sessions = { Value = value } };
+        var id = await AskAsync(world, purpose: new string('p', 190) + value + " tail");
+        var stored = (await world.Requests.GetAsync(id))!;
+        Assert.Contains("p[secret:T", stored.Purpose);
+        Assert.Contains("p[secret:T", Assert.Single(world.Notifier.Events).Message);
+        Assert.DoesNotContain("example-value", stored.Purpose + world.Notifier.Events[0].Message);
+
+        world.Sessions.CopiesUnreadable = true;
+        var refused = Assert.IsType<ObjectResult>(await world.Agent().CreateSecretRequest("s1", new SecretRequestBody("OTHER", "env", "why"), CancellationToken.None));
+        Assert.Equal(503, refused.StatusCode);
+        Assert.Single(await world.Requests.ListBySessionAsync("s1"));
+        Assert.Single(world.Notifier.Events);
+        // Nothing to prepare.
+        await AskAsync(world, "THIRD", purpose: null);
+    }
+
+    [PostgreSqlFact]
+    public async Task APurposeOfAnOlderVersion_IsLeftOut()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var store = new PostgresSecretRequestStore(db.Configuration);
+        await store.InitializeAsync();
+        await store.CreateAsync(new SecretRequest { Id = "new", SessionId = "s1", Owner = Owner, Name = "A", Delivery = "env", Purpose = "why" });
+        await db.ExecuteAsync("INSERT INTO secret_requests (id, session_id, owner, name, delivery, purpose, status, created_at) VALUES ('old', 's1', 'alice', 'B', 'env', 'raw', 'pending', now())");
+        Assert.Equal("why", (await store.GetAsync("new"))!.Purpose);
+        Assert.Null((await store.GetAsync("old"))!.Purpose);
+        Assert.DoesNotContain(await store.ListPendingAsync(Owner, "s1"), r => r.Purpose == "raw");
+    }
+
     [PostgreSqlFact]
     public async Task ALinkAloneGivesNoNamedHistoryOrRefusal()
     {
@@ -703,6 +736,12 @@ public class SecretRequestFlowTests
         public List<string> Deleted { get; } = [];
         public List<string> Owners { get; } = [];
         public Func<CancellationToken, Task>? OnGrant { get; set; }
+        /// <summary>A value the session holds, and whether its copies can be read.</summary>
+        public string? Value { get; set; }
+        public bool CopiesUnreadable { get; set; }
+        public Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
+            CopiesUnreadable ? Task.FromException<string>(new HttpRequestException("no cluster"))
+            : Task.FromResult(Value is null ? text : text.Replace(Value, "[secret:TOKEN]"));
 
         public Dictionary<string, byte[]>? SecretData { get; set; }
         public Task<SessionSecretInfo> UpsertSessionSecretAsync(string owner, UpsertSessionSecretRequest request, CancellationToken ct = default)

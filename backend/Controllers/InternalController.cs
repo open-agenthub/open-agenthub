@@ -941,7 +941,6 @@ public sealed class InternalController : ControllerBase
         if (!SessionSecretDelivery.IsValid(delivery)) return BadRequest(new { error = "delivery must be 'env' or 'file'" });
         var name = body.Name?.Trim() ?? "";
         if (SessionSecretStore.NameError(name, delivery) is { } nameError) return BadRequest(new { error = nameError });
-        var purpose = CleanPurpose(body.Purpose);
 
         var open = await _secretRequests.ListPendingAsync(rec.Owner, rec.Id, ct);
         // An answer in progress is already in the session but may still be taken back, so it is
@@ -963,6 +962,14 @@ public sealed class InternalController : ControllerBase
             return Ok(new { id = same.Id, status = same.PublicStatus });
         if (open.Count >= MaxOpenSecretRequests)
             return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "too many open secret requests" });
+
+        // Before the cut, and before the first copy exists: the web app and the chats show the same text.
+        string? purpose;
+        try { purpose = CleanPurpose(string.IsNullOrWhiteSpace(body.Purpose) ? null : await _svc.MaskSessionSecretsAsync(id, body.Purpose, ct)); }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = TextUnavailableException.Code });
+        }
 
         var request = new SecretRequest
         {
