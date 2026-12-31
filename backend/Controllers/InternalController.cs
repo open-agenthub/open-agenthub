@@ -1101,7 +1101,7 @@ public sealed class InternalController : ControllerBase
         if (_decisions is null) return NotFound();
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        try { return Ok(AgentDecision(await _decisions.CreateAsync(rec, body, ct))); }
+        try { return Ok(await AgentDecisionAsync(await _decisions.CreateAsync(rec, body, ct), ct)); }
         catch (DecisionRefusedException refused) { return StatusCode(refused.Status, new { error = refused.Code }); }
     }
 
@@ -1112,7 +1112,7 @@ public sealed class InternalController : ControllerBase
         if (_decisions is null) return NotFound();
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        return await _decisions.GetForSessionAsync(rec, reqId, ct) is { } r ? Ok(AgentDecision(r)) : NotFound();
+        return await _decisions.GetForSessionAsync(rec, reqId, ct) is { } r ? Ok(await AgentDecisionAsync(r, ct)) : NotFound();
     }
 
     /// <summary>The agent withdraws its request; the final state may be "answered" when an answer won the race.</summary>
@@ -1122,17 +1122,24 @@ public sealed class InternalController : ControllerBase
         if (_decisions is null) return NotFound();
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        return await _decisions.CancelAsync(rec, reqId, ct) is { } r ? Ok(AgentDecision(r)) : NotFound();
+        return await _decisions.CancelAsync(rec, reqId, ct) is { } r ? Ok(await AgentDecisionAsync(r, ct)) : NotFound();
     }
 
-    // What the agent learns: the answer and who gave it, so it can say "decided by …" in its own
-    // report. Not the context or the options it sent itself; the question, because decision_wait
-    // knows only an id, and typed text means little without what it answers.
-    private static object AgentDecision(DecisionRequest r) => new
+    // The runtime has the original labels. Keep the answer format stable across edits to the owner’s settings.
+    private async Task<object> AgentDecisionAsync(DecisionRequest r, CancellationToken ct)
     {
-        id = r.Id, status = r.Status, question = r.Question, answer = r.Answer, option = r.AnswerOption,
-        answeredBy = r.AnsweredBy, answeredVia = r.AnsweredVia, resolvedAt = r.ResolvedAt, deadlineAt = r.DeadlineAt
-    };
+        if (r.IndexOnly || await _decisions!.UseIndicesAsync(r.Owner, ct))
+            return new
+            {
+                id = r.Id, status = r.Status, answer = r.AnswerOption is null ? r.Answer : null, option = r.AnswerOption,
+                answeredBy = r.AnsweredBy, answeredVia = r.AnsweredVia, resolvedAt = r.ResolvedAt, deadlineAt = r.DeadlineAt
+            };
+        return new
+        {
+            id = r.Id, status = r.Status, question = r.Question, answer = r.Answer, option = r.AnswerOption,
+            answeredBy = r.AnsweredBy, answeredVia = r.AnsweredVia, resolvedAt = r.ResolvedAt, deadlineAt = r.DeadlineAt
+        };
+    }
 
     /// <summary>Lists direct children of this session (same owner, ParentSessionId == id).</summary>
     [HttpGet("children")]
@@ -1142,7 +1149,8 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
 
         var all = await _svc.ListSessionsAsync(rec.Owner, ct);
-        return Ok(all.Where(s => s.ParentSessionId == id).ToList());
+        var indices = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).Any(s => s.Delivery == SessionSecretDelivery.Browser);
+        return Ok(all.Where(s => s.ParentSessionId == id).Select(s => indices ? s with { QuestionTitle = null } : s).ToList());
     }
 
     /// <summary>Reads owned fleet status or sanitized status granted by named sharing.</summary>
@@ -1155,7 +1163,9 @@ public sealed class InternalController : ControllerBase
         if (fleet.Any(s => s.Id == childId))
         {
             var info = await _svc.GetSessionAsync(rec.Owner, childId, ct);
-            return info is null ? NotFound() : Ok(info);
+            if (info is null) return NotFound();
+            return Ok(info.QuestionTitle is not null && (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
+                .Any(s => s.Delivery == SessionSecretDelivery.Browser) ? info with { QuestionTitle = null } : info);
         }
         if (await _store.GetAsync(rec.Owner, childId, ct) is not null) return NotFound();
         var shared = _access is null ? null : await _access.ResolveUserAsync(rec.Owner, childId, ct);

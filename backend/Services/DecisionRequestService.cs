@@ -1,3 +1,7 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using AgentHub.Api.Models;
 using AgentHub.Api.Chat;
 using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Events;
@@ -79,6 +83,9 @@ public sealed class DecisionRequestService(
 
     // ------------------------------------------------------------------ agent side
 
+    internal async Task<bool> UseIndicesAsync(string owner, CancellationToken ct) =>
+        (await sessionTexts.ListSessionSecretsAsync(owner, ct)).Any(s => s.Delivery == SessionSecretDelivery.Browser);
+
     public async Task<DecisionRequest> CreateAsync(SessionRecord session, DecisionRequestBody body, CancellationToken ct = default)
     {
         if (OneLine(body.Question, MaxQuestion) is null) throw new DecisionRefusedException(400, "question_required");
@@ -94,7 +101,12 @@ public sealed class DecisionRequestService(
         // Once, before the first copy exists: the inbox, the chats, the history and people the session is
         // shared with then all read the same text. Before the cut as well, which could split a value.
         IReadOnlyList<string> texts;
-        try { texts = await sessionTexts.MaskSessionTextsAsync(session.Id, [session.Title, body.Question!, body.Context ?? "", .. offered], ct); }
+        bool indices;
+        try
+        {
+            indices = await UseIndicesAsync(session.Owner, ct);
+            texts = await sessionTexts.MaskSessionTextsAsync(session.Id, [session.Title, body.Question!, body.Context ?? "", .. offered], ct);
+        }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
             log?.LogWarning(e, "The texts of a decision request of session {Id} could not be prepared", session.Id);
@@ -106,7 +118,11 @@ public sealed class DecisionRequestService(
         var open = (await store.ListBySessionAsync(session.Id, 500, ct)).Where(r => r.Status == DecisionRequest.Pending).ToList();
         // An agent that asks the same question again — a retried tool call, a resumed turn — waits
         // on the open request instead of posting it twice.
-        if (open.FirstOrDefault(r => r.Question == question && r.Options.SequenceEqual(options)) is { } same) return same;
+        // Tie retries to the original question even when several labels have the same display text.
+        var key = Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(session.CallbackToken),
+            JsonSerializer.SerializeToUtf8Bytes(new { body.Question, Options = offered })));
+        if (open.FirstOrDefault(r => r.RequestKey is not null ? r.RequestKey == key :
+            !indices && r.Question == question && r.Options.SequenceEqual(options)) is { } same) return same;
         if (open.Count >= MaxOpen) throw new DecisionRefusedException(429, "too_many_open_decisions");
 
         var request = new DecisionRequest
@@ -114,6 +130,8 @@ public sealed class DecisionRequestService(
             Id = Guid.NewGuid().ToString("n")[..12],
             SessionId = session.Id,
             Owner = session.Owner,
+            RequestKey = key,
+            IndexOnly = indices,
             Question = question,
             Options = options,
             // On unless the agent turned it off: options cover what the agent thought of, and a person
