@@ -8,7 +8,7 @@ namespace AgentHub.Api.Tests;
 public class ClaudeNoticesTests
 {
     // Written by the pinned CLI, 2.1.358: tests/ClaudeOwnMessagesProof.
-    private static readonly string Recorded = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "claude-own-messages.jsonl"));
+    private static readonly string Recorded = File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-own-messages.jsonl"));
 
     private static TranscriptEntry[] Parse(object line) => [.. NativeTranscript.Parse(JsonSerializer.Serialize(line))];
 
@@ -73,7 +73,7 @@ public class ClaudeNoticesTests
     [Fact]
     public void APositionFromBeforeTheUpdateNeverSkipsText()
     {
-        var before = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "claude-own-messages.1.41.txt"));
+        var before = File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-own-messages.1.41.txt"));
         var after = NativeTranscript.Render(NativeTranscript.Parse(Recorded));
         string[] Blocks(string text) => text.Split("\n\n## ").Select(block => block[(block.IndexOf('\n') + 1)..].TrimEnd()).ToArray();
         var old = Blocks(before);

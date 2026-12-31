@@ -187,8 +187,8 @@ public static partial class NativeTranscript
         else title = (state is null ? "Background task: " : $"Background task {state}: ") + OneLine(summary);
 
         var body = new StringBuilder();
-        foreach (var part in new[] { "note", "event", "result" })
-            if (Decoded(Between(text, part))?.Trim() is { Length: > 0 } value) body.Append(value).Append("\n\n");
+        foreach (var value in new[] { "note", "event", "result" }.Select(part => Decoded(Between(text, part))?.Trim()).Where(value => !string.IsNullOrEmpty(value)))
+            body.Append(value).Append("\n\n");
         body.Append(summary);
         if (Between(text, "task-id")?.Trim() is { Length: > 0 } id) body.Append("\nTask: ").Append(OneLine(id));
         if (Decoded(Between(text, "output-file"))?.Trim() is { Length: > 0 } file) body.Append("\nOutput: ").Append(OneLine(file));
