@@ -30,7 +30,7 @@ public sealed class SharingController(ISessionSharingService sharing) : Controll
     /// session id and this listing has none; it stays here rather than in
     /// <c>SessionsController</c> because the data and the licence gate are Enterprise.
     /// </summary>
-    [HttpGet("/api/sessions/shared")]
+    [HttpGet("/api/sessions/shared"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> ListSharedWithMe(CancellationToken ct)
     {
         try

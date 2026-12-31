@@ -5,7 +5,7 @@
 // turn (or submits it as a prompt, aborting the running turn when asked), and submits plain ones
 // once no turn runs. It also watches the rate-limit windows Claude Code reports and tells the
 // session agent when one is used up; the hub, not the mod, decides what to do about it.
-import { formatFleetMessage, inboxStatus, inboxText, limitKey, parseInbox, parseThreshold, planDelivery, planLimitReports, unreadAppends, unreadNotice } from './lib.mjs'
+import { formatFleetMessage, inboxStatus, inboxText, isAnswer, limitKey, parseInbox, parseThreshold, planDelivery, planLimitReports, unreadAppends, unreadNotice } from './lib.mjs'
 
 const POLL_MS = 3000
 const INBOX_URL = 'http://127.0.0.1:7681/agenthub/mod/inbox'
@@ -19,10 +19,14 @@ const ACK_URL = 'http://127.0.0.1:7681/agenthub/mod/ack'
 let waiting = []
 // The id the main loop's turn.start handed us, while that turn runs; what $.turn.abort needs.
 let runningTurn = null
-// Model requests of the main loop so far, and the priority messages appended into the running
-// turn with the count at their append; a message no request followed was never read.
+// Model requests of the main loop so far, the last one the model began to answer, and the priority
+// messages appended into a turn with the count at their append. A message that no answered request
+// followed was never read: one the API refused has shown the model nothing.
 let mainSteps = 0
+let answeredStep = 0
 let appended = []
+// Whether the session outlives a turn; a -p run ends with it.
+let interactive = true
 let hubNextTurn = false
 let taking = false
 let checkAfterTurn = false
@@ -34,6 +38,7 @@ const reportedLimits = new Set()
 
 export function register(on) {
   on('session.start', async ($, e, next) => {
+    interactive = e.isInteractive !== false
     modToken = (await $.env.get('AGENTHUB_MOD_TOKEN')) || ''
     hubNextTurn = !!modToken && (await $.env.get('AGENTHUB_MOD_NEXT_TURN')) === '1'
     limitThreshold = parseThreshold(await $.env.get('AGENTHUB_LIMIT_THRESHOLD'))
@@ -44,7 +49,10 @@ export function register(on) {
       // poll is three seconds away, and a message in between would otherwise be typed into
       // the PTY — where a -p run never reads it.
       void heartbeat($)
-      $.clock.every(POLL_MS, () => { void poll($) })
+      $.clock.every(POLL_MS, () => {
+        if (runningTurn === null) announce($)
+        void poll($)
+      })
     }
     // Registered last: a taken name throws, and the poll above must already be running.
     try {
@@ -66,8 +74,25 @@ export function register(on) {
 
   // Observes only: passes the request and its streamed answer through unchanged.
   on('turn.step', async function* ($, e, next) {
-    if (e.agentId === undefined) mainSteps++
-    return yield* next(e)
+    if (e.agentId !== undefined) return yield* next(e)
+    const step = ++mainSteps
+    const request = next(e)
+    let ended = false
+    try {
+      for (;;) {
+        const part = await request.next()
+        ended = !!part.done
+        if (isAnswer(part)) answeredStep = Math.max(answeredStep, step)
+        if (part.done) return part.value
+        yield part.value
+      }
+    } catch (error) {
+      ended = true
+      throw error
+    } finally {
+      // The turn was aborted: the request below has to end too, as yield* would do it.
+      if (!ended) await request.return?.(undefined)
+    }
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -77,11 +102,10 @@ export function register(on) {
       // Shared senders and failed pushes can leave rows without a wake-up.
       checkAfterTurn = hubNextTurn
     }
-    if (appended.length) {
-      const unread = unreadAppends(appended, mainSteps)
-      appended = []
-      if (unread.length) submit($, unreadNotice(unread), unread)
-    }
+    // Another prompt may be queued already, and its turn reads the message. A notice queued behind it
+    // came when that turn was over, up to 41 minutes late, and pointed at nothing (#997). So the first
+    // idle poll announces what is unread by then. A run that ends with its turn has no idle poll.
+    if (!interactive) announce($)
     // A turn that died on an API error is the one a person would have noticed. The windows
     // may not have moved a whole point since the last measurement, so they are read afresh
     // rather than waited for; the dedupe keeps a window already reported from going twice.
@@ -270,6 +294,14 @@ async function acknowledge($, outcomes) {
   for (const { message, outcome } of outcomes) {
     if (outcome === 'failed' && !accepted.includes(message.id)) submit($, formatFleetMessage(message), [message])
   }
+}
+
+// A turn for the appended messages that nothing has read. Each is announced once: if that turn
+// fails too, its row stays in the conversation and goes with the next request.
+function announce($) {
+  const unread = unreadAppends(appended, answeredStep)
+  appended = []
+  if (unread.length) submit($, unreadNotice(unread), unread)
 }
 
 // The session is idle and the session agent has already told the hub these were delivered, so

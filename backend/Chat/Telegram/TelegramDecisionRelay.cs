@@ -11,7 +11,7 @@ namespace AgentHub.Api.Chat.Telegram;
 /// anywhere, the message is edited to say how and the buttons go. Community feature.
 /// </summary>
 public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient tg, ChatBindingStore bindings,
-    UserDirectory users, IDecisionRequestStore requests, ISessionStore sessions, ILogger<TelegramDecisionRelay> log)
+    UserDirectory users, IDecisionRequestStore requests, ILogger<TelegramDecisionRelay> log)
     : IDecisionObserver
 {
     public const string Platform = "telegram";
@@ -43,7 +43,6 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
     public async Task ResolvedAsync(DecisionRequest request, CancellationToken ct = default)
     {
         if (!opts.CanRun) return;
-        var title = (await sessions.GetByIdAsync(request.SessionId, ct))?.Title;
         foreach (var prompt in request.Prompts.Where(p => p.Platform == Platform))
         {
             try
@@ -51,7 +50,7 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
                 if (!await users.IsTelegramTargetAsync(request.Owner, prompt.Channel, ct)) continue;
                 // markup null removes the inline keyboard: a closed request must not look answerable.
                 await tg.EditMessageTextAsync(prompt.Channel, prompt.MessageRef,
-                    $"{ChatFormatting.Header(request.SessionId, title)}\n❓ {request.Question}\n{DecisionRelayText.Closed(request)}", null, ct);
+                    $"{ChatFormatting.Header(request.SessionId, request.SessionTitle)}\n❓ {request.Question}\n{DecisionRelayText.Closed(request)}", null, ct);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             { log.LogWarning(e, "Could not close the Telegram decision prompt of {Id}", request.Id); }

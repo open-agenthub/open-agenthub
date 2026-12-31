@@ -15,7 +15,8 @@ namespace AgentHub.Api.Ee.Sharing;
 /// <summary>Copies have their own route. They never pin a chat or change the owner's binding.</summary>
 public sealed partial class SharedTelegramRelay(SharedChatStore store, TelegramOptions options, TelegramClient telegram,
     ISessionService sessions, IDecisionRequestStore requests, IEnterpriseLicense license,
-    ILogger<SharedTelegramRelay> log, IAgentPodRequests? pods = null, IConfiguration? configuration = null, IHostApplicationLifetime? lifetime = null) : ICompletionObserver, IDecisionObserver
+    ILogger<SharedTelegramRelay> log, Func<DecisionRequestService> getDecisions, IAgentPodRequests? pods = null,
+    IConfiguration? configuration = null, IHostApplicationLifetime? lifetime = null) : ICompletionObserver, IDecisionObserver
 {
     public const string Prefix = "📨 Shared by ";
     public const string Action = "shared:";
@@ -118,7 +119,8 @@ public sealed partial class SharedTelegramRelay(SharedChatStore store, TelegramO
                     if (question is not null && await requests.GetAsync(question.Id, token) is { } latest &&
                         latest.Status != DecisionRequest.Pending)
                     {
-                        await CloseAsync(new(target, mid, question.Id), latest, token);
+                        var shown = await getDecisions().ShownAsync(latest, token);
+                        await CloseAsync(new(target, mid, question.Id), shown, token);
                         break;
                     }
                 }

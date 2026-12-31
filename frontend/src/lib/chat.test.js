@@ -1,9 +1,33 @@
 import { describe, expect, it } from 'vitest'
 import { createChatLog } from './chat.js'
+// What Claude Code 2.1.358 printed in chat mode (tests/ClaudeOwnMessagesProof).
+import stream from './fixtures/claude-chat-stream.json'
 
 const line = value => JSON.stringify(value) + '\n'
 
 describe('createChatLog', () => {
+  it('shows what the CLI wrote itself as notes, and leaves the person their words (#1000)', () => {
+    const log = createChatLog()
+    const pasted = '<local-command-stdout>hi</local-command-stdout>'
+    log.feed(line({ type: 'user', agenthub_echo: true, message: { role: 'user', content: [{ type: 'text', text: pasted }] } }))
+    log.feed(stream.map(line).join(''))
+    expect(log.items.filter(item => item.kind === 'user').map(item => item.text)).toEqual([pasted])
+    const notes = log.items.filter(item => item.kind === 'notice').map(item => item.note)
+    expect(notes.map(note => [note.notice.kind, note.notice.state, note.text])).toEqual([
+      ['task', 'finished', 'Background task finished: From chat mode'],
+      ['task', 'failed', 'Background task failed: Fails in chat mode (exit code 4)'],
+      ['compaction', undefined, 'Earlier conversation was summarised'],
+      ['command', undefined, 'Command: /compact']
+    ])
+    expect(notes[1].notice.body).toMatch(/^Background command "Fails in chat mode" failed with exit code 4\nTask: \w+\nOutput: \/recorded\//)
+    expect(notes[2].notice.body).toMatch(/^This session is being continued/)
+    expect(log.busy).toBe(false)
+    log.feed(line({ type: 'system', subtype: 'task_notification', status: 'killed', summary: 'Background command "Serve" was stopped after reaching its background time limit' }))
+    log.feed(line({ type: 'system', subtype: 'task_notification', status: 'resting', summary: 'Something new' }))
+    expect(log.items.slice(-2).map(item => [item.note.text, item.note.notice.state])).toEqual([
+      ['Background task stopped: Serve (after reaching its background time limit)', 'stopped'], ['Background task: Something new', undefined]])
+  })
+
   it('skips unparseable lines and renders nothing for the init event', () => {
     const log = createChatLog()
     log.feed('x"garbage{\n' + line({ type: 'system', subtype: 'init', model: 'claude-x' }))

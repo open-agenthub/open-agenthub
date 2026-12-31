@@ -497,7 +497,7 @@ public sealed class SlackSocketModeService : BackgroundService
                 await NotifyDecisionAsync(channel, slackUser, threadTs, "This request was already answered, withdrawn or expired.", ct);
                 return;
             }
-            await _slack.OpenViewAsync(trigger, SlackDecisionRelay.TextModal(request), ct);
+            await _slack.OpenViewAsync(trigger, SlackDecisionRelay.TextModal(await _decisions.ShownAsync(request, ct)), ct);
             return;
         }
         await AnswerDecisionAsync(principal, request, new DecisionAnswerBody(option, null), channel, slackUser, threadTs, ct);
