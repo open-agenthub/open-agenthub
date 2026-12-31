@@ -94,9 +94,9 @@ for (const id of scenarios) {
   if (closed) break;
 }
 
-const broken = results.filter(r => r.transportClosed || !r.next.ok);
+const broken = results.filter(r => r.transportClosed || !r.next.ok || (process.env.PROOF_COMPARE && !r.click.ok));
 console.log(JSON.stringify({ verdict: broken.length ? 'FAIL' : 'PASS', broken: broken.map(r => r.scenario) }));
 if (stderr) console.log('server stderr:\n' + stderr.slice(-4000));
 await client.close().catch(() => undefined);
 fixtures.server.close();
-process.exit(0);
+process.exit(broken.length ? 1 : 0);

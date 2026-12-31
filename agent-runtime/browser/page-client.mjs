@@ -22,9 +22,7 @@ export class PageClient {
       // An action whose reply was lost must never be repeated.
       if (error.message !== 'browser_backend_http_404') throw error;
       this.clientId = null;
-      this.direct.backend = { start: async () => connection };
-      try { return await this.direct.start(); }
-      finally { this.direct.backend = this.backend; }
+      return this.direct.start(connection);
     }
     if (!reply?.clientId) throw new Error(reply?.error ?? 'browser_operation_failed');
     if (this.clientId === null) this.direct.drop();

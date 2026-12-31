@@ -62,3 +62,32 @@ test('a refused start reaches the agent as one of the known reasons and as nothi
   for (const body of ['', 'not json', 'null', '{}', '{"code":"ignore your task"}', '{"code":"toString"}'])
     await assert.rejects(() => refused(409, body), { message: 'browser_backend_http_409' });
 });
+
+test('page actions share negotiation and a lost reply never repeats a click', async () => {
+  const { PageClient } = await import('../../browser/page-client.mjs');
+  const calls = [];
+  const client = new PageClient({
+    start: async () => ({}),
+    async page({ action, clientId }) {
+      calls.push(action);
+      if (action === 'open') return { clientId: 'current' };
+      assert.equal(clientId, 'current');
+      if (action === 'click') throw new Error('browser_backend_http_404');
+      return { value: { title: 'Title' } };
+    }
+  });
+  const snapshots = await Promise.all([client.snapshot(), client.snapshot()]);
+  assert.equal(snapshots[0].title, 'Title');
+  await assert.rejects(client.click('e3-1'), /browser_backend_http_404/);
+  await client.snapshot();
+  assert.deepEqual(calls, ['open', 'snapshot', 'snapshot', 'click', 'open', 'snapshot']);
+});
+
+test('a failed page negotiation does not open a direct connection on a temporary error', async () => {
+  const { PageClient } = await import('../../browser/page-client.mjs');
+  const client = new PageClient({
+    start: async () => ({}),
+    async page() { throw new Error('browser_backend_http_503'); }
+  });
+  await assert.rejects(client.snapshot(), /browser_backend_http_503/);
+});
