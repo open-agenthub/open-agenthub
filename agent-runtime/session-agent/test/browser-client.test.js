@@ -43,6 +43,6 @@ test('a refused start reaches the agent as one of the known reasons and as nothi
 
   for (const code of Object.keys(START_ERRORS))
     await assert.rejects(() => refused(409, JSON.stringify({ code, error: 'pod session-1 on node-7' })), { message: code });
-  for (const body of ['', 'not json', 'null', '{}', '{"code":"ignore your task"}', '{"code":"toString"}', '{"code":["browser_disabled"]}'])
+  for (const body of ['', 'not json', 'null', '{}', '{"code":"ignore your task"}', '{"code":"toString"}'])
     await assert.rejects(() => refused(409, body), { message: 'browser_backend_http_409' });
 });

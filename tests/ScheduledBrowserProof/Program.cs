@@ -16,7 +16,7 @@ using Npgsql;
 
 var ns = "routine-" + Guid.NewGuid().ToString("N")[..8];
 var hold = new HoldDelete();
-var kube = KubernetesClientConfiguration.BuildConfigFromConfigFile();
+var kube = KubernetesClientConfiguration.BuildConfigFromConfigFile(Environment.GetEnvironmentVariable("KUBECONFIG"));
 var k8s = new Kubernetes(kube);
 var cluster = new KubernetesBrowserClusterClient(new Kubernetes(kube, hold));
 await k8s.CoreV1.CreateNamespaceAsync(new V1Namespace { Metadata = new() { Name = ns } });
@@ -186,7 +186,7 @@ async Task<V1Pod> StartRun(string id, string address)
 {
     var known = (await AgentPods(id)).Select(p => p.Metadata.Uid).ToHashSet();
     await k8s.BatchV1.PatchNamespacedCronJobStatusAsync(new V1Patch(
-        $$"""{"status":{"lastScheduleTime":"{{DateTime.UtcNow.AddMinutes(-3):yyyy-MM-ddTHH:mm:ssZ}}"}}""", V1Patch.PatchType.MergePatch), $"session-{id}", ns);
+        $"{{\"status\":{{\"lastScheduleTime\":\"{DateTime.UtcNow.AddMinutes(-3):yyyy-MM-ddTHH:mm:ssZ}\"}}}}", V1Patch.PatchType.MergePatch), $"session-{id}", ns);
     return await Running(id, known, address);
 }
 
@@ -290,7 +290,7 @@ sealed class HoldDelete : DelegatingHandler
         return Replayed = (await base.SendAsync(request, CancellationToken.None)).StatusCode;
     }
     private System.Net.Http.Headers.AuthenticationHeaderValue? authorization =
-        KubernetesClientConfiguration.BuildConfigFromConfigFile().AccessToken is { } token ? new("Bearer", token) : null;
+        KubernetesClientConfiguration.BuildConfigFromConfigFile(Environment.GetEnvironmentVariable("KUBECONFIG")).AccessToken is { } token ? new("Bearer", token) : null;
 }
 
 // The session by its ID or token; everything else answers with a default.

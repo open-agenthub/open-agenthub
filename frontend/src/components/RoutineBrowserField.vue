@@ -21,8 +21,10 @@ const text = computed(() => !allowed.value
 </template>
 <style scoped>
 .routine-browser { margin-top: 14px; }
-.routine-browser label { display: flex; gap: 8px; align-items: center; min-height: 24px; }
-.routine-browser input { width: auto; flex: none; margin: 0; }
+.routine-browser label { display: flex; gap: 8px; align-items: center; min-height: 24px; font-size: 14px; color: var(--text); }
+.routine-browser input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+/* The shared input style shows focus by its border, which a checkbox does not have. */
+.routine-browser input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .hint { display: block; margin-top: 4px; color: var(--muted); }
 @media (max-width: 720px) { .routine-browser label { min-height: 44px; } }
 </style>

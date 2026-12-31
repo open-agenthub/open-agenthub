@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   config: { gitEnabled: false, scheduledBrowserEnabled: true }
 }))
 vi.mock('../api.js', () => ({ api: mocks.api, config: mocks.config }))
+vi.mock('../auth.js', async original => ({ ...await original(), config: mocks.config }))
 
 const RepoPickerStub = { template: '<div data-repo-picker></div>' }
 const mountOptions = { global: { stubs: { RepoPicker: RepoPickerStub } } }
