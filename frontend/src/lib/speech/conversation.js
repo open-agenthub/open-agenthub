@@ -207,7 +207,7 @@ export function createConversation({ sources, onSwitch = () => {}, send, toDraft
       })
     } catch (failure) { error = failure; heard = failure.heard || '' }
     if (signal.aborted) return
-    const switching = !!error?.service && at + 1 < inputs.length
+    const switching = !!error?.service && at + 1 < inputs.length && !inputs[at + 1].unavailable()
     if (switching) { onSwitch(sources[at]); input = inputs[++at]; state.source = sources[at] }
     state.text = ''
     if (heard) {

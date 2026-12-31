@@ -44,13 +44,14 @@ const browser = await chromium.launch({ args: ['--no-sandbox', '--host-resolver-
 const MENU = JSON.parse(readFileSync(new URL('../../frontend/src/lib/cli-question-screens.json', import.meta.url), 'utf8')).claude80x24.screen
 const SIZES = { desktop: { viewport: { width: 1440, height: 900 } }, phone: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } }
 
-async function open(hub, { size = 'desktop', voices = VOICES, theme = 'light', context, ...options } = {}) {
+async function open(hub, { size = 'desktop', voices = VOICES, theme = 'light', context, prepare, ...options } = {}) {
   context ||= await browser.newContext({ ...SIZES[size], locale: 'de-DE', colorScheme: theme, permissions: ['microphone'], ...options })
   const page = await context.newPage()
   page.setDefaultTimeout(20000)
   page.errors = []
   page.on('pageerror', error => page.errors.push(String(error)))
   await page.addInitScript(engine, { voices })
+  if (prepare) await page.addInitScript(...prepare)
   await page.goto(hub.url + '/s/s1')
   await page.locator('[data-conversation-start]').waitFor()
   await page.waitForTimeout(600)
@@ -241,6 +242,44 @@ const cases = {
     await page.getByText(/Recording up to/).waitFor()
     assert.match(asked, /through this hub/); assert.doesNotMatch(asked, /browser/)
     assert.equal(await page.evaluate(() => window.tries), 1)
+    await page.context().close(); hub.close()
+  },
+  async 'a refusal in any form moves nothing; a browser without a service costs one attempt'() {
+    const hub = await startHub({ dist, dictationSources: ['browser', 'hub'] })
+    // Before the page loads: the dictation button takes the class when it is created.
+    const recognition = how => [how => {
+      window.tries = 0; window.opened = 0
+      const open = navigator.mediaDevices.getUserMedia
+      navigator.mediaDevices.getUserMedia = options => { window.opened += 1; return open(options) }
+      window.SpeechRecognition = window.webkitSpeechRecognition = class {
+        start() {
+          window.tries += 1
+          if (how === 'throws') throw new DOMException('no', 'NotAllowedError')
+          setTimeout(() => { if (how === 'event') this.onerror?.({ error: 'not-allowed' }); this.onend?.() }, 30)
+        }
+        stop() {} abort() {}
+      }
+    }, how]
+    for (const how of ['throws', 'event']) {
+      const page = await open(hub, { size: 'phone', prepare: recognition(how) })
+      page.on('dialog', dialog => dialog.accept())
+      await begin(page)
+      await page.locator('[data-conversation-ended]').waitFor()
+      assert.match(await page.locator('[data-conversation-ended]').innerText(), /access denied/)
+      await page.locator('.voice-input').tap()
+      await page.getByText(/access denied/).last().waitFor()
+      await page.waitForTimeout(500)
+      assert.deepEqual(await page.evaluate(() => [window.tries, window.opened, window.mics.size]), [2, 0, 0], how)
+      await page.context().close()
+    }
+    const page = await open(hub, { prepare: recognition('no service') })
+    page.on('dialog', dialog => dialog.accept())
+    await page.locator('.voice-input').click()
+    await page.getByText(/now goes through this hub/).waitFor()
+    await page.locator('.voice-input').click()
+    await page.getByText(/Recording up to/).waitFor()
+    assert.deepEqual(await page.evaluate(() => [window.tries, window.opened]), [1, 1])
+    assert.equal(hub.transcribed, 0)
     await page.context().close(); hub.close()
   },
   async 'two tabs: the newer one has the conversation'() {

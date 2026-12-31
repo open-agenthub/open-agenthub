@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../../api.js'
 import { config } from '../../auth.js'
 import { DESTINATION } from '../../lib/speech/order.js'
+import { judge } from '../../lib/speech/judge.js'
 import { giveUp, speechSources, switched, SWITCHED_NOTE } from '../../lib/speech/sources.js'
 
 const props = defineProps({ mode: { type: String, required: true } })
@@ -77,12 +78,19 @@ function fail(run, reason) {
   cancel()
   message.value = reason
 }
-// The recogniser itself does not work: over to the next place, whose button replaces this one.
-function failService(run, reason) {
+// The browser's attempt is over without words. Whether the next place may be asked is not decided here.
+function ended(run, { error = null, timedOut = false } = {}) {
   if (current !== run) return
-  if (!fallback) return fail(run, reason)
-  cancel()
-  giveUp('browser')
+  const { kind, moves } = judge({ error, timedOut, started: run.started })
+  const reason = kind === 'refused' ? speechErrors['not-allowed'] : kind === 'no-device' ? speechErrors['audio-capture']
+    : timedOut ? 'Speech recognition did not start. Try again.'
+    : speechErrors[error] || (error?.name ? 'Could not start speech recognition. Check your browser’s speech settings.'
+      : error ? 'Speech recognition failed. Try again or type your message.'
+      : 'Speech recognition ended without a transcript. Try again or check your browser’s speech service.')
+  // Over to the next place, whose button replaces this one.
+  if (moves && fallback && giveUp('browser')) return cancel()
+  if (error === 'service-not-allowed') unavailable.value = reason
+  fail(run, reason)
 }
 function stop() {
   state.value = 'transcribing'
@@ -114,15 +122,16 @@ async function retryCapture(run) {
     if (!track) return fail(run, speechErrors['audio-capture'])
     recognize(run, track)
   } catch (error) {
-    fail(run, speechErrors[error.name === 'NotAllowedError' ? 'not-allowed' : 'audio-capture'])
+    fail(run, speechErrors[judge({ error }).kind === 'refused' ? 'not-allowed' : 'audio-capture'])
   }
 }
 function recognize(run, track) {
   const recognition = run.recognition = new Recognition()
   recognition.lang = navigator.language
-  run.timer = setTimeout(() => failService(run, 'Speech recognition did not start. Try again.'), 30000)
+  run.timer = setTimeout(() => ended(run, { timedOut: true }), 30000)
   recognition.onstart = () => {
     if (current !== run) return
+    run.started = true
     clearTimeout(run.timer)
     state.value = 'recording'
     message.value = 'Listening… Pause to finish or press the microphone.'
@@ -144,14 +153,10 @@ function recognize(run, track) {
       run.recognition = null
       return retryCapture(run)
     }
-    const reason = speechErrors[event.error] || 'Speech recognition failed. Try again or type your message.'
-    if (event.error === 'service-not-allowed') unavailable.value = reason
-    if (['network', 'service-not-allowed', 'language-not-supported'].includes(event.error) || !speechErrors[event.error]) return failService(run, reason)
-    fail(run, reason)
+    ended(run, { error: event.error })
   }
-  recognition.onend = () => fail(run, 'Speech recognition ended without a transcript. Try again or check your browser’s speech service.')
-  if (track) recognition.start(track)
-  else recognition.start()
+  recognition.onend = () => ended(run)
+  try { if (track) recognition.start(track); else recognition.start() } catch (error) { ended(run, { error }) }
 }
 async function toggle() {
   if (state.value === 'recording') return stop()
@@ -191,9 +196,7 @@ async function toggle() {
     message.value = 'Recording up to 45 seconds. Press the microphone to finish.'
     run.timer = setTimeout(stop, 45000)
   } catch (error) {
-    fail(run, error.name === 'NotAllowedError' ? speechErrors['not-allowed']
-      : browser ? 'Could not start speech recognition. Check your browser’s speech settings.'
-      : speechErrors['audio-capture'])
+    fail(run, speechErrors[judge({ error }).kind === 'refused' ? 'not-allowed' : 'audio-capture'])
   }
 }
 function hide() {

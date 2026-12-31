@@ -43,7 +43,12 @@ server works where the browser does not. The server is `dictation.endpoint` or t
   chosen where audio goes; an outage must not change that.
 - **The notice names both places before the first word,** so the move needs no second question. The page says when
   it happened, and from then on the microphone's label, conversation mode and the settings name the place in use.
-  A recording is never handed over in the middle: the next one goes to the next place. Silence, a refused microphone or a missing one move nothing: the next place would not hear more.
+  A recording is never handed over in the middle: the next one goes to the next place. Silence, a refused microphone or a missing one move nothing: the next place would not hear more, and a
+  no must not lead to being asked again by somebody else. Neither does a long wait without an answer: the
+  browser's question may still be open. `speech/judge.js` decides this for dictation and conversation mode,
+  for events and thrown errors alike; judged in two places, a thrown refusal once passed as a broken service.
+- **The next place is asked only if it can listen here.** Without a recorder the page would open a microphone
+  for nothing and blame the device.
 - **The move lasts until the page is loaded again.** Trying the broken service first for every message would cost
   each of them a failed attempt.
 - **Words heard before the failure are not sent by themselves;** they wait for a tap.

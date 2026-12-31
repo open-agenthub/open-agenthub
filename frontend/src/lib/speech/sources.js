@@ -11,15 +11,17 @@ export const switched = ref(false)
 export const SWITCHED = 'Your browser’s speech service did not work. Your voice now goes through this hub to its transcription service.'
 export const SWITCHED_NOTE = SWITCHED + ' Please say it again.'
 
-/** What is left: the source to use first. The last one stays even if it cannot work, to name its reason. */
+/** What can be used, in order. With nothing left the last one stays, to name its reason. */
 export const speechSources = computed(() => {
   const all = config.dictationSources || []
-  const left = all.filter((source, index) => index === all.length - 1 || !failed.has(source) && !inputUnavailable(source))
-  return left
+  const left = all.filter(source => !failed.has(source) && !inputUnavailable(source))
+  return left.length ? left : all.slice(-1)
 })
-/** For the rest of this visit: a service that failed once would cost every message a second try. */
+/** False when there is no later place that can listen: asking for a microphone it cannot use helps nobody.
+    For the rest of this visit: a service that failed once would cost every message a second try. */
 export function giveUp(source) {
-  if (!speechSources.value.includes(source) || speechSources.value.length < 2) return false
+  const left = speechSources.value
+  if (!left.includes(source) || left.indexOf(source) === left.length - 1) return false
   failed.add(source)
   switched.value = true
   return true
