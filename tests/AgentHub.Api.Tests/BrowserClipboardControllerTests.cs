@@ -174,7 +174,7 @@ public sealed class BrowserClipboardControllerTests
     }
 
     private static BrowserConnection Connection() =>
-        new(new BrowserSummary(BrowserPhase.Running), "http://10.0.0.7:9222", "10.0.0.7", "lease-1");
+        new(new BrowserSummary(BrowserPhase.Running), "http://10.0.0.7:9222", new("10.0.0.7", [1]), "lease-1");
 
     private static BrowserClipboardController UserController(
         ISessionAccessService access, IBrowserRuntimeClient runtime, bool connected = true) =>
@@ -216,24 +216,24 @@ public sealed class BrowserClipboardControllerTests
         public string Selection { get; init; } = "";
         public Exception? Error { get; init; }
 
-        public Task ResizeAsync(string podIp, BrowserViewport viewport, CancellationToken ct = default) =>
+        public Task ResizeAsync(BrowserTarget target, BrowserViewport viewport, CancellationToken ct = default) =>
             throw new NotSupportedException();
-        public Task PasteAsync(string podIp, string text, CancellationToken ct = default)
+        public Task PasteAsync(BrowserTarget target, string text, CancellationToken ct = default)
         {
             if (Error is not null) return Task.FromException(Error);
-            Pasted = (podIp, text);
+            Pasted = (target.PodIp, text);
             return Task.CompletedTask;
         }
         public int DialogCalls { get; private set; }
-        public Task<BrowserDialogState?> DialogAsync(string podIp, string leaseId, BrowserDialogRequest request, CancellationToken ct)
+        public Task<BrowserDialogState?> DialogAsync(BrowserTarget target, string leaseId, BrowserDialogRequest request, CancellationToken ct)
         {
             DialogCalls++;
             return Task.FromResult<BrowserDialogState?>(request.Id is null ? new BrowserDialogState(null) : null);
         }
-        public Task<string> CopyAsync(string podIp, bool cut, CancellationToken ct = default)
+        public Task<string> CopyAsync(BrowserTarget target, bool cut, CancellationToken ct = default)
         {
             if (Error is not null) return Task.FromException<string>(Error);
-            Copied = (podIp, cut);
+            Copied = (target.PodIp, cut);
             return Task.FromResult(Selection);
         }
     }

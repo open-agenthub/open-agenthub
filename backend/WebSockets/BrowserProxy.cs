@@ -28,6 +28,7 @@ public static class BrowserProxy
 
         using var upstream = new ClientWebSocket();
         upstream.Options.AddSubProtocol("binary");
+        upstream.Options.SetRequestHeader(BrowserTarget.Header, connection.Target.ViewerToken);
         try
         {
             await upstream.ConnectAsync(

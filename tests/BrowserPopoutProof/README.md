@@ -27,3 +27,8 @@ focus the pop-out before typing; a background window's keyboard does not control
 Results from distribution Chromium 156 and the branch backend/runtime are recorded in the PR body.
 Generated results.txt output is ignored locally.
 Deployment, OIDC renewal and a physical second monitor are outside this proof.
+
+For the single-browser check, run steps 1 and 2, start just the proof host from step 3,
+then run `node tests/BrowserPopoutProof/viewer.mjs`. Both viewer modes, resize, clipboard
+and dialog status use the hub. File selection uses the runtime's automation connection.
+The fixture lease is shared by the proof host and the local entrypoint.
