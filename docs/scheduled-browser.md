@@ -3,226 +3,207 @@
 Status: design, not built. "Run" is one Job of a scheduled session's CronJob; the web app calls the
 session a routine.
 
-## In short
-
-| Question | Recommendation |
+| Step | Content |
 |---|---|
-| Who may have the browser | The live pod of the Job that the session's CronJob lists as active. The lease is bound to that Job. |
-| How many | One per session, never shared by two runs. A new run replaces what an older one left. |
-| Cookies | The session's existing cookie object, carried from run to run. A failed restore no longer overwrites it. |
-| First sign-in | The owner opens a *sign-in browser* on the routine. No agent is connected to it. |
-| Nobody watching | A new tool, `browser_blocked`, ends the browser and makes the run fail with a fixed reason. |
-| Who decides | A switch per routine, off unless chosen, and an instance switch for the administrator. |
+| A | A browser that could not read its cookies does not replace them. Done in #964, for every session. |
+| **B** | **A fresh browser for every run. Nothing is stored and nothing is restored.** |
+| C | A browser to sign in, and cookies that go from run to run. Own design review before it is built. |
 
-## What stands in the way today
+B is useful alone: pages that need no sign-in, and sites where the agent signs in with a session
+secret. This page specifies B and records only what is already decided for C.
 
-Lifting the three `Mode == Scheduled` checks is not enough. Four things behind them assume a
-session with one fixed pod:
+## What a person sees (step B)
 
-1. **Reuse.** `EnsureAsync` returns a Running lease to whoever asks. The lease's CDP policy names
-   the address of the pod that started it, so the next run would get an endpoint it cannot reach.
-2. **Cleanup by session status.** The reconciler keeps a browser while the session is Pending or
-   Running. A run killed without its last callback (out of memory, lost node) leaves the status at
-   Running, and its browser would stay until the next run or the session's deletion.
-3. **Late callbacks.** The callback token belongs to the session, not to the run. A delayed
-   "Succeeded" from one run stops whatever browser the session has by then.
-4. **Cookie restore.** When the restore fails for any reason, the browser starts with an empty jar
-   and the next checkpoint saves that jar. A person signs in again; a routine stays signed out.
+- **A switch per routine**, *Let this routine use the browser*, off for every new and existing
+  routine. Under it: "It works without you and starts signed out every time. If a site asks for a
+  code or a captcha, the run cannot continue there." Turned on, it applies from the next run.
+- **During a run** the browser pane appears as in any other session, with the same shares: viewers
+  watch, collaborators can also control. The form says that people with access see the pages.
+- **After the run** the pane closes. The result is in the conversation. If the agent met a sign-in it
+  could not pass, its last message says so. The run itself still counts as finished.
+- **The administrator** has `browser.scheduled.enabled`, default true. Off, the switch is disabled with
+  that reason, no run gets a browser, and one that is running ends within a minute.
 
-## 1. Identity
+Only the owner can change the switch. An agent cannot turn it on: the session tools do not offer the
+field and say so.
 
-A browser request from a scheduled session is accepted when all of this holds, read from the
-Kubernetes API for that request:
+## Which run is asking
 
-- the callback token belongs to the session in the path;
-- the CronJob `session-{id}` exists, is not being deleted, and lists the Job under `status.active`;
-- a Running pod, not being deleted, has the request's source address, this session's labels, that
-  Job (name and UID) as its controller, and this session's token in its agent container.
+A request for a browser is accepted when all of this holds, read from the Kubernetes API:
 
-This is `IsLiveScheduledAgentAsync`, used today for Git credentials. It will return the run's
-identity (Job UID, pod UID, address) instead of a yes or no. Interactive and autonomous sessions
-keep the exact pod name check. No new RBAC is needed.
+1. the callback token belongs to the session in the path;
+2. the CronJob `session-{id}` exists, is not being deleted, and lists the Job as active;
+3. that Job is owned by this CronJob (UID), is not being deleted, and is neither complete nor failed;
+4. exactly one agent pod of that Job (UID) is running and not being deleted, and it has the request's
+   source address and this session's token.
 
-The lease gets the columns `purpose` (`agent` or `sign_in`), `run_uid` and `agent_pod_uid`. Start,
-status, dialog and stop act only on a lease with the caller's `run_uid`. The status callback
-resolves the run in the same way and stops only that run's browser; if it cannot, it leaves the
-work to the reconciler.
+`IsLiveScheduledAgentAsync` does 1, 2 and 4 today and answers yes or no. It gets 3 and "exactly one",
+and returns the run: Job UID, pod UID, start time. No match is asked again for up to five seconds,
+because the active list is written by another process. Two matches are refused, never guessed.
+An API server that does not answer means "unknown": the start fails and can be repeated.
 
-What this refuses:
+Ownership alone is not enough. A Job made by hand from the CronJob is owned by it as well, but the
+controller never lists it as active, so it gets no browser. The active list alone is not enough
+either, because it can lag behind the Job.
 
-- **another session's pod**: wrong labels, owner and token, even with a stolen token;
-- **an older run**: its Job is no longer active, or its pod is being deleted;
-- **a Job made by hand** from the CronJob: the controller does not list it as active.
+Rejected: a token per run. The template is the same for every run, so handing out such a token
+would need this check first. Rejected: trusting the labels, which say nothing about the run.
 
-The active list is written by the controller just after it creates the Job. The backend therefore
-checks again for up to ten seconds before it refuses.
+## The lease belongs to the run
 
-Rejected: a token per run. The template is fixed, so a run's token would have to be handed out by
-an endpoint that needs this same check first. Also rejected: trusting the labels plus the token,
-because neither says which run is asking.
+`browser_leases` gets `run_uid` and `agent_pod_uid`, both empty for other sessions, which keep their
+behaviour. The rules for a scheduled session:
 
-## 2. Lifetime
+- **Check inside the lock.** The run is read again after the session's browser lock is held and before
+  anything changes. A request that waited there may belong to a run that has ended meanwhile.
+- **Reuse** only for the same Job UID and pod UID. Status, dialog and stop check the same.
+- **Replace** a lease of another run only after the caller is confirmed as the current run under the
+  lock. A mismatch alone never removes anything.
+- **Finish** a start only if the lease ID is still the one it began with, as today.
+- **Stop** takes the lease ID and compares it under the lock. The reconciler lists leases first and
+  stops them later, and in between a new run may have its own.
 
-`concurrencyPolicy: Forbid` stays, so runs of one session do not overlap. A lost node can still
-leave an old pod behind, and the binding above covers that case. One browser per session keeps the
-pod name, the lock and the cookie object as they are.
+**The end of a run and the next one.** Runs do not overlap (`concurrencyPolicy: Forbid`), but a run
+that missed its time starts about a second after the previous one ends. Its browser can therefore
+find the old one still stopping. There is one browser per session, so the new start removes the old
+one and waits for it, up to 55 seconds. Today the delete returns after that time even when the pod
+is still there. It has to report that instead: the lease and the policies stay, the start fails with
+`browser_previous_stopping`, and the reconciler goes on. Without cookies to save, a browser
+normally stops within seconds.
 
-| Event | What ends the browser |
+**A late callback.** The runtime posts its final status once, without a retry, and the token is the
+same for every run. The pod gets its Job UID through the downward API and sends it along. When the
+CronJob lists another run as active and not this one, the hub ignores the whole callback: no status,
+no question cleared, no notification, no browser stopped. When the run cannot be determined,
+because the image is older or the API server does not answer, the status is handled as today and the
+browser is left to the reconciler. The value is no credential: the browser check above does not use it.
+
+Rejected: a browser per run with its own name. It would need no waiting, but two could run side by
+side, twice the memory for an overlap that is excluded otherwise. Rejected: an owner reference from
+the browser to the Job. Finished Jobs are kept for the history, so nothing would be collected at the
+end of the run.
+
+## Network
+
+For runs, the policies select the agent pod by `batch.kubernetes.io/controller-uid`, together with
+the session label, in both directions of CDP and of the preview ports. The browser side is selected
+by its lease label. No policy names an address: a finished pod keeps its address in its status, and
+the next run can get the same one. The label selects the Job, not one pod, which is enough here
+because `backoffLimit: 0` gives a Job no second pod, and the check above refuses two.
+
+An address and a label cannot be combined in one rule; the API server refuses it. Other sessions keep
+their policies.
+
+## What happens when
+
+| Event | Result |
 |---|---|
-| Run succeeds or fails | the status callback, as today, for its own lease |
-| Run is killed without a callback | the reconciler: the lease's Job is no longer active |
-| Next run starts first | `EnsureAsync` replaces a lease with another `run_uid` |
-| Routine deleted | the existing delete path |
-| Project move that stops a run | `EndActiveRunsAsync` also stops the browser |
-| Backend restarts | nothing is lost: the lease is in the database and the reconciler continues |
-| Backend stays down | `activeDeadlineSeconds` on the browser pod: the time left to the Job's six-hour limit |
+| Run ends | Its status callback stops its own lease before the pod exits. |
+| Run is killed, no callback | The reconciler finds that the Job is no longer live and stops that lease. For leases of runs it looks every minute. |
+| Next run asks first | It replaces the old lease as described above. |
+| Agent is done with the browser, run goes on | The instructions tell the agent to call `browser_stop`. Otherwise the browser stays until the run ends. |
+| Browser does not start | `browser_start` fails with the known code (`unschedulable`, `image_pull`, `startup_timeout`) after at most 90 seconds, plus the wait for an old browser. The run goes on and can try again. |
+| Browser dies during the run, for example out of memory | The next call fails, and `browser_start` gives a new, signed-out one. |
+| Job reaches its six hours | The Job ends the agent, the reconciler the browser. As a second limit the browser pod gets `activeDeadlineSeconds`, the time the Job has left. |
+| Hub restarts | The lease is in the database; the reconciler continues. |
+| API server does not answer | Nothing is stopped or replaced. Unknown is not gone. |
+| Routine deleted, or moved with its run stopped | The browser is stopped with the run. |
+| Handover | A running browser blocks it, as for other sessions. |
 
-For scheduled sessions the reconciler asks for the run, not the session status, and it looks once a
-minute instead of every five. If the API server does not answer, it changes nothing. The delete
-waits up to 55 seconds for the old pod. If that pod is still there afterwards, the new start fails
-and can be repeated; two browsers never run side by side.
+## Nothing stored
 
-Rejected: one browser per run with its own name. It allows two writers of one cookie object and
-needs a merge rule, for an overlap that Forbid excludes. Also rejected: owner references from the
-browser to the Job. Finished Jobs are kept for the history, so nothing would be collected at the
-end of a run.
+The browser of a run gets an empty callback address. The supervisor then asks for no storage
+addresses, so it neither restores nor saves, also not when it stops. The hub refuses to issue storage
+addresses for a lease with a `run_uid` as well, so a mistake in the pod cannot store anything. The
+profile lies in an `emptyDir` and goes with the pod.
 
-## 3. Cookies and the first sign-in
+## Nobody is watching
 
-The key stays `sessions/{owner-hash}/{sessionId}/browser-cookies.json`. It already survives the end
-of a browser. With one browser per session there is one writer, and a lease that is gone gets no new
-upload address. An upload already under way when a node is lost can still land late; the next
-checkpoint replaces it.
+With `AGENTHUB_BROWSER_UNATTENDED=1` the browser server's instructions and the capability text no
+longer say that a person watches. They say: nobody can help; do not solve a captcha, guess a code or
+repeat a refused password; write in the result what was missing; stop the browser when done.
 
-**A failed restore must not erase a login.** Only "not found" counts as an empty jar. After any other
-failure the supervisor retries, then runs without checkpoints. This is a fix for every session and
-ships on its own (part A). Part B adds `cookies: "unavailable"` to the answer of `browser_start`, so
-that a run can name the reason.
+This is an instruction, not a guarantee, and a run that gave up still reports success. A tool that
+ends the run as failed with a fixed reason (`browser_blocked`) was planned for B. It is a separate
+step now: it touches the exit code of five runtimes and must survive a restart of the hub, and B is
+useful without it. Asking a person and waiting for the answer is a later step too.
 
-**Limits to state in the documentation.** Only cookies are kept. A site that stores its login in
-local storage asks again on every run, and so does one that ends sessions early or binds them to an
-address. Without object storage nothing is kept, and the sign-in browser is not offered.
+Pages nobody has checked, automatic approval and no witness come together here, and a page can try to
+instruct the agent. That is why the switch is off by default. Allow list, auto-approve and sharing
+policy apply unchanged. With auto-approve off, browser tools have to be on the allow list, or they
+are denied; the form says so next to the switch.
 
-**Signing in.** Between runs a routine has no agent, so nobody can ask for a browser. The routine
-gets *Sign in to websites*:
+## Cost
 
-- The owner opens a browser with `purpose = sign_in`. It has no CDP and no preview policies, so no
-  agent pod can reach it.
-- Only the owner can see or control it, not even viewers of a share. A code or a mailbox may be on
-  the screen.
-- *Done* stops it, which saves the cookies. The page says "Saved" only once the stored object is
-  newer than the start.
-- It closes after 15 minutes. While a run has the browser, the button is disabled with that reason.
-- A run that starts meanwhile gets `browser_sign_in_open` and is told to try again after a minute.
-  The page shows the next run's time, so the person knows what waits.
-- *Forget sign-ins* deletes the cookie object.
+| Per run, chart defaults | Reserved | Limit |
+|---|---|---|
+| Agent pod | 1 GiB | 4 GiB |
+| Browser pod | 512 MiB, 0.25 CPU | 2 GiB, 1 CPU |
 
-Rejected: signing in during the first run (the person must be there at 07:00, and a run does not
-wait); copying cookies from another session (it moves logins the person did not choose); taking the
-browser from the person when a run starts (it breaks the sign-in and then the run).
+- One more pod per run, only from the first browser call on, and at most one per routine.
+- Ten routines at 08:00 that all use the browser reserve 15 GiB and may use up to 60 GiB. Between the
+  two lies the risk: a node that runs out of memory ends pods, and those can be other people's
+  sessions. The browser's shared memory (up to 512 MiB) counts towards its limit.
+- What limits this today is a namespace quota, the browser's own limit and different start times. A
+  quota refuses agent pods as well.
+- B does not add a cap on browsers in runs. Whether one is needed is decided with numbers: the proof
+  of B measures the peak memory of one run on ordinary pages.
 
-A routine that changes its owner starts without cookies, and the new owner signs in again.
+## Decided for step C
 
-## 4. Nobody is watching
+- Cookies are stored as versions, with one pointer to the current one that is changed only if it is
+  still the expected one. A late upload can then not replace a newer state, and *Saved* is shown for
+  the final upload of the sign-in, not for any upload.
+- Opening the sign-in browser and starting a run take the same lock, so only one of them has it.
+- Only the owner sees or controls the sign-in browser, checked again under the lock and for streams
+  already open. No agent can reach it.
+- A handover never takes a routine's cookies along. The new owner signs in again.
 
-The pod gets `AGENTHUB_BROWSER_UNATTENDED=1`. The browser server and the capability prompt then stop
-saying that a person watches, and say instead: nobody can help, do not try to solve a captcha or
-guess a code, do not repeat a password that was refused, call `browser_blocked`.
+## Changes in step B
 
-`browser_blocked` takes a `reason` (`sign_in`, `second_factor`, `captcha`, `dialog`, `other`) and
-stops the browser. Later browser calls in the run answer `run_blocked`. The agent can still write
-up what it has. When it exits, the session agent ends the run as Failed with a sentence of ours,
-for example "The website example.com asked for a second factor, and nobody was there to enter it."
-The CLI itself exits with 0 here, so the session agent sets the exit code. The reason then travels
-like that of a stalled turn, by status callback and termination message, which the session list and
-chat already show. The host comes from the page's address, not
-from the agent. The tool belongs to the self-service built-ins, because it only gives something up.
+Session record and API (`browser`, scheduled only, default false), CronJob template (switch, run ID,
+unattended flag, through the existing pinned patch), run check, lease columns, `EnsureAsync`, stop by
+lease, reconciler, delete that reports failure, policies for runs, status callback, two texts in the
+runtime, the switch in the form and on the routine page, the chart value, and the docs here and on the
+website. No new permissions.
 
-| Situation | What happens |
+## What is known, and how
+
+**Proven** with a real kube-apiserver 1.34.1 and its CronJob and Job controllers. Pod phase and address
+were written by the test, because there was no kubelet.
+
+| Claim | Observed |
 |---|---|
-| JavaScript dialog | The agent reads and answers it with `browser_dialog`, as today. If it should not decide, `browser_blocked`. |
-| HTTP sign-in window | Navigation ends after 30 seconds with `browser_action_timeout`. |
-| Second factor, captcha, expired login | The agent has to recognise it. The hub cannot do so reliably. |
-| Browser does not start | `browser_start` fails with its known code after at most 90 seconds. |
-| Agent never reports | The Job's six-hour limit. The stalled-turn limit covers Codex only. |
+| The pod label is the Job's UID | Yes; the pod is owned by the Job and the Job by the CronJob, each as controller |
+| A Job made by hand | Owned by the CronJob, never listed as active, refused by today's check |
+| Today's check with a wrong address, a wrong token, only the labels, or a pod being deleted | Refused each time |
+| A pod that copies the Job UID label | The Job controller removed it |
+| A pod deleted under its Job | The Job fails, no second pod |
+| Forbid | One Job while the run went past its next time; the next pod 1.2 s after the end |
+| Finished pod | Still there, with its address. The Job UID label selected only the first run's pod, the session label both |
+| Active list | Already contained the Job when the pod was first seen (one observation) |
+| Policy by the Job UID label; address and label in one rule | Accepted; refused |
+| `activeDeadlineSeconds` on a single pod | Accepted, can be shortened, not extended |
+| Run ID through the downward API | The pod is accepted; the value itself needs a kubelet |
+| Permissions of the chart's service account | Everything B needs is there: get and list CronJobs, Jobs and pods, create and delete pods and policies |
 
-So the clear reason depends on the agent calling the tool; the end of the run does not. Asking a
-person and waiting for the answer is the second step and not part of this change.
+**Proven** with the supervisor of step A and the one before it: with an empty callback address there is
+no request at all, neither at the start nor at a save nor at the stop.
 
-Rejected: detecting captchas by known frames or texts (it breaks with every site change and marks
-harmless pages); ending the run at once from the hub (the agent's partial result would be lost).
+**From reading the code**: the order of lock, lease and delete, the callback's side effects, and that the
+browser pane follows the lease in a routine too.
 
-## 5. Security
+**Open until B is built or run on a real cluster**: that a network plugin enforces these policies, that a
+kubelet ends the browser at its deadline, a lost node whose old pod is still running, other
+Kubernetes versions, and the memory of a real run.
 
-The new risk is a combination: pages nobody has checked, stored logins, automatic approval and no
-witness. A page can try to instruct the agent, and nobody sees it happen.
+## Proof of step B
 
-- **A switch per routine**, `browser`, off by default in the API and for every existing routine. It
-  changes `AGENTHUB_BROWSER_ENABLED` in the CronJob template from the next run on, by the same
-  pinned patch as the task.
-- **An instance switch**, `browser.scheduled.enabled`, default true. `EnsureAsync` checks it, so
-  turning it off also stops runs whose template still has the browser. An administrator may well
-  accept attended browsers and refuse unattended ones.
-- **Allow list and auto-approve** stay as they are. Browser tools remain outside the self-service
-  set. With auto-approve off and no browser entry in the list, calls would wait for an answer nobody
-  gives, so the form says that when the switch is on. The MCP sharing policy still blocks first.
-- **Sharing.** A run's live picture follows the session's shares: viewers watch, collaborators can
-  also control. That is the rule for every other session, and a person who joins may solve a
-  captcha. The form says that people with access see the signed-in pages.
-- **Network.** The same policies, built for the run's pod address. When a pod is gone its address
-  can be reused; the one-minute reconciler keeps that time short, and default-deny egress still
-  keeps other sessions away from port 9222.
-- **Resources.** The same requests and limits. A routine reserves nothing until its agent starts the
-  browser. Many routines at 08:00 can exceed the cluster; the run then fails with `unschedulable`.
-
-Rejected: a cap on unattended browsers. It needs a queue inside runs that already hold a pod; a
-namespace quota does the job. Also rejected: a list of allowed hosts. Network policies know no host
-names, and a check in the tool would not bind redirects or scripts. It would look like a guarantee.
-
-## 6. Web app and documentation
-
-- **New task, As a routine:** the sentence "A routine has no browser…" becomes the switch *Let this
-  routine use the browser*, with "It works without you. If a site asks for a code or a captcha, the
-  run stops and tells you." Examples that need a browser are offered again and turn it on.
-- **Routine page:** the switch and the live browser pane during a run, which already follows the
-  lease. Part C adds *Sign in to websites* and *Forget sign-ins*.
-- **Getting-started guide:** its "no browser" sentence goes; the weekly comparison turns the switch on.
-- **Off or not possible:** if the administrator turned it off, or the agent's runtime does not
-  report the browser as a capability, the switch is disabled with that reason. The form keeps no
-  list of agents of its own, because runtimes gain the browser at different times.
-- **API and MCP:** `browser` on create and update, scheduled sessions only.
-- **Docs:** `browser-security.md`, `session-schedule.md`, `design/ui-redesign.md`, README, Helm values
-  and the website.
-
-Existing routines keep the image in their template. An older image works, but has no
-`browser_blocked`; the existing outdated-image notice covers this.
-
-## Building and proving it
-
-Three pull requests:
-
-- **A: cookie restore.** A failed restore no longer erases the stored cookies. Useful today, for
-  every session.
-- **B: the browser in runs.** Run identity and lease, lifetime, `browser_blocked`, both switches, web
-  app and docs. Without C, a run can use pages that need no sign-in, a login the agent types from a
-  session secret, and a login a person makes in the live view during a run, which the cookies then
-  carry on.
-- **C: sign-in browser.** *Sign in to websites* and *Forget sign-ins*.
-
-Each step is proven before the next, without a real cluster:
-
-- identity against a local API server: foreign pod, older run, hand-made Job, reused address;
-- lifetime with a real CronJob controller and the real lease store: a killed run, a backend stopped
-  in the middle, a late callback after the next start;
-- cookies with the real browser image and object storage: two runs in a row, storage failing during
-  the restore;
-- `browser_blocked` with the pinned agent CLIs against a page that asks for a code;
-- the sign-in browser with two accounts: the share must not see it.
-
-## Decided
-
-1. The switch per routine is off by default.
-2. The sign-in browser is built, as part C.
-3. A routine that changes its owner does not keep its cookies.
-4. The app has no "run now" for a routine. A Job made by hand gets no browser; a future "run now"
-   has to register its Job as a current run.
+- Run check and lease against a real API server and PostgreSQL: older run, Job made by hand, reused
+  address, two matching pods, a request that waits in the lock while the run changes, a reconciler
+  that stops a lease just replaced, a delete that does not finish.
+- A late callback with the next run active: status, questions, notifications and browser unchanged.
+- The real browser image: two runs in a row, the second signed out, no request to the storage.
+- Policies on a cluster with a network plugin, including the next run on the same address.
+- Memory: agent and browser together, idle and on ordinary pages.
+- The pane during a run and the switch, at 1440 and 390 pixels.
