@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using AgentHub.Api.Admin;
 using AgentHub.Api.Auth;
+using AgentHub.Api.Browser;
 using AgentHub.Api.Chat;
 using AgentHub.Api.Ee.Library;
 using AgentHub.Api.Ee.Sharing;
@@ -137,6 +138,192 @@ public class OwnerHandoverPostgresTests
     }
 
     // ---- service, with the cluster faked and storage in memory ------------------------------
+
+    [PostgreSqlFact]
+    public async Task BrowserHandover_CompletesTheBrowserLifecycle()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var leases = new PostgresBrowserLeaseStore(db.Config);
+        await leases.InitializeAsync();
+        var storage = new MemoryStorage();
+        var browser = new KubernetesBrowserService(db.Config, leases, new PostgresSessionStore(db.Config),
+            storage, null!, null!, null!, NullLogger<KubernetesBrowserService>.Instance);
+        var hash = System.Security.Cryptography.SHA256.HashData("fixture"u8);
+        Assert.True(await leases.TryCreateAsync(BrowserLease.Pending("s1", "lease", hash)));
+        await leases.SetFailedAsync("lease", KubernetesBrowserService.PodGone);
+        var service = db.Service(new FakeRuntime(), storage);
+        var preview = await service.PreviewAsync("root", From, To, false, default);
+        await service.ApplyAsync("root", preview.Token!, default);
+        Assert.Null(await browser.MintStateUrlsAsync("lease", "fixture"));
+        Assert.Null(await leases.GetBySessionAsync("s1"));
+    }
+
+    private sealed class ApplyLock : ISessionExpiryLock, IAsyncDisposable
+    {
+        public bool Held = true;
+        public Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default) =>
+            Task.FromResult<IAsyncDisposable?>(this);
+        public Task EnsureKeptAsync(string sessionId, CancellationToken ct = default) =>
+            Held ? Task.CompletedTask : throw new SessionLockLostException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [PostgreSqlFact]
+    public async Task BrowserHandover_ConfirmsTheChoiceBeforeUpdatingStorage()
+    {
+        foreach (var include in new[] { false, true })
+        {
+            await using var db = await HandoverDatabase.CreateAsync();
+            await db.SeedAsync();
+            var gate = new ApplyLock();
+            var storage = new MemoryStorage();
+            storage.Put(BrowserKey(From, "s1"), 7);
+            storage.Put(BrowserKey(To, "s1"), 3);
+            var service = db.Service(new FakeRuntime(), storage, locks: gate);
+            var preview = await service.PreviewAsync("root", From, To, include, default);
+            if (include) gate.Held = false;
+            else storage.AfterHead = () => gate.Held = false;
+            var failure = await Record.ExceptionAsync(() => service.ApplyAsync("root", preview.Token!, default));
+            Assert.Equal(3, (await storage.HeadAsync(BrowserKey(To, "s1")))?.Size);
+            Assert.Equal(409, Assert.IsType<HandoverRefusedException>(failure).Status);
+            Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task BrowserHandover_RestoresPreparedStorageOnRollback()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var storage = new MemoryStorage();
+        storage.Put(BrowserKey(From, "s1"), 7);
+        var service = db.Service(new FakeRuntime(), storage, locks: new PostgresSessionExpiryLock(db.Config),
+            beforeStep: (_, _) => throw new IOException("fixture"));
+        var preview = await service.PreviewAsync("root", From, To, true, default);
+        await Assert.ThrowsAsync<IOException>(() => service.ApplyAsync("root", preview.Token!, default));
+        Assert.Equal(1, storage.CopyCount);
+        Assert.Equal(BrowserKey(From, "s1"), Assert.Single(storage.Keys));
+    }
+
+    [PostgreSqlFact]
+    public async Task BrowserHandover_RequiresACurrentPreview()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var protection = new EphemeralDataProtectionProvider();
+        var service = db.Service(new FakeRuntime(), new MemoryStorage(), protection: protection);
+        var preview = await service.PreviewAsync("root", From, To, false, default);
+        var protector = protection.CreateProtector("owner-handover-v1", "root");
+        var plan = System.Text.Json.Nodes.JsonNode.Parse(protector.Unprotect(preview.Token!))!.AsObject();
+        plan.Remove("BrowserSignIns");
+        plan.Remove("ScheduledSignIns");
+        var previous = protector.Protect(plan.ToJsonString());
+        var refusal = await Assert.ThrowsAsync<HandoverRefusedException>(() => service.ApplyAsync("root", previous, default));
+        Assert.Equal("preview_stale", refusal.Code);
+    }
+
+    [PostgreSqlFact]
+    public async Task BrowserHandover_ConfirmsTheLockForRollback()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var storage = new MemoryStorage();
+        storage.Put(BrowserKey(From, "s1"), 7);
+        var gate = new ApplyLock();
+        var service = db.Service(new FakeRuntime(), storage, locks: gate, beforeStep: (_, _) =>
+        {
+            gate.Held = false;
+            throw new IOException("fixture");
+        });
+        var preview = await service.PreviewAsync("root", From, To, true, default);
+        await Assert.ThrowsAsync<IOException>(() => service.ApplyAsync("root", preview.Token!, default));
+        Assert.Contains(BrowserKey(To, "s1"), storage.Keys);
+        Assert.Contains(BrowserKey(From, "s1"), storage.Keys);
+    }
+
+    [PostgreSqlFact]
+    public async Task BrowserHandover_RestoresSchedulesWhenCommitIsRefused()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        // Deferral exercises the commit itself, after all writes in the transaction have succeeded.
+        await db.ExecAsync("""
+            CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'fixture'; END $$;
+            CREATE CONSTRAINT TRIGGER refuse_commit AFTER INSERT ON owner_handovers
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_commit();
+            """);
+        var runtime = new FakeRuntime();
+        var storage = new MemoryStorage();
+        storage.Put(BrowserKey(From, "s1"), 7);
+        var service = db.Service(runtime, storage, locks: new PostgresSessionExpiryLock(db.Config));
+        var preview = await service.PreviewAsync("root", From, To, true, default);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => service.ApplyAsync("root", preview.Token!, default));
+        Assert.Equal("fixture", error.MessageText);
+        Assert.Equal(["suspend:s3", "copy:admin->alice", "restore:s3"], runtime.Calls);
+        Assert.Empty(await db.Store().ListAsync(1));
+        Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
+        Assert.Contains(BrowserKey(From, "s1"), storage.Keys);
+        Assert.Contains(BrowserKey(To, "s1"), storage.Keys);
+    }
+
+    private static string BrowserKey(string owner, string id) =>
+        IArtifactStore.BrowserCookiesKey(KubernetesSessionService.OwnerKey(owner), id);
+
+    [PostgreSqlFact]
+    public async Task Browser_sign_ins_follow_the_choice_and_scheduled_sessions_always_start_fresh()
+    {
+        foreach (var include in new[] { false, true })
+        {
+            await using var db = await HandoverDatabase.CreateAsync();
+            await db.SeedAsync();
+            var storage = new MemoryStorage();
+            storage.Put(BrowserKey(From, "s1"), 7);
+            storage.Put(BrowserKey(From, "s3"), 7);
+            foreach (var id in new[] { "s1", "s2", "s3" })
+                storage.Put(BrowserKey(To, id), 7);
+            var locks = new PostgresSessionExpiryLock(db.Config);
+            var service = db.Service(new FakeRuntime(), storage, locks: locks);
+            var preview = await service.PreviewAsync("root", From, To, include, default);
+            Assert.Equal(new HandoverStorage(true, 0, 0, 1, 1), preview.Storage);
+            await using (await locks.TryAcquireAsync($"handover:apply:{From}"))
+                Assert.Equal("handover_busy", (await Assert.ThrowsAsync<HandoverRefusedException>(
+                    () => service.ApplyAsync("root", preview.Token!, default))).Code);
+            Assert.False((await service.ApplyAsync("root", preview.Token!, default)).CleanupPending);
+            Assert.Equal(include ? 1 : 0, storage.CopyCount);
+            if (include) Assert.Equal(BrowserKey(To, "s1"), Assert.Single(storage.Keys));
+            else Assert.Empty(storage.Keys);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task Browser_sign_ins_wait_for_commit_and_use_the_pending_cleanup_retry()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var storage = new MemoryStorage { FailCleanup = true };
+        var service = db.Service(new FakeRuntime(), storage);
+        var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        storage.Put(BrowserKey(From, "s2"), 7);
+        Assert.Equal("preview_stale", (await Assert.ThrowsAsync<HandoverRefusedException>(
+            () => service.ApplyAsync("root", token, default))).Code);
+        token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
+        await new AgentHub.Api.Browser.PostgresBrowserLeaseStore(db.Config).InitializeAsync();
+        await db.ExecAsync("""
+            INSERT INTO browser_leases(session_id,lease_id,token_hash,phase,created_at,updated_at)
+            VALUES ('s2','lease','a','Running',now(),now())
+            """);
+        Assert.Equal("sessions_busy", (await Assert.ThrowsAsync<HandoverRefusedException>(
+            () => service.ApplyAsync("root", token, default))).Code);
+        Assert.Equal(BrowserKey(From, "s2"), Assert.Single(storage.Keys));
+        await db.ExecAsync("DELETE FROM browser_leases WHERE session_id='s2'");
+        Assert.True((await service.ApplyAsync("root", token, default)).CleanupPending);
+        Assert.Equal(BrowserKey(From, "s2"), Assert.Single(storage.Keys));
+        storage.FailCleanup = false;
+        Assert.Equal(0, await service.FinishPendingAsync(default));
+        Assert.Empty(storage.Keys);
+    }
 
     [PostgreSqlFact]
     public async Task Without_the_credentials_tick_secrets_stay_and_objects_move()
@@ -814,11 +1001,10 @@ public class OwnerHandoverPostgresTests
         public int Copies => Calls.Count(c => c.StartsWith("copy:"));
         public int Deletes => Calls.Count(c => c.StartsWith("delete:"));
 
-        public Task<IReadOnlyList<string>> LiveSessionIdsAsync(string owner, CancellationToken ct = default) => LiveAsync();
-        private async Task<IReadOnlyList<string>> LiveAsync()
+        public async Task<HandoverActivity> HandoverActivityAsync(string owner, CancellationToken ct = default)
         {
             if (OnLiveCheck is not null) await OnLiveCheck(++_liveChecks);
-            return Live;
+            return new HandoverActivity(Live, false);
         }
         public Task<IReadOnlyList<CredentialKindPreview>> CredentialPreviewAsync(string from, string to, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<CredentialKindPreview>>([new(OwnerHandoverCredentials.GitPats, 2, 0)]);
@@ -845,6 +1031,8 @@ public class OwnerHandoverPostgresTests
     internal sealed class MemoryStorage : IArtifactStore
     {
         private readonly SortedDictionary<string, long> _objects = new(StringComparer.Ordinal);
+        public bool FailCleanup { get; set; }
+        public int CopyCount { get; private set; }
         public bool FailCopy { get; set; }
         public IEnumerable<string> Keys => _objects.Keys;
         public void Put(string key, long size) => _objects[key] = size;
@@ -854,11 +1042,17 @@ public class OwnerHandoverPostgresTests
         public Task DeleteAsync(string key, CancellationToken ct = default) { _objects.Remove(key); return Task.CompletedTask; }
         public Task DeleteByPrefixAsync(string prefix, CancellationToken ct = default)
         {
+            if (FailCleanup) throw new IOException("cleanup unavailable");
             foreach (var key in _objects.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList()) _objects.Remove(key);
             return Task.CompletedTask;
         }
-        public Task<ArtifactObjectInfo?> HeadAsync(string key, CancellationToken ct = default) =>
-            Task.FromResult(_objects.TryGetValue(key, out var size) ? new ArtifactObjectInfo(size, null) : null);
+        public Action? AfterHead { get; set; }
+        public Task<ArtifactObjectInfo?> HeadAsync(string key, CancellationToken ct = default)
+        {
+            var info = _objects.TryGetValue(key, out var size) ? new ArtifactObjectInfo(size, null) : null;
+            AfterHead?.Invoke();
+            return Task.FromResult(info);
+        }
         public async IAsyncEnumerable<ArtifactListing> ListObjectsAsync(string prefix, [EnumeratorCancellation] CancellationToken ct = default)
         {
             await Task.Yield();
@@ -868,6 +1062,7 @@ public class OwnerHandoverPostgresTests
         public Task CopyObjectAsync(string sourceKey, string destinationKey, long size, CancellationToken ct = default)
         {
             if (FailCopy) throw new IOException("object storage unavailable");
+            CopyCount++;
             _objects[destinationKey] = _objects[sourceKey];
             return Task.CompletedTask;
         }
@@ -889,9 +1084,10 @@ public class OwnerHandoverPostgresTests
         public OwnerHandoverStore Store(Func<string, CancellationToken, Task>? beforeStep = null) => new(Config, beforeStep);
 
         public OwnerHandoverService Service(IOwnerHandoverRuntime runtime, IArtifactStore storage, HubAuthOptions? auth = null,
-            ISessionExpiryLock? locks = null, Func<string, CancellationToken, Task>? beforeStep = null) =>
+            ISessionExpiryLock? locks = null, Func<string, CancellationToken, Task>? beforeStep = null,
+            IDataProtectionProvider? protection = null) =>
             new(Store(beforeStep), new SingleUserOwnerStore(Config), new UserDirectory(Config), storage,
-                new EphemeralDataProtectionProvider(), auth ?? HubAuthOptions.Resolve(new ConfigurationBuilder()
+                protection ?? new EphemeralDataProtectionProvider(), auth ?? HubAuthOptions.Resolve(new ConfigurationBuilder()
                     .AddInMemoryCollection(new Dictionary<string, string?> { ["Oidc:Authority"] = "https://sso.example.com" }).Build()),
                 NullLogger<OwnerHandoverService>.Instance, runtime, locks);
 

@@ -38,6 +38,23 @@ describe('HandoverCard', () => {
     mocks.api.adminHandover.mockResolvedValue(overview())
   })
 
+  it.each([false, true])('previews website sign-ins with credentials set to %s', async includeCredentials => {
+    mocks.api.previewHandover.mockResolvedValue(preview({
+      includeCredentials, credentials: [],
+      storage: { configured: true, objects: 0, bytes: 0, browserSignIns: 2, scheduledSignIns: 1 }
+    }))
+    const wrapper = mount(HandoverCard)
+    await flushPromises()
+    await choose(wrapper, includeCredentials)
+    await wrapper.get('[data-handover-preview]').trigger('click')
+    await flushPromises()
+    const result = wrapper.get('[data-handover-result]').text()
+    expect(result).toContain('Website sign-ins in the browser: 2 sessions.')
+    expect(result).toContain(includeCredentials ? 'They are handed over.' : 'They are deleted; the new owner signs in again.')
+    expect(result).toContain('Website sign-ins in 1 scheduled session are always deleted.')
+    expect(result).not.toContain('has no stored credentials')
+  })
+
   it('stays hidden outside team login', async () => {
     mocks.api.adminHandover.mockResolvedValue(overview({ available: false }))
     const wrapper = mount(HandoverCard)
@@ -92,6 +109,17 @@ describe('HandoverCard', () => {
     await flushPromises()
     expect(mocks.api.applyHandover).toHaveBeenCalledWith('tok')
     expect(wrapper.find('[data-handover-done]').text()).toContain('Handed over to alice.')
+  })
+
+  it('explains when only the browser is still stopping', async () => {
+    mocks.api.previewHandover.mockResolvedValue(preview({ liveSessions: ['s1'], browsersOnly: true, token: null }))
+    const wrapper = mount(HandoverCard)
+    await flushPromises()
+    await choose(wrapper)
+    await wrapper.get('[data-handover-preview]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-handover-live]').text()).toBe('The browser is still stopping for s1. Try again in a few minutes.')
+    expect(wrapper.find('[data-handover-apply]').exists()).toBe(false)
   })
 
   it('blocks while sessions run and forgets a preview when the choice changes', async () => {

@@ -76,7 +76,7 @@ const total = (counts) => Object.values(counts || {}).reduce((a, b) => a + b, 0)
 <template>
   <section v-if="visible" class="card" data-handover>
     <div class="card-head"><h4>Hand over data from API-key mode</h4></div>
-    <p class="note" data-handover-intro>
+    <p v-if="!preview" class="note" data-handover-intro>
       Data created with the API key belongs to the configured API-key owner account, rather than
       automatically to a team-login (OIDC) identity. Choose the team-login user it belongs to; they
       must have signed in once. Their own data stays as it is.
@@ -128,8 +128,19 @@ const total = (counts) => Object.values(counts || {}).reduce((a, b) => a + b, 0)
       </p>
 
       <h5>Stored credentials</h5>
-      <p v-if="!preview.credentials.length" class="muted">{{ preview.from }} has no stored credentials.</p>
-      <table v-else>
+      <p v-if="preview.storage.browserSignIns" class="note">
+        Website sign-ins in the browser: {{ preview.storage.browserSignIns }}
+        {{ preview.storage.browserSignIns === 1 ? 'session' : 'sessions' }}.
+        {{ preview.includeCredentials ? 'They are handed over.' : 'They are deleted; the new owner signs in again.' }}
+      </p>
+      <p v-if="preview.storage.scheduledSignIns" class="note">
+        Website sign-ins in {{ preview.storage.scheduledSignIns }} scheduled
+        {{ preview.storage.scheduledSignIns === 1 ? 'session' : 'sessions' }} are always deleted.
+      </p>
+      <p v-if="!preview.credentials.length && !preview.storage.browserSignIns && !preview.storage.scheduledSignIns" class="muted">
+        {{ preview.from }} has no stored credentials.
+      </p>
+      <table v-if="preview.credentials.length">
         <tr v-for="c in preview.credentials" :key="c.kind" :data-handover-credential="c.kind">
           <td>{{ credentialLabel(c.kind) }} ({{ c.count }})</td>
           <td v-if="!preview.includeCredentials">stays with {{ preview.from }}; sessions that need them will ask for new credentials</td>
@@ -147,7 +158,12 @@ const total = (counts) => Object.values(counts || {}).reduce((a, b) => a + b, 0)
       </ul>
 
       <p v-if="preview.liveSessions.length" class="err" data-handover-live>
-        Pause these sessions first: {{ preview.liveSessions.join(', ') }}. A running session keeps writing to {{ preview.from }}'s storage.
+        <template v-if="preview.browsersOnly">
+          The browser is still stopping for {{ preview.liveSessions.join(', ') }}. Try again in a few minutes.
+        </template>
+        <template v-else>
+          Pause these sessions first: {{ preview.liveSessions.join(', ') }}. A running session keeps writing to {{ preview.from }}'s storage.
+        </template>
       </p>
       <button v-else class="primary" :disabled="busy || !preview.token" data-handover-apply @click="apply">
         Hand over to {{ preview.to }}
@@ -179,7 +195,14 @@ h5 { margin: 14px 0 6px; font-size: 13px; }
 .form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .form label.check { flex-direction: row; align-items: center; gap: 6px; color: inherit; white-space: nowrap; }
 .form label.check input { width: auto; margin: 0; }
+.form label.check input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .form select { min-width: 200px; max-width: 100%; }
+.form .check, .form select, button { min-height: var(--composer-hit); }
+@media (max-width: 600px) {
+  .form label:not(.check) { flex-basis: 100%; flex-direction: row; align-items: center; justify-content: space-between; min-width: 0; }
+  .form select { min-width: 0; width: calc(100% - var(--composer-hit)); }
+  .form label.check { flex-basis: 100%; white-space: normal; }
+}
 .warn { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--warn-text); }
 table { border-collapse: collapse; font-size: 12px; width: 100%; }
 td { padding: 4px 8px 4px 0; border-top: 1px solid var(--border); vertical-align: top; }

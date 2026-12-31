@@ -395,6 +395,26 @@ public class SessionStartMarkerTests
     }
 
     [PostgreSqlFact]
+    public async Task BrowserHandover_ListsSessionsUntilTheirBrowserStops()
+    {
+        await using var scene = await Scene.StartAsync();
+        scene.Rig.BrowserPod = new()
+        {
+            Metadata = new()
+            {
+                Name = "browser-sid", DeletionTimestamp = DateTime.UtcNow,
+                Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid", ["agenthub.dev/component"] = "browser" }
+            },
+            Status = new() { Phase = "Failed" }
+        };
+        Assert.Equal(["sid"], await scene.Service.LiveSessionIdsAsync("owner"));
+        Assert.True((await scene.Service.HandoverActivityAsync("owner")).BrowsersOnly);
+        Assert.Empty(await scene.Service.LiveSessionIdsAsync("next"));
+        scene.Rig.BrowserPod = null;
+        Assert.Empty(await scene.Service.LiveSessionIdsAsync("owner"));
+    }
+
+    [PostgreSqlFact]
     public async Task ARunWithoutAPodYet_CountsAsLive()
     {
         await using var scene = await Scene.StartAsync(SessionMode.Scheduled);

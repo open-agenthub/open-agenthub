@@ -13,6 +13,10 @@ public interface ISessionExpiryLock
     /// <summary>The lock, or null when another holder has it.</summary>
     Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default);
 
+    /// <summary>For operations that must start over after a reconnect.</summary>
+    Task<IAsyncDisposable?> TryAcquireWithoutReacquireAsync(string sessionId, CancellationToken ct = default) =>
+        TryAcquireAsync(sessionId, ct);
+
     /// <summary>
     /// Returns only when the server confirms that this process holds the lock right now. To be called
     /// right before every step that cannot be undone or that two replicas must not both take: with the
@@ -72,12 +76,18 @@ public sealed class PostgresSessionExpiryLock : ISessionExpiryLock
         if (!await _locks.ConfirmAsync(sessionId, ct)) throw new SessionLockLostException();
     }
 
-    public async Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default)
+    public Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default) =>
+        TryAcquireAsync(sessionId, ct, reacquire: true);
+
+    public Task<IAsyncDisposable?> TryAcquireWithoutReacquireAsync(string sessionId, CancellationToken ct = default) =>
+        TryAcquireAsync(sessionId, ct, reacquire: false);
+
+    private async Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct, bool reacquire)
     {
         var deadline = DateTime.UtcNow + _gateWait;
         while (true)
         {
-            var (outcome, held) = await _locks.TryTakeAsync(sessionId, ct);
+            var (outcome, held) = await _locks.TryTakeAsync(sessionId, ct, reacquire);
             if (outcome != SharedAdvisoryLocks.Outcome.GateClosed) return held;
             // Most handovers move somebody else's sessions, and a switch is short: refusing every
             // action on the instance meanwhile would only make people try again. Nothing is held
