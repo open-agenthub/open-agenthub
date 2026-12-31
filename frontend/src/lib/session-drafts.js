@@ -36,6 +36,12 @@ export function setText(drafts, sessionId, value) {
   else drafts.delete(sessionId)
 }
 
+/** Adds spoken words to what is there: never replaces what the person wrote or quoted. */
+export function addToDraft(drafts, sessionId, words) {
+  const text = drafts.get(sessionId) || ''
+  drafts.set(sessionId, text + (/\S$/.test(text) ? ' ' : '') + words)
+}
+
 /** Marks `message` as on its way: { text, keys } with the attachment keys it carries. */
 export function beginSend(sessionId, message) {
   sending.set(sessionId, message)

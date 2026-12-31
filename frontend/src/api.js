@@ -127,8 +127,8 @@ async function sharedReq(path, method = 'GET', body) {
 
 
 export const api = {
-  async transcribe(audio, signal) {
-    const language = navigator.language.split('-')[0].toLowerCase()
+  async transcribe(audio, signal, spoken = navigator.language) {
+    const language = spoken.split('-')[0].toLowerCase()
     const res = await send(`/api/dictation?language=${encodeURIComponent(language)}`, {
       method: 'POST', headers: await authHeaders(), body: audio, signal, redirect: 'error'
     })
