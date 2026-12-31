@@ -20,6 +20,7 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
     // it, as long as that has not changed.
     private const string Unchanged = "run_uid IS NOT DISTINCT FROM @recorded AND (@unrecorded OR NOT run_ended)";
 
+    /// <summary>What a run reports about itself.</summary>
     /// <param name="Notices">The completion message per chat platform; null leaves the completions alone.</param>
     public sealed record Report(string Status, IReadOnlyList<(string Platform, string Text)>? Notices, bool EndsInterruption);
 
