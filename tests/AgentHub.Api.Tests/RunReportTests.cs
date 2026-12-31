@@ -1,0 +1,389 @@
+using System.Reflection;
+using AgentHub.Api.Chat;
+using AgentHub.Api.Controllers;
+using AgentHub.Api.Models;
+using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
+using k8s.Models;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
+using Xunit;
+
+namespace AgentHub.Api.Tests;
+
+/// <summary>A scheduled session has one record for all its runs (#974). Two hubs, each with its own stores, on one
+/// PostgreSQL: the first still handles the final report of a run when the next one begins at the second.</summary>
+public class RunReportTests
+{
+    private const string A = "11111111-1111-1111-1111-111111111111", B = "22222222-2222-2222-2222-222222222222", C = "33333333-3333-3333-3333-333333333333";
+
+    [PostgreSqlFact]
+    public async Task AfterTheImageIsSetBack_WhileARunIsGoing_TheOlderImageStillReportsItsEnd()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(B);
+        var going = new Hub(db, runs, B);
+        await going.StatusAsync("Running");
+        await going.StatusAsync("Succeeded");
+        runs.Now(C);
+        var old = new Hub(db, runs, null);
+        await old.StatusAsync("Running");
+        await old.StatusAsync("Failed");
+        await AssertStateAsync(db, "Failed", false, true);
+    }
+
+    [PostgreSqlFact]
+    public async Task AFinalReportHeldAcrossTheNextRun_LeavesThatRunAlone()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        var first = new Hub(db, runs, A); var second = new Hub(db, runs, B);
+        await first.StatusAsync("Running");
+        first.HoldFinalStatus = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = first.StatusAsync("Succeeded");
+        await first.Holding.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        runs.Now(B);
+        await second.StatusAsync("Running");
+        await second.AskAsync();
+        first.HoldFinalStatus.SetResult();
+        await held;
+        await first.AskAsync();
+        await AssertStateAsync(db, "Running", true, false);
+        Assert.Equal(["question"], second.Chat.Events);
+        Assert.Empty(first.Chat.Events);
+
+        // The run itself still ends, once, whatever is repeated.
+        await second.StatusAsync("Succeeded");
+        await second.StatusAsync("Failed");
+        await second.StatusAsync("Running");
+        await AssertStateAsync(db, "Succeeded", false, true);
+        // The pod repeats a report whose answer was lost. Nobody hears of it twice.
+        Assert.Equal(["question", "finished"], second.Webhook.Events);
+        Assert.Empty(first.Webhook.Events);
+    }
+
+    [PostgreSqlFact]
+    public async Task ADelayedFirstReportOfAnOlderRun_IsDropped()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        var late = new Hub(db, runs, A);
+        // Looked up while its run was the listed one, written after the next one was recorded.
+        runs.AfterLook = async () =>
+        {
+            runs.AfterLook = null;
+            runs.Now(B);
+            await new Hub(db, runs, B).StatusAsync("Running");
+        };
+        await RefusedAsync(late.StatusAsync("Failed"));
+        await AssertStateAsync(db, "Running", false, false);
+        await late.StatusAsync("Failed");
+        await AssertStateAsync(db, "Running", false, false);
+        Assert.Contains("its run is not the current one", Assert.Single(late.Log));
+    }
+
+    [PostgreSqlFact]
+    public async Task TwoListedRuns_SettleNothing()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        var first = new Hub(db, runs, A);
+        await first.StatusAsync("Running");
+        await first.AskAsync();
+        runs.Now(A, B);
+        await RefusedAsync(new Hub(db, runs, B).StatusAsync("Running"));
+        await AssertStateAsync(db, "Running", true, false);
+        await first.StatusAsync("Succeeded");
+        // Finished in the cluster, but still in the list for a moment.
+        runs.Finished.Add(A);
+        await new Hub(db, runs, B).StatusAsync("Running");
+        await AssertStateAsync(db, "Running", false, false);
+        // Made by the controller and not in the list yet.
+        runs.Now(); runs.Unlisted.Add(C);
+        await RefusedAsync(new Hub(db, runs, C).StatusAsync("Running"));
+    }
+
+    [PostgreSqlFact]
+    public async Task AReportWithoutARun_CountsUnlessTheRecordedRunIsLive()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns();
+        var older = new Hub(db, runs, null);
+        await older.StatusAsync("Running");
+        await older.StatusAsync("Succeeded");
+        await AssertStateAsync(db, "Succeeded", false, true);
+
+        runs.Now(B);
+        var newer = new Hub(db, runs, B);
+        await newer.StatusAsync("Running");
+        await newer.AskAsync();
+        await older.StatusAsync("Failed");
+        await AssertStateAsync(db, "Running", true, false);
+        await newer.StatusAsync("Succeeded");
+
+        // The routine went back to the older image.
+        runs.Now(C);
+        await older.StatusAsync("Running");
+        await older.AskAsync();
+        await AssertStateAsync(db, "Running", true, false);
+        await older.StatusAsync("Failed");
+        await AssertStateAsync(db, "Failed", false, true);
+        // The recorded run did not change by that, and the next one that names itself takes over.
+        await newer.StatusAsync("Succeeded");
+        await AssertStateAsync(db, "Failed", false, true);
+        runs.Now(A);
+        var killed = new Hub(db, runs, A);
+        await killed.StatusAsync("Running");
+        // It was killed without a report. The older image counts again, once the cluster says so.
+        runs.Silent = true;
+        await RefusedAsync(older.StatusAsync("Failed"));
+        runs.Silent = false;
+        runs.Now(C);
+        await older.StatusAsync("Succeeded");
+        await AssertStateAsync(db, "Succeeded", false, true);
+    }
+
+    /// <summary>Its pod is gone while the hub still works on the report, and the next run may have its address.</summary>
+    [PostgreSqlFact]
+    public async Task AHeldReportWithoutARun_IsNotTakenForTheNextRun()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(B);
+        var old = new Hub(db, runs, null) { HoldFinalStatus = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var held = old.StatusAsync("Failed");
+        await old.Holding.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var next = new Hub(db, runs, B);
+        await next.StatusAsync("Running");
+        await next.AskAsync();
+        old.HoldFinalStatus.SetResult();
+        await held;
+        await AssertStateAsync(db, "Running", true, false);
+        await next.StatusAsync("Succeeded");
+        await AssertStateAsync(db, "Succeeded", false, true);
+    }
+
+    [PostgreSqlFact]
+    public async Task ARunStartedByHand_CountsWhileNoneIsListed_AndIsNeverRecorded()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(B);
+        await new Hub(db, runs, B).StatusAsync("Succeeded");
+        runs.Now(); runs.ByHand.Add(A);
+        var hand = new Hub(db, runs, A);
+        await hand.StatusAsync("Running");
+        await hand.AskAsync();
+        await AssertStateAsync(db, "Running", true, false);
+        await hand.StatusAsync("Failed");
+        await hand.StatusAsync("Failed");
+        await AssertStateAsync(db, "Failed", false, true);
+        Assert.Equal(["question", "failed"], hand.Webhook.Events);
+
+        // A scheduled one has priority, whichever began first and before it has reported anything.
+        await hand.StatusAsync("Running");
+        runs.Now(C);
+        await hand.StatusAsync("Failed");
+        await AssertStateAsync(db, "Running", false, false);
+        var scheduled = new Hub(db, runs, C);
+        await scheduled.StatusAsync("Running");
+        await scheduled.AskAsync();
+        await hand.StatusAsync("Failed");
+        await AssertStateAsync(db, "Running", true, false);
+        await scheduled.StatusAsync("Succeeded");
+        await AssertStateAsync(db, "Succeeded", false, true);
+    }
+
+    [PostgreSqlFact]
+    public async Task AReportByHand_LookedUpBeforeAScheduledRunWasRecorded_LeavesThatRunAlone()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns();
+        runs.ByHand.Add(A);
+        runs.AfterLook = async () =>
+        {
+            runs.AfterLook = null;
+            runs.Now(B);
+            await new Hub(db, runs, B).StatusAsync("Running");
+        };
+        await new Hub(db, runs, A).StatusAsync("Failed");
+        await AssertStateAsync(db, "Running", false, false);
+    }
+
+    /// <summary>Documented and as before: of several started by hand at once the last report counts.</summary>
+    [PostgreSqlFact]
+    public async Task OfSeveralStartedByHand_TheLastReportCounts()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns();
+        runs.ByHand.Add(A); runs.ByHand.Add(B);
+        await new Hub(db, runs, A).StatusAsync("Running");
+        await new Hub(db, runs, B).StatusAsync("Succeeded");
+        await new Hub(db, runs, A).StatusAsync("Failed");
+        await AssertStateAsync(db, "Failed", false, true);
+    }
+
+    [PostgreSqlFact]
+    public async Task ASilentCluster_DelaysOnlyARunTheHubDoesNotKnow()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A) { Silent = true };
+        var hub = new Hub(db, runs, A);
+        Assert.Equal(503, Assert.IsType<StatusCodeResult>(await hub.StatusAsync("Running")).StatusCode);
+        await AssertStateAsync(db, "Pending", false, false);
+
+        runs.Silent = false;
+        Assert.IsType<NoContentResult>(await hub.StatusAsync("Running"));
+        runs.Silent = true;
+        Assert.IsType<NoContentResult>(await hub.StatusAsync("Succeeded"));
+        await AssertStateAsync(db, "Succeeded", false, true);
+    }
+
+    [PostgreSqlFact]
+    public async Task AnEffectThatFails_TakesTheStatusBackWithIt()
+    {
+        await using var db = await SceneAsync();
+        var hub = new Hub(db, new FakeRuns(A), A);
+        await hub.StatusAsync("Running");
+        await using (var conn = new Npgsql.NpgsqlConnection(db.Configuration.GetConnectionString("Postgres")))
+        {
+            await conn.OpenAsync();
+            await using var drop = new Npgsql.NpgsqlCommand("ALTER TABLE chat_completions RENAME TO away", conn);
+            await drop.ExecuteNonQueryAsync();
+        }
+        await Assert.ThrowsAsync<Npgsql.PostgresException>(() => hub.StatusAsync("Succeeded"));
+        Assert.Equal("Running", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+        Assert.Empty(hub.Chat.Events);
+    }
+
+    private static async Task<PostgresSharingDatabase> SceneAsync()
+    {
+        var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("alice", "s1");
+        var record = (await db.Sessions.GetByIdAsync("s1"))!;
+        (record.Mode, record.Status) = (SessionMode.Scheduled, "Pending");
+        await db.Sessions.UpsertAsync(record);
+        await new ChatCompletions(db.Configuration).InitializeAsync();
+        await new PostgresSessionInterruptionStore(db.Configuration).InitializeAsync();
+        return db;
+    }
+
+    private static async Task AssertStateAsync(PostgresSharingDatabase db, string status, bool asks, bool completed)
+    {
+        var after = (await db.Sessions.GetByIdAsync("s1"))!;
+        Assert.Equal((status, asks, completed),
+            (after.Status, after.QuestionPending, await new ChatCompletions(db.Configuration).TrackedAsync("s1", default)));
+    }
+
+    private static async Task RefusedAsync(Task<IActionResult> report) =>
+        Assert.Equal(503, Assert.IsType<StatusCodeResult>(await report).StatusCode);
+
+    /// <summary>The Jobs of the session's CronJob. What follows from them is decided by the real rules.</summary>
+    private sealed class FakeRuns(params string[] listed) : IScheduledRuns
+    {
+        private List<string> _listed = [.. listed];
+        public bool Silent;
+        public Func<Task>? AfterLook;
+        /// <summary>Jobs the CronJob does not list, and those that are finished.</summary>
+        public readonly HashSet<string> ByHand = [], Unlisted = [], Finished = [];
+
+        public void Now(params string[] runs) => _listed = [.. runs];
+
+        public Task<RunPlace> PlaceAsync(string sessionId, string runUid, CancellationToken ct = default) =>
+            LookAsync((cron, jobs) => KubernetesScheduledRuns.Place(cron, jobs, runUid));
+
+        private async Task<T> LookAsync<T>(Func<V1CronJob, List<V1Job>, T> decide)
+        {
+            if (Silent) throw new HttpRequestException("no answer");
+            var found = decide(new V1CronJob
+            {
+                Metadata = new() { Uid = "cron" },
+                Status = new() { Active = _listed.Select(uid => new V1ObjectReference { Uid = uid }).ToList() }
+            }, _listed.Concat(ByHand).Concat(Unlisted).Select(Job).ToList());
+            if (AfterLook is { } after) await after();
+            return found;
+        }
+
+        private V1Job Job(string uid) => new()
+        {
+            Metadata = new()
+            {
+                Uid = uid, OwnerReferences = [new() { Kind = "CronJob", Uid = "cron" }],
+                Annotations = ByHand.Contains(uid) ? new Dictionary<string, string> { ["cronjob.kubernetes.io/instantiate"] = "manual" } : null
+            },
+            Status = new() { Conditions = Finished.Contains(uid) ? [new() { Type = "Complete", Status = "True" }] : null }
+        };
+    }
+
+    private sealed class Hub : Microsoft.Extensions.Logging.ILogger<RunReports>
+    {
+        public readonly List<string> Log = [];
+        IDisposable? Microsoft.Extensions.Logging.ILogger.BeginScope<TState>(TState state) => null;
+        bool Microsoft.Extensions.Logging.ILogger.IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
+        void Microsoft.Extensions.Logging.ILogger.Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId id, TState state,
+            Exception? error, Func<TState, Exception?, string> text) => Log.Add(text(state, error));
+
+        public TaskCompletionSource? HoldFinalStatus;
+        public readonly TaskCompletionSource Holding = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Chat Chat { get; } = new();
+        public Plain Webhook { get; } = new();
+        public InternalController Controller { get; }
+
+        public Hub(PostgresSharingDatabase db, IScheduledRuns runs, string? run)
+        {
+            var store = DispatchProxy.Create<ISessionStore, StoreProxy>();
+            ((StoreProxy)store).Hub = this;
+            ((StoreProxy)store).Inner = new PostgresSessionStore(db.Configuration);
+            var http = new DefaultHttpContext();
+            http.Request.Headers["X-Agent-Token"] = store.GetByIdAsync("s1").GetAwaiter().GetResult()!.CallbackToken;
+            if (run is not null) http.Request.Headers["X-Agent-Run"] = run;
+            Controller = new InternalController(store, [Chat, Webhook], DispatchProxy.Create<ISessionService, ServiceProxy>(),
+                null!, [], [], null!, null!, interruptions: new PostgresSessionInterruptionStore(db.Configuration),
+                completions: new ChatCompletions(db.Configuration), runs: new RunReports(db.Configuration, runs, this))
+            { ControllerContext = new ControllerContext { HttpContext = http } };
+        }
+
+        public Task AskAsync() => Controller.Notify("s1", new InternalController.NotifyBody("Which file?", "question"), default);
+        public Task<IActionResult> StatusAsync(string status) => Controller.Status("s1", new InternalController.StatusBody(status), default);
+    }
+
+    private sealed class Plain : AgentHub.Api.Notifications.INotifier
+    {
+        public readonly List<string> Events = [];
+        public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) { Events.Add(eventType); return Task.CompletedTask; }
+    }
+
+    private sealed class Chat : ICompletionObserver
+    {
+        public bool Enabled => true;
+        public string Platform => "slack";
+        public Task CompleteAsync(SessionRecord session, string message, CancellationToken ct) => Task.CompletedTask;
+        public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) { Events.Add(eventType); return Task.CompletedTask; }
+        public readonly List<string> Events = [];
+    }
+
+    // Holds the final report after its token was accepted and before its first write.
+    public class StoreProxy : DispatchProxy
+    {
+        internal object Hub = null!; internal ISessionStore Inner = null!;
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            var hub = (Hub)Hub;
+            if (method!.Name == nameof(ISessionStore.GetTranscriptAsync) && hub.HoldFinalStatus is { } hold)
+                return HeldAsync(hub, hold, method, args!);
+            return method.Invoke(Inner, args);
+        }
+        private async Task<string?> HeldAsync(Hub hub, TaskCompletionSource hold, MethodInfo method, object?[] args)
+        {
+            hub.Holding.TrySetResult();
+            await hold.Task;
+            return await (Task<string?>)method.Invoke(Inner, args)!;
+        }
+    }
+
+    public class ServiceProxy : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name == nameof(ISessionService.MaskSessionSecretsAsync)
+            ? Task.FromResult((string)args![1]!) : throw new NotSupportedException(method.Name);
+    }
+}

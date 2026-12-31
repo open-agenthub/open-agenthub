@@ -258,6 +258,8 @@ public static class AgentPodSpecFactory
             new() { Name = "AGENTHUB_TRANSCRIPT_PUT_URL", Value = context.TranscriptPutUrl }
         };
 
+        if (request.Mode == SessionMode.Scheduled) env.AddRange(ScheduledTemplateUpdate.Variables());
+
         // Older hubs cannot coordinate the mod with concurrent inbox and priority takes.
         // Old runtimes ignore this capability and continue to own their local queue.
         if (record.Agent == AgentKind.Claude && request.Mode == SessionMode.Interactive && record.UiMode != SessionUiMode.Chat)
