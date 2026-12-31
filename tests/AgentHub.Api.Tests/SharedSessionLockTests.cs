@@ -99,6 +99,22 @@ public sealed class SharedSessionLockTests : IAsyncLifetime
     }
 
     [PostgreSqlFact]
+    public async Task Reacquisition_is_optional_per_lock_on_the_same_connection()
+    {
+        var one = Backend();
+        await using var a = await one.TryAcquireAsync(Id(1));
+        await using var b = await one.TryAcquireWithoutReacquireAsync(Id(2));
+        Assert.NotNull(a);
+        Assert.NotNull(b);
+        Assert.Equal(1, await KillAsync());
+        await one.EnsureKeptAsync(Id(1));
+        await Assert.ThrowsAsync<SessionLockLostException>(() => one.EnsureKeptAsync(Id(2)));
+        Assert.Equal(1, await LocksAsync());
+        await using var next = await Other().TryAcquireAsync(Id(2));
+        Assert.NotNull(next);
+    }
+
+    [PostgreSqlFact]
     public async Task After_the_connection_was_killed_the_locks_are_taken_back_without_a_request()
     {
         var one = Backend();

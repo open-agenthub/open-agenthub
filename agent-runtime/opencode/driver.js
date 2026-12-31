@@ -165,6 +165,7 @@ module.exports = {
   // ~/.local/share/opencode is linked to ~/.opencode by the entrypoint, so the session database,
   // undo snapshots and auth.json all live here. auth.json is excluded via authFilename; the MCP
   // OAuth store and logs are not state worth carrying either.
+  modelEvidence: 'projection',
   name: 'OpenCode', stateDir: '.opencode', authFilename: 'auth.json',
   stateExcludes: ['.opencode/mcp-auth.json', '.opencode/log', '.opencode/bin'],
   attachmentCapabilities: Object.freeze({
@@ -175,11 +176,11 @@ module.exports = {
   transcriptIdentity(file) {
     return path.basename(path.dirname(file)) + ':' + path.basename(file);
   },
-  findTranscript({ env, home, fs: fileSystem }) {
+  findTranscript({ env, home, fs: fileSystem, onModel }) {
     const id = rememberedSession(env);
     if (!id) return null;
     let unavailable = false;
-    const native = require('./store-transcript').exportTranscript({ home, sessionID: id, fsImpl: fileSystem, env,
+    const native = require('./store-transcript').exportTranscript({ home, sessionID: id, onModel, fsImpl: fileSystem, env,
       onUnavailable() {
         unavailable = true;
         if (!nativeHistoryUnavailable) console.log('[agent] Native OpenCode history unavailable; using snapshot history (store missing, busy or schema changed).');

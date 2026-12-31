@@ -216,11 +216,22 @@ function createCommonServer(options = {}) {
   const hasRepo = env.AGENTHUB_HAS_REPO === '1';
   const callback = env.AGENTHUB_CALLBACK_URL || '';
   const token = env.AGENTHUB_CALLBACK_TOKEN || '';
+  // Every run of a scheduled session has the same token. This tells the hub which run reports.
+  const hubHeaders = { 'X-Agent-Token': token, ...(env.AGENTHUB_RUN_UID ? { 'X-Agent-Run': env.AGENTHUB_RUN_UID } : {}) };
   // Replaced by refreshArtifactUrls before they expire; the environment only holds the first set.
   let statePut = env.AGENTHUB_STATE_PUT_URL || '';
   let scrollPut = env.AGENTHUB_SCROLLBACK_PUT_URL || '';
   let transcriptPut = env.AGENTHUB_TRANSCRIPT_PUT_URL || '';
   const home = env.HOME || '/home/agent';
+  const models = callback && token && driver.modelEvidence
+    ? require('./reported-model').createModelReporter({
+      agent: driver.name, files: fs.promises, home, env, mask: value => secretMask.mask(value),
+      send: model => fetchImpl(callback + '/reported-model', {
+        method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json',
+          ...(env.AGENTHUB_MODEL_LAUNCH ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
+        body: JSON.stringify({ model }), redirect: 'error', signal: AbortSignal.timeout(5000)
+      }).then(response => response.ok || [401, 404].includes(response.status))
+    }) : null;
   const workdir = env.AGENTHUB_WORKDIR || (hasRepo ? '/workspace/repo' : '/workspace');
   const cwd = fs.existsSync(workdir) ? workdir : '/workspace';
   // The account's models, asked from the CLI with the agent's own environment (#461,
@@ -624,7 +635,7 @@ function createCommonServer(options = {}) {
   let hubQuestionCalls = Promise.resolve();
   function hubCall(pathName, body) {
     hubQuestionCalls = hubQuestionCalls.then(() => fetchImpl(callback + pathName, { method: 'POST',
-      headers: { 'X-Agent-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { ...hubHeaders, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(5000) })).catch(() => {});
     return hubQuestionCalls;
   }
@@ -750,7 +761,13 @@ function createCommonServer(options = {}) {
   }
   // What the hub is told for the self-deletion (work-report.js). An unattended run is one turn until
   // it exits. Without turn hooks, any output since the last report counts, not only that of the last moment.
+  let modelOutput;
   function workSample() {
+    // Some drivers have no transcript projection. Follow output already seen by the work reporter.
+    if (driver.modelEvidence === 'activity' && activityLastOutput !== modelOutput) {
+      modelOutput = activityLastOutput;
+      void models?.check();
+    }
     const state = mode !== 'interactive' ? (exited ? 'idle' : 'working') : activityState(WORK_REPORT_MS);
     // A CLI's spinner is output as well and would hide a turn that hangs. So output is progress
     // only where nothing better is known.
@@ -906,7 +923,7 @@ function createCommonServer(options = {}) {
     if (typeof driver.findTranscript !== 'function') return transcriptFile;
     let found = null;
     try {
-      found = driver.findTranscript({ env, home, cwd, fs, launchedAt: firstLaunchedAt || now(), pid: term && term.pid });
+      found = driver.findTranscript({ env, home, cwd, fs, onModel: models?.record, launchedAt: firstLaunchedAt || now(), pid: term && term.pid });
     } catch {}
     // The path is interpolated into a shell command below; anything a driver could not have
     // derived from a home directory, a slug and a uuid is not a transcript.
@@ -1374,6 +1391,7 @@ function createCommonServer(options = {}) {
   // the files it reads hold the whole conversation, and none of it may reach the hub this way.
   let lastUsageReport = '';
   function postUsage(done, required = false) {
+    void models?.check(transcriptFile);
     if (!callback || !token || typeof driver.readUsage !== 'function') return done();
     let totals = null;
     try { totals = driver.readUsage({ env, home, fs }); } catch (error) {
@@ -1392,15 +1410,38 @@ function createCommonServer(options = {}) {
       .catch(() => { if (required) failure = new Error('native_usage_not_acknowledged'); }).finally(() => done(failure));
   }
 
-  function postStatus(status, done, reason) {
+  // The hub answers 503 when it cannot tell which run is the current one, and a restart of the hub loses a
+  // report altogether. A run therefore repeats its report, but never past one deadline for all attempts, slow
+  // answers included: the pod waits for the last one before it exits. A repeated report has no second effect.
+  // Once it reports its end, no "Running" may follow: neither a repeated one nor one the hub still works on.
+  let ending = false;
+  let runningReport = Promise.resolve();
+  function postStatus(status, done, reason, deadline = now() + 60_000) {
     if (!callback) return done && done();
-    fetchImpl(callback + '/status', {
+    const run = Boolean(env.AGENTHUB_RUN_UID);
+    if (run && status === 'Running') {
+      if (ending) return;
+      runningReport = sendStatus(status, done, reason, deadline);
+    } else if (run && !ending) {
+      ending = true;
+      runningReport.then(() => sendStatus(status, done, reason, deadline));
+    } else sendStatus(status, done, reason, deadline);
+  }
+
+  function sendStatus(status, done, reason, deadline) {
+    const run = Boolean(env.AGENTHUB_RUN_UID);
+    return fetchImpl(callback + '/status', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Agent-Token': token },
+      headers: { 'Content-Type': 'application/json', ...hubHeaders },
       // The stored transcript can still belong to yesterday's scheduled run.
       body: JSON.stringify({ status, reason, ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
-        ? { hasTranscript: false } : {}) })
-    }).catch(() => {}).finally(() => done && done());
+        ? { hasTranscript: false } : {}) }),
+      ...(run ? { signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - now()))) } : {})
+    }).catch(() => null).then(response => {
+      const lost = !response || [502, 503, 504].includes(response.status);
+      if (run && lost && now() + 5000 < deadline) setTimeoutImpl(() => postStatus(status, done, reason, deadline), 5000);
+      else done?.();
+    });
   }
 
   function agenthubEvent(subtype, fields) {
@@ -1671,6 +1712,7 @@ function createCommonServer(options = {}) {
     limitDetector.reset();
     forwardedLimits.clear();
     launchedAt = now();
+    models?.reset(launchedAt);
     if (!firstLaunchedAt) firstLaunchedAt = launchedAt;
     chatMode = command.pipe === true;
     // A piped CLI reads its stream from the start; there is no screen to wait for.
@@ -2477,7 +2519,11 @@ function createCommonServer(options = {}) {
       env, home, fs
     };
     outputTaps.add(tap);
-    try { return await switchModel(driver.modelSwitch, model, tools, { now, wait }); }
+    try {
+      const confirmed = await switchModel(driver.modelSwitch, model, tools, { now, wait });
+      models?.reset(now(), model);
+      return confirmed;
+    }
     finally { outputTaps.delete(tap); }
   }
 
@@ -3225,7 +3271,7 @@ function createCommonServer(options = {}) {
   // the ETag an unchanged library costs one small request per interval.
   // Discover even without a viewer: a coordinator can clear between persistence ticks.
   if (typeof driver.findTranscript === 'function') {
-    setIntervalImpl(() => { if (!exited) locateTranscript(); }, 1000);
+    setIntervalImpl(() => { if (!exited) { const file = locateTranscript(); void models?.check(file); } }, 1000);
   }
 
   const skillsSyncMs = skillsSyncIntervalMs(env);

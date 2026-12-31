@@ -56,6 +56,8 @@ public class ProjectSharePostgresTests
         Assert.Empty(await rig.Sessions.ListSharedWithAsync("carol"));
         var listed = Assert.Single(await rig.Sessions.ListSharedWithAsync("bob"));
         Assert.Equal("shared", listed.Id);
+        await rig.Database.ExecuteAsync("UPDATE sessions SET reported_model='demo' WHERE id='shared'");
+        Assert.Equal("demo", Assert.Single(await rig.Sessions.ListSharedWithAsync("bob")).ReportedModel);
         Assert.Equal(project, listed.ProjectId);
         Assert.Equal("Release", listed.ProjectName);
         await rig.Sessions.UnshareUserAsync("alice", "shared", "bob");

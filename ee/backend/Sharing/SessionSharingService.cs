@@ -115,6 +115,7 @@ public sealed class SessionSharingService(
                     ProjectId = access.ProjectId,
                     ProjectName = access.ProjectName,
                     AuthMode = access.Session.AuthMode,
+                    ReportedModel = access.Session.ReportedModel,
                     ParentSessionId = access.Session.ParentSessionId
                 });
         }

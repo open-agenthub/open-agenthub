@@ -261,6 +261,10 @@ builder.Services.AddSingleton<AgentHub.Api.Services.AccountDeletionService>();
 
 // Community chat integrations (Telegram/Signal): session-to-conversation bindings.
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatCompletions>();
+builder.Services.AddSingleton<AgentHub.Api.Services.IScheduledRuns>(_ => new AgentHub.Api.Services.KubernetesScheduledRuns(
+    new k8s.Kubernetes(k8s.KubernetesClientConfiguration.IsInCluster() ? k8s.KubernetesClientConfiguration.InClusterConfig() : k8s.KubernetesClientConfiguration.BuildConfigFromConfigFile()),
+    builder.Configuration["AgentHub:Namespace"] ?? "agenthub-sessions"));
+builder.Services.AddSingleton<AgentHub.Api.Persistence.RunReports>();
 // Both the request path and redirect targets can contain bot credentials.
 builder.Services.AddHttpClient(AgentHub.Api.Chat.ChatFiles.ClientName).RemoveAllLoggers()
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });

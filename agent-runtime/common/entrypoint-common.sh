@@ -14,6 +14,14 @@ if [ -d /opt/agenthub/session-agent ]; then
   export PATH="/opt/agenthub/bin:$PATH"
 fi
 export RUNTIME
+# An optional variable may have been removed between pod creation and startup.
+# Check presence here, before a CLI filters the sessions server's environment.
+if [ -n "${AGENTHUB_SECRET_ENV:-}" ]; then
+  AGENTHUB_SECRET_ENV="$(node -e '
+    process.stdout.write(process.env.AGENTHUB_SECRET_ENV.split(",")
+      .filter(name => Object.hasOwn(process.env, name)).join(","))
+  ')"
+fi
 # Custom images may supply a different Git. Leave their command resolution intact.
 # Scheduled runs reuse a fixed pod template, so read policy at each start.
 export AGENTHUB_COMMIT_TRAILER=0

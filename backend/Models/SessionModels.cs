@@ -818,6 +818,8 @@ public sealed record SessionInterruptionInfo(string State, int Attempts, DateTim
 
 public record SessionInfo
 {
+    /// <summary>Display only. Never used as the model to launch.</summary>
+    public string? ReportedModel { get; init; }
     public SessionInterruptionInfo? Interruption { get; init; }
     public long ExecutionGeneration { get; init; }
     public bool ProviderSwitchPending { get; init; }

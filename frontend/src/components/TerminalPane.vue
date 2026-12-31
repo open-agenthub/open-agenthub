@@ -6,6 +6,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { api, getSharedTranscript, sharedTerminalUrl, shellUrl, terminalUrl } from '../api.js'
 import { limitHandshake } from '../lib/handshake.js'
 import { reconnectDelay, watchResume } from '../lib/reconnect.js'
+import { filePrompt, pastedFile } from '../lib/file-prompt.js'
 import { SUBMIT_ENTER_DELAY_MS } from '../lib/terminal-input.js'
 import { FILE_PASTE_NOTICE, attachTerminalClipboard } from '../lib/terminal-clipboard.js'
 import { terminalAttachmentPaths, terminalSafeFile, uploadAttachmentFiles } from '../lib/attachments.js'
@@ -37,6 +38,9 @@ let fitFrame = 0
 let lastSentCols = 0
 let lastSentRows = 0
 let cancelSubmission
+// Set while a message with files is on its way: `typed` ends it when the person types meanwhile,
+// `redrawn` looks at the prompt as soon as the CLI has drawn.
+let fileSubmission
 let reconnectAttempt = 0
 // Set once this pane has shown output for the session; see onopen.
 let hasConnected = false
@@ -53,6 +57,9 @@ function send(value) {
 // only when it is the whole paste. The gap lets the CLI turn one into "[Image #n]" before the next
 // paste arrives.
 const PATH_PASTE_GAP_MS = 150
+// Cursor has no verified prompt layout. Keep its best-effort path and allow
+// more time for image decoding without treating a timer as a receipt.
+const UNVERIFIED_FILE_GAP_MS = 1200
 // Bracketed paste preserves multiline prompts as one edit instead of executing each line.
 // Strip terminal controls from pasted text so it cannot close its own paste envelope.
 function bracketed(text) {
@@ -62,7 +69,8 @@ function bracketed(text) {
 // Writes the pastes one after another on this pane's connection, then Enter when `submit` is
 // set. A connection that changes in between ends the sequence: what was already written stays in
 // the CLI's input box, and the error says to look there.
-function writePastes(pieces, submit) {
+function writePastes(pieces, submit, files = 0) {
+  const verify = files > 0 && ['Claude', 'Codex', 'OpenCode', 'OpenClaw'].includes(props.session.agent)
   const socket = ws
   const generation = connectionGeneration
   // retryable: nothing was written, so the composer may send the same text again later.
@@ -73,22 +81,66 @@ function writePastes(pieces, submit) {
     const finish = error => {
       clearTimeout(timer)
       cancelSubmission = undefined
+      fileSubmission = undefined
       if (error) reject(error)
       else resolve()
     }
     cancelSubmission = () => finish(new Error('Connection changed. Check the agent terminal before retrying your draft.'))
+    const unavailable = () => generation !== connectionGeneration || socket !== ws ||
+      !canSend.value || socket.readyState !== WebSocket.OPEN
+    const notSent = occupied => finish(Object.assign(new Error(occupied
+      ? "Not sent. The agent's input box in the terminal already has text or a file. Send or clear it there first."
+      : "Not sent. The agent's input is not ready. Your draft and files are still here."), { retryable: true, inputBlocked: true }))
+    const uncertain = () => finish(new Error('The file may still be in the input box. Check the agent terminal before retrying. Your draft and files are still here.'))
+    // Their Enter and ours would otherwise both go out.
+    if (files) fileSubmission = { typed: uncertain }
+    // An image can take seconds to decode. A timeout only returns control to the
+    // person: Enter may already have reached the CLI and must never be retried.
+    const waitFor = (ready, next, submitted = false) => {
+      const deadline = Date.now() + 15000
+      const check = () => {
+        clearTimeout(timer)
+        if (unavailable()) return cancelSubmission?.()
+        // A fast turn can open a menu before the first check. A cleared
+        // prompt can finish the send, but a menu must never receive a key.
+        if (!submitted && readMenu()) return uncertain()
+        if (ready(filePrompt(term, props.session.agent))) {
+          fileSubmission.redrawn = undefined
+          return next()
+        }
+        if (Date.now() >= deadline) return uncertain()
+        timer = setTimeout(check, 50)
+      }
+      timer = setTimeout(check, PATH_PASTE_GAP_MS)
+      // After Enter the prompt may be empty for a moment only, before somebody types again.
+      if (submitted) fileSubmission.redrawn = check
+    }
     const step = index => {
-      if (index > 0 && (generation !== connectionGeneration || socket !== ws || !canSend.value || socket.readyState !== WebSocket.OPEN))
-        return cancelSubmission?.()
+      if (unavailable()) return cancelSubmission?.()
       try {
+        // Read now: the menu the Workspace knows is up to 150 ms old, and Enter would choose in it.
+        if (files && readMenu()) return index ? uncertain() : notSent(false)
         if (index === pieces.length) {
+          if (verify && !filePrompt(term, props.session.agent)) return uncertain()
           if (submit) socket.send(JSON.stringify({ type: 'input', data: '\r' }))
+          // What is typed from here on is the person's next message.
+          if (files) fileSubmission.typed = undefined
+          if (verify) return waitFor(prompt => prompt === '', finish, true)
           return finish()
         }
+        const checkFile = verify && index < files
+        const before = checkFile && filePrompt(term, props.session.agent)
+        if (checkFile && index === 0 && before !== '') return notSent(!!before)
+        if (checkFile && before == null) return uncertain()
+        // Two ordinary paths would otherwise run together. Keep each image in its own paste.
+        if (checkFile && before && !/\[Image#?\d+\]$/.test(before))
+          socket.send(JSON.stringify({ type: 'input', data: ' ' }))
         socket.send(JSON.stringify({ type: 'input', data: bracketed(pieces[index]) }))
+        if (checkFile) return waitFor(prompt => pastedFile(before, prompt, pieces[index]), () => step(index + 1))
         const last = index === pieces.length - 1
         if (last && !submit) return finish()
-        timer = setTimeout(() => step(index + 1), last ? SUBMIT_ENTER_DELAY_MS : PATH_PASTE_GAP_MS)
+        const delay = index < files ? UNVERIFIED_FILE_GAP_MS : last ? SUBMIT_ENTER_DELAY_MS : PATH_PASTE_GAP_MS
+        timer = setTimeout(() => step(index + 1), delay)
       } catch (error) { finish(error) }
     }
     step(0)
@@ -103,7 +155,9 @@ function submitMessage(text, { paths = [] } = {}) {
   const value = String(text)
   if (!value.trim() && !paths.length) return Promise.reject(new Error('Enter a message.'))
   const pieces = [...paths, ...(value.trim() ? [paths.length ? ' ' + value : value] : [])]
-  return writePastes(pieces, true)
+  // OpenCode takes a prompt that is one path for a command: "No matching items", and Enter does nothing.
+  if (!value.trim() && props.session.agent === 'OpenCode') pieces.push(' ')
+  return writePastes(pieces, true, paths.length)
 }
 
 // An image pasted into the agent terminal: uploaded, materialized by the session agent, and its
@@ -199,8 +253,8 @@ function scheduleMenuCheck() {
     checkMenu()
   }, MENU_SETTLE_MS)
 }
-function checkMenu() {
-  if (disposed || !term) return
+function readMenu() {
+  if (!isLive.value || !ws) return null
   const buffer = term.buffer.active
   const lines = [], wrapped = []
   // baseY is the top of the live screen; viewportY would follow a person scrolling back.
@@ -209,7 +263,11 @@ function checkMenu() {
     lines.push(line?.translateToString(true) ?? '')
     wrapped.push(Boolean(line?.isWrapped))
   }
-  const menu = isLive.value && ws ? withDialog(detectMenu(lines), lines, { cols: term.cols, wrapped }) : null
+  return withDialog(detectMenu(lines), lines, { cols: term.cols, wrapped })
+}
+function checkMenu() {
+  if (disposed || !term) return
+  const menu = readMenu()
   reportMenu(menu)
   reportSuggestion(isLive.value && ws && !menu ? readPromptSuggestion(props.session.agent, term) : '')
 }
@@ -225,6 +283,7 @@ const KEY_GAP_MS = 40
 function sendKeys(keys) {
   const socket = ws
   if (!canSend.value || socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Agent is disconnected'))
+  fileSubmission?.typed?.()
   return keys.reduce((previous, key, index) => previous.then(() => new Promise((resolve, reject) => {
     const write = () => {
       if (socket !== ws || socket.readyState !== WebSocket.OPEN) return reject(new Error('Agent is disconnected'))
@@ -253,10 +312,15 @@ function closeSocket() {
   }
 }
 
+// xterm also reports focus, the mouse and answers to the CLI's queries here. Nobody typed those.
+const TERMINAL_REPLY = /^\x1b(?:\[(?:[IO]|M|<[\d;]+[Mm]|[?>]?[\d;]*(?:[cnR]|\$y))|[\]P][\s\S])/
 function enableInput() {
   if (!inputRegistered && canSend.value && term) {
     inputRegistered = true
-    term.onData(data => send({ type: 'input', data }))
+    term.onData(data => {
+      if (!TERMINAL_REPLY.test(data)) fileSubmission?.typed?.()
+      send({ type: 'input', data })
+    })
   }
 }
 
@@ -320,7 +384,10 @@ async function connect() {
       emit('activity', activity)
       return
     }
-    if (term) term.write(typeof event.data === 'string' ? event.data : new Uint8Array(event.data), scheduleMenuCheck)
+    if (term) term.write(typeof event.data === 'string' ? event.data : new Uint8Array(event.data), () => {
+      scheduleMenuCheck()
+      fileSubmission?.redrawn?.()
+    })
   }
   socket.onclose = () => {
     if (disposed || ws !== socket) return

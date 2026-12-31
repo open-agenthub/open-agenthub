@@ -97,7 +97,9 @@ async function flush() {
       await handOver(next.text, files, current)
     } catch (e) {
       if (!endSend(id, sent)) return
-      if (e?.retryable && (generation !== current || accepting.value)) return
+      // An occupied or unreadable prompt needs the person's attention.
+      // Retrying is safe, but waiting silently for a reconnect would hide the reason.
+      if (e?.retryable && !e.inputBlocked && (generation !== current || accepting.value)) return
       dequeue(id, next)
       restoreToDraft(id, [next])
       failSend(id, e?.message || 'Message could not be sent. It is back in your draft.')

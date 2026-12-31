@@ -55,7 +55,7 @@ SCHEMA_NAMES = frozenset((
     'PostgresSessionInterruptionStore',
     'PostgresSessionMessageStore',
     'PostgresSessionOrderStore',
-    'PostgresSessionStartMarker', 'PostgresSessionStore', 'TerminalApproval',
+    'PostgresSessionStartMarker', 'PostgresSessionStore', 'ReportedModel', 'TerminalApproval',
     'PostgresSessionTransferTicketStore',
     'PostgresSessionWorkspaceStore',
     'PostgresUsageStore',

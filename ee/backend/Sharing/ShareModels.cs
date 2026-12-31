@@ -385,6 +385,8 @@ public sealed record CreatedShareLinkResponse(SessionShareLink Link, string Url)
 public sealed record SharedSessionInfo
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReportedModel { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentAuthMode? AuthMode { get; init; }
     public AgentKind Agent { get; init; }
     public long ExecutionGeneration { get; init; }
