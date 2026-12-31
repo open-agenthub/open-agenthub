@@ -57,12 +57,16 @@ chmod 600 "$CURSOR_CONFIG_DIR/hooks.json"
 
 # Always omit runtime-owned server names from user MCP so they cannot be spoofed.
 if [ "${AGENTHUB_HAS_MCP:-0}" = "1" ] && [ -f /secrets/mcp/mcp.json ]; then
-  node "$RUNTIME/cursor/mcp-config.js" /secrets/mcp/mcp.json agenthub_sessions agenthub_files agenthub_network > "$CURSOR_CONFIG_DIR/mcp.json"
+  node "$RUNTIME/cursor/mcp-config.js" /secrets/mcp/mcp.json agenthub_browser agenthub_sessions agenthub_files agenthub_network > "$CURSOR_CONFIG_DIR/mcp.json"
   chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
 else
   # A restored configuration must also be replaced when every server is omitted.
   printf '%s\n' '{"mcpServers":{}}' > "$CURSOR_CONFIG_DIR/mcp.json"
   chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
+fi
+# A custom image may omit the browser even when the hub enables it.
+if [ ! -f "$RUNTIME/browser/configure-claude.mjs" ] || [ ! -f "$RUNTIME/browser/server.mjs" ]; then
+  export AGENTHUB_BROWSER_ENABLED=0
 fi
 node "$RUNTIME/cursor/builtins.mjs" "$CURSOR_CONFIG_DIR/mcp.json"
 # State restore always precedes authentication, and archived credentials are never trusted.

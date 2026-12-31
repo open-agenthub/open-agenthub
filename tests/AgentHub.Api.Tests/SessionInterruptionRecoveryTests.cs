@@ -40,6 +40,11 @@ public class SessionInterruptionRecoveryTests
     {
         var pod = Pod("Failed", terminatedReason: "OOMKilled");
         Assert.Equal(PodCondition.AgentFailure, Classify(pod));
+        pod.Status.Phase = "Running";
+        var agent = pod.Status.ContainerStatuses.Single();
+        agent.LastState = agent.State;
+        agent.State = new() { Running = new() };
+        Assert.Equal(PodCondition.Healthy, Classify(pod));
     }
 
     [Theory]
@@ -54,24 +59,41 @@ public class SessionInterruptionRecoveryTests
     }
 
     [Theory]
-    [InlineData("2Gi", null)]
-    [InlineData("2Gi", "lots")]
-    [InlineData("2Gi", "2049Mi")]
-    [InlineData("900Mi", "1Gi")]
-    public void AnOutOfMemoryEnd_NamesTheLimit(string limit, string? ceiling)
-        => AssertOutOfMemory(limit, ceiling, $"Ran out of memory (limit {limit}). Increase the session's memory limit, then resume it.");
-
-    [Theory]
-    [InlineData("20Gi", "20Gi")]
-    [InlineData("20480Mi", "20Gi")]
-    [InlineData("20Gi", "20480Mi")]
-    [InlineData("20Gi", "16Gi")] // lowered since this pod started
-    public void AnOutOfMemoryEnd_AtTheHubsCeiling_DoesNotAskForMore(string limit, string ceiling)
-        => AssertOutOfMemory(limit, ceiling, $"Ran out of memory (limit {new ResourceQuantity(limit)}), the most this hub allows for a session. Ask your administrator to raise it, or give the agent smaller steps.");
+    [InlineData(3, 4, 40, "machine ran short")]
+    [InlineData(3, 4, 46, "not clear")]
+    [InlineData(3, 19, 10, "not clear")]
+    [InlineData(18, 19, 10, "probably reached")]
+    public void MemoryAdviceRequiresRecentEvidence(long anon, long peak, int seconds, string expected)
+    {
+        const long gib = 1L << 30;
+        var pod = Pod("Failed", terminatedReason: "OOMKilled");
+        pod.Spec = new V1PodSpec { Containers = [new V1Container { Name = "agent",
+            Resources = new V1ResourceRequirements { Limits = new Dictionary<string, ResourceQuantity> { ["memory"] = new("20Gi") } } }] };
+        var end = pod.Status.ContainerStatuses.Single().State.Terminated;
+        end.StartedAt = Now.AddMinutes(-1);
+        end.FinishedAt = Now;
+        var record = Record();
+        record.MemorySampleAt = Now.AddSeconds(-seconds);
+        record.MemorySample = new((anon + 1) * gib, peak * gib, (anon - 1) * gib, gib, 0, 0, Limit: 20 * gib, Shmem: gib, Slab: 0);
+        var reason = SessionInterruptionPolicy.Decide(record, null, PodCondition.AgentFailure, Now, new(), pod).Reason;
+        Assert.Contains(expected, reason);
+        Assert.Contains($"{seconds} s before", reason);
+        if (anon == 18) Assert.Contains("administrator", SessionInterruptionPolicy.OutOfMemoryReason(pod, "20Gi", record));
+        Assert.Contains($"{anon} of 20 GiB", reason);
+        record.MemorySample = record.MemorySample with { Limit = 20 * gib - 65535 };
+        Assert.Contains(expected, SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
+        record.MemorySample = record.MemorySample with { Limit = 20 * gib - 65536 };
+        Assert.Contains("not clear", SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
+        record.MemorySample = record.MemorySample with { Limit = 20 * gib };
+        pod.Spec.Resources = new V1ResourceRequirements { Limits = new Dictionary<string, ResourceQuantity> { ["memory"] = new("10Gi") } };
+        Assert.Contains("not clear", SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
+        record.MemorySampleAt = Now.AddMinutes(-2);
+        Assert.DoesNotContain("GiB", SessionInterruptionPolicy.OutOfMemoryReason(pod, null, record));
+    }
 
     [Fact]
-    public void AnOutOfMemoryEnd_WithoutAKnownLimit_KeepsTheAdvice()
-        => Assert.Equal("Ran out of memory. Increase the session's memory limit, then resume it.", SessionInterruptionPolicy.OutOfMemoryReason(null, "4Gi"));
+    public void MissingSampleKeepsTheCauseOpen()
+        => AssertOutOfMemory("2Gi", "4Gi", "Ran out of memory. It is not clear whether the session or its machine ran short. Resume it. If it happens again, ask your administrator to check the session limit and the machine running it.");
 
     [Theory]
     [InlineData(null, null, "4Gi")]

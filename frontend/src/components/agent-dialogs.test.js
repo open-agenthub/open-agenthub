@@ -542,12 +542,12 @@ describe('agent-aware session dialogs', () => {
     expect(wrapper.find('[data-routine-browser-image]').exists()).toBe(own)
   })
 
-  it('does not offer the browser to a Cursor routine, new or existing', async () => {
-    const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, agent: 'Cursor', mode: 'Scheduled', schedule: '0 6 * * *' }, projects: [] }, ...mountOptions })
-    expect(edit.get('[data-routine-browser-switch]').element.disabled).toBe(true)
-    expect(edit.get('[data-routine-browser]').text()).toBe('Not available for Cursor yet.')
-    const field = mount(RoutineBrowserField, { props: { modelValue: false, agent: 'Claude' } })
-    expect(field.get('[data-routine-browser-switch]').element.disabled).toBe(false)
+  it('lets the owner switch the browser on for a Cursor routine', async () => {
+    const wrapper = mount(EditSessionDialog, { props: { session: { ...baseSession, agent: 'Cursor', mode: 'Scheduled', schedule: '0 6 * * *' }, projects: [] }, ...mountOptions })
+    const box = wrapper.get('[data-routine-browser-switch]')
+    expect(box.element.disabled).toBe(false)
+    await box.setValue(true)
+    expect(wrapper.get('[data-routine-browser-approve]').text()).toContain('list of allowed tools')
   })
 
   it('shows a scheduled session’s task editable and sends it only when changed (#724)', async () => {

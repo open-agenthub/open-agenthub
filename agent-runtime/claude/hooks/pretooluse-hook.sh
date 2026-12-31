@@ -11,9 +11,13 @@ payload="$(cat)"
 # session's other hooks by it. No quotes or backslashes, it goes into JSON as it is.
 emit() {
   why='Open AgentHub'
-  case "$1" in
+  local answer="$1"
+  case "$answer" in allow|allowAlways|deny) ;; *) policy_allows || answer=unconfirmed ;; esac
+  case "$answer" in
     allow|allowAlways) pd=allow ;;
     deny) pd=deny ;;
+    unconfirmed) pd=deny
+      why='Open AgentHub could not confirm that this tool may be used. Nothing was run. Try again in a moment.' ;;
     *) pd=ask; why="${2:-Open AgentHub asks you to confirm this.}"
       [ -n "${account_email:-}" ] && why="$why It would send the signed-in account's email address." ;;
   esac
@@ -34,12 +38,23 @@ hub() { # hub <max seconds> <curl arguments…>
   case "$status" in 2??) resp="${out%$'\n'*}" ;; *) resp= ;; esac
 }
 
+# A request without a decision needs a policy answer of its own. Only MCP tools and the MCP resource
+# tools have a policy (the same names as in mcp-policy-hook.sh). Three seconds at most, and only
+# here, so a decided request takes no longer. Without a callback URL there is no policy to read.
+policy_allows() {
+  case "$tool" in mcp__*|ListMcpResources*|ReadMcpResource*) ;; *) return 0 ;; esac
+  [ -z "${AGENTHUB_CALLBACK_URL:-}" ] && return 0
+  hub 3 -X POST -H "Content-Type: application/json" -d "$req" "$AGENTHUB_CALLBACK_URL/mcp-policy"
+  [ "$(printf '%s' "$resp" | field decision)" = allow ]
+}
+
 # AskUserQuestion asks the person something; it needs no one's permission (#252). Sent to the
 # hub, it became an approval request ("Allow AskUserQuestion?") the person had to grant before
 # the question itself appeared. "allow" still shows the CLI's question screen (2.1.287).
 # Decided on the parsed top-level tool_name only: a text match on the payload would also allow
 # any tool whose input happens to contain "tool_name":"AskUserQuestion", without approval.
-[ "$(printf '%s' "$payload" | field tool_name)" = AskUserQuestion ] && emit allow
+tool="$(printf '%s' "$payload" | field tool_name)"
+[ "$tool" = AskUserQuestion ] && emit allow
 
 # The account-email check (account-email.mjs) runs here, before Claude Code's own privacy
 # plugin and before any allow rule: 2.1.320 narrowed that plugin to the address used as a

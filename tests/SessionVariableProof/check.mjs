@@ -54,7 +54,15 @@ for (const provider of process.argv.length > 2 ? process.argv.slice(2) : Object.
       };
       const listed = (await listSecrets(fixture)).secrets.map(item => item.present);
       const notes = await Promise.all(names.map(async name => !!(await requestSecret(fixture, {name})).note));
-      (await import('node:fs')).writeFileSync(new URL('../result.json', import.meta.url), JSON.stringify({listed, notes}));
+      // A replacement keeps the same name in the CLI child until the pod restarts.
+      const changed = { name: 'PRESENT', delivery: 'env', restartRequired: true };
+      const pending = {
+        secrets: async () => ({secrets: [changed]}),
+        secretRequest: async () => ({ status: 'provided', ...changed })
+      };
+      const requestHint = !!(await requestSecret(pending, changed)).note;
+      const listHint = !!(await listSecrets(pending)).secrets[0].note;
+      (await import('node:fs')).writeFileSync(new URL('../result.json', import.meta.url), JSON.stringify({listed, notes, requestHint, listHint}));
     `;
     fs.writeFileSync(server, probe + fs.readFileSync(server, 'utf8'));
     const common = fs.readFileSync(path.join(root, 'common/entrypoint-common.sh'), 'utf8');
@@ -103,7 +111,7 @@ stream_max_retries=0
     assert.ok(!(result.stdout + result.stderr).includes(marker));
     const file = path.join(home, 'result.json');
     if (!fs.existsSync(file)) throw Error(provider + ' did not start the server');
-    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { listed: [true, false, false], notes: [false, true, true] });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { listed: [true, false, false], notes: [false, true, true], requestHint: true, listHint: true });
     console.log(provider, 'both handlers passed');
   } finally { model.close(); fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }); }
 }

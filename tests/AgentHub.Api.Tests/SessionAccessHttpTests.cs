@@ -36,6 +36,28 @@ public sealed class SessionAccessHttpTests
     }
 
     [PostgreSqlTheory]
+    [InlineData("""{"current":1.5}""")]
+    [InlineData("""{"peak":9223372036854775808}""")]
+    [InlineData("""{"current":-1}""")]
+    public async Task BadMemoryCountersDoNotLoseActivity(string memory)
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await db.AddSessionAsync("owner", "s");
+        await using var app = await StartAsync(db);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Add("X-Agent-Token", "callback-s");
+        var launch = Guid.NewGuid().ToString("N");
+        client.DefaultRequestHeaders.Add("X-Agent-Launch", launch);
+        await db.Sessions.BeginModelLaunchAsync("s", "callback-s", launch);
+        using var content = new StringContent($$"""{"state":"working","memory":{{memory}}}""", Encoding.UTF8, "application/json");
+        using var answer = await client.PostAsync("/internal/sessions/s/agent-state", content);
+        Assert.Equal(HttpStatusCode.NoContent, answer.StatusCode);
+        var row = (await db.Sessions.GetByIdAsync("s"))!;
+        Assert.NotNull(row.AgentWorkingAt);
+        Assert.Null(row.MemorySample);
+    }
+
+    [PostgreSqlTheory]
     [InlineData("terminal-approval", """{"waitId":"b35081de-06fc-4175-a086-55560a3c2012","open":true}""")]
     [InlineData("agent-state", """{"state":"working"}""")]
     public async Task CallbackAcceptsExactlyOneKiB(string route, string body)

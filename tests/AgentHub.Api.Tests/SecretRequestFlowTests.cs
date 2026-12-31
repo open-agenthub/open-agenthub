@@ -99,6 +99,24 @@ public class SecretRequestFlowTests
     }
 
     [Fact]
+    public async Task RestartAdviceTracksTheVariableCopyAndLeavesFilesAlone()
+    {
+        var world = new World();
+        world.Sessions.Stored.Add(new("one", "SETTING", "env", null, DateTime.UtcNow));
+        world.Sessions.Stored.Add(new("two", "setting.txt", "file", null, DateTime.UtcNow));
+        world.Sessions.Held.AddRange(["one", "two"]);
+        foreach (var changed in new[] { false, true, false })
+        {
+            world.Sessions.Changed = changed;
+            var listed = Body(await world.Agent().Secrets("s1", default)).GetProperty("secrets");
+            Assert.Equal(changed, listed[0].GetProperty("restartRequired").GetBoolean());
+            Assert.False(listed[1].GetProperty("restartRequired").GetBoolean());
+            var answer = Body(await world.Agent().CreateSecretRequest("s1", new("SETTING", "env", null), default));
+            Assert.Equal(changed, answer.GetProperty("restartRequired").GetBoolean());
+        }
+    }
+
+    [Fact]
     public async Task ASecretTheSessionAlreadyHas_IsAnsweredAtOnce()
     {
         var world = new World();
@@ -673,6 +691,9 @@ public class SecretRequestFlowTests
 
     internal sealed class Sessions : ISessionService
     {
+        public bool Changed { get; set; }
+        public Task<bool> SecretEnvironmentChangedAsync(string sessionId, CancellationToken ct = default)
+            => Task.FromResult(Changed);
         public List<SessionSecretInfo> Stored { get; } = [];
         public List<string> Held { get; } = [];
         public List<(string Session, string Secret)> Granted { get; } = [];

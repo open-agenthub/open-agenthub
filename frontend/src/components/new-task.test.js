@@ -334,7 +334,7 @@ describe('New task page (#783)', () => {
     expect(sent()).toMatchObject({ mode: 'Interactive', scheduledBrowser: false })
     wrapper.unmount()
   })
-  it('takes the browser choice back when the routine is changed to Cursor, which has none yet', async () => {
+  it('keeps the browser choice when the routine is changed to Cursor', async () => {
     mocks.api.getAllowedAgents.mockResolvedValue({ agents: ['Claude', 'Cursor'] })
     const wrapper = await page()
     await wrapper.get('[data-new-task]').setValue('Collect the invoices.')
@@ -343,8 +343,7 @@ describe('New task page (#783)', () => {
     wrapper.getComponent({ name: 'AgentDecisionCard' }).vm.$emit('update:agent', 'Cursor')
     await flushPromises()
     const box = wrapper.get('[data-routine-browser-switch]').element
-    expect([box.checked, box.disabled]).toEqual([false, true])
-    expect(wrapper.get('[data-routine-browser]').text()).toBe('Not available for Cursor yet.')
+    expect([box.checked, box.disabled]).toEqual([true, false])
     wrapper.unmount()
   })
   it('says why the browser cannot be switched on where the administrator does not allow it', async () => {

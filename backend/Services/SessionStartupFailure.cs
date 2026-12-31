@@ -1,12 +1,13 @@
 using System.Text.RegularExpressions;
 using AgentHub.Api.Models;
+using AgentHub.Api.Persistence;
 using k8s.Models;
 
 namespace AgentHub.Api.Services;
 
 public sealed record SessionStartupFailure(string Step, string Message, bool Terminal)
 {
-    public static SessionStartupFailure? FromPod(V1Pod? pod, IReadOnlyList<RepoRef> repos, string? memoryCeiling = null)
+    public static SessionStartupFailure? FromPod(V1Pod? pod, IReadOnlyList<RepoRef> repos, string? memoryCeiling = null, SessionRecord? record = null)
     {
         var status = pod?.Status;
         if (status is null) return null;
@@ -18,7 +19,8 @@ public sealed record SessionStartupFailure(string Step, string Message, bool Ter
                 var step = container.Name == "git-clone" ? "clone" : init ? "initialization" : "agent start";
                 var detail = dead.Message ?? dead.Reason ?? $"Exit code {dead.ExitCode}";
                 if (step == "clone") detail = CloneDetail(detail, repos);
-                if (dead.Reason == "OOMKilled") return Failure(step, SessionInterruptionPolicy.OutOfMemoryReason(pod, memoryCeiling), true);
+                if (dead.Reason == "OOMKilled") return Failure(step, SessionInterruptionPolicy.OutOfMemoryReason(pod, memoryCeiling,
+                    !init && container.Name == "agent" ? record : null), true);
                 return Failure(step, $"{step}: {detail}", true);
             }
             if (container.State?.Waiting is { } waiting && waiting.Reason is not (null or "ContainerCreating" or "PodInitializing"))
