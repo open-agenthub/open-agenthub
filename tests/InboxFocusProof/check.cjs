@@ -33,6 +33,10 @@ async function check(browser, touch, theme) {
   console.log(width, theme, initial)
   await page.keyboard.press('j')
   assert.deepEqual(await state(), [true, true, !touch])
+  if (touch) {
+    assert.equal(await list.locator('.selected').getAttribute('data-inbox-item'), 'decision:0')
+    await page.keyboard.press('j')
+  }
   assert.equal(await list.locator('.selected').getAttribute('data-inbox-item'), 'decision:1')
   await page.keyboard.press('Tab')
   await page.keyboard.press('Shift+Tab')

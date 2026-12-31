@@ -75,7 +75,9 @@ answering it here in the meantime gets 409 and the item is dropped with a note.
 
 ## Keyboard and phone
 
-On desktop the list takes focus on Home. On a coarse pointer it waits for the keyboard. Tab follows the page order and movement keys work immediately. The first key cannot answer an unseen selection. Hiding the ring alone would leave live shortcuts without a visible target. Once focused, `j`/`k` (or the arrow keys) move, `1`–`9` choose a decision's
+On desktop the list takes focus on Home. On touch the first key shows the selection. Tab follows
+the page order. Hiding the ring alone would leave shortcuts active without a visible target, and
+moving on the first key would skip the first question. With the list focused, `j`/`k` (or the arrow keys) move, `1`–`9` choose a decision's
 option, `t` focuses its own-words field (Escape leaves it), `a` allows, `A` always allows, `d`
 denies, `o`/Enter opens the session. The keys act only while the list itself has focus; on a
 focused option, the number keys and `t` mean that option's request. A held key moves but never answers,

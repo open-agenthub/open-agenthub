@@ -93,10 +93,6 @@ function onKey(event) {
   // Only while the list itself has the focus, which is when the ring shows. On a button Enter and
   // Space are the button's own: handled here as well, they opened a session instead of answering.
   if (event.target !== root.value || event.repeat || busy.value) return
-  runShortcut(event)
-}
-
-function runShortcut(event) {
   const item = selectedItem.value
   const action = inboxKey(event, item)
   if (!action || (!item && !action.move)) return
@@ -122,13 +118,12 @@ watch(root, (list, _, onCleanup) => {
     return
   }
 
-  // Let Tab follow the page order. A first movement key can navigate immediately,
-  // but never answer a question before the person has seen the selection.
+  // Tab follows the page order. Other keys must show the selection before acting on it.
   function firstKey(event) {
     if (event.target !== document.body || event.defaultPrevented || event.repeat || event.isComposing ||
         event.metaKey || event.ctrlKey || event.altKey || ['Tab', 'Shift'].includes(event.key)) return
     list.focus({ preventScroll: true })
-    if (!busy.value && inboxKey(event, selectedItem.value)?.move) runShortcut(event)
+    event.preventDefault()
   }
   function stop() {
     document.removeEventListener('keydown', firstKey)
