@@ -18,8 +18,8 @@ const isCurrent = index => index === props.current
     :data-notice="kind" :data-notice-state="state || null">
     <summary>
       <span class="line">
-        <svg v-if="state" class="mark" :class="state" aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path :d="state === 'finished' ? 'm2.500 7.500 3 3 6-7' : state === 'failed' ? 'm3 3 8 8M11 3l-8 8' : 'M3.500 3.500h7v7h-7z'" /></svg>
+        <svg v-if="kind === 'task'" class="mark" :class="state" aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path :d="state === 'finished' ? 'm2.500 7.500 3 3 6-7' : state === 'failed' ? 'm3 3 8 8M11 3l-8 8' : state === 'stopped' ? 'M3.500 3.500h7v7h-7z' : 'M4 7h6'" /></svg>
         <span class="text">{{ item.text }}</span><time v-if="item.at" class="time" :datetime="isoMessageTime(item.at)" :title="fullMessageTime(item.at)">{{ shortMessageTime(item.at) }}</time>
       </span>
     </summary>

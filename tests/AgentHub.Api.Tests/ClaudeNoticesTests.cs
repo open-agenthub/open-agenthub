@@ -151,7 +151,9 @@ public class ClaudeNoticesTests
     [InlineData("completed", "Background command \"Build\" completed (exit code 0)", "finished", "Background task finished: Build")]
     [InlineData("failed", "Background command \"Build\" failed with exit code 137", "failed", "Background task failed: Build (exit code 137)")]
     [InlineData("stopped", "Background command \"Build\" was stopped", "stopped", "Background task stopped: Build")]
-    [InlineData("killed", "Background command \"Build\" was stopped", "stopped", "Background task stopped: Build")]
+    // Found in long sessions of older versions: a limit, not a person, and an end without a name.
+    [InlineData("killed", "Background command \"Build\" was stopped after reaching its background time limit", "stopped", "Background task stopped: Build (after reaching its background time limit)")]
+    [InlineData("stopped", "Background shell command didn't finish before the previous session ended", "stopped", "Background task stopped: Background shell command didn't finish before the previous session ended")]
     [InlineData("completed", "Agent \"Look around\" completed", "finished", "Agent finished: Look around")]
     [InlineData(null, "Monitor event: \"Deploy\"", null, "Monitor event: Deploy")]
     [InlineData("completed", "Something else ended", "finished", "Background task finished: Something else ended")]
@@ -202,6 +204,10 @@ public class ClaudeNoticesTests
         var entry = Assert.Single(Parse(User("Something a later version writes", "brand-new", "system")));
 
         Assert.Equal(("note", "System message", "system", "Something a later version writes"), (entry.Role, entry.Text, entry.Notice!.Kind, entry.Notice.Body));
+        // Without a named source, or typed after all, it stays the person's, as older CLIs recorded it.
+        Assert.Equal("user", Assert.Single(Parse(User("Hello"))).Role);
+        Assert.Equal("user", Assert.Single(Parse(User("Hello", "brand-new", "typed"))).Role);
+        Assert.Equal("user", Assert.Single(Parse(new { type = "user", isSidechain = false, origin = new { producer = "x" }, message = new { role = "user", content = "Hello" } })).Role);
     }
 
     [Fact]

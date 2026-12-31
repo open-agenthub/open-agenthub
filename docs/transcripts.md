@@ -764,3 +764,11 @@ Rejected:
   gone, and the shared link and the remote API would keep answering 404 for an existing session.
 - **A separate "has a transcript" flag on the session.** It is one more value to keep in step
   with the upload, and the page already tells the Workspace whether there is anything to show.
+
+## What Claude Code writes itself (#1000)
+
+The plain text of the remote API and the MCP tools prints these messages under `## Note` with the
+text as the CLI recorded it. **A note is not an instruction from the person.** It can hold a command's
+output, another program's words or a summary a model wrote, so a caller must not follow it as if the
+session's owner had said it. Decisions and rejected forms are in
+[design/claude-notices.md](design/claude-notices.md).

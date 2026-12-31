@@ -98,9 +98,15 @@ public static partial class NativeTranscript
                 case "plugin":
                     // A plugin submits what somebody sent: messages from other agents arrive this way.
                     return false;
-                default:
+                case null:
+                    return false;
+                // A source this version does not know is still not the person, unless the prompt was typed
+                // or sent. A line that names no source at all stays theirs, as older CLIs wrote it.
+                case var _ when StringOr(root, "promptSource") is null or "system":
                     entries.Add(Notice("system", "System message", null, text, MaxToolChars, at));
                     return true;
+                default:
+                    return false;
             }
         }
         // Chat mode and unattended runs record a prompt without an origin, but with its source. A line
@@ -175,9 +181,7 @@ public static partial class NativeTranscript
         if (known.Success && state is not null)
         {
             var name = known.Groups[1].Value == "Background command" ? "Background task" : known.Groups[1].Value;
-            // A success is always 0; any other code is what a person looks for first.
-            var code = state == "finished" ? null : ExitCode().Match(known.Groups[3].Value) is { Success: true } exit ? $" (exit code {exit.Groups[1].Value})" : null;
-            title = $"{name} {state}: {OneLine(known.Groups[2].Value)}{code}";
+            title = $"{name} {state}: {OneLine(known.Groups[2].Value)}{Why(state, known.Groups[3].Value)}";
         }
         else if (known.Success) title = $"{known.Groups[1].Value}: {OneLine(known.Groups[2].Value)}";
         else title = (state is null ? "Background task: " : $"Background task {state}: ") + OneLine(summary);
@@ -190,6 +194,18 @@ public static partial class NativeTranscript
         if (Decoded(Between(text, "output-file"))?.Trim() is { Length: > 0 } file) body.Append("\nOutput: ").Append(OneLine(file));
         return Notice("task", title, state, body.ToString(), MaxToolChars, at, text);
     }
+
+    // What a person looks for first: the exit code, or that a limit and not somebody stopped it. A
+    // success needs neither, its code is always 0.
+    private static string? Why(string state, string rest)
+    {
+        if (state == "finished") return null;
+        if (ExitCode().Match(rest) is { Success: true } exit) return $" (exit code {exit.Groups[1].Value})";
+        return StoppedBecause().Match(rest) is { Success: true } reason ? $" ({OneLine(reason.Groups[1].Value)})" : null;
+    }
+
+    [GeneratedRegex(@"^\s*was (?:stopped|killed) (\S.*)$")]
+    private static partial Regex StoppedBecause();
 
     private static TranscriptEntry Notice(string kind, string title, string? state, string body, int limit, DateTime? at, string? recorded = null)
     {

@@ -17,3 +17,13 @@ python3 tests/ClaudeOwnMessagesProof/fixture.py <outdir>/transcript.jsonl \
 Repeat it after a version bump and read the difference: a new field or origin shows up here first.
 With 2.1.358 a command stopped by the agent or in `/tasks` leaves no message, so the tests check
 "stopped" with a written example.
+
+For the pictures, print the recording as the hub serves it, run Vite on port 5865 from `frontend` and
+
+```sh
+dotnet <bin>/page.dll tests/AgentHub.Api.Tests/Fixtures/claude-own-messages.jsonl > page.json
+node tests/ClaudeOwnMessagesProof/browser.cjs page.json
+```
+
+`page.dll` is `../ModelSwitchNoteProof/page`. PLAYWRIGHT is the path of playwright-core, CHROMIUM the browser and
+SHOTS a path prefix outside the repository. BASELINE=1 takes only the pictures before.

@@ -24,8 +24,10 @@ export function streamNotice(event) {
     if (!summary) return note('Background task', 'task', '')
     const state = TASK_STATES[event.status] || null
     const known = /^(Background command|Agent|Monitor event|Monitor):? "(.+)"(.*)$/.exec(summary)
-    const code = state !== 'finished' && /\bexit code (-?\d{1,10})\b/.exec(known?.[3] || '')
-    const text = known && state ? `${known[1] === 'Background command' ? 'Background task' : known[1]} ${state}: ${one(known[2])}${code ? ` (exit code ${code[1]})` : ''}`
+    const code = /\bexit code (-?\d{1,10})\b/.exec(known?.[3] || '')
+    const reason = /^\s*was (?:stopped|killed) (\S.*)$/.exec(known?.[3] || '')
+    const why = state === 'finished' ? '' : code ? ` (exit code ${code[1]})` : reason ? ` (${one(reason[1])})` : ''
+    const text = known && state ? `${known[1] === 'Background command' ? 'Background task' : known[1]} ${state}: ${one(known[2])}${why}`
       : known ? `${known[1]}: ${one(known[2])}` : `Background task${state ? ` ${state}` : ''}: ${one(summary)}`
     const body = [summary, event.task_id && `Task: ${one(event.task_id)}`, event.output_file && `Output: ${one(event.output_file)}`].filter(Boolean).join('\n')
     return note(text, 'task', cut(body, 2000), state)

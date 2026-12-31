@@ -22,6 +22,10 @@ describe('createChatLog', () => {
     expect(notes[1].notice.body).toMatch(/^Background command "Fails in chat mode" failed with exit code 4\nTask: \w+\nOutput: \/recorded\//)
     expect(notes[2].notice.body).toMatch(/^This session is being continued/)
     expect(log.busy).toBe(false)
+    log.feed(line({ type: 'system', subtype: 'task_notification', status: 'killed', summary: 'Background command "Serve" was stopped after reaching its background time limit' }))
+    log.feed(line({ type: 'system', subtype: 'task_notification', status: 'resting', summary: 'Something new' }))
+    expect(log.items.slice(-2).map(item => [item.note.text, item.note.notice.state])).toEqual([
+      ['Background task stopped: Serve (after reaching its background time limit)', 'stopped'], ['Background task: Something new', undefined]])
   })
 
   it('skips unparseable lines and renders nothing for the init event', () => {
