@@ -261,7 +261,7 @@ public sealed partial class KubernetesSessionService
                 if (string.IsNullOrEmpty(sourceText) || NativeTranscript.Parse(sourceText).Count == 0)
                     throw new ProviderReplacementRefusedException("Source transcript checkpoint is unavailable.");
                 var entries = RetainedSource(NativeTranscript.Parse(sourceText), request.SourceGeneration, request.SourceAgent);
-                progress = progress with { Phase = "prepared", SourceNativeId = reserved.NativeId, SourceEntries = entries };
+                progress = progress.WithSource(entries) with { Phase = "prepared", SourceNativeId = reserved.NativeId };
                 await _providerSwitches.MoveAsync(owner, id, request.RequestId, "requested", progress, ct);
             }
             if (progress.Phase == "prepared")
@@ -287,7 +287,7 @@ public sealed partial class KubernetesSessionService
                         throw new ProviderReplacementRefusedException("The native source stop and final checkpoint were not acknowledged.");
                     var finalText = await ReadTargetTranscriptAsync(record, nativeSource, ct, tail: true);
                     if (string.IsNullOrEmpty(finalText)) throw new ProviderReplacementRefusedException("The final source transcript is unavailable.");
-                    progress = progress with { SourceStopAcknowledged = true, SourceEntries = RetainedSource(NativeTranscript.Parse(finalText), request.SourceGeneration, request.SourceAgent) };
+                    progress = progress.WithSource(RetainedSource(NativeTranscript.Parse(finalText), request.SourceGeneration, request.SourceAgent)) with { SourceStopAcknowledged = true };
                     await _providerSwitches.MoveAsync(owner, id, request.RequestId, "stopping", progress, ct);
                 }
                 if (request.Repositories is not null && !progress.RepositoryStopVerified)
@@ -364,7 +364,7 @@ public sealed partial class KubernetesSessionService
                 var history = await _executions!.ReadAsync(owner, id, ct) ?? throw new ProviderReplacementRefusedException("Execution history is missing.");
                 if (history.Current.Generation == request.SourceGeneration)
                     await _executions.AdvanceAsync(owner, id, request.SourceGeneration, request.Target.Agent,
-                        progress.TargetNativeId!, request.Target.CredentialId, progress.SourceEntries ?? throw new ProviderReplacementRefusedException("Source checkpoint is missing."), ct);
+                        progress.TargetNativeId!, request.Target.CredentialId, progress.Source() ?? throw new ProviderReplacementRefusedException("Source checkpoint is missing."), ct);
                 else if (history.Current.Generation != request.SourceGeneration + 1 || history.Current.NativeId != progress.TargetNativeId)
                     throw new ProviderReplacementRefusedException("The committed execution does not match this replacement.");
                 progress = progress with { Phase = "releasing" };
@@ -529,12 +529,19 @@ public sealed partial class KubernetesSessionService
 
     private static IReadOnlyList<TranscriptEntry> RetainedSource(IReadOnlyList<TranscriptEntry> entries, long generation, AgentKind agent)
     {
-        var retained = new List<TranscriptEntry>(); var chars = 0;
+        // What only the Workspace shows is kept as far as it fits, but takes no room from the rest.
+        var retained = new List<TranscriptEntry>(); var chars = 0; var rows = 0; var extra = 0;
         foreach (var entry in entries.Reverse())
         {
-            var size = JsonSerializer.Serialize(entry with { Generation = generation, Agent = agent.ToString() }, StoredTranscriptConverter.Options).Length;
-            if (retained.Count >= 4998 || chars + size > 990_000) break;
-            retained.Add(entry); chars += size;
+            if (entry.WorkspaceOnly)
+            {
+                extra += entry.Text.Length + (entry.View?.Notice?.Body?.Length ?? 0) + 200;
+                if (extra <= 500_000) retained.Add(entry);
+                continue;
+            }
+            var size = JsonSerializer.Serialize(entry with { Generation = generation, Agent = agent.ToString() }).Length;
+            if (rows >= 4998 || chars + size > 990_000) break;
+            retained.Add(entry); chars += size; rows++;
         }
         retained.Reverse();
         retained.Insert(0, new("boundary", "Source checkpoint includes only retained native history. Earlier or unavailable records and raw native state are omitted; historical coverage is unknown.", null));

@@ -13,6 +13,9 @@ namespace AgentHub.Api.Services;
 /// <param name="Repeated">The same end of a task was shown before; a reader leaves this one out.</param>
 public sealed record TranscriptNotice(string Kind, string? State = null, string? Body = null, bool Repeated = false);
 
+/// <summary>What the Workspace shows for an entry instead of its own role and text.</summary>
+public sealed record WorkspaceView(string Role, string Text, TranscriptNotice? Notice = null);
+
 // Claude Code records its own messages as lines of type "user" (#1000, docs/design/claude-notices.md).
 // Which of them a person wrote is decided by what the CLI recorded beside the text, never by the
 // text: people paste such blocks to ask about them.
@@ -31,142 +34,107 @@ public static partial class NativeTranscript
     private static partial Regex CommandLine();
 
     /// <summary>
-    /// Adds what a line the CLI wrote on its own says, and returns true when it was one, including
-    /// those that say nothing worth showing. False: a person's or the agent's words.
+    /// Says how the Workspace shows what a line just became, <paramref name="first"/> being its first entry,
+    /// and adds an entry for what 1.41 passed over. Never changes what the entries themselves say.
     /// </summary>
-    private static bool ParseClaudeNotice(JsonElement root, string? type, List<TranscriptEntry> entries)
+    private static void AddClaudeView(JsonElement root, int first, List<TranscriptEntry> entries)
     {
         // The session agent's copy of what a person sent in chat mode is theirs whatever it contains.
-        if (type is not ("user" or "system" or "attachment") || IsTrue(root, "isSidechain") || IsTrue(root, "agenthub_echo")) return false;
+        if (IsTrue(root, "isSidechain") || IsTrue(root, "agenthub_echo") || ClaudeView(root, entries) is not { } found) return;
         var at = Timestamp(root, "timestamp");
-        if (type == "attachment")
+        // One line of the CLI is one message, so one entry. More, and it is something else.
+        if (entries.Count == first + 1 && entries[first].Role is "user" or "note") entries[first] = entries[first] with { View = found.View, Task = found.Task };
+        else if (entries.Count == first)
+            entries.Add(new TranscriptEntry(found.View.Role, found.View.Text, at) { View = found.View, Task = found.Task, WorkspaceOnly = true });
+    }
+
+    private static (WorkspaceView View, (string, bool)? Task)? ClaudeView(JsonElement root, List<TranscriptEntry> entries)
+    {
+        switch (StringOr(root, "type"))
         {
-            // A task that ends while the agent works is delivered beside the next tool result.
-            if (!root.TryGetProperty("attachment", out var queued) || StringOr(queued, "type") != "queued_command") return false;
-            // A task stopped in /tasks is recorded without an origin; its mode names it then. A person's
-            // own message never is one.
-            if ((OriginKind(queued) ?? StringOr(queued, "commandMode")) != "task-notification") return false;
-            AddTask(ContentText(queued, "prompt"), at, entries, duringTurn: true);
-            return true;
+            // A task that ends while the agent works is delivered beside the next tool result. One stopped in
+            // /tasks is recorded without an origin; its mode names it then. A person's own message never is one.
+            case "attachment" when root.TryGetProperty("attachment", out var queued) && StringOr(queued, "type") == "queued_command" &&
+                                   (OriginKind(queued) ?? StringOr(queued, "commandMode")) == "task-notification":
+                return Task(ContentText(queued, "prompt"), duringTurn: true, entries);
+            case "system" when StringOr(root, "subtype") == "local_command":
+                return Only(Command(StringOr(root, "content") ?? ""));
+            // Chat mode's stream, which is read here when there is no native file, says it in fields.
+            case "system" when StringOr(root, "subtype") == "task_notification":
+                return Only(TaskView(StringOr(root, "summary") ?? "", StringOr(root, "status"), StringOr(root, "task_id"), StringOr(root, "output_file"), "", ""));
+            case "user" when root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object:
+                return User(root, message, entries);
+            default:
+                return null;
         }
-        if (type == "system")
-        {
-            var first = entries.Count;
-            switch (StringOr(root, "subtype"))
-            {
-                case "local_command":
-                    AddCommandNotice(StringOr(root, "content") ?? "", at, entries);
-                    break;
-                // Chat mode's stream, which is read here when there is no native file, says it in fields.
-                case "task_notification":
-                    entries.Add(TaskNotice(StringOr(root, "summary") ?? "", StringOr(root, "status"), StringOr(root, "task_id"),
-                        StringOr(root, "output_file"), "", "", at));
-                    break;
-            }
-            for (var index = first; index < entries.Count; index++) entries[index] = entries[index] with { WorkspaceOnly = true };
-            return true;
-        }
-        if (!root.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object) return false;
+    }
+
+    private static (WorkspaceView, (string, bool)?)? Only(WorkspaceView? view) => view is null ? null : (view, null);
+
+    private static (WorkspaceView, (string, bool)?)? User(JsonElement root, JsonElement message, List<TranscriptEntry> entries)
+    {
         if (IsTrue(root, "isMeta"))
-        {
             // Without a line for it the agent seems to start working by itself. Other meta lines are
             // guidance for the model, a hook's answer among them, and stay hidden.
-            if (StringOr(root, "turnOrigin") != "scheduled") return false;
-            entries.Add(Notice("scheduled", "Scheduled prompt", null, ContentText(message, "content"), MaxToolChars, at) with { WorkspaceOnly = true });
-            return true;
-        }
-        if (message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array &&
-            content.EnumerateArray().Any(part => StringOr(part, "type") == "tool_result")) return false;
+            return StringOr(root, "turnOrigin") == "scheduled" ? Only(Note("scheduled", "Scheduled prompt", null, ContentText(message, "content"), MaxToolChars)) : null;
+        if (!message.TryGetProperty("content", out var content) || content.ValueKind is not (JsonValueKind.String or JsonValueKind.Array)) return null;
+        // An image or a file is a person's; so is anything that is no plain text.
+        if (content.ValueKind == JsonValueKind.Array && content.EnumerateArray().Any(part => StringOr(part, "type") != "text")) return null;
 
         var text = ContentText(message, "content");
-        // Clear commands are CLI bookkeeping; the Workspace renders its own readable boundary.
-        if (text.StartsWith("<command-name>/clear</command-name>", StringComparison.Ordinal) ||
-            text.StartsWith("<command-name>/new</command-name>", StringComparison.Ordinal)) return true;
+        var origin = OriginKind(root);
+        var source = StringOr(root, "promptSource");
+        if (origin == "human" || source is not (null or "system"))
+        {
+            // A command or skill of the person's own. Typed text carries a promptSource, so the same
+            // markup written or pasted by hand is left alone. 1.41 took a typed text for the CLI's when
+            // it was one of its lines about /clear or /model; it is shown as written.
+            if (source is null && CommandLine().Match(text) is { Success: true } own)
+                return own.Groups[1].Value is "/clear" or "/new" ? null : Only(new("user", CommandText(own)));
+            return content.ValueKind == JsonValueKind.String && (Clears(text) || ModelCommand(text, out _)) ? Only(new("user", text)) : null;
+        }
         // Chat mode's stream marks its own lines "isSynthetic" and a summary not otherwise. The mark says
         // who wrote it, the text only which of them it is.
-        if (IsTrue(root, "isSynthetic") && !text.StartsWith("This session is being continued from a previous conversation", StringComparison.Ordinal))
-        {
-            entries.Add(Notice("system", "System message", null, text, MaxToolChars, at));
-            return true;
-        }
-        if (IsTrue(root, "isCompactSummary") || IsTrue(root, "isSynthetic"))
-        {
-            entries.Add(Notice("compaction", "Earlier conversation was summarised", null, text, MaxSummaryChars, at));
-            return true;
-        }
-        if (root.TryGetProperty("origin", out var origin) && origin.ValueKind == JsonValueKind.Object)
-        {
-            switch (StringOr(origin, "kind"))
-            {
-                case "task-notification":
-                    AddTask(text, at, entries, duringTurn: false);
-                    return true;
-                case "human":
-                    // A command or skill of the person's own. Typed text carries a promptSource, so
-                    // the same markup written or pasted by hand is left alone.
-                    if (StringOr(root, "promptSource") is null && CommandLine().Match(text) is { Success: true } own)
-                    {
-                        AddText(entries, "user", CommandText(own), at, recorded: text);
-                        return true;
-                    }
-                    return false;
-                case "plugin":
-                    // A plugin submits what somebody sent: messages from other agents arrive this way.
-                    return false;
-                case null:
-                    return false;
-                // A source this version does not know is still not the person, unless the prompt was typed
-                // or sent. A line that names no source at all stays theirs, as older CLIs wrote it.
-                case var _ when StringOr(root, "promptSource") is null or "system":
-                    entries.Add(Notice("system", "System message", null, text, MaxToolChars, at));
-                    return true;
-                default:
-                    return false;
-            }
-        }
+        if (IsTrue(root, "isCompactSummary") || IsTrue(root, "isSynthetic") && text.StartsWith("This session is being continued from a previous conversation", StringComparison.Ordinal))
+            return Only(Note("compaction", "Earlier conversation was summarised", null, text, MaxSummaryChars));
+        if (IsTrue(root, "isSynthetic")) return Only(Note("system", "System message", null, text, MaxToolChars));
+        if (origin == "task-notification") return Task(text, duringTurn: false, entries);
+        // A plugin submits what somebody sent: messages from other agents arrive this way.
+        if (origin == "plugin") return null;
+        // A source this version does not know is still not the person. A line that names no source at all
+        // stays theirs, as older CLIs wrote it.
+        if (origin is not null) return Only(Note("system", "System message", null, text, MaxToolChars));
         if (root.TryGetProperty("local_command_run", out var run) && run.ValueKind == JsonValueKind.Object)
         {
             var output = Whole(text.Trim(), "local-command-stdout") ?? Whole(text.Trim(), "local-command-stderr") ?? text;
-            entries.Add(Notice("command", "Command: " + OneLine($"/{StringOr(run, "command")} {StringOr(run, "args")}"), null, output, MaxToolChars, at, text));
-            return true;
+            return Only(Note("command", "Command: " + OneLine($"/{StringOr(run, "command")} {StringOr(run, "args")}"), null, output, MaxToolChars));
         }
-        // Chat mode and unattended runs record a prompt without an origin, but with its source. A line
-        // without what the CLI puts on every one of its own is not taken for one either.
-        return StringOr(root, "promptSource") is null && root.TryGetProperty("isSidechain", out _) &&
-               AddCommandNotice(text, at, entries);
+        // A line without what the CLI puts on every one of its own is not taken for one either.
+        return source is null && root.TryGetProperty("isSidechain", out _) ? Only(Command(text)) : null;
     }
 
     private static string? OriginKind(JsonElement element)
         => element.TryGetProperty("origin", out var origin) ? StringOr(origin, "kind") : null;
 
-    private static bool AddCommandNotice(string text, DateTime? at, List<TranscriptEntry> entries)
+    private static bool Clears(string text)
+        => text.StartsWith("<command-name>/clear</command-name>", StringComparison.Ordinal) || text.StartsWith("<command-name>/new</command-name>", StringComparison.Ordinal);
+
+    private static WorkspaceView? Command(string text)
     {
-        if (ModelCommand(text, out var model))
-        {
-            if (model is not null) entries.Add(new TranscriptEntry("note", model, at));
-            return true;
-        }
-        if (CommandLine().Match(text) is { Success: true } command)
-        {
-            if (command.Groups[1].Value is not ("/clear" or "/new"))
-                entries.Add(new TranscriptEntry("note", "Command: " + OneLine(CommandText(command)), at) { Notice = new("command"), Recorded = text });
-            return true;
-        }
+        // Clear commands are CLI bookkeeping; the Workspace renders its own readable boundary.
+        if (Clears(text)) return null;
+        if (ModelCommand(text, out var model)) return model is null ? null : new("note", model);
+        if (CommandLine().Match(text) is { Success: true } command) return new("note", "Command: " + OneLine(CommandText(command)), new("command"));
         var trimmed = text.Trim();
-        if (Whole(trimmed, "bash-input") is { } shell)
-        {
-            entries.Add(new TranscriptEntry("note", "Shell: " + OneLine(shell), at) { Notice = new("command"), Recorded = text });
-            return true;
-        }
+        if (Whole(trimmed, "bash-input") is { } shell) return new("note", "Shell: " + OneLine(shell), new("command"));
         string? output = null;
         if (Whole(trimmed, "local-command-stdout") is { } stdout) output = stdout;
         else if (Whole(trimmed, "local-command-stderr") is { } stderr) output = stderr;
         else if (trimmed.StartsWith("<bash-stdout>", StringComparison.Ordinal) && trimmed.EndsWith("</bash-stderr>", StringComparison.Ordinal))
             output = Between(trimmed, "bash-stdout") + "\n" + Between(trimmed, "bash-stderr");
-        if (output is null) return false;
+        if (output is null) return null;
         output = AnsiEscape().Replace(output, "").Trim();
-        entries.Add(Notice("output", "Command output: " + (output.Length == 0 ? "none" : OneLine(output.Split('\n', 2)[0])), null, output, MaxToolChars, at, text));
-        return true;
+        return Note("output", "Command output: " + (output.Length == 0 ? "none" : OneLine(output.Split('\n', 2)[0])), null, output, MaxToolChars);
     }
 
     private static string CommandText(Match command)
@@ -174,32 +142,30 @@ public static partial class NativeTranscript
 
     // The CLI records a task's end either beside a tool result or as a line of its own. Should it do
     // both, one is shown. The whole text decides, not the task's id: an agent that is sent on its
-    // way again ends a second time under the same id. The second one stays in the list, marked: the
-    // plain text prints a line where 1.41 did.
-    private static void AddTask(string text, DateTime? at, List<TranscriptEntry> entries, bool duringTurn)
+    // way again ends a second time under the same id. One against one: a second line needs a second
+    // attachment to be a repetition.
+    private static (WorkspaceView, (string, bool)?) Task(string text, bool duringTurn, List<TranscriptEntry> entries)
     {
-        var entry = TaskNotice(text, at) with { SourceKind = duringTurn ? "attachment" : "line", WorkspaceOnly = duringTurn };
-        // One against one: a second line needs a second attachment to be a repetition.
         var open = 0;
-        foreach (var other in entries.Where(other => other.SourceKind is not null && other.Recorded == entry.Recorded))
-            open += other.SourceKind != entry.SourceKind && !other.Notice!.Repeated ? 1 : other.SourceKind == entry.SourceKind && other.Notice!.Repeated ? -1 : 0;
-        if (open > 0) entry = entry with { Notice = entry.Notice! with { Repeated = true } };
-        entries.Add(entry);
+        foreach (var other in entries.Where(other => other.Task?.Text == text))
+            open += (other.Task!.Value.DuringTurn != duringTurn, other.View!.Notice!.Repeated) switch { (true, false) => 1, (false, true) => -1, _ => 0 };
+        var view = TaskView(text);
+        return (open > 0 ? view with { Notice = view.Notice! with { Repeated = true } } : view, (text, duringTurn));
     }
 
     // <task-notification> with the parts id, output-file, status, summary and, depending on the task,
     // note, event and result. Every part can be missing; what is not understood stays in the body.
-    private static TranscriptEntry TaskNotice(string text, DateTime? at)
+    private static WorkspaceView TaskView(string text)
     {
         var parts = new[] { "note", "event", "result" }.Select(part => Decoded(Between(text, part))?.Trim()).Where(value => !string.IsNullOrEmpty(value));
-        return TaskNotice(Decoded(Between(text, "summary")) ?? "", Between(text, "status"), Between(text, "task-id"),
-            Decoded(Between(text, "output-file")), string.Join("\n\n", parts), text, at);
+        return TaskView(Decoded(Between(text, "summary")) ?? "", Between(text, "status"), Between(text, "task-id"),
+            Decoded(Between(text, "output-file")), string.Join("\n\n", parts), text);
     }
 
-    private static TranscriptEntry TaskNotice(string summaryText, string? status, string? id, string? file, string details, string text, DateTime? at)
+    private static WorkspaceView TaskView(string summaryText, string? status, string? id, string? file, string details, string text)
     {
         var summary = OneLine(summaryText, MaxToolChars);
-        if (summary.Length == 0) return Notice("task", "Background task", null, text, MaxToolChars, at);
+        if (summary.Length == 0) return Note("task", "Background task", null, text, MaxToolChars);
 
         var state = status?.Trim() switch
         {
@@ -223,7 +189,7 @@ public static partial class NativeTranscript
         body.Append(summary);
         if (id?.Trim() is { Length: > 0 }) body.Append("\nTask: ").Append(OneLine(id));
         if (file?.Trim() is { Length: > 0 }) body.Append("\nOutput: ").Append(OneLine(file));
-        return Notice("task", title, state, body.ToString(), MaxToolChars, at, text);
+        return Note("task", title, state, body.ToString(), MaxToolChars);
     }
 
     // What a person looks for first: the exit code, or that a limit and not somebody stopped it. A
@@ -238,12 +204,12 @@ public static partial class NativeTranscript
     [GeneratedRegex(@"^\s*was (?:stopped|killed) (\S.*)$")]
     private static partial Regex StoppedBecause();
 
-    private static TranscriptEntry Notice(string kind, string title, string? state, string body, int limit, DateTime? at, string? recorded = null)
+    private static WorkspaceView Note(string kind, string title, string? state, string body, int limit)
     {
-        recorded ??= body;
-        body = AnsiEscape().Replace(body, "").Trim();
+        // A NUL cannot be stored as JSON in Postgres.
+        body = AnsiEscape().Replace(body, "").Replace("\0", "").Trim();
         if (body.Length > limit) body = Cut(body, limit) + "…";
-        return new("note", title, at) { Notice = new(kind, state, body.Length == 0 ? null : body), Recorded = UnwrapPastes(recorded) };
+        return new("note", title, new(kind, state, body.Length == 0 ? null : body));
     }
 
     // Plain searches instead of an XML parser: the block is not XML, its values are free text that a

@@ -212,10 +212,10 @@ public class NativeTranscriptTests
         // confirmation with the SGR codes it styles the hint with.
         const string jsonl =
             """
-            {"type":"user","isSidechain":false,"message":{"role":"user","content":"<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request.</local-command-caveat>"},"isMeta":true,"promptId":"p1","uuid":"u1","timestamp":"2026-11-07T13:56:06.595Z"}
-            {"type":"user","isSidechain":false,"message":{"role":"user","content":"<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>claude-sonnet-5-5</command-args>"},"promptId":"p1","uuid":"u2","timestamp":"2026-11-07T13:56:06.595Z"}
-            {"type":"user","isSidechain":false,"message":{"role":"user","content":"<local-command-stdout>Set model to `Sonnet 5.5` and saved as your default for new sessions\u001b[2m\u001b[22m\n\u001b[2m     ANTHROPIC_MODEL is set to \u001b[22m`Opus 5.5`\u001b[2m — new sessions use that while it is set\u001b[22m</local-command-stdout>"},"promptId":"p1","uuid":"u3","timestamp":"2026-11-07T13:56:06.595Z"}
-            {"type":"user","isSidechain":false,"message":{"role":"user","content":"Which word?"},"origin":{"kind":"human"},"promptSource":"typed","uuid":"u4","timestamp":"2026-11-07T13:56:10.000Z"}
+            {"type":"user","message":{"role":"user","content":"<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request.</local-command-caveat>"},"isMeta":true,"promptId":"p1","uuid":"u1","timestamp":"2026-11-07T13:56:06.595Z"}
+            {"type":"user","message":{"role":"user","content":"<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>claude-sonnet-5-5</command-args>"},"promptId":"p1","uuid":"u2","timestamp":"2026-11-07T13:56:06.595Z"}
+            {"type":"user","message":{"role":"user","content":"<local-command-stdout>Set model to `Sonnet 5.5` and saved as your default for new sessions\u001b[2m\u001b[22m\n\u001b[2m     ANTHROPIC_MODEL is set to \u001b[22m`Opus 5.5`\u001b[2m — new sessions use that while it is set\u001b[22m</local-command-stdout>"},"promptId":"p1","uuid":"u3","timestamp":"2026-11-07T13:56:06.595Z"}
+            {"type":"user","message":{"role":"user","content":"Which word?"},"origin":{"kind":"human"},"promptSource":"typed","uuid":"u4","timestamp":"2026-11-07T13:56:10.000Z"}
             """;
 
         var entries = NativeTranscript.Parse(jsonl);
@@ -230,13 +230,13 @@ public class NativeTranscriptTests
     [InlineData("<local-command-stdout>\u001b[1mSet model to Haiku 5.5\u001b[22m</local-command-stdout>", "note", "Model switched to Haiku 5.5")]
     [InlineData("<local-command-stdout>Kept model as `Opus 5.5`</local-command-stdout>", null, null)]
     [InlineData("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>", null, null)]
-    // Other local commands are notes too (#1000); text that only contains the markup stays as it was.
-    [InlineData("<local-command-stdout>Total cost: $0.01</local-command-stdout>", "note", "Command output: Total cost: $0.01")]
+    // Other local commands, and text that only contains the markup, stay as they were.
+    [InlineData("<local-command-stdout>Total cost: $0.01</local-command-stdout>", "user", "<local-command-stdout>Total cost: $0.01</local-command-stdout>")]
     [InlineData("<command-name>/model</command-name> typed by hand", "user", "<command-name>/model</command-name> typed by hand")]
     [InlineData("Why does <local-command-stdout>Set model to `X`</local-command-stdout> appear?", "user", "Why does <local-command-stdout>Set model to `X`</local-command-stdout> appear?")]
     public void Claude_RecognisesOnlyTheModelCommandsOwnLines(string content, string? role, string? text)
     {
-        var line = System.Text.Json.JsonSerializer.Serialize(new { type = "user", isSidechain = false, message = new { role = "user", content } });
+        var line = System.Text.Json.JsonSerializer.Serialize(new { type = "user", message = new { role = "user", content } });
 
         var entries = NativeTranscript.Parse(line);
 

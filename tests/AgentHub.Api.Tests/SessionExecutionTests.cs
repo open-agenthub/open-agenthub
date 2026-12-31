@@ -147,7 +147,22 @@ public class SessionExecutionTests
             // A caller at the old end gets everything that came since, the new answer included.
             Assert.StartsWith(before, after);
             Assert.Contains("New answer", after[before.Length..]);
-            Assert.Equal(entries.Count(entry => entry.Notice is not null), history.Previous.Count(entry => entry.Notice is not null));
+            // The browser still gets every note, in its place.
+            static (string, string, string?) Seen(TranscriptEntry entry) => entry.ForWorkspace() is var shown ? (shown.Role, shown.Text, shown.Notice?.Kind) : default;
+            Assert.Equal(entries.Select(Seen), history.Previous.Select(Seen));
+
+            // Release 1.41 selects this column only, and inserts four values without naming any.
+            var recorded = File.ReadLines(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-1.41.0.jsonl")).First();
+            var rows = System.Text.Json.Nodes.JsonNode.Parse(recorded)!["rows"]!.AsArray().Select(row => System.Text.Json.Nodes.JsonNode.Parse((string)row!)!).ToList();
+            var found = new List<System.Text.Json.Nodes.JsonNode>();
+            await using (var select = new NpgsqlCommand($"SELECT entry::text FROM {schema}.session_execution_entries WHERE session_id='s' AND generation=0 ORDER BY ordinal", connection))
+            await using (var reader = await select.ExecuteReaderAsync())
+                while (await reader.ReadAsync()) found.Add(System.Text.Json.Nodes.JsonNode.Parse(reader.GetString(0))!);
+            Assert.Equal(rows.Count, found.Count);
+            Assert.All(rows.Zip(found), pair => Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(pair.First, pair.Second), pair.Second.ToJsonString()));
+            await using (var insert = new NpgsqlCommand($"INSERT INTO {schema}.session_execution_entries VALUES ('s',0,9999,'{{\"Role\":\"user\",\"Text\":\"from 1.41\"}}')", connection))
+                await insert.ExecuteNonQueryAsync();
+            Assert.Equal("from 1.41", (await store.ReadAsync("alice", "s"))!.Previous[^1].Text);
         }
         finally
         {

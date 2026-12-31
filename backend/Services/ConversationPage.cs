@@ -35,6 +35,7 @@ public sealed record ConversationPage(
     public static ConversationPage FromEntries(
         string sessionId, string phase, IReadOnlyList<TranscriptEntry> entries, int? offset, int? max)
     {
+        entries = [.. entries.Select(entry => entry.ForWorkspace())];
         var length = entries.Count;
         var boundary = entries.FirstOrDefault(entry => entry.Role == "boundary")?.Tool;
         // Switching native projections can replace earlier entries while increasing length.

@@ -27,3 +27,8 @@ node tests/ClaudeOwnMessagesProof/browser.cjs page.json
 
 `page.dll` is `../ModelSwitchNoteProof/page`. PLAYWRIGHT is the path of playwright-core, CHROMIUM the browser and
 SHOTS a path prefix outside the repository. BASELINE=1 takes only the pictures before.
+
+`Fixtures/claude-1.41.0.jsonl` holds, for this recording, the chat stream and 150 transcripts of
+`random-transcripts.py 7 150`, what release 1.41.0 made of them: plain text, first turn, stored rows. It was
+written by a small program that references the backend of that tag. With the same program and more random
+transcripts, 60,000 were compared without a difference.

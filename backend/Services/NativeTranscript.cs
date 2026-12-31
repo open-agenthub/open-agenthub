@@ -21,26 +21,30 @@ public sealed record TranscriptEntry(string Role, string Text, DateTime? At, str
     public long? Generation { get; init; }
     public string? Agent { get; init; }
     public IReadOnlyList<TranscriptAttachment>? Attachments { get; init; }
-    /// <summary>On a <c>note</c>: what kind it is and the text behind its line. The line alone is complete,
-    /// so a reader that does not know this shows it as it is.</summary>
-    public TranscriptNotice? Notice { get; init; }
-    /// <summary>What <see cref="NativeTranscript.Render"/> prints instead of <see cref="Text"/>: the text the
-    /// CLI recorded. Callers of the remote API and the MCP tools hold a character position in that
-    /// rendering, and during an update they get answers of both versions. It therefore stays what 1.41
-    /// printed, character for character; only a heading became "Note", which is as long as "User".</summary>
-    [System.Text.Json.Serialization.JsonIgnore]
-    public string? Recorded { get; init; }
-    /// <summary>1.41 did not read this record. The Workspace shows it, the plain text leaves it out, or every
-    /// later position in it would move.</summary>
-    [System.Text.Json.Serialization.JsonIgnore]
-    public bool WorkspaceOnly { get; init; }
-    /// <summary>Which of the CLI's two ways of recording a task's end this came from.</summary>
-    [System.Text.Json.Serialization.JsonIgnore]
-    public string? SourceKind { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string? PromptId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string? SourceId { get; init; }
+    /// <summary>On an entry of <see cref="ForWorkspace"/>: what kind of note it is and the text behind its line.
+    /// The line alone is complete, so a reader that does not know this shows it as it is.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TranscriptNotice? Notice { get; init; }
+
+    // The entry itself stays what release 1.41 read out of the line. The plain text, positions in it, the
+    // first turn of a handover, the bounds of a retained history and its rows in the database all
+    // rest on that, and during an update both versions work on them (docs/design/claude-notices.md).
+    // How the Workspace shows it is kept beside it.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public WorkspaceView? View { get; init; }
+    /// <summary>1.41 read nothing here. Only the Workspace shows it; everything else passes over it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool WorkspaceOnly { get; init; }
+    /// <summary>The end of a task as recorded, to recognise the second record of the same one.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public (string Text, bool DuringTurn)? Task { get; init; }
+
+    /// <summary>The entry as the Workspace and the conversation API show it.</summary>
+    public TranscriptEntry ForWorkspace() => View is null ? this : this with { Role = View.Role, Text = View.Text, Notice = View.Notice, View = null };
 }
 
 /// <summary>
@@ -75,11 +79,9 @@ public static partial class NativeTranscript
     }
 
     // Workspace hides native notices. During replacement they must never let a later
-    // matching prompt stand in for an unexpected first turn. That includes the messages Claude Code
-    // records as user lines and the Workspace shows as notes (#1000).
+    // matching prompt stand in for an unexpected first turn.
     public static string? FirstHandoverTurn(string? jsonl) =>
-        Append([], jsonl, verifyingHandover: true)
-            .FirstOrDefault(entry => entry.Role == "user" || entry.Recorded is not null && !entry.WorkspaceOnly) is { } first ? first.Recorded ?? first.Text : null;
+        Append([], jsonl, verifyingHandover: true).FirstOrDefault(entry => entry is { Role: "user", WorkspaceOnly: false })?.Text;
 
     public static IReadOnlyList<TranscriptEntry> Append(IReadOnlyList<TranscriptEntry> previous, string? jsonl) =>
         Append(previous, jsonl, verifyingHandover: false);
@@ -108,7 +110,11 @@ public static partial class NativeTranscript
                 else if (root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object)
                     ParseCodexLine(root, payload, entries, verifyingHandover);
                 else
+                {
+                    var first = entries.Count;
                     ParseClaudeLine(root, entries);
+                    AddClaudeView(root, first, entries);
+                }
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or ArgumentException)
             {
@@ -128,20 +134,20 @@ public static partial class NativeTranscript
     public static string Render(IReadOnlyList<TranscriptEntry> entries)
     {
         var sb = new StringBuilder();
-        foreach (var entry in entries)
+        foreach (var entry in entries.Where(entry => !entry.WorkspaceOnly))
         {
-            // An empty message was never printed; the Workspace has a line for it now.
-            if (entry.WorkspaceOnly || entry.Recorded is { } recorded && string.IsNullOrWhiteSpace(recorded)) continue;
             if (sb.Length > 0) sb.Append('\n');
             sb.Append("## ").Append(entry.Role switch
             {
+                // As long as "User": a caller's position in the text stays right.
+                "user" when entry.View?.Role == "note" => "Note",
                 "user" => "User",
                 "assistant" => "Assistant",
                 "tool" => "Tool: " + (entry.Tool ?? "?"),
                 "result" => "Result",
                 "note" => "Note",
                 _ => entry.Role
-            }).Append('\n').Append((entry.Recorded ?? entry.Text).TrimEnd()).Append('\n');
+            }).Append('\n').Append(entry.Text.TrimEnd()).Append('\n');
         }
         return sb.ToString();
     }
@@ -174,7 +180,6 @@ public static partial class NativeTranscript
             AddText(entries, "user", UnwrapPastes(ContentText(attachment, "prompt")), Timestamp(root, "timestamp"));
             return;
         }
-        if (ParseClaudeNotice(root, type, entries)) return;
         if (type is not ("user" or "assistant")) return;
         // Meta lines are the CLI talking to itself (command caveats, injected tool guidance);
         // sidechains are sub-agents whose turns the main conversation already summarises.
@@ -200,6 +205,15 @@ public static partial class NativeTranscript
         if (content.ValueKind == JsonValueKind.String)
         {
             var value = content.GetString();
+            // Clear commands are CLI bookkeeping; the Workspace renders its own readable boundary.
+            if (type == "user" && value is not null &&
+                (value.StartsWith("<command-name>/clear</command-name>", StringComparison.Ordinal) ||
+                 value.StartsWith("<command-name>/new</command-name>", StringComparison.Ordinal))) return;
+            if (type == "user" && value is not null && !TypedByPerson(root) && ModelCommand(value, out var note))
+            {
+                if (note is not null) entries.Add(new TranscriptEntry("note", note, at));
+                return;
+            }
             AddText(entries, type, type == "user" ? UnwrapPastes(value) : value, at);
             return;
         }
@@ -274,10 +288,16 @@ public static partial class NativeTranscript
     [GeneratedRegex(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])")]
     private static partial Regex AnsiEscape();
 
+    // Claude Code marks what the person typed with origin.kind "human"; the lines it records for
+    // a local command carry no origin. Typing the exact command markup by hand stays a prompt.
+    private static bool TypedByPerson(JsonElement root)
+        => root.TryGetProperty("origin", out var origin) && StringOr(origin, "kind") == "human";
+
     /// <summary>
     /// Whether <paramref name="value"/> is one of the lines Claude Code records for <c>/model</c>.
     /// The command line and a "kept" answer are dropped (<paramref name="note"/> null); a switch
-    /// becomes the note "Model switched to …".
+    /// becomes the note "Model switched to …". What the Workspace shows for other local commands is decided in
+    /// <see cref="AddClaudeView"/>.
     /// </summary>
     private static bool ModelCommand(string value, out string? note)
     {
@@ -409,10 +429,10 @@ public static partial class NativeTranscript
 
     // ------------------------------------------------------------------ shared
 
-    private static void AddText(List<TranscriptEntry> entries, string role, string? text, DateTime? at, string? recorded = null)
+    private static void AddText(List<TranscriptEntry> entries, string role, string? text, DateTime? at)
     {
         if (!string.IsNullOrWhiteSpace(text))
-            entries.Add(role == "user" ? WithAttachments(new TranscriptEntry(role, text, at) { Recorded = recorded }, PathAttachments(text))
+            entries.Add(role == "user" ? WithAttachments(new TranscriptEntry(role, text, at), PathAttachments(text))
                 : new TranscriptEntry(role, text, at));
     }
 

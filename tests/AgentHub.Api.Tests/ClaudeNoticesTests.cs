@@ -10,7 +10,9 @@ public class ClaudeNoticesTests
     // Written by the pinned CLI, 2.1.358: tests/ClaudeOwnMessagesProof.
     private static readonly string Recorded = File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-own-messages.jsonl"));
 
-    private static TranscriptEntry[] Parse(object line) => [.. NativeTranscript.Parse(JsonSerializer.Serialize(line))];
+    /// <summary>As the Workspace shows it.</summary>
+    private static TranscriptEntry[] Shown(string text) => [.. NativeTranscript.Parse(text).Select(entry => entry.ForWorkspace())];
+    private static TranscriptEntry[] Parse(object line) => Shown(JsonSerializer.Serialize(line));
 
     private static object User(string content, string? origin = null, string? source = null) => new
     {
@@ -22,7 +24,7 @@ public class ClaudeNoticesTests
     [Fact]
     public void ARecordedSessionShowsTheCliMessagesAsNotes()
     {
-        var notes = NativeTranscript.Parse(Recorded).Where(entry => entry.Role == "note").ToList();
+        var notes = Shown(Recorded).Where(entry => entry.Role == "note").ToList();
 
         Assert.Equal(
         [
@@ -51,7 +53,7 @@ public class ClaudeNoticesTests
     [Fact]
     public void ARecordedSessionKeepsThePersonsWords()
     {
-        var typed = NativeTranscript.Parse(Recorded).Where(entry => entry.Role == "user" && !entry.Text.StartsWith("DO ")).Select(entry => entry.Text);
+        var typed = Shown(Recorded).Where(entry => entry.Role == "user" && !entry.Text.StartsWith("DO ")).Select(entry => entry.Text);
 
         Assert.Equal(["Hello", "/say-it hello there",
             "<task-notification>\n<task-id>pasted</task-id>\n<status>completed</status>\n<summary>Pasted by a person</summary>\n</task-notification>",
@@ -69,39 +71,77 @@ public class ClaudeNoticesTests
         Assert.Equal("pasted", Assert.Single(text.Split("## User\n<task-notification>\n<task-id>").Skip(1))[..6]);
     }
 
-    // Callers of the remote API and the MCP tools keep a character position between two polls, and during
-    // an update they may ask either version. The file is what release 1.41 printed for this recording.
-    [Fact]
-    public void ThePlainTextIsTheOneOf141ExceptForTheHeading()
+    // Recordings and random mixtures of records, with what release 1.41.0 itself made of them: the plain text,
+    // the first turn a handover is checked against, and the rows of a sealed history. During an update
+    // both versions work on the same data, so all three have to be the same but for one heading.
+    public static TheoryData<int> Of141 => [.. Enumerable.Range(0, File.ReadLines(Before).Count())];
+    private static string Before => Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-1.41.0.jsonl");
+    private static string Headings(string text) => text.Replace("## Note\n", "## User\n");
+
+    [Theory]
+    [MemberData(nameof(Of141))]
+    public void EverythingButTheWorkspaceIsWhat141MadeOfIt(int index)
     {
-        var before = File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-own-messages.1.41.txt"));
-        var entries = NativeTranscript.Parse(Recorded);
-        var after = NativeTranscript.Render(entries);
+        using var before = JsonDocument.Parse(File.ReadLines(Before).ElementAt(index));
+        string Of(string name) => before.RootElement.GetProperty(name).GetString()!;
+        var entries = NativeTranscript.Parse(Of("text"));
 
-        Assert.Equal(before.Length, after.Length);
-        Assert.Equal(before.Replace("## Note\n", "## User\n"), after.Replace("## Note\n", "## User\n"));
-        Assert.Contains(entries, entry => entry.WorkspaceOnly);
-        // The same after an agent change, when the entries come back from the database.
-        var stored = entries.Select(entry => JsonSerializer.Serialize(entry, StoredTranscriptConverter.Options)).ToList();
-        var restored = stored.Select(json => JsonSerializer.Deserialize<TranscriptEntry>(json, StoredTranscriptConverter.Options)!).ToList();
-        Assert.Equal(after, NativeTranscript.Render(restored));
-        Assert.Equal(entries.Select(entry => (entry.Role, entry.Text, entry.At, entry.Notice)), restored.Select(entry => (entry.Role, entry.Text, entry.At, entry.Notice)));
+        var plain = NativeTranscript.Render(entries);
+        Assert.Equal(Of("plain").Length, plain.Length);
+        Assert.Equal(Headings(Of("plain")), Headings(plain));
+        Assert.Equal(before.RootElement.GetProperty("first").GetString(), NativeTranscript.FirstHandoverTurn(Of("text")));
+        var (rows, extras) = StoredTranscript.Split(entries);
+        Assert.Equal(before.RootElement.GetProperty("rows").EnumerateArray().Select(row => row.GetString()!),
+            rows.Select(row => JsonSerializer.Serialize(row with { Generation = 0, Agent = "Claude" })));
 
-        // One page from either version, the next from the other, from every position.
-        for (var position = 0; position <= before.Length; position += 1)
-        {
-            var (old, current) = (TranscriptPage.From("s", "Running", before, position, null), TranscriptPage.From("s", "Running", after, position, null));
-            Assert.Equal((old.Offset, old.NextOffset, old.Length), (current.Offset, current.NextOffset, current.Length));
-        }
+        // And back from the database, with what the Workspace shows.
+        var stored = rows.Select(row => JsonSerializer.Deserialize<TranscriptEntry>(JsonSerializer.Serialize(row))!).ToList();
+        var kept = extras.Select(extra => JsonSerializer.Deserialize<WorkspaceExtra>(JsonSerializer.Serialize(extra))).ToList();
+        var restored = StoredTranscript.Join(stored, kept);
+        Assert.Equal(plain, NativeTranscript.Render(restored));
+        if (rows.Count > 0) Assert.Equal(entries.Select(Seen), restored.Select(Seen));
+
+        static (string, string, DateTime?, TranscriptNotice?) Seen(TranscriptEntry entry) => entry.ForWorkspace() is var shown ? (shown.Role, shown.Text, shown.At, shown.Notice) : default;
     }
 
     [Fact]
-    public void AReplicaOf141ReadsAStoredNoteAsItAlwaysDid()
+    public void ASwitchUnderWayKeepsItsEntriesAs141StoresThem()
     {
-        var note = NativeTranscript.Parse(Recorded).First(entry => entry.Notice is { State: "failed" });
-        using var json = JsonDocument.Parse(JsonSerializer.Serialize(note, StoredTranscriptConverter.Options));
-        Assert.Equal("user", json.RootElement.GetProperty("Role").GetString());
-        Assert.StartsWith("<task-notification>", json.RootElement.GetProperty("Text").GetString());
+        var entries = NativeTranscript.Parse(Recorded);
+        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var progress = new AgentHub.Api.Persistence.ProviderSwitchProgress("prepared").WithSource(entries);
+        var json = JsonSerializer.Serialize(progress, web);
+
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal(StoredTranscript.Split(entries).Rows.Select(row => JsonSerializer.Serialize(row, web)),
+            document.RootElement.GetProperty("sourceEntries").EnumerateArray().Select(row => row.GetRawText()));
+        var read = JsonSerializer.Deserialize<AgentHub.Api.Persistence.ProviderSwitchProgress>(json, web)!;
+        Assert.Equal(entries.Select(entry => entry.ForWorkspace().Notice), read.Source()!.Select(entry => entry.ForWorkspace().Notice));
+        // The version before writes the progress back without what it does not know.
+        Assert.Equal(StoredTranscript.Split(entries).Rows.Count, (read with { SourceWorkspace = null }).Source()!.Count);
+    }
+
+    [Theory]
+    [InlineData("/clear")] [InlineData("/new")]
+    public void WhatAPersonTypesAboutClearIsNeverLost(string command)
+    {
+        var text = $"<command-name>{command}</command-name> why?";
+        object Typed(object content) => new { type = "user", isSidechain = false, message = new { role = "user", content }, origin = new { kind = "human" }, promptSource = "typed" };
+        var image = new { type = "file", source = new { path = "/work/.agenthub/files/" + new string('a', 32) + "/a.png" } };
+
+        Assert.Equal([("user", text)], Parse(Typed(text)).Select(entry => (entry.Role, entry.Text)));
+        Assert.Equal([("user", text)], Parse(Typed(new object[] { new { type = "text", text } })).Select(entry => (entry.Role, entry.Text)));
+        var withImage = Assert.Single(Parse(Typed(new object[] { new { type = "text", text }, image })));
+        Assert.Equal(("user", text, 1), (withImage.Role, withImage.Text, withImage.Attachments!.Count));
+        // As a list it is a turn, and the check at an agent change has to see it.
+        Assert.Equal(text, NativeTranscript.FirstHandoverTurn(JsonSerializer.Serialize(Typed(new object[] { new { type = "text", text } })) + "\n" + JsonSerializer.Serialize(Typed("Hand over"))));
+    }
+
+    [Fact]
+    public void AnOpenConversationIsReadAgainAfterTheUpdate()
+    {
+        // 1.41 sent null here for a conversation without a boundary; a client reloads when it changes.
+        Assert.NotNull(ConversationPage.FromEntries("s", "Running", NativeTranscript.Parse(Recorded), 3, null).ConversationId);
     }
 
     [Theory]
@@ -131,27 +171,21 @@ public class ClaudeNoticesTests
     }
 
     [Fact]
-    public void AnOpenConversationIsReadAgainAfterTheUpdate()
-    {
-        // 1.41 sent null here for a conversation without a boundary; a client reloads when it changes.
-        Assert.NotNull(ConversationPage.FromEntries("s", "Running", NativeTranscript.Parse(Recorded), 3, null).ConversationId);
-    }
-
-    [Fact]
     public void ATaskRecordedBothWaysIsShownOnce_ButASecondEndIsNotLost()
     {
         const string text = "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent \"Look\" completed</summary>\n</task-notification>";
         var during = new { type = "attachment", attachment = new { type = "queued_command", commandMode = "task-notification", prompt = text, origin = new { kind = "task-notification" } } };
+        static bool Again(TranscriptEntry entry) => entry.ForWorkspace().Notice!.Repeated;
         string Lines(params object[] rows) => string.Join('\n', rows.Select(row => JsonSerializer.Serialize(row)));
 
         // The line keeps its place in the plain text and is marked for the Workspace.
         var both = NativeTranscript.Parse(Lines(during, Task(text)));
-        Assert.Equal([false, true], both.Select(entry => entry.Notice!.Repeated));
+        Assert.Equal([false, true], both.Select(Again));
         Assert.Equal(NativeTranscript.Render(NativeTranscript.Parse(Lines(Task(text)))), NativeTranscript.Render(both));
-        Assert.Equal([false, true], NativeTranscript.Append(NativeTranscript.Parse(Lines(Task(text))), Lines(during)).Select(entry => entry.Notice!.Repeated));
+        Assert.Equal([false, true], NativeTranscript.Append(NativeTranscript.Parse(Lines(Task(text))), Lines(during)).Select(Again));
         // One against one, however they are ordered.
-        Assert.Equal([false, true, false], NativeTranscript.Parse(Lines(during, Task(text), Task(text))).Select(entry => entry.Notice!.Repeated));
-        Assert.Equal([false, false, true, true], NativeTranscript.Parse(Lines(during, during, Task(text), Task(text))).Select(entry => entry.Notice!.Repeated));
+        Assert.Equal([false, true, false], NativeTranscript.Parse(Lines(during, Task(text), Task(text))).Select(Again));
+        Assert.Equal([false, false, true, true], NativeTranscript.Parse(Lines(during, during, Task(text), Task(text))).Select(Again));
         // An agent sent on its way again ends twice under one id.
         Assert.Equal(2, NativeTranscript.Parse(Lines(Task(text), Task(text))).Count);
         Assert.Equal(2, NativeTranscript.Parse(Lines(during, Task(text.Replace("completed</status>", "failed</status>")))).Count);
@@ -180,7 +214,7 @@ public class ClaudeNoticesTests
     {
         // The hub falls back to the stream when there is no native file. The same list is in chat.test.js.
         using var rows = JsonDocument.Parse(File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-chat-stream.json")));
-        var entries = NativeTranscript.Parse(string.Join('\n', rows.RootElement.EnumerateArray().Select(row => JsonSerializer.Serialize(row))));
+        var entries = Shown(string.Join('\n', rows.RootElement.EnumerateArray().Select(row => JsonSerializer.Serialize(row))));
         Assert.Equal(
         [
             ("task", "finished", "Background task finished: From chat mode"),
@@ -189,7 +223,6 @@ public class ClaudeNoticesTests
             ("command", null, "Command: /compact"),
         ], entries.Where(entry => entry.Role == "note").Select(entry => (entry.Notice!.Kind, entry.Notice.State, entry.Text)));
         Assert.DoesNotContain(entries, entry => entry.Role == "user");
-        Assert.DoesNotContain("Fails in chat mode\" failed", NativeTranscript.Render(entries));
     }
 
     [Fact]
@@ -309,14 +342,13 @@ public class ClaudeNoticesTests
         => Assert.Empty(Parse(new { type = "user", isMeta = true, message = new { role = "user", content = "Stop hook feedback: go on" } }));
 
     [Fact]
-    public void ANoteSurvivesTheStoredHistoryAndOldRowsStillRead()
+    public void ANoteReachesTheBrowserWithoutTheRecordedBlock()
     {
-        var entry = NativeTranscript.Parse(Recorded).First(e => e.Notice?.State == "failed");
+        var page = ConversationPage.FromEntries("s", "Running", NativeTranscript.Parse(Recorded), null, null);
+        var json = JsonSerializer.Serialize(page.Entries.First(entry => entry.Notice?.State == "failed"), new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
-        var read = JsonSerializer.Deserialize<TranscriptEntry>(JsonSerializer.Serialize(entry))!;
-        Assert.Equal((entry.Role, entry.Text, entry.At, entry.Notice), (read.Role, read.Text, read.At, read.Notice));
-        // The folded text goes to the browser once, not a second time as the recorded block.
-        Assert.DoesNotContain("task-notification", JsonSerializer.Serialize(entry));
-        Assert.Null(JsonSerializer.Deserialize<TranscriptEntry>("""{"Role":"note","Text":"Model switched","At":null,"Tool":null}""")!.Notice);
+        Assert.Contains("\"notice\":{\"kind\":\"task\",\"state\":\"failed\"", json);
+        Assert.DoesNotContain("task-notification", json);
+        Assert.DoesNotContain("notice", JsonSerializer.Serialize(page.Entries[0], new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     }
 }

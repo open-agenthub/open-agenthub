@@ -41,19 +41,32 @@ not XML, and every part can be missing. The browser shows the folded text as pla
 Chat mode reads the CLI's stream in the browser, where the same things are marked differently
 (`isSynthetic`, `local_command_run`, `task_notification`). It builds the same notes there.
 
-## Positions
+## Two versions at the same time
 
-Callers of the remote API and the MCP tools keep a character position. The plain text stays what 1.41
-printed, character for character, except that a heading became "Note", which is as long as "User".
-What 1.41 did not read (tasks that ended during a turn, scheduled prompts, some command output) is
-left out of it and shown in the Workspace only. Two other forms were built and dropped. Printing only the
-line made the text shorter, and a poller carried over the update skipped answers. Printing the new
-records as well made it longer, and with two versions running during an update a position from the
-new one skipped text of the old one. A versioned position was rejected: every caller would have to
-learn it.
+During an update, replicas of both versions read and write the same sessions. Callers of the remote API
+and the MCP tools keep a character position, a handover is checked against the first turn, and a
+sealed history is cut at a number of characters. All of that has to come out the same in both, or
+somebody misses an answer.
 
-After an agent change the entries come from the database. They are stored with their recorded text, in
-the form 1.41 wrote, so both versions print the same from them.
+The reader of 1.41 therefore stays as it was and its entries say what they said. How the Workspace shows
+an entry is kept beside it, and entries for records 1.41 passed over are marked as the Workspace's own;
+the plain text, the first turn and the bounds pass over them. Only a heading differs: "Note" instead
+of "User", which has the same length. In the database the rows are those of 1.41, and the Workspace's
+part is a column of its own that 1.41 does not read.
+
+Four other forms were built or tried and dropped:
+
+- Printing only the short line: the text became shorter, and a position from before skipped answers.
+- Printing the new records as well: the text became longer, and a position from the new version skipped
+  text of the old one.
+- Changing the entries and restoring the old text when printing: every other use of them needed its own
+  repair, and the check of a handover passed over a message.
+- Extra fields in the stored rows: 1.41 ignored the fields and printed the extra rows.
+
+A versioned position was rejected: every caller would have to learn it.
+
+A test holds text, first turn and rows against what release 1.41.0 itself made of recordings and of random
+mixtures of records (`tests/ClaudeOwnMessagesProof/random-transcripts.py`).
 
 Open conversations in the browser count entries and are read again when the conversation's id changes,
 which it does once with the update.

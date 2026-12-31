@@ -13,7 +13,20 @@ public sealed record ProviderSwitchRequest(Guid RequestId, string SessionId, lon
     AgentKind SourceAgent, string SourcePodUid, string? ClaimUid, ProviderSwitchTarget Target, string Handover, string? ReviewHash = null,
     RepositoryCheckpoint? Repositories = null);
 public sealed record ProviderSwitchProgress(string Phase, string? TargetPodUid = null,
-    string? SourceNativeId = null, IReadOnlyList<TranscriptEntry>? SourceEntries = null, string? Error = null, string? TargetNativeId = null, bool SourceStopAcknowledged = false, bool RepositoryStopVerified = false);
+    string? SourceNativeId = null, IReadOnlyList<TranscriptEntry>? SourceEntries = null, string? Error = null, string? TargetNativeId = null, bool SourceStopAcknowledged = false, bool RepositoryStopVerified = false)
+{
+    /// <summary>Beside <see cref="SourceEntries"/>, which stay what 1.41 stores (<see cref="StoredTranscript"/>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<WorkspaceExtra?>? SourceWorkspace { get; init; }
+
+    public ProviderSwitchProgress WithSource(IReadOnlyList<TranscriptEntry> entries)
+    {
+        var (rows, extras) = StoredTranscript.Split(entries);
+        return this with { SourceEntries = rows, SourceWorkspace = extras.Any(extra => extra is not null) ? extras : null };
+    }
+
+    public IReadOnlyList<TranscriptEntry>? Source() => SourceEntries is null ? null : StoredTranscript.Join(SourceEntries, SourceWorkspace);
+}
 public sealed record ProviderSwitchOperation(ProviderSwitchRequest Request, ProviderSwitchProgress Progress);
 
 public interface IProviderSwitchStore
@@ -33,7 +46,7 @@ public sealed class PostgresProviderSwitchStore(IConfiguration configuration, IE
     AgentHub.Api.Permissions.PermissionStore? permissions = null) : IProviderSwitchStore
 {
     private readonly NpgsqlDataSource _db = PostgresDataSources.Shared(configuration);
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Converters = { new StoredTranscriptConverter() } };
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         await SchemaScript.ApplyAsync(_db, nameof(PostgresProviderSwitchStore), """

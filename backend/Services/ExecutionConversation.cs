@@ -23,7 +23,9 @@ public static class ExecutionConversation
         while (start > 0 && count < PostgresSessionExecutionStore.MaxHistoryEntries)
         {
             var entry = all[start - 1];
-            var length = entry.Text.Length + (entry.Tool?.Length ?? 0) + (entry.Notice?.Body?.Length ?? 0) + 100;
+            // Not in the plain text, so it must not decide where that begins.
+            if (entry.WorkspaceOnly) { start--; continue; }
+            var length = entry.Text.Length + (entry.Tool?.Length ?? 0) + 100;
             if (chars + length > PostgresSessionExecutionStore.MaxHistoryChars) break;
             chars += length; start--; count++;
         }
