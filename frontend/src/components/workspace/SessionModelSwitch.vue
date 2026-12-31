@@ -35,11 +35,26 @@ const confirmed = ref('')
 const listId = `session-models-${Math.random().toString(36).slice(2, 10)}`
 const root = ref(null)
 const models = computed(() => modelOptions(view.value))
+// Keep the report out of the editable value. Only a pick or typed id can start a model.
 const current = computed(() => currentModel(view.value, confirmed.value))
+const reported = computed(() => confirmed.value || props.session.reportedModel)
+const shown = computed(() => reported.value || current.value)
+const listed = computed(() => models.value.find(m => m.id === shown.value) ||
+  models.value.find(m => m.resolvedId === shown.value))
+const highlighted = computed(() => listed.value?.id || shown.value)
+const label = computed(() => listed.value?.label || shown.value || 'CLI default')
+const detail = computed(() => {
+  if (!reported.value) return ''
+  const selected = view.value?.selected
+  if (!selected) return 'CLI default'
+  if (selected === reported.value || listed.value?.id === selected) return ''
+  return 'Selected: ' + selected
+})
+const description = computed(() => [label.value, detail.value].filter(Boolean).join(' · '))
 const mode = computed(() => view.value?.switchMode || 'unsupported')
 const canSwitch = computed(() => view.value?.canSwitch === true && mode.value !== 'unsupported')
 const choice = computed(() => String(draft.value || '').trim())
-const unchanged = computed(() => !!choice.value && choice.value === current.value)
+const unchanged = computed(() => !!choice.value && choice.value === highlighted.value)
 const blocked = computed(() => mode.value === 'live' && !!props.busy)
 const ready = computed(() => canSwitch.value && !applying.value && validModelId(choice.value) && !unchanged.value && !blocked.value)
 
@@ -58,6 +73,13 @@ watch(() => props.session.id, () => { view.value = null; confirmed.value = ''; r
 watch(() => props.session.modelName, value => {
   if (view.value) view.value = { ...view.value, selected: value || null }
   if (confirmed.value && confirmed.value !== value && props.session.agent !== 'OpenClaw') confirmed.value = ''
+})
+watch(() => props.session.reportedModel, () => { confirmed.value = '' })
+watch(() => [props.session.agent, props.session.credentialId, props.session.authMode].join('|'), () => {
+  confirmed.value = ''
+  open.value = false
+  view.value = null
+  void load()
 })
 onMounted(load)
 
@@ -118,23 +140,24 @@ onBeforeUnmount(() => {
 <template>
   <div v-if="view" ref="root" class="model-switch" :class="{ inline: placement === 'inline' }" data-model-switch @focusout="onFocusOut">
     <button v-if="canSwitch" type="button" class="chip" data-model-switch-toggle :aria-expanded="open" aria-haspopup="dialog"
-      :aria-label="`Model: ${current || 'CLI default'}`" :title="`${current || 'CLI default'} — ${switchModeNote(mode, session.agent)}`" @click="toggle">
+      :aria-label="`Model: ${description}`" :title="`${description} — ${switchModeNote(mode, session.agent)}`" @click="toggle">
       <svg class="mark" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h8v8H5zM7 2v3M11 2v3M7 13v3M11 13v3M2 7h3M2 11h3M13 7h3M13 11h3" /></svg>
-      <span class="value" data-model-current>{{ current || 'CLI default' }}</span><NavIcon name="up" class="chevron" />
+      <span class="value" data-model-current>{{ label }}</span><NavIcon name="up" class="chevron" />
     </button>
-    <span v-else class="chip readonly" data-model-readonly :title="`The model this session runs on: ${current || 'CLI default'}`">
-      <span class="value" data-model-current>{{ current || 'CLI default' }}</span>
+    <span v-else class="chip readonly" data-model-readonly :title="`The model this session runs on: ${description}`">
+      <span class="value" data-model-current>{{ label }}</span>
     </span>
     <div v-if="open" class="pop" :class="placement" role="dialog" aria-label="Switch model" data-model-switch-pop>
       <strong class="heading">{{ mode === 'live' ? 'Model from the next message on' : 'Model from the next restart on' }}</strong>
+      <p v-if="reported" class="note" data-model-report>{{ description }}</p>
       <p class="note" :class="mode" data-model-switch-mode>{{ switchModeNote(mode, session.agent) }}</p>
       <ul v-if="models.length" class="options" aria-label="Models this account offers">
         <li v-for="model in models" :key="model.id">
-          <button type="button" class="option" :class="{ on: model.id === current }" :aria-pressed="model.id === current"
-            :disabled="applying || (blocked && model.id !== current)" :data-model-switch-option="model.id" @click="pick(model.id)">
-            <span class="about"><span class="name">{{ model.id }}<span v-if="model.isDefault && model.id !== current" class="tag"> · default</span></span>
+          <button type="button" class="option" :class="{ on: model.id === highlighted }" :aria-pressed="model.id === highlighted"
+            :disabled="applying || (blocked && model.id !== highlighted)" :data-model-switch-option="model.id" @click="pick(model.id)">
+            <span class="about"><span class="name">{{ model.id }}<span v-if="model.isDefault && model.id !== highlighted" class="tag"> · default</span></span>
               <span v-if="model.description || capabilityText(model)" class="caps">{{ model.description || capabilityText(model) }}</span></span>
-            <svg v-if="model.id === current" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 9.500 3.500 3.500L14 5.500" /></svg>
+            <svg v-if="model.id === highlighted" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 9.500 3.500 3.500L14 5.500" /></svg>
           </button>
         </li>
       </ul>

@@ -18,6 +18,8 @@ function readPage(db, sessionID, cursor) {
     if (!session || session.parent_id) return [];
     const messages = db.prepare(`SELECT id, time_created,
       json_extract(data, '$.role') AS role,
+      substr(json_extract(data, '$.providerID'), 1, 201) AS provider,
+      substr(json_extract(data, '$.modelID'), 1, 201) AS model,
       json_extract(data, '$.time.completed') AS completed,
       substr(json_extract(data, '$.error.name'), 1, 255) AS error,
       EXISTS(SELECT 1 FROM message successor WHERE successor.session_id = message.session_id
@@ -122,7 +124,7 @@ function journalCursor(file, fsImpl) {
   } finally { if (fd !== undefined) fsImpl.closeSync(fd); }
 }
 
-function exportTranscript({ home, sessionID, fsImpl = fs, openDatabase, env = process.env, onUnavailable = () => {} }) {
+function exportTranscript({ home, sessionID, onModel, fsImpl = fs, openDatabase, env = process.env, onUnavailable = () => {} }) {
   if (!/^ses_[A-Za-z0-9]+$/.test(sessionID || '')) return null;
   const root = path.join(home, '.opencode');
   const file = path.join(root, 'agenthub-native-transcripts', sessionID + '.jsonl');
@@ -135,6 +137,9 @@ function exportTranscript({ home, sessionID, fsImpl = fs, openDatabase, env = pr
     const secrets = createSecretMask({ env, fs: fsImpl });
     secrets.refresh();
     for (const message of page) fsImpl.appendFileSync(file, JSON.stringify(normalize(message, secrets.mask)) + '\n', { mode: 0o600 });
+    // The page is already restricted to the root conversation. Keep model metadata out of chat.
+    const answer = page.findLast(row => row.role === 'assistant' && !row.error && row.provider && row.model);
+    if (answer) onModel?.(answer.provider + '/' + answer.model, answer.time_created);
     return fsImpl.existsSync(file) ? file : null;
   } catch (error) {
     onUnavailable(error);

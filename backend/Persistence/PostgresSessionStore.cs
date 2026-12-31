@@ -135,6 +135,7 @@ public sealed class SessionRecord
     /// <summary>When the pod last reported that its agent works. Read only: written by
     /// <see cref="ISessionStore.SetAgentWorkingAsync"/> alone, never with the whole row.</summary>
     public DateTime? AgentWorkingAt { get; set; }
+    public string? ReportedModel { get; set; }
 }
 
 public interface ISessionStore
@@ -231,6 +232,7 @@ public interface ISessionStore
     /// <c>agent_working_at</c> and nothing else, as it comes every 30 seconds.
     /// </summary>
     Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default) => Task.CompletedTask;
+    Task SetReportedModelAsync(string id, string callbackToken, string? run, string? model, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>
     /// Sessions whose self-deletion deadline has passed, across every owner — the one query on
     /// the table that is not owner-scoped, which is why it is its own method rather than a filter
@@ -377,6 +379,20 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_working_at TIMESTAMPTZ;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
+        // A report belongs to one launch. Clear it also when an older hub starts the next pod.
+        await SchemaScript.ApplyAsync(_db, "ReportedModel", """
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS reported_model TEXT;
+            CREATE OR REPLACE FUNCTION reset_reported_model() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                NEW.reported_model := NULL;
+                RETURN NEW;
+            END $$;
+            CREATE OR REPLACE TRIGGER reset_reported_model BEFORE UPDATE OF callback_token, run_uid, agent, status, execution_generation ON sessions
+                FOR EACH ROW WHEN (OLD.callback_token IS DISTINCT FROM NEW.callback_token OR OLD.run_uid IS DISTINCT FROM NEW.run_uid
+                    OR OLD.agent IS DISTINCT FROM NEW.agent OR OLD.execution_generation IS DISTINCT FROM NEW.execution_generation
+                    OR (OLD.status IS DISTINCT FROM NEW.status AND NEW.status IN ('Paused','Pending')))
+                EXECUTE FUNCTION reset_reported_model();
+            """, ct);
         await SchemaScript.ApplyAsync(_db, "TerminalApproval", """
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS terminal_approvals JSONB NOT NULL DEFAULT '{}';
             CREATE OR REPLACE FUNCTION reset_terminal_approvals() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -736,6 +752,20 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    public async Task SetReportedModelAsync(string id, string callbackToken, string? run, string? model, CancellationToken ct = default)
+    {
+        // The next run can take over between the cluster check and this write.
+        await using var cmd = _db.CreateCommand("""
+            UPDATE sessions SET reported_model = @model WHERE id = @id AND callback_token = @token
+              AND (@run IS NULL OR (run_uid = @run AND NOT run_ended))
+            """);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("token", callbackToken);
+        cmd.Parameters.AddWithValue("model", NpgsqlTypes.NpgsqlDbType.Text, (object?)model ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("run", NpgsqlTypes.NpgsqlDbType.Text, (object?)run ?? DBNull.Value);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("UPDATE sessions SET agent_working_at=now() WHERE id=@id AND callback_token=@token");
@@ -814,7 +844,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -939,6 +969,7 @@ public sealed class PostgresSessionStore : ISessionStore
         WarningSaveTime = r.IsDBNull(56) ? null : r.GetDateTime(56),
         LastAgentActivityAt = r.IsDBNull(58) ? null : r.GetDateTime(58),
         MaintenanceUntil = r.IsDBNull(57) ? null : r.GetDateTime(57),
-        AgentWorkingAt = r.IsDBNull(61) ? null : r.GetDateTime(61)
+        AgentWorkingAt = r.IsDBNull(61) ? null : r.GetDateTime(61),
+        ReportedModel = r.IsDBNull(62) ? null : r.GetString(62)
     };
 }

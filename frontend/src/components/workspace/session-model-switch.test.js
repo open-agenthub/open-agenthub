@@ -23,6 +23,30 @@ async function opened(props) {
 }
 
 describe('session model switch', () => {
+  it('displays the reported label without copying the report into the model choice', async () => {
+    const view = catalog()
+    view.catalog.models[1].label = 'Luna'
+    const api = client({ sessionModels: vi.fn().mockResolvedValue(view) })
+    const wrapper = await opened({ session: { ...session, reportedModel: 'gpt-6-luna' }, client: api })
+    expect(wrapper.get('[data-model-current]').text()).toBe('Luna')
+    expect(wrapper.get('[data-model-report]').text()).toContain('Selected: gpt-6.1-sol')
+    expect(wrapper.get('[data-model-switch-input]').element.value).toBe(session.modelName)
+    await wrapper.setProps({ session: { ...session, reportedModel: 'different' } })
+    expect(wrapper.get('[data-model-current]').text()).toBe('different')
+    expect(api.switchSessionModel).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps the default visible for a viewer and drops the previous report on restart', async () => {
+    const api = client({ sessionModels: vi.fn().mockResolvedValue(catalog({ selected: null, canSwitch: false })) })
+    const wrapper = mount(SessionModelSwitch, { props: { session: { id: 's1', reportedModel: 'demo' }, client: api } })
+    await flushPromises()
+    expect(wrapper.get('[data-model-readonly]').attributes('title')).toContain('demo · CLI default')
+    await wrapper.setProps({ session: { id: 's1' } })
+    expect(wrapper.get('[data-model-current]').text()).toBe('CLI default')
+    wrapper.unmount()
+  })
+
   it('switches live, shows the agent\'s confirmation and the new model', async () => {
     const api = client({ switchSessionModel: vi.fn().mockResolvedValue({ model: 'gpt-6-luna', mode: 'live', confirmation: '• Model changed to gpt-6-luna medium' }) })
     const wrapper = await opened({ session, client: api })

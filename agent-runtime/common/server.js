@@ -223,6 +223,14 @@ function createCommonServer(options = {}) {
   let scrollPut = env.AGENTHUB_SCROLLBACK_PUT_URL || '';
   let transcriptPut = env.AGENTHUB_TRANSCRIPT_PUT_URL || '';
   const home = env.HOME || '/home/agent';
+  const models = callback && token && driver.modelEvidence
+    ? require('./reported-model').createModelReporter({
+      agent: driver.name, files: fs.promises, home, env, mask: value => secretMask.mask(value),
+      send: model => fetchImpl(callback + '/reported-model', {
+        method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model }), redirect: 'error', signal: AbortSignal.timeout(5000)
+      }).then(response => response.ok || [401, 404].includes(response.status))
+    }) : null;
   const workdir = env.AGENTHUB_WORKDIR || (hasRepo ? '/workspace/repo' : '/workspace');
   const cwd = fs.existsSync(workdir) ? workdir : '/workspace';
   // The account's models, asked from the CLI with the agent's own environment (#461,
@@ -752,7 +760,13 @@ function createCommonServer(options = {}) {
   }
   // What the hub is told for the self-deletion (work-report.js). An unattended run is one turn until
   // it exits. Without turn hooks, any output since the last report counts, not only that of the last moment.
+  let modelOutput;
   function workSample() {
+    // Some drivers have no transcript projection. Follow output already seen by the work reporter.
+    if (driver.modelEvidence === 'activity' && activityLastOutput !== modelOutput) {
+      modelOutput = activityLastOutput;
+      void models?.check();
+    }
     const state = mode !== 'interactive' ? (exited ? 'idle' : 'working') : activityState(WORK_REPORT_MS);
     // A CLI's spinner is output as well and would hide a turn that hangs. So output is progress
     // only where nothing better is known.
@@ -908,7 +922,7 @@ function createCommonServer(options = {}) {
     if (typeof driver.findTranscript !== 'function') return transcriptFile;
     let found = null;
     try {
-      found = driver.findTranscript({ env, home, cwd, fs, launchedAt: firstLaunchedAt || now(), pid: term && term.pid });
+      found = driver.findTranscript({ env, home, cwd, fs, onModel: models?.record, launchedAt: firstLaunchedAt || now(), pid: term && term.pid });
     } catch {}
     // The path is interpolated into a shell command below; anything a driver could not have
     // derived from a home directory, a slug and a uuid is not a transcript.
@@ -1376,6 +1390,7 @@ function createCommonServer(options = {}) {
   // the files it reads hold the whole conversation, and none of it may reach the hub this way.
   let lastUsageReport = '';
   function postUsage(done, required = false) {
+    void models?.check(transcriptFile);
     if (!callback || !token || typeof driver.readUsage !== 'function') return done();
     let totals = null;
     try { totals = driver.readUsage({ env, home, fs }); } catch (error) {
@@ -1696,6 +1711,7 @@ function createCommonServer(options = {}) {
     limitDetector.reset();
     forwardedLimits.clear();
     launchedAt = now();
+    models?.reset(launchedAt);
     if (!firstLaunchedAt) firstLaunchedAt = launchedAt;
     chatMode = command.pipe === true;
     // A piped CLI reads its stream from the start; there is no screen to wait for.
@@ -2502,7 +2518,11 @@ function createCommonServer(options = {}) {
       env, home, fs
     };
     outputTaps.add(tap);
-    try { return await switchModel(driver.modelSwitch, model, tools, { now, wait }); }
+    try {
+      const confirmed = await switchModel(driver.modelSwitch, model, tools, { now, wait });
+      models?.reset(now(), model);
+      return confirmed;
+    }
     finally { outputTaps.delete(tap); }
   }
 
@@ -3250,7 +3270,7 @@ function createCommonServer(options = {}) {
   // the ETag an unchanged library costs one small request per interval.
   // Discover even without a viewer: a coordinator can clear between persistence ticks.
   if (typeof driver.findTranscript === 'function') {
-    setIntervalImpl(() => { if (!exited) locateTranscript(); }, 1000);
+    setIntervalImpl(() => { if (!exited) { const file = locateTranscript(); void models?.check(file); } }, 1000);
   }
 
   const skillsSyncMs = skillsSyncIntervalMs(env);

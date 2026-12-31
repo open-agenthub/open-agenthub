@@ -4085,7 +4085,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         NextRunAt = r.Mode == SessionMode.Scheduled ? SessionSchedule.NextRun(r.Schedule, DateTimeOffset.UtcNow, r.TimeZone) : null,
         ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId, Prompt = r.Prompt, AllowedTools = ParsePolicy(r).AllowedTools,
         Agent = r.Agent, AuthMode = r.AuthMode, OpenClawApiKeySource = r.OpenClawApiKeySource,
-        ModelEndpointUrl = r.ModelEndpointUrl, ModelName = r.ModelName,
+        ModelEndpointUrl = r.ModelEndpointUrl, ModelName = r.ModelName, ReportedModel = r.ReportedModel,
         CredentialId = r.CredentialId, ResolvedCredentialId = r.ResolvedCredentialId,
         GitPatIds = GitPatSelection.Parse(r.GitPatIdsJson),
         SecretIds = SessionSecretSelection.Parse(r.SecretIdsJson),

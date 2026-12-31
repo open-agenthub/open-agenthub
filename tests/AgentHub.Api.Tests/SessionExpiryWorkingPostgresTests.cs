@@ -79,6 +79,24 @@ public sealed class SessionExpiryWorkingPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task AModelReportIsDisplayOnlyAndBelongsToOneLaunch()
+    {
+        await using var scene = await Scene.StartAsync();
+        await scene.AddAsync("s", TimeSpan.FromHours(5));
+        var before = (await scene.Db.Sessions.GetByIdAsync("s"))!;
+        var controller = scene.Controller("token-s");
+        Assert.IsType<UnauthorizedResult>(await scene.Controller("wrong").ReportModel("s", new("other"), default));
+        foreach (var invalid in new[] { "", "bad value", "<tag>", "a\n", new string('x', 201) })
+            Assert.IsType<BadRequestResult>(await controller.ReportModel("s", new(invalid), default));
+        await controller.ReportModel("s", new("demo/model-v1"), default);
+        var after = (await scene.Db.Sessions.GetByIdAsync("s"))!;
+        Assert.Equal("demo/model-v1", after.ReportedModel);
+        Assert.Equal((before.ModelName, before.LastActivityAt), (after.ModelName, after.LastActivityAt));
+        await scene.Db.ExecuteAsync("UPDATE sessions SET status='Paused' WHERE id='s'");
+        Assert.Null((await scene.Db.Sessions.GetByIdAsync("s"))!.ReportedModel);
+    }
+
+    [PostgreSqlFact]
     public async Task AReport_ChangesNothingElse_AndNoEditOrOldPodCanUndoOrFakeIt()
     {
         await using var scene = await Scene.StartAsync();

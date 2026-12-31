@@ -16,6 +16,26 @@ namespace AgentHub.Api.Tests;
 /// PostgreSQL: the first still handles the final report of a run when the next one begins at the second.</summary>
 public class RunReportTests
 {
+    [PostgreSqlFact]
+    public async Task OnlyTheCurrentRunReportsItsModel()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        var first = new Hub(db, runs, A);
+        await first.StatusAsync("Running");
+        await first.Controller.ReportModel("s1", new("one"), default);
+        Assert.Equal("one", (await db.Sessions.GetByIdAsync("s1"))!.ReportedModel);
+        runs.Now(B);
+        var second = new Hub(db, runs, B);
+        await second.StatusAsync("Running");
+        var row = (await db.Sessions.GetByIdAsync("s1"))!;
+        Assert.Null(row.ReportedModel);
+        await second.Controller.ReportModel("s1", new("two"), default);
+        await first.Controller.ReportModel("s1", new("late"), default);
+        await db.Sessions.SetReportedModelAsync("s1", row.CallbackToken, A, "late", default);
+        Assert.Equal("two", (await db.Sessions.GetByIdAsync("s1"))!.ReportedModel);
+    }
+
     private const string A = "11111111-1111-1111-1111-111111111111", B = "22222222-2222-2222-2222-222222222222", C = "33333333-3333-3333-3333-333333333333";
 
     [PostgreSqlFact]
