@@ -669,6 +669,18 @@ describe('composer row on the bottom bar layout (#648)', () => {
 describe('problems panel (#684)', () => {
   let wrapper
   afterEach(() => wrapper?.unmount())
+  it('distinguishes skipped servers from ignored approvals for the owner', async () => {
+    const runtimeMcpProblems = [{ name: 'docs', reason: 'token' }, { name: 'search', reason: 'approval' }]
+    wrapper = mountTerminal({ session: session({ runtimeMcpProblems }) })
+    await flushPromises()
+    await wrapper.get('[data-session-problems] button').trigger('click')
+    const note = wrapper.get('[data-runtime-mcp]')
+    expect(note.text()).toContain('docs — Skipped. Use Bearer ${NAME}')
+    expect(note.text()).toContain('search — Automatic approvals ignored')
+    await wrapper.setProps({ session: session({ runtimeMcpProblems, accessRole: 'Viewer' }) })
+    expect(wrapper.find('[data-runtime-mcp]').exists()).toBe(false)
+  })
+
   it('disarms an armed restart when the panel closes', async () => {
     wrapper = mountTerminal({ session: session({ secretsPendingRestart: true }) })
     await flushPromises()

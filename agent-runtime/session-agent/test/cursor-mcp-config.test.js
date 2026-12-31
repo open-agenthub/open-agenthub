@@ -48,27 +48,22 @@ test('Cursor MCP conversion maps streamable-http to http', () => {
   assert.equal(parsed.mcpServers.remote.url, 'https://example.test/mcp');
 });
 
-test('Cursor MCP conversion rejects unsupported ambiguous and secret-bearing input', () => {
-  assert.throws(() => convertMcp({ mcpServers: { old: { type: 'sse', url: 'https://x.test' } } }),
-    /unsupported transport/i);
-  assert.throws(() => convertMcp({ mcpServers: { mixed: { command: 'npx', url: 'https://x.test' } } }),
-    /ambiguous|both command and url/i);
-  assert.throws(() => convertMcp({ mcpServers: { secret: {
+test('Cursor MCP conversion skips unsupported ambiguous and secret-bearing input', () => {
+  assert.deepEqual(convertMcp({ mcpServers: { old: { type: 'sse', url: 'https://x.test' } } }), convertMcp({ mcpServers: {} }));
+  assert.deepEqual(convertMcp({ mcpServers: { mixed: { command: 'npx', url: 'https://x.test' } } }), convertMcp({ mcpServers: {} }));
+  assert.deepEqual(convertMcp({ mcpServers: { secret: {
     type: 'http', url: 'https://x.test', headers: { Authorization: 'Bearer literal-secret' }
-  } } }), /literal authorization|secret/i);
-  assert.throws(() => convertMcp({ mcpServers: { secret: {
+  } } }), convertMcp({ mcpServers: {} }));
+  assert.deepEqual(convertMcp({ mcpServers: { secret: {
     type: 'http', url: 'https://user:password@x.test/mcp'
-  } } }), /credentials|unsafe/i);
-  assert.throws(() => convertMcp({ mcpServers: { 'bad name!': { command: 'x' } } }),
-    /invalid server name/i);
+  } } }), convertMcp({ mcpServers: {} }));
+  assert.deepEqual(convertMcp({ mcpServers: { 'bad name!': { command: 'x' } } }), convertMcp({ mcpServers: {} }));
 });
 
 test('Cursor MCP conversion rejects type confusion and user security configuration', () => {
   assert.throws(() => convertMcp({ mcpServers: [] }), /mcpServers.*object/i);
-  assert.throws(() => convertMcp({ mcpServers: { bad: { command: ['not-a-string'] } } }),
-    /command.*string/i);
-  assert.throws(() => convertMcp({ mcpServers: { bad: { command: 'x', args: 'not-an-array' } } }),
-    /args.*array/i);
+  assert.deepEqual(convertMcp({ mcpServers: { bad: { command: ['not-a-string'] } } }), convertMcp({ mcpServers: {} }));
+  assert.deepEqual(convertMcp({ mcpServers: { bad: { command: 'x', args: 'not-an-array' } } }), convertMcp({ mcpServers: {} }));
   assert.throws(() => convertMcp({ mcpServers: {}, approvalMode: 'unrestricted' }),
     /unsupported top-level|security/i);
 });
