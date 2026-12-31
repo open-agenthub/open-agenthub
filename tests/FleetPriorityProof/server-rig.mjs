@@ -13,6 +13,7 @@
 //   policy mod could: the message must then stay in the hub inbox.
 // Needs proot at $PROOT (default: <rig dir>/../proot) and session-agent node_modules built.
 import http from 'node:http';
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,7 +26,10 @@ const CASE = process.env.CASE || 'busy';
 const STEPS = Number(process.env.STEPS || 3), SLEEP_S = Number(process.env.SLEEP_S || 12);
 const WAIT_S = Number(process.env.WAIT_S || 90), FINAL_MS = Number(process.env.FINAL_MS || 8000);
 const HUB = 18400 + Math.floor(Math.random() * 500), AGENT = HUB + 1000;
-const MARK = 'MSG-390';
+const PLAIN = process.env.PLAIN === '1';
+const MARK = PLAIN ? 'MSG-877' : 'MSG-390';
+const label = PLAIN ? ': normal status request' : ': priority status request';
+let takes = 0, maxCopies = 0, inOrder = false;
 const t0 = Date.now();
 fs.mkdirSync(R, { recursive: true });
 const logFile = fs.createWriteStream(path.join(R, 'rig.log'));
@@ -106,7 +110,9 @@ http.createServer((req, res) => {
       const has = text.includes(MARK);
       requests.push({ at: Date.now(), has });
       // Counted, not dumped: how often the body and the pointer of the turn-end notice occur.
-      const bodies = text.split(MARK + ': priority').length - 1, pointers = text.split('arrived while your last answer').length - 1;
+      const bodies = text.split(MARK + label).length - 1, pointers = text.split('arrived while your last answer').length - 1;
+      maxCopies = Math.max(maxCopies, bodies);
+      if (text.indexOf(MARK + label) >= 0 && text.indexOf('SECOND-877' + label) > text.indexOf(MARK + label)) inOrder = true;
       say('MODEL main request #' + requests.length + (has ? ' CONTAINS ' + MARK + ' (body x' + bodies + ', pointer x' + pointers + ')' : ''));
       if (has && turnEnded) return stream(res, msg, [{ type: 'text', text: 'Read ' + MARK + '.' }], 'end_turn');
       mainCalls++;
@@ -124,6 +130,7 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     if (url.pathname === '/internal/sessions/s1/messages' && req.method === 'GET') {
       const batch = inbox.splice(0, 4);
+      takes += batch.length;
       if (batch.length) say('HUB inbox taken: ' + batch.map(m => m.id).join(','));
       return res.end(JSON.stringify({ messages: batch }));
     }
@@ -141,7 +148,8 @@ fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ hasCompletedO
   customApiKeyResponses: { approved: [key.slice(-20)], rejected: [] }, projects: { [work]: { hasTrustDialogAccepted: true } } }));
 fs.writeFileSync(path.join(home, '.claude/settings.json'), JSON.stringify({ permissions: { allow: ['Bash'] } }));
 const env = {
-  PATH: '/usr/local/bin:/usr/bin:/bin', HOME: home, TMPDIR: '/tmp', TERM: 'xterm-256color', LANG: 'C.UTF-8',
+  PATH: (process.env.CLAUDE_DIR ? process.env.CLAUDE_DIR + ':' : '') + '/usr/local/bin:/usr/bin:/bin',
+  ...(PLAIN && !process.env.LEGACY ? { AGENTHUB_MOD_NEXT_TURN: '1' } : {}), HOME: home, TMPDIR: '/tmp', TERM: 'xterm-256color', LANG: 'C.UTF-8',
   AGENTHUB_DRIVER: '/opt/session-agent/claude/driver.js', AGENTHUB_MODE: MODE, AGENTHUB_PORT: String(AGENT),
   AGENTHUB_SESSION_ID: 's1', AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${HUB}/internal/sessions/s1`,
   AGENTHUB_CALLBACK_TOKEN: 'rig-token', AGENTHUB_WORKDIR: work, AGENTHUB_SKILLS_SYNC_SECONDS: '0',
@@ -150,23 +158,31 @@ const env = {
   ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: 'http://127.0.0.1:' + HUB, DISABLE_AUTOUPDATER: '1'
 };
 const tmp = fs.mkdtempSync(path.join(R, 'tmp-run-'));
-const proc = spawn(PROOT, ['-b', rt + ':/opt/session-agent', '-b', tmp + ':/tmp', 'node', '/opt/session-agent/server.js'],
+function startAgent() {
+  const proc = spawn(PROOT, ['-b', rt + ':/opt/session-agent', '-b', tmp + ':/tmp', 'node', '/opt/session-agent/server.js'],
   { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-proc.stdout.on('data', d => logFile.write('[sa] ' + d));
-proc.stderr.on('data', d => logFile.write('[sa!] ' + d));
+  proc.stdout.on('data', d => logFile.write('[sa] ' + d));
+  proc.stderr.on('data', d => logFile.write('[sa!] ' + d));
+  return proc;
+}
+let proc = startAgent();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (fn, ms) => { const end = Date.now() + ms; while (Date.now() < end && !fn()) await sleep(100); return fn(); };
 
-async function send() {
-  const m = { id: MARK, from: 'coord-1', fromTitle: 'Coordinator', body: MARK + ': priority status request', priority: true };
-  inbox.push(m);
+async function send(id = MARK, push = false) {
+  const m = { id, from: 'coord-1', fromTitle: 'Coordinator', body: id + label, priority: !PLAIN || push };
+  if (!push) inbox.push(m);
   const started = Date.now();
   const res = await fetch(`http://127.0.0.1:${AGENT}/agenthub/messages`, { method: 'POST',
     headers: { 'X-Agent-Token': 'rig-token', 'Content-Type': 'application/json' }, body: JSON.stringify(m) });
   const answer = await res.json();
   // SessionMessageDelivery: pty/chat/queued-for-mod mark the row delivered; the rest stay.
-  if (['pty', 'chat', 'queued-for-mod'].includes(answer.delivered)) inbox.splice(inbox.indexOf(m), 1);
-  say('SEND priority -> ' + JSON.stringify(answer) + ' after ' + (Date.now() - started) + ' ms; hub inbox now: [' + inbox.map(x => x.id).join(',') + ']');
+  if (['pty', 'chat', 'queued-for-mod'].includes(answer.delivered)) {
+    const index = inbox.findIndex(row => row.id === id);
+    assert.ok(index >= 0);
+    inbox.splice(index, 1);
+  }
+  say('SEND ' + (m.priority ? 'priority' : 'normal') + ' -> ' + JSON.stringify(answer) + ' after ' + (Date.now() - started) + ' ms; hub inbox now: [' + inbox.map(x => x.id).join(',') + ']');
   return { answer, at: Date.now() };
 }
 
@@ -183,10 +199,50 @@ try {
     await sleep(3000);
     sent = await send();
   }
-  await until(() => requests.some(r => r.has), WAIT_S * 1000);
+  if (PLAIN && !process.env.LEGACY) {
+    assert.equal(sent.answer.delivered, 'next-turn');
+    assert.equal(inbox.length, 1);
+    if (CASE === 'pair') await send('SECOND-877');
+    if (CASE === 'push') assert.equal((await send(MARK, true)).answer.delivered, 'queued-for-mod');
+    if (CASE === 'inbox') {
+      const read = async () => (await (await fetch('http://127.0.0.1:' + HUB + '/internal/sessions/s1/messages')).json()).messages;
+      assert.deepEqual((await read()).map(row => row.id), [MARK]);
+      assert.deepEqual(await read(), []);
+      assert.ok(await until(() => turnEnded, WAIT_S * 1000));
+    }
+    if (CASE === 'pod') {
+      // Preserve only the hub and workspace. The replacement agent has a fresh home and native id.
+      process.kill(-proc.pid, 'SIGKILL');
+      await sleep(1000);
+      assert.equal(inbox.length, 1);
+      env.HOME = fs.mkdtempSync(path.join(R, 'replacement-'));
+      fs.mkdirSync(path.join(env.HOME, '.claude'));
+      fs.copyFileSync(path.join(home, '.claude.json'), path.join(env.HOME, '.claude.json'));
+      fs.copyFileSync(path.join(home, '.claude/settings.json'), path.join(env.HOME, '.claude/settings.json'));
+      env.AGENTHUB_CLAUDE_SESSION_ID = crypto.randomUUID();
+      env.AGENTHUB_PROMPT = '';
+      proc = startAgent();
+    }
+    if (CASE === 'cli') {
+      const swap = await fetch('http://127.0.0.1:' + AGENT + '/agenthub/credentials', {
+        method: 'PUT', headers: { 'X-Agent-Token': 'rig-token', 'X-Agent-Provider': 'Claude' },
+        body: JSON.stringify({ claudeAiOauth: { accessToken: 'local-example', expiresAt: Date.now() + 3600000 } })
+      });
+      assert.ok(swap.ok, 'local restart HTTP ' + swap.status);
+    }
+  }
+  if (CASE !== 'inbox') await until(() => requests.some(r => r.has), WAIT_S * 1000);
   const first = requests.find(r => r.has);
   await sleep(4000);
-  result = first ? ((first.at - sent.at) / 1000).toFixed(1) + 's after the send' : 'never';
+  if (PLAIN && !process.env.LEGACY) {
+    assert.equal(inbox.length, 0);
+    assert.equal(takes, CASE === 'pair' ? 2 : CASE === 'push' ? 0 : 1);
+    assert.equal(maxCopies, CASE === 'inbox' ? 0 : 1);
+    if (CASE === 'pair') assert.ok(inOrder);
+    if (CASE === 'busy' || CASE === 'pair') assert.ok(first && turnEnded && first.at >= turnEnded);
+    if (CASE === 'push') assert.ok(first && (!turnEnded || first.at < turnEnded));
+  }
+  result = first ? ((first.at - sent.at) / 1000).toFixed(1) + 's after the send' : CASE === 'inbox' ? 'inbox only' : 'never';
   say('SUMMARY mode=' + MODE + ' case=' + CASE + ' runtime=' + RUNTIME + ' delivered=' + sent.answer.delivered +
     ' modelSaw=' + result + ' turnEnded=' + (turnEnded ? ((turnEnded - sent.at) / 1000).toFixed(1) + 's after the send' : 'not within the wait') +
     ' hubInboxLeft=[' + inbox.map(x => x.id).join(',') + '] mainRequests=' + requests.length);

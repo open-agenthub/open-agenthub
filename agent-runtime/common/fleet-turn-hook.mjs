@@ -16,6 +16,7 @@
 // in the inbox for agent_inbox, as they do for an autonomous Claude.
 
 import { pathToFileURL } from 'node:url';
+import agentApprovals from './agent-approvals.js';
 import agentQuestions from './agent-questions.js';
 
 const CALL_TIMEOUT_MS = 8000;
@@ -60,8 +61,13 @@ export function eventOf(payload) {
   return event;
 }
 
-/** What goes with the event besides its name: the questions of a question tool's report. */
+/** What goes with the event besides its name: the questions of a question tool's report, or the
+ * tool call a permission dialog asks about (#835). */
 export function detailsOf(event, payload) {
+  if (event === 'permission') {
+    const approval = agentApprovals.approvalOf(payload);
+    return approval ? { approval } : {};
+  }
   if (event !== 'question') return {};
   const questions = agentQuestions.normalizeQuestions(payload.tool_input);
   return questions.length ? { questions } : {};

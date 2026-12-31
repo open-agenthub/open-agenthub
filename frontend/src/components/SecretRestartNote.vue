@@ -16,7 +16,9 @@ const props = defineProps({
   named: { type: Boolean, default: false },
   // An entry of the session's ⚠ problems indicator (#684): the Workspace no longer gives these a
   // line above the conversation, so the state is a short entry there and the outcome a toast.
-  menu: { type: Boolean, default: false }
+  menu: { type: Boolean, default: false },
+  // Right after an answer (SecretRequestCard), which has said already why a restart is needed.
+  brief: { type: Boolean, default: false }
 })
 const emit = defineEmits(['restarted'])
 
@@ -110,7 +112,7 @@ async function restart() {
     <small v-if="error" class="err" role="alert">{{ error }}</small>
   </div>
   <div v-else-if="session.secretsPendingRestart" class="secret-restart" role="status" :data-secret-restart-note="session.id">
-    <span><template v-if="named">“{{ session.title || session.id }}”: </template>changed secret variables reach the agent
+    <span v-if="!brief"><template v-if="named">“{{ session.title || session.id }}”: </template>changed secret variables reach the agent
       at its next start; the running process still has the previous ones<template v-if="session.secretsWithdrawn">, including
       any secret deleted since it started</template>.<template v-if="!session.secretsWithdrawn"> Files in <code>~/.secrets</code> are already current.</template></span>
     <button v-if="canApplyNow(session)" type="button" :class="{ armed }" :disabled="busy" data-secret-restart

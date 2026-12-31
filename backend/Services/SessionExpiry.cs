@@ -107,7 +107,7 @@ public static class SessionExpiry
     public static DateTime? ExpiresAt(SessionRecord record)
     {
         if (record.AutoDeleteAfterSeconds is not { } seconds) return null;
-        var basis = record.AutoDeleteFrom == FromStart ? record.CreatedAt : record.LastActivityAt;
+        var basis = record.AutoDeleteFrom == FromStart ? record.CreatedAt : SessionActivity.Last(record);
         return basis.AddSeconds(seconds);
     }
 

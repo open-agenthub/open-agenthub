@@ -3,7 +3,6 @@
 // waiting agents of every session in one list, each answerable where it is listed.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import DecisionAnswer from './DecisionAnswer.vue'
 import NeedsYouInbox from './NeedsYouInbox.vue'
 import { age, inboxItems, inboxKey } from '../lib/needs-you.js'
 
@@ -38,10 +37,7 @@ function mountInbox(data = { decisions: [decision()], approvals: [approval()] })
   return mount(NeedsYouInbox, { props: { sessions, needsYou: data }, attachTo: document.body })
 }
 
-// Past the moment in which a request that just took over the selection ignores the answer keys.
-const later = () => { const now = Date.now(); vi.spyOn(Date, 'now').mockReturnValue(now + 1000) }
-
-afterEach(() => { document.body.innerHTML = ''; vi.clearAllMocks(); vi.restoreAllMocks() })
+afterEach(() => { document.body.innerHTML = ''; vi.clearAllMocks() })
 
 describe('inboxItems', () => {
   it('merges the kinds, skips what a viewer cannot act on, and does not list a session twice', () => {
@@ -94,7 +90,7 @@ describe('NeedsYouInbox', () => {
 
   it('sends a typed answer', async () => {
     const wrapper = mountInbox({ decisions: [decision({ options: [] })], approvals: [] })
-    await wrapper.get('[data-decision-text]').setValue('  use the EU region  ')
+    await wrapper.get('[data-inbox-item="decision:d1"] [data-decision-text]').setValue('  use the EU region  ')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.api.answerDecision).toHaveBeenCalledWith('d1', { text: 'use the EU region' })
@@ -121,173 +117,185 @@ describe('NeedsYouInbox', () => {
   it('shows a viewer the request without answer controls', () => {
     const wrapper = mountInbox({ decisions: [decision({ canAnswer: false })], approvals: [] })
     const card = wrapper.get('[data-inbox-item="decision:d1"]')
-    expect(card.find('.answer-controls').exists()).toBe(false)
+    expect(card.find('[data-decision-option]').exists()).toBe(false)
     expect(card.text()).toContain('the owner or a collaborator answers it')
   })
 
+  it('does not answer a request that just arrived on the empty page with a key already on its way', async () => {
+    const clock = vi.spyOn(Date, 'now'), start = Date.now()
+    clock.mockReturnValue(start)
+    const wrapper = mount(NeedsYouInbox, { props: { sessions: [], needsYou: { decisions: [], approvals: [] } }, attachTo: document.body })
+    await wrapper.setProps({ needsYou: { decisions: [], approvals: [approval()] } })
+    await flushPromises()
+    const inbox = wrapper.get('[data-needs-you]')
+    for (const key of ['a', 'A', 'd']) await inbox.trigger('keydown', { key })
+    await flushPromises()
+    expect(mocks.api.decidePermission).not.toHaveBeenCalled()
+    clock.mockReturnValue(start + 1000)
+    await inbox.trigger('keydown', { key: 'a' })
+    await flushPromises()
+    expect(mocks.api.decidePermission).toHaveBeenCalledTimes(1)
+    clock.mockRestore()
+  })
+
   it('is driven by the keyboard: move, choose an option, approve, open', async () => {
+    const clock = vi.spyOn(Date, 'now')
+    const start = Date.now()
     const wrapper = mountInbox()
     const inbox = wrapper.get('[data-needs-you]')
     // The approval is first: allow it with "a".
     await inbox.trigger('keydown', { key: 'a' })
     await flushPromises()
     expect(mocks.api.decidePermission).toHaveBeenCalledWith('s2', 'p1', 'allow')
-    // The decision is selected next: choose its first option with "1".
-    later()
+    // The decision is selected next, but a second press right away was meant for the approval.
+    await inbox.trigger('keydown', { key: '1' })
+    await flushPromises()
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+    clock.mockReturnValue(start + 5000)
     await inbox.trigger('keydown', { key: '1' })
     await flushPromises()
     expect(mocks.api.answerDecision).toHaveBeenCalledWith('d1', { option: 0 })
+    clock.mockReturnValue(start + 10000)
     await inbox.trigger('keydown', { key: 'o' })
     expect(wrapper.emitted('select')[0]).toEqual(['s3'])
+    clock.mockRestore()
+  })
+
+  const two = () => ({ decisions: [decision(), decision({ id: 'd2', sessionId: 's5', question: 'Second?', createdAt: t(4) })], approvals: [] })
+  it('leaves Enter, Space and the number keys to a focused button (#789 review)', async () => {
+    const wrapper = mountInbox(two())
+    const button = wrapper.get('[data-inbox-item="decision:d2"] [data-decision-option="1"]')
+    button.element.focus()
+    for (const key of ['Enter', ' ', 'o', 'j']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      button.element.dispatchEvent(event)
+      expect(event.defaultPrevented, key).toBe(false)
+    }
+    await flushPromises()
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+  })
+
+  it('takes a number key on a focused option for that card, not the selected one (#795)', async () => {
+    const wrapper = mountInbox(two())
+    await flushPromises()
+    const button = wrapper.get('[data-inbox-item="decision:d2"] [data-decision-option="0"]')
+    button.element.focus()
+    await button.trigger('keydown', { key: '2' })
+    await flushPromises()
+    expect(mocks.api.answerDecision.mock.calls).toEqual([['d2', { option: 1 }]])
+  })
+
+  it('selects the card whose text has the focus, not one passed on the way there', async () => {
+    const list = two()
+    list.decisions[1].context = 'Long. '.repeat(400)
+    const wrapper = mountInbox(list)
+    await wrapper.get('[data-inbox-item="decision:d1"] [data-decision-option="0"]').trigger('focusin')
+    await wrapper.get('[data-inbox-item="decision:d2"] .context').trigger('focusin')
+    expect(wrapper.get('[data-inbox-selected="true"]').attributes('data-inbox-item')).toBe('decision:d2')
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '1' })
+    await flushPromises()
+    expect(mocks.api.answerDecision.mock.calls).toEqual([['d2', { option: 0 }]])
+  })
+
+  it('goes to the own words with "t" and back to the list, on the same card, with Escape (#795)', async () => {
+    const wrapper = mountInbox(two())
+    await flushPromises()
+    const list = wrapper.get('[data-needs-you]'), field = wrapper.get('[data-inbox-item="decision:d2"] [data-decision-text]')
+    field.element.focus()
+    await field.trigger('focusin')
+    await field.trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(list.element)
+    expect(wrapper.findAll('[data-inbox-selected="true"]').map(card => card.attributes('data-inbox-item'))).toEqual(['decision:d2'])
+    await list.trigger('keydown', { key: 't' })
+    expect(document.activeElement).toBe(field.element)
+  })
+
+  it('keeps the selected card when a poll puts another before it (#789 review)', async () => {
+    const wrapper = mountInbox(two())
+    const selected = () => wrapper.findAll('[data-inbox-selected="true"]').map(card => card.attributes('data-inbox-item'))
+    expect(selected()).toEqual(['decision:d1'])
+    const later = two()
+    await wrapper.setProps({ needsYou: { ...later, approvals: [approval()] } })
+    expect(wrapper.findAll('[data-inbox-item]')[0].attributes('data-inbox-item')).toBe('approval:p1')
+    expect(selected()).toEqual(['decision:d1'])
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '2' })
+    await flushPromises()
+    expect(mocks.api.answerDecision.mock.calls).toEqual([['d1', { option: 1 }]])
+  })
+
+  it('answers nothing in place of a card that went away by itself', async () => {
+    const wrapper = mountInbox(two())
+    await wrapper.setProps({ needsYou: { decisions: [two().decisions[1]], approvals: [] } })
+    expect(wrapper.find('[data-inbox-selected="true"]').exists()).toBe(false)
+    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '1' })
+    await flushPromises()
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+  })
+
+  it('ignores a held key and any key while an answer is on its way, and says once it is sent', async () => {
+    let finish
+    mocks.api.answerDecision.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountInbox(two())
+    const list = wrapper.get('[data-needs-you]')
+    await list.trigger('keydown', { key: '1', repeat: true })
+    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
+    await list.trigger('keydown', { key: '1' })
+    await list.trigger('keydown', { key: '1' })
+    expect(mocks.api.answerDecision).toHaveBeenCalledTimes(1)
+    finish({})
+    await flushPromises()
+    expect(wrapper.get('[data-inbox-said]').text()).toBe('Answer sent to Deploy bot.')
+  })
+
+  // A browser drops the focus of a button that gets disabled; happy-dom keeps it, so that is done here.
+  const browserLike = () => mocks.api.answerDecision.mockImplementationOnce(async () => { await Promise.resolve(); document.activeElement.blur() })
+  it('gives the focus back to the button whose answer was refused', async () => {
+    const wrapper = mountInbox(two())
+    await flushPromises() // The list has taken its first focus.
+    const button = wrapper.get('[data-inbox-item="decision:d1"] [data-decision-option="0"]')
+    mocks.api.answerDecision.mockImplementationOnce(async () => { document.activeElement.blur(); throw new Error('503') })
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(button.element)
+  })
+
+  it('gives the focus back to the list after a button answered', async () => {
+    browserLike()
+    const wrapper = mountInbox(two())
+    await flushPromises() // The list has taken its first focus.
+    const button = wrapper.get('[data-inbox-item="decision:d1"] [data-decision-option="0"]')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-needs-you]').element)
   })
 
   it('ignores shortcuts while an answer is being typed', async () => {
     const wrapper = mountInbox({ decisions: [decision()], approvals: [] })
-    await wrapper.get('[data-decision-text]').trigger('keydown', { key: '1' })
+    await wrapper.get('[data-inbox-item="decision:d1"] [data-decision-text]').trigger('keydown', { key: '1' })
     expect(mocks.api.answerDecision).not.toHaveBeenCalled()
   })
 
-  it('takes the person to their own words with "t", and back to the list with Escape', async () => {
-    const wrapper = mountInbox({ decisions: [decision(), decision({ id: 'd2', question: 'Second?' })], approvals: [] })
-    const inbox = wrapper.get('[data-needs-you]')
-    await inbox.trigger('keydown', { key: 'j' })
-    await inbox.trigger('keydown', { key: 't' })
-    const field = wrapper.get('[data-inbox-item="decision:d2"] [data-decision-text]')
-    expect(document.activeElement).toBe(field.element)
-    await field.setValue('Only ask me about\ndeploys')
-    await field.trigger('keydown', { key: 'Escape' })
-    expect(document.activeElement).toBe(inbox.element)
-    // The draft survives leaving the field.
-    await field.trigger('keydown', { key: 'Enter' })
-    await flushPromises()
-    expect(mocks.api.answerDecision).toHaveBeenCalledWith('d2', { text: 'Only ask me about\ndeploys' })
+  it('takes the keyboard when the first question arrives, but not from someone typing', async () => {
+    const field = document.createElement('input')
+    document.body.append(field)
+    const wrapper = mount(NeedsYouInbox, { props: { sessions, needsYou: { decisions: [], approvals: [] } }, attachTo: document.body })
+    await wrapper.setProps({ sessions: [], needsYou: { decisions: [], approvals: [] } })
+    field.focus()
+    await wrapper.setProps({ needsYou: { decisions: [decision()], approvals: [] } })
+    expect(document.activeElement).toBe(field)
+    await wrapper.setProps({ needsYou: { decisions: [], approvals: [] } })
+    field.blur()
+    await wrapper.setProps({ needsYou: { decisions: [decision()], approvals: [] } })
+    expect(document.activeElement).toBe(wrapper.get('[data-needs-you]').element)
+    wrapper.unmount(); field.remove()
   })
 
-  it('leaves the keys on a focused button to that button', async () => {
-    const wrapper = mountInbox()
-    await wrapper.get('[data-decision-option="1"]').trigger('keydown', { key: 'Enter' })
-    // "a" on a decision's option must not allow the tool call selected above it.
-    await wrapper.get('[data-decision-option="1"]').trigger('keydown', { key: 'a' })
-    expect(wrapper.emitted('select')).toBeUndefined()
-    expect(mocks.api.decidePermission).not.toHaveBeenCalled()
-  })
-
-  it('never answers with a held key', async () => {
-    const wrapper = mountInbox({ decisions: [decision(), decision({ id: 'd2' })], approvals: [] })
-    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '1', repeat: true })
-    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
-    await wrapper.get('[data-needs-you]').trigger('keydown', { key: 'j', repeat: true })
-    expect(wrapper.get('[data-inbox-item="decision:d2"]').attributes('data-inbox-selected')).toBe('true')
-  })
-
-  it('selects nothing when the selected request is answered elsewhere, so the next key hits no other', async () => {
-    const wrapper = mountInbox({ decisions: [decision(), decision({ id: 'd2' })], approvals: [] })
-    const inbox = wrapper.get('[data-needs-you]')
-    await wrapper.setProps({ needsYou: { decisions: [decision({ id: 'd2' })], approvals: [approval()] } })
-    for (const key of ['1', 'a', 'o', 't']) await inbox.trigger('keydown', { key })
-    expect(mocks.api.answerDecision).not.toHaveBeenCalled()
-    expect(mocks.api.decidePermission).not.toHaveBeenCalled()
-    expect(wrapper.emitted('select')).toBeUndefined()
-    expect(wrapper.find('[data-inbox-selected="true"]').exists()).toBe(false)
-    await inbox.trigger('keydown', { key: 'j' })
-    expect(wrapper.find('[data-inbox-selected="true"]').exists()).toBe(true)
-  })
-
-  it('takes no second answer from a double press, while sending or right after', async () => {
-    let finish
-    mocks.api.answerDecision.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const wrapper = mountInbox({ decisions: [decision(), decision({ id: 'd2' })], approvals: [] })
-    const inbox = wrapper.get('[data-needs-you]')
-    await inbox.trigger('keydown', { key: '1' })
-    await inbox.trigger('keydown', { key: '1' })
-    finish({})
-    await flushPromises()
-    await inbox.trigger('keydown', { key: '1' })
-    expect(mocks.api.answerDecision.mock.calls.map(([id]) => id)).toEqual(['d1'])
-    later()
-    await inbox.trigger('keydown', { key: '1' })
-    expect(mocks.api.answerDecision.mock.calls.map(([id]) => id)).toEqual(['d1', 'd2'])
-  })
-
-  it('keeps the selected request when a more urgent one arrives above it', async () => {
-    const wrapper = mountInbox({ decisions: [decision()], approvals: [] })
-    await wrapper.setProps({ needsYou: { decisions: [decision(), decision({ id: 'hot', urgency: 'high' })], approvals: [] } })
-    await wrapper.get('[data-needs-you]').trigger('keydown', { key: '1' })
-    await flushPromises()
-    expect(mocks.api.answerDecision.mock.calls).toEqual([['d1', { option: 0 }]])
-    // The next item takes its place once it is gone.
-    expect(wrapper.get('[data-inbox-item="question:s3"]').attributes('data-inbox-selected')).toBe('true')
-  })
-
-  it('shows the calm state when nothing needs the person', () => {
+  it('takes no room when nothing needs the person; the page says so in its headline', () => {
     const wrapper = mount(NeedsYouInbox, { props: { sessions: [], needsYou: { decisions: [], approvals: [] } } })
-    expect(wrapper.text()).toContain('NOTHING NEEDS YOU')
-  })
-})
-
-describe('DecisionAnswer', () => {
-  const answerWith = props => mount(DecisionAnswer, { props: { options: ['Yes', 'No'], allowText: true, ...props }, attachTo: document.body })
-
-  it('offers the options and the person\'s own words, and only options when the agent asked for that', () => {
-    expect(answerWith().get('[data-decision-text]').attributes('placeholder')).toBe('Answer in your own words…')
-    expect(answerWith({ allowText: false }).find('[data-decision-text]').exists()).toBe(false)
-  })
-
-  it('answers the request whose button has focus: 1–9 choose once, "t" goes to the field', async () => {
-    const outer = vi.fn()
-    document.body.addEventListener('keydown', outer)
-    const wrapper = answerWith()
-    const button = wrapper.get('[data-decision-option="0"]')
-    await button.trigger('keydown', { key: '2' })
-    await button.trigger('keydown', { key: '3' })
-    await button.trigger('keydown', { key: 't' })
-    expect(wrapper.emitted('answer')).toEqual([[{ option: 1 }]])
-    expect(document.activeElement).toBe(wrapper.get('[data-decision-text]').element)
-    // The list around it saw only the key this request has no use for.
-    expect(outer.mock.calls.map(([event]) => event.key)).toEqual(['3'])
-    document.body.removeEventListener('keydown', outer)
-  })
-
-  it('ignores a held key, and a digit on Send, which would lose the typed text', async () => {
-    const wrapper = answerWith()
-    await wrapper.get('[data-decision-text]').setValue('my answer')
-    await wrapper.get('button[type="submit"]').trigger('keydown', { key: '1' })
-    await wrapper.get('[data-decision-option="0"]').trigger('keydown', { key: '1', repeat: true })
-    expect(wrapper.emitted('answer')).toBeUndefined()
-    expect(wrapper.get('[data-decision-text]').element.value).toBe('my answer')
-  })
-
-  it('sends with Enter, breaks the line with Shift+Enter, and never sends blank or while composing', async () => {
-    const wrapper = answerWith()
-    const field = wrapper.get('[data-decision-text]')
-    await field.setValue('   ')
-    await field.trigger('keydown', { key: 'Enter' })
-    await field.setValue('2 of them')
-    await field.trigger('keydown', { key: 'Enter', shiftKey: true })
-    await field.trigger('keydown', { key: 'Enter', isComposing: true })
-    await field.trigger('keydown', { key: '2' })
-    expect(wrapper.emitted('answer')).toBeUndefined()
-    await field.trigger('keydown', { key: 'Enter' })
-    expect(wrapper.emitted('answer')).toEqual([[{ text: '2 of them' }]])
-  })
-
-  it('keeps a paste over the limit whole, says so, and does not send it', async () => {
-    const wrapper = answerWith({ question: 'Deploy?' })
-    expect(wrapper.attributes('aria-label')).toBe('Answer: Deploy?')
-    const field = wrapper.get('[data-decision-text]')
-    await field.setValue('x'.repeat(4001))
-    await field.trigger('keydown', { key: 'Enter' })
-    await wrapper.get('form').trigger('submit')
-    expect(wrapper.emitted('answer')).toBeUndefined()
-    expect(field.element.value).toHaveLength(4001)
-    expect(field.attributes('maxlength')).toBeUndefined()
-    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('[role="alert"]').text()).toBe('4,001 of 4,000 characters. Shorten your answer to send it.')
-    // Blanks around it do not count: the backend trims them.
-    await field.setValue(` ${'x'.repeat(4000)}\n`)
-    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
-    await field.trigger('keydown', { key: 'Enter' })
-    expect(wrapper.emitted('answer')).toEqual([[{ text: 'x'.repeat(4000) }]])
+    expect(wrapper.text()).toBe('')
   })
 })
 
@@ -311,11 +319,9 @@ describe('DecisionBanner', () => {
 describe('HomeView', () => {
   it('hands the polled inbox data to the inbox, not the status helper of the same name', async () => {
     const { default: HomeView } = await import('./HomeView.vue')
-    mocks.api.usageSummary = vi.fn().mockRejectedValue(new Error('off'))
-    mocks.api.usageSessions = vi.fn().mockRejectedValue(new Error('off'))
     const wrapper = mount(HomeView, { props: { sessions, needsYou: { decisions: [decision()], approvals: [] } } })
     await flushPromises()
     expect(wrapper.find('[data-inbox-item="decision:d1"]').exists()).toBe(true)
-    expect(wrapper.find('.headline').text()).toBe('4 things need you.')
+    expect(wrapper.find('.headline').text()).toBe('Two agents need an answer')
   })
 })

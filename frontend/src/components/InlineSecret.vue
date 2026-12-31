@@ -18,6 +18,8 @@ const first = ref(null)
 const duplicate = computed(() => props.chosen.some(s => s.name === name.value.trim() && s.delivery === delivery.value))
 
 watch(() => props.project?.id, () => { projectScope.value = false })
+// Closed from outside as well: a page that stays alive in the background must not keep the value.
+watch(open, shown => { if (!shown) value.value = '' })
 
 function toggle(show) {
   open.value = show
@@ -30,6 +32,16 @@ function toggle(show) {
 const valueId = useId()
 const tooLarge = computed(() => secretValueBytes(value.value) > MAX_SECRET_BYTES)
 
+// Only adds this one secret, so a selection changed in another window meanwhile is no reason to ask: it is read again.
+async function addToProject(project, id) {
+  const add = current => api.updateProject(current.id, { secretIds: [...(current.secretIds || []), id], secretsVersion: current.secretsVersion })
+  try { return await add(project) } catch (e) {
+    const current = e.code === 'project_changed' && (await api.listProjects()).find(p => p.id === project.id)
+    if (!current) throw e
+    return add(current)
+  }
+}
+
 async function save() {
   if (props.disabled || saving.value || duplicate.value || tooLarge.value || !name.value.trim() || !value.value) return
   saving.value = true
@@ -41,7 +53,7 @@ async function save() {
     let updated
     if (project) {
       try {
-        updated = await api.updateProject(project.id, { secretIds: [...(project.secretIds || []), secret.id] })
+        updated = await addToProject(project, secret.id)
       } catch {
         // The store write already succeeded. Retrying it would create another namesake.
         toggle(false)

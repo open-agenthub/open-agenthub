@@ -385,6 +385,8 @@ public class SessionSecretCopyOrderTests
         rig.Record.Mode = start == "resume" ? SessionMode.Interactive : SessionMode.Scheduled;
         rig.Record.ProjectId = null;
         rig.Record.Prompt = "report";
+        // A session is only stored in a project that exists.
+        await database.ExecuteAsync("INSERT INTO projects (id, owner, name) VALUES ('target', 'owner', 'Target')");
         await database.Sessions.UpsertAsync(rig.Record);
         var setup = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration));
         await setup.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });

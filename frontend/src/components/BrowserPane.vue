@@ -13,9 +13,13 @@ const props = defineProps({
   session: { type: Object, required: true },
   canWrite: { type: Boolean, default: false },
   sharedToken: { type: String, default: null },
-  standalone: { type: Boolean, default: false }
+  standalone: { type: Boolean, default: false },
+  // A turn runs: the person can stop the agent before using the browser themselves.
+  working: { type: Boolean, default: false },
+  // On a phone the picture stands above the chat, or covers it (SessionWorkspace).
+  covers: { type: Boolean, default: false }
 })
-const emit = defineEmits(['popout-change'])
+const emit = defineEmits(['popout-change', 'stop', 'cover'])
 const host = ref(null)
 const poppedOut = ref(false)
 let popout
@@ -26,9 +30,10 @@ function popOut(position) {
   popout = openBrowserPopout(() => ({
     session: { id: props.session.id, title: props.session.title, browser: { ...props.session.browser } },
     canWrite: props.canWrite, sharedToken: props.sharedToken
-  }), () => {
+  }), asked => {
     poppedOut.value = false
-    emit('popout-change', false)
+    // asked: Bring back was pressed. Otherwise the window was just closed.
+    emit('popout-change', false, asked)
     syncConnection()
   }, position)
   if (!popout) { showClipboardNotice('Allow pop-ups to open the browser in another window.'); return }
@@ -261,13 +266,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section data-browser-pane class="browser-pane" :class="`is-${phase.toLowerCase()}`" :aria-label="statusLabel">
-    <div class="browser-strip">
-      <span class="browser-mark"><i></i>Browser</span>
+  <section data-browser-pane class="browser-pane" :class="[`is-${phase.toLowerCase()}`, { standalone }]" :aria-label="statusLabel">
+    <div v-if="!standalone" class="browser-strip">
+      <!-- Nobody holds the browser alone: there is no lock, so the bar does not claim one (#783). -->
+      <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared with the agent' : 'The agent’s browser' }}</span></span>
       <span v-if="clipboardNotice" class="browser-state is-notice" role="status">{{ clipboardNotice }}</span>
-      <span v-else class="browser-state">{{ statusLabel }}</span>
-      <button v-if="!standalone && !poppedOut" type="button" @click="popOut()">Pop out</button>
+      <span v-else-if="connectionState !== 'connected' || phase !== 'Running'" class="browser-state">{{ statusLabel }}</span>
+      <span class="strip-gap"></span>
+      <button v-if="canWrite && working && !standalone && !poppedOut" type="button" data-browser-stop aria-label="Stop the agent" title="Stop the agent — ends its current turn" @click="emit('stop')">Stop<span class="long">&nbsp;the agent</span></button>
+      <button v-if="!standalone && !poppedOut" type="button" class="cover" data-browser-cover @click="emit('cover', !covers)">{{ covers ? 'Show chat' : 'Full screen' }}</button>
+      <button v-if="!standalone && !poppedOut" type="button" class="pop-out" @click="popOut()">Pop out</button>
     </div>
+    <span v-if="standalone && clipboardNotice" class="browser-notice" role="status">{{ clipboardNotice }}</span>
     <div v-show="!poppedOut" ref="host" class="browser-canvas" data-browser-canvas @keydown.capture="keypad"></div>
     <BrowserDialog v-if="canWrite && !poppedOut && phase === 'Running' && connectionState === 'connected'"
       :key="session.id" :session-id="session.id" :shared-token="sharedToken" />
@@ -284,15 +294,35 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.browser-pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: var(--pane-bar-2); }
-.browser-strip { height: 34px; flex: 0 0 34px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 12px; color: var(--pane-text-2); background: var(--pane-bar); border-bottom: 1px solid var(--pane-line); font: 10px var(--mono); letter-spacing: .035em; }
-.browser-mark { display: inline-flex; align-items: center; gap: 7px; color: var(--pane-strong); font-weight: 700; text-transform: uppercase; }
-.browser-mark i { width: 7px; height: 7px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
+.browser-pane { --frame: var(--accent); position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; box-sizing: border-box; overflow: hidden; border: 4px solid var(--frame); border-top: 0; border-radius: 18px; background: var(--frame); }
+.browser-strip { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 6px 0 12px; color: var(--on-accent); font-size: 15px; }
+.browser-strip button { flex: none; min-height: 36px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--bg); color: var(--text); font-size: 14px; font-weight: 600; }
+.browser-mark { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.strip-gap { flex: 1; }
+.short, .browser-strip .cover { display: none; }
+/* Narrow, who shares the browser and whether it is connected were both cut to a few letters: the short
+   words, and the state on a line of its own while there is one. */
+@container (max-width: 640px) {
+  .long { display: none; } .short { display: inline; }
+  .browser-strip { flex-wrap: wrap; gap: 0 8px; }
+  .browser-strip .browser-state { order: 3; flex: 0 0 100%; padding-bottom: 6px; font-size: 14px; }
+  .browser-pane:has(.browser-state) { --strip: 76px; }
+}
+/* Above the chat on a phone: this button in the place of Pop out, which there only opens a tab. */
+@media (max-width: 640px) {
+  .browser-strip .cover { display: block; }
+  .browser-strip .pop-out { display: none; }
+  .browser-pane { border-radius: 0; }
+}
+@media (pointer: coarse) { .browser-strip button { min-height: 44px; } }
 .browser-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.browser-state.is-notice { color: var(--warn); }
-.browser-canvas { flex: 1; min-height: 0; overflow: hidden; background: var(--pane-canvas); }
+.browser-state.is-notice { font-weight: 600; }
+.browser-canvas { flex: 1; min-height: 0; overflow: hidden; border-radius: 13px; background: var(--pane-canvas); }
 .browser-canvas :deep(canvas) { outline: none; }
-.browser-overlay { position: absolute; inset: 34px 0 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; color: var(--pane-text); background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 34%), var(--pane-canvas); }
+.browser-pane.standalone { --strip: 0px; border: 0; border-radius: 0; background: var(--pane-canvas); }
+.standalone :is(.browser-canvas, .browser-overlay) { border-radius: 0; }
+.browser-notice { position: absolute; z-index: 1; top: 12px; left: 50%; max-width: calc(100% - 24px); box-sizing: border-box; transform: translateX(-50%); padding: 8px 14px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600; pointer-events: none; }
+.browser-overlay { position: absolute; inset: var(--strip, 48px) 0 0; border-radius: 13px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; color: var(--pane-text); background: radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 34%), var(--pane-canvas); }
 .browser-overlay strong { font: 600 13px var(--ui); }
 .browser-overlay small { max-width: 330px; color: var(--pane-muted); font: 11px/1.55 var(--ui); }
 .orbit { width: 23px; height: 23px; border: 1px solid var(--pane-line-2); border-top-color: var(--accent); border-radius: 50%; animation: orbit .9s linear infinite; }

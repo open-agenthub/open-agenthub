@@ -1,8 +1,17 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, watch, ref } from 'vue'
 import { api } from '../api.js'
 import { formatBytes, formatCost, formatCpuSeconds, formatTokens, formatTokensExact, hasResources, percent, sessionBilling, totalTokens, usageSource } from '../lib/usage.js'
 
+import { preset, aggregate, grouped } from '../lib/periods.js'
+import UsageTrends from './UsageTrends.vue'
+
+const range = ref('3')
+const unit = ref('month')
+const custom = ref(preset(3))
+const dates = computed(() => range.value === 'custom' ? custom.value : preset(range.value === 'all' ? 3 : range.value))
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+const records = ref([])
 const summary = ref(null)
 const rows = ref([])
 const limit = ref(null)
@@ -17,17 +26,31 @@ const buckets = [
   { key: 'cacheCreationTokens', label: 'Cache create', color: 'var(--muted-3)' }
 ]
 
+let request = 0
 async function load() {
+  const current = ++request
   loading.value = true; error.value = ''
   try {
-    const [s, list, l] = await Promise.all([api.usageSummary(), api.usageSessions(), api.usageLimit()])
-    summary.value = s
-    rows.value = list
-    limit.value = l
-  } catch (e) { error.value = String(e.message || e) }
-  finally { loading.value = false }
+    const { start, end } = dates.value
+    if (!start || !end || start > end) throw new Error('Choose a start date on or before the end date.')
+    const all = range.value === 'all'
+    const [data, budget] = await Promise.all([
+      all ? Promise.all([api.usageSummary(), api.usageSessions()])
+          : api.usagePeriods({ start, end, zone, unit: unit.value }),
+      api.usageLimit()
+    ])
+    if (current !== request) return
+    records.value = all ? [] : data
+    summary.value = all ? data[0] : aggregate(data)
+    rows.value = all ? data[1] : grouped(data, r => JSON.stringify([r.sessionId, r.billing]))
+    limit.value = budget
+  } catch (e) {
+    if (current === request) error.value = String(e.message || e)
+  } finally {
+    if (current === request) loading.value = false
+  }
 }
-onMounted(load)
+watch([range, unit, custom], load, { deep: true, immediate: true })
 
 const plural = (n, word) => `${n ?? 0} ${word}${n === 1 ? '' : 's'}`
 const summaryTotal = computed(() => totalTokens(summary.value))
@@ -74,8 +97,29 @@ async function saveLimit() {
       <h2>Usage &amp; cost</h2>
       <div class="sub">Tokens as each agent CLI records them. Money only for API-key sessions, as the CLI reported it.</div>
     </div>
-    <p v-if="error" class="err">{{ error }}</p>
-    <p v-if="loading" class="muted">Loading…</p>
+    <div class="filters">
+      <label>Range
+        <select v-model="range">
+          <option value="1">This month</option>
+          <option value="last">Last month</option>
+          <option v-for="n in [3,6,12]" :key="n" :value="String(n)">Last {{ n }} months</option>
+          <option value="custom">Custom dates</option>
+          <option value="all">All time</option>
+        </select>
+      </label>
+      <template v-if="range === 'custom'">
+        <label>From<input type="date" v-model="custom.start"></label>
+        <label>Through<input type="date" v-model="custom.end"></label>
+      </template>
+      <label v-if="range !== 'all'">Group by
+        <select v-model="unit">
+          <option value="month">Month</option><option value="week">Week</option><option value="day">Day</option>
+        </select>
+      </label>
+      <span class="muted" v-if="range !== 'all'">Times in {{ zone }} · All time includes usage from before period tracking.</span>
+    </div>
+    <p role="alert" v-if="error" class="err">{{ error }}</p>
+    <p v-else-if="loading" role="status" class="muted">Loading…</p>
     <template v-else>
       <div class="stats">
         <div class="card stat" data-api-cost>
@@ -98,6 +142,35 @@ async function saveLimit() {
           <div class="stat-value">{{ formatCpuSeconds(summary?.cpuSeconds) }}</div>
           <div class="stat-sub">CPU time · network ↓{{ formatBytes(summary?.rxBytes) }} ↑{{ formatBytes(summary?.txBytes) }}</div>
         </div>
+      </div>
+      <UsageTrends v-if="records.length" :records="records" :dates="dates" :unit="unit" />
+      <p v-else-if="range !== 'all'" class="muted">No usage recorded in this range.</p>
+      <div v-if="summaryTotal > 0" class="card blend">
+        <div class="blend-head">Token mix</div>
+        <div class="bar">
+          <div v-for="s in segments(summary)" :key="s.key" class="seg" :style="{ width: s.pct + '%', background: s.color }" :title="`${s.label}: ${formatTokensExact(s.value)}`"></div>
+        </div>
+        <div class="legend">
+          <span v-for="b in buckets" :key="b.key" class="legend-item"><span class="ldot" :style="{ background: b.color }"></span>{{ b.label }} <span class="lnum">{{ formatTokens(summary?.[b.key]) }}</span></span>
+        </div>
+      </div>
+      <div v-if="sorted.length || range === 'all'" class="card table">
+        <div class="table-head">Cost by session</div>
+        <div v-if="sorted.length" class="thead"><span>SESSION</span><span>TOKENS</span><span>MIX</span><span>RESOURCES</span><span class="right">COST / USAGE</span></div>
+        <div v-for="r in sorted" :key="r.id || r.sessionId" class="trow">
+          <span class="ttitle">{{ r.title || 'Untitled session' }}<span v-if="usageSource(r)" class="tsource">{{ usageSource(r) }}</span></span>
+          <span class="tnum">{{ formatTokens(totalTokens(r)) }}</span>
+          <span class="tbar"><span class="bar small"><span v-for="s in segments(r)" :key="s.key" class="seg" :style="{ width: s.pct + '%', background: s.color }"></span></span></span>
+          <span class="tnum tres" :title="hasResources(r) ? `CPU ${formatCpuSeconds(r.cpuSeconds)} · peak memory ${formatBytes(r.peakMemoryBytes)} · received ${formatBytes(r.rxBytes)} · sent ${formatBytes(r.txBytes)}` : ''">
+            <template v-if="hasResources(r)">{{ formatCpuSeconds(r.cpuSeconds) }} · {{ formatBytes(r.peakMemoryBytes) }} · ↓{{ formatBytes(r.rxBytes) }} ↑{{ formatBytes(r.txBytes) }}</template>
+            <template v-else>—</template>
+          </span>
+          <span class="tnum right" :title="sessionBilling(r).title" :data-billing="sessionBilling(r).kind">
+            <span v-if="sessionBilling(r).pill" class="src-pill" :class="sessionBilling(r).kind">{{ sessionBilling(r).pill }}</span>
+            {{ sessionBilling(r).text }}
+          </span>
+        </div>
+        <p v-if="!sorted.length && range === 'all'" class="muted pad">No usage recorded yet. Claude sessions need <code>telemetry.enabled</code> on the server.</p>
       </div>
       <div class="card budget" data-usage-limit>
         <div class="budget-head">
@@ -122,37 +195,18 @@ async function saveLimit() {
         </div>
         <p v-if="limitError" class="err">{{ limitError }}</p>
       </div>
-      <div v-if="summaryTotal > 0" class="card blend">
-        <div class="blend-head">Token mix</div>
-        <div class="bar">
-          <div v-for="s in segments(summary)" :key="s.key" class="seg" :style="{ width: s.pct + '%', background: s.color }" :title="`${s.label}: ${formatTokensExact(s.value)}`"></div>
-        </div>
-        <div class="legend">
-          <span v-for="b in buckets" :key="b.key" class="legend-item"><span class="ldot" :style="{ background: b.color }"></span>{{ b.label }} <span class="lnum">{{ formatTokens(summary?.[b.key]) }}</span></span>
-        </div>
-      </div>
-      <div class="card table">
-        <div class="table-head">Cost by session</div>
-        <div class="thead"><span>SESSION</span><span>TOKENS</span><span>MIX</span><span>RESOURCES</span><span class="right">COST / USAGE</span></div>
-        <div v-for="r in sorted" :key="r.sessionId" class="trow">
-          <span class="ttitle">{{ r.title || 'Untitled session' }}<span v-if="usageSource(r)" class="tsource">{{ usageSource(r) }}</span></span>
-          <span class="tnum">{{ formatTokens(totalTokens(r)) }}</span>
-          <span class="tbar"><span class="bar small"><span v-for="s in segments(r)" :key="s.key" class="seg" :style="{ width: s.pct + '%', background: s.color }"></span></span></span>
-          <span class="tnum tres" :title="hasResources(r) ? `CPU ${formatCpuSeconds(r.cpuSeconds)} · peak memory ${formatBytes(r.peakMemoryBytes)} · received ${formatBytes(r.rxBytes)} · sent ${formatBytes(r.txBytes)}` : ''">
-            <template v-if="hasResources(r)">{{ formatCpuSeconds(r.cpuSeconds) }} · {{ formatBytes(r.peakMemoryBytes) }} · ↓{{ formatBytes(r.rxBytes) }} ↑{{ formatBytes(r.txBytes) }}</template>
-            <template v-else>—</template>
-          </span>
-          <span class="tnum right" :title="sessionBilling(r).title" :data-billing="sessionBilling(r).kind">
-            <span v-if="sessionBilling(r).pill" class="src-pill" :class="sessionBilling(r).kind">{{ sessionBilling(r).pill }}</span>
-            {{ sessionBilling(r).text }}
-          </span>
-        </div>
-        <p v-if="!sorted.length" class="muted pad">No usage recorded yet. Claude sessions need <code>telemetry.enabled</code> on the server.</p>
-      </div>
     </template>
   </div>
 </template>
 <style scoped>
+.filters { display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+.filters label { display:grid; gap:4px; font-size:14px; }
+.filters .muted { font-size:12px; }
+.filters :focus-visible { outline:2px solid var(--accent); }
+@media(max-width:600px) {
+  .filters label { flex:1; min-width:40%; }
+  .filters input, .filters select { min-width:0; width:100%; min-height:44px; }
+}
 .usage-page { flex: 1; min-width: 0; padding: 26px 28px; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; }
 h2 { font-size: 28px; font-weight: 700; margin: 0; }
 .sub { font-size: 14px; color: var(--muted-2); margin-top: 4px; }
@@ -203,6 +257,10 @@ h2 { font-size: 28px; font-weight: 700; margin: 0; }
 .pad { padding: 14px 18px; }
 .err { color: var(--danger); font: 12px var(--mono); }
 code { font-family: var(--mono); font-size: 12px; }
-@media (max-width: 700px) { .stats { grid-template-columns: 1fr; } .thead, .trow { grid-template-columns: 2fr 1fr 1fr; } .tbar, .tres { display: none; } }
+@media (max-width: 700px) { .stats { grid-template-columns: repeat(2,minmax(0,1fr)); gap:8px; }
+  .stat { padding:12px; overflow-wrap:anywhere; }
+  .stat-value { font-size:20px; }
+  .thead, .trow { grid-template-columns: 2fr 1fr 1fr; }
+  .thead span:nth-child(3), .thead span:nth-child(4) { display:none; } .tbar, .tres { display: none; } }
 @media (max-width: 1100px) and (min-width: 701px) { .stats { grid-template-columns: repeat(2, 1fr); } }
 </style>

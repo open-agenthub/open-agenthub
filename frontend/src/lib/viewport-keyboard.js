@@ -9,10 +9,30 @@ export function keyboardInset(win) {
   return Math.max(0, Math.round(win.innerHeight - viewport.height - viewport.offsetTop))
 }
 
+// Whether a keyboard is open, for either kind of browser: one shrinks the visual viewport over the
+// page, the other the page itself. The tallest height seen at this width is the one without a
+// keyboard; 150 px is more than a browser's own bars take and less than any keyboard.
+const KEYBOARD_PX = 150
+export function keyboardWatcher() {
+  let width = 0, tallest = 0
+  return win => {
+    const height = win.visualViewport?.height ?? win.innerHeight
+    if (win.innerWidth !== width) { width = win.innerWidth; tallest = 0 }
+    tallest = Math.max(tallest, height)
+    const field = win.document?.activeElement
+    return tallest - height > KEYBOARD_PX && Boolean(field?.matches?.('textarea, input, [contenteditable="true"]'))
+  }
+}
+
 export function watchKeyboardInset(win = window) {
   const viewport = win.visualViewport
   if (!viewport) return () => {}
-  const update = () => win.document.documentElement.style.setProperty('--keyboard-inset', `${keyboardInset(win)}px`)
+  const root = win.document.documentElement
+  const isOpen = keyboardWatcher()
+  const update = () => {
+    root.style.setProperty('--keyboard-inset', `${keyboardInset(win)}px`)
+    root.toggleAttribute('data-keyboard-open', isOpen(win))
+  }
   viewport.addEventListener('resize', update)
   viewport.addEventListener('scroll', update)
   update()

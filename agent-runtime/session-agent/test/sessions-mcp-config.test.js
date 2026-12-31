@@ -35,7 +35,7 @@ test('runtime wiring owns the sessions server for Claude, Codex, and Cursor', ()
   const runtime = path.join(__dirname, '..', '..');
   const common = fs.readFileSync(path.join(runtime, 'common', 'entrypoint-common.sh'), 'utf8');
   const codex = fs.readFileSync(path.join(runtime, 'codex', 'entrypoint.sh'), 'utf8');
-  const cursor = fs.readFileSync(path.join(runtime, 'cursor', 'entrypoint.sh'), 'utf8');
+  const cursor = fs.readFileSync(path.join(runtime, 'cursor', 'builtins.mjs'), 'utf8');
   const claudeDocker = fs.readFileSync(path.join(runtime, 'claude', 'Dockerfile'), 'utf8');
   const codexDocker = fs.readFileSync(path.join(runtime, 'codex', 'Dockerfile'), 'utf8');
   const cursorDocker = fs.readFileSync(path.join(runtime, 'cursor', 'Dockerfile'), 'utf8');

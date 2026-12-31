@@ -30,11 +30,11 @@ export function tabLabel(kind) {
 }
 
 /** Display status for a session row: phases mapped to the design's vocabulary, an open
- *  question dialog as "Question open" and a pending reply ("your turn", #343) as "Waiting". */
+ *  question dialog as "Question open" and a pending reply (#343) as "Your turn". */
 export function sessionStatus(session) {
   if (!session) return 'Unknown'
   if (session.questionOpen) return QUESTION_OPEN
-  if (session.questionPending) return 'Waiting'
+  if (session.questionPending) return YOUR_TURN
   // The hub is bringing it back after the platform lost its pod (#621); its phase meanwhile is
   // whatever the dead or new pod says, which read as "Failed" or "Starting" for no reason of its own.
   if (session.interruption?.state === 'restarting') return RESTARTING
@@ -42,6 +42,7 @@ export function sessionStatus(session) {
 }
 
 export const QUESTION_OPEN = 'Question open'
+export const YOUR_TURN = 'Your turn'
 export const RESTARTING = 'Restarting'
 
 /** One line about an interruption (#621) for the Workspace, or '' when there is none. */
@@ -49,7 +50,7 @@ export function interruptionText(session) {
   const interruption = session?.interruption
   if (!interruption) return ''
   if (interruption.state === 'restarting') {
-    return 'Restarting after an interruption: the platform lost this session\'s pod, and it is being started again from its saved state' +
+    return 'Restarting after an interruption: the session stopped because of a problem in the cluster, and it is being started again from its saved state' +
       (interruption.attempts > 1 ? ` (attempt ${interruption.attempts})` : '') + '.'
   }
   return interruption.reason || 'The platform lost this session\'s pod and it could not be restarted automatically.'
@@ -69,16 +70,22 @@ export function questionTooltip(session) {
   return session.questionTitle ? `Question open: ${session.questionTitle}` : 'Question open: the agent asks you to choose an answer'
 }
 
+/** The status as a person reads it. Someone who can only watch never has a turn. */
+export function statusLabel(session) {
+  const status = sessionStatus(session)
+  return status === YOUR_TURN && session.accessRole === 'Viewer' ? 'Waiting for an answer' : status
+}
+
 /** Badge foreground/background per display status. */
 export const STATUS_STYLES = {
-  Running:   { color: 'var(--running)', bg: 'color-mix(in srgb, var(--ok) 10%, transparent)' },
+  Running:   { color: 'var(--running)', bg: 'color-mix(in srgb, var(--running) 10%, transparent)' },
   Starting:  { color: 'var(--accent)', bg: 'color-mix(in srgb, var(--accent) 10%, transparent)' },
   [RESTARTING]: { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
-  Waiting:   { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
+  [YOUR_TURN]: { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
   [QUESTION_OPEN]: { color: 'var(--warn)', bg: 'color-mix(in srgb, var(--warn) 12%, transparent)' },
   Scheduled: { color: 'var(--sched)', bg: 'color-mix(in srgb, var(--sched) 10%, transparent)' },
   Paused:    { color: 'var(--paused)', bg: 'color-mix(in srgb, var(--muted) 10%, transparent)' },
-  Done:      { color: 'var(--accent)', bg: 'color-mix(in srgb, var(--accent) 10%, transparent)' },
+  Done:      { color: 'var(--ok)', bg: 'color-mix(in srgb, var(--ok) 10%, transparent)' },
   Failed:    { color: 'var(--danger)', bg: 'color-mix(in srgb, var(--danger) 10%, transparent)' }
 }
 
@@ -89,4 +96,50 @@ export function statusStyle(session) {
 /** Ended or scheduled sessions replace input with their saved-state notice. */
 export function isSessionStopped(session) {
   return ['Paused', 'Succeeded', 'Failed', 'Stopped', 'Scheduled'].includes(session?.phase)
+}
+
+/** The shape of a session's mark (components/SessionMark.vue): wants the person, failed, starting,
+ *  running, or at rest. */
+export function sessionMark(session) {
+  if (session?.questionOpen || session?.questionPending) return 'ask'
+  if (session?.interruption?.state === 'restarting') return 'start'
+  if (session?.failureReason || session?.phase === 'Failed') return 'failed'
+  if (session?.phase === 'Pending') return 'start'
+  return session?.phase === 'Running' ? 'work' : 'rest'
+}
+
+/** The one line under a session's name in the sidebar (#783). It says only what the hub knows:
+ *  the list carries no progress or result, so none is suggested. */
+export function sessionLine(session, now = new Date(), asking = false) {
+  if (!session) return ''
+  if (session.questionOpen || asking) return 'Waiting for your answer'
+  if (session.questionPending) return statusLabel(session)
+  if (session.phase === 'Scheduled') {
+    const next = session.nextRunAt && new Date(session.nextRunAt)
+    // The weekday alone would be ambiguous from a week ahead on; then the date replaces it.
+    const near = next && next - now < 6 * 86_400_000
+    return next ? `Next run ${next.toLocaleString([], { ...(near ? { weekday: 'short' } : { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' })}` : 'No upcoming run'
+  }
+  if (session.phase === 'Succeeded') return session.lastActivityAt ? `Finished ${dayLabel(session.lastActivityAt, now)}` : 'Finished'
+  return sessionStatus(session)
+}
+
+/** How a session works, in the words of New task: with the person, on its own, or as a routine. */
+export function modeLabel(mode) {
+  return { Autonomous: 'On its own', Scheduled: 'Routine' }[mode] || mode || ''
+}
+
+/** The status, and for a running session the agent it runs with (#826): "Running · Claude". */
+export function statusWithAgent(session) {
+  const status = statusLabel(session)
+  return status === 'Running' && session.agent ? `${status} · ${session.agent}` : status
+}
+
+/** "today", "yesterday", or the date. */
+export function dayLabel(iso, now = new Date()) {
+  const midnight = date => new Date(date.getFullYear(), date.getMonth(), date.getDate())
+  const days = Math.round((midnight(now) - midnight(new Date(iso))) / 86_400_000)
+  if (days === 0) return 'today'
+  if (days === 1) return 'yesterday'
+  return new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short' })
 }

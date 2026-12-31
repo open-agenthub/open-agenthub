@@ -231,9 +231,9 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
         </section>
         <aside class="answer card" aria-labelledby="guide-answer" data-guide-answer>
           <h3 id="guide-answer">Where to find my answer tomorrow</h3>
-          <p>On <strong>Home</strong>: your <GlossaryTerm term="session">session</GlossaryTerm> is listed under “What your agents are up to” with the task’s title — open it to read the answer. If the agent has a question for you, it is at the top under <GlossaryTerm term="needs-you">Needs you</GlossaryTerm>.</p>
-          <p data-guide-answer-search>Can’t see it? Home shows the latest six: choose <strong>All sessions</strong> there, or type the title into <strong>Find a session</strong> in the sidebar.</p>
-          <div class="actions"><button type="button" data-guide-answer-home @click="emit('home')">Open Home</button></div>
+          <p>Your <GlossaryTerm term="session">session</GlossaryTerm> is in the sidebar and under <strong>All sessions</strong>, with the task’s title — open it to read the answer. If the agent has a question for you, it is in your <GlossaryTerm term="needs-you">Inbox</GlossaryTerm>.</p>
+          <p data-guide-answer-search>Can’t see it? Use the search button next to <strong>New task</strong> and type the title. <strong>All sessions</strong> lists every one.</p>
+          <div class="actions"><button type="button" data-guide-answer-home @click="emit('home')">Open Inbox</button></div>
         </aside>
       </template>
 
@@ -312,7 +312,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
           <p class="lead-text" v-if="kind === 'browser'">Start a short demo: an <GlossaryTerm term="agent">agent</GlossaryTerm> opens example.com in its own browser and tells you what it sees. You can watch and click into the browser.</p>
           <template v-else>
             <p class="lead-text">It runs on this AgentHub server with your own AI account — as long as the server runs, it can keep working.</p>
-            <p>Start a demo assistant: it introduces itself and asks you one question. The question appears under <GlossaryTerm term="needs-you"><strong>Needs you</strong></GlossaryTerm> on Home.</p>
+            <p>Start a demo assistant: it introduces itself and asks you one question. The question appears in your <GlossaryTerm term="needs-you"><strong>Inbox</strong></GlossaryTerm>.</p>
           </template>
           <div v-if="runningDemo" class="done-note" :class="runningStatus.tone" role="status" data-guide-demo-running>
             <span>{{ runningStatus.text }}</span>
@@ -354,10 +354,10 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
       <!-- Assistant · reach it -->
       <template v-else-if="step === 'reach'">
         <h2 id="guide-heading" ref="heading" tabindex="-1">Answer from anywhere</h2>
-        <p class="lead-text">When an agent needs a decision, it asks you under <GlossaryTerm term="needs-you"><strong>Needs you</strong></GlossaryTerm> on Home. You can also answer from your phone.</p>
+        <p class="lead-text">When an agent needs a decision, it asks you in your <GlossaryTerm term="needs-you"><strong>Inbox</strong></GlossaryTerm>. You can also answer from your phone.</p>
         <div class="actions">
           <button v-if="relays.length" type="button" class="primary" data-guide-open-notifications @click="emit('settings', 'notifications')">Connect {{ relays.join(' or ') }}</button>
-          <button type="button" :class="{ primary: !relays.length }" data-guide-open-home @click="emit('home')">Open Needs you</button>
+          <button type="button" :class="{ primary: !relays.length }" data-guide-open-home @click="emit('home')">Open Inbox</button>
         </div>
         <p v-if="relays.length" class="small">A session appears in the chat once it asks you something.</p>
         <p v-else class="small" data-guide-no-relays>Chat apps such as Telegram or Slack are not set up here; your administrator can enable them. Until then, open AgentHub in your phone’s browser.</p>
@@ -370,6 +370,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
         <div class="prompt-box">
           <pre tabindex="0" aria-label="Example scheduled task" data-guide-scheduled-prompt>{{ SCHEDULED_PROMPTS[path] }}</pre>
         </div>
+        <p v-if="path === 'browser'" class="small" data-guide-routine-browser>A scheduled run has no browser. It can read pages that need no sign-in, but it cannot click, type or sign in.</p>
         <p class="small">{{ RUN_COST_TEXT }} Look at the cost after the first runs under Usage &amp; cost.</p>
         <GuideScheduleNote :summary="pathSchedule" :zone="zone" :auto-approve="approveDefault" />
         <p v-if="loaded && !hasStoredCredential" class="small warn-text" data-guide-schedule-needs-login>No saved sign-in or API key found for you. A scheduled run cannot sign in by itself: start your first task by hand and sign in there — the sign-in is saved for later runs.</p>
@@ -378,9 +379,10 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
         </div>
         <aside class="answer card" aria-labelledby="guide-answer" data-guide-answer>
           <h3 id="guide-answer">Where to find my answer tomorrow</h3>
-          <p>On <strong>Home</strong>: the task is listed under “What your agents are up to” with its title — open it to read the latest run. A question for you is at the top under <GlossaryTerm term="needs-you">Needs you</GlossaryTerm>.</p>
-          <p data-guide-answer-search>Can’t see it? Home shows the latest six: choose <strong>All sessions</strong> there, or type the title into <strong>Find a session</strong> in the sidebar.</p>
-          <div class="actions"><button type="button" data-guide-answer-home @click="emit('home')">Open Home</button></div>
+          <p>Under <strong>Routines</strong>: the task is listed with its title — open it to read the latest run.</p>
+          <p data-guide-answer-search>Can’t see it? Use the search button next to <strong>New task</strong> and type the title. <strong>All sessions</strong> lists every one.</p>
+          <!-- The Inbox lists no routines. -->
+          <div class="actions"><button type="button" data-guide-answer-routines @click="emit('home', 'routines')">Open Routines</button></div>
         </aside>
       </template>
 
@@ -397,7 +399,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
           </div>
           <p v-if="copied === `${path}:failed`" class="err" role="alert">Could not copy. Select the text and copy it.</p>
         </div>
-        <p v-if="path === 'build'" class="hint">Pick your repository in the form before you start.</p>
+        <p v-if="path === 'build'" class="hint">Pick your repository under Developer settings in the form before you start.</p>
         <figure v-if="path === 'assistant'" class="example card" data-guide-example-result>
           <figcaption><strong>What you get back</strong> <span class="pill muted-pill">example</span></figcaption>
           <div class="example-scroll" tabindex="0" role="region" aria-label="Example result: one row of the comparison">
@@ -413,7 +415,7 @@ function templateStarted(key) { return props.state.done.includes(`template:${key
       <!-- Every path · projects and teams -->
       <template v-else-if="step === 'team'">
         <h2 id="guide-heading" ref="heading" tabindex="-1">Later: a team of agents</h2>
-        <p class="lead-text">Start with one agent. When you want more: a <GlossaryTerm term="project"><strong>project</strong></GlossaryTerm> bundles related sessions, and its agents can work together as a team — they send each other messages and ask you under Needs you.</p>
+        <p class="lead-text">Start with one agent. When you want more: a <GlossaryTerm term="project"><strong>project</strong></GlossaryTerm> bundles related sessions, and its agents can work together as a team — they send each other messages and ask you in the Inbox.</p>
         <figure class="team card">
           <figcaption><strong>Example: prepare a well-reasoned product decision</strong> <span class="pill muted-pill">example roles</span></figcaption>
           <TeamChart :team="SMALL_TEAM" label="Example team: a lead with a research agent and a reviewer" />

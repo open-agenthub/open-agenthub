@@ -26,7 +26,8 @@ So a session whose record still says `Running` while its pod is missing, finishe
 `Unknown` was ended neither by its agent nor by its owner. The platform took the pod. The one
 exception is an agent container that the OOM killer stopped. A new pod with the same memory limit
 would run into the same wall, so that case is recorded as the session's failure and not
-restarted. Its reason names the limit ("Ran out of memory (limit 2Gi)"). A pod the kubelet ended
+restarted. Its reason names the limit ("Ran out of memory (limit 2Gi)"), and at the hub's maximum it
+says that instead of asking for a higher one. A pod the kubelet ended
 for the node's sake (`Evicted` under node pressure, `Terminated`/`NodeShutdown` on a node shutdown)
 is always a platform loss, even when its containers report OOMKilled. In that case the node ran
 out of memory, not the session.
@@ -66,7 +67,7 @@ backend, and a restart that finds no saved conversation gives up instead of retr
    that keeps falling over restart the session forever.
 5. Giving up leaves the session `Paused` with a reason. This happens after the last attempt, at
    once when the hub itself refuses the start (usage limit, agent no longer allowed, no saved
-   conversation), and for a session last heard from more than 72 h ago. That last case is a record
+   conversation; not when the cluster refuses the pod, which counts as an attempt), and for a session last heard from more than 72 h ago. That last case is a record
    whose pod vanished long ago, for example removed by hand or lost with a rebuilt cluster, and it is
    not brought back unasked days later. A pause, a resume or the agent's own end clears the
    interruption.
@@ -79,6 +80,38 @@ recovery, and it cascades on delete.
 Rejected: **restarting without a saved conversation.** The pod's entrypoint then starts fresh and
 later uploads that empty conversation over the old one. The pass checks for the archive and leaves
 the session paused if there is none.
+
+### Automatic runtime updates
+
+An automatic runtime update stops a session nobody asked to stop. If its new pod is not created, or the hub
+ends in between, nobody is there to click Resume. The update therefore enters the session here before it
+leaves `Running`, and removes the entry once the new pod is requested. If that does not happen, the session
+is started again with the same pauses and the same limit as after a lost pod, and the same end: `Paused`
+with the reason. That includes a refusal by the cluster (400, 403, 422): it is usually a full quota, and that
+passes. With `MaxAttempts` 0 nothing is started again, and the session ends as `Paused` with the reason at once. The update pass itself does not wait, so other sessions are updated meanwhile.
+
+Rejected: **repeating the start within the update.** The pass takes one session after the other, so a busy
+cluster would hold up all others, and the attempts would end with the process.
+
+### Whoever acts on the session comes first
+
+A pause, a resume, a delete and an owner handover end the recovery of the session. All but the handover hold the
+session's lock, and the handover closes the gate in front of it, so a pass is either before or after them.
+
+A pause or delete can also end in the middle, with its process. The record then says `Running` and the pod is gone,
+which is what a platform loss looks like. Both therefore note what they are doing (`pausing`, `deleting`) before they
+remove anything. A pass that finds such a note under the lock knows that nobody works on it any more:
+
+- The pod is gone: the session becomes `Paused`, or "deletion pending". It is not started.
+- The pod still runs: the session runs on. The note stays for five more minutes, because the API server may still
+  carry out a removal it was asked for. A pod that goes in that time was stopped by its owner. After that the note is
+  removed, and a later loss is a loss again. A resume removes it at once.
+
+A handover moves every session without a pod that says `Running` or `Pending` as `Paused`, whether or not the
+recovery has noticed the loss yet.
+
+Rejected: **writing the final status before the pod goes.** A delete that fails early would leave a running
+session marked as failed, and chat and messages would stop reaching it.
 
 ### What it leaves alone
 

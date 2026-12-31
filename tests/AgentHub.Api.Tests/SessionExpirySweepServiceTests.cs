@@ -30,7 +30,7 @@ public class SessionExpirySweepServiceTests
         Assert.Equal([("alice", "a"), ("bob", "b")], sessions.Deleted);
         Assert.Equal(["a", "b"], notifier.Events.Select(e => e.Session.Id));
         Assert.All(notifier.Events, e => Assert.Equal("session-expired", e.Event));
-        Assert.Contains("1 h since its last use", notifier.Events[0].Message);
+        Assert.Contains("1 h since its last activity", notifier.Events[0].Message);
     }
 
     [Fact]

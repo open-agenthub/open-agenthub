@@ -299,4 +299,15 @@ describe('terminal fit/resize stability', () => {
 
     expect(mocks.terminals[0].resizeCalls).toEqual([[120, 40]])
   })
+
+  it('leaves with F6 and keeps every other key for the program', async () => {
+    const wrapper = mount(TerminalPane, { props: { session: { id: 's1', phase: 'Running' } } })
+    const press = init => { const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }); wrapper.get('.term').element.dispatchEvent(event); return event.defaultPrevented }
+    for (const init of [{ key: 'Tab' }, { key: 'Escape' }, ...['shiftKey', 'ctrlKey', 'altKey', 'metaKey'].map(held => ({ key: 'F6', [held]: true }))]) expect(press(init)).toBe(false)
+    expect(wrapper.emitted('leave')).toBeUndefined()
+    expect(press({ key: 'F6' })).toBe(true)
+    expect(wrapper.emitted('leave')).toHaveLength(1)
+    expect(wrapper.text()).toContain('Press F6 to go to the session controls.')
+    wrapper.unmount()
+  })
 })

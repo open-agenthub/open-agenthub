@@ -1,5 +1,5 @@
 using AgentHub.Api.Persistence;
-using Npgsql;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AgentHub.Api.Services;
 
@@ -12,7 +12,21 @@ public interface ISessionExpiryLock
 {
     /// <summary>The lock, or null when another holder has it.</summary>
     Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Returns only when the server confirms that this process holds the lock right now. To be called
+    /// right before every step that cannot be undone or that two replicas must not both take: with the
+    /// database connection away, the lock may be another replica's without anybody here knowing. Throws
+    /// <see cref="SessionLockLostException"/> when it is, and <see cref="DatabaseBusyException"/> when there
+    /// is no answer in time. The default is for test doubles.
+    /// </summary>
+    Task EnsureKeptAsync(string sessionId, CancellationToken ct = default) => Task.CompletedTask;
 }
+
+/// <summary>Another replica got the session's lock while this one's database connection was down. A type of its
+/// own: the interruption recovery takes other refusals as final and would leave the session paused.</summary>
+public sealed class SessionLockLostException() : InvalidOperationException(
+    "The connection to the database was interrupted, and another instance is working on this session. Try again.");
 
 public sealed class PostgresSessionExpiryLock : ISessionExpiryLock
 {
@@ -28,75 +42,48 @@ public sealed class PostgresSessionExpiryLock : ISessionExpiryLock
     /// <summary>How long a closed gate is waited for: far longer than a switch takes, short enough for a request.</summary>
     private static readonly TimeSpan DefaultGateWait = TimeSpan.FromSeconds(10);
 
-    private readonly NpgsqlDataSource _database;
+    private readonly SharedAdvisoryLocks _locks;
     private readonly TimeSpan _gateWait;
 
-    public PostgresSessionExpiryLock(IConfiguration configuration) : this(configuration, DefaultGateWait) { }
+    public PostgresSessionExpiryLock(IConfiguration configuration, ILogger<PostgresSessionExpiryLock>? log = null)
+        : this(configuration, DefaultGateWait, new SharedLockTimes(), log) { }
 
     // A static method and not a second public constructor, which the container could pick.
-    private PostgresSessionExpiryLock(IConfiguration configuration, TimeSpan gateWait)
+    private PostgresSessionExpiryLock(IConfiguration configuration, TimeSpan gateWait, SharedLockTimes times, ILogger? log)
     {
-        _database = PostgresDataSources.Locks(configuration);
+        // Key space 1, not 0: the browser lock hashes the same session id with 0, and the two must not
+        // contend: a browser reconcile holding its lock is no reason to skip an expiry, and vice versa.
+        _locks = new SharedAdvisoryLocks(PostgresDataSources.SessionLockConnectionString(configuration), 1, HandoverGateKey, times,
+            log ?? NullLogger<PostgresSessionExpiryLock>.Instance);
         _gateWait = gateWait;
     }
 
-    public static PostgresSessionExpiryLock WithGateWait(IConfiguration configuration, TimeSpan gateWait) => new(configuration, gateWait);
+    public static PostgresSessionExpiryLock WithGateWait(IConfiguration configuration, TimeSpan gateWait) => new(configuration, gateWait, new(), null);
+
+    public static PostgresSessionExpiryLock WithTimes(IConfiguration configuration, SharedLockTimes times, ILogger? log = null) =>
+        new(configuration, DefaultGateWait, times, log);
+
+    /// <summary>What is known without asking: false does not mean that the lock is held, see
+    /// <see cref="EnsureKeptAsync"/>.</summary>
+    public bool IsLost(string sessionId) => _locks.IsLost(sessionId);
+
+    public async Task EnsureKeptAsync(string sessionId, CancellationToken ct = default)
+    {
+        if (!await _locks.ConfirmAsync(sessionId, ct)) throw new SessionLockLostException();
+    }
 
     public async Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default)
     {
         var deadline = DateTime.UtcNow + _gateWait;
         while (true)
         {
-            var (held, gateClosed) = await TryOnceAsync(sessionId, ct);
-            if (held is not null || !gateClosed) return held;
+            var (outcome, held) = await _locks.TryTakeAsync(sessionId, ct);
+            if (outcome != SharedAdvisoryLocks.Outcome.GateClosed) return held;
             // Most handovers move somebody else's sessions, and a switch is short: refusing every
             // action on the instance meanwhile would only make people try again. Nothing is held
             // while waiting, so the handover never finds this session busy because of it.
             if (DateTime.UtcNow >= deadline) return null;
             await Task.Delay(Random.Shared.Next(25, 100), ct);
-        }
-    }
-
-    private async Task<(IAsyncDisposable? Held, bool GateClosed)> TryOnceAsync(string sessionId, CancellationToken ct)
-    {
-        var connection = await _database.OpenConnectionAsync(ct);
-        try
-        {
-            var taken = new AdvisoryLock(connection, _database);
-            // Key space 1, not 0: the browser lock hashes the same session id with 0, and the
-            // two must not contend — a browser reconcile holding its lock is no reason to skip
-            // an expiry, and vice versa.
-            await using (var command = new NpgsqlCommand(
-                "SELECT pg_try_advisory_lock(hashtextextended(@session, 1))", connection))
-            {
-                command.Parameters.AddWithValue("session", sessionId);
-                if (await command.ExecuteScalarAsync(ct) is not true)
-                {
-                    await connection.DisposeAsync();
-                    return (null, false);
-                }
-            }
-            // A statement of its own, after the lock is held: see HandoverGateKey. The shared lock ends with it.
-            await using var gate = new NpgsqlCommand($"SELECT pg_try_advisory_xact_lock_shared({HandoverGateKey})", connection);
-            if (await gate.ExecuteScalarAsync(ct) is true) return (taken, false);
-            await taken.DisposeAsync();
-            return (null, true);
-        }
-        catch
-        {
-            await AdvisoryLockConnection.ReleaseAsync(connection, _database);
-            throw;
-        }
-    }
-
-    private sealed class AdvisoryLock(NpgsqlConnection connection, NpgsqlDataSource pool) : IAsyncDisposable
-    {
-        private int _disposed;
-
-        public async ValueTask DisposeAsync()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            await AdvisoryLockConnection.ReleaseAsync(connection, pool);
         }
     }
 }

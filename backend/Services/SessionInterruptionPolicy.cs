@@ -15,7 +15,7 @@ public enum PodCondition
     AgentFailure
 }
 
-public enum RecoveryAction { None, Recovered, Wait, Restart, GiveUp, AgentFailure }
+public enum RecoveryAction { None, Recovered, Wait, Restart, GiveUp, AgentFailure, FinishStop, WatchStop, ForgetStop }
 
 public sealed record RecoveryDecision(RecoveryAction Action, string? Reason = null);
 
@@ -31,6 +31,9 @@ public sealed class SessionInterruptionOptions
     /// <summary>How long a pod may stay in deletion before it counts as stuck on a node that is gone.</summary>
     public TimeSpan StuckDeletion { get; init; } = TimeSpan.FromMinutes(3);
 
+    /// <summary>The highest memory limit a session may set, null when it is not known.</summary>
+    public string? MemoryCeiling { get; init; }
+
     public static SessionInterruptionOptions From(IConfiguration configuration)
     {
         var section = configuration.GetSection("AgentHub:InterruptionRecovery");
@@ -42,6 +45,7 @@ public sealed class SessionInterruptionOptions
             MaxDelay = TimeSpan.FromSeconds(Math.Clamp(section.GetValue("MaxDelaySeconds", 600), 1, 86400)),
             StableAfter = TimeSpan.FromSeconds(Math.Clamp(section.GetValue("StableAfterSeconds", 600), 1, 86400)),
             Window = TimeSpan.FromHours(Math.Clamp(section.GetValue("WindowHours", 72), 1, 24 * 90)),
+            MemoryCeiling = ResourceBounds.Memory(configuration.GetSection("AgentHub").Get<AgentHubOptions>() ?? new AgentHubOptions()).Ceiling,
         };
     }
 }
@@ -83,14 +87,22 @@ public static class SessionInterruptionPolicy
 
     /// <summary>
     /// What an out-of-memory end says, with the limit the session hit: "Failed" alone sent people
-    /// looking for a bug in their agent when the remedy is one field in the session settings.
+    /// looking for a bug in their agent when the remedy is one field in the session settings. At the
+    /// hub's ceiling that field refuses a higher value, so the reason must not send anyone there. With
+    /// the chart's defaults the ceiling is the default limit, so that is every session. The session page
+    /// offers the field only for the exact sentence that asks for it (SessionStoppedNotice.vue).
     /// </summary>
-    public static string OutOfMemoryReason(V1Pod? pod)
+    public static string OutOfMemoryReason(V1Pod? pod, string? ceiling)
     {
         var limit = pod?.Spec?.Containers?.FirstOrDefault(c => c.Name == "agent")?.Resources?.Limits?
             .TryGetValue("memory", out var quantity) == true ? quantity.ToString() : null;
+        if (SessionResources.Parse(limit) is { } hit && SessionResources.Parse(ceiling) is { } most && hit >= most)
+            return $"Ran out of memory (limit {limit}), the most this hub allows for a session. Ask your administrator to raise it, or give the agent smaller steps.";
         return $"Ran out of memory{(limit is null ? "" : $" (limit {limit})")}. Increase the session's memory limit, then resume it.";
     }
+
+    /// <summary>What a session says whose delete stopped its pod and did not get further.</summary>
+    public const string DeletionPending = "Session stopped; deletion pending. Retry delete to finish cleanup.";
 
     public static TimeSpan Delay(int attempts, SessionInterruptionOptions options)
     {
@@ -111,13 +123,23 @@ public static class SessionInterruptionPolicy
         if (record.Mode == SessionMode.Scheduled) return new(RecoveryAction.None);
         // A provider replacement (#529) holds the session; its own worker finishes or rolls back.
         if (record.ProviderSwitchPending) return new(RecoveryAction.None);
+        // Read under the lock, so whoever was stopping it is gone.
+        if (row?.State is SessionInterruption.Pausing or SessionInterruption.Deleting)
+        {
+            if (pod != PodCondition.Healthy) return new(RecoveryAction.FinishStop);
+            if (livePod?.Metadata?.DeletionTimestamp is not null) return new(RecoveryAction.None);
+            // It may have asked for the pod's removal, and the API server carries that out later. Counted from the first
+            // pass that finds nobody at it, because a delete can take minutes before it gets to the pod.
+            return row.LastAttemptAt is not { } seen ? new(RecoveryAction.WatchStop)
+                : now - seen > Persistence.PostgresSessionStartMarker.Settled ? new(RecoveryAction.ForgetStop) : new(RecoveryAction.None);
+        }
         var restarting = row?.State == SessionInterruption.Restarting;
         // Without a recorded interruption only an agent that said Running and never said it ended counts.
         if (!restarting && record.Status != SessionStatus.Running) return new(RecoveryAction.None);
         // The owner paused it meanwhile; the pause also forgets the interruption.
         if (record.Status == SessionStatus.Paused) return new(RecoveryAction.None);
 
-        if (pod == PodCondition.AgentFailure) return new(RecoveryAction.AgentFailure, OutOfMemoryReason(livePod));
+        if (pod == PodCondition.AgentFailure) return new(RecoveryAction.AgentFailure, OutOfMemoryReason(livePod, options.MemoryCeiling));
         if (pod == PodCondition.Healthy)
         {
             // Back for good once the agent has said Running again and kept running for a while; a
@@ -140,9 +162,12 @@ public static class SessionInterruptionPolicy
                 ? new(RecoveryAction.GiveUp, "The session stopped because the platform lost its pod. Automatic restarts are switched off.")
                 : new(RecoveryAction.Restart);
         }
+        if (options.MaxAttempts == 0)
+            return new(RecoveryAction.GiveUp, "The session stopped because of a problem in the cluster. Automatic restarts are switched off." +
+                (string.IsNullOrWhiteSpace(row!.Reason) ? "" : $" Last error: {row.Reason}"));
         if (row!.Attempts >= options.MaxAttempts)
             return new(RecoveryAction.GiveUp,
-                $"The session stopped because the platform lost its pod, and {row.Attempts} automatic restart{(row.Attempts == 1 ? "" : "s")} did not bring it back." +
+                $"The session stopped because of a problem in the cluster, and {row.Attempts} automatic restart{(row.Attempts == 1 ? "" : "s")} did not bring it back." +
                 (string.IsNullOrWhiteSpace(row.Reason) ? "" : $" Last error: {row.Reason}"));
         return row.NextAttemptAt is { } next && next > now ? new(RecoveryAction.Wait) : new(RecoveryAction.Restart);
     }

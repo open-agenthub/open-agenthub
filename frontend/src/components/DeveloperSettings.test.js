@@ -37,7 +37,8 @@ it('preserves a manual choice across a late lookup and a reload', async () => {
 
 it('opens for validation without saving that as a preference', async () => {
   const wrapper = dialog(false)
-  await wrapper.vm.reveal('Invalid memory limit quantity.')
+  wrapper.vm.show()
+  await wrapper.vm.$nextTick()
   expect(expanded(wrapper)).toBe(true)
   expect(expanded(dialog(false))).toBe(false)
 })

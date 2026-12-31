@@ -437,6 +437,10 @@ public record CreateSessionRequest
     public List<string>? SecretCeiling { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public List<StoredSessionSecretGrant>? InheritedSecretGrants { get; init; }
+    /// <summary>The library MCP servers a project may give this session; null = no limit. Set by the hub for a
+    /// session another one started (docs/project-mcp-servers.md), never read from a request body.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<string>? McpCeiling { get; init; }
     /// <summary>Structured policy. When supplied, including as an empty object, it supersedes AllowedTools.</summary>
     public AgentPolicy? Policy { get; init; }
     /// <summary>Deprecated compatibility input; used only when Policy is omitted.</summary>
@@ -626,6 +630,10 @@ public record UpdateSessionRequest
         get => _projectId;
         init { _projectId = value; ProjectIdSpecified = true; }
     }
+    /// <summary>The owner asked for this in the app. Only then does moving the session end the limit on its project's
+    /// MCP servers (docs/project-mcp-servers.md, "Child sessions"). Set by the controller, never read from a request.</summary>
+    [JsonIgnore]
+    public bool OwnerMoves { get; init; }
 }
 
 /// <summary>
@@ -725,6 +733,9 @@ public static class SessionDuplication
             SecretIds = request.SecretIds ?? (request.ProjectId == source.ProjectId
                 ? Services.SessionSecretSelection.Parse(source.SecretIdsJson)?.ToList()
                 : null),
+            // A copy is not a move: it is held to what its source was, until its owner puts it into another project.
+            McpCeiling = request.ProjectId == source.ProjectId && source.McpCeilingJson is { } ceiling
+                ? Deserialize<List<string>>(ceiling) : null,
             SecretGrants = request.SecretGrants,
             Title = request.Title,
             Description = source.Description,
@@ -874,6 +885,8 @@ public record SessionInfo
     public IReadOnlyList<string>? SecretGrantIds { get; init; }
     public IReadOnlyList<StoredSessionSecretGrant> SecretGrants { get; init; } = [];
     public IReadOnlyList<SessionSecretProvenance> EffectiveSecrets { get; init; } = [];
+    /// <summary>MCP servers of the project this session starts without, for its owner only.</summary>
+    public IReadOnlyList<ProjectMcpProblem> ProjectMcpProblems { get; init; } = [];
     public AgentPolicy Policy { get; init; } = new();
     public string? Schedule { get; init; }
     public string? TimeZone { get; init; }
@@ -930,7 +943,7 @@ public record SessionInfo
     /// <summary>When the sweep will delete the session, computed from the two fields above and
     /// the timestamps, so no client repeats the arithmetic. Null = never.</summary>
     public DateTime? ExpiresAt { get; init; }
-    /// <summary>When somebody last used the session (docs/session-expiry.md says what counts).</summary>
+    /// <summary>When the session was last used or its agent last worked (docs/session-expiry.md says what counts).</summary>
     public DateTime LastActivityAt { get; init; }
     /// <summary><c>auto</c> or <c>off</c>: whether the hub moves this session to another account
     /// when its own hits a usage limit (docs/account-limits.md).</summary>

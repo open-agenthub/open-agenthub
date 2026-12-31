@@ -49,6 +49,8 @@ function sizeLabel(bytes) {
 .remove, .text-action { align-self: center; padding: 3px 6px; border: 0; color: var(--muted-2); background: transparent; }
 .remove:hover, .text-action:hover { color: var(--text); background: var(--hover); }
 .text-action { color: var(--accent); font-size: 11px; }
+/* A finger's target. These sit outside the composer's control row, whose buttons reach past what is drawn. */
+@media (pointer: coarse) { .attachment :is(.remove, .text-action) { min-width: 44px; min-height: 44px; } }
 .transcript { margin-top: 8px; }
 .transcript .attachment { min-width: 170px; background: var(--input); }
 @media (prefers-reduced-motion: reduce) { .progress i { transition: none; } }

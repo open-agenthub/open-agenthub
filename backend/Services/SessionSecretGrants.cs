@@ -26,7 +26,7 @@ public static class SessionSecretGrants
     public static string Serialize(IEnumerable<StoredSessionSecretGrant> grants) => JsonSerializer.Serialize(grants);
 
     /// <summary>
-    /// The owner's answer to this session's own secret request: a non-inheritable "requested"
+    /// An answer to this session's own secret request, by its owner or a collaborator: a non-inheritable "requested"
     /// grant, and the secret added to the session's ceiling when it has one. Returns whether the
     /// record changed.
     /// </summary>
@@ -35,25 +35,51 @@ public static class SessionSecretGrants
     /// it held itself. Every session an agent spawns has one, and a secret typed in to answer a
     /// request is new, so it was never inside it: before #330 the answer was refused with
     /// secret_not_allowed and no session started by another one could ever get what it asked
-    /// for. Only the signed-in owner answers a request, for this session and this secret alone;
+    /// for. Only the signed-in owner answers with a secret already stored; a collaborator can add
+    /// nothing but the value they typed (#827). Either way it is this session and this secret alone;
     /// widening the ceiling by exactly that keeps every other limit where it was, and a session
     /// this one spawns later still gets at most what it holds.
     /// </remarks>
-    public static bool AnswerRequest(SessionRecord session, string secretId)
+    /// <param name="answer">Names the answer, so that <see cref="WithdrawAnswer"/> can take back this one's part.</param>
+    public static bool AnswerRequest(SessionRecord session, string secretId, string? answer = null)
     {
-        var changed = false;
         var grants = Parse(session.SecretGrantIdsJson).ToList();
-        if (!grants.Any(g => g.SecretId == secretId))
+        var at = grants.FindIndex(g => g.SecretId == secretId);
+        var before = at < 0 ? null : grants[at];
+        var grant = before ?? new(secretId, false, "requested") { Answers = answer };
+        // A grant that is there for another answer only would go with that one.
+        if (answer is not null && grant.Answers is { } others && !others.Split(' ').Contains(answer))
+            grant = grant with { Answers = $"{others} {answer}" };
+        var ceiling = SessionSecretSelection.Parse(session.SecretCeilingJson);
+        var widen = ceiling is not null && !ceiling.Contains(secretId);
+        if (widen)
         {
-            grants.Add(new(secretId, false, "requested"));
-            session.SecretGrantIdsJson = Serialize(grants);
-            changed = true;
+            session.SecretCeilingJson = SessionSecretSelection.Serialize([.. ceiling!, secretId]);
+            if (grant.Answers is not null) grant = grant with { WidenedCeiling = true };
         }
-        if (SessionSecretSelection.Parse(session.SecretCeilingJson) is { } ceiling && !ceiling.Contains(secretId))
+        if (grant == before) return widen;
+        if (at < 0) grants.Add(grant); else grants[at] = grant;
+        session.SecretGrantIdsJson = Serialize(grants);
+        return true;
+    }
+
+    /// <summary>Undoes what <see cref="AnswerRequest"/> did for this answer, and nothing else: a grant that was there
+    /// before, that the owner gave meanwhile, or that another answer needs stays.</summary>
+    public static bool WithdrawAnswer(SessionRecord session, string secretId, string answer)
+    {
+        var grants = Parse(session.SecretGrantIdsJson).ToList();
+        var at = grants.FindIndex(g => g.SecretId == secretId && g.Answers?.Split(' ').Contains(answer) == true);
+        if (at < 0) return false;
+        var grant = grants[at];
+        var others = grant.Answers!.Split(' ').Where(a => a != answer).ToList();
+        if (others.Count > 0) grants[at] = grant with { Answers = string.Join(' ', others) };
+        else
         {
-            session.SecretCeilingJson = SessionSecretSelection.Serialize([.. ceiling, secretId]);
-            changed = true;
+            grants.RemoveAt(at);
+            if (grant.WidenedCeiling && SessionSecretSelection.Parse(session.SecretCeilingJson) is { } ceiling)
+                session.SecretCeilingJson = SessionSecretSelection.Serialize([.. ceiling.Where(id => id != secretId)]);
         }
-        return changed;
+        session.SecretGrantIdsJson = Serialize(grants);
+        return true;
     }
 }

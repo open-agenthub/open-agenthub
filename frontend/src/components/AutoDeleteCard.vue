@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
-import { formatRemaining, isExpiringSoon } from '../lib/expiry.js'
+import { deletesSoon, deletesWhen } from '../lib/expiry.js'
+import { useClock } from '../lib/clock.js'
 
 // One card for the New, Edit and Duplicate dialogs, so the three cannot drift in what they send.
 // `modelValue` is the shape autoDeleteForm() produces: { enabled, amount, unit, from }.
@@ -8,20 +9,19 @@ const props = defineProps({
   modelValue: { type: Object, required: true },
   // A scheduled session is never attached to, so only the start basis means anything there.
   scheduled: { type: Boolean, default: false },
-  // The stored deadline, shown on the edit dialog so the effect of the setting is visible.
-  expiresAt: { type: String, default: null }
+  // The session as stored, on the edit dialog: its deadline shows the effect of the setting.
+  session: { type: Object, default: null }
 })
 const emit = defineEmits(['update:modelValue'])
 
 const UNITS = [{ key: 'hours', label: 'hours' }, { key: 'days', label: 'days' }]
 const BASES = [
-  { key: 'lastActivity', label: 'after last activity', hint: 'attaching, typing or messaging restarts the countdown' },
-  { key: 'start', label: 'after start', hint: 'counted from when the session was created' }
+  { key: 'lastActivity', label: 'after last activity', hint: 'counted from the last use, or from when the agent stopped working' },
+  { key: 'start', label: 'after start', hint: 'counted from when the session was created; deletes it even while the agent works' }
 ]
 
 function patch(changes) { emit('update:modelValue', { ...props.modelValue, ...changes }) }
-const remaining = computed(() => formatRemaining(props.expiresAt))
-const soon = computed(() => isExpiringSoon(props.expiresAt))
+const now = useClock()
 const baseHint = computed(() => BASES.find(b => b.key === props.modelValue.from)?.hint)
 </script>
 <template>
@@ -55,9 +55,7 @@ const baseHint = computed(() => BASES.find(b => b.key === props.modelValue.from)
         {{ scheduled ? 'A scheduled session runs from a CronJob nobody attaches to, so it can only count from its start.' : baseHint }}
         Minimum 5 minutes, maximum 365 days. The conversation and files are deleted with the session.
       </small>
-      <p v-if="expiresAt" class="expires" :class="{ soon }" data-auto-delete-expires>
-        {{ remaining === 'expired' ? 'Due for deletion on the next sweep.' : `Expires in ${remaining}.` }}
-      </p>
+      <p v-if="session?.expiresAt" class="expires" :class="{ soon: deletesSoon(session, now) }" data-auto-delete-expires>{{ deletesWhen(session, now) }}</p>
     </template>
   </div>
 </template>

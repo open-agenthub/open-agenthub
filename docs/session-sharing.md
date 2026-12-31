@@ -322,8 +322,8 @@ not forward a Viewer's frames at all.
 
 ### Counters, filters and alerts
 
-The status filters treat a shared session like any other: "Question open" and "Waiting" find it
-whatever the role, because the row shows that status. "Waiting on you" and the question alert
+The status filters treat a shared session like any other: "Question open" and "Your turn" find it
+whatever the role, because the row shows that status. The "your turn" count and the question alert
 count it only for a collaborator: a viewer cannot answer, and a counter that a person can never
 bring down by doing something is noise. A viewer is still alerted when the session finishes or
 fails.

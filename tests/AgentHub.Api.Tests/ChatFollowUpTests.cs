@@ -41,6 +41,101 @@ public class ChatFollowUpTests
         Assert.Equal(expected, update.PrivateSender);
     }
 
+    [Fact]
+    public async Task AProjectDeletedMeanwhile_IsSaidInTheChat()
+    {
+        await using var held = new MemoryStream();
+        var record = new SessionRecord { Id = "s", Owner = "alice", CallbackToken = "t", Mode = SessionMode.Autonomous, Status = "Succeeded" };
+        using var followUps = new ChatFollowUps(
+            RuntimeProofProxy.Make<ISessionService>((method, _) => method.Name == "ConvertHeldSessionAsync"
+                ? Task.FromException<SessionInfo>(new ProjectDeletingException()) : null),
+            RuntimeProofProxy.Make<ISessionStore>((method, _) => method.Name switch
+            {
+                "GetAsync" => Task.FromResult<SessionRecord?>(record),
+                "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>([record]),
+                _ => null
+            }),
+            RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(held)),
+            null!, null!, new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
+        var said = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await followUps.StartAsync(default);
+        await followUps.EnqueueAsync(new() { Id = "s", Owner = "alice", Title = "Task", Mode = SessionMode.Autonomous, Phase = "Succeeded" }, "telegram",
+            "Continue", _ => Task.FromResult(true), (text, _) => { said.TrySetResult(text); return Task.CompletedTask; }, default);
+
+        Assert.Contains("project of this session was just deleted", await said.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        await followUps.StopAsync(default);
+    }
+
+    [Fact]
+    public async Task ARestartTheClusterDidNotCarryOut_IsNotCalledARestart()
+    {
+        await using var held = new MemoryStream();
+        var record = new SessionRecord { Id = "s", Owner = "alice", CallbackToken = "t", Mode = SessionMode.Autonomous, Status = "Succeeded" };
+        var followUps = new ChatFollowUps(
+            RuntimeProofProxy.Make<ISessionService>((method, _) => method.Name == "ConvertHeldSessionAsync"
+                ? Task.FromResult(new SessionInfo { Id = "s", Owner = "alice", Title = "Task", Mode = SessionMode.Interactive, Phase = "Failed", FailureReason = "The session was not started: proof." }) : null),
+            RuntimeProofProxy.Make<ISessionStore>((method, _) => method.Name switch
+            {
+                "GetAsync" => Task.FromResult<SessionRecord?>(record),
+                "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>([record]),
+                _ => null
+            }),
+            RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(held)),
+            null!, null!, new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
+        var said = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await followUps.StartAsync(default);
+        await followUps.EnqueueAsync(new() { Id = "s", Owner = "alice", Title = "Task", Mode = SessionMode.Autonomous, Phase = "Succeeded" }, "telegram",
+            "Continue", _ => Task.FromResult(true), (text, _) => { said.TrySetResult(text); return Task.CompletedTask; }, default);
+
+        // The first thing the chat hears.
+        Assert.StartsWith("Your message was not delivered. The session was not started: proof.", await said.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        await followUps.StopAsync(default);
+    }
+
+    // A reply restarts the session through a way of its own. What holds for Resume has to hold there too.
+    [PostgreSqlFact]
+    public async Task ARestartFromAChat_KeepsTheChildsMcpLimit_AndMarksTheStart()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var (allowed, foreign) = (rig.McpServers.Add("owner", "allowed"), rig.McpServers.Add("owner", "foreign"));
+        var project = (await db.Projects.CreateAsync("owner", new("Target", null))) with { McpServers = [new(allowed.Id, allowed.Name), new(foreign.Id, foreign.Name)] };
+        rig.SetProject(project);
+        (rig.Record.Mode, rig.Record.Status, rig.Record.ProjectId, rig.Record.Schedule) = (SessionMode.Autonomous, "Succeeded", project.Id, null);
+        (rig.Record.Prompt, rig.Record.McpCeilingJson) = ("report", System.Text.Json.JsonSerializer.Serialize(new[] { allowed.Id }));
+        await db.Sessions.UpsertAsync(rig.Record);
+        // One object for both, as in a real replica: the service asks it whether the caller's lock still holds.
+        var locks = new PostgresSessionExpiryLock(db.Configuration);
+        var service = rig.CreateService(db, startMarker: new PostgresSessionStartMarker(db.Configuration), lifecycle: locks);
+        await service.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
+        await new ChatCompletions(db.Configuration).InitializeAsync();
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.HoldCreate = (arrived, release);
+        var said = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var followUps = new ChatFollowUps(service, db.Sessions, locks, null!,
+            new ChatCompletions(db.Configuration), new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
+        async Task<bool> Marked()
+        {
+            await using var connection = new Npgsql.NpgsqlConnection(db.Configuration.GetConnectionString("Postgres"));
+            await connection.OpenAsync();
+            await using var command = new Npgsql.NpgsqlCommand("SELECT starting_since IS NOT NULL FROM sessions WHERE id = 'sid'", connection);
+            return (bool)(await command.ExecuteScalarAsync())!;
+        }
+
+        await followUps.StartAsync(default);
+        await followUps.EnqueueAsync(new() { Id = "sid", Owner = "owner", Title = "Task", Mode = SessionMode.Autonomous, Phase = "Succeeded" }, "telegram",
+            "Continue", _ => Task.FromResult(true), (text, _) => { said.TrySetResult(text); return Task.CompletedTask; }, default);
+        await Task.WhenAny(arrived.Task, said.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+        Assert.True(arrived.Task.IsCompleted, said.Task.IsCompleted ? await said.Task : "no pod was asked for");
+        Assert.True(await Marked());
+        Assert.Equal("allowed", Assert.Single(System.Text.Json.Nodes.JsonNode.Parse(rig.McpConfig!)!["mcpServers"]!.AsObject()).Key);
+
+        release.SetResult();
+        Assert.StartsWith("Session restarted interactively", await said.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(await Marked());
+        await followUps.StopAsync(default);
+    }
+
     // With the real session service and the real lock: a stand-in for either accepts a lock taken twice.
     [PostgreSqlFact]
     public async Task RepliesToAFinishedRun_RestartItOnce_AndAreEachDeliveredOnce()
@@ -63,8 +158,8 @@ public class ChatFollowUpTests
         }
         TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.HoldCreate = (arrived, release);
-        var replicas = Enumerable.Range(0, 2).Select(_ => new ChatFollowUps(rig.CreateService(db), db.Sessions,
-            new PostgresSessionExpiryLock(db.Configuration), pods, new ChatCompletions(db.Configuration),
+        var locks = Enumerable.Range(0, 2).Select(_ => new PostgresSessionExpiryLock(db.Configuration)).ToArray();
+        var replicas = Enumerable.Range(0, 2).Select(i => new ChatFollowUps(rig.CreateService(db, lifecycle: locks[i]), db.Sessions, locks[i], pods, new ChatCompletions(db.Configuration),
             new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!)).ToArray();
         foreach (var replica in replicas) await replica.StartAsync(default);
         var session = new SessionInfo { Id = "sid", Owner = "owner", Title = "Task", Mode = SessionMode.Autonomous, Phase = "Succeeded" };

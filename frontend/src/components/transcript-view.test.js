@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { SessionWorkspaceStub } from './workspace/session-workspace-stub.js'
 import TerminalView from './TerminalView.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -43,7 +44,7 @@ function mountView(props = {}) {
       stubs: {
         TerminalPane: true,
         ShareSessionDialog: true,
-        SessionWorkspace: { template: '<div><slot /></div>' }
+        SessionWorkspace: SessionWorkspaceStub
       }
     }
   })
@@ -213,7 +214,7 @@ describe('saved conversation in the Workspace', () => {
       expect(texts(wrapper)).toEqual(['only'])
     })
 
-    it('does not poll a finished session or while the Terminal view is open', async () => {
+    it('does not poll a finished session, and keeps the chat current beside the terminal', async () => {
       mocks.api.getConversation.mockResolvedValue(nativePage([entry('first')]))
       mountView()
       await openTranscript()
@@ -225,7 +226,7 @@ describe('saved conversation in the Workspace', () => {
       mountView({ session: running, initialUi: 'terminal' })
       await vi.advanceTimersByTimeAsync(8000)
       await flushPromises()
-      expect(mocks.api.getConversation).not.toHaveBeenCalled()
+      expect(mocks.api.getConversation).toHaveBeenCalled()
     })
 
     it('follows a running session every second and skips polls while the browser tab is hidden', async () => {

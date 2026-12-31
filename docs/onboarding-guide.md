@@ -8,7 +8,7 @@ where it keeps its progress, what it starts on its own and why.
 ## Paths by outcome, not by persona
 
 The first screen asks "What would you like to get done first?" with three outcomes: *Build or
-improve something*, *Get a recurring browser task done*, *Set up a personal work assistant*. Each
+improve something*, *Get recurring web research done*, *Set up a personal work assistant*. Each
 path ends in **one** task with guard rails written into it ("ask me before you change
 anything", "do not sign in anywhere or buy anything", "get my decision before you contact anyone").
 
@@ -31,6 +31,10 @@ All visible text lives in `frontend/src/lib/onboarding.js`, so a wording change 
 
 Only on Home, and only for a user with **no stored guide state and no session of their own**.
 Shared sessions do not count: someone invited into a colleague's session is still new.
+Opening by itself is stored at once, so it is the first page once and Home afterwards.
+
+- *Rejected: store it only when a path or "Skip guide" is chosen.* Whoever went to the Inbox without
+  either got the guide again on every visit.
 
 - *Rejected: open for everybody once after the upgrade.* People who use AgentHub every day would
   be greeted by a tutorial on their next visit.
@@ -47,7 +51,7 @@ Settings → Interface, and at `/getting-started`, which the website can link to
 ## Progress is stored per user on the server
 
 `GET/PUT /api/me/onboarding`, one row per user in `user_onboarding`, removed by the account purge.
-`GET` answers 204 for a user who never touched the guide; that is how "new" is told from
+`GET` answers 204 for a user who was never shown the guide; that is how "new" is told from
 "dismissed", which an empty default object would erase.
 
 - *Rejected: localStorage only.* The same person uses a phone and a desktop — the assistant path
@@ -181,8 +185,12 @@ labelled lines.
 - **Readiness of the chosen source, not "any key".** An Autonomous or Scheduled session whose
   billing source has no stored login or key is refused in New session before the request (the
   backend would fail it at once: `AgentPodSpecFactory.MissingCredentialDiagnostic` reads only the
-  owner's own credentials), naming a saved source that would work. Switching billing stays the
-  person's choice. Interactive is never refused: the sign-in happens in the session.
+  owner's own credentials), naming a saved source that would work. Interactive is never refused: the sign-in happens in the session.
+- **Billing follows what is stored, until the person chooses.** New task selects the API key when a key for
+  the agent is stored and no login is. Starting on "Subscription" regardless sent people who had stored
+  their key into a sign-in they did not need. A stored login always wins, also at its limit, because a key
+  costs money for each use; the page says "charged per use" next to Start. A billing the person picked
+  stays, also when they change the agent. Duplicate keeps the billing of the original.
 - **One cadence everywhere.** "Make it regular" hands over the cadence its advice and task text name
   (browser: every Monday; assistant: weekdays), 8:00 local, with the same note as the templates.
 - **Reading order of the schedule note:** your own time first ("Runs on weekdays at 8:00 your time

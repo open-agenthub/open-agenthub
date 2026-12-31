@@ -7,7 +7,7 @@ const HEARTBEAT_URL = 'http://127.0.0.1:7681/agenthub/mod/heartbeat'
 const LIMIT_URL = 'http://127.0.0.1:7681/agenthub/mod/limit'
 const ACK_URL = 'http://127.0.0.1:7681/agenthub/mod/ack'
 
-type Reply = { messages?: unknown[]; status?: number; down?: boolean }
+type Reply = { hubPending?: boolean; messages?: unknown[]; status?: number; down?: boolean }
 
 /** Stubs everything the mod touches and records what it asked Claude Code to do. */
 function world(on, replies: Reply[], env: Record<string, string> = { AGENTHUB_MOD_TOKEN: 'mod-secret' }) {
@@ -52,7 +52,7 @@ function world(on, replies: Reply[], env: Record<string, string> = { AGENTHUB_MO
     const reply = replies.shift() ?? { messages: [] }
     if (reply.down) return { deny: 'connection refused' }
     const status = reply.status ?? 200
-    return { value: { status, ok: status < 300, headers: {}, text: JSON.stringify({ messages: reply.messages ?? [] }) } }
+    return { value: { status, ok: status < 300, headers: {}, text: JSON.stringify({ messages: reply.messages ?? [], hubPending: reply.hubPending }) } }
   })
   on('prompt.submit', ($, e, next) => {
     // A refusal is { drop }, as a blocking settings hook beneath answers; prompt.submit has no
@@ -417,4 +417,56 @@ test('a subagent\'s turn does not end the main turn', async ($, on) => {
   await step($, 'turn-9', 'agent-2')
   await $.turn.complete({ turnId: 'turn-7', answer: 'done', durationMs: 10, isAborted: false, reason: 'answer' })
   expect(calls.submits).toEqual([unreadText])
+})
+
+const hubEnv = { AGENTHUB_MOD_TOKEN: 'mod-secret', AGENTHUB_MOD_NEXT_TURN: '1' }
+const takeUrl = 'http://127.0.0.1:7681/agenthub/mod/take'
+
+test('a busy mod leaves plain bodies at the hub until /inbox takes them once', async ($, on) => {
+  const { clock, calls } = world(on, [{ hubPending: true }, { messages: [plain] }, {}], hubEnv)
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await $.turn.start({ text: 'review', turnId: 'running' })
+  await clock.advance(3000)
+  expect(calls.fetches.some(call => call.url === takeUrl)).toBe(false)
+  const command = { command: 'inbox', args: '', origin: { kind: 'composer' as const } }
+  expect((await $.command.run(command)).text).toBe(plainText)
+  expect((await $.command.run(command)).text).toBe('No fleet messages are waiting.')
+  expect(calls.submits).toEqual([])
+})
+
+test('the first idle poll takes plain messages in order', async ($, on) => {
+  const { clock, calls } = world(on, [{ hubPending: true }, { messages: [plain, { ...plain, id: 'later', body: 'second' }] }], hubEnv)
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await clock.advance(3000)
+  expect(calls.submits.length).toBe(1)
+  expect(calls.submits[0].startsWith(plainText)).toBe(true)
+  expect(calls.submits[0].endsWith('second')).toBe(true)
+})
+
+test('a person can collect the next turn with a submitted prompt', async ($, on) => {
+  const { calls } = world(on, [{ messages: [plain] }, {}], hubEnv)
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await $.prompt.submit({ text: 'carry on' })
+  await $.prompt.submit({ text: 'again' })
+  expect(calls.contexts.filter(context => context?.includes(plainText)).length).toBe(1)
+})
+
+test('turn completion checks for shared and refused priority rows without a notification', async ($, on) => {
+  const { clock, calls } = world(on, [{}, { messages: [plain, priority] }], hubEnv)
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await $.turn.start({ text: 'review', turnId: 'running' })
+  await $.turn.complete({ turnId: 'running', answer: 'done', durationMs: 10, isAborted: false, reason: 'answer' })
+  await clock.advance(3000)
+  expect(calls.submits).toEqual([plainText + '\n\n' + priorityText])
+  expect(calls.aborts).toEqual([])
+})
+
+test('after a hub outage only the idle poll retries until the hub recovers', async ($, on) => {
+  const { clock, calls } = world(on, [{ status: 503 }, {}, { messages: [plain] }], hubEnv)
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await $.prompt.submit({ text: 'first' })
+  await $.prompt.submit({ text: 'second' })
+  expect(calls.fetches.filter(call => call.url === takeUrl).length).toBe(1)
+  await clock.advance(3000)
+  expect(calls.submits).toEqual(['first', 'second', plainText])
 })

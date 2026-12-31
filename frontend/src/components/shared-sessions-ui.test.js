@@ -46,13 +46,20 @@ describe('shared sessions in the list', () => {
   it('marks role, owner and parent in the sidebar row, without owner actions', () => {
     const wrapper = mount(SessionList, { props: { sessions: nestShared([child, parent]) } })
     const row = wrapper.find('[data-session-row="c"]')
-    expect(row.find('.role').text()).toBe('· Collaborator')
-    expect(row.find('.owner').text()).toBe('by alice ·')
+    expect(row.get('.meta').text()).toMatch(/^Collaborator · .* · by alice/)
     expect(row.find('[data-child-marker]').text()).toBe('· child of Release prep')
     expect(row.classes()).toContain('nested')
     expect(row.attributes('data-child-of')).toBe('p')
     expect(row.find('.acts').exists()).toBe(false)
     expect(wrapper.find('[data-session-row="p"]').classes()).not.toContain('nested')
+  })
+
+  it('shows the role next to a problem, and names the whole share to assistive technology', () => {
+    const failed = { ...child, id: 'f', phase: 'Failed', failureReason: 'Clone failed', accessRole: 'Viewer', sharedBy: 'alice', sharedViaGroup: 'agenthub:a-group-with-a-very-long-name' }
+    const row = mount(SessionList, { props: { sessions: [failed] } }).get('[data-session-row="f"]')
+    expect(row.text()).toContain('Failed · open for details')
+    expect(row.get('.meta').text()).toMatch(/^Viewer · On its own · by alice/)
+    expect(row.get('[data-session-pick]').attributes('title')).toMatch(/Viewer, shared by alice via group .*a-group-with-a-very-long-name/)
   })
 
   // #630: a session shared with a group names the group and its source, and alerts once like any share.
@@ -61,7 +68,7 @@ describe('shared sessions in the list', () => {
     const row = mount(SessionList, { props: { sessions: [viaGroup] } }).find('[data-session-row="v"]')
     expect(row.find('[data-shared-via-group]').text()).toBe('· via group ops · AgentHub')
     const page = mount(SessionsView, { props: { sessions: [viaGroup] } })
-    expect(page.find('[data-shared-via-group]').text()).toBe('· via group ops · AgentHub')
+    expect(page.find('[data-shared-via-group]').text()).toBe('via group ops · AgentHub')
     expect(detectAlerts([own], [own, viaGroup])).toEqual([{ id: 'v', title: 'Ops review', kind: 'shared', by: 'alice' }])
     expect(detectAlerts([own, viaGroup], [own, viaGroup])).toEqual([])
   })
@@ -73,8 +80,8 @@ describe('shared sessions in the list', () => {
     expect(titles.slice(titles.indexOf('Release prep'), titles.indexOf('Release prep') + 2)).toEqual(['Release prep', 'Write changelog'])
     const childRow = rows.find(r => r.find('.row-title').text() === 'Write changelog')
     expect(childRow.classes()).toContain('nested')
-    expect(childRow.find('[data-shared-role]').text()).toBe('· Collaborator · by alice')
-    expect(childRow.find('[data-child-marker]').text()).toBe('· child of Release prep')
+    expect(childRow.find('[data-shared-role]').text()).toBe('Collaborator · by alice')
+    expect(childRow.find('[data-child-marker]').text()).toBe('child of Release prep')
   })
 })
 
@@ -86,7 +93,7 @@ describe('roles in counters and alerts', () => {
     expect(needsYou(viewerAsking)).toBe(false)
     expect(needsYou(collaboratorAsking)).toBe(true)
     const wrapper = mount(SessionsView, { props: { sessions: [viewerAsking, collaboratorAsking] } })
-    expect(wrapper.find('.sub').text()).toBe('2 total · 2 running · 1 waiting on you')
+    expect(wrapper.find('.sub').text()).toBe('2 total · 2 running · 1 your turn')
   })
 
   it('still finds a viewer session under its status filter', async () => {
@@ -111,14 +118,15 @@ describe('shared sessions on home', () => {
       ...Array.from({ length: 8 }, (_, i) => ({ ...own, id: `own-${i}` })),
       { ...parent, questionPending: true }, child, project
     ] } })
-    const rows = wrapper.findAll('[data-home-shared] .row')
+    const rows = wrapper.findAll('[data-home-shared] .line')
     expect(rows.map(r => r.attributes('data-home-session'))).toEqual(['p', 'c', 'project'])
     expect(rows[0].text()).toContain('Collaborator · shared by alice')
     expect(rows[2].text()).toContain('Question open')
     expect(rows[2].text()).toContain('Viewer · shared by alice')
-    expect(wrapper.find('.headline').text()).toBe('One thing needs you.')
-    expect(wrapper.findAll('[data-inbox-item]')).toHaveLength(1)
-    expect(wrapper.find('[data-inbox-item]').text()).toContain('shared by alice')
+    // The collaborator's own turn is listed as theirs; the Viewer's open question blocks nobody here.
+    expect(wrapper.find('.headline').text()).toBe('No questions right now')
+    expect(wrapper.findAll('[data-inbox-item]')).toHaveLength(0)
+    expect(wrapper.get('[data-inbox-section="yourTurn"]').text()).toContain('shared by alice')
     await rows[2].trigger('click')
     expect(wrapper.emitted('select')).toEqual([['project']])
     await wrapper.setProps({ sessions: [own] })

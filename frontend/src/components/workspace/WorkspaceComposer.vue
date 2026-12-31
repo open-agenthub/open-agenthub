@@ -3,10 +3,10 @@ import ComposerIconButton from './ComposerIconButton.vue'
 import ComposerSendButton from './ComposerSendButton.vue'
 import ComposerStopButton from './ComposerStopButton.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
+import { beginSend, clearSent, endSend, failSend, heldQueues, openDraftAttachments, releaseQueue, sendErrors, sending, setQueue, setText, workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
 import { completeCommand, leadingCommand, rankCommands, slashQuery } from '../../lib/slash-commands.js'
 import { api } from '../../api.js'
-import { createAttachmentQueue, terminalSafeFile } from '../../lib/attachments.js'
+import { terminalSafeFile } from '../../lib/attachments.js'
 import VoiceInput from './VoiceInput.vue'
 import ChatAttachments from '../ChatAttachments.vue'
 // enabled: the agent takes input now. queueable: it will soon — the pod is starting or resuming,
@@ -26,14 +26,17 @@ onBeforeUnmount(() => phoneQuery?.removeEventListener?.('change', onPhoneChange)
 const props = defineProps({ dictation: String, sessionId: String, enabled: Boolean, working: Boolean, queueable: Boolean, disabledHint: String, suggestion: String, send: Function, interrupt: Function, loadCommands: Function, attach: Function })
 // sent: a message reached the agent's terminal; the view follows it until the agent takes it (#153).
 const emit = defineEmits(['sent'])
-const text = ref(drafts.get(props.sessionId) || '')
+const text = computed({ get: () => drafts.get(props.sessionId) || '', set: value => setText(drafts, props.sessionId, value) })
 const dismissedSuggestion = ref('')
 const ghost = computed(() => props.enabled && !pending.value && !text.value && !attachmentItems.value.length &&
   props.suggestion && props.suggestion !== dismissedSuggestion.value ? props.suggestion : '')
 watch(() => props.suggestion, value => { dismissedSuggestion.value = text.value ? value : '' })
 watch(text, value => { if (value && props.suggestion) dismissedSuggestion.value = props.suggestion })
 const input = ref(null)
-const pending = ref(false)
+// The session's, not this composer's: opened again during a send, it waits for that one to end.
+const message = computed(() => sending.get(props.sessionId))
+const pending = computed(() => !!message.value)
+const owner = Symbol('composer')
 const dictating = ref(false)
 function appendSpeech(words) {
   // Preserve edits made during transcription, including a deliberate trailing newline.
@@ -43,45 +46,36 @@ function appendSpeech(words) {
     input.value?.setSelectionRange(text.value.length, text.value.length)
   })
 }
-const error = ref('')
-const queued = ref(queues.get(props.sessionId) || [])
+const error = computed({ get: () => sendErrors.get(props.sessionId) || '', set: value => setText(sendErrors, props.sessionId, value) })
+const queued = computed(() => queues.get(props.sessionId) || [])
+const held = computed(() => heldQueues.get(props.sessionId))
 const accepting = computed(() => props.enabled || props.queueable)
 const sendLabel = computed(() => pending.value ? 'Sending…' : props.enabled ? 'Send' : 'Queue')
 const fileInput = ref(null)
 const attachmentVersion = ref(0)
-let attachments = makeAttachmentQueue(props.sessionId)
+let { queue: attachments, leave: leaveAttachments } = openAttachments(props.sessionId)
 const attachmentItems = computed(() => { void attachmentVersion.value; return attachments.items.slice() })
 const readyAttachments = computed(() => attachmentItems.value.filter(item => item.state === 'ready'))
 const attachmentsSettled = computed(() => attachmentItems.value.every(item => item.state === 'ready'))
 const canAttach = computed(() => accepting.value && !!props.attach && !pending.value)
 const hasContent = computed(() => !!text.value.trim() || readyAttachments.value.length > 0)
-function makeAttachmentQueue(sessionId) {
-  return createAttachmentQueue({ sessionId, api, onChange: () => { attachmentVersion.value += 1 } })
+function openAttachments(sessionId) {
+  return openDraftAttachments(sessionId, api, () => { attachmentVersion.value += 1 })
 }
 // What a queued message keeps of an attachment: the stored file, not the upload in progress.
 function attachmentRecord(item) {
   return { id: item.id, name: item.name, mimeType: item.mimeType, size: item.size }
 }
 let generation = 0
-let flushing = false
-function saveQueue(id = props.sessionId) {
-  if (queued.value.length) queues.set(id, queued.value)
-  else queues.delete(id)
-}
+function dequeue(id, item) { setQueue(id, (queues.get(id) || []).filter(entry => entry !== item)) }
 watch(() => props.sessionId, (id, previous) => {
-  if (previous) { drafts.set(previous, text.value); saveQueue(previous) }
   generation += 1
   dismissedSuggestion.value = ''
   commands.value = []
   commandsLoadedAt = 0
-  text.value = drafts.get(id) || ''
-  queued.value = queues.get(id) || []
-  // Uploaded files stay in the session's Files; only the rows go.
-  void attachments.cancelAll()
-  attachments = makeAttachmentQueue(id)
+  leaveAttachments()
+  ;({ queue: attachments, leave: leaveAttachments } = openAttachments(id))
   attachmentVersion.value += 1
-  pending.value = false
-  error.value = ''
   void flush()
 })
 // Sends what was queued, oldest first, one at a time: the CLI takes the second message as its
@@ -90,67 +84,76 @@ watch(() => props.sessionId, (id, previous) => {
 // a reconnect in between retries it rather than losing it — and never sends it twice, because
 // a send that failed before writing anything says so (`retryable`). A send that failed after
 // it may have reached the terminal goes back to the draft with the reason instead: a person can
-// check the terminal, a retry here could not tell whether it would be the second copy.
+// check the terminal, a retry here could not tell whether it would be the second copy. What was queued
+// after it is held until the person has sent that draft again or chosen to continue. All of that also
+// when the composer is gone by the time the send ends.
 async function flush() {
-  if (flushing || !props.enabled || pending.value || !queued.value.length) return
-  flushing = true
-  const current = generation
-  try {
-    while (props.enabled && generation === current && queued.value.length) {
-      const [next] = queued.value
-      pending.value = true
-      try {
-        const files = next.attachments || []
-        if (files.length) {
-          // A failure here wrote nothing, but materializing again would not help a refusal
-          // either: the message goes back to the draft with its files and the reason.
-          let paths
-          try { paths = await props.attach(files.map(file => file.id)) } catch (e) { throw Object.assign(e, { retryable: false }) }
-          await props.send(next.text, { paths })
-        } else await props.send(next.text)
-      } catch (e) {
-        if (generation !== current || e?.retryable) return
-        queued.value = queued.value.filter(item => item !== next)
-        restoreToDraft([next])
-        error.value = e?.message || 'Message could not be sent. It is back in your draft.'
-        return
-      } finally {
-        if (generation === current) pending.value = false
-      }
-      if (generation !== current) return
-      queued.value = queued.value.filter(item => item !== next)
-      emitSent(next.text, next.attachments || [])
+  const id = props.sessionId, current = generation
+  while (props.enabled && generation === current && !sending.has(id) && !heldQueues.has(id) && queues.get(id)?.length) {
+    const [next] = queues.get(id)
+    const files = next.attachments || []
+    const sent = beginSend(id, { owner, item: next })
+    try {
+      await handOver(next.text, files, current)
+    } catch (e) {
+      if (!endSend(id, sent)) return
+      if (e?.retryable && (generation !== current || accepting.value)) return
+      dequeue(id, next)
+      restoreToDraft(id, [next])
+      failSend(id, e?.message || 'Message could not be sent. It is back in your draft.')
+      return
     }
-  } finally {
-    flushing = false
-    if (generation === current) saveQueue()
+    if (!endSend(id, sent)) return
+    dequeue(id, next)
+    if (generation === current) emitSent(next.text, files)
   }
 }
+async function handOver(value, files, current) {
+  if (!files.length) return props.send(value)
+  // A failure here wrote nothing, but materializing again would not help a refusal
+  // either: the message goes back to the draft with its files and the reason.
+  let paths
+  try { paths = await props.attach(files.map(file => file.id)) } catch (e) { throw Object.assign(e, { retryable: false }) }
+  // By now `send` may belong to another session's agent.
+  if (generation !== current) throw Object.assign(new Error('The session was left before the message was sent. Your draft is still here.'), { retryable: true })
+  return props.send(value, { paths })
+}
 watch(() => props.enabled, enabled => { if (enabled) void flush() })
+// An earlier composer's send has ended; what is still queued is this one's to send. Not after its own,
+// where a message that stays queued would be tried again without end.
+watch(message, (now, before) => { if (!now && before.owner !== owner) void flush() })
 // A queue kept from an earlier mount of this session may meet an agent that is already up.
 void flush()
 // The session will not take input after all (it failed to start, or was stopped): what was
 // queued goes back into the composer rather than vanishing with the queue.
 watch(accepting, (now, before) => {
-  if (before && !now && queued.value.length) {
-    restoreToDraft(queued.value)
-    queued.value = []
-    saveQueue()
-  }
+  if (!before || now) return
+  // The one on its way is not over yet; flush() decides about it.
+  const waiting = queued.value.filter(item => item !== message.value?.item)
+  if (!waiting.length) return
+  restoreToDraft(props.sessionId, waiting)
+  setQueue(props.sessionId, queued.value.filter(item => !waiting.includes(item)))
 })
-function restoreToDraft(items) {
-  const parts = [...items.map(item => item.text), text.value].filter(part => part.trim())
-  text.value = parts.join('\n\n')
+function restoreToDraft(id, items) {
+  const texts = items.map(item => item.text), draft = drafts.get(id) || ''
+  // While the queue is held, the draft is the message that came before it.
+  const parts = (heldQueues.has(id) ? [draft, ...texts] : [...texts, draft]).filter(part => part.trim())
+  setText(drafts, id, parts.join('\n\n'))
   const files = items.flatMap(item => item.attachments || [])
-  if (files.length) attachments.adopt(files)
+  if (!files.length) return
+  const { queue, leave } = openDraftAttachments(id, api, () => {})
+  queue.adopt(files)
+  leave()
 }
-function withdraw(item) {
-  queued.value = queued.value.filter(entry => entry !== item)
-  saveQueue()
-}
+function withdraw(item) { dequeue(props.sessionId, item) }
 function editQueued(item) {
+  restoreToDraft(props.sessionId, [item])
   withdraw(item)
-  restoreToDraft([item])
+  input.value?.focus()
+}
+function continueQueue() {
+  releaseQueue(props.sessionId)
+  void flush()
   input.value?.focus()
 }
 function emitSent(value, files) {
@@ -164,29 +167,34 @@ async function submit() {
     if (!props.queueable) return
     // Ids only key the list; they are unique within the session's queue, which outlives a mount.
     const id = Math.max(0, ...queued.value.map(item => item.id)) + 1
-    queued.value = [...queued.value, { id, text: text.value, ...(files.length ? { attachments: files } : {}) }]
-    saveQueue()
+    const item = { id, at: new Date().toISOString(), text: text.value, ...(files.length ? { attachments: files } : {}) }
+    // The message a held queue waits for keeps its place before the others.
+    setQueue(props.sessionId, held.value ? [item, ...queued.value] : [...queued.value, item])
+    releaseQueue(props.sessionId)
     text.value = ''
     attachments.clearReady()
     error.value = ''
     return
   }
-  const value = text.value
-  const current = generation
-  pending.value = true
-  error.value = ''
+  const id = props.sessionId, value = text.value, current = generation
+  const sent = beginSend(id, { owner, at: new Date().toISOString(), text: value, keys: readyAttachments.value.map(item => item.key) })
   try {
-    if (files.length) await props.send(value, { paths: await props.attach(files.map(file => file.id)) })
-    else await props.send(value)
-    emitSent(value, files)
-    if (generation === current && text.value === value) text.value = ''
-    if (generation === current) attachments.clearReady()
+    await handOver(value, files, current)
   } catch (e) {
-    if (generation === current) error.value = e.message || (files.length
+    // Written nothing and nobody here: the draft says enough.
+    if (endSend(id, sent) && (generation === current || !e.retryable)) failSend(id, e.message || (files.length
       ? 'Message could not be sent. Your draft and attachments are still here.'
-      : 'Message could not be sent. Your draft is still here.')
+      : 'Message could not be sent. Your draft is still here.'))
+    return
   }
-  finally { if (generation === current) pending.value = false }
+  if (!endSend(id, sent)) return
+  // Also when the person has left meanwhile: the kept draft would bring back a message that was sent.
+  clearSent(drafts, id, sent)
+  if (generation === current) emitSent(value, files)
+  releaseQueue(id)
+  sendErrors.delete(id)
+  // Gone meanwhile, the composer now on screen goes on (watch(message) above).
+  if (generation === current) void flush()
 }
 function addFiles(list, pasted = false) {
   const files = Array.from(list || [])
@@ -304,17 +312,36 @@ function quote(value) {
   input.value?.focus()
 }
 function clearError() { error.value = '' }
-defineExpose({ quote, clearError })
-onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); generation += 1; void attachments.cancelAll() })
+// A restored message can share the draft with later edits. Only act on the preview
+// the person reviewed, even if an upload finishes while the dialog is open.
+const failedDraft = computed(() => {
+  const reason = held.value?.error || error.value
+  if (!reason || pending.value || (!held.value && !hasContent.value)) return null
+  return {
+    reason, text: text.value, attachments: attachmentItems.value.length,
+    ready: !dictating.value && attachmentsSettled.value, hasContent: hasContent.value
+  }
+})
+function resolveDraft(preview, discard) {
+  if (!preview?.ready || preview !== failedDraft.value) return
+  if (!discard) return submit()
+  text.value = ''
+  attachments.clearReady()
+  releaseQueue(props.sessionId)
+  clearError()
+  void flush()
+}
+defineExpose({ quote, clearError, failedDraft, resolveDraft })
+onBeforeUnmount(() => { generation += 1; leaveAttachments() })
 </script>
 <template>
   <form class="workspace-composer message-composer" @submit.prevent="submit" data-workspace-composer>
-    <ol v-if="queued.length" class="composer-queue" aria-label="Queued messages" data-composer-queue>
+    <ol v-if="queued.length" class="composer-queue" tabindex="0" :aria-label="`Queued messages: ${queued.length}`" data-composer-queue>
       <li v-for="item in queued" :key="item.id" data-queued-message>
-        <span class="queued-label">Queued · will be sent when the agent is ready</span>
+        <span class="queued-label">{{ held ? 'Queued · waits for the message before it' : 'Queued · will be sent when the agent is ready' }}</span>
         <span class="queued-text">{{ item.text }}<span v-if="item.attachments?.length" class="queued-files"> · {{ item.attachments.length === 1 ? item.attachments[0].name : `${item.attachments.length} files` }}</span></span>
-        <button type="button" data-queued-edit @click="editQueued(item)">Edit</button>
-        <button type="button" data-queued-withdraw @click="withdraw(item)">Withdraw</button>
+        <button type="button" data-queued-edit :disabled="item === message?.item" @click="editQueued(item)">Edit</button>
+        <button type="button" data-queued-withdraw :disabled="item === message?.item" @click="withdraw(item)">Withdraw</button>
       </li>
     </ol>
     <ul v-if="menuOpen" :id="`slash-menu-${sessionId}`" class="slash-menu" role="listbox" aria-label="Slash commands" data-slash-menu>
@@ -345,7 +372,7 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
       <span :id="`suggestion-${sessionId}`" class="visually-hidden">{{ ghost ? `Suggested message: ${ghost}` : '' }}</span>
       <textarea ref="input" v-model="text" :disabled="!accepting || pending" rows="1" aria-label="Message the agent"
         :aria-describedby="ghost ? `suggestion-${sessionId}` : undefined"
-        :placeholder="ghost ? '' : phone ? 'Message the agent…' : 'Give your agent a task… / for commands · Shift+Enter for a new line'" aria-autocomplete="list" :aria-expanded="menuOpen"
+        :placeholder="ghost ? '' : phone ? 'Message the agent…' : 'Message to the agent · / for commands'" aria-autocomplete="list" :aria-expanded="menuOpen"
         :aria-controls="menuOpen ? `slash-menu-${sessionId}` : undefined"
         :aria-activedescendant="menuOpen ? `slash-${sessionId}-${menuIndex}` : undefined"
         @keydown="keydown" @input="trackCaret" @click="trackCaret" @keyup="trackCaret" @paste="pasteFiles"></textarea>
@@ -357,15 +384,16 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
           @change="addFiles($event.target.files); $event.target.value = ''">
         <ComposerIconButton v-if="attach" class="attach" data-composer-attach aria-label="Attach files" title="Attach files — or paste an image"
           :disabled="!canAttach" @click="fileInput?.click()" />
-        <VoiceInput v-if="['hub', 'browser'].includes(dictation) && accepting && !pending"
-          :key="sessionId + ':' + dictation" :mode="dictation"
-          @busy="dictating = $event" @transcript="appendSpeech" />
         <!-- The session's own controls (#579): model picker and auto approve, at the place a chat app
              keeps them, so the bar above the conversation no longer needs a second line for them. -->
         <slot name="controls" />
         <!-- No connection text here (#648): cut to "Claude · di…" on a phone it said nothing. The
              session bar's dot carries the state, and the hint under the composer says what to do. -->
         <span class="controls-gap"></span>
+        <slot name="model" />
+        <VoiceInput v-if="['hub', 'browser'].includes(dictation) && accepting && !pending"
+          :key="sessionId + ':' + dictation" :mode="dictation"
+          @busy="dictating = $event" @transcript="appendSpeech" />
         <!-- Stop and Send are marks only, at every width (#665, owner): their words made the row too
              wide for one line. Each keeps its name for a screen reader and as a tooltip. Stop is there
              only while a turn runs (#686). -->
@@ -376,6 +404,11 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
           :aria-busy="pending ? 'true' : undefined" data-composer-send
           :disabled="dictating || !accepting || pending || !hasContent || !attachmentsSettled" />
       </div>
+    </div>
+    <!-- Said in every state of the session: nothing goes out until the person has decided. -->
+    <div v-if="held" class="composer-held" data-queue-held>
+      <p class="composer-error" role="alert">{{ held.error }} The queued messages wait until you send your draft or continue.</p>
+      <button type="button" data-queue-continue :disabled="pending" @click="continueQueue">Continue with the rest</button>
     </div>
     <p v-if="disabledHint" class="composer-hint">{{ disabledHint }}</p>
     <p v-else-if="error" class="composer-error" role="alert">{{ error }}</p>
@@ -390,7 +423,8 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
 </template>
 <style scoped>
 .workspace-composer { width: 100%; max-width: 904px; margin: 0 auto; padding: 6px 32px 10px; box-sizing: border-box; container-type: inline-size; }
-.composer-card { padding: 8px 10px 6px; border: 1px solid var(--border-2); border-radius: 18px; background: var(--panel); box-shadow: 0 6px 24px var(--shadow-sm); }
+.composer-card { padding: 12px 6px 6px; border-radius: 22px; background: var(--panel-2); }
+.composer-input { margin-inline: 14px; }
 .composer-input { position: relative; }
 /* One line, like the empty field under it: a wrapped suggestion ran over the control row. The
    full text is the title and the field's description, and accepting it puts all of it in. */
@@ -406,13 +440,13 @@ onBeforeUnmount(() => { drafts.set(props.sessionId, text.value); saveQueue(); ge
   inset: calc((min(var(--composer-target), var(--composer-hit)) - var(--composer-hit)) / 2 - 1px) -1px; }
 .suggestion-accept:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-textarea { position: relative; display: block; width: 100%; min-height: 24px; max-height: 240px; resize: none; overflow-y: auto; border: 0; background: transparent; padding: 0; font: 14px/1.6 var(--ui); box-shadow: none; }
+textarea { position: relative; display: block; width: 100%; min-height: 24px; max-height: 240px; resize: none; overflow-y: auto; border: 0; background: transparent; padding: 0; font: 16px/1.5 var(--ui); box-shadow: none; }
 textarea:focus { outline: none; }
 /* One line high while empty (#665): the placeholder is cut rather than wrapped into a scrolled
    second line. */
 textarea:placeholder-shown { overflow-y: hidden; }
 textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.composer-card:focus-within { border-color: var(--accent); }
+.composer-card:has(textarea:focus-visible) { box-shadow: 0 0 0 2px var(--accent); }
 /* The margin above the row leaves room for the controls' hit areas, which on a touch screen reach
    past the drawn row and must not cover the bottom of the text field. */
 /* Never a second row (#665), at any width: the model and account chips shrink and truncate
@@ -421,7 +455,9 @@ textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: el
   margin-top: max(4px, calc((var(--composer-hit) - var(--composer-target)) / 2)); color: var(--muted); font-size: 11px; min-width: 0; }
 .composer-controls > .controls-gap { flex: 1 1 0; min-width: 0; }
 button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
-.composer-queue { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+/* A long queue scrolls in itself: at full height it pushed the field and "Continue with the rest" off a phone. */
+.composer-queue { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: min(30dvh, 260px); overflow-y: auto; }
+.composer-queue li { flex: none; }
 .composer-queue li { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px dashed var(--border-2); border-radius: 12px; background: var(--panel-2); font-size: 12px; }
 .file-input { display: none; }
 .composer-attachments { margin-bottom: 10px; }
@@ -438,23 +474,30 @@ button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
 .composer-hint.warn { color: var(--warn); }
 .composer-hint, .composer-error { margin: 8px 0 0; text-align: center; color: var(--muted-3); font-size: 10px; line-height: 1.5; }
 .composer-error { color: var(--danger); }
+.composer-held { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 12px; margin-top: 8px; }
+.composer-held .composer-error { margin: 0; font-size: 12px; }
+.composer-held button { padding: 0 12px; font-size: 12px; }
+@media (pointer: coarse) { .workspace-composer :is(.composer-held, .composer-queue) button { min-width: 44px; min-height: 44px; } }
 /* A phone keeps the composer short (#648): one line of input that grows as you type, tighter
    padding and gaps, so the conversation keeps the height and the controls stay 44 px targets. */
 @media(max-width: 640px) {
   .workspace-composer { padding-block: 4px 6px; }
-  .composer-card { padding: 6px 8px; border-radius: 14px; }
+  .composer-card { padding: 8px 6px 6px; border-radius: 18px; }
 }
 /* With a finger the whole field is a 44 px target, one line high. */
 @media (pointer: coarse) {
   textarea { min-height: 44px; padding-block: 11px; box-sizing: border-box; }
 }
 @media(max-width: 640px) { .workspace-composer { padding-inline: 10px; } .composer-queue li { flex-wrap: wrap; } .queued-label { width: 100%; } }
+/* Beside a pane: less margin, and the account is named in ⋯, so the model keeps its whole name. */
+@container (max-width: 560px) {
+  .composer-controls :deep([data-session-account]) { display: none; }
+}
 /* The account gives way before the model collapses to an empty arrow. */
-@container (max-width: 700px) {
+@container (560px < width <= 700px) {
   .composer-controls:has([data-session-account]) :deep(.model-switch) { max-width: 32%; }
 }
-@container (max-width: 520px) {
-  .composer-controls :deep(.model-switch .chip .label) { display: none; }
+@container (max-width: 430px) {
   /* Hidden from sight only: the words stay the toggle's accessible name, and "Auto" stays on the
      chip (#665) — a bare ○ said nothing. */
   .composer-controls :deep(.auto-approve .text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

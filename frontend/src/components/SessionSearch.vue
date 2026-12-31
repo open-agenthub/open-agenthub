@@ -1,7 +1,8 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import NavIcon from './NavIcon.vue'
 import { sessionMatches, sessionRepoUrl, repoShortName } from '../lib/text.js'
-import { sessionStatus, statusStyle } from '../lib/status.js'
+import { statusLabel, statusStyle } from '../lib/status.js'
 import { authLabel } from '../lib/agent.js'
 import { shortMessageTime, fullMessageTime } from '../lib/message-time.js'
 
@@ -52,7 +53,7 @@ function repoLabel(s) { return repoShortName(sessionRepoUrl(s)) }
 <template>
   <div class="search-wrap">
     <div class="search">
-      <span class="search-icon">⌕</span>
+      <NavIcon name="search" />
       <input ref="input" :value="modelValue" placeholder="Find a session…" role="combobox"
         :aria-expanded="open && results.length > 0" aria-autocomplete="list"
         @input="onInput" @keydown="onKeydown" @focus="open = true" @blur="onBlur" />
@@ -65,7 +66,7 @@ function repoLabel(s) { return repoShortName(sessionRepoUrl(s)) }
         <span class="dot" :style="{ background: statusStyle(s).color }"></span>
         <span class="r-text">
           <span class="r-title" data-search-title>{{ s.title || s.id }}</span>
-          <span class="r-meta" data-search-meta><span :style="{ color: statusStyle(s).color }">{{ sessionStatus(s) }}</span><template v-if="s.sharedBy"> · <span data-search-shared>shared by {{ s.sharedBy }}</span></template><template v-if="s.agent"> · {{ s.agent }}<template v-if="s.authMode"> / {{ authLabel(s.authMode) }}</template></template><template v-if="repoLabel(s)"> · {{ repoLabel(s) }}</template><template v-if="s.createdAt"> · <time :datetime="s.createdAt" :title="fullMessageTime(s.createdAt)">{{ shortMessageTime(s.createdAt) }}</time></template></span>
+          <span class="r-meta" data-search-meta><span :style="{ color: statusStyle(s).color }">{{ statusLabel(s) }}</span><template v-if="s.sharedBy"> · <span data-search-shared>shared by {{ s.sharedBy }}</span></template><template v-if="s.agent"> · {{ s.agent }}<template v-if="s.authMode"> / {{ authLabel(s.authMode) }}</template></template><template v-if="repoLabel(s)"> · {{ repoLabel(s) }}</template><template v-if="s.createdAt"> · <time :datetime="s.createdAt" :title="fullMessageTime(s.createdAt)">{{ shortMessageTime(s.createdAt) }}</time></template></span>
         </span>
       </li>
     </ul>
@@ -79,6 +80,8 @@ function repoLabel(s) { return repoShortName(sessionRepoUrl(s)) }
 .search input:focus { outline: none; }
 .search:focus-within { border-color: var(--accent); }
 .kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--border-3); border-radius: 5px; padding: 0 5px; }
+/* No keyboard, no shortcut to advertise. */
+@media (pointer: coarse) { .kbd { display: none; } }
 .results { position: absolute; top: 100%; left: 0; right: 0; margin: 6px 0 0; padding: 5px; list-style: none; background: var(--panel); border: 1px solid var(--border-3); border-radius: var(--radius); box-shadow: 0 12px 36px var(--shadow-lg); z-index: 60; max-height: min(420px, 60vh); overflow-y: auto; overflow-x: hidden; }
 .results.empty { padding: 12px 14px; color: var(--muted-3); font-size: 13px; }
 /* A result is two stacked lines, not one row: side by side, the unshrinkable meta (status, agent,

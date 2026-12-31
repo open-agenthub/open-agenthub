@@ -1,32 +1,34 @@
 <script setup>
-// The "Needs you" inbox on Home (#613, docs/needs-you-inbox.md): decision requests, tool
-// approvals, open CLI questions, agents waiting for a reply and failed sessions of every session
-// the person can act on, each answerable where it is listed. App.vue polls the data and passes it
+// The questions on the Inbox page (#613, #783, docs/needs-you-inbox.md): decision requests, tool
+// approvals and open CLI questions of every session the person can act on, each answerable where
+// it is listed. Finished turns and failures have their own lists (HomeView.vue). App.vue polls the data and passes it
 // in, so the sidebar count and this list never disagree; an answer asks it to poll again at once.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
-import { age, deadlineLabel, inboxItems, inboxKey } from '../lib/needs-you.js'
+import { age, deadlineLabel, inboxKey } from '../lib/needs-you.js'
+import { blockingItems } from '../lib/inbox.js'
 import { permissionTitle } from '../lib/permissions.js'
+import { visibleText } from '../lib/visible-text.js'
+import { vScrollStop } from '../lib/scroll-stop.js'
 import DecisionAnswer from './DecisionAnswer.vue'
 
 const props = defineProps({
   sessions: { type: Array, default: () => [] },
   needsYou: { type: Object, default: () => ({ decisions: [], approvals: [] }) }
 })
-const emit = defineEmits(['select', 'changed', 'new'])
+const emit = defineEmits(['select', 'changed'])
 
 // Items answered here leave the list at once, before the next poll confirms it.
 const answered = ref(new Set())
-const items = computed(() => inboxItems({ sessions: props.sessions, ...props.needsYou })
+const items = computed(() => blockingItems({ sessions: props.sessions, ...props.needsYou })
   .filter(item => !answered.value.has(item.key)))
-// By key, not by position: a poll can put another request where the selected one was, and the next
-// key press would answer that one.
-const selected = ref('')
-let position = 0
-// An item that takes over the selection by itself ignores the answer keys for a moment: the key on its
-// way was meant for the one before, and "a" would allow a tool call nobody has read.
-const TAKEOVER_MS = 600
-let takenOver = 0
+// The card the keys act on, by key: the list reorders and grows with every poll, and an index then
+// points at another card than the one with the ring.
+const selectedKey = ref('')
+const selectedItem = computed(() => items.value.find(item => item.key === selectedKey.value) || null)
+let movedOn = 0
+const SETTLE_MS = 600
+const said = ref('')
 const answers = new Map()
 const busy = ref('')
 const errors = ref({})
@@ -34,29 +36,34 @@ const now = ref(Date.now())
 const root = ref(null)
 let clock
 
+// A selected card that went away by itself (answered elsewhere) leaves nothing selected: the next key
+// was meant for it, not for whatever took its place.
 watch(items, (list, before) => {
-  const index = list.findIndex(item => item.key === selected.value)
-  if (index >= 0) position = index
-  // Answered here, or the list was empty: the next item takes over. One that went by itself was
-  // answered elsewhere, and leaves nothing selected until the person chooses again.
-  else if (!before?.length || answered.value.has(selected.value)) {
-    if (before) takenOver = Date.now()
-    select(Math.max(0, Math.min(position, list.length - 1)))
-  } else selected.value = ''
+  if (!before?.length) {
+    selectedKey.value = list[0]?.key || ''
+    // Arrived on the open, empty page, which selects and focuses it by itself: a key already on its way
+    // was not meant for it.
+    if (before) movedOn = Date.now()
+  }
+  else if (!list.some(item => item.key === selectedKey.value)) selectedKey.value = ''
 }, { immediate: true })
 
-function select(index) {
-  position = index
-  selected.value = items.value[index]?.key || ''
-}
-
 function done(item) {
+  const at = items.value.findIndex(other => other.key === item.key)
+  const next = items.value[at + 1] || items.value[at - 1]
+  if (selectedKey.value === item.key) { selectedKey.value = next?.key || ''; movedOn = Date.now() }
   answered.value = new Set([...answered.value, item.key])
+  said.value = `Answer sent to ${item.sessionTitle}.`
   emit('changed')
 }
 
 async function act(item, run) {
+  if (busy.value) return
+  // Read before the controls are disabled: a browser drops the focus of a button at that moment, and
+  // afterwards nothing says where the person was.
+  const from = root.value?.contains(document.activeElement) ? document.activeElement : null
   busy.value = item.key
+  said.value = ''
   errors.value = { ...errors.value, [item.key]: '' }
   try {
     await run()
@@ -68,30 +75,34 @@ async function act(item, run) {
     if (e.status === 409) done(item)
   } finally {
     busy.value = ''
+    await nextTick()
+    // Not if the person has gone somewhere else meanwhile. A refused answer goes back to its button.
+    if (from && (!document.activeElement || document.activeElement === document.body)) {
+      const target = from.isConnected && from !== root.value ? from : root.value || document.querySelector('[data-inbox-headline]')
+      target?.focus({ preventScroll: true })
+    }
   }
 }
 
 const answerDecision = (item, body) => act(item, () => api.answerDecision(item.id, body))
 const decideApproval = (item, decision) => act(item, () => api.decidePermission(item.sessionId, item.id, decision))
 
-function keepAnswer(key, component) {
-  if (component) answers.set(key, component)
-  else answers.delete(key)
-}
+function keepAnswer(key, component) { if (component) answers.set(key, component); else answers.delete(key) }
 
 function onKey(event) {
-  // Only with the list itself focused. In a field the keys are text, and on a button they would reach
-  // the selected item, which need not be the one the button belongs to.
-  if (event.target !== root.value) return
-  const item = items.value.find(entry => entry.key === selected.value)
+  // Only while the list itself has the focus, which is when the ring shows. On a button Enter and
+  // Space are the button's own: handled here as well, they opened a session instead of answering.
+  if (event.target !== root.value || event.repeat || busy.value) return
+  const item = selectedItem.value
   const action = inboxKey(event, item)
-  // A held key may scroll through the list, but not answer one item after another.
-  if (!action || (!action.move && (event.repeat || !item))) return
-  const decides = action.approval || action.option !== undefined
-  if (decides && (busy.value || Date.now() - takenOver < TAKEOVER_MS)) return
+  if (!action || (!item && !action.move)) return
   event.preventDefault()
+  // A second press meant for the card just answered must not answer the one that followed.
+  if (!action.move && Date.now() - movedOn < SETTLE_MS) return
   if (action.move) {
-    select(Math.min(items.value.length - 1, Math.max(0, position + (selected.value || action.move < 0 ? action.move : 0))))
+    const at = items.value.findIndex(other => other.key === selectedKey.value)
+    selectedKey.value = items.value[at < 0 ? 0 : Math.min(items.value.length - 1, Math.max(0, at + action.move))]?.key || ''
+    movedOn = 0
     nextTick(() => root.value?.querySelector('[data-inbox-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }))
   } else if (action.open) emit('select', item.sessionId)
   else if (action.approval) decideApproval(item, action.approval)
@@ -99,114 +110,103 @@ function onKey(event) {
   else if (action.text) answers.get(item.key)?.focusText()
 }
 
-const kindLabel = { decision: 'Decision', approval: 'Approval', question: 'Question', failure: 'Failed', waiting: 'Waiting' }
+// The list takes the keyboard as soon as it is there, which is what j/k and the number keys are
+// for. The first question often arrives after the page does; it must not take the focus from a
+// field or button the person has reached by then.
+watch(root, list => {
+  if (list && (!document.activeElement || document.activeElement === document.body)) list.focus({ preventScroll: true })
+}, { flush: 'post' })
 
 onMounted(() => {
   clock = setInterval(() => { now.value = Date.now() }, 30_000)
-  // Focus follows a deep link (/s/<id>?decision=<id>) or nothing; on Home the list takes the
-  // keyboard as soon as it is there, which is what j/k and the number keys are for.
-  root.value?.focus({ preventScroll: true })
 })
 onBeforeUnmount(() => clearInterval(clock))
 </script>
 
 <template>
-  <div ref="root" class="inbox" :class="{ idle: !items.length }" tabindex="0" data-needs-you
-    aria-label="Needs you: requests from your agents" @keydown="onKey">
-    <template v-if="items.length">
-      <div class="head"><span class="dot"></span>NEEDS YOU <span class="count" data-needs-you-count>{{ items.length }}</span></div>
-      <article v-for="(item, index) in items" :key="item.key" class="card" :class="[`card-${item.kind}`, { selected: item.key === selected }]"
-        :data-inbox-item="item.key" :data-inbox-selected="item.key === selected" @click="select(index)">
+  <p class="said" role="status" data-inbox-said>{{ said }}</p>
+  <div v-if="items.length" ref="root" class="inbox" tabindex="0" data-needs-you
+    aria-label="Questions from your agents" @keydown="onKey">
+      <!-- The card with the focus is the selected one, its text to scroll included: back on the list the keys
+           go on from there, and not from a card passed on the way. -->
+      <article v-for="item in items" :key="item.key" class="card" :class="[`card-${item.kind}`, { selected: item.key === selectedKey }]"
+        :data-inbox-item="item.key" :data-inbox-selected="item.key === selectedKey" @click="selectedKey = item.key" @focusin="selectedKey = item.key">
         <div class="meta">
-          <span class="kind" :class="`kind-${item.kind}`">{{ kindLabel[item.kind] }}</span>
+          <button class="link session" type="button" :data-inbox-open="item.key" :title="`Open ${item.sessionTitle}`" @click.stop="emit('select', item.sessionId)">{{ item.sessionTitle }}</button>
           <span v-if="item.urgency === 'high' && item.kind === 'decision'" class="urgent">urgent</span>
-          <button class="link session" type="button" :data-inbox-open="item.key" @click.stop="emit('select', item.sessionId)">{{ item.sessionTitle }}</button>
           <span v-if="item.sharedBy !== undefined" class="shared">shared by {{ item.sharedBy }}</span>
-          <span class="age" :title="item.createdAt">{{ age(item.createdAt, now) }}</span>
+          <span class="age" :title="item.createdAt">{{ age(item.createdAt, now) }}{{ item.createdAt && age(item.createdAt, now) !== 'just now' ? ' ago' : '' }}</span>
         </div>
 
         <template v-if="item.kind === 'decision'">
           <div class="question" data-inbox-question>{{ item.question }}</div>
-          <div v-if="item.context" class="context">{{ item.context }}</div>
+          <div v-if="item.context" v-scroll-stop class="context">{{ item.context }}</div>
           <div v-if="item.deadlineAt" class="deadline">{{ deadlineLabel(item.deadlineAt, now) }}</div>
-          <DecisionAnswer v-if="item.canAnswer" :ref="component => keepAnswer(item.key, component)" :question="item.question" :options="item.options"
-            :allow-text="item.allowText" :busy="busy === item.key" shortcuts @focusin="select(index)"
-            @answer="body => answerDecision(item, body)" @leave="root?.focus({ preventScroll: true })" />
+          <DecisionAnswer v-if="item.canAnswer" :ref="component => keepAnswer(item.key, component)" class="actions" :question="item.question" :options="item.options"
+            :allow-text="item.allowText" :busy="!!busy" shortcuts @answer="body => answerDecision(item, body)" @leave="root?.focus({ preventScroll: true })" />
           <div v-else class="view-only">You can see this request; the owner or a collaborator answers it.</div>
         </template>
 
         <template v-else-if="item.kind === 'approval'">
           <div class="question">{{ permissionTitle(item.tool) }}</div>
-          <pre v-if="item.summary" class="summary">{{ item.summary }}</pre>
+          <pre v-if="item.summary" v-scroll-stop class="summary">{{ visibleText(item.summary) }}</pre>
           <div class="actions answer-controls">
-            <button type="button" class="primary" :disabled="busy === item.key" data-inbox-allow @click.stop="decideApproval(item, 'allow')"><kbd>a</kbd>Allow</button>
-            <button type="button" :disabled="busy === item.key" data-inbox-always @click.stop="decideApproval(item, 'allowAlways')"><kbd>A</kbd>Always allow</button>
-            <button type="button" class="danger" :disabled="busy === item.key" data-inbox-deny @click.stop="decideApproval(item, 'deny')"><kbd>d</kbd>Deny</button>
+            <button type="button" class="primary" :disabled="!!busy" data-inbox-allow @click.stop="decideApproval(item, 'allow')"><kbd>a</kbd>Allow once</button>
+            <button type="button" :disabled="!!busy" data-inbox-always @click.stop="decideApproval(item, 'allowAlways')"><kbd>A</kbd>Always allow this tool</button>
+            <button type="button" class="danger" :disabled="!!busy" data-inbox-deny @click.stop="decideApproval(item, 'deny')"><kbd>d</kbd>Don’t allow</button>
           </div>
         </template>
 
         <template v-else>
           <div class="question">
-            <template v-if="item.kind === 'question'">The agent asks you to choose<template v-if="item.question">: {{ item.question }}</template></template>
-            <template v-else-if="item.kind === 'failure'">The session failed<template v-if="item.reason">: {{ item.reason }}</template></template>
-            <template v-else>The agent is waiting for your reply.</template>
+            <template v-if="item.question">{{ item.question }}</template><template v-else>The agent asks you to choose.</template>
           </div>
-          <div class="actions answer-controls"><button type="button" class="primary" @click.stop="emit('select', item.sessionId)"><kbd>o</kbd>Open</button></div>
+          <div class="actions answer-controls"><button type="button" class="primary" @click.stop="emit('select', item.sessionId)"><kbd>o</kbd>Open and answer</button></div>
         </template>
         <p v-if="errors[item.key]" class="err" role="alert">{{ errors[item.key] }}</p>
       </article>
-      <div class="hint" aria-hidden="true">j/k move · 1–9 choose · t own words · a allow · A always · d deny · o open</div>
-    </template>
-    <template v-else>
-      <div class="head calm"><span class="dot calm"></span>NOTHING NEEDS YOU</div>
-      <p class="idle-text">No agent is waiting for you. Enjoy the silence — or hand out the next task.</p>
-      <button class="sm" type="button" @click="emit('new')">+ Give an agent a task</button>
-    </template>
+      <div class="hint" aria-hidden="true">j/k move · 1–9 choose · t type · a allow · A always · d don’t allow · o open</div>
   </div>
 </template>
 
 <style scoped>
-.inbox { flex: 1.2; min-width: min(340px, 100%); background: color-mix(in srgb, var(--warn) 6%, var(--panel)); border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--border-2)); border-radius: var(--radius-lg); padding: 16px 18px; display: flex; flex-direction: column; gap: 11px; outline: none; }
-.inbox:focus-visible { box-shadow: 0 0 0 2px var(--warn); }
-.inbox.idle { background: var(--panel); border-color: var(--border-2); align-items: flex-start; }
-.head { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--warn); font-size: 13px; }
-.head.calm { color: var(--running); }
-.count { background: var(--warn); color: var(--bg); border-radius: 999px; padding: 0 7px; font-size: 12px; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
-.dot.calm { background: var(--running); }
-.idle-text { color: var(--muted); font-size: 13px; margin: 0; }
-.card { background: var(--input); border: 1px solid var(--border-2); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 7px; }
-.card.selected { border-color: var(--warn); }
-.meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted-2); }
-.kind { font-weight: 700; text-transform: uppercase; letter-spacing: .04em; font-size: 11px; color: var(--warn); }
-.kind.kind-failure { color: var(--danger); }
-.urgent { color: var(--bg); background: var(--danger); border-radius: 6px; padding: 0 6px; font-weight: 700; }
-.link.session { background: none; border: none; padding: 0; color: var(--text); font-weight: 600; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.inbox { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; outline: none; }
+.card { --ask-button: var(--text); --on-ask-button: var(--ask); display: flex; flex-direction: column; gap: 12px; min-width: 0; box-sizing: border-box; padding: 24px; border: 0; border-radius: var(--radius-xl); background: var(--ask); color: var(--text); }
+/* While the list has the focus its keys act on the selected card, so the ring marks that card and the
+   keys show on its buttons: by :focus, since a click on a card gives the list the focus without
+   :focus-visible and the keys then worked unseen. They must not take part in the layout: hints that
+   vanished on a mouse press moved the buttons before the release, and the click was lost. */
+.said { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.inbox:focus .card.selected { outline: 3px solid var(--accent); outline-offset: 2px; }
+.card :deep(kbd) { position: absolute; top: -9px; left: 10px; min-width: 18px; box-sizing: border-box; padding: 0 4px; border: 0; border-radius: 5px; opacity: 1; background: var(--accent); color: var(--on-accent); font: 700 11px/18px var(--mono); text-align: center; pointer-events: none; visibility: hidden; }
+.inbox:focus .card.selected :deep(kbd) { visibility: visible; }
+.hint { grid-column: 1 / -1; margin-top: -8px; font-size: 13px; color: var(--muted); visibility: hidden; }
+.inbox:focus .hint { visibility: visible; }
+@media (pointer: coarse) { .card :deep(kbd), .hint { display: none; } }
+.meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 14px; }
+.urgent { padding: 0 8px; border-radius: 6px; background: var(--ask-strong); color: var(--on-ask-strong); font-weight: 700; }
+.link.session { min-width: 24px; min-height: 24px; padding: 0; border: 0; background: none; color: var(--text); font-size: 14px; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
 .link.session:hover { text-decoration: underline; }
 .age { margin-left: auto; }
-.question { font-weight: 600; overflow-wrap: anywhere; }
-.context { white-space: pre-wrap; font-size: 13px; color: var(--muted); max-height: 9.5em; overflow-y: auto; overflow-wrap: anywhere; }
-.deadline { font-size: 12px; color: var(--muted-2); }
-.summary { margin: 0; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 8em; overflow-y: auto; background: var(--panel); border-radius: 8px; padding: 6px 8px; }
-kbd { font-family: var(--mono); font-size: 10px; opacity: .65; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
-.view-only { font-size: 12px; color: var(--muted-2); }
-.err { color: var(--danger); font-size: 12px; margin: 0; }
-.hint { font-size: 11px; color: var(--muted-3); }
-.sm { font-size: 12px; padding: 6px 13px; border-radius: 9px; }
-@media (max-width: 560px) {
-  .inbox { padding: 12px; }
-  .hint { display: none; }
-  .card { padding: 10px 12px; }
-  /* One row on a phone, the title taking what is left: the age on a row of its own cost each request
-     the height of a control, and the second one its buttons. */
-  .meta { flex-wrap: nowrap; }
-  .link.session { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .shared { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .age { flex: none; }
-}
-@media (max-width: 700px) {
-  /* HomeView makes every button 44 px high here. The title keeps that as its hit area, but it reaches
-     into the padding and the text around it instead of making its row that high. */
-  .meta { margin-block: -10px; }
-}
+.question { font-family: var(--display); font-size: 24px; font-weight: 600; line-height: 1.2; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.context { white-space: pre-wrap; font-size: 16px; max-height: 9.5em; overflow-y: auto; overflow-wrap: anywhere; }
+/* Around the box: it has no padding, so a ring inside ran through the first letters. */
+:is(.context, .summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.deadline, .view-only { font-size: 14px; }
+.summary { margin: 0; max-height: 8em; overflow-y: auto; padding: 10px 12px; border-radius: 10px; background: var(--bg); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.actions { margin-top: auto; padding-top: 4px; gap: 8px; }
+.actions :deep(button) { min-height: 46px; padding: 0 18px; border: 2px solid var(--ask-button); border-radius: 12px; background: transparent; color: var(--ask-button); font-size: 16px; font-weight: 600; }
+.actions :deep(button:hover) { background: color-mix(in srgb, var(--ask-button) 10%, transparent); color: var(--ask-button); border-color: var(--ask-button); }
+.actions :deep(button.primary), .actions :deep(button.primary:hover) { background: var(--ask-button); color: var(--on-ask-button); font-weight: 600; }
+/* The person's own words get a line of their own: beside three options the field was a few letters wide. */
+.actions :deep(form) { flex: 1 1 100%; gap: 8px; }
+.actions :deep(textarea) { min-height: 46px; padding: 11px 14px; font-size: 16px; line-height: 1.4; background: var(--bg); }
+.actions :deep(.limit) { font-size: 14px; }
+/* A question gets the page's width: in cards side by side its context was a small box to scroll, next to
+   empty space (#826). Something very long still ends within a screen, so that its answers stay near. */
+@media (min-width: 761px) { .context, .summary { max-height: 50vh; } }
+.err { margin: 0; color: var(--danger); font-size: 14px; }
+/* The session's name opens it, so it is a full target for a finger; the margin keeps the drawn line where it was. */
+@media (pointer: coarse), (max-width: 760px) { .link.session { min-height: 44px; min-width: 44px; margin-block: -10px; } }
+@media (max-width: 560px) { .actions :deep(textarea) { padding-inline: 9px; } .actions :deep(form button) { padding-inline: 14px; } .card { padding: 18px; } .question { font-size: 21px; } }
 </style>

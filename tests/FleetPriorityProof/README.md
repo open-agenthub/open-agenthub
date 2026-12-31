@@ -59,3 +59,29 @@ Use it to iterate on the mod quickly. Rewrite the port in a copy of the mod firs
 
 Pitfalls: strip inherited `CLAUDE*`/`AGENTHUB*`/`ANTHROPIC*` variables (both rigs do), and do not
 set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which turns the mod's `$.http.fetch` off.
+
+## Normal messages during a Claude turn (#877)
+
+Use the same isolated runtime setup as above. Set CLAUDE_DIR to the directory
+containing the pinned executable if it is outside the standard search path.
+Give every case its own new scratch directory under the home directory.
+The hub and model are local stand-ins. The agent, plugin and CLI are real.
+
+```bash
+export PLAIN=1 PROOT="$S/proot"
+LEGACY=1 STEPS=6 SLEEP_S=30 WAIT_S=235 node tests/FleetPriorityProof/server-rig.mjs agent-runtime "$S/legacy"
+STEPS=6 SLEEP_S=30 WAIT_S=235 node tests/FleetPriorityProof/server-rig.mjs agent-runtime "$S/plain"
+for scenario in pair inbox push lastanswer cli pod; do
+  CASE="$scenario" STEPS=2 SLEEP_S=8 node tests/FleetPriorityProof/server-rig.mjs agent-runtime "$S/$scenario"
+done
+```
+
+The legacy case omits the hub capability. The new cases assert the initial
+next-turn response, number of takes, maximum body copies per model context
+and final inbox state. The inbox case reads twice during a turn. The push
+case promotes the stored id as Send now does. The CLI case restarts through
+a synthetic credential replacement in the private home. The pod case kills
+the isolated process group and starts a new session agent and CLI with a
+fresh home and native id. The hub retains its row. This tests process loss
+without requiring a cluster. The plugin suite separately drives the inbox
+command and prompt hook with the pinned CLI test kit.

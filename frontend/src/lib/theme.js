@@ -65,16 +65,16 @@ export function watchSystemTheme() {
 // a light background. minimumContrastRatio then lifts any colour a CLI sends as RGB until it
 // reaches 4.5:1 against the cell's background, which no fixed palette can do.
 const DARK_TERMINAL = {
-  background: '#0e0d0b', foreground: '#c9c4bb', cursor: '#e9e6e1', cursorAccent: '#0e0d0b',
-  selectionBackground: '#3a4a5e'
+  background: '#0E1030', foreground: '#DDE0FA', cursor: '#F2F3FF', cursorAccent: '#0E1030',
+  selectionBackground: '#4A5194'
 }
 const LIGHT_TERMINAL = {
-  background: '#fbfaf8', foreground: '#2b2824', cursor: '#1f1c18', cursorAccent: '#fbfaf8',
-  selectionBackground: '#c7dcf3', selectionForeground: '#1f1c18',
-  black: '#1f1c18', red: '#b3352a', green: '#1b7140', yellow: '#7d5000',
-  blue: '#1a62b0', magenta: '#8a3aa6', cyan: '#0f6874', white: '#625d55',
-  brightBlack: '#57524a', brightRed: '#a8231a', brightGreen: '#196a3c', brightYellow: '#714800',
-  brightBlue: '#124f8f', brightMagenta: '#7a2f94', brightCyan: '#0c5c66', brightWhite: '#2f2b26'
+  background: '#F8F9FF', foreground: '#15183D', cursor: '#15183D', cursorAccent: '#F8F9FF',
+  selectionBackground: '#D8DFFF', selectionForeground: '#15183D',
+  black: '#15183D', red: '#b3352a', green: '#1b7140', yellow: '#7d5000',
+  blue: '#2746E6', magenta: '#8a3aa6', cyan: '#0f6874', white: '#5A5E86',
+  brightBlack: '#52567D', brightRed: '#a8231a', brightGreen: '#196a3c', brightYellow: '#714800',
+  brightBlue: '#1B35BE', brightMagenta: '#7a2f94', brightCyan: '#0c5c66', brightWhite: '#2F3360'
 }
 
 export function terminalTheme(theme = activeTheme.value) {

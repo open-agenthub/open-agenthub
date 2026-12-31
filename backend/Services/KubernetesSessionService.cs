@@ -37,6 +37,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private readonly Kubernetes _k8s;
     private readonly ISessionExpiryLock? _runtimeUpdateLock;
     private readonly ISessionInterruptionStore? _interruptions;
+    private readonly SessionInterruptionOptions _interruptionOptions;
     private readonly SessionDefaultsStore? _defaults;
     private readonly ISessionStore _store;
     private readonly IProjectStore _projects;
@@ -95,8 +96,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         ISessionInterruptionStore? interruptions = null,
         IDecisionRequestStore? decisionRequests = null,
         ISessionSecretCopyLock? secretCopyLock = null,
-        ISessionStartMarker? startMarker = null)
+        ISessionStartMarker? startMarker = null,
+        SessionInterruptionOptions? interruptionOptions = null)
     {
+        _interruptionOptions = interruptionOptions ?? new();
         _startMarker = startMarker;
         _secretCopyLock = secretCopyLock ?? new LocalSessionSecretCopyLock();
         _interruptions = interruptions;
@@ -229,7 +232,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             return written;
         }, ct);
         // The id and nothing else: the name is the owner's text and the value never goes near a log.
-        _log.LogInformation("Stored secret {Id} for {Owner}", entry.Id, owner);
+        _log.LogInformation("Stored secret {Id} for {Owner}", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(entry.Id), AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(owner));
         await TrySyncSessionSecretsAsync(owner, ct);
         return SessionSecretStore.Info(entry);
     }
@@ -243,6 +246,20 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // and a delete repeated after a failure — the id already gone from the store — runs the
         // sync again rather than answering success for copies nobody touched.
         await SyncSessionSecretsAsync(owner, ct);
+    }
+
+    // Not cancellable: the caller keeps answers and selections that would use the secret out until this is
+    // done, and a request aborted on this side may still be applied.
+    public async Task<bool> RemoveUnusedSecretAsync(string owner, string secretId)
+    {
+        var (sessions, projects) = await SecretSelectionsAsync(owner, CancellationToken.None);
+        if (projects.Values.Any(p => p.SecretIds.Contains(secretId)) || sessions.Values.Any(s =>
+                SessionSecretSelection.Parse(s.SecretIdsJson)?.Contains(secretId) == true || SessionSecretGrants.Ids(s.SecretGrantIdsJson).Contains(secretId)))
+            return false;
+        if (await ReadSecretOrNullAsync(UserSecretsName(owner), CancellationToken.None) is not null
+            && await ChangeUserSecretsAsync(owner, data => SessionSecretStore.Remove(data, secretId), CancellationToken.None))
+            _log.LogInformation("Removed the secret of an answer that did not stand");
+        return true;
     }
 
     public async Task<IReadOnlyList<string>> ResolveSessionSecretIdsAsync(string owner, string? projectId,
@@ -374,14 +391,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// record as stored, or null when the session is gone.</summary>
     /// <param name="change">Returns whether it changed the record's grants or ceiling.</param>
     private async Task<SessionRecord?> ChangeSecretGrantsAsync(string owner, string id,
-        Func<SessionRecord, Task<bool>> change, CancellationToken ct)
+        Func<SessionRecord, Task<bool>> change, CancellationToken ct, SecretAnswerClaim? claim = null)
     {
         for (var attempt = 1; attempt <= MaxStoreWriteAttempts; attempt++)
         {
             if (await _store.GetAsync(owner, id, ct) is not { } record) return null;
             var expected = SecretGrantColumns.Of(record);
             if (!await change(record)) return record;
-            if (await _store.TryUpdateSecretGrantsAsync(owner, id, expected, SecretGrantColumns.Of(record), ct)) return record;
+            if (await _store.TryUpdateSecretGrantsAsync(owner, id, expected, SecretGrantColumns.Of(record), claim, ct)) return record;
             await Task.Delay(Random.Shared.Next(5, 20 * attempt), ct);
         }
         throw new InvalidOperationException("The session's secret grants keep changing. Try again.");
@@ -732,33 +749,59 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return (await SecretAccessResolverAsync(owner, ct)).Effective(session);
     }
 
-    public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
-        CancellationToken ct = default)
+    public async Task EnsureSecretGrantFitsAsync(string owner, string sessionId, string secretId, UpsertSessionSecretRequest? change,
+        CancellationToken ct = default) => await CheckSecretGrantAsync(owner, sessionId, secretId, change, ct);
+
+    // Nothing is written here: the grant reads everything again and decides for itself.
+    private async Task<(SessionRecord Record, SessionSecretStore.Entry Entry)> CheckSecretGrantAsync(string owner,
+        string sessionId, string secretId, UpsertSessionSecretRequest? change, CancellationToken ct)
     {
         var rec = await _store.GetAsync(owner, sessionId, ct) ?? throw new KeyNotFoundException($"Session {sessionId} not found.");
         if (rec.Mode == SessionMode.Scheduled)
             throw new ArgumentException("Recreate a scheduled session to change its secrets.");
-        var store = (await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data;
-        var entry = SessionSecretStore.Read(store).FirstOrDefault(e => e.Id == secretId)
+        var data = new Dictionary<string, byte[]>((await ReadSecretOrNullAsync(UserSecretsName(owner), ct))?.Data ?? new Dictionary<string, byte[]>());
+        if (change is not null) SessionSecretStore.Upsert(data, change, DateTime.UtcNow);
+        var stored = SessionSecretStore.Read(data);
+        var entry = stored.FirstOrDefault(e => e.Id == secretId)
             ?? throw new ArgumentException($"No stored secret with id '{secretId}'.");
-        // Only the owner's answer reaches this; the ceiling grows by this one secret, see AnswerRequest.
-        rec = await ChangeSecretGrantsAsync(owner, sessionId, async record =>
+        if (await AddAnswerAsync(owner, rec, secretId, null, ct) || change is not null)
         {
-            // An inherited grant whose source is gone gives nothing and goes with the next sync; left
-            // in place it would look as if the session had the secret and swallow the answer.
-            var before = record.SecretGrantIdsJson;
-            record.SecretGrantIdsJson = SessionSecretGrants.Serialize((await SecretAccessResolverAsync(owner, ct)).ActiveGrants(record));
-            if (!SessionSecretGrants.AnswerRequest(record, secretId))
-            {
-                record.SecretGrantIdsJson = before;
-                return false;
-            }
+            var (sessions, projects) = await SecretSelectionsAsync(owner, ct);
+            sessions[rec.Id] = rec;
+            SessionSecretConflicts.EnsureNone(stored, sessions, projects, onlySessions: [rec.Id], onlyProjects: [], selfSessionId: rec.Id);
+        }
+        return (rec, entry);
+    }
+
+    /// <summary>Changes the record only. Only an answer to the session's own request reaches this; the
+    /// ceiling grows by this one secret, see <see cref="SessionSecretGrants.AnswerRequest"/>.</summary>
+    private async Task<bool> AddAnswerAsync(string owner, SessionRecord record, string secretId, string? answer, CancellationToken ct)
+    {
+        // An inherited grant whose source is gone gives nothing and goes with the next sync; left
+        // in place it would look as if the session had the secret and swallow the answer.
+        var before = record.SecretGrantIdsJson;
+        record.SecretGrantIdsJson = SessionSecretGrants.Serialize((await SecretAccessResolverAsync(owner, ct)).ActiveGrants(record));
+        if (SessionSecretGrants.AnswerRequest(record, secretId, answer)) return true;
+        record.SecretGrantIdsJson = before;
+        return false;
+    }
+
+    public async Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
+        SecretAnswerClaim? answer = null, CancellationToken ct = default)
+    {
+        var (_, entry) = await CheckSecretGrantAsync(owner, sessionId, secretId, null, ct);
+        var rec = await ChangeSecretGrantsAsync(owner, sessionId, async record =>
+        {
+            if (!await AddAnswerAsync(owner, record, secretId, answer?.Claim, ct)) return false;
             await EnsureNoSecretConflictAsync(owner, record, ct);
             return true;
-        }, ct) ?? throw new KeyNotFoundException($"Session {sessionId} not found.");
+        }, ct, answer) ?? throw new KeyNotFoundException($"Session {sessionId} not found.");
         var (outcome, _) = await UpdateSecretCopiesAsync(rec.Id, onlyIfDelivered: true, ct);
         if (outcome is SecretCopyOutcome.Gone) throw new KeyNotFoundException($"Session {sessionId} not found.");
         if (outcome is SecretCopyOutcome.Withdrawn or SecretCopyOutcome.Pending) throw SecretCopiesNotWritten();
+        // The copies follow the stored owner. After a handover since the grant they are the new owner's and
+        // need not hold this secret, so the answer must not count as delivered.
+        if (await _store.GetAsync(owner, rec.Id, ct) is null) throw new KeyNotFoundException($"Session {sessionId} not found.");
         // The stored id, not the one from the request body, which a caller could fill with log lines.
         _log.LogInformation("Granted secret {SecretId} to session {Id}", entry.Id, rec.Id);
         // A file arrives in the running pod on its own; a variable only with a container that
@@ -772,6 +815,24 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return new SessionSecretGrant(entry.Id, entry.Name, entry.Delivery, restart);
     }
 
+    public async Task<bool> WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, string answer,
+        CancellationToken ct = default)
+    {
+        var withdrew = false;
+        var stored = await ChangeSecretGrantsAsync(owner, sessionId,
+            record => Task.FromResult(withdrew = SessionSecretGrants.WithdrawAnswer(record, secretId, answer)), ct);
+        // Handed to another owner meanwhile, the session still has the grant. The answer stays unfinished,
+        // and the sweep takes it back for the owner the request has by then.
+        if (stored is null && await _store.GetByIdAsync(sessionId, ct) is not null)
+            throw new SessionOwnerChangedException();
+        // Also when the record had no grant any more, or is gone: an earlier try can have stopped between
+        // the two. Without copies (#303) the session has nothing of the answer either.
+        var (outcome, _) = await UpdateSecretCopiesAsync(sessionId, onlyIfDelivered: true, ct);
+        if (outcome is SecretCopyOutcome.Pending) throw new SessionSecretCopiesPendingException(1);
+        if (withdrew) _log.LogInformation("Withdrew an answered secret from session {Id}", sessionId);
+        return withdrew;
+    }
+
     private async Task<IReadOnlyList<StoredSessionSecretGrant>> ValidateSecretGrantsAsync(string owner,
         IReadOnlyList<SessionSecretAccess> requested, IReadOnlyList<string>? ceiling,
         IReadOnlyList<StoredSessionSecretGrant> previous, CancellationToken ct)
@@ -782,9 +843,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new CredentialScopeException(CredentialScopeException.SecretNotAllowed);
         var stored = await ListSessionSecretsAsync(owner, ct);
         SessionSecretSelection.NormalizeProject(requested.Select(g => g.SecretId), stored.Select(s => s.Id).ToList());
-        return requested.DistinctBy(g => g.SecretId).Select(g => new StoredSessionSecretGrant(g.SecretId,
-            g.InheritToChildren, previous.FirstOrDefault(p => p.SecretId == g.SecretId)?.Source is "requested" ? "requested" : "granted"))
-            .ToList();
+        // From here on the owner has given it, also if it began as an answer: without the answer's name nothing
+        // takes it back when that answer turns out not to stand.
+        return requested.DistinctBy(g => g.SecretId).Select(g => previous.FirstOrDefault(p => p.SecretId == g.SecretId) is { Source: "requested" } kept
+            ? kept with { InheritToChildren = g.InheritToChildren, Answers = null, WidenedCeiling = false } : new StoredSessionSecretGrant(g.SecretId, g.InheritToChildren, "granted")).ToList();
     }
 
     private async Task<IReadOnlyList<string>> ProjectSecretIdsAsync(string owner, string? projectId, CancellationToken ct)
@@ -1146,7 +1208,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             ?? throw new KeyNotFoundException($"Session {id} not found.");
         RefusePendingReplacement(rec);
         rec.GitPatIdsJson = GitPatSelection.Serialize(await ValidateGitPatIdsAsync(owner, gitPatIds, ct));
-        await _store.UpsertAsync(rec, ct);
+        await StoreChangeAsync(rec, ct, nameof(SessionRecord.GitPatIdsJson));
 
         var pod = await TryReadPodAsync($"session-{id}", ct);
         var appliedNow = false;
@@ -1385,6 +1447,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             GitPatIdsJson = GitPatSelection.Serialize(gitPatIds),
             SecretIdsJson = SessionSecretSelection.Serialize(secretIds),
             SecretCeilingJson = SessionSecretSelection.Serialize(req.SecretCeiling),
+            McpCeilingJson = req.McpCeiling is null ? null : JsonSerializer.Serialize(req.McpCeiling),
             SecretGrantIdsJson = SessionSecretGrants.Serialize(secretGrants.Select(g =>
                 req.InheritedSecretGrants?.FirstOrDefault(i => i.SecretId == g.SecretId) ?? g)),
             AgentPolicyJson = SerializePolicy(policy),
@@ -1406,12 +1469,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (_runtimeUpdateLock is not null && creation is null) throw new InvalidOperationException("Session maintenance is already in progress.");
         // Persist session row before registering ephemerals so a failed Upsert
         // cannot leave orphaned session-scoped API sources.
-        await _store.UpsertAsync(rec, ct);
+        await _store.UpsertSelectingAsync(rec, [.. secretIds ?? [], .. secretGrants.Select(g => g.SecretId)], ct);
         // Both were checked before the write, which may have waited for a handover that moved them.
         if ((rec.ProjectId is not null && await _projects.GetAsync(owner, rec.ProjectId, ct) is null)
             || (rec.ParentSessionId is not null && await _store.GetByIdAsync(rec.ParentSessionId, ct) is { } parent && parent.Owner != owner))
         {
-            await _store.DeleteAsync(id, CancellationToken.None);
+            await _store.DeleteAsync(rec, CancellationToken.None);
             throw new ArgumentException("The project or the parent session now belongs to another owner. The session was not created.");
         }
 
@@ -1422,6 +1485,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await RegisterEphemeralSourcesAsync(owner, id, preparedEphemeral, ct);
             await SpawnAsync(owner, rec, req, resume: false, ct);
         }
+        // The session stays and can be resumed, so it keeps its sources.
+        catch (Exception e) when (rec.Mode != SessionMode.Scheduled && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
         catch
         {
             await _ephemeralApiMcps.DeleteBySessionAsync(id, ct);
@@ -1551,6 +1616,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var servers = ParseMcpServerIds(rec).Count == 0
             ? (IReadOnlyList<McpServerRecord>)Array.Empty<McpServerRecord>()
             : await _library.ResolveMcpServersAsync(owner, ParseMcpServerIds(rec), strict: false, ct);
+        // A routine's runs start without the hub, so nobody would be told that one server refuses the start; its
+        // stored configuration would stay as it was, with a server that was taken away meanwhile.
+        if (rec.Mode == SessionMode.Scheduled)
+        {
+            servers = servers.Where(s => !s.NeedsReentry && HasUsableConfig(s)).ToList();
+            ephemeral = ephemeral.Where(e => !e.NeedsReentry).ToList();
+        }
+        servers = await WithProjectMcpServersAsync(owner, rec, servers, ephemeral, ct);
         if (_opts.SkillLibraryMcp)
             servers = servers.Append(SkillLibraryMcpConfig.BuildServer(_callbackBaseUrl, rec)).ToList();
         var policy = _mcpPolicies is null ? null : await _mcpPolicies.GetMcpPolicyAsync(rec.Id, ct);
@@ -1677,8 +1750,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task ValidateProjectAsync(string owner, string? projectId, CancellationToken ct)
     {
-        if (projectId is not null && await _projects.GetAsync(owner, projectId, ct) is null)
-            throw new ArgumentException("Project not found.");
+        if (projectId is null) return;
+        if (await _projects.GetAsync(owner, projectId, ct) is not { } project) throw new ArgumentException("Project not found.");
+        // Said early. What decides is the statement that stores the session.
+        if (project.Deleting) throw new ProjectDeletingException();
     }
 
     private Task EnsureAgentAllowedAsync(AgentKind agent, CancellationToken ct)
@@ -1805,10 +1880,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new InvalidOperationException("Runtime updates require a running interactive session.");
         if (!_artifacts.IsConfigured)
             throw new InvalidOperationException("This hub has no storage for conversations. The session cannot be restarted safely.");
-        if (record.Agent != AgentKind.Claude || record.UiMode != SessionUiMode.Chat || record.QuestionPending ||
+        if (record.Agent != AgentKind.Claude || record.UiMode != SessionUiMode.Chat || record.NeedsAnswer ||
             string.IsNullOrEmpty(pod.Status.PodIP))
-            throw new RuntimeUpdateConfirmationRequiredException(record.QuestionPending
-                ? "The agent has a question waiting for an answer, so the hub cannot confirm it is idle."
+            throw new RuntimeUpdateConfirmationRequiredException(record.NeedsAnswer
+                ? "The agent is waiting for an answer or approval, so the hub cannot confirm it is idle."
                 : record.UiMode != SessionUiMode.Chat
                     ? "The hub cannot confirm whether a terminal session is idle."
                     : "This session cannot confirm that it is idle and ready for an automatic update.");
@@ -1856,6 +1931,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 SaveConfirmationRequiredException refusal => refusal.Reason,
                 RuntimeUpdateConfirmationRequiredException => record.SaveWarning,
                 InvalidOperationException refusal => SessionStartupFailure.Redact(refusal.Message),
+                AgentHub.Api.Persistence.DatabaseBusyException => "The database could not be reached. The action was stopped; check the session and try again.",
                 OperationCanceledException => "Session maintenance timed out. Check the session status before retrying.",
                 _ => "The session could not be saved or restarted. Check storage and runtime availability."
             };
@@ -1885,8 +1961,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
         async Task<SessionInfo> Complete()
         {
-            return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, ct)
-                : await PauseSessionCoreAsync(owner, id, ct);
+            return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, pod.Metadata.Uid, automatic, ct)
+                : await PauseSessionCoreAsync(owner, id, ct, pod.Metadata.Uid);
         }
         if (accepted is not null)
         {
@@ -1944,7 +2020,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (current.ExecutionGeneration != record.ExecutionGeneration || current.CallbackToken != record.CallbackToken ||
                 (await TryReadPodAsync($"session-{id}", ct))?.Metadata.Uid != pod.Metadata.Uid)
                 throw new InvalidOperationException("The running session changed during the save.");
-            if (automatic && current.QuestionPending) throw new RuntimeUpdateConfirmationRequiredException("The agent has a question waiting for an answer.");
+            if (automatic && current.NeedsAnswer) throw new RuntimeUpdateConfirmationRequiredException("The agent is waiting for an answer or approval.");
             var saved = await _artifacts.HeadAsync(key, ct);
             if (!ArchiveChanged(previous, saved))
                 throw Refuse("Storage did not confirm a new conversation archive.");
@@ -2110,11 +2186,58 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await Task.Delay(250, deadline.Token);
     }
 
-    private async Task<SessionInfo> PauseAndResumeRuntimeCoreAsync(string owner, string id, CancellationToken ct)
+    /// <param name="automatic">Nobody asked for this restart, so nobody is there to repeat it. The interruption
+    /// recovery is told before the session leaves "running", and brings it back whatever becomes of this process.</param>
+    private async Task<SessionInfo> PauseAndResumeRuntimeCoreAsync(string owner, string id, string uid, bool automatic, CancellationToken ct)
     {
+        var recovery = automatic ? _interruptions : null;
         var before = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
         await RequireExecutionRepositoryCheckpointAsync(before, ct);
-        await PauseSessionCoreAsync(owner, id, ct);
+        var started = DateTime.UtcNow;
+        var attempt = new SessionInterruption(id, SessionInterruption.Restarting, 0, started, null, null, null);
+        await PauseSessionCoreAsync(owner, id, ct, uid, recovery is null ? null : attempt);
+        if (recovery is null)
+        {
+            try { return await ResumeSavedAsync(owner, id, false, ct); }
+            catch (Exception e) when (ClusterFailed(e) && e is not OperationCanceledException)
+            { throw new InvalidOperationException("The session was stopped and its conversation is saved, but it was not started again: " + ClusterReason(e), e); }
+        }
+        try
+        {
+            // Counted before it is made, as in the recovery: it can end with this process.
+            attempt = attempt with { Attempts = 1, LastAttemptAt = started, NextAttemptAt = started + SessionInterruptionPolicy.Delay(1, _interruptionOptions) };
+            await recovery.UpsertAsync(attempt, ct);
+            var info = await ResumeSavedAsync(owner, id, true, ct);
+            await recovery.DeleteAsync(id, ct);
+            return info;
+        }
+        catch (Exception e) when (ClusterFailed(e))
+        {
+            _log.LogWarning("Session {Id} was not started after its runtime update ({Failure})",
+                AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), FailureKind(e));
+            attempt = attempt with { Reason = "The session was not started: " + ClusterReason(e), NextAttemptAt = DateTime.UtcNow + SessionInterruptionPolicy.Delay(1, _interruptionOptions) };
+            // The operation's own time may be what ran out.
+            using var limit = new CancellationTokenSource(SettleLimit);
+            // With automatic restarts switched off nothing follows, so it ends here. If the pod may exist all the same,
+            // the recovery looks again, and it starts nothing either.
+            if (_interruptionOptions.MaxAttempts == 0 && await PauseFailedStartAsync(id, limit.Token))
+                attempt = attempt with { State = SessionInterruption.GaveUp, NextAttemptAt = null, Reason = attempt.Reason + " Automatic restarts are switched off." };
+            await recovery.UpsertAsync(attempt, limit.Token);
+            var record = await _store.GetAsync(owner, id, limit.Token) ?? throw new KeyNotFoundException();
+            return await ToInfoAsync(record, phase: record.Status, podIp: null, ct: limit.Token) with { Interruption = InterruptionInfo(attempt, record.Status) };
+        }
+    }
+
+    private async Task<bool> PauseFailedStartAsync(string id, CancellationToken ct)
+    {
+        try { if (await TryReadPodAsync($"session-{id}", ct) is not null) return false; }
+        catch (Exception e) when (ClusterFailed(e)) { return false; }
+        await EnsureLockKeptAsync(id, ct);
+        return await _store.PauseStartAsync(id, ct);
+    }
+
+    private async Task<SessionInfo> ResumeSavedAsync(string owner, string id, bool recovery, CancellationToken ct)
+    {
         // The old runtime uploads on termination; starting sooner can restore stale state.
         await WaitForPodGoneCoreAsync(id, ct);
         var record = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
@@ -2122,7 +2245,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // owner name never matches one, so the update stopped here with the session paused.
         if (await _artifacts.HeadAsync(AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), record), ct) is null)
             throw new InvalidOperationException("No saved conversation archive is available. The session remains paused.");
-        return await ResumeSessionCoreAsync(owner, id, ct);
+        return await ResumeSessionCoreAsync(owner, id, ct, recovery);
     }
 
     public async Task<SessionInfo> ResumeSessionAsync(string owner, string id, CancellationToken ct = default)
@@ -2153,9 +2276,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await EnsureAgentAllowedAsync(rec.Agent, ct);
         await EnforceUsageLimitAsync(owner, rec.Agent, rec.AuthMode, rec.Mode, ct);
 
+        await EnsureLockKeptAsync(id, ct);
         await _browsers.StopAsync(id, ct);
-        if (rec.WorkspacePersistent) await new SessionProducerCleanup(_k8s, _opts.Namespace).DeleteAsync(id, ct);
-        else await TryDeletePodAsync($"session-{id}", ct);
+        if (rec.WorkspacePersistent) await ProducerCleanup(id).DeleteAsync(id, ct);
+        else
+        {
+            await EnsureLockKeptAsync(id, ct);
+            await TryDeletePodAsync($"session-{id}", ct);
+        }
 
         var saved = archive?.LastModified;
         var older = saved?.AddMinutes(5) < (rec.LastAgentActivityAt ?? rec.LastActivityAt);
@@ -2165,9 +2293,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         rec.Status = "Pending";
         rec.FailureReason = null;
         rec.QuestionPending = false;
-        await _store.UpsertAsync(rec, ct);
+        await StoreChangeAsync(rec, ct, nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason), nameof(SessionRecord.QuestionPending));
         // The dialog went with the pod; the new one reports a question it asks again.
         rec.QuestionOpen = false;
+        rec.TerminalApprovalPending = false;
         await _store.SetQuestionDialogAsync(id, false, null, ct);
         if (!recovery)
         {
@@ -2180,7 +2309,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
 
         var req = RequestFromRecord(rec);
-        await SpawnAsync(owner, rec, req, resume: true, ct);
+        try { await SpawnAsync(owner, rec, req, resume: true, ct); }
+        // The recovery counts the attempt and tries again.
+        catch (Exception e) when (!recovery && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
         _log.LogInformation("Resuming session {Id} (claudeSessionId={Csid})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), rec.AgentSessionId);
         return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: ct);
     }
@@ -2236,7 +2367,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var plan = SessionConversion.Validate(rec, phase, req);
 
         SessionConversion.Apply(rec, plan);
-        await _store.UpsertAsync(rec, ct);
+        await StoreChangeAsync(rec, ct, nameof(SessionRecord.ConvertedFrom), nameof(SessionRecord.Mode), nameof(SessionRecord.UiMode), nameof(SessionRecord.AutoApprove));
         _log.LogInformation("Converted session {Id} from {From} to interactive (ui={UiMode}, autoApprove={AutoApprove})",
             AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), rec.ConvertedFrom, AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(rec.UiMode), rec.AutoApprove);
 
@@ -2267,7 +2398,21 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return await PauseSessionCoreAsync(owner, id, ct);
     }
 
-    private async Task<SessionInfo> PauseSessionCoreAsync(string owner, string id, CancellationToken ct)
+    /// <summary>Stores what an operation changed and nothing else. The record was read some time ago, before a pod was
+    /// removed for example: written back whole it would undo what others stored since, bring back a session that was
+    /// deleted, or be refused for a project that is gone and leave the session as running without a pod.</summary>
+    private async Task StoreChangeAsync(SessionRecord rec, CancellationToken ct, params string[] fields)
+    {
+        if (await _store.UpdateFieldsAsync(rec, fields, ct)) return;
+        if (await _store.GetByIdAsync(rec.Id, ct) is not null) throw new SessionOwnerChangedException();
+        throw new KeyNotFoundException($"Session {rec.Id} not found.");
+    }
+
+    /// <param name="savedPod">Uid of the pod whose conversation was saved. The save can take minutes; a newer
+    /// pod of the same name carries work nobody saved, and stays.</param>
+    /// <param name="comesBack">Set when the session is only stopped to be started again by itself.</param>
+    private async Task<SessionInfo> PauseSessionCoreAsync(string owner, string id, CancellationToken ct, string? savedPod = null,
+        SessionInterruption? comesBack = null)
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
@@ -2275,29 +2420,64 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (rec.Mode == SessionMode.Scheduled)
             throw new ArgumentException("Scheduled sessions cannot be paused; they run on their schedule.");
 
+        await EnsureLockKeptAsync(id, ct);
+        if (savedPod is not null && await TryReadPodAsync($"session-{id}", ct) is { } now && now.Metadata.Uid != savedPod)
+            throw new InvalidOperationException("The running session changed during the save.");
         await _browsers.StopAsync(id, ct);
         // Helpers do not survive a pause: their storage is emptyDir, and a paused session holding
         // a database's quota would keep it from every session that runs.
-        if (_containerCleanup is not null) await _containerCleanup.CleanupSessionAsync(id, ct);
+        if (_containerCleanup is not null)
+        {
+            await EnsureLockKeptAsync(id, ct);
+            await _containerCleanup.CleanupSessionAsync(id, ct);
+        }
 
         // Longer grace than a plain delete so the graceful state upload can finish
         // before the container is killed (the k8s default of 30s is plenty; the
         // agent uploads state, then exits).
-        await TryDeletePodAsync($"session-{id}", ct, _opts.PauseGracePeriodSeconds);
+        await EnsureLockKeptAsync(id, ct);
+        if (comesBack is null) await NoteStopAsync(id, SessionInterruption.Pausing, ct);
+        if (savedPod is null) await TryDeletePodAsync($"session-{id}", ct, _opts.PauseGracePeriodSeconds);
+        else
+        {
+            try
+            {
+                await _k8s.CoreV1.DeleteNamespacedPodAsync($"session-{id}", _opts.Namespace, OnlyThis(savedPod),
+                    gracePeriodSeconds: _opts.PauseGracePeriodSeconds, cancellationToken: ct);
+            }
+            catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.Conflict)
+            { throw new InvalidOperationException("The running session changed during the save.", e); }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // As TryDeletePodAsync above: a pod that is gone already is what is wanted.
+            }
+        }
         if (_fileCleanup is not null)
         {
             await _fileCleanup.ExpirePodFilesAsync(id, ct);
         }
 
-        rec.Status = SessionStatus.Paused;
+        // First the interruption, then the status: a process that ends in between leaves "running" without a pod,
+        // which the recovery takes up as well. "Paused" would mean that its owner stopped it.
+        if (comesBack is not null) await _interruptions!.UpsertAsync(comesBack, ct);
+        rec.Status = comesBack is null ? SessionStatus.Paused : SessionStatus.Pending;
         rec.QuestionPending = false;
-        await _store.UpsertAsync(rec, ct);
+        await StoreChangeAsync(rec, ct, nameof(SessionRecord.Status), nameof(SessionRecord.QuestionPending));
         // A pause during a recovery ends it: the owner asked for the session to be stopped.
-        if (_interruptions is not null) await _interruptions.DeleteAsync(id, ct);
+        if (_interruptions is not null && comesBack is null) await _interruptions.DeleteAsync(id, ct);
         rec.QuestionOpen = false;
+        rec.TerminalApprovalPending = false;
         await _store.SetQuestionDialogAsync(id, false, null, ct);
         _log.LogInformation("Paused session {Id} (pod removed, state uploaded to S3)", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id));
-        return await ToInfoAsync(rec, phase: SessionStatus.Paused, podIp: null, ct: ct);
+        return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: ct);
+    }
+
+    /// <summary>Notes that the session is being stopped for good. If this process ends between its pod and its status,
+    /// "running" without a pod would otherwise look like a loss, and the recovery would start it again.</summary>
+    private async Task NoteStopAsync(string id, string state, CancellationToken ct)
+    {
+        if (_interruptions is not null)
+            await _interruptions.UpsertAsync(new SessionInterruption(id, state, 0, DateTime.UtcNow, null, null, null), ct);
     }
 
     /// <summary>
@@ -2335,6 +2515,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (rec.Mode != SessionMode.Scheduled) throw new ArgumentException("Only scheduled sessions move this way.");
         if (projectId is not null && await _projects.GetAsync(owner, projectId, ct) is null)
             throw new KeyNotFoundException("Project not found.");
+        // Before the schedule is suspended for the move.
+        if (projectId != rec.ProjectId) await ValidateProjectAsync(owner, projectId, ct);
         var name = $"session-{id}";
         V1CronJob cron;
         try { cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync(name, _opts.Namespace, cancellationToken: ct); }
@@ -2369,6 +2551,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 await EndActiveRunsAsync(id, name, stopActiveRun, ct);
                 rec.ProjectId = projectId;
+                // Only the owner moves a routine, never its agent, so what its parent had no longer matters.
+                rec.McpCeilingJson = null;
                 await EnsureNoSecretConflictAsync(owner, rec, ct);
                 // Checked once more right before the record changes: a run admitted from the
                 // controller's cache just before the suspension reached it is caught here.
@@ -2388,8 +2572,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // From here the record names the destination. A failure leaves the schedule suspended and
         // annotated: no run starts with a mixed template, the session reports ScheduleMoveUnfinished,
         // and a retry finishes the move.
+        var mcpMark = await _store.GetRoutineMcpMarkAsync(id, ct);
         var (_, envNames, _) = await WriteSessionSecretsAsync(owner, rec.Id, ct);
         cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync(name, _opts.Namespace, cancellationToken: ct);
+        await WriteRoutineMcpAsync(owner, rec, cron.Spec.JobTemplate.Spec.Template.Spec, mcpMark, ct);
         var (container, env) = ScheduledTemplateSecrets.Replace(cron.Spec.JobTemplate.Spec.Template.Spec, id, envNames);
         var operations = new List<object> {
             new { op = "test", path = "/metadata/resourceVersion", value = cron.Metadata.ResourceVersion },
@@ -2637,7 +2823,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // Validate project before mutating ephemerals / MCP secret.
         if (req.ProjectIdSpecified)
         {
-            await ValidateProjectAsync(owner, req.ProjectId, ct);
+            if (req.ProjectId != rec.ProjectId)
+            {
+                await ValidateProjectAsync(owner, req.ProjectId, ct);
+                if (req.OwnerMoves) rec.McpCeilingJson = null;
+            }
             rec.ProjectId = req.ProjectId;
         }
         var mcpDirty = false;
@@ -2676,7 +2866,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var servers = await _library.ResolveMcpServersAsync(owner, idsToResolve, strict: true, ct);
             var ids = servers.Select(s => s.Id).ToList();
             var sharingPolicy = _mcpPolicies is null ? null : await _mcpPolicies.GetMcpPolicyAsync(rec.Id, ct);
-            var effective = McpConfigAssembler.Merge(rec.McpConfigJson, servers, gateway, ephemeral, sharingPolicy?.BlockedServers);
+            // The project's servers join the config, not the session's own selection.
+            var withProject = await WithProjectMcpServersAsync(owner, rec, servers, ephemeral, ct);
+            var effective = McpConfigAssembler.Merge(rec.McpConfigJson, withProject, gateway, ephemeral, sharingPolicy?.BlockedServers);
             if (req.McpServerIds is not null)
                 rec.McpServerIdsJson = ids.Count == 0 ? null : JsonSerializer.Serialize(ids);
 
@@ -2772,7 +2964,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
         try
         {
-            await _store.UpsertAsync(rec, ct);
+            await _store.UpsertSelectingAsync(rec, req.SecretIds is null ? [] : SessionSecretSelection.Parse(rec.SecretIdsJson) ?? [], ct);
         }
         catch
         {
@@ -2854,6 +3046,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // entries that are no longer accessible (revoked share, lapsed license)
         // silently drop out. Own entries always survive.
         var effectiveMcp = await BuildEffectiveMcpConfigAsync(owner, rec, ct);
+        // A routine's template is made once and decides whether its runs mount the configuration at all. With no place
+        // for it now, servers its project gets later would never reach it.
+        if (rec.Mode == SessionMode.Scheduled) effectiveMcp ??= EmptyMcpConfig;
         req = req with { McpConfigJson = effectiveMcp };
         // A session stored before the bounds existed (or before an operator moved them) keeps its
         // record; its pod asks for the nearest value inside them. Rewriting the record would
@@ -2884,7 +3079,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 rec.Status = "Failed";
                 rec.FailureReason = SessionStartupFailure.Redact(diagnostic);
-                await _store.UpsertAsync(rec, resourceCt);
+                await StoreChangeAsync(rec, resourceCt, nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason));
                 await _store.SetScrollbackAsync(rec.Id, rec.FailureReason, resourceCt);
                 _log.LogWarning("Session {Id} failed credential preflight for {Agent}/{AuthMode}",
                     rec.Id, rec.Agent, rec.AuthMode);
@@ -2969,12 +3164,18 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 }
                 if (envVersion is not null)
                     (meta.Annotations ??= new Dictionary<string, string>())[SecretEnvVersionAnnotation] = envVersion;
+                var start = Guid.NewGuid().ToString("n");
+                (meta.Annotations ??= new Dictionary<string, string>())[StartAnnotation] = start;
                 await CreateMarkedAsync(owner, rec.Id, token => _k8s.CoreV1.CreateNamespacedPodAsync(new V1Pod { Metadata = meta, Spec = podSpec },
                         _opts.Namespace, cancellationToken: token),
-                    created => _k8s.CoreV1.DeleteNamespacedPodAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid)), ct);
+                    created => _k8s.CoreV1.DeleteNamespacedPodAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid)), ct,
+                    async token => await TryReadPodAsync(meta.Name, token) is { } there && there.Metadata.Annotations?.TryGetValue(StartAnnotation, out var by) == true && by == start
+                        ? there : null);
             }
-            catch (k8s.Autorest.HttpOperationException ex) when ((int)ex.Response.StatusCode is 400 or 403 or 422)
+            // Everybody else settles a refusal like any other start without a pod. A provider switch looks for its pod next.
+            catch (k8s.Autorest.HttpOperationException ex) when (replacement is not null && (int)ex.Response.StatusCode is (400 or 403 or 422))
             {
+                await EnsureLockKeptAsync(rec.Id, ct);
                 rec.FailureReason = SessionStartupFailure.Admission(ex.Response.Content, (int)ex.Response.StatusCode).Message;
                 rec.Status = SessionStatus.Failed;
                 await _store.SetFailureReasonAsync(rec.Id, rec.FailureReason, true, ct);
@@ -2982,24 +3183,37 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     }
 
+    /// <summary>
+    /// Right before every step that cannot be undone or that two replicas must not both take
+    /// (<see cref="ISessionExpiryLock.EnsureKeptAsync"/>). A short outage of the database costs waiting here;
+    /// a longer one ends the action with the session as it is, and it can be repeated.
+    /// </summary>
+    private Task EnsureLockKeptAsync(string sessionId, CancellationToken ct) =>
+        _runtimeUpdateLock?.EnsureKeptAsync(sessionId, ct) ?? Task.CompletedTask;
+
     private static V1DeleteOptions OnlyThis(string uid) => new() { Preconditions = new V1Preconditions { Uid = uid } };
 
-    /// <summary>As long as the API server works on one request by default. Set by tests only.</summary>
-    public TimeSpan CreateLimit { get; set; } = TimeSpan.FromSeconds(60);
+    /// <summary>As long as the API server works on one request by default. A test shortens it by reflection.</summary>
+    private readonly TimeSpan _createLimit = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// Asks for the session's pod or CronJob with the start noted on its row (<see cref="ISessionStartMarker"/>).
     /// An owner handover waits for the outcome, whatever becomes of this process or its lock.
     /// </summary>
     /// <param name="remove">Deletes exactly the object that was created.</param>
-    private async Task CreateMarkedAsync<T>(string owner, string sessionId, Func<CancellationToken, Task<T>> create, Func<T, Task> remove, CancellationToken ct)
+    /// <param name="find">Looks for what this very request created, after its answer was lost.</param>
+    private async Task CreateMarkedAsync<T>(string owner, string sessionId, Func<CancellationToken, Task<T>> create, Func<T, Task> remove, CancellationToken ct,
+        Func<CancellationToken, Task<T?>>? find = null) where T : class
     {
         if (_startMarker is null) { await create(ct); return; }
         var marked = System.Diagnostics.Stopwatch.StartNew();
         var marker = await _startMarker.SetAsync(owner, sessionId, ct)
             ?? throw new InvalidOperationException("This session now belongs to another owner.");
-        // A process that stood still in between must not send what the marker no longer covers.
-        if (marked.Elapsed > CreateLimit)
+        // Another replica may be pausing, deleting or starting the session by now.
+        try { await EnsureLockKeptAsync(sessionId, ct); }
+        catch { await ClearStartMarkerAsync(sessionId, marker); throw; }
+        // A process that stood still or waited in between must not send what the marker no longer covers.
+        if (marked.Elapsed > _createLimit)
         {
             await ClearStartMarkerAsync(sessionId, marker);
             throw new InvalidOperationException("The session could not be started in time. Try again.");
@@ -3007,7 +3221,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         T created;
         using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
-            limit.CancelAfter(CreateLimit);
+            limit.CancelAfter(_createLimit);
             try { created = await create(limit.Token); }
             // These say that this request created nothing. After anything else, no answer included, it may
             // still be admitted, and the marker stays until that is over.
@@ -3015,6 +3229,16 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 await ClearStartMarkerAsync(sessionId, marker);
                 throw;
+            }
+            catch (Exception e) when (find is not null && ClusterFailed(e))
+            {
+                using var look = new CancellationTokenSource(SettleLimit);
+                T? there = null;
+                try { there = await find(look.Token); }
+                catch (Exception again) when (ClusterFailed(again))
+                { _log.LogDebug("Could not look for the pod of a session whose start was not answered ({Failure})", FailureKind(again)); }
+                if (there is null) throw;
+                created = there;
             }
         }
         // Not expected while the marker holds. The object carries the previous owner's logins.
@@ -3025,6 +3249,59 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new InvalidOperationException("This session now belongs to another owner.");
         }
         await ClearStartMarkerAsync(sessionId, marker);
+    }
+
+    /// <summary>On every session pod: the attempt that asked for it. Its name is the same for all of them.</summary>
+    private const string StartAnnotation = "agenthub.dev/start";
+
+    /// <summary>For finding out what became of a start. The caller may have gone, or its time be up.</summary>
+    private static readonly TimeSpan SettleLimit = TimeSpan.FromSeconds(20);
+
+    /// <summary>The cluster refused, broke off or did not answer in time, or the caller stopped waiting for it.</summary>
+    internal static bool ClusterFailed(Exception e) => e is k8s.Autorest.HttpOperationException or HttpRequestException or IOException or OperationCanceledException;
+
+    internal static string ClusterReason(Exception e) => e is k8s.Autorest.HttpOperationException refusal
+        ? KubernetesRefusal.Describe(refusal) : "the cluster did not answer. Try again later.";
+
+    /// <summary>
+    /// After a start the cluster did not carry out (docs/session-startup-failures.md). Left as it is, the row says
+    /// "starting" for ever, and offers no Resume. Only a session that surely has no pod is failed; the others are
+    /// left to the check for starts nobody finished (<see cref="SessionInterruptionRecoveryService"/>).
+    /// </summary>
+    private async Task SettleFailedStartAsync(SessionRecord rec, Exception error)
+    {
+        _log.LogWarning("The cluster did not start session {Id} ({Failure})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(rec.Id), FailureKind(error));
+        using var limit = new CancellationTokenSource(SettleLimit);
+        string open;
+        try
+        {
+            if (await TryReadPodAsync($"session-{rec.Id}", limit.Token) is null)
+            {
+                // Without the lock, "starting" can be another replica's start by now.
+                await EnsureLockKeptAsync(rec.Id, limit.Token);
+                var reason = error is k8s.Autorest.HttpOperationException { Response.StatusCode: var status } refused && (int)status is (400 or 403 or 422)
+                    ? SessionStartupFailure.Admission(refused.Response.Content, (int)status).Message
+                    : "The session was not started: " + ClusterReason(error);
+                if (await _store.FailStartAsync(rec.Id, reason, limit.Token))
+                {
+                    rec.Status = SessionStatus.Failed;
+                    rec.FailureReason = reason;
+                }
+                return;
+            }
+            // An earlier request's pod can have come up meanwhile. Then there is nothing to report.
+            if (await _store.GetByIdAsync(rec.Id, limit.Token) is { } now && now.Status != SessionStatus.Pending)
+            {
+                (rec.Status, rec.FailureReason) = (now.Status, now.FailureReason);
+                return;
+            }
+            open = "An earlier pod of this session still exists.";
+        }
+        catch (Exception e) when (ClusterFailed(e)) { open = "The cluster does not answer, so it is not known whether the session was started."; }
+        rec.FailureReason = open + " This is checked again in a few minutes.";
+        using var write = new CancellationTokenSource(SettleLimit);
+        await EnsureLockKeptAsync(rec.Id, write.Token);
+        await _store.SetFailureReasonAsync(rec.Id, rec.FailureReason, false, write.Token);
     }
 
     private async Task ClearStartMarkerAsync(string sessionId, SessionStart marker)
@@ -3113,7 +3390,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             records.Select(record => record.Id).ToArray(), ct);
         var storedSecrets = await ListSessionSecretsAsync(owner, ct);
         var secretResolver = await SecretAccessResolverAsync(owner, ct);
-        var projectSecrets = (await _projects.ListAsync(owner, ct)).ToDictionary(p => p.Id, p => p.SecretIds);
+        var projects = await _projects.ListAsync(owner, ct);
+        var projectSecrets = projects.ToDictionary(p => p.Id, p => p.SecretIds);
+        var projectsById = projects.ToDictionary(p => p.Id);
+        var mcpState = await ProjectMcpStateAsync(owner, McpIdsOf(records, projects), ct);
         // One list for every session's variable copy rather than a read per row; from the watch
         // cache like the pods above, for the same reason.
         var envCopies = (await _k8s.CoreV1.ListNamespacedSecretAsync(_opts.Namespace,
@@ -3135,6 +3415,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 EffectiveSecrets = SecretProvenance(r, storedSecrets,
                     r.ProjectId is not null && projectSecrets.TryGetValue(r.ProjectId, out var selection) ? selection ?? [] : [])
                     .Where(s => secretResolver.Effective(r).Contains(s.Id)).ToList(),
+                ProjectMcpProblems = ProjectMcpProblems(r, r.ProjectId is null ? null : projectsById.GetValueOrDefault(r.ProjectId),
+                    mcpState, scheduledTemplates.GetValueOrDefault(r.Id)),
                 ResourcesPendingRestart = ResourcesPendingRestart(r, pod),
                 SecretsPendingRestart = SecretsPendingRestart(pod, envVersions.GetValueOrDefault(r.Id)),
                 ScheduleMoveUnfinished = unfinishedMoves.Contains(r.Id),
@@ -3158,7 +3440,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var phase = EffectivePhase(rec, pod);
         var info = await ToInfoAsync(rec, phase, pod?.Status?.PodIP,
             await _browsers.GetSummaryAsync(id, ct), ct);
-        if (_interruptions is not null)
+        // An update that is under way is shown as one.
+        if (_interruptions is not null && !info.MaintenanceInProgress)
             info = info with { Interruption = InterruptionInfo(await _interruptions.GetAsync(id, ct), phase) };
         var moveUnfinished = false;
         var secretsOutdated = false;
@@ -3180,7 +3463,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 // A storage failure can retain the row after its schedule was removed.
             }
         }
-        return info with { OutdatedImage = RuntimeImageOutdated(rec, pod), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
+        var project = rec.ProjectId is null ? null : await _projects.GetAsync(owner, rec.ProjectId, ct);
+        var mcpState = await ProjectMcpStateAsync(owner, McpIdsOf([rec], project is null ? [] : [project]), ct);
+        return info with { OutdatedImage = RuntimeImageOutdated(rec, pod),
+            ProjectMcpProblems = ProjectMcpProblems(rec, project, mcpState, template), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
             ScheduleMoveUnfinished = moveUnfinished, ScheduleSecretsOutdated = secretsOutdated,
             SecretsWithdrawn = SecretsWithdrawn(livePod, template, envCopy is not null),
             SecretsPendingRestart = livePod is not null && SecretsPendingRestart(livePod, envCopy?.Metadata?.ResourceVersion) };
@@ -3202,8 +3488,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     public async Task ClearQuestionAsync(string owner, string id, CancellationToken ct = default)
     {
-        if (await _store.GetAsync(owner, id, ct) is not null)
-            await _store.SetQuestionPendingAsync(id, false, ct);
+        if (await _store.GetAsync(owner, id, ct) is null) return;
+        await SessionQuestionFlag.ClearAsync(_store, _secretRequests, _decisionRequests, owner, id, ct);
     }
 
     public async Task TouchActivityAsync(string owner, string id, CancellationToken ct = default)
@@ -3423,6 +3709,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new InvalidOperationException(
                 "Pause the session before uploading its state; a running pod overwrites it on exit.");
 
+        await EnsureLockKeptAsync(id, ct);
         var stored = await _artifacts.TryPutStreamAsync(
             (rec.ExecutionGeneration == 0 ? IArtifactStore.StateKey(Sanitize(owner), rec.Id, rec.Agent) : IArtifactStore.ExecutionStateKey(Sanitize(owner), rec.Id, rec.ExecutionGeneration, rec.Agent)),
             content, "application/gzip", contentLength, ct);
@@ -3457,24 +3744,41 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await DeleteSessionCoreAsync(owner, id, ct);
     }
 
+    private SessionProducerCleanup ProducerCleanup(string id) =>
+        new(_k8s, _opts.Namespace, ensureKept: token => EnsureLockKeptAsync(id, token));
+
+    // A provider switch replaces the callback token as well, and leaves the owner.
+    private static InvalidOperationException ChangedDuringDelete(SessionRecord? now, SessionRecord read) =>
+        now is not null && now.Owner != read.Owner ? new SessionOwnerChangedException()
+            : new InvalidOperationException("The session changed while it was being deleted. Try again.");
+
     internal async Task DeleteSessionCoreAsync(string owner, string id, CancellationToken ct)
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
+        await EnsureLockKeptAsync(id, ct);
+        // Before anything is removed: a delete can stop halfway and keep the row.
+        if (rec.Mode != SessionMode.Scheduled) await NoteStopAsync(id, SessionInterruption.Deleting, ct);
         if (_fileCleanup is not null)
         {
             var liveSession = await GetSessionAsync(owner, id, ct);
+            await EnsureLockKeptAsync(id, ct);
             await _fileCleanup.DeleteSessionAsync(id, liveSession, ct);
         }
+        await EnsureLockKeptAsync(id, ct);
         await _browsers.StopAsync(id, ct);
+        await EnsureLockKeptAsync(id, ct);
         await _browsers.DeleteStateAsync(rec, ct);
+        await EnsureLockKeptAsync(id, ct);
         // Dynamic port-request NetworkPolicies (and their grant rows) die with the session.
         if (_networkCleanup is not null) await _networkCleanup.CleanupSessionAsync(id, ct);
         if (_containerCleanup is not null) await _containerCleanup.CleanupSessionAsync(id, ct);
-        await new SessionProducerCleanup(_k8s, _opts.Namespace).DeleteAsync(id, ct);
+        await ProducerCleanup(id).DeleteAsync(id, ct);
         // A retained row must show that its producers are stopped, including when storage
         // fails or the request is cancelled after this point. This does not touch idle time.
-        await _store.SetFailureReasonAsync(id, "Session stopped; deletion pending. Retry delete to finish cleanup.", true, ct);
+        await EnsureLockKeptAsync(id, ct);
+        await _store.SetFailureReasonAsync(id, SessionInterruptionPolicy.DeletionPending, true, ct);
+        if (_interruptions is not null) await _interruptions.DeleteAsync(id, ct);
         try { await _k8s.CoreV1.DeleteNamespacedSecretAsync($"mcp-{id}", _opts.Namespace, cancellationToken: ct); } catch { }
         try { await _k8s.CoreV1.DeleteNamespacedSecretAsync($"gitcreds-{id}", _opts.Namespace, cancellationToken: ct); } catch { }
         await RemoveSecretCopiesAsync(id, then: null, ct);
@@ -3486,12 +3790,22 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // kept a deleted session as the chat's active one (#365). Before the registry row goes,
         // so a failed delete that is retried runs this again.
         if (_chatCleanup is not null) await _chatCleanup.RemoveSessionAsync(id, rec.Title, ct);
+        // The steps from here on cannot be undone. A handover that began and ended while the lock's
+        // connection was down shows only in the row.
+        await EnsureLockKeptAsync(id, ct);
+        if (await _store.GetByIdAsync(id, ct) is { } now && (now.Owner != rec.Owner || now.CallbackToken != rec.CallbackToken))
+            throw ChangedDuringDelete(now, rec);
         // Keep the registry row until storage confirms deletion: expiry retries it next pass,
         // and a failed manual delete can be retried without losing the owner/prefix mapping.
         if (_workspaceVolumes is not null) await _workspaceVolumes.DeleteAsync(rec, ct);
-        await SessionStorageCleanup.DeleteAsync(_artifacts, owner, id, ct);
+        await SessionStorageCleanup.DeleteAsync(_artifacts, owner, id, ct, token => EnsureLockKeptAsync(id, token));
         // Together with the row: a sync that runs after this finds no session and writes nothing.
-        await RemoveSecretCopiesAsync(id, () => _store.DeleteAsync(id, CancellationToken.None), ct);
+        await RemoveSecretCopiesAsync(id, async () =>
+        {
+            await EnsureLockKeptAsync(id, CancellationToken.None);
+            if (!await _store.DeleteAsync(rec, CancellationToken.None))
+                throw ChangedDuringDelete(await _store.GetByIdAsync(id, CancellationToken.None), rec);
+        }, ct);
         await SyncSessionSecretsAsync(owner, ct);
         _log.LogInformation("Deleted session {Id}", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id));
     }
@@ -3710,7 +4024,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task ObserveFailureAsync(SessionRecord record, V1Pod? pod, CancellationToken ct)
     {
-        var failure = SessionStartupFailure.FromPod(pod, ParseRepos(record));
+        var failure = SessionStartupFailure.FromPod(pod, ParseRepos(record), ResourceBounds.Memory(_opts).Ceiling);
         // Keep the last diagnostic when a finished pod is collected, but discard a transient
         // image/scheduling warning once the same pod becomes healthy.
         if (pod is null || LostByPlatform(record, pod)) return;
@@ -3774,11 +4088,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         GitPatIds = GitPatSelection.Parse(r.GitPatIdsJson),
         SecretIds = SessionSecretSelection.Parse(r.SecretIdsJson),
         SecretGrantIds = SessionSecretGrants.Ids(r.SecretGrantIdsJson),
-        SecretGrants = SessionSecretGrants.Parse(r.SecretGrantIdsJson),
+        SecretGrants = SessionSecretGrants.Parse(r.SecretGrantIdsJson).Select(g => g with { Answers = null, WidenedCeiling = false }).ToList(),
         Policy = ParsePolicy(r),
-        QuestionPending = r.QuestionPending,
-        QuestionOpen = r.QuestionOpen,
-        QuestionTitle = r.QuestionOpen ? r.QuestionTitle : null,
+        QuestionPending = r.NeedsAnswer,
+        QuestionOpen = r.DialogOpen,
+        QuestionTitle = r.DialogTitle,
         AutoUpdateRuntimeImages = r.AutoUpdateRuntimeImages,
         CanResume = SessionStatus.CanResume(r.Mode, phase),
         CanConvertToInteractive = SessionStatus.CanConvertToInteractive(r.Mode, phase),
@@ -3788,7 +4102,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         Resources = EffectiveResources(r.Cpu, r.CpuLimit, r.Memory, r.MemoryLimit),
         Browser = browser ?? BrowserSummary.Stopped,
         AutoDeleteAfterSeconds = r.AutoDeleteAfterSeconds, AutoDeleteFrom = r.AutoDeleteFrom,
-        ExpiresAt = SessionExpiry.ExpiresAt(r), LastActivityAt = r.LastActivityAt,
+        ExpiresAt = SessionExpiry.ExpiresAt(r), LastActivityAt = SessionActivity.Last(r),
         AccountFailover = AccountFailoverMode.Display(r.AccountFailover)
     };
 

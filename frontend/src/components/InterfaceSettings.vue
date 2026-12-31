@@ -29,7 +29,7 @@ function chooseTheme() {
 <template>
   <div class="interface-settings">
     <h3>Interface</h3>
-    <p>Choose the theme and the default view for your sessions and the New session dialog. Saved in this browser.</p>
+    <p>Choose the theme and the default view for your sessions and for New task. Saved in this browser.</p>
     <fieldset class="appearance">
       <legend>Theme</legend>
       <label v-for="option in THEME_OPTIONS" :key="option.key">

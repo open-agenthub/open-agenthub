@@ -1,15 +1,23 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
 import { browserZone } from '../lib/schedule.js'
-import ScheduleFields from './ScheduleFields.vue'
-import { ref, computed, onMounted, watch, nextTick } from 'vue'
+import RoutineFields from './RoutineFields.vue'
+import { config } from '../auth.js'
+import { EXAMPLES, RULES, ruleConflicts, rulesPrompt, scheduleWords, systemPromptError, titleFrom, withRules } from '../lib/new-task.js'
+import { ref, computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, watch, nextTick, useId } from 'vue'
 import { api } from '../api.js'
+import { settingsPath } from '../lib/routes.js'
+import { watchResume } from '../lib/reconnect.js'
 import {
-  agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
-  filterAgentOptions, gitPatIdsPayload, gitPatOptions, gitPatSelectionFor, mcpBadgeLabel, policyFromForm,
-  policyPayload, toolsPlaceholder, commandsPlaceholder, authOptions, credentialReadiness
+  agentOptions, agentPayload, buildEphemeralApiSources, defaultAgentForm, defaultPolicy, ephemeralNameFromUrl,
+  filterAgentOptions, gitPatIdsPayload, gitPatOptions, gitPatSelectionFor, policyFromForm,
+  policyPayload, toolsPlaceholder, commandsPlaceholder, authLabel, authOptions, credentialReadiness, defaultBilling, supportsCustomEndpoint
 } from '../lib/agent.js'
 import { autoDeleteForm, autoDeletePayload } from '../lib/expiry.js'
+import McpSection from './McpSection.vue'
+import GlossaryTerm from './GlossaryTerm.vue'
+import { errorField } from '../lib/error-field.js'
+import { developerNote } from '../lib/developer-note.js'
 import DeveloperSettings from './DeveloperSettings.vue'
 import RepoPicker from './RepoPicker.vue'
 import GitPatPicker from './GitPatPicker.vue'
@@ -26,15 +34,11 @@ import SessionResourceFields from './SessionResourceFields.vue'
 import { resourceForm, resourcePayload } from '../lib/resources.js'
 import { placeholdersIn } from '../lib/onboarding.js'
 
-const emit = defineEmits(['project-updated', 'close', 'created'])
+const emit = defineEmits(['project-updated', 'close', 'created', 'touched'])
 // initialPrompt/initialMode/initialSchedule/initialTitle/initialScheduleHint: a task handed over by the getting-started guide (#692, #700).
-const props = defineProps({ initialProjectId: { type: String, default: '' }, embedded: { type: Boolean, default: false }, projects: { type: Array, default: () => [] }, initialPrompt: { type: String, default: '' }, initialMode: { type: String, default: '' }, initialSchedule: { type: String, default: '' }, initialTitle: { type: String, default: '' }, initialScheduleHint: { type: String, default: '' } })
+const props = defineProps({ entry: { type: Object, default: () => ({}) }, embedded: { type: Boolean, default: false }, projects: { type: Array, default: () => [] }, initialPrompt: { type: String, default: '' }, initialMode: { type: String, default: '' }, initialSchedule: { type: String, default: '' }, initialTitle: { type: String, default: '' }, initialScheduleHint: { type: String, default: '' } })
 
-const MODES = [
-  { key: 'Interactive', hint: 'watch & reply' },
-  { key: 'Autonomous', hint: 'works through a prompt on its own' },
-  { key: 'Scheduled', hint: 'runs on a schedule (CronJob)' }
-]
+const ids = useId()
 const repos = ref([])
 const developer = ref(null)
 const connected = ref(false)
@@ -44,7 +48,12 @@ const providerAccounts = ref({})
 // Stored git PATs; all ticked by default, which sends null = "every token, as before".
 const gitPats = computed(() => gitPatOptions(credentialStatus.value))
 const selectedGitPats = ref([])
-watch(gitPats, options => { selectedGitPats.value = gitPatSelectionFor(null, options) })
+// The list is read again when the person comes back from the Connections settings. What they chose
+// here stays; only a server that was not in the list before starts with its default.
+watch(gitPats, (options, before) => {
+  const known = new Set(before.map(pat => pat.host))
+  selectedGitPats.value = options.filter(pat => known.has(pat.host) ? selectedGitPats.value.includes(pat.id) : gitPatSelectionFor(null, options).includes(pat.id)).map(pat => pat.id)
+})
 const agentChoices = ref(filterAgentOptions([]))
 // Saved MCP servers from the personal library (own + org + shared with me).
 const savedMcpServers = ref([])
@@ -55,13 +64,13 @@ const ephemeralSaveToLibrary = ref(false)
 const form = ref({
   title: props.initialTitle,
   description: '',
-  mode: props.initialMode === 'Scheduled' ? 'Scheduled' : 'Interactive',
+  mode: props.initialMode === 'Scheduled' || props.entry.routine ? 'Scheduled' : 'Interactive',
   uiMode: preferredUi(),
   prompt: props.initialPrompt,
   systemPrompt: '',
   timeZone: browserZone(),
   schedule: props.initialSchedule || '0 6 * * 1-5',
-  projectId: props.initialProjectId,
+  projectId: props.entry.projectId || '',
   mcpConfigJson: '',
   ...defaultAgentForm(),
   credentialId: '',
@@ -91,14 +100,104 @@ const { secretOpen, secretsLoaded, secretCreated } = useInlineSecret(
 
 const busy = ref(false)
 const error = ref('')
+// A refusal about a field in there would otherwise point at something out of sight.
+const moreOpen = ref(false)
+// Start waits for both, and the closed section would not say why.
+const secretWait = computed(() => secretOpen.value ? 'Save or cancel the new secret first.' : secretClash.value ? 'Two of the chosen secrets do not fit together.' : '')
 const needsPrompt = computed(() => form.value.mode !== 'Interactive')
 const needsSchedule = computed(() => form.value.mode === 'Scheduled')
 // A scheduled session can only count from its start; the card disables the other basis, and
 // the value follows so the backend is never sent a combination it refuses.
 watch(needsSchedule, scheduled => { if (scheduled) autoDelete.value = { ...autoDelete.value, from: 'start' } })
-const modeHint = computed(() => MODES.find(m => m.key === form.value.mode)?.hint)
-const isInteractiveWorkspace = computed(() => form.value.mode === 'Interactive' && form.value.uiMode === 'workspace')
+// "As a routine" is Scheduled. "Work on its own" is Autonomous, a choice of now only.
+const onItsOwn = ref(false)
+watch(onItsOwn, value => { if (!needsSchedule.value) form.value.mode = value ? 'Autonomous' : 'Interactive' })
+// Coming back to a half-written task through "New routine" or a project's + asks for just that much.
+watch(() => props.entry, entry => {
+  if (entry.projectId) form.value.projectId = entry.projectId
+  if (entry.routine) setWhen(true)
+})
+function setWhen(routine) { form.value.mode = routine ? 'Scheduled' : onItsOwn.value ? 'Autonomous' : 'Interactive' }
+// A scheduled run has no browser (AgentPodSpecFactory). The page says so and offers no example that needs one.
+const browserReady = computed(() => config.browserEnabled !== false)
+const usableExamples = computed(() => EXAMPLES.filter(example => !example.browser || browserReady.value && !needsSchedule.value))
+const EXAMPLES_SHOWN = 4
+const tickedRules = ref(RULES.map(rule => rule.key))
+const rulesText = computed(() => rulesPrompt(tickedRules.value, needsSchedule.value))
+const conflicts = computed(() => needsSchedule.value ? ruleConflicts(form.value.prompt, tickedRules.value) : [])
+// An example takes the place of what was written; the text it replaced can be had back until the
+// person writes on. Looking through several examples keeps the first text, not the last example.
+const replaced = ref('')
+// The example the text came from, also after its [parts] were filled in.
+const startedFrom = ref('')
+const isExample = text => EXAMPLES.some(example => example.text === text)
+async function useExample(text) {
+  const before = form.value.prompt
+  if (before === text) return
+  if (before.trim() && !isExample(before)) replaced.value = before
+  form.value.prompt = text
+  startedFrom.value = text
+  fromExample.value = true
+  await nextTick()
+  selectPlaceholder()
+}
+// The repository is chosen further down; without this line an example about code starts without any.
+const wantsRepository = computed(() => !repos.value.length && !!form.value.prompt.trim() && EXAMPLES.some(example => example.code && example.text === startedFrom.value))
+// An emptied box is a new start: what is written next has nothing to do with the example.
+watch(() => form.value.prompt, text => { if (!text.trim()) startedFrom.value = '' })
+function undoExample() { form.value.prompt = replaced.value; replaced.value = ''; startedFrom.value = ''; taskBox.value?.focus() }
+
+// What the page is about to do, next to the button that does it: on a phone all of it is below the
+// screen. Each part leads to where it is changed.
+const whenSummary = computed(() => needsSchedule.value ? scheduleWords(form.value.schedule) || 'No time chosen' : onItsOwn.value ? 'Now, on its own' : 'Now')
+// Two different things in one line: what the hub enforces for a tool, and what the agent is only asked to
+// do. "Asks before 4 things" beside a ticked Auto approve read as a promise the hub does not keep (#857).
+const rulesSummary = computed(() => {
+  const n = tickedRules.value.length
+  const tools = form.value.autoApprove ? 'Auto approve' : needsPrompt.value ? 'Only allowed tools' : 'Asks for every new tool'
+  return `${tools} · ${n || 'no'} ${needsSchedule.value ? 'do-not' : 'ask-first'} rule${n === 1 ? '' : 's'}`
+})
+const agentSummary = computed(() => `${agentChoices.value.find(o => o.value === form.value.agent)?.label || form.value.agent}, ${form.value.authMode === 'CustomEndpoint' ? 'own endpoint' : authLabel(form.value.authMode).replace('Subscription', 'subscription')}${form.value.authMode === 'ApiKey' ? ', charged per use' : ''}`)
+const page = ref(null)
+// Several selectors are tried in turn: one list would find whichever stands first on the page.
+async function jump(to) {
+  const target = to instanceof Element ? to : [to].flat().map(selector => page.value?.querySelector(selector)).find(Boolean)
+  // Whatever it is in has to be open first: a hidden field takes no focus.
+  if (target?.closest('[data-developer]')) developer.value?.show()
+  if (target?.closest('[data-new-more]')) moreOpen.value = true
+  const own = target?.closest('details:not([data-new-more])')
+  if (own) own.open = true
+  await nextTick()
+  target?.scrollIntoView({ block: 'center' })
+  target?.focus({ preventScroll: true })
+}
+function showError() {
+  const field = errorField(page.value, error.value)
+  if (field) void jump(field)
+}
+const toBilling = () => jump(['[data-auth-option][aria-pressed="true"]', '[data-auth-option]'])
+const gitAccess = computed(() => {
+  if (!gitPats.value.length) return statusKnown.value ? 'No access token is stored.' : ''
+  const chosen = gitPats.value.filter(pat => selectedGitPats.value.includes(pat.id))
+  return chosen.length ? `This session can use your Git tokens for ${chosen.map(pat => pat.host).join(', ')}.` : 'This session gets none of your Git tokens.'
+})
 const uiHint = computed(() => UI_OPTIONS.find(u => u.key === form.value.uiMode)?.hint)
+
+// Asked again on every return to the page, so a slow first answer can arrive after a newer one. It must
+// not win: it may not know the login stored since, and the billing would change to the API key. Both
+// answers are applied at once, because the billing follows from the two together.
+let loginsAsked = 0
+async function loadLogins() {
+  const mine = ++loginsAsked
+  const [status, accounts] = await Promise.allSettled([(async () => api.getCredentialStatus())(), (async () => api.listProviderAccounts())()])
+  if (mine !== loginsAsked) return
+  // Without a status readiness stays advisory; without accounts one login needs no choice.
+  if (accounts.status === 'fulfilled') providerAccounts.value = accounts.value || {}
+  if (status.status === 'fulfilled') { credentialStatus.value = status.value; statusKnown.value = true }
+}
+// Connections opens in a second tab. Without this a login or token stored there would be missing here.
+const stopResume = watchResume(() => { void loadLogins() })
+onBeforeUnmount(stopResume)
 
 const loadingDefaults = ref(true)
 onMounted(async () => {
@@ -108,20 +207,44 @@ onMounted(async () => {
 })
 
 onMounted(async () => {
-  try { credentialStatus.value = await api.getCredentialStatus(); statusKnown.value = true } catch { /* readiness stays advisory */ }
-  try { providerAccounts.value = (await api.listProviderAccounts()) || {} } catch { /* one login needs no choice */ }
+  await loadLogins()
   try {
-    const allowed = await api.getAllowedAgents()
-    agentChoices.value = filterAgentOptions(allowed?.agents)
-    if (!agentChoices.value.some(option => option.value === form.value.agent) && agentChoices.value[0]) {
-      form.value.agent = agentChoices.value[0].value
-    }
+    agentChoices.value = filterAgentOptions((await api.getAllowedAgents())?.agents)
+    if (!busy.value) followAllowed()
   } catch { /* keep full catalog if the allowlist endpoint is unavailable */ }
+  await loadLibrary()
+})
+// The agent of the page, unless this hub does not allow it. Not while a start is under way: what was
+// next to the button at the click is what starts, or nothing does.
+const allowed = agent => agentChoices.value.some(option => option.value === agent)
+function followAllowed() {
+  if (!allowed(form.value.agent) && agentChoices.value[0]) form.value.agent = agentChoices.value[0].value
+}
+async function loadLibrary() {
   try { savedMcpServers.value = await api.mcpServers() } catch { /* library is optional */ }
   try {
     storedSecrets.value = (await api.listSecrets()) || []
     secretsLoaded.value = true
   } catch { /* older backend: no secrets */ }
+}
+// The page stays alive behind the others (App.vue), so the lists are read again on the way back. What
+// is gone by then is no longer chosen; a selection that was the project's whole one stays that.
+let away = null
+onDeactivated(() => {
+  // A typed secret does not wait in a page nobody looks at.
+  secretOpen.value = false
+  away = { whole: !!selectedProject.value && secrets.value.length === selectedSecrets.value.length }
+})
+onActivated(async () => {
+  if (!away) return
+  const { whole } = away
+  away = null
+  void loadLogins()
+  await loadLibrary()
+  const ids = new Set(storedSecrets.value.map(secret => secret.id)), servers = new Set(savedMcpServers.value.map(server => server.id))
+  selectedSecrets.value = whole ? secrets.value.map(secret => secret.id) : selectedSecrets.value.filter(id => ids.has(id))
+  selectedGrants.value = selectedGrants.value.filter(grant => ids.has(grant.secretId))
+  selectedMcpIds.value = selectedMcpIds.value.filter(id => servers.has(id))
 })
 
 watch(ephemeralUrl, (url) => {
@@ -150,27 +273,49 @@ const unattendedBlocked = computed(() => statusKnown.value && form.value.mode !=
 const readyAlternative = computed(() => authOptions(form.value.agent)
   .filter(o => o.value !== form.value.authMode && o.value !== 'CustomEndpoint')
   .find(o => credentialReadiness(form.value.agent, o.value, form.value.mode, credentialStatus.value, form.value.openClawApiKeySource).ready) || null)
+// Until the person picks a billing, the agent and what is stored for it decide: with only an API key stored,
+// "Subscription" led into a sign-in they do not need.
+const billingChosen = ref(false)
+const storedBilling = () => defaultBilling(form.value.agent, credentialStatus.value, providerAccounts.value)
+watch([() => form.value.agent, credentialStatus, statusKnown, providerAccounts], () => {
+  if (statusKnown.value && !billingChosen.value && !busy.value) Object.assign(form.value, storedBilling())
+})
+function chooseBilling(authMode) {
+  // The card also calls this by itself, when the newly chosen agent has no own endpoint.
+  billingChosen.value = !(form.value.authMode === 'CustomEndpoint' && !supportsCustomEndpoint(form.value.agent))
+  Object.assign(form.value, billingChosen.value || !statusKnown.value ? { authMode } : storedBilling())
+}
 function sourceName(option) { return option.value === 'Subscription' ? 'plan sign-in' : option.label }
 
 // The guide's tasks come with [placeholders]. The cursor starts on the first one, and starting
 // with any left is refused for a schedule (it would run every time on "[product]") and asked
 // once for an interactive session, where the agent can still ask what was meant.
 const taskBox = ref(null)
-const placeholders = computed(() => props.initialPrompt ? placeholdersIn(form.value.prompt) : [])
+const fromExample = ref(false)
+const placeholders = computed(() => props.initialPrompt || fromExample.value ? placeholdersIn(form.value.prompt) : [])
 const placeholderConfirmed = ref(false)
 watch(() => form.value.prompt, () => { placeholderConfirmed.value = false })
 onMounted(async () => {
   if (!placeholdersIn(props.initialPrompt).length) return
   await nextTick()
+  selectPlaceholder()
+})
+function selectPlaceholder() {
   const box = taskBox.value
   if (!box) return
+  if (!placeholdersIn(form.value.prompt).length) { box.focus(); return }
   const first = form.value.prompt.indexOf(placeholdersIn(form.value.prompt)[0])
   box.focus()
   box.setSelectionRange(first, first + placeholdersIn(form.value.prompt)[0].length)
-})
+}
 
 async function submit() {
   error.value = ''
+  if (needsSchedule.value && !form.value.schedule.trim()) {
+    error.value = 'Choose when this routine runs before you save it.'
+    void jump('[data-routine-time], [data-schedule]')
+    return
+  }
   if (unattendedBlocked.value) {
     error.value = `${readiness.value.text}${readyAlternative.value ? ` Your saved ${sourceName(readyAlternative.value)} would work: choose it under the agent’s billing.` : ''}`
     return
@@ -178,14 +323,21 @@ async function submit() {
   if (placeholders.value.length && (form.value.mode !== 'Interactive' || !placeholderConfirmed.value)) {
     if (form.value.mode === 'Interactive') placeholderConfirmed.value = true
     error.value = form.value.mode === 'Interactive'
-      ? `Still to fill in: ${placeholders.value.join(', ')}. Replace them, or press Start session again to let the agent ask you.`
+      ? `Still to fill in: ${placeholders.value.join(', ')}. Replace them, or press Start task again to let the agent ask you.`
       : `Still to fill in: ${placeholders.value.join(', ')}. A scheduled run would use them as they are — replace them first.`
     taskBox.value?.focus()
     return
   }
+  // Ticking a rule again after the text was written can still pass the limit.
+  const tooLong = systemPromptError(form.value.systemPrompt, rulesText.value)
+  if (tooLong) {
+    error.value = tooLong
+    void jump('[data-system-prompt]')
+    return
+  }
   if (form.value.mcpConfigJson.trim()) {
     try { JSON.parse(form.value.mcpConfigJson) }
-    catch { error.value = 'MCP config is not valid JSON.'; developer.value?.reveal(error.value); return }
+    catch { error.value = 'MCP config is not valid JSON.'; void jump('[data-mcp-config]'); return }
   }
   if (creatingProject.value && (!newProjectName.value.trim() || newProjectName.value.trim().length > 80)) {
     error.value = 'Invalid project name or color.'
@@ -193,15 +345,11 @@ async function submit() {
   }
   busy.value = true
   try {
-    if (creatingProject.value) {
-      const project = await api.createProject({ name: newProjectName.value.trim(), color: null })
-      createdProjects.value.push(project)
-      await nextTick()
-      form.value.projectId = project.id
-      projectNotice.value = 'Project “' + project.name + '” was created. It stays saved if the session cannot start; retry using this selected project.'
-    }
-    const session = await api.createSession({
-      title: form.value.title || 'Session',
+    // Taken whole before the first wait: creating the project takes a while, and a list or a login that
+    // arrives meanwhile must not change the agent or the billing that stood next to the button.
+    const uiMode = form.value.uiMode
+    const request = JSON.parse(JSON.stringify({
+      title: form.value.title.trim() || titleFrom(form.value.prompt) || 'Session',
       description: form.value.description.trim() || null,
       mode: form.value.mode,
       // The runtime transport, not the surface: always the PTY. Chat mode ran Claude headless,
@@ -216,10 +364,10 @@ async function submit() {
       secretGrants: selectedGrants.value,
       secretIds: secretIdsPayload(selectedSecrets.value, secrets.value, !!selectedProject.value),
       prompt: form.value.prompt || null,
-      systemPrompt: form.value.systemPrompt.trim() || null,
+      systemPrompt: withRules(form.value.systemPrompt, rulesText.value) || null,
       timeZone: needsSchedule.value ? form.value.timeZone : null,
       schedule: needsSchedule.value ? form.value.schedule : null,
-      projectId: form.value.projectId || null,
+      projectId: creatingProject.value ? null : form.value.projectId || null,
       mcpConfigJson: form.value.mcpConfigJson || null,
       mcpServerIds: selectedMcpIds.value,
       ephemeralApiSources: buildEphemeralApiSources({
@@ -234,103 +382,138 @@ async function submit() {
       autoApprove: form.value.autoApprove,
       ...resourcePayload(resources.value),
       ...autoDeletePayload(autoDelete.value)
-    })
-    emit('created', session, form.value.uiMode)
+    }))
+    if (creatingProject.value) {
+      const project = await api.createProject({ name: newProjectName.value.trim(), color: null })
+      createdProjects.value.push(project)
+      await nextTick()
+      form.value.projectId = request.projectId = project.id
+      projectNotice.value = 'Project “' + project.name + '” was created. It stays saved if the session cannot start; retry using this selected project.'
+    }
+    if (!allowed(request.agent)) {
+      const label = agentOptions.find(option => option.value === request.agent)?.label || request.agent
+      const next = agentChoices.value[0]
+      throw new Error(`${label} is not available on this hub, so nothing was started.` + (next ? ` ${next.label} is selected now. Check the agent and the billing, then start again.` : ''))
+    }
+    const session = await api.createSession(request)
+    emit('created', session, uiMode)
   } catch (e) {
     error.value = String(e.message || e)
-    developer.value?.reveal(error.value)
+    showError()
   } finally {
     busy.value = false
+    followAllowed()
   }
 }
 </script>
 
 <template>
   <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || $emit('close')">
-    <div :class="embedded ? 'embed-inner' : 'modal'">
-      <h3 class="form-title">New session</h3>
-      <h4 class="general">General</h4>
-
-      <div class="card sect">
-        <div class="field">
-          <label>Title</label>
-          <input v-model="form.title" placeholder="e.g. Resolve ticket OPS-1423" />
-        </div>
-        <div class="field">
-          <label>Description <span class="dim">— what is this agent for? Shown to the other agents of the project.</span></label>
-          <input v-model="form.description" data-description maxlength="500" placeholder="e.g. Reviews merge requests and hands findings to the coder" />
-        </div>
-        <div class="field">
-          <label>Mode</label>
-          <div class="chips-box">
-            <button v-for="m in MODES" :key="m.key" type="button" class="chip" :class="{ on: form.mode === m.key }"
-              :aria-pressed="form.mode === m.key" data-mode-option @click="form.mode = m.key">{{ m.key }}</button>
+    <div :class="embedded ? 'embed-inner' : 'modal'" class="new-task" ref="page"
+      @input="emit('touched')" @change="emit('touched')" @click="$event.target.closest('button:not([data-new-cancel])') && emit('touched')">
+      <h1 class="form-title">What should get done?</h1>
+      <!-- Nothing here can be changed while it starts; Cancel below stays. -->
+      <div class="fields" :inert="busy" data-new-fields>
+          <div class="task-card">
+            <label for="new-task-text">Describe it the way you would to a colleague</label>
+            <small v-if="placeholders.length" class="hint" data-new-placeholders>Replace the parts in [brackets]: {{ placeholders.join(', ') }}</small>
+            <p v-if="replaced" class="undo" role="status" data-example-undo>The example replaced your text. <button type="button" @click="undoExample">Undo</button></p>
+            <textarea id="new-task-text" ref="taskBox" v-model="form.prompt" class="task" data-new-task @input="replaced = ''"
+              :placeholder="needsPrompt ? 'What should the agent do?' : 'What should the agent do? Leave it empty to start and write in the chat.'"></textarea>
+            <small v-if="wantsRepository" class="hint below" role="status" data-example-repository>This example works in a repository. <button type="button" @click="jump('[data-new-repositories] input')">Choose one under Developer settings</button></small>
+            <SystemPromptField v-model="form.systemPrompt" :added="rulesText" class="standing" />
+            <small v-if="!browserReady" class="hint below" data-no-browser>The browser is switched off on this hub. The agent cannot click, type or sign in on web pages.</small>
           </div>
-          <small class="hint">{{ modeHint }}</small>
-        </div>
-        <AgentDecisionCard v-model:agent="form.agent" v-model:auth-mode="form.authMode"
-          v-model:open-claw-api-key-source="form.openClawApiKeySource" v-model:credential-id="form.credentialId"
-          v-model:model-endpoint-url="form.modelEndpointUrl" v-model:model-name="form.modelName"
-          :accounts="providerAccounts"
-          :mode="form.mode" :credential-status="credentialStatus" :options="agentChoices" />
+          <section class="examples" aria-labelledby="new-examples" data-examples>
+            <h2 id="new-examples">Or start from an example</h2>
+            <div class="example-list">
+              <button v-for="example in usableExamples.slice(0, EXAMPLES_SHOWN)" :key="example.label" type="button" class="example" data-example @click="useExample(example.text)"><span>{{ example.label }}</span><span class="use" aria-hidden="true">Use</span></button>
+            </div>
+            <details data-more-examples>
+              <summary>More examples</summary>
+              <div class="example-list">
+                <button v-for="example in usableExamples.slice(EXAMPLES_SHOWN)" :key="example.label" type="button" class="example" data-example @click="useExample(example.text)"><span>{{ example.label }}</span><span class="use" aria-hidden="true">Use</span></button>
+              </div>
+            </details>
+          </section>
+          <div class="names">
+            <div class="field">
+              <label :for="ids + '-title'">Session name</label>
+              <input :id="ids + '-title'" v-model="form.title" data-new-title :placeholder="titleFrom(form.prompt) || 'First words of the task'" />
+            </div>
         <div class="field">
-          <label>Interface</label>
-          <div class="chips-box">
-            <button v-for="u in UI_OPTIONS" :key="u.key" type="button" class="chip" :class="{ on: form.uiMode === u.key }"
-              :aria-pressed="form.uiMode === u.key" data-ui-mode-option @click="form.uiMode = u.key">{{ u.label }}</button>
-          </div>
-          <small class="hint">{{ uiHint }}</small>
-        </div>
-        <ScheduleFields v-if="needsSchedule" v-model:schedule="form.schedule" v-model:time-zone="form.timeZone">
-          <small v-if="initialScheduleHint && form.schedule === initialSchedule && form.timeZone === browserZone()" class="hint" data-new-schedule-local>{{ initialScheduleHint }}</small>
-        </ScheduleFields>
-        <p v-if="unattendedBlocked" class="warn unattended" data-new-unattended-login>{{ readiness.text }}<template v-if="readyAlternative"> Your saved {{ sourceName(readyAlternative) }} would work: choose it under the agent’s billing.</template></p>
-        <div class="field" v-if="needsPrompt || isInteractiveWorkspace">
-          <label>Task <span class="dim">— {{ isInteractiveWorkspace ? 'optional first message' : 'what should the agent do?' }}</span></label>
-          <small v-if="placeholders.length" class="hint" data-new-placeholders>Replace the parts in [brackets]: {{ placeholders.join(', ') }}</small>
-          <textarea ref="taskBox" v-model="form.prompt" class="task" data-new-task placeholder="Describe the task in plain language — the agent figures out the rest."></textarea>
-        </div>
-        <SystemPromptField v-model="form.systemPrompt" />
-        <div class="field last">
-          <label>Project</label>
-          <select v-model="form.projectId" aria-label="Project" :disabled="busy || secretOpen"><option value="">No project</option><option v-for="project in allProjects" :key="project.id" :value="project.id">{{ project.name }}</option><option value="__new__">New project…</option></select>
+          <div class="with-tip"><label :for="ids + '-project'">Project</label><GlossaryTerm term="project" icon /></div>
+          <select :id="ids + '-project'" v-model="form.projectId" aria-label="Project" :disabled="busy || secretOpen"><option value="">No project</option><option v-for="project in allProjects" :key="project.id" :value="project.id">{{ project.name }}</option><option value="__new__">New project…</option></select>
         </div>
         <div v-if="creatingProject" class="field">
           <label for="new-project-name">Project name</label>
           <input id="new-project-name" v-model="newProjectName" maxlength="80" :disabled="busy" />
-          <small class="hint">No project secrets are selected initially. You can configure them in Projects.</small>
+          <small class="hint">It starts without secrets. To choose some, open ⋯ on the project in the sidebar, then Project settings.</small>
         </div>
+          </div>
+      <div class="columns">
+        <div class="left">
+          <h2 class="part">Agent, billing and model</h2>
+        <AgentDecisionCard v-model:agent="form.agent" :auth-mode="form.authMode" @update:auth-mode="chooseBilling"
+          :open-claw-api-key-source="form.openClawApiKeySource" @update:open-claw-api-key-source="billingChosen = true; form.openClawApiKeySource = $event" v-model:credential-id="form.credentialId"
+          @account-chosen="billingChosen = true"
+          v-model:model-endpoint-url="form.modelEndpointUrl" v-model:model-name="form.modelName"
+          :accounts="providerAccounts"
+          :mode="form.mode" :credential-status="credentialStatus" :options="agentChoices" />
+        </div>
+        <div class="right">
+          <fieldset>
+            <legend>When</legend>
+            <div class="when">
+              <button type="button" :aria-pressed="needsSchedule ? 'false' : 'true'" data-when="now" @click="setWhen(false)">Now</button>
+              <button type="button" :aria-pressed="needsSchedule ? 'true' : 'false'" data-when="routine" @click="setWhen(true)">As a routine</button>
+            </div>
+            <small v-if="needsSchedule" class="hint" role="status" data-routine-browser>A routine has no browser. It can read pages that need no sign-in, but it cannot click, type or sign in.</small>
+            <RoutineFields v-if="needsSchedule" v-model:schedule="form.schedule" v-model:time-zone="form.timeZone" class="routine-fields">
+              <small v-if="initialScheduleHint && form.schedule === initialSchedule && form.timeZone === browserZone()" class="hint" data-new-schedule-local>{{ initialScheduleHint }}</small>
+            </RoutineFields>
+          </fieldset>
+        <p v-if="unattendedBlocked" class="warn unattended" data-new-unattended-login>{{ needsSchedule ? 'This routine' : 'A task on its own' }} cannot start with the billing chosen here.<template v-if="readyAlternative"> Your saved {{ sourceName(readyAlternative) }} would work: choose it under the agent’s billing.</template>
+          <button type="button" class="to-billing" data-open-billing @click="toBilling">Choose agent and billing</button></p>
+          <fieldset data-new-rules tabindex="-1">
+            <legend>{{ needsSchedule ? 'Tell the agent not to' : 'Tell the agent to ask before it' }}</legend>
+            <!-- Said, never decided: unticking a rule by itself would undo a choice nobody saw change. -->
+            <p v-for="conflict in conflicts" :key="conflict.key" class="conflict" role="status" :data-rule-conflict="conflict.key">Your task asks the agent to “{{ conflict.word }}”, and the rule below tells it not to {{ conflict.act }}. Untick the rule if this routine should.</p>
+            <label v-for="rule in RULES" :key="rule.key" class="rule"><span>{{ needsSchedule ? rule.act : rule.label }}</span>
+              <input v-model="tickedRules" type="checkbox" :value="rule.key" :data-rule="rule.key" /></label>
+            <!-- What we ask for, not what will happen: nothing holds the agent to it. -->
+            <small v-if="tickedRules.length" class="hint" data-rules-hint>{{ needsSchedule ? 'Nobody can answer during a routine. We ask the agent to skip these steps and report them. ' : '' }}An instruction to the agent, not a lock.</small>
+            <small v-if="needsSchedule" class="hint" data-rules-fixed>The rules are fixed once the routine is saved. To change them later, create it again.</small>
+            <details class="preview" open data-rules-preview><summary>Adds to the instructions</summary>
+              <p>{{ rulesText || 'Nothing. No rule is ticked.' }}</p></details>
+          </fieldset>
+        </div>
+      </div>
+      <McpSection :project="selectedProject" :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
+        v-model:name="ephemeralName" v-model:save-to-library="ephemeralSaveToLibrary" v-model:json="form.mcpConfigJson" />
+      <DeveloperSettings ref="developer" class="development" :connected="connected" :note="developerNote({ repos, secrets: chosen, unattended: needsPrompt })">
+        <div class="card sect" data-new-secrets>
         <InlineSecret v-if="secretsLoaded" v-model:open="secretOpen"
           :project="selectedProject" :chosen="chosen" :disabled="busy" @created="secretCreated" />
         <SecretGrantsPicker v-model="selectedGrants" v-model:selected="selectedSecrets" :selectable="secrets.map(s => s.id)"
           :in-project="!!selectedProject" :options="storedSecrets" />
         <SecretConflictNote :secrets="chosen" />
-      </div>
-
-      <div class="card sect">
-        <label class="check">
-          <input type="checkbox" v-model="form.autoApprove" :disabled="loadingDefaults" data-new-auto-approve />
-          <span><b>Auto approve</b> — run tools without asking. Recommended only for non-root containers.</span>
-        </label>
-        <p v-if="form.autoApprove && form.runAsRoot" class="warn">
-          Auto approve with <b>Run as root</b> lets the agent run any command as root in this
-          container, unattended. Only do this for a container you would hand over anyway.
-        </p>
-      </div>
-
-      <AutoDeleteCard v-model="autoDelete" :scheduled="needsSchedule" />
-
-      <DeveloperSettings ref="developer" :connected="connected">
-        <div class="card sect">
+        </div>
+        <div class="card sect" data-new-repositories>
+          <h3>Repositories</h3>
+          <RepoPicker v-model="repos" @connected="connected = $event" />
+        </div>
+        <div class="card sect" data-new-git>
+          <h3>Git access</h3>
+          <p class="hint git-access" data-git-access>{{ gitAccess }}</p>
+          <GitPatPicker v-model="selectedGitPats" :options="gitPats" />
+          <!-- A second tab, so the half-written task stays in view. rel="opener" because API-key
+               mode keeps its key in sessionStorage, which a tab without an opener does not get; the page is our own. -->
+          <a class="to-connections" :href="settingsPath('connections')" target="_blank" rel="opener" data-open-connections>Connect Git accounts and servers<span aria-hidden="true"> ↗</span><span class="sr"> (Settings, opens in a new tab)</span></a>
           <CommitTrailer v-model="form.commitTrailer" />
         </div>
-        <div class="card sect">
-          <label>Repositories <span class="dim">— optional, pick one or more</span></label>
-          <RepoPicker v-model="repos" @connected="connected = $event" />
-          <GitPatPicker v-model="selectedGitPats" :options="gitPats" />
-        </div>
-        <div class="card sect">
-          <div v-if="needsPrompt" class="policy-block">
+        <div v-if="needsPrompt" class="card sect">
+          <div>
             <p class="policy-note">Automation is default-deny. Add one entry per line; empty fields allow nothing in that category.</p>
             <p v-if="form.agent === 'Claude'" class="policy-note" data-claude-command-semantics>
               Claude shell entries become exact native Bash rules; metacharacters, globs, and compound commands are rejected. Deliberate native Bash(...) patterns belong under built-in tools.
@@ -348,93 +531,171 @@ async function submit() {
               <textarea v-model="form.allowedCommandsRaw" data-policy="allowedCommands" :placeholder="commandsPlaceholder(form.agent)" />
             </div>
           </div>
-          <div v-if="savedMcpServers.length" class="field" data-mcp-picker>
-            <label>Saved MCP servers <span class="dim">— from your library</span></label>
-            <label v-for="s in savedMcpServers" :key="s.id" class="check mcp-pick">
-              <input type="checkbox" :value="s.id" v-model="selectedMcpIds" data-mcp-option />
-              <span>{{ s.name }} <span class="mcp-badge" :data-mcp-badge="s.id">{{ mcpBadgeLabel(s) }}</span></span>
-            </label>
-          </div>
-          <div class="field" data-ephemeral-api>
-            <label>API URL <span class="dim">— OpenAPI/GraphQL for this session</span></label>
-            <input v-model="ephemeralUrl" data-ephemeral-url class="mono" placeholder="https://…/openapi.json" />
-            <div class="ephemeral-row">
-              <input v-model="ephemeralName" data-ephemeral-name placeholder="name" />
-              <label class="check ephemeral-save">
-                <input type="checkbox" v-model="ephemeralSaveToLibrary" data-ephemeral-save />
-                <span>Save to my library</span>
-              </label>
-            </div>
-          </div>
-          <div class="field">
-            <label>Extra tools <span class="dim">— MCP servers the agent can use (.mcp.json)</span></label>
-            <textarea data-mcp-config v-model="form.mcpConfigJson" placeholder='{ "mcpServers": { "docs": { "url": "https://mcp.example.com/sse" } } }'></textarea>
-          </div>
-          <div class="field"><label>Container image</label><input data-image v-model="form.image" class="mono" placeholder="default agent image" /></div>
-          <SessionResourceFields v-model="resources" />
-          <label class="check">
-            <input data-root type="checkbox" v-model="form.runAsRoot" />
-            <span><b>Run as root</b> — only if the task needs system packages (apt, npm&nbsp;-g, …)</span>
-          </label>
         </div>
       </DeveloperSettings>
-
-      <p v-if="projectNotice" role="status" data-project-notice>{{ projectNotice }}</p>
-      <p v-if="error" class="err" role="alert">{{ error }}</p>
-
-      <div class="row">
-        <button class="primary" data-submit :disabled="loadingDefaults || busy || secretOpen || secretClash" @click="submit">{{ busy ? 'Starting…' : 'Start session' }}</button>
-        <button @click="$emit('close')">Cancel</button>
-        <span class="dim note-inline">The selected agent and terminal tools are set up automatically.</span>
+          <details class="more" data-new-more :open="moreOpen" @toggle="moreOpen = $event.target.open">
+            <summary>More options</summary>
+            <div class="more-body">
+              <div class="field">
+                <label :for="ids + '-description'">Description <span class="dim">— what is this agent for? Shown to the other agents of the project.</span></label>
+                <input :id="ids + '-description'" v-model="form.description" data-description maxlength="500" placeholder="e.g. Reviews merge requests and hands findings to the coder" />
+              </div>
+              <label v-if="!needsSchedule" class="check own"><input v-model="onItsOwn" type="checkbox" data-autonomous />
+                <span><b>Work on its own</b>, without waiting for me. The session ends when the task is done.</span></label>
+        <div class="field">
+          <label>Interface</label>
+          <div class="chips-box">
+            <button v-for="u in UI_OPTIONS" :key="u.key" type="button" class="chip" :class="{ on: form.uiMode === u.key }"
+              :aria-pressed="form.uiMode === u.key" data-ui-mode-option @click="form.uiMode = u.key">{{ u.label }}</button>
+          </div>
+          <small class="hint">{{ uiHint }}</small>
+        </div>
+      <div class="card sect">
+        <label class="check">
+          <input type="checkbox" v-model="form.autoApprove" :disabled="loadingDefaults" data-new-auto-approve />
+          <span><b>Auto approve</b> — run tools without asking. Recommended only for non-root containers.</span>
+        </label>
       </div>
+
+      <AutoDeleteCard v-model="autoDelete" :scheduled="needsSchedule" />
+      <div class="card sect" data-new-container>
+        <h3>Container</h3>
+        <div class="field"><label>Container image</label><input data-image v-model="form.image" class="mono" placeholder="default agent image" /></div>
+        <SessionResourceFields v-model="resources" />
+        <label class="check">
+          <input data-root type="checkbox" v-model="form.runAsRoot" />
+          <span><b>Run as root</b> — only if the task needs system packages (apt, npm&nbsp;-g, …)</span>
+        </label>
+      </div>
+
+            </div>
+          </details>
+      </div>
+      <p v-if="projectNotice" role="status" data-project-notice>{{ projectNotice }}</p>
+
+          <div class="finish">
+          <!-- In the sticky bar: above it, a refusal was far below what is on the screen, and Start task
+               seemed to do nothing (#906). -->
+          <p v-if="error" class="err" role="alert" data-new-error>{{ error }}</p>
+          <!-- Here, because the two settings are far apart and Auto approve can be on by default inside
+               the closed "More options". In the sticky bar it is in view wherever Root is ticked. -->
+          <p v-if="form.autoApprove && form.runAsRoot" class="warn root" role="status" data-root-warning>
+            Auto approve with <b>Run as root</b> lets the agent run any command as root in this container, unattended.
+            <button type="button" @click="jump('[data-new-auto-approve]')">Change Auto approve</button></p>
+          <p v-if="secretWait" class="warn root" role="status" data-secret-wait>{{ secretWait }} <button type="button" @click="jump('[data-new-secrets] :is(input, select, button)')">Show secrets</button></p>
+          <div class="summary" role="group" aria-label="What will happen" data-new-summary>
+            <button type="button" data-summary="when" @click="jump(needsSchedule ? '[data-routine-repeat]' : '[data-when=now]')">{{ whenSummary }}</button>
+            <button type="button" data-summary="rules" @click="jump('[data-rule]')">{{ rulesSummary }}</button>
+            <button type="button" data-summary="agent" @click="toBilling">{{ agentSummary }}</button>
+          </div>
+          <div class="row">
+            <button class="primary" data-submit :disabled="loadingDefaults || busy || secretOpen || secretClash" @click="submit">{{ busy ? (needsSchedule ? 'Saving…' : 'Starting…') : needsSchedule ? 'Save routine' : 'Start task' }}</button>
+            <button data-new-cancel @click="$emit('close')">Cancel</button>
+          </div>
+          </div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .overlay { position: fixed; inset: 0; background: var(--overlay); display: flex; align-items: flex-start; justify-content: center; padding: 24px; overflow-y: auto; z-index: 50; }
-.modal { width: 680px; max-width: 100%; background: var(--panel); border: 1px solid var(--border-2); border-radius: var(--radius-lg); padding: 22px; }
-.embed-inner { max-width: 720px; }
-.general { margin: 0 0 16px; }
-.form-title { font-size: 20px; margin: 0 0 16px; }
+.modal { max-width: 100%; background: var(--panel); border: 1px solid var(--border-2); border-radius: var(--radius-lg); padding: 22px; }
+.modal { width: 1100px; }
+.embed-inner { max-width: 1100px; margin: 0 auto; }
+/* Tight enough that Agent and When begin on the first screen of a desktop, also with a banner and a note above. */
+.form-title { margin: 4px 0 18px; font-size: clamp(30px, 4vw, 40px); font-weight: 600; line-height: 1.1; }
+.columns { display: flex; flex-wrap: wrap; margin-top: 18px; gap: 28px 40px; align-items: flex-start; }
+.left { flex: 3 1 440px; min-width: 0; } .right { flex: 2 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 22px; }
+.task-card { padding: 18px 22px; border-radius: 20px; background: var(--panel-2); }
+.task-card label, legend { margin: 0 0 12px; padding: 0; color: var(--strong); font: 600 16px/1.4 var(--ui); }
+fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.fields { display: contents; }
+.new-task h2 { margin: 0; color: var(--strong); font: 600 16px/44px var(--ui); letter-spacing: 0; }
+.new-task .part { margin-bottom: 8px; line-height: 1.4; }
+.examples { margin-top: 14px; }
+.example-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 0 40px; }
+.examples summary { min-height: 44px; border-top: 1px solid var(--border); color: var(--accent); font: 600 15px/44px var(--ui); cursor: pointer; }
+.names { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 0 20px; margin-top: 10px; }
+.names label { color: var(--strong); font: 600 16px/1.4 var(--ui); }
+.names :is(input, select) { min-height: 44px; font-size: 16px; }
+.development { margin-top: 24px; }
+/* Relative for the hidden words in it: without it they hang from the page and make it scroll as a whole. */
+.to-connections { position: relative; display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 8px; color: var(--accent); font-weight: 600; white-space: pre-wrap; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.use { flex: none; color: var(--accent); font-size: 15px; font-weight: 600; }
+.undo { margin: 0 0 10px; color: var(--muted); font-size: 15px; } .undo button { min-height: 32px; margin-left: 6px; }
+.task-card .hint { margin: 0 0 10px; } .task-card .below { margin: 10px 0 0; } .below button { min-height: 32px; }
+.git-access { margin: 0 0 4px; }
+.example { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px; padding: 8px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--text); font-size: 16px; font-weight: 400; text-align: left; white-space: normal; }
+.example:hover { color: var(--accent); background: none; }
+.when { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 14px; background: var(--panel-2); }
+.when button { min-height: 44px; border: 0; border-radius: 11px; background: none; color: var(--text); font-size: 16px; font-weight: 600; }
+.when button[aria-pressed='true'] { background: var(--bg); box-shadow: 0 1px 3px var(--shadow-sm); }
+.routine-fields { margin-top: 14px; }
+.rule { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; margin: 0; border-bottom: 1px solid var(--border); color: var(--text); font-size: 16px; font-weight: 400; cursor: pointer; }
+.rule input { flex: none; width: 22px; height: 22px; accent-color: var(--accent); }
+.conflict { margin: 0 0 10px; padding: 12px 14px; border-radius: 12px; background: var(--ask); color: var(--text); font-size: 15px; }
+.preview { margin-top: 10px; } .preview summary { min-height: 28px; color: var(--muted); font-size: 14px; line-height: 28px; cursor: pointer; }
+.preview p { margin: 4px 0 0; padding: 10px 14px; border-radius: 12px; background: var(--panel-2); font-size: 14px; }
+.more > summary { min-height: 32px; color: var(--accent); font-size: 16px; font-weight: 600; cursor: pointer; list-style: none; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary::after { content: ' +'; } .more[open] > summary::after { content: ' −'; }
+.more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.more { margin-top: 26px; padding-top: 14px; border-top: 1px solid var(--border); }
+.more-body { max-width: 760px; padding-top: 14px; } .check.own { margin: 0 0 16px; }
 .sect { padding: 18px 20px; margin-bottom: 16px; }
 .field.last { margin-bottom: 0; }
 .chips-box { display: inline-flex; gap: 2px; background: var(--input); border: 1px solid var(--border-2); border-radius: var(--radius); padding: 3px; }
 .chip { font-size: 12px; font-weight: 700; padding: 6px 14px; border-radius: 8px; border: none; background: none; color: var(--muted-3); }
 .chip:hover { color: var(--text); background: none; }
 .chip.on { background: var(--border-2); color: var(--strong); }
-.unattended { margin: 0 0 14px; }
+.warn.unattended { margin: 0; padding: 14px 16px; border-radius: 14px; background: var(--warn-surface); font-size: 14px; }
+.warn.root { flex: 1 1 100%; padding: 8px 14px; border-radius: 12px; background: var(--warn-surface); font-size: 14px; }
+.warn.root button { min-height: 28px; margin-left: 6px; padding: 0 10px; font-size: 14px; }
+.to-billing { display: block; min-height: 32px; margin-top: 8px; font-size: 14px; }
+.new-task :deep(label:has(> :is(input[type="checkbox"], input[type="radio"]))) { min-height: 24px; align-items: center; }
 /* Touch targets are 44 px (#654); the drawn chip grows rather than an invisible area, because the
    chips sit edge to edge in their box. */
 @media (pointer: coarse), (max-width: 760px) {
-  .chip { min-height: 44px; }
+  .chip, .more > summary { min-height: 44px; }
+  .more > summary, .preview summary { min-height: 44px; line-height: 44px; }
+  .to-billing, .summary button, :is(.undo, .below) button { min-height: 44px; }
+  /* A checkbox is pressed through its line. */
+  .new-task :deep(label:has(> :is(input[type="checkbox"], input[type="radio"]))) { min-height: 44px; }
   /* The same for every control of the form, the agent card's choices included. */
   .embed-inner :deep(:is(button, select, input:not([type="checkbox"]):not([type="radio"]))) { min-height: 44px; }
 }
-.hint { display: block; margin-top: 6px; color: var(--muted-3); font-size: 12px; }
+.hint { display: block; margin-top: 8px; color: var(--muted); font-size: 14px; }
 .dim { color: var(--faint); font-weight: 400; }
-.mono { font-family: var(--mono); font-size: 13px; }
 .short { width: 200px; }
-.task { font-family: var(--ui); font-size: 14px; min-height: 90px; }
-.policy-block { margin-bottom: 18px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+.task { min-height: 120px; padding: 14px 16px; border-color: transparent; border-radius: 14px; background: var(--bg); font: 17px/1.55 var(--ui); }
 .policy-note { margin: 0 0 12px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
-.grid3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 14px; }
 .check { display: flex; align-items: flex-start; gap: 10px; margin: 4px 0 0; font-size: 13px; color: var(--text); cursor: pointer; }
 .check input { width: auto; margin-top: 2px; }
-.mcp-pick { margin: 0 0 6px; }
-.mcp-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border: 1px solid var(--border-2); border-radius: 4px; color: var(--muted-3); font-size: 11px; font-weight: 700; }
-.ephemeral-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
-.ephemeral-row input[data-ephemeral-name] { width: 180px; max-width: 100%; }
-.ephemeral-save { margin: 0; align-items: center; }
-.ephemeral-save input { margin-top: 0; }
-.row { position: sticky; bottom: 0; background: var(--bg); padding-top: 8px; display: flex; align-items: center; gap: 10px; padding-bottom: 8px; }
-.note-inline { font-size: 12px; }
-.err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
-.warn { margin: 6px 0 0 28px; font-size: 12px; line-height: 1.5; color: var(--warn); }
+.finish { position: sticky; z-index: 2; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; margin-top: 18px; padding-block: 8px; border-top: 1px solid var(--border); background: var(--bg); }
+.summary { display: flex; flex-wrap: wrap; gap: 0 6px; }
+.summary button { min-height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--accent); font-size: 14px; font-weight: 600; text-align: left; }
+.summary button:hover { background: var(--soft); }
+.row { flex: 1 1 340px; display: flex; align-items: center; gap: 10px; }
+.row button { min-height: 52px; border-radius: 14px; font-size: 17px; } .row { justify-content: flex-end; } .row .primary { flex: 0 1 420px; }
+.err { color: var(--danger); font-size: 13px; }
+.warn { margin: 0; font-size: 12px; line-height: 1.5; color: var(--warn); }
+/* One row on a phone: two took a sixth of the screen from the text box. */
 @media (max-width: 760px) {
-  .grid3 { grid-template-columns: 1fr; }
-  .row button { min-height: 44px; }
-  .row { align-items: stretch; flex-wrap: wrap; }
-  .note-inline { flex-basis: 100%; }
+  .summary { flex: 1 1 100%; flex-wrap: nowrap; justify-content: space-between; gap: 0; }
+  .summary button { min-width: 44px; padding-inline: 4px; font-size: 13px; line-height: 1.25; }
 }
+@media (max-width: 760px) {
+  /* The text first and large: it is all most tasks need. */
+  .form-title { margin: 0 0 16px; font-size: 28px; }
+  .task-card { padding: 16px; } .task { min-height: 240px; }
+}
+.mono { font-family: var(--mono); font-size: 13px; }
+.sect h3 { margin: 0 0 12px; color: var(--strong); font: 600 16px/1.4 var(--ui); letter-spacing: 0; }
+.with-tip { display: flex; align-items: center; gap: 6px; }
+.standing { margin: 12px 0 0; }
+/* The page's own rule for fieldsets reaches the root of this one. */
+.sect > .grants { padding: 6px 14px 10px; border: 1px solid var(--border-2); }
+/* A field reached by Tab stays above the bar with Start. */
+.new-task :deep(:is(input, select, textarea, button, summary, a)) { scroll-margin-bottom: 110px; }
 </style>

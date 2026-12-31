@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { computed, nextTick, ref, watch, onBeforeUnmount } from 'vue'
 import { fileIcon, fileSize, saveBlob } from '../lib/files.js'
 import { createAttachmentQueue } from '../lib/attachments.js'
 import { api, getSessionFileContent, getSharedSessionFileContent } from '../api.js'
@@ -18,7 +18,43 @@ const props = defineProps({
   inProject: { type: Boolean, default: false }
 })
 const emit = defineEmits(['select', 'dismiss', 'uploaded', 'deleted'])
+// The list only grows, and an agent that presents files fills it quickly (#826). Every word has to be
+// in the name, in any order, so "report march" finds 2026-march-report.pdf.
+const query = ref('')
+const search = ref(null)
+const words = computed(() => query.value.toLowerCase().split(/\s+/).filter(Boolean))
+const shown = computed(() => props.files.filter(file => words.value.every(word => file.name.toLowerCase().includes(word))))
+// Without the word while searching: "2 of 7 files" and Upload do not fit side by side on a 150 px list.
+const count = computed(() => words.value.length ? `${shown.value.length} of ${props.files.length}` : `${props.files.length} ${props.files.length === 1 ? 'file' : 'files'}`)
+function clearSearch() { query.value = ''; search.value?.focus() }
+watch(() => props.sessionId, () => { query.value = '' })
+
+// In a narrow pane the list and the preview take turns at the full width (#826); side by side the list
+// had 146 px of a phone. Opening Files shows the list although a file is selected already. A file the
+// agent presents is what the person should look at, so that one opens.
+const reading = ref(false)
+const backButton = ref(null)
+const rail = ref(null)
+watch(() => props.presented && props.selectedId, id => { if (id) reading.value = true }, { immediate: true })
+async function read(file) {
+  emit('select', file.id)
+  reading.value = true
+  // The row just left the screen in a narrow pane, and the focus with it. Side by side it stays.
+  await nextTick()
+  if (backButton.value?.getClientRects().length) backButton.value.focus()
+}
+async function backToList() {
+  reading.value = false
+  await nextTick()
+  // The agent can present a file the search does not match: its row is not there to take the focus.
+  ;(rail.value?.querySelector('.file-select.active') || search.value)?.focus()
+}
+
 const selected = computed(() => props.files.find(file => file.id === props.selectedId) || null)
+// Deleted, dismissed or another session: the next file selected for the wide layout must not open here.
+watch(selected, file => { if (!file) reading.value = false })
+// Side by side the open file stays while the list is searched, and then looks like a hit.
+const outsideSearch = computed(() => Boolean(selected.value && words.value.length && !shown.value.includes(selected.value)))
 
 // Uploading is the same reserve/upload/complete flow the chat pane uses; the difference
 // is that nothing is attached to a turn afterwards — the file simply joins the session.
@@ -45,7 +81,10 @@ function makeQueue() {
 }
 
 function addFiles(files) {
-  if (canUpload.value && files?.length) queue.add(files)
+  if (!canUpload.value || !files?.length) return
+  // Once uploaded, a file moves from the upload rows into the list; a search would swallow it there.
+  query.value = ''
+  queue.add(files)
 }
 
 function pick(event) {
@@ -131,7 +170,7 @@ async function confirmDelete(file) {
   }
 }
 
-watch(() => props.sessionId, () => { confirmingId.value = null; deleteError.value = '' })
+watch(() => props.sessionId, () => { confirmingId.value = null; deleteError.value = ''; downloadError.value = '' })
 
 const downloading = ref(new Set())
 const downloadError = ref('')
@@ -161,15 +200,25 @@ async function download(file) {
 
 <template>
   <section class="files-pane" data-files-pane
-    :class="{ dropping: dragging && canUpload }"
+    :class="{ dropping: dragging && canUpload, reading, noticed: downloadError }"
     @dragover.prevent="dragging = canUpload"
     @dragleave="dragging = false"
     @drop.prevent="drop">
-    <aside class="file-rail">
+    <!-- Above both halves: in a narrow pane only one of them shows, and a download starts in either. -->
+    <p v-if="downloadError" class="download-error" role="alert" data-files-download-error>
+      <span>{{ downloadError }}</span>
+      <button type="button" aria-label="Close" data-files-download-error-close @click="downloadError = ''">×</button>
+    </p>
+    <aside ref="rail" class="file-rail">
       <header>
-        <strong>Files</strong><span>{{ files.length }}</span>
+        <strong role="status" data-files-count>{{ count }}</strong>
         <button v-if="canUpload" type="button" class="upload-btn" data-files-upload
           title="Upload files to this session" @click="fileInput?.click()">Upload</button>
+        <div v-if="files.length || query" class="file-search">
+          <input ref="search" v-model="query" type="text" enterkeyhint="search" autocomplete="off" autocapitalize="none" spellcheck="false"
+            aria-label="Search files" placeholder="Search files" data-files-search @keydown.esc="query && ($event.stopPropagation(), clearSearch())" />
+          <button v-if="query" type="button" aria-label="Clear search" data-files-search-clear @click="clearSearch">×</button>
+        </div>
       </header>
       <input v-if="canUpload" ref="fileInput" type="file" multiple class="file-input"
         data-files-input @change="pick" />
@@ -182,11 +231,12 @@ async function download(file) {
         <ChatAttachments :items="uploadItems" :retry="queue.retry" :remove="queue.dismiss" />
         <button type="button" class="clear-done" data-files-clear @click="clearFinished">Clear finished</button>
       </div>
+      <p v-if="files.length && !shown.length" class="empty" data-files-none>No file name contains “{{ query.trim() }}”.</p>
       <!-- Two sibling buttons, not one inside the other: a nested button is invalid markup and
            a click on the download would select the row as well. -->
-      <div v-for="file in files" :key="file.id" class="file-row" :class="{ active: file.id === selectedId }">
+      <div v-for="file in shown" :key="file.id" class="file-row" :class="{ active: file.id === selectedId }">
         <button type="button" class="file-select" :class="{ active: file.id === selectedId }" :data-file="file.id"
-          :aria-current="file.id === selectedId || undefined" @click="$emit('select', file.id)">
+          :aria-current="file.id === selectedId || undefined" @click="read(file)">
           <span class="file-icon">{{ fileIcon(file) }}</span>
           <span class="file-name"><strong>{{ file.name }}</strong><small>{{ fileSize(file.size) }}</small></span>
         </button>
@@ -215,12 +265,14 @@ async function download(file) {
     </aside>
     <div class="file-main">
       <header class="file-toolbar">
-        <span class="toolbar-title">{{ selected?.name || 'Preview' }}</span>
-        <span v-if="downloadError" class="download-error" role="alert" data-files-download-error>{{ downloadError }}</span>
+        <button ref="backButton" type="button" class="to-list" aria-label="All files" data-files-back @click="backToList"><span aria-hidden="true">‹</span></button>
+        <span class="toolbar-title" :title="selected?.name">{{ selected?.name || 'Preview' }}</span>
+        <small v-if="outsideSearch" class="outside" data-files-outside>Outside search results</small>
         <span class="toolbar-actions">
           <button v-if="selected && selected.state !== 'Expired'" type="button" data-files-download
             :disabled="downloading.has(selected.id)" @click="download(selected)">
-            {{ downloading.has(selected.id) ? 'Downloading…' : 'Download' }}</button>
+            <!-- Both words hold their place, or the row would move under the finger. -->
+            <span :class="{ off: downloading.has(selected.id) }">Download</span><span :class="{ off: !downloading.has(selected.id) }">Downloading…</span></button>
           <button v-if="presented && canWrite" type="button" data-files-dismiss @click="$emit('dismiss')">Dismiss for everyone</button>
         </span>
       </header>
@@ -230,20 +282,31 @@ async function download(file) {
 </template>
 
 <style scoped>
-.files-pane { display: grid; grid-template-columns: minmax(150px, 31%) minmax(0, 1fr); height: 100%; min-height: 0; color: var(--pane-text); background: var(--pane-bg); }
+.files-pane { display: grid; grid-template-columns: minmax(150px, 40%) minmax(0, 1fr); gap: 10px; box-sizing: border-box; padding: 10px; height: 100%; min-height: 0; color: var(--pane-text); background: var(--panel-2); }
 .files-pane.dropping { outline: 2px dashed var(--accent); outline-offset: -6px; }
+.files-pane.noticed { grid-template-rows: auto minmax(0, 1fr); }
 .file-input { display: none; }
-.upload-btn { margin-left: auto; padding: 3px 10px; border: 1px solid var(--pane-line); border-radius: 7px; background: none; color: var(--pane-text); font-size: 11px; }
-.upload-btn:hover { border-color: var(--accent); color: var(--accent); }
+.upload-btn { margin-left: auto; min-height: 40px; padding: 0 10px; border: 0; border-radius: 10px; background: none; color: var(--accent); font-size: 15px; font-weight: 600; }
+.upload-btn:hover { background: var(--soft); }
 .uploads { padding: 8px 10px; border-bottom: 1px solid var(--pane-line); }
-.clear-done { margin-top: 6px; padding: 2px 8px; border: none; background: none; color: var(--pane-muted); font-size: 11px; }
+.uploads :deep(button) { min-width: 28px; min-height: 28px; }
+.clear-done { min-height: 24px; margin-top: 6px; padding: 2px 8px; border: none; background: none; color: var(--pane-muted); font-size: 11px; }
 .clear-done:hover { color: var(--accent); }
-.file-rail { min-width: 0; overflow-y: auto; border-right: 1px solid var(--pane-line); background: var(--pane-rail); }
-.file-rail > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; height: 34px; padding: 0 10px; border-bottom: 1px solid var(--pane-line); background: var(--pane-bar); font: 10px var(--mono); text-transform: uppercase; }
-.file-rail > header span { color: var(--pane-dim); }
-.file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid var(--pane-row-line); color: var(--pane-text-2); }
+.file-rail { min-width: 0; overflow-y: auto; }
+
+.file-rail > header strong { white-space: nowrap; }
+.file-rail > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 0 6px 10px; background: var(--panel-2); font-size: 16px; }
+.file-search { position: relative; flex: 1 1 100%; margin: 4px 0 2px -10px; }
+.file-search input { width: 100%; min-height: 40px; box-sizing: border-box; padding: 8px 40px 8px 12px; background: var(--input); font-size: 14px; }
+.file-search button { position: absolute; inset: 0 0 0 auto; width: 40px; padding: 0; border: 0; background: none; color: var(--pane-muted); font-size: 18px; }
+.file-search button:hover { color: var(--pane-text); }
+/* Below 16 px iOS zooms the page into the field and leaves it there. */
+@media (pointer: coarse), (max-width: 760px) { .file-search input { min-height: 44px; font-size: 16px; } .file-search button { width: 44px; } }
+.empty { overflow-wrap: anywhere; }
+.file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin-bottom: 2px; border-radius: 10px; color: var(--pane-text); }
 .file-row:hover { background: var(--pane-hover); }
-.file-select { min-width: 0; display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 8px; align-items: center; padding: 8px 9px; border: 0; border-radius: 0; color: inherit; background: transparent; text-align: left; }
+.file-select { min-width: 0; display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; align-items: center; min-height: 46px; padding: 6px 10px; border: 0; border-radius: 0; color: inherit; background: transparent; text-align: left; }
+.file-download, .file-delete { min-width: 28px; min-height: 28px; }
 .file-download { margin-right: 6px; padding: 4px 8px; border: 1px solid transparent; border-radius: 6px; color: var(--pane-muted); background: transparent; font-size: 12px; }
 .file-download:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .file-download:disabled { opacity: .45; }
@@ -256,25 +319,46 @@ async function download(file) {
 .delete-confirm strong { color: var(--pane-strong); overflow-wrap: anywhere; }
 .delete-error { color: var(--danger) !important; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
-.confirm-actions button { padding: 3px 10px; border-radius: 6px; font-size: 11px; }
+.confirm-actions button { min-height: 28px; padding: 3px 10px; border-radius: 6px; font-size: 11px; }
 .confirm-actions .ghost { border: 1px solid var(--pane-line); color: var(--pane-text); background: none; }
 .confirm-actions .danger { border: 1px solid var(--danger); color: var(--on-danger); background: var(--danger); }
 .confirm-actions .danger:disabled { opacity: .6; }
-.file-row.active { color: var(--pane-strong); background: var(--pane-selected); box-shadow: inset 2px 0 var(--accent); }
+.file-row.active { color: var(--pane-strong); background: var(--soft); }
 .file-icon { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--pane-line-2); border-radius: 6px; color: var(--accent); font: 700 8px var(--mono); }
 .file-name { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.file-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.file-name small { color: var(--pane-dim); font: 9px var(--mono); }
-.empty { padding: 18px 12px; color: var(--pane-dim); font-size: 11px; line-height: 1.5; }
-.file-main { min-width: 0; min-height: 0; display: grid; grid-template-rows: 34px minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
-.file-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--pane-line); background: var(--pane-bar); color: var(--pane-text-2); font: 10px var(--mono); }
-.toolbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.download-error { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--danger); }
-.toolbar-actions { flex: none; display: flex; align-items: center; gap: 5px; }
-.file-toolbar button { padding: 3px 7px; border: 0; color: var(--pane-muted); background: transparent; font-size: 10px; }
-.file-toolbar button:hover { color: var(--pane-strong); background: var(--pane-active); }
-@media (max-width: 520px) { .files-pane { grid-template-columns: 110px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } }
-/* The same compact rail when the companion column, not the window, is narrow: at a 25 % split the
-   150 px rail otherwise leaves the preview about 100 px. */
-@container (max-width: 520px) { .files-pane { grid-template-columns: 110px minmax(0, 1fr); } .file-icon { display: none; } .file-select { grid-template-columns: 1fr; } }
+.file-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; }
+.file-name small { color: var(--pane-muted); font-size: 12px; }
+.empty { padding: 10px; color: var(--pane-muted); font-size: 14px; line-height: 1.5; }
+.file-main { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); overflow: hidden; border-radius: 12px; background: var(--pane-bg); }
+/* The name keeps room for itself; what does not fit beside it goes to a second row. */
+.file-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 56px; box-sizing: border-box; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--pane-line); color: var(--pane-text); font-size: 15px; font-weight: 600; }
+.toolbar-title { flex: 1 1 100px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.download-error { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 4px 4px 4px 12px; border-radius: 10px; background: var(--danger-surface); color: var(--danger); font-size: 14px; overflow-wrap: anywhere; }
+.download-error button { flex: none; min-width: 32px; min-height: 32px; padding: 0; border: 0; background: none; color: inherit; font-size: 20px; line-height: 1; }
+.outside { flex: none; color: var(--pane-muted); font-size: 12px; font-weight: 400; }
+.toolbar-actions { flex: none; display: flex; align-items: center; gap: 5px; margin-left: auto; }
+.file-toolbar button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; color: var(--pane-text); background: none; font-size: 15px; font-weight: 600; }
+.file-toolbar button:hover { background: var(--soft); }
+.file-toolbar button[data-files-download] { color: var(--on-accent); background: var(--accent); }
+.file-toolbar button[data-files-download] { display: grid; align-items: center; justify-items: center; }
+.file-toolbar button[data-files-download] span { grid-area: 1 / 1; }
+.file-toolbar button[data-files-download] .off { visibility: hidden; }
+.file-toolbar .to-list { display: none; }
+/* By the pane's width, not the window's: beside the chat the pane can be this narrow too. */
+@container (max-width: 520px) {
+  .files-pane { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .files-pane.noticed { grid-template-rows: auto minmax(0, 1fr); }
+  .files-pane:not(.reading) .file-main, .files-pane.reading .file-rail { display: none; }
+  .file-toolbar { padding-left: 4px; }
+  .file-toolbar .toolbar-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+  .outside { display: none; }
+  .file-toolbar .to-list { display: block; flex: none; width: 44px; min-height: 44px; padding: 0; font-size: 26px; line-height: 1; }
+  .file-download, .file-delete { width: 44px; min-height: 44px; margin: 0; padding: 0; font-size: 16px; }
+  .file-name strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+}
+/* One size for everything a finger presses here, the upload rows (ChatAttachments) included. */
+@media (pointer: coarse), (max-width: 760px) {
+  .files-pane button, .uploads :deep(button) { min-width: 44px; min-height: 44px; }
+  .file-toolbar button, .confirm-actions button, .clear-done { font-size: 14px; }
+}
 </style>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  accountShortLabel, agentOptions, agentPayload, authOptions, credentialReadiness, defaultAgentForm, defaultPolicy,
+  accountShortLabel, agentOptions, agentPayload, authOptions, credentialReadiness, defaultAgentForm, defaultBilling, defaultPolicy,
   filterAgentOptions, gitPatDefaults, gitPatHosts, gitPatIdsChange, gitPatIdsPayload, gitPatName, gitPatOptions,
   gitPatSelectionFor,
   needsOpenClawApiKeySource, openClawApiKeySourceOptions, policyFromForm, policyPayload,
@@ -215,12 +215,12 @@ describe('agent session helpers', () => {
   it.each([
     ['Claude', 'Subscription', 'Interactive', {}, null, false, 'start now and sign in'],
     ['Claude', 'Subscription', 'Autonomous', { claudeSubscription: true }, null, true, 'subscription login is stored'],
-    ['Codex', 'Subscription', 'Scheduled', {}, null, false, 'Interactive session'],
+    ['Codex', 'Subscription', 'Scheduled', {}, null, false, 'sign in there first'],
     ['Cursor', 'Subscription', 'Interactive', {}, null, false, 'start now and sign in'],
     ['Cursor', 'Subscription', 'Autonomous', { cursorSubscription: true }, null, true, 'subscription login is stored'],
     ['OpenClaw', 'Subscription', 'Interactive', {}, null, false, 'start now and sign in'],
     ['OpenClaw', 'Subscription', 'Autonomous', { openclawSubscription: true }, null, true, 'subscription login is stored'],
-    ['OpenClaw', 'Subscription', 'Scheduled', {}, null, false, 'Interactive session'],
+    ['OpenClaw', 'Subscription', 'Scheduled', {}, null, false, 'sign in there first'],
     ['Claude', 'ApiKey', 'Autonomous', { anthropicApiKey: true }, null, true, 'Anthropic API key is stored'],
     ['Codex', 'ApiKey', 'Interactive', {}, null, false, 'Add it in Credentials'],
     ['Cursor', 'ApiKey', 'Autonomous', { cursorApiKey: true }, null, true, 'Cursor API key is stored'],
@@ -260,6 +260,31 @@ describe('agent session helpers', () => {
 
 /// Several tokens for one host (issue #132): one choice per host, the host's default unless the
 /// session picks another.
+describe('defaultBilling', () => {
+  const none = { claudeSubscription: false, codexSubscription: false, cursorSubscription: false, openclawSubscription: false, opencodeSubscription: false }
+  it.each([
+    ['Claude', {}, { authMode: 'Subscription' }],
+    ['Claude', { anthropicApiKey: true }, { authMode: 'ApiKey' }],
+    // A key costs money per use: a stored login always wins.
+    ['Claude', { anthropicApiKey: true, claudeSubscription: true }, { authMode: 'Subscription' }],
+    // The key of another provider, or of an own endpoint, does not help.
+    ['Codex', { anthropicApiKey: true, customEndpointApiKey: true }, { authMode: 'Subscription' }],
+    ['OpenCode', { openCodeApiKey: true }, { authMode: 'ApiKey' }],
+    ['OpenClaw', { cursorApiKey: true }, { authMode: 'ApiKey', openClawApiKeySource: 'Cursor' }],
+    ['OpenClaw', { cursorApiKey: true, openclawSubscription: true }, { authMode: 'Subscription' }]
+  ])('selects for %s with %j', (agent, status, expected) => {
+    expect(defaultBilling(agent, { ...none, ...status })).toEqual(expected)
+  })
+  it('never selects a key while it is not known that no login is stored', () => {
+    const keys = { anthropicApiKey: true, openAiApiKey: true, cursorApiKey: true, openCodeApiKey: true }
+    for (const agent of ['Claude', 'Codex', 'Cursor', 'OpenClaw', 'OpenCode']) {
+      expect(defaultBilling(agent, keys)).toEqual({ authMode: 'Subscription' })
+      expect(defaultBilling(agent, { ...none, ...keys }).authMode).toBe('ApiKey')
+      expect(defaultBilling(agent, { ...none, ...keys }, { [agent]: [{ id: 'one' }] })).toEqual({ authMode: 'Subscription' })
+    }
+  })
+})
+
 describe('git PAT selection with several tokens per host', () => {
   const tokens = [
     { id: 'p', kind: 'gitlab', host: 'gitlab.example.com', label: 'personal', isDefault: true },

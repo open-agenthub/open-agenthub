@@ -65,6 +65,8 @@ A multi-model UX review of the first version changed these:
   the ☰ button. The element stays a live region either way.
 - **Which session:** at 1100 px and wider the bar starts with "● Running · title". On a phone the
   ☰ button carries the title.
+  *Changed in #783:* that button is a row of its own at the top of a phone, see `ui-redesign.md`. With
+  five views and ⚠ in the bar the 30 % below had become one letter.
 - **Decision: below 520 px Share stays in ⋯, and the title has a 30 % minimum width.** The council
   asked both for the title to stay readable (S1) and for Share as a 44 px icon in the phone bar
   (S9); at 390 px the bar cannot hold both in one row. Measured in Chromium with the owner's bar
@@ -220,13 +222,14 @@ screen for the failure panel alone.
 - **Ongoing states are entries of the ⚠ indicator, each with its action:** *Restart to apply
   secret changes* (two clicks, then the progress-warning dialog when recent state is not saved),
   *Secrets withdrawn* (write again), *Schedule has old secrets* (update schedule), *sign-in
-  expired* per git provider (sign in again), and *Session could not start* with the full,
+  expired* per git provider (sign in again), and *Session has failed* (*Session cannot start*
+  while its pod still tries) with the full,
   copyable diagnostic. The outcome of an action is a toast. The secret and git entries are for
   people who manage the session. The startup failure is the owner's too: `SharedSessionInfo`
   carries no `failureReason`, so a Viewer or Collaborator sees the stopped state without the
   diagnostic, as before.
-- **The stopped-state bar keeps the failure visible**: it still says "Session could not start",
-  and its "View startup failure details" opens the indicator instead of jumping to a panel.
+- **The stopped-state bar keeps the failure visible**: it says "Session has failed" with the
+  first line of the reason, and its "View failure details" opens the indicator instead of jumping to a panel.
   *Rejected: keeping the failure panel and moving it into the bottom bar.* A diagnostic of a dozen
   lines there pushes the composer area up by the same height it took at the top.
 - **Edit session's footer** holds Save, Cancel, the restart choice and one note on when changes
@@ -390,3 +393,50 @@ Rejected:
 `tests/ConversationFindProof` measures the conversation, composer and bar before and after, opens
 find by mouse, touch and Ctrl+F, and hit-tests its controls, for the owner, a Viewer and a share
 link at 1440 and 390 px in both themes.
+
+## One pane beside the chat (#783)
+
+The redesign replaces the Workspace / Terminal / Shell switch, the companion's own tab strip and
+the drawer under the conversation with one switch in the bar: Chat, Browser, Files, Changes,
+Terminal. The chat is always there on a wide window; one pane opens to its left. A phone shows one
+of them at a time.
+
+- **The layout has one shape.** It used to be two templates, with and without a companion. Opening
+  the first pane rebuilt everything in the slot, and the live terminal connection was closed and
+  opened again. Now panes are shown and hidden around content that stays mounted.
+- **The chat keeps 480 px, or the pane covers it.** Measured with a pending approval: at 420 px its
+  four buttons took a second row and the composer cut the model's name. Below 900 px of session
+  view (a 1024 px window with the sidebar open) a pane takes the whole width, as on a phone. The
+  Chat button then shows an orange mark, and says why in its name, while an approval or a question
+  waits behind the pane.
+- **A pending approval is said once,** by its own row. The activity line with the same sentence is
+  kept for screen readers only, and stays visible for a Viewer, who has no such row.
+- **Terminal has two tabs, Agent and Your shell.** "Read along" appears for a Viewer only, because
+  an owner or collaborator does type into the agent's terminal. The drawer below the conversation
+  is gone: the pane shows the same two things at once, with more rows for the CLI's own menus.
+- **Changes is in the bar for a session with a repository** and in ⋯ otherwise, since an agent can
+  clone one by itself. It is mounted only while shown, because it polls the pod.
+- **Chat closes what is open, for this viewer.** Files closed this way stays closed when the agent
+  presents its next file, and the browser picture stops streaming. A popped-out browser window stays.
+  Uploads and the browser connection survive a switch from one pane to another.
+- **A browser the agent starts opens only over the plain chat**, never in place of a pane the person
+  is looking at.
+- **The browser pane's bar claims no lock**: "You and the agent share this browser", with *Stop the
+  agent* while a turn runs.
+- **Auto approve** sits in the composer, which stays beside the terminal. On a phone the terminal
+  covers the composer, so its key row shows it.
+
+- **The keyboard goes along.** A pane opened with a key takes the focus, because it comes before
+  the bar in the page and Tab led past it. Escape returns to the button that opened it. A mouse
+  click moves no focus. The remote browser and the terminals keep Escape for themselves.
+- **Find shows the chat first** where a pane covers it.
+- **The browser window asked back is shown**, whatever pane is open. A window that is just closed
+  leaves the open pane alone.
+- **The separator reports the width the pane has**, not the one asked for, so every key press moves it.
+- **Without a shell the pane falls back** to the agent's terminal, or to the chat where there is none.
+
+Rejected: *several panes at once.* At 1440 px a third column leaves the chat about 350 px, and the
+bar would need a way to say which of them a press closes.
+
+This replaces what #648, #655, #712 and #726 say about the view switch, Files and Browser toggles
+and the drawer.

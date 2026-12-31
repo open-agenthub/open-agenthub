@@ -110,6 +110,7 @@ public sealed class RemoteController : ControllerBase
         catch (SessionSecretConflictException e) { return BadRequest(e.Body); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
         catch (SessionLimitExceededException e) { return StatusCode(StatusCodes.Status429TooManyRequests, e.Message); }
+        catch (ProjectDeletingException e) { return Conflict(e.Message); }
     }
 
     [HttpGet("sessions/{id}")]

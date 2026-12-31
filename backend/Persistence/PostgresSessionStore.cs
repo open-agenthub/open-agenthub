@@ -60,6 +60,9 @@ public sealed class SessionRecord
     /// <summary>The most a request of this session may be granted: the restricted token's secrets
     /// or the spawning parent's, recorded at creation; null = no limit.</summary>
     public string? SecretCeilingJson { get; set; }
+    /// <summary>JSON array of the library MCP servers a project may give this session, recorded when another
+    /// session started it; null = no limit. Only the owner's move of the session ends it.</summary>
+    public string? McpCeilingJson { get; set; }
     public string? AgentPolicyJson { get; set; }
     public string? AllowedToolsJson { get; set; }
     /// <summary>Agent session ID assigned by us (used for --resume).</summary>
@@ -73,7 +76,13 @@ public sealed class SessionRecord
     public DateTime? WarningSaveTime { get; set; }
     public DateTime? LastAgentActivityAt { get; set; }
     public DateTime? MaintenanceUntil { get; set; }
+    // An edit writes back the ordinary flag only. Otherwise a read during an approval would
+    // turn the temporary wait into a permanent "your turn", even after its lease expires.
     public bool QuestionPending { get; set; }
+    public bool TerminalApprovalPending { get; set; }
+    public bool NeedsAnswer => QuestionPending || TerminalApprovalPending;
+    public bool DialogOpen => QuestionOpen || TerminalApprovalPending;
+    public string? DialogTitle => QuestionOpen ? QuestionTitle : TerminalApprovalPending ? "Approval waiting in the terminal" : null;
     /// <summary>
     /// A question dialog (a question with choices) is open in the agent CLI (#361). Apart from
     /// <see cref="QuestionPending"/>, which also means "your turn" after a finished turn, a secret
@@ -123,20 +132,57 @@ public sealed class SessionRecord
     /// idle. Rows older than the column read as <see cref="CreatedAt"/>.
     /// </summary>
     public DateTime LastActivityAt { get; set; } = DateTime.UtcNow;
+    /// <summary>When the pod last reported that its agent works. Read only: written by
+    /// <see cref="ISessionStore.SetAgentWorkingAsync"/> alone, never with the whole row.</summary>
+    public DateTime? AgentWorkingAt { get; set; }
 }
 
 public interface ISessionStore
 {
     Task InitializeAsync(CancellationToken ct = default);
     Task UpsertAsync(SessionRecord r, CancellationToken ct = default);
+    /// <summary>The same, for a record that was just given <paramref name="secretIds"/>. Throws
+    /// <see cref="ArgumentException"/> when one of them was removed since it was checked.</summary>
+    Task UpsertSelectingAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, CancellationToken ct = default) => UpsertAsync(r, ct);
+    /// <summary>Writes only the named fields of a session that is still its owner's, and gives the record the project the
+    /// row has now. False, with nothing written, when the session is gone or belongs to somebody else.</summary>
+    async Task<bool> UpdateFieldsAsync(SessionRecord r, IReadOnlyCollection<string> fields, CancellationToken ct = default)
+    {
+        await UpsertAsync(r, ct);
+        return true;
+    }
     Task<SessionRecord?> GetAsync(string owner, string id, CancellationToken ct = default);
     Task<SessionRecord?> GetByIdAsync(string id, CancellationToken ct = default) => Task.FromResult<SessionRecord?>(null);
     Task<SessionRecord?> GetByCallbackTokenAsync(string token, CancellationToken ct = default);
     Task<IReadOnlyList<SessionRecord>> ListAsync(string owner, CancellationToken ct = default);
+    /// <summary>The routines of every owner that select this library MCP server, themselves or through their project, and
+    /// the marked ones: they may still have it although nothing selects it any more.</summary>
+    Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<(string, string)>>([]);
+    /// <summary>The mark of a routine whose stored MCP configuration is older than its selection; null when it has none.</summary>
+    Task<string?> GetRoutineMcpMarkAsync(string id, CancellationToken ct = default) => Task.FromResult<string?>(null);
+    /// <summary>Takes away this mark once the configuration is written, but not one that a later change set.</summary>
+    Task ClearRoutineMcpMarkAsync(string id, string mark, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>The routines of every owner that select any, for the regular check.</summary>
+    Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesWithMcpServersAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<(string, string)>>([]);
     Task UpdateStatusAsync(string id, string status, CancellationToken ct = default);
     Task SetSaveStatusAsync(string id, string? warning, DateTime? saved, DateTime? until, CancellationToken ct)
         => Task.CompletedTask;
     Task SetFailureReasonAsync(string id, string? reason, bool terminal, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>Sets a session that is still "starting" to failed. False when it is not any more.</summary>
+    async Task<bool> FailStartAsync(string id, string reason, CancellationToken ct = default)
+    {
+        await SetFailureReasonAsync(id, reason, true, ct);
+        return true;
+    }
+    /// <summary>Sets a session that is still "starting" to paused. False when it is not any more.</summary>
+    async Task<bool> PauseStartAsync(string id, CancellationToken ct = default)
+    {
+        await UpdateStatusAsync(id, AgentHub.Api.Services.SessionStatus.Paused, ct);
+        return true;
+    }
+    Task SetTerminalApprovalAsync(string id, string owner, Guid waitId, bool open, CancellationToken ct = default) => Task.CompletedTask;
     Task SetQuestionPendingAsync(string id, bool pending, CancellationToken ct = default);
     /// <summary>Records whether a question dialog is open, and its question (#361).</summary>
     Task SetQuestionDialogAsync(string id, bool open, string? title, CancellationToken ct = default) => Task.CompletedTask;
@@ -180,6 +226,12 @@ public interface ISessionStore
     /// </summary>
     Task TouchActivityAsync(string id, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>
+    /// The agent works, or stopped working just now. By the hub's clock, and only for the pod that has this
+    /// <paramref name="callbackToken"/>: a late report from before a handover says nothing about the session. Sets
+    /// <c>agent_working_at</c> and nothing else, as it comes every 30 seconds.
+    /// </summary>
+    Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>
     /// Sessions whose self-deletion deadline has passed, across every owner — the one query on
     /// the table that is not owner-scoped, which is why it is its own method rather than a filter
     /// on <see cref="ListAsync"/>. Oldest deadline first, at most <paramref name="limit"/>.
@@ -188,14 +240,28 @@ public interface ISessionStore
         => Task.FromResult<IReadOnlyList<SessionRecord>>(Array.Empty<SessionRecord>());
     Task DeleteAsync(string id, CancellationToken ct = default);
     /// <summary>
+    /// Deletes the session if it is still the one that was read: same owner, same callback token, which an
+    /// owner handover replaces. False when it is not; a session already gone counts as deleted. The default
+    /// is for test doubles.
+    /// </summary>
+    async Task<bool> DeleteAsync(SessionRecord read, CancellationToken ct = default)
+    {
+        await DeleteAsync(read.Id, ct);
+        return true;
+    }
+    /// <summary>
     /// Replaces the session's secret grants and ceiling if they are still <paramref name="expected"/>;
     /// false when they changed or the session is gone. The only way to change them on a stored
     /// session: a full Upsert leaves both alone, since its record may have been read earlier. The
     /// default is for test doubles.
     /// </summary>
+    /// <param name="claim">The answer that adds the grant. Its claim is checked in the same transaction, so a
+    /// takeover either comes first and nothing is written, or finds the grant. Throws
+    /// <see cref="SecretAnswerClaimLostException"/> when the claim no longer stands.</param>
     async Task<bool> TryUpdateSecretGrantsAsync(string owner, string id, SecretGrantColumns expected, SecretGrantColumns next,
-        CancellationToken ct = default)
+        SecretAnswerClaim? claim = null, CancellationToken ct = default)
     {
+        if (claim is not null) throw new NotSupportedException();
         if (await GetAsync(owner, id, ct) is not { } current || SecretGrantColumns.Of(current) != expected) return false;
         current.SecretGrantIdsJson = next.Grants;
         current.SecretCeilingJson = next.Ceiling;
@@ -296,6 +362,8 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS auto_update_runtime_images BOOLEAN;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS secret_grant_ids TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS secret_ceiling TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS mcp_ceiling TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS mcp_pending TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_endpoint_url TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_name TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cpu_limit TEXT;
@@ -303,31 +371,56 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS question_open BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS question_title TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'Etc/UTC';
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_working_at TIMESTAMPTZ;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
+        await SchemaScript.ApplyAsync(_db, "TerminalApproval", """
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS terminal_approvals JSONB NOT NULL DEFAULT '{}';
+            CREATE OR REPLACE FUNCTION reset_terminal_approvals() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                NEW.terminal_approvals := '{}';
+                RETURN NEW;
+            END $$;
+            CREATE OR REPLACE TRIGGER reset_terminal_approvals BEFORE UPDATE OF owner, status, callback_token ON sessions
+                FOR EACH ROW WHEN (OLD.owner IS DISTINCT FROM NEW.owner OR OLD.callback_token IS DISTINCT FROM NEW.callback_token
+                    OR NEW.status IN ('Paused','Failed','Succeeded'))
+                EXECUTE FUNCTION reset_terminal_approvals();
+            """, ct);
+        await SchemaScript.ApplyAsync(_db, nameof(RemovedAnswerSecrets), RemovedAnswerSecrets.Ddl, ct);
+        // Storing a session reads its project's row.
+        await SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), PostgresProjectStore.Ddl, ct);
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStartMarker), PostgresSessionStartMarker.Ddl, ct);
         await StoredFailureReasons.RewriteSessionsAsync(_db, ct);
     }
 
-    public async Task UpsertAsync(SessionRecord r, CancellationToken ct = default)
+    public Task UpsertAsync(SessionRecord r, CancellationToken ct = default) => UpsertSelectingAsync(r, [], ct);
+
+    public async Task UpsertSelectingAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, CancellationToken ct = default)
     {
+        // The project's row is locked in the statement that enters it: a deletion marks the row first, so it either
+        // finds this session among the project's or this statement finds the mark. A session that is in the project
+        // already may still be written.
         const string sql = """
+            WITH entered AS MATERIALIZED (
+                SELECT 1 FROM projects WHERE id = @project AND deletion IS NULL FOR SHARE)
             INSERT INTO sessions (id, owner, title, description, mode, ui_mode, repo_url, schedule, time_zone, agent_session_id, agent, auth_mode,
                                   openclaw_api_key_source, agent_policy,
                                   status, question_pending, callback_token, image, run_as_root, cpu, memory,
                                   mcp_config, mcp_server_ids, repos, project_id, parent_session_id, prompt, system_prompt, allowed_tools, auto_approve, credential_id, created_at, updated_at,
                                   auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids,
                                   resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images,
-                                  secret_grant_ids, secret_ceiling,
+                                  secret_grant_ids, secret_ceiling, mcp_ceiling,
                                   model_endpoint_url, model_name, cpu_limit, memory_limit, commit_trailer)
-            VALUES (@id, @owner, @title, @description, @mode, @uiMode, @repo, @sched, @zone, @agentSessionId, @agent, @authMode,
+            SELECT @id, @owner, @title, @description, @mode, @uiMode, @repo, @sched, @zone, @agentSessionId, @agent, @authMode,
                     @openClawApiKeySource, @policy,
                     @status, @qp, @tok, @image, @root, @cpu, @memory,
                     @mcp, @mcpServerIds, @repos, @project, @parent, @prompt, @systemPrompt, @allowedTools, @autoApprove, @credentialId, @created, now(),
                     @autoDeleteAfter, @autoDeleteFrom, @lastActivity, @convertedFrom, @gitPatIds,
                     @resolvedCredentialId, @accountFailover, @failureReason, @secretIds, @autoUpdateRuntimeImages,
-                    @secretGrantIds, @secretCeiling,
-                    @modelEndpointUrl, @modelName, @cpuLimit, @memoryLimit, @trailer)
+                    @secretGrantIds, @secretCeiling, @mcpCeiling,
+                    @modelEndpointUrl, @modelName, @cpuLimit, @memoryLimit, @trailer
+            WHERE @project IS NULL OR EXISTS (SELECT 1 FROM entered)
+                OR EXISTS (SELECT 1 FROM sessions WHERE id = @id AND project_id = @project)
             ON CONFLICT (id) DO UPDATE SET
                 resolved_credential_id = EXCLUDED.resolved_credential_id,
                 account_failover = EXCLUDED.account_failover,
@@ -350,6 +443,11 @@ public sealed class PostgresSessionStore : ISessionStore
                 git_pat_ids = EXCLUDED.git_pat_ids,
                 secret_ids = EXCLUDED.secret_ids,
                 -- secret_grant_ids and secret_ceiling are left out: TryUpdateSecretGrantsAsync.
+                mcp_ceiling = EXCLUDED.mcp_ceiling,
+                -- As MarkRoutineMcpAsync does for a change of the project.
+                mcp_pending = CASE WHEN sessions.mode = 'Scheduled' AND (sessions.project_id IS DISTINCT FROM EXCLUDED.project_id
+                    OR sessions.mcp_server_ids IS DISTINCT FROM EXCLUDED.mcp_server_ids)
+                    THEN md5(random()::text || clock_timestamp()::text) ELSE sessions.mcp_pending END,
                 agent_policy = EXCLUDED.agent_policy,
                 commit_trailer = EXCLUDED.commit_trailer, image = EXCLUDED.image, run_as_root = EXCLUDED.run_as_root,
                 cpu = EXCLUDED.cpu, memory = EXCLUDED.memory,
@@ -367,10 +465,34 @@ public sealed class PostgresSessionStore : ISessionStore
         // then written for the owner it was made for.
         await using (var gate = new NpgsqlCommand($"SELECT pg_advisory_xact_lock_shared({AgentHub.Api.Services.PostgresSessionExpiryLock.HandoverGateKey})", connection, transaction))
             await gate.ExecuteNonQueryAsync(ct);
+        // After the gate: whoever holds a secret here never waits for a handover.
+        if (secretIds.Count > 0) await RemovedAnswerSecrets.EnsurePresentAsync(transaction, secretIds, ct);
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
         Bind(cmd, r);
-        await cmd.ExecuteNonQueryAsync(ct);
+        if (await cmd.ExecuteNonQueryAsync(ct) == 0) throw new ProjectDeletingException();
         await transaction.CommitAsync(ct);
+    }
+
+    private static readonly Dictionary<string, string> FieldAssignments = new()
+    {
+        [nameof(SessionRecord.Status)] = "status = @status",
+        [nameof(SessionRecord.FailureReason)] = "failure_reason = @failureReason",
+        [nameof(SessionRecord.QuestionPending)] = "question_pending = @qp",
+        [nameof(SessionRecord.GitPatIdsJson)] = "git_pat_ids = @gitPatIds",
+        [nameof(SessionRecord.Mode)] = "mode = @mode",
+        [nameof(SessionRecord.UiMode)] = "ui_mode = @uiMode",
+        [nameof(SessionRecord.AutoApprove)] = "auto_approve = @autoApprove",
+        [nameof(SessionRecord.ConvertedFrom)] = "converted_from = @convertedFrom",
+    };
+
+    public async Task<bool> UpdateFieldsAsync(SessionRecord r, IReadOnlyCollection<string> fields, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand($"UPDATE sessions SET {string.Join(", ", fields.Select(f => FieldAssignments[f]))}, "
+            + "updated_at = now() WHERE id = @id AND owner = @owner RETURNING project_id");
+        Bind(cmd, r);
+        if (await cmd.ExecuteScalarAsync(ct) is not { } project) return false;
+        r.ProjectId = project as string;
+        return true;
     }
 
     public async Task<SessionRecord?> GetAsync(string owner, string id, CancellationToken ct = default)
@@ -390,6 +512,55 @@ public sealed class PostgresSessionStore : ISessionStore
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct)) list.Add(Map(r));
         return list;
+    }
+
+    public Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default) =>
+        // Ids are quoted in both columns, so one cannot match inside another.
+        RoutinesAsync("strpos(s.mcp_server_ids, @quoted) > 0 OR strpos(p.mcp_servers, @quoted) > 0 OR s.mcp_pending IS NOT NULL", $"\"{serverId}\"", ct);
+
+    public Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesWithMcpServersAsync(CancellationToken ct = default) =>
+        RoutinesAsync("s.mcp_server_ids IS NOT NULL OR COALESCE(p.mcp_servers, '[]') <> '[]' OR s.mcp_pending IS NOT NULL", "", ct);
+
+    /// <summary>Marks routines in the transaction that changes what they select. Only their configuration in the cluster
+    /// still names a server that was taken out, so without the mark nothing would find them once a rewrite failed.</summary>
+    internal static async Task MarkRoutineMcpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string owner, string projectId, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand($"""
+            UPDATE sessions SET mcp_pending = md5(random()::text || clock_timestamp()::text)
+            WHERE owner = @owner AND project_id = @project AND mode = '{nameof(SessionMode.Scheduled)}'
+            """, connection, transaction);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("project", projectId);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<string?> GetRoutineMcpMarkAsync(string id, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("SELECT mcp_pending FROM sessions WHERE id = @id");
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteScalarAsync(ct) as string;
+    }
+
+    public async Task ClearRoutineMcpMarkAsync(string id, string mark, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET mcp_pending = NULL WHERE id = @id AND mcp_pending = @mark");
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("mark", mark);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private async Task<IReadOnlyList<(string Owner, string Id)>> RoutinesAsync(string condition, string quoted, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand($"""
+            SELECT s.owner, s.id FROM sessions s LEFT JOIN projects p ON p.id = s.project_id AND p.owner = s.owner
+            WHERE s.mode = '{nameof(SessionMode.Scheduled)}' AND ({condition}) ORDER BY s.id
+            """);
+        cmd.Parameters.AddWithValue("quoted", quoted);
+        var routines = new List<(string, string)>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) routines.Add((reader.GetString(0), reader.GetString(1)));
+        return routines;
     }
 
     // Separate from UpsertAsync so an unrelated settings write cannot erase an in-flight
@@ -416,6 +587,22 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    public async Task<bool> FailStartAsync(string id, string reason, CancellationToken ct = default)
+    {
+        // One statement: the pod may report "running" at this moment.
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET failure_reason=@reason, status='Failed' WHERE id=@id AND status='Pending'");
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("reason", AgentHub.Api.Services.SessionStartupFailure.Redact(reason));
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    public async Task<bool> PauseStartAsync(string id, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET status='Paused' WHERE id=@id AND status='Pending'");
+        cmd.Parameters.AddWithValue("id", id);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
     public async Task UpdateStatusAsync(string id, string status, CancellationToken ct = default)
     {
         // A phase change is the pod doing something on the session's behalf; it counts as
@@ -424,6 +611,27 @@ public sealed class PostgresSessionStore : ISessionStore
             "UPDATE sessions SET status=@s, updated_at=now(), last_activity_at=now() WHERE id=@id");
         cmd.Parameters.AddWithValue("s", status);
         cmd.Parameters.AddWithValue("id", id);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    // A terminal can disappear without a final callback. The agent renews every ten seconds.
+    // An old close cannot dismiss a different dialog, and a heartbeat is not user activity.
+    public async Task SetTerminalApprovalAsync(string id, string owner, Guid waitId, bool open, CancellationToken ct = default)
+    {
+        // Merge on the locked row so concurrent permission hooks retain one another. Discard
+        // abandoned leases on renewal so a long-lived session never accumulates a wait history.
+        await using var cmd = _db.CreateCommand(open ? """
+            UPDATE sessions SET terminal_approvals =
+                coalesce((SELECT jsonb_object_agg(key,value) FROM jsonb_each_text(terminal_approvals)
+                    WHERE value::timestamptz > now()), '{}'::jsonb)
+                || jsonb_build_object(@wait, now()+interval '30 seconds')
+            WHERE id=@id AND owner=@owner AND status NOT IN ('Paused','Failed','Succeeded')
+                AND ((terminal_approvals ->> @wait)::timestamptz > now() OR
+                     (SELECT count(*) FROM jsonb_each_text(terminal_approvals) WHERE value::timestamptz > now()) < 16)
+            """ : "UPDATE sessions SET terminal_approvals=terminal_approvals - @wait WHERE id=@id AND owner=@owner");
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("wait", waitId.ToString("N"));
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -493,10 +701,11 @@ public sealed class PostgresSessionStore : ISessionStore
         return v is string s ? s : null;
     }
 
-    // Viewer activity drives expiry. Unattended turns must inform restore warnings without extending that timer.
+    // The turn's start or end. Apart from last_activity_at, which a viewer sets too, for the warning about a
+    // conversation saved before the agent's last turn.
     public async Task RecordTurnAsync(string id, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("UPDATE sessions SET last_agent_activity_at=now() WHERE id=@id");
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET last_agent_activity_at=now(), last_activity_at=now() WHERE id=@id");
         cmd.Parameters.AddWithValue("id", id);
         await cmd.ExecuteNonQueryAsync(ct);
     }
@@ -524,12 +733,18 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET agent_working_at=now() WHERE id=@id AND callback_token=@token");
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("token", callbackToken);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task<IReadOnlyList<SessionRecord>> ListExpiredAsync(DateTime now, int limit, CancellationToken ct = default)
     {
-        // A row older than last_activity_at has never been touched, so its creation is the last
-        // thing known to have happened to it — the same fallback Map applies when reading.
-        const string deadline = """
-            (CASE auto_delete_from WHEN 'start' THEN created_at ELSE COALESCE(last_activity_at, created_at) END)
+        const string deadline = $"""
+            (CASE auto_delete_from WHEN 'start' THEN created_at ELSE {SessionActivity.LastSql} END)
                 + auto_delete_after_seconds * interval '1 second'
             """;
         var list = new List<SessionRecord>();
@@ -543,20 +758,39 @@ public sealed class PostgresSessionStore : ISessionStore
     }
 
     public async Task<bool> TryUpdateSecretGrantsAsync(string owner, string id, SecretGrantColumns expected, SecretGrantColumns next,
-        CancellationToken ct = default)
+        SecretAnswerClaim? claim = null, CancellationToken ct = default)
     {
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        if (claim is not null)
+        {
+            // Locked until the commit: whoever takes the claim over waits for it and then reads the grant.
+            await using var held = new NpgsqlCommand("""
+                SELECT 1 FROM secret_requests
+                WHERE id = @request AND session_id = @id AND status = 'providing' AND claim = @claim AND NOT gave_up FOR UPDATE
+                """, connection, transaction);
+            held.Parameters.AddWithValue("request", claim.RequestId);
+            held.Parameters.AddWithValue("id", id);
+            held.Parameters.AddWithValue("claim", claim.Claim);
+            if (await held.ExecuteScalarAsync(ct) is null) throw new SecretAnswerClaimLostException();
+        }
+        // An answer needs no such check: its claim already keeps the secret from being removed.
+        else await RemovedAnswerSecrets.EnsurePresentAsync(transaction,
+            Services.SessionSecretGrants.Ids(next.Grants).Except(Services.SessionSecretGrants.Ids(expected.Grants)), ct);
         // An UPDATE, never an insert: the session has to exist.
-        await using var cmd = _db.CreateCommand("""
+        await using var cmd = new NpgsqlCommand("""
             UPDATE sessions SET secret_grant_ids = @grants, secret_ceiling = @ceiling, updated_at = now()
             WHERE id = @id AND owner = @owner
               AND secret_grant_ids IS NOT DISTINCT FROM @expectedGrants AND secret_ceiling IS NOT DISTINCT FROM @expectedCeiling
-            """);
+            """, connection, transaction);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
         foreach (var (name, value) in new[] { ("grants", next.Grants), ("ceiling", next.Ceiling),
                      ("expectedGrants", expected.Grants), ("expectedCeiling", expected.Ceiling) })
             cmd.Parameters.AddWithValue(name, NpgsqlTypes.NpgsqlDbType.Text, (object?)value ?? DBNull.Value);
-        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+        var changed = await cmd.ExecuteNonQueryAsync(ct) == 1;
+        await transaction.CommitAsync(ct);
+        return changed;
     }
 
     public async Task DeleteAsync(string id, CancellationToken ct = default)
@@ -566,9 +800,18 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    public async Task<bool> DeleteAsync(SessionRecord read, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("DELETE FROM sessions WHERE id=@id AND owner=@owner AND callback_token=@token");
+        cmd.Parameters.AddWithValue("id", read.Id);
+        cmd.Parameters.AddWithValue("owner", read.Owner);
+        cmd.Parameters.AddWithValue("token", read.CallbackToken);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0 || await GetByIdAsync(read.Id, ct) is null;
+    }
+
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -623,6 +866,7 @@ public sealed class PostgresSessionStore : ISessionStore
         cmd.Parameters.AddWithValue("secretIds", (object?)r.SecretIdsJson ?? DBNull.Value);
         cmd.Parameters.AddWithValue("secretGrantIds", (object?)r.SecretGrantIdsJson ?? DBNull.Value);
         cmd.Parameters.AddWithValue("secretCeiling", (object?)r.SecretCeilingJson ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("mcpCeiling", (object?)r.McpCeilingJson ?? DBNull.Value);
         cmd.Parameters.AddWithValue("modelEndpointUrl", (object?)r.ModelEndpointUrl ?? DBNull.Value);
         cmd.Parameters.AddWithValue("modelName", (object?)r.ModelName ?? DBNull.Value);
         cmd.Parameters.AddWithValue("created", r.CreatedAt);
@@ -648,6 +892,7 @@ public sealed class PostgresSessionStore : ISessionStore
         AgentPolicyJson = r.IsDBNull(10) ? null : r.GetString(10),
         Status = r.GetString(11),
         QuestionPending = r.GetBoolean(12),
+        TerminalApprovalPending = r.GetBoolean(60),
         CallbackToken = r.GetString(13),
         CreatedAt = r.GetDateTime(14),
         UpdatedAt = r.GetDateTime(15),
@@ -679,6 +924,7 @@ public sealed class PostgresSessionStore : ISessionStore
         AutoUpdateRuntimeImages = r.IsDBNull(41) ? null : r.GetBoolean(41),
         SecretGrantIdsJson = r.IsDBNull(42) ? null : r.GetString(42),
         SecretCeilingJson = r.IsDBNull(43) ? null : r.GetString(43),
+        McpCeilingJson = r.IsDBNull(59) ? null : r.GetString(59),
         ModelEndpointUrl = r.IsDBNull(44) ? null : r.GetString(44),
         ModelName = r.IsDBNull(45) ? null : r.GetString(45),
         CpuLimit = r.IsDBNull(46) ? null : r.GetString(46),
@@ -689,6 +935,7 @@ public sealed class PostgresSessionStore : ISessionStore
         SaveWarning = r.IsDBNull(55) ? null : r.GetString(55),
         WarningSaveTime = r.IsDBNull(56) ? null : r.GetDateTime(56),
         LastAgentActivityAt = r.IsDBNull(58) ? null : r.GetDateTime(58),
-        MaintenanceUntil = r.IsDBNull(57) ? null : r.GetDateTime(57)
+        MaintenanceUntil = r.IsDBNull(57) ? null : r.GetDateTime(57),
+        AgentWorkingAt = r.IsDBNull(61) ? null : r.GetDateTime(61)
     };
 }

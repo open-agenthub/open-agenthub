@@ -56,6 +56,18 @@ describe('session resources', () => {
     expect(resourceSummary(running.resources)).toBe('CPU 500m / 2 · memory 1Gi / 4Gi')
   })
 
+  it('opens Edit session at the memory limit when the session page asks for it', async () => {
+    const wrapper = mount(EditSessionDialog, { props: { session: { ...running, phase: 'Failed' }, projects: [], field: 'memoryLimit' }, ...mountOptions, attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.get('[data-edit-more]').element.open).toBe(true)
+    expect(document.activeElement).toBe(wrapper.get('[data-resource="memoryLimit"]').element)
+    wrapper.unmount()
+    const plain = mount(EditSessionDialog, { props: { session: running, projects: [] }, ...mountOptions, attachTo: document.body })
+    await flushPromises()
+    expect(plain.get('[data-edit-more]').element.open).toBe(false)
+    plain.unmount()
+  })
+
   it('creates with limits, and without them leaves the instance default', async () => {
     const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
     await flushPromises()

@@ -2,11 +2,12 @@
 // The value control of every secret form (#758). An environment variable stays a one-line
 // password input; a file gets a masked monospace textarea, because a key or config file is
 // several lines and a password input silently drops every line break.
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, useAttrs } from 'vue'
 import { MAX_SECRET_BYTES, formatSecretSize, secretValueBytes } from '../lib/secrets.js'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps({ id: String, delivery: String, disabled: Boolean })
+const attrs = useAttrs()
 const value = defineModel({ type: String, default: '' })
 
 const field = ref(null)
@@ -90,7 +91,7 @@ async function load(event) {
   <div v-if="file" class="secret-value">
     <textarea :id="id" ref="field" v-bind="$attrs" :value="value" :class="{ masked: !shown }" :disabled="disabled"
       rows="6" wrap="off" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-      :aria-describedby="`${id}-meta`" placeholder="Paste the file contents, or load the file"
+      :aria-describedby="[attrs['aria-describedby'], `${id}-meta`].filter(Boolean).join(' ')" placeholder="Paste the file contents, or load the file"
       @input="value = $event.target.value" @paste="pasteFile" @copy="guardCopy" @cut="guardCopy"></textarea>
     <div class="bar">
       <button type="button" class="small" :aria-pressed="shown" :aria-controls="id" :disabled="disabled"

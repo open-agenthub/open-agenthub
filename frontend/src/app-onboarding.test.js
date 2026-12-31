@@ -16,10 +16,11 @@ const stubs = { ProjectSidebar: true, SettingsView: true, AdminView: true,
   EditSessionDialog: true, DuplicateSessionDialog: true, ShareSessionDialog: true, SharedSessionView: true,
   TerminalView: { props: ['session'], template: '<div data-terminal-stub>{{ session.id }}</div>' },
   HomeView: { template: '<div data-home-stub />' },
-  OnboardingGuide: { props: ['state', 'resume'], emits: ['new', 'close', 'open-session'],
+  OnboardingGuide: { props: ['state', 'resume'], emits: ['new', 'close', 'open-session', 'home'],
     template: `<div data-guide-stub :data-resume-step="resume?.step"><button data-stub-new @click="$emit('new', { prompt: 'Do this', mode: 'Scheduled', path: 'browser', step: 'schedule' })" />
       <button data-stub-template @click="$emit('new', { prompt: 'Template', mode: 'Scheduled', schedule: '0 7 * * 1-5', title: 'Briefing', path: null, step: 'goal', done: 'template:office' })" />
-      <button data-stub-demo @click="$emit('open-session', { id: 'd1', kind: 'assistant', path: 'assistant', step: 'assistant-demo' })" /></div>` } }
+      <button data-stub-demo @click="$emit('open-session', { id: 'd1', kind: 'assistant', path: 'assistant', step: 'assistant-demo' })" />
+      <button data-stub-routines @click="$emit('home', 'routines')" /></div>` } }
 
 beforeEach(() => {
   localStorage.clear()
@@ -48,6 +49,17 @@ describe('getting-started guide in the app', () => {
     wrapper.unmount()
   })
 
+  it('is stored as shown when it opens by itself, so Home stays Home afterwards', async () => {
+    mocks.api.saveOnboarding.mockImplementation(async state => { mocks.api.getOnboarding.mockResolvedValue(state) })
+    let wrapper = await app()
+    expect(mocks.api.saveOnboarding).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+    wrapper = await app()
+    expect(wrapper.find('[data-guide-stub]').exists()).toBe(false)
+    expect(wrapper.find('[data-home-stub]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('stays closed for a user who owns sessions, or who saw it before', async () => {
     mocks.api.listSessions.mockResolvedValue([{ id: 's1', title: 'Existing', phase: 'Running' }])
     let wrapper = await app()
@@ -57,8 +69,16 @@ describe('getting-started guide in the app', () => {
     mocks.api.getOnboarding.mockResolvedValue({ version: 1, done: [], demoSessionIds: [], dismissedAt: '2026-12-21T00:00:00Z' })
     wrapper = await app()
     expect(wrapper.find('[data-guide-stub]').exists()).toBe(false)
-    await wrapper.get('[data-nav-guide]').trigger('click')
+    await wrapper.get('[data-nav="guide"]').trigger('click')
     expect(wrapper.find('[data-guide-stub]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('stays closed when the sessions could not be loaded', async () => {
+    mocks.api.listSessions.mockRejectedValue(new Error('down'))
+    const wrapper = await app()
+    expect(wrapper.find('[data-guide-stub]').exists()).toBe(false)
+    expect(mocks.api.saveOnboarding).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -95,7 +115,18 @@ describe('getting-started guide in the app', () => {
     wrapper.unmount()
   })
 
-  it('drops the guide task when New session is left: the next "+ Give an agent a task" is empty, Interactive and unattributed (#700)', async () => {
+  it('leads to Routines and back to the guide', async () => {
+    const wrapper = await app('/getting-started')
+    await wrapper.get('[data-stub-routines]').trigger('click')
+    await flushPromises()
+    expect(location.pathname).toBe('/routines')
+    await wrapper.get('[data-guide-return-open]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-guide-stub]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('drops the guide task when New session is left: the next "New task" is empty, Interactive and unattributed (#700)', async () => {
     const wrapper = await app('/getting-started')
     await wrapper.get('[data-stub-template]').trigger('click')
     await flushPromises()
@@ -103,7 +134,7 @@ describe('getting-started guide in the app', () => {
     await flushPromises()
     // Back in the guide at the same place.
     expect(wrapper.find('[data-guide-stub]').exists()).toBe(true)
-    await wrapper.findAll('button').find(b => b.text().includes('Give an agent a task')).trigger('click')
+    await wrapper.get('[data-new-task]').trigger('click')
     await flushPromises()
     const form = wrapper.get('[data-new-stub]')
     expect(form.text()).toBe('')
@@ -116,10 +147,10 @@ describe('getting-started guide in the app', () => {
     expect(mocks.api.saveOnboarding.mock.calls.flatMap(c => c[0].done)).not.toContain('template:office')
 
     // Leaving by another route (the sidebar's Getting started) drops it as well.
-    await wrapper.get('[data-nav-guide]').trigger('click'); await flushPromises()
+    await wrapper.get('[data-nav="guide"]').trigger('click'); await flushPromises()
     await wrapper.get('[data-stub-template]').trigger('click'); await flushPromises()
-    await wrapper.get('[data-nav-guide]').trigger('click'); await flushPromises()
-    await wrapper.findAll('button').find(b => b.text().includes('Give an agent a task')).trigger('click')
+    await wrapper.get('[data-nav="guide"]').trigger('click'); await flushPromises()
+    await wrapper.get('[data-new-task]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-new-stub]').text()).toBe('')
     wrapper.unmount()
@@ -129,17 +160,20 @@ describe('getting-started guide in the app', () => {
     const demo = { id: 'd1', title: 'Demo · Assistant', phase: 'Running', mode: 'Interactive' }
     const other = { id: 'o1', title: 'Other', phase: 'Running', mode: 'Interactive', accessRole: 'Viewer' }
     mocks.api.listSessions.mockResolvedValue([demo, other])
+    const later = vi.spyOn(globalThis, 'setTimeout')
     const wrapper = await app('/getting-started')
+    // The list's own timer, run now instead of in five seconds.
+    const poll = async () => { await later.mock.calls.filter(([, ms]) => ms === 5000).at(-1)[0](); await flushPromises() }
     await wrapper.get('[data-stub-demo]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-terminal-stub]').text()).toBe('d1')
     expect(wrapper.find('[data-guide-return]').exists()).toBe(true)
     // The question arrives in Needs you, then is answered.
     mocks.api.needsYou.mockResolvedValue({ decisions: [{ id: 'q', sessionId: 'd1', question: 'Which?' }], approvals: [] })
-    setInterval.mock.calls[0][0](); await flushPromises()
-    expect(wrapper.get('[data-guide-return]').text()).toContain('Answer it under Needs you')
+    await poll()
+    expect(wrapper.get('[data-guide-return]').text()).toContain('Answer it in your Inbox')
     mocks.api.needsYou.mockResolvedValue({ decisions: [], approvals: [] })
-    setInterval.mock.calls[0][0](); await flushPromises()
+    await poll()
     expect(wrapper.get('[data-guide-return]').text()).toContain('your agent asked, you decided')
     expect(mocks.api.saveOnboarding.mock.calls.at(-1)[0].done).toContain('assistant:answered')
     await wrapper.get('[data-guide-return-continue]').trigger('click')
@@ -149,7 +183,7 @@ describe('getting-started guide in the app', () => {
     await wrapper.get('[data-stub-demo]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-guide-return]').exists()).toBe(true)
-    await wrapper.get('[data-nav-guide]').trigger('click')
+    await wrapper.get('[data-nav="guide"]').trigger('click')
     await flushPromises()
     history.pushState({}, '', '/s/o1'); window.dispatchEvent(new PopStateEvent('popstate')); await flushPromises()
     expect(wrapper.get('[data-terminal-stub]').text()).toBe('o1')

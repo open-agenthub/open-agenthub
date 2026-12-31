@@ -92,6 +92,10 @@ moved session.* PostgreSQL keeps them in a table all connections share; with its
 used most of it and 20,000 failed. *Rejected: waiting for busy sessions*, because a pause can take minutes.
 *Rejected: a lock on a connection of its own*, which can be lost while the transaction still commits.
 
+**A session that lost its pod is moved as paused.** It says "running" or "starting", but nobody holds its lock and
+nothing runs, so it does not refuse the handover. Moved as it is, the interruption recovery would start it for the new
+owner, who has not asked for it.
+
 **A start counts until its outcome is known.** The lifecycle lock ends with its connection or its process, while the
 request for the pod or CronJob may still be on its way. So the start is noted on the session's row (`starting_since`)
 right before that request and cleared once the API server has said what became of it. Without an answer the
@@ -113,6 +117,17 @@ session gets a new one, and the regular pass removes the pod or replaces the sch
 placeholder pod under the session's name*, which makes a late request fail for certain but blocks the next start until
 somebody removes it. *Rejected: only comparing the owner label when a pod is used.* The pod mounts the session's
 secret copies by name before anybody uses it.
+
+An answer to a secret request that is being delivered or taken back refuses the handover (409
+`answers_in_progress`): it works with the owner it began with. If its backend ended, another one takes it back within a
+few minutes. The transaction looks for such answers right after it has moved the sessions: a request stored before is
+seen, a later one waits and gets the new owner, and so does an answer that then begins. It does not wait for an answer
+that holds its request, because that answer may be waiting for the session. The rule above, no handover until every backend
+replica runs the new version, matters here too: an older one begins an answer without comparing the owner.
+*Rejected: looking before the sessions move*, which misses a request that is stored and answered in between.
+If an answer with a new secret is taken back while step 2 copies the credentials, an unused copy of that secret can stay
+in the target's store; no session is granted it. *Rejected: letting the handover go ahead and finishing the answer
+for the new owner*: the secret may be stored under the old one.
 
 ## Alternatives considered
 

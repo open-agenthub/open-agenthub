@@ -154,6 +154,12 @@ describe('the guide', () => {
     expect(wrapper.find('[data-guide-demo]').exists()).toBe(false)
   })
 
+  it('says that a scheduled run has no browser before it offers one', async () => {
+    const wrapper = open()
+    await toStep(wrapper, 'browser', 'Make it regular')
+    expect(wrapper.get('[data-guide-routine-browser]').text()).toContain('A scheduled run has no browser')
+  })
+
   it('starts a demo only after the cost note, with the chosen account, billing and auto-approve', async () => {
     vi.mocked(api.getCredentialStatus).mockResolvedValue({ openAiApiKey: true, codexSubscription: true })
     vi.mocked(api.getAllowedAgents).mockResolvedValue({ agents: ['Codex'] })
@@ -345,14 +351,17 @@ describe('ready-made tasks by job (#700)', () => {
     expect(placeholdersIn('Check [product] at [2–3 shops], then [product].')).toEqual(['[product]', '[2–3 shops]'])
   })
 
-  it('says where tomorrow’s answer is and opens Home', async () => {
+  it('says where tomorrow’s answer is and opens the Inbox', async () => {
     const wrapper = open()
-    expect(wrapper.get('[data-guide-answer]').text()).toContain('What your agents are up to')
+    expect(wrapper.get('[data-guide-answer]').text()).toContain('All sessions')
     await click(wrapper, '[data-guide-answer-home]')
     expect(wrapper.emitted('home')).toBeTruthy()
     const schedule = open()
     await toStep(schedule, 'assistant', 'Make it regular')
-    expect(schedule.find('[data-guide-answer-home]').exists()).toBe(true)
+    // The text sends people to Routines; the Inbox lists none.
+    await click(schedule, '[data-guide-answer-routines]')
+    expect(schedule.emitted('home')).toEqual([['routines']])
+    expect(schedule.find('[data-guide-answer-home]').exists()).toBe(false)
   })
 })
 

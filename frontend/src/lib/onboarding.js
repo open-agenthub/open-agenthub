@@ -20,8 +20,8 @@ export const PATHS = [
     text: 'For people who already have code: an agent works on your app and shows you what it changed.'
   },
   {
-    key: 'browser', icon: '◎', title: 'Get a recurring browser task done',
-    text: 'An agent uses a real browser for research or data collection — once, or on a schedule.'
+    key: 'browser', icon: '◎', title: 'Get recurring web research done',
+    text: 'An agent collects offers, prices or data from web pages — once, or on a schedule.'
   },
 ]
 
@@ -127,11 +127,11 @@ export function scheduleSummary({ hour = WEEKDAY_HOUR, days = WEEKDAYS } = {}) {
 export const GLOSSARY = {
   agent: { term: 'Agent', text: 'An AI tool such as Claude Code or Codex that works on a task for you. It runs on this AgentHub server with your own AI account.' },
   session: { term: 'Session', text: 'A conversation with one agent, with its files and, if enabled, a browser.' },
-  project: { term: 'Project', text: 'A place to group related sessions; agents can message each other where their tools and permissions allow.' },
-  'needs-you': { term: 'Needs you', text: 'Questions and tool-approval requests you are allowed to answer, shown on Home.' }
+  project: { term: 'Project', text: 'Projects group agents. Agents in a project can talk to each other and share files — that’s how you build digital teams.' },
+  'needs-you': { term: 'Inbox', text: 'The first page: questions and tool-approval requests you are allowed to answer, then what your agents are doing.' }
 }
 
-// Titles and cadence for the scheduled tasks above: the title so the task can be found on Home by
+// Titles and cadence for the scheduled tasks above: the title so the task can be found by
 // name the next day, the cadence so the advice, the task text and the form say the same thing.
 export const SCHEDULED_TITLES = { browser: 'Weekly comparison', assistant: 'Morning summary' }
 export const SCHEDULED_CADENCE = { browser: { hour: 8, days: [1] }, assistant: { hour: 8, days: WEEKDAYS } }
@@ -312,8 +312,8 @@ export function demoStatus(kind, session, { asked = false, answered = false } = 
       ? { tone: 'ok', text: 'The browser is open: watch it in the Browser pane. You can click into it at any time.' }
       : { tone: 'muted', text: 'Your demo agent is opening its browser. The Browser pane appears as soon as it is ready.' }
   }
-  if (asked) return { tone: 'warn', text: 'Your agent asked you something. Answer it under Needs you on Home.' }
-  return { tone: 'muted', text: 'Your agent is introducing itself. Its question will appear under Needs you on Home.' }
+  if (asked) return { tone: 'warn', text: 'Your agent asked you something. Answer it in your Inbox.' }
+  return { tone: 'muted', text: 'Your agent is introducing itself. Its question will appear in your Inbox.' }
 }
 
 // The parts of a handed-over task still to be filled in: "[product]", "[2–3 shops]". A scheduled

@@ -59,6 +59,28 @@ public interface ISessionService
     /// session. Throws <see cref="SessionSecretCopiesPendingException"/> while copies stay unwritable.</summary>
     Task<SessionInfo> ResyncSessionSecretsAsync(string owner, string id, CancellationToken ct = default)
         => throw new NotSupportedException();
+    /// <summary>The library MCP servers <paramref name="ids"/> names, for a project to select. Throws
+    /// <see cref="ArgumentException"/> for one the owner cannot use, unless <paramref name="current"/> has it already.</summary>
+    Task<IReadOnlyList<ProjectMcpServer>> SelectProjectMcpServersAsync(string owner, IReadOnlyCollection<string> ids,
+        IReadOnlyList<ProjectMcpServer>? current = null, CancellationToken ct = default)
+        => throw new NotSupportedException();
+    /// <summary>The projects with <see cref="ProjectMcpServer.Problem"/> filled in. Default: as they are.</summary>
+    Task<IReadOnlyList<ProjectInfo>> WithMcpProblemsAsync(string owner, IReadOnlyList<ProjectInfo> projects, CancellationToken ct = default)
+        => Task.FromResult(projects);
+    /// <summary>The scheduled sessions of a project.</summary>
+    Task<IReadOnlyList<string>> ListProjectRoutinesAsync(string owner, string projectId, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<string>>([]);
+    /// <summary>Writes the MCP configuration the next runs of these routines mount. A run in progress goes on.
+    /// Throws <see cref="RoutineMcpPendingException"/> when one could not be written.</summary>
+    Task SyncRoutineMcpAsync(string owner, IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>The same for every routine, whoever owns it, that has this library MCP server, after the entry was
+    /// changed, deleted or shared with fewer people.</summary>
+    Task SyncMcpServerAsync(string serverId, CancellationToken ct = default) => Task.CompletedTask;
+    /// <summary>The request of a session another one starts, held to the MCP servers <paramref name="parent"/> has
+    /// (docs/project-mcp-servers.md, "Child sessions"). Naming another library server is refused with
+    /// <see cref="CredentialScopeException.McpServerNotAllowed"/>.</summary>
+    Task<CreateSessionRequest> LimitChildMcpAsync(Persistence.SessionRecord parent, CreateSessionRequest child, CancellationToken ct = default)
+        => Task.FromResult(child);
     /// <summary>Refuses a project selection under which the project, or one of its sessions, would
     /// receive two secrets landing in the same place (#253). <paramref name="projectId"/> is null
     /// for a project being created. Default no-op, for test doubles without secrets.</summary>
@@ -73,14 +95,34 @@ public interface ISessionService
     Task<IReadOnlyList<string>> SessionSecretIdsAsync(string owner, Persistence.SessionRecord session,
         CancellationToken ct = default)
         => ResolveSessionSecretIdsAsync(owner, session.ProjectId, SessionSecretSelection.Parse(session.SecretIdsJson), ct);
+    /// <summary>Whether <see cref="GrantSessionSecretAsync"/> would accept this secret, with the same
+    /// exceptions. Writes nothing.</summary>
+    /// <param name="change">What the secret is about to become, checked together with the grant.</param>
+    Task EnsureSecretGrantFitsAsync(string owner, string sessionId, string secretId, UpsertSessionSecretRequest? change,
+        CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>
     /// Gives a session a stored secret in answer to its own request, and delivers it at once where
     /// that is possible. The session's ceiling, if it has one, grows by this secret: the owner
     /// answered for this session alone. Throws <see cref="KeyNotFoundException"/> (no such
     /// session) or <see cref="ArgumentException"/> (no such secret, a name clash, a scheduled session).
+    /// Returns once the session's copies hold the secret as it is stored now; throws when they could not be written.
     /// </summary>
+    /// <param name="answer">The answer's claim, checked and stored in the same write as the grant. Its name is what
+    /// <see cref="WithdrawAnsweredSecretAsync"/> looks for. Throws <see cref="Persistence.SecretAnswerClaimLostException"/>.</param>
     Task<SessionSecretGrant> GrantSessionSecretAsync(string owner, string sessionId, string secretId,
+        Persistence.SecretAnswerClaim? answer = null, CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>Takes back what that answer added when it did not stand (#827), the ceiling included, and brings
+    /// the session's copies up to date. False when there was nothing of it. Idempotent, and strict: it
+    /// throws while a copy may still hold the value.</summary>
+    Task<bool> WithdrawAnsweredSecretAsync(string owner, string sessionId, string secretId, string answer,
         CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>Removes the secret an answer had stored from the store, unless a session or a project was given it
+    /// meanwhile; false then. Leaves the sessions' copies to <see cref="SyncSessionSecretsAsync"/>.</summary>
+    async Task<bool> RemoveUnusedSecretAsync(string owner, string secretId)
+    {
+        await DeleteSessionSecretAsync(owner, secretId);
+        return true;
+    }
 
     /// <summary>
     /// Stores a login a session pod uploaded, into the account it belongs to — the one the session

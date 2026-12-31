@@ -98,7 +98,7 @@ public sealed class AgentHubMcpTools(
                      + "somebody deletes it. The response's expiresAt says when it will go.")]
         string? autoDeleteAfter = null,
         [Description("What autoDeleteAfter counts from: \"lastActivity\" (default — anyone "
-                     + "attaching, typing or messaging restarts the countdown) or \"start\". A "
+                     + "use restarts the countdown, and it does not run while the agent works) or \"start\" (deletes even while it works). A "
                      + "Scheduled session only accepts \"start\".")]
         string? autoDeleteFrom = null,
         [Description("Id of the stored provider login (see credentials_list → accounts) a "
@@ -430,7 +430,7 @@ public sealed class AgentHubMcpTools(
     [Description("Send a message or task to one of your agents. \"to\" is a session id or a unique title; "
                  + "scope the lookup with projectId. By default the agent reads it via its in-session "
                  + "agent_inbox tool; with priority the message is pushed straight into the running agent's "
-                 + "prompt. deliveredVia in the result says where it went: inbox, injected, mod or next_turn (handed over when its current turn ends).")]
+                 + "prompt. deliveredVia in the result says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).")]
     public async Task<AgentMessageResult> SendToAgent(
         [Description("Session id or unique agent title.")] string to,
         [Description("Message body, 1..4000 characters.")] string message,

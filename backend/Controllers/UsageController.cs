@@ -43,13 +43,33 @@ public sealed class UsageController : ControllerBase
         => await _usage.GetAsync(Owner, id, ct) is { } u ? Ok(u) : NotFound();
 
     /// <summary>
-    /// Owner totals. Optional <c>from</c>/<c>to</c> (ISO-8601) restrict to sessions last active
-    /// in the window.
+    /// Owner totals. Optional <c>from</c>/<c>to</c> (ISO-8601) restrict to usage recorded
+    /// in the window. Usage is stored per quarter hour (UTC), so a window is exact to 15 minutes: it
+    /// starts with the quarter hour that <c>from</c> lies in.
     /// </summary>
     [HttpGet("summary")]
     public async Task<UsageSummary> Summary([FromQuery] DateTime? from, [FromQuery] DateTime? to, CancellationToken ct)
         => await _usage.SummaryAsync(Owner,
             from?.ToUniversalTime(), to?.ToUniversalTime(), ct);
+
+    [HttpGet("periods")]
+    public async Task<ActionResult<IReadOnlyList<UsagePeriod>>> Periods(DateOnly start, DateOnly end,
+        string zone, string unit, CancellationToken ct)
+    {
+        if (start == default || end < start || end.DayNumber - start.DayNumber > 3660 ||
+            unit is not ("day" or "week" or "month") || zone.Length > 100 ||
+            !TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var timeZone) ||
+            (!timeZone.HasIanaId && zone != "UTC"))
+            return BadRequest("Choose a valid date range (up to ten years), time zone and grouping.");
+        try
+        {
+            return Ok(await _usage.PeriodsAsync(Owner, start, end, zone, unit, ct));
+        }
+        catch (Npgsql.PostgresException ex) when (ex.SqlState == "22023")
+        {
+            return BadRequest("Time zone unavailable on this server.");
+        }
+    }
 
     /// <summary>The caller's limit situation: personal + effective limit, month-to-date spend.</summary>
     [HttpGet("limit")]

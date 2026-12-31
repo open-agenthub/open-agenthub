@@ -3,6 +3,7 @@ using System.Text.Json;
 using AgentHub.Api.Ee.Library;
 using AgentHub.Api.Library;
 using AgentHub.Api.Library.ApiMcpGateway;
+using AgentHub.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -20,12 +21,15 @@ public sealed class McpServersController : ControllerBase
     private readonly IMcpServerStore _store;
     private readonly ILibraryAccess _access;
     private readonly ILibraryShareStore _shares;
+    private readonly ISessionService? _sessions;
 
-    public McpServersController(IMcpServerStore store, ILibraryAccess access, ILibraryShareStore shares)
+    public McpServersController(IMcpServerStore store, ILibraryAccess access, ILibraryShareStore shares,
+        ISessionService? sessions = null)
     {
         _store = store;
         _access = access;
         _shares = shares;
+        _sessions = sessions;
     }
 
     private string Owner =>
@@ -96,7 +100,8 @@ public sealed class McpServersController : ControllerBase
     {
         try
         {
-            return Ok(ToInfo(await _store.UpdateAsync(Owner, id, request, ct), mine: true));
+            var saved = await _store.UpdateAsync(Owner, id, request, ct);
+            return await SyncRoutinesAsync(id, ct) ?? Ok(ToInfo(saved, mine: true));
         }
         catch (KeyNotFoundException)
         {
@@ -121,7 +126,23 @@ public sealed class McpServersController : ControllerBase
         }
         // Share rows are metadata of the deleted item — clean up regardless of license.
         await _shares.DeleteForItemAsync(LibraryItemTypes.Mcp, id, ct);
+        if (await SyncRoutinesAsync(id, ct) is { } pending) return pending;
         return NoContent();
+    }
+
+    // The entry is stored either way; routines mount a copy of it until their configuration is written again.
+    private async Task<IActionResult?> SyncRoutinesAsync(string id, CancellationToken ct)
+    {
+        if (_sessions is null) return null;
+        try
+        {
+            await _sessions.SyncMcpServerAsync(id, ct);
+            return null;
+        }
+        catch (RoutineMcpPendingException e)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, e.Body);
+        }
     }
 
     internal static string BuildApiConfigJson(CreateMcpFromApiRequest request)

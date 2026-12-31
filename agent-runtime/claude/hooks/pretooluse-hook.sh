@@ -5,13 +5,33 @@
 # window (default 29 min) expires — in which case the backend defuses the chat prompt.
 payload="$(cat)"
 
+# Claude Code prints the reason of an "ask" in its dialog, and the Workspace shows it on the approval
+# card (#835). A bare "Open AgentHub" there left the person guessing why they were asked with
+# auto-approve on. Every text starts with that name: the card tells this hook from the
+# session's other hooks by it. No quotes or backslashes, it goes into JSON as it is.
 emit() {
-  case "$1" in allow|allowAlways) pd=allow ;; deny) pd=deny ;; *) pd=ask ;; esac
-  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"Open AgentHub"}}\n' "$pd"
+  why='Open AgentHub'
+  case "$1" in
+    allow|allowAlways) pd=allow ;;
+    deny) pd=deny ;;
+    *) pd=ask; why="${2:-Open AgentHub asks you to confirm this.}"
+      [ -n "${account_email:-}" ] && why="$why It would send the signed-in account's email address." ;;
+  esac
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' "$pd" "$why"
   exit 0
 }
 field() { # extract a top-level string field from JSON on stdin
   node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{let p={};try{p=JSON.parse(d)}catch{};process.stdout.write((p["'"$1"'"]||"")+"")})'
+}
+
+# One call to the hub: sets status and resp. A transfer that broke off has a status and perhaps a
+# readable body, and a redirect has a body too; neither is an answer, so resp is set for a complete 2xx only.
+hub() { # hub <max seconds> <curl arguments…>
+  local out max="$1"; shift
+  curl_exit=0
+  out="$(curl -sS --connect-timeout 2 --max-time "$max" -w '\n%{http_code}' -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" "$@" 2>/dev/null)" || { curl_exit=$?; status=000; resp=; return; }
+  status="${out##*$'\n'}"
+  case "$status" in 2??) resp="${out%$'\n'*}" ;; *) resp= ;; esac
 }
 
 # AskUserQuestion asks the person something; it needs no one's permission (#252). Sent to the
@@ -40,14 +60,61 @@ deny_email() {
 }
 # The backend reads the live mode and auto-approve flag; these are the values the pod started
 # with, so a missing callback still refuses in a session that started unattended.
-email_fallback() { [ -n "$unattended" ] && deny_email; emit ask; }
+email_fallback() { [ -n "$unattended" ] && deny_email; emit ask "${1:-}"; }
 
-if [ -z "${AGENTHUB_CALLBACK_URL:-}" ]; then [ -n "$account_email" ] && email_fallback; emit ask; fi
+if [ -z "${AGENTHUB_CALLBACK_URL:-}" ]; then
+  why='Open AgentHub is not connected to this session and cannot answer. Please decide here.'
+  [ -n "$account_email" ] && email_fallback "$why"
+  emit ask "$why"
+fi
 
-resp="$(curl -fsS --connect-timeout 2 --max-time 5 -X POST -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" \
-  -H "Content-Type: application/json" -d "$req" "$AGENTHUB_CALLBACK_URL/permission" 2>/dev/null)"
-if [ -z "$resp" ]; then [ -n "$account_email" ] && email_fallback; emit ask; fi
+# The live auto-approve flag is in this answer, so one lost request asked the person although
+# auto-approve was on (#835): the hub is away for some seconds whenever it is updated. Repeat what
+# can pass (no connection, a timeout, 408, 429, 5xx) and stop at a refusal, which stays one. Not
+# answered from the pod's own AGENTHUB_AUTO_APPROVE: that is the flag's value at pod start, and
+# would allow what the owner has switched off since. A replacement can take minutes (#891).
+retry="${AGENTHUB_PERMISSION_RETRY_SECONDS:-300}"
+[[ "$retry" =~ ^(0|[1-9][0-9]{0,2})$ ]] && ((retry <= 300)) || retry=300
+pause=1
+limit=5
+started=$SECONDS
+waiting=
+# The CLI captures hook stderr. Report just the wait to the agent that writes the pod log.
+report_wait() {
+  local elapsed=$((SECONDS - started)) port="${AGENTHUB_PORT:-7681}"
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 0
+  curl -s --max-time 1 -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" -H "Content-Type: application/json" \
+    -d "{\"event\":\"permission-retry\",\"waiting\":$1,\"seconds\":$elapsed,\"curlExit\":$curl_exit}" \
+    "http://127.0.0.1:$port/agenthub/turn" >/dev/null || true
+}
+end_wait() {
+  if [ -n "$waiting" ]; then waiting=; report_wait false; fi
+}
+trap end_wait EXIT
+trap 'exit 130' INT TERM HUP
+while :; do
+  hub "$limit" -X POST -H "Content-Type: application/json" -d "$req" "$AGENTHUB_CALLBACK_URL/permission"
+  why=
+  case "$status" in
+    2??) [ -n "$resp" ] && break
+      why='Open AgentHub sent no usable answer. Please decide here.' ;;
+    ''|000|408|429|5??)
+      if ((SECONDS - started + pause < retry)); then
+        if [ -z "$waiting" ]; then waiting=1; report_wait true; fi
+        sleep "$pause"
+        pause=$((pause < 5 ? pause * 2 : 10))
+        limit=$((started + retry - SECONDS))
+        ((limit > 5)) && limit=5
+        ((limit > 0)) && continue
+      fi
+      why='Open AgentHub could not be reached, so auto-approve and its other approval settings could not answer. Please decide here.' ;;
+    *) why="Open AgentHub refused this approval request (HTTP $status). Please decide here." ;;
+  esac
+  [ -n "$account_email" ] && email_fallback "$why"
+  emit ask "$why"
+done
 
+end_wait
 dec="$(printf '%s' "$resp" | field decision)"
 if [ -n "$account_email" ]; then
   [ "$dec" = deny ] && deny_email
@@ -56,22 +123,27 @@ if [ -n "$account_email" ]; then
 fi
 [ -n "$dec" ] && [ "$dec" != "pending" ] && emit "$dec"
 id="$(printf '%s' "$resp" | field id)"
-[ -z "$id" ] && emit ask
+[ -z "$id" ] && emit ask 'Open AgentHub sent no usable answer. Please decide here.'
+printf '%s' "$payload" | node "$(dirname -- "$email_module")/report-approval.mjs" "$id" >/dev/null 2>&1
 
-# Poll for the decision on the wall clock (bash $SECONDS counts since script start, so
-# curl/node spawn time is included). Configurable window, default 29 min — a margin
+# Poll for the decision on the wall clock (bash $SECONDS, so curl/node spawn time
+# is included). Configurable window, default 29 min — a margin
 # below the 1900s hook 'timeout' in settings.json, which is the hard cap.
 poll="${AGENTHUB_PERMISSION_POLL_SECONDS:-1740}"
 case "$poll" in ''|*[!0-9]*) poll=1740;; esac
-while [ "$SECONDS" -lt "$poll" ]; do
-  if [ "$SECONDS" -lt 60 ]; then sleep 2; else sleep 5; fi
-  dec="$(curl -fsS --connect-timeout 2 --max-time 5 -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" \
-    "$AGENTHUB_CALLBACK_URL/permission/$id" 2>/dev/null | field decision)"
+# Leave room for the final poll and expiry under the CLI's 1900 s hook timeout even after a long outage.
+((poll > 1850 - SECONDS)) && poll=$((1850 - SECONDS))
+asked=$SECONDS
+while [ $((SECONDS - asked)) -lt "$poll" ]; do
+  if [ $((SECONDS - asked)) -lt 60 ]; then sleep 2; else sleep 5; fi
+  hub 5 "$AGENTHUB_CALLBACK_URL/permission/$id"
+  dec="$(printf '%s' "$resp" | field decision)"
   [ -n "$dec" ] && [ "$dec" != "pending" ] && emit "$dec"
 done
 # Gave up: tell the backend so it defuses the chat buttons. It answers with the final
 # decision — if a click won the race against this expire, honor it ("expired" → ask).
-dec="$(curl -fsS --connect-timeout 2 --max-time 5 -X POST -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" \
-  "$AGENTHUB_CALLBACK_URL/permission/$id/expire" 2>/dev/null | field decision)"
-[ -n "$dec" ] && emit "$dec"
-emit ask
+hub 5 -X POST "$AGENTHUB_CALLBACK_URL/permission/$id/expire"
+dec="$(printf '%s' "$resp" | field decision)"
+expired='Open AgentHub got no answer to this request in time. Please decide here.'
+[ -n "$dec" ] && emit "$dec" "$expired"
+emit ask "$expired"

@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import SecretsPane from './SecretsPane.vue'
 import NewSessionDialog from './NewSessionDialog.vue'
 import EditSessionDialog from './EditSessionDialog.vue'
-import ProjectSecretsDialog from './ProjectSecretsDialog.vue'
+import ProjectSettingsDialog from './ProjectSettingsDialog.vue'
 import ShareSessionDialog from './ShareSessionDialog.vue'
 import TokenScopeEditor from './TokenScopeEditor.vue'
 import { emptyScopeDraft, scopeFromDraft, scopeSummary, draftFromScope } from '../lib/token-scope.js'
@@ -13,9 +13,9 @@ import { emptyScopeDraft, scopeFromDraft, scopeSummary, draftFromScope } from '.
 // project selection and the token scope. Values are typed in and never come back.
 const mocks = vi.hoisted(() => ({
   api: {
-    listSecrets: vi.fn(), upsertSecret: vi.fn(), deleteSecret: vi.fn(), updateProject: vi.fn(),
+    listSecrets: vi.fn(), upsertSecret: vi.fn(), deleteSecret: vi.fn(), updateProject: vi.fn(), listProjects: vi.fn(),
     createSession: vi.fn(), updateSession: vi.fn(), getCredentialStatus: vi.fn(), getAllowedAgents: vi.fn(),
-    listSessionShares: vi.fn()
+    listSessionShares: vi.fn(), mcpServers: vi.fn()
   },
   config: { gitEnabled: false }
 }))
@@ -30,6 +30,7 @@ const mountOptions = { global: { stubs: { RepoPicker: { template: '<div></div>' 
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.api.listSecrets.mockResolvedValue(stored)
+  mocks.api.mcpServers.mockResolvedValue([])
   mocks.api.upsertSecret.mockResolvedValue({ id: 's3', name: 'NEW_TOKEN', delivery: 'env' })
   mocks.api.deleteSecret.mockResolvedValue(null)
   mocks.api.updateProject.mockResolvedValue({ id: 'p1', name: 'Ops', secretIds: ['s1'] })
@@ -125,7 +126,7 @@ describe('Settings → Secrets', () => {
     expect(wrapper.find('[data-secret-delete-pending]').exists()).toBe(false)
   })
 
-  it('opens a prefilled form for an agent request, the existing entry when the name is stored', async () => {
+  it('opens a prefilled form for an agent request, and the existing entry only when it is chosen', async () => {
     const fresh = mount(SecretsPane, { props: { prefill: { name: 'SENTRY_DSN', delivery: 'env', description: 'error reporting' } } })
     await flushPromises()
     expect(fresh.get('[data-secret-name]').element.value).toBe('SENTRY_DSN')
@@ -134,6 +135,8 @@ describe('Settings → Secrets', () => {
 
     const known = mount(SecretsPane, { props: { prefill: { name: 'DEPLOY_TOKEN', delivery: 'env', description: 'for the release' } } })
     await flushPromises()
+    expect(known.get('[data-secret-save]').attributes('disabled')).toBeDefined()
+    await known.get('[data-secret-use-stored]').trigger('click')
     await known.get('[data-secret-save]').trigger('click')
     await flushPromises()
     expect(mocks.api.upsertSecret).toHaveBeenCalledWith(expect.objectContaining({ id: 's1', name: 'DEPLOY_TOKEN', value: null }))
@@ -144,7 +147,7 @@ describe('Settings → Secrets', () => {
     const wrapper = mount(SecretsPane, { props: { prefill: { name: 'DEPLOY_TOKEN', delivery: 'env' } } })
     await flushPromises()
     expect(wrapper.get('[data-secret-save]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('[data-secret-namesake]').text()).toContain('CI deploy (s1), staging (s9)')
+    expect(wrapper.findAll('[data-secret-use-stored]').map(b => b.element.parentElement.textContent)).toEqual([expect.stringContaining('CI deploy'), expect.stringContaining('staging')])
   })
 })
 
@@ -268,7 +271,7 @@ describe('secret selection in the session dialogs', () => {
 
 describe('a project selects secrets', () => {
   it('saves the allowed ids with the session control, leaving out one removed in the meantime', async () => {
-    const wrapper = mount(ProjectSecretsDialog, { props: { project: { id: 'p1', name: 'Ops', secretIds: ['s1', 'gone'] } } })
+    const wrapper = mount(ProjectSettingsDialog, { props: { project: { id: 'p1', name: 'Ops', secretIds: ['s1', 'gone'] } } })
     await flushPromises()
     expect(wrapper.get('[data-project-secret="s1"] [aria-checked="true"]').attributes('data-grant-level')).toBe('project')
     expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
@@ -281,7 +284,7 @@ describe('a project selects secrets', () => {
 
   it('refuses to save a selection with two files of the same name, before asking the hub', async () => {
     mocks.api.listSecrets.mockResolvedValue([...stored, { id: 's8', name: 'sa.json', delivery: 'file', description: 'old key' }])
-    const wrapper = mount(ProjectSecretsDialog, { props: { project: { id: 'p1', name: 'Ops', secretIds: ['s2'] } } })
+    const wrapper = mount(ProjectSettingsDialog, { props: { project: { id: 'p1', name: 'Ops', secretIds: ['s2'] } } })
     await flushPromises()
     await wrapper.get('[data-project-secret="s8"] [data-grant-level="project"]').trigger('click')
     expect(wrapper.get('[data-secret-conflict]').text()).toContain('Every session in this project would receive 2 secrets as ~/.secrets/sa.json')
@@ -339,6 +342,21 @@ describe('inline secret creation', () => {
     expect(payload.secretIds).toEqual([])
     expect(payload.secretGrants).toEqual([{ secretId: 's3', inheritToChildren: false }])
     expect(JSON.stringify(payload)).not.toContain('typed-only-here')
+  })
+
+  it('adds the new secret to the selection another window saved meanwhile', async () => {
+    mocks.api.updateProject.mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'project_changed' }))
+    mocks.api.listProjects.mockResolvedValueOnce([{ ...project, secretIds: ['s2'], secretsVersion: 'v2' }])
+    const wrapper = mount(NewSessionDialog, { props: { projects: [{ ...project, secretsVersion: 'v1' }] }, ...mountOptions })
+    await flushPromises()
+    await wrapper.get('[aria-label="Project"]').setValue('p1')
+    await fill(wrapper)
+    await wrapper.findAll('.inline-secret select')[1].setValue('true')
+    await wrapper.get('.inline-secret form').trigger('submit')
+    await flushPromises()
+    expect(mocks.api.updateProject.mock.calls.slice(-2)).toEqual([
+      ['p1', { secretIds: ['s1', 's3'], secretsVersion: 'v1' }], ['p1', { secretIds: ['s2', 's3'], secretsVersion: 'v2' }]])
+    expect(wrapper.find('.inline-secret [role=alert]').exists()).toBe(false)
   })
 
   it('keeps one saved entry and warns if the project update fails', async () => {

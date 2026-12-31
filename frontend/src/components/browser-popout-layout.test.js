@@ -38,10 +38,26 @@ it('shows Files when browser is popped out and collapses after Files closes', as
   wrapper.findComponent(BrowserStub).vm.$emit('popout-change', true)
   await flushPromises()
   expect(wrapper.get('.companion-side').attributes('style') || '').not.toContain('display: none')
-  expect(wrapper.get('[data-workspace-tab="files"]').element.parentElement.classList.contains('active')).toBe(true)
-  await wrapper.get('[data-files-close]').trigger('click')
+  expect(wrapper.get('[data-session-split]').attributes('data-pane')).toBe('files')
+  // Closing the pane must not end the browser's own window.
+  await wrapper.vm.show('chat')
+  await flushPromises()
+  expect(wrapper.findComponent(BrowserStub).exists()).toBe(true)
   expect(wrapper.get('.companion-side').attributes('style')).toContain('display: none')
   wrapper.unmount()
+})
+
+it('shows the browser when it is asked back, and keeps Files when its window is just closed (#800 review)', async () => {
+  for (const [asked, pane] of [[true, 'browser'], [false, 'files']]) {
+    const wrapper = mountWorkspace()
+    wrapper.findComponent(BrowserStub).vm.$emit('popout-change', true)
+    await wrapper.vm.openFiles?.()
+    await wrapper.vm.show('files')
+    wrapper.findComponent(BrowserStub).vm.$emit('popout-change', false, asked)
+    await flushPromises()
+    expect(wrapper.get('[data-session-split]').attributes('data-pane')).toBe(pane)
+    wrapper.unmount()
+  }
 })
 
 it('keeps Files selected when a stopped browser closes its pop-out during unmount', async () => {
@@ -57,7 +73,7 @@ it('keeps Files selected when a stopped browser closes its pop-out during unmoun
   wrapper.findComponent(ClosingBrowser).vm.$emit('popout-change', true)
   await flushPromises()
   await wrapper.setProps({ session: { id: 'layout', browser: { phase: 'Stopped' } } })
-  expect(wrapper.get('[data-workspace-tab="files"]').element.parentElement.classList.contains('active')).toBe(true)
+  expect(wrapper.get('[data-session-split]').attributes('data-pane')).toBe('files')
   expect(wrapper.find('.browser-return').exists()).toBe(false)
   wrapper.unmount()
 })

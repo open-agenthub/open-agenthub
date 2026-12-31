@@ -39,7 +39,7 @@ async function run() {
     await shot('problems')
     await page.keyboard.press('Escape')
     assert(await indicator.evaluate(el => el === document.activeElement))
-    if (mobile) await page.getByRole('button', { name: /Session details and actions/ }).click()
+    if (mobile) await page.getByRole('button', { name: /Session actions/ }).click()
     await page.locator(mobile ? '[data-menu-pause]' : '[data-session-bar] [aria-label="Pause"]').click()
     const dialog = page.getByRole('dialog', { name: 'Recent progress may not be saved' })
     await dialog.waitFor()

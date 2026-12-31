@@ -338,6 +338,7 @@ builder.Services.AddSingleton<AgentHub.Api.Permissions.IPermissionPromptEditor>(
 builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier, AgentHub.Api.Chat.Signal.SignalNotifier>();
 builder.Services.AddHostedService<AgentHub.Api.Chat.Signal.SignalReceiveService>();
 
+builder.Services.AddHostedService<SecretRequestRecoveryService>();
 // Safety net: expires pending permission prompts whose hook never called /expire.
 builder.Services.AddHostedService<AgentHub.Api.Permissions.PermissionSweepService>();
 
@@ -357,6 +358,7 @@ builder.Services.AddSingleton<TranscriptHistoryTrim>();
 builder.Services.AddHostedService<TranscriptHistoryTrimService>();
 builder.Services.AddHostedService<SessionRuntimeImageSweepService>();
 builder.Services.AddHostedService<SessionSecretCopyRepairService>();
+builder.Services.AddHostedService<RoutineMcpRepairService>();
 
 // The hub renews every stored Claude login before it expires and hands the new tokens to the
 // running sessions on it (docs/provider-accounts.md, "The hub owns each login", issue #116).
@@ -735,6 +737,7 @@ app.UseApiKeyClientAddress(builder.Configuration);
 
 app.UseCors();
 app.UseWebSockets();
+app.Use(AgentHub.Api.Persistence.DatabaseBusy.AnswerAsync);
 
 // RFC 9728: every 401 on /mcp must point the client at the protected-resource metadata, which
 // is how an MCP client discovers where to authenticate.

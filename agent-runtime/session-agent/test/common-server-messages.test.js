@@ -466,3 +466,46 @@ test('a priority message during a turn is queued by the CLI: one Enter, no wait 
   assert.deepEqual(answer, { delivered: 'pty' });
   assert.deepEqual(writes, ['\x1b[200~' + EXPECTED_TEXT + '\x1b[201~', '\r']);
 });
+
+test('retrying a direct push after an acknowledgement was lost does not type or interrupt twice', async () => {
+  const harness = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'correct-token' }, {}, delayRecorder());
+  const push = () => requestHttp(harness, 'POST', '/agenthub/messages', messageHeaders, fleetMessage({ interrupt: true }));
+  const first = await push();
+  const writes = [...harness.terminals[0].writes];
+  assert.ok(writes.includes(EXPECTED_TEXT));
+  assert.equal((await push()).body, first.body);
+  assert.deepEqual(harness.terminals[0].writes, writes);
+});
+
+test('the mod is notified without a body and shares one hub take with the inbox', async () => {
+  const { harness, hub } = turnHarness({ AGENTHUB_MOD_TOKEN: 'mod-secret', AGENTHUB_MOD_NEXT_TURN: '1' })
+  const post = (headers = modHeaders) => requestHttp(harness, 'POST', '/agenthub/mod/take', headers, '', '127.0.0.1')
+  await requestHttp(harness, 'POST', '/agenthub/mod/heartbeat', modHeaders, '', '127.0.0.1')
+  const body = fleetMessage({ priority: false })
+  hub.waiting.push(JSON.parse(body))
+  const answer = await requestHttp(harness, 'POST', '/agenthub/messages', messageHeaders, body)
+  assert.equal(JSON.parse(answer.body).delivered, 'next-turn')
+  const poll = await requestHttp(harness, 'GET', '/agenthub/mod/inbox', modHeaders, '', '127.0.0.1')
+  assert.deepEqual(JSON.parse(poll.body), { hubPending: true, messages: [] })
+  assert.equal((await post(messageHeaders)).status, 401)
+  assert.equal(hub.takes.length, 0)
+  assert.deepEqual(JSON.parse((await post()).body).messages, [JSON.parse(body)])
+  assert.deepEqual(JSON.parse((await post()).body).messages, [])
+  assert.equal(hub.takes[0], CALLBACK + '/messages?via=next_turn')
+});
+
+test('without a live mod the sender sees inbox even though a later poll can recover the row', async () => {
+  const { harness, advance, hub } = turnHarness({ AGENTHUB_MOD_TOKEN: 'mod-secret', AGENTHUB_MOD_NEXT_TURN: '1' })
+  const push = async () => {
+    const response = await requestHttp(harness, 'POST', '/agenthub/messages', messageHeaders, fleetMessage({ priority: false }))
+    assert.deepEqual(JSON.parse(response.body), { delivered: 'unavailable', reason: 'not_priority' })
+  }
+  await push()
+  advance(60_000)
+  await push()
+  assert.equal(hub.takes.length, 0)
+  const poll = await requestHttp(harness, 'GET', '/agenthub/mod/inbox', modHeaders, '', '127.0.0.1')
+  assert.equal(JSON.parse(poll.body).hubPending, true)
+  advance(60_000)
+  await push()
+});

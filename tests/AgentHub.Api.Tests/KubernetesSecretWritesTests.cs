@@ -42,6 +42,8 @@ public class KubernetesSecretWritesTests
         {
             ["credentials"] = () => service.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = Value }),
             ["git token"] = () => service.UpsertGitPatAsync("owner", new UpsertGitPatRequest { Kind = "gitlab", Host = "git.example.com", Token = Value }),
+            ["guarded git token"] = () => service.UpsertGitPatAsync("owner", new UpsertGitPatRequest { Kind = "gitlab", Host = "git.example.com", Token = Value, ExpectedId = "none" }),
+            ["replaced git token"] = () => service.UpsertGitPatAsync("from", new UpsertGitPatRequest { Kind = "gitlab", Host = "git.example.com", Token = Value, ExpectedId = "none" }),
             ["provider login"] = () => service.StoreProviderLoginAsync("owner", AgentKind.Claude, login, null, null),
             ["stored secret"] = () => service.UpsertSessionSecretAsync("owner", new("A", "env", Value, null)),
             ["git provider token"] = () => git.TryWriteAsync(new GitTokenSnapshot("owner", new Dictionary<string, byte[]>(), null),

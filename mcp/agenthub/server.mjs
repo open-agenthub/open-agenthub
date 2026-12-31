@@ -89,7 +89,7 @@ register('session_create', {
     + 'New sessions run tools without asking unless auto-approve is turned off. '
     + 'Pass autoApprove: false to require approval. '
     + 'autoDeleteAfter ("90m", "12h", "3d") makes the session delete itself after that long since '
-    + 'its last activity (autoDeleteFrom "lastActivity", the default) or since its start; the '
+    + 'its last use or work (autoDeleteFrom "lastActivity", the default) or since its start, even while it works; the '
     + 'response\'s expiresAt says when. '
     + 'credentialId picks the stored provider login and gitPatIds (comma-separated, one per host, "none" for no '
     + 'token) the git tokens the session gets; credentials_list shows what is available to this token. '
@@ -261,7 +261,7 @@ register('agent_send', {
     + '(scope the lookup with projectId); an ambiguous title fails with the candidate list. By default '
     + 'the agent reads it via its in-session agent_inbox tool. priority pushes it straight into the '
     + 'running agent\'s prompt; interrupt also stops its current work first (implies priority). The '
-    + 'result\'s deliveredVia says where it went: inbox, injected, mod or next_turn (handed over when its current turn ends).',
+    + 'result\'s deliveredVia says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).',
   inputSchema: z.object({
     to: z.string().min(1).max(256),
     message: z.string().min(1).max(4000),

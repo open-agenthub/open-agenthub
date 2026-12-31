@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   ADMIN_SETTINGS_TABS, PERSONAL_SETTINGS_TABS, SETTINGS_DEFAULT_TAB,
-  isAdminSettingsTab, isSettingsTab, settingsPath, settingsTabFromPath, sharedTokenFromPath
+  isAdminSettingsTab, isSettingsTab, settingsPath, settingsTabFromPath, sharedTokenFromPath,
+  pageFromPath, pagePath
 } from './routes.js'
 
 describe('sharedTokenFromPath', () => {
@@ -69,4 +70,19 @@ describe('tab classification', () => {
 
 it('keeps malformed shared token escapes in the invalid-link flow', () => {
   expect(sharedTokenFromPath('/shared/%broken')).toBe('%broken')
+})
+
+describe('page addresses (#783)', () => {
+  it('maps the shell pages both ways and leaves everything else to the session view', () => {
+    for (const page of ['sessions', 'routines', 'usage', 'guide']) expect(pageFromPath(pagePath(page))).toBe(page)
+    expect(pageFromPath('/routines/')).toBe('routines')
+    for (const path of ['/', '/s/abc', '/settings/mcp', '/nope']) expect(pageFromPath(path)).toBeNull()
+    expect(pagePath('new')).toBeNull()
+  })
+  it('keeps the old Connections address and gives every personal tab its own (#826)', () => {
+    expect(settingsTabFromPath('/connections')).toBe('connections')
+    expect(settingsTabFromPath('/connections/')).toBe('connections')
+    expect(pageFromPath('/connections')).toBeNull()
+    for (const tab of ['connections', 'interface', 'account']) expect(settingsTabFromPath(settingsPath(tab))).toBe(tab)
+  })
 })

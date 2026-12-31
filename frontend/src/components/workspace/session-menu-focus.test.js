@@ -23,6 +23,21 @@ const key = (el, key, shiftKey = false) => el.trigger('keydown', { key, shiftKey
 async function openMenu(w) { await w.get('[data-session-menu-toggle]').trigger('click'); await nextTick(); await nextTick() }
 
 describe('session menu keyboard (B1)', () => {
+  it('leaves Escape to its surroundings while it is closed, and keeps it while open', async () => {
+    const heard = []
+    const listen = event => { if (event.key === 'Escape') heard.push(true) }
+    document.body.addEventListener('keydown', listen)
+    const w = make(owner)
+    const toggle = w.get('[data-session-menu-toggle]')
+    await key(toggle, 'Escape')
+    expect(heard).toHaveLength(1)
+    await openMenu(w)
+    await key(w.get('[data-first]'), 'Escape')
+    expect(heard).toHaveLength(1)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    document.body.removeEventListener('keydown', listen)
+  })
+
   it('enters on the first rendered item and wraps arrows and Tab over rendered, enabled items only', async () => {
     const w = make(owner)
     await openMenu(w)
@@ -50,7 +65,7 @@ describe('session menu keyboard (B1)', () => {
     await openMenu(w)
     const panel = w.get('[data-session-menu-panel]')
     expect(document.activeElement).toBe(panel.element)
-    expect(panel.attributes('aria-label')).toBe('Session details and actions')
+    expect(panel.attributes('aria-label')).toBe('Session actions')
     await key(panel, 'Tab')
     expect(document.activeElement).toBe(panel.element)
     await key(panel, 'Escape')

@@ -7,6 +7,7 @@ import AdminLimitsView from './AdminLimitsView.vue'
 const mocks = vi.hoisted(() => ({
   api: {
     usageSummary: vi.fn(),
+    usagePeriods: vi.fn(),
     usageSessions: vi.fn(),
     usageLimit: vi.fn(),
     setUsageLimit: vi.fn(),
@@ -47,6 +48,7 @@ describe('UsageView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.api.usageSummary.mockResolvedValue(summary)
+    mocks.api.usagePeriods.mockResolvedValue(rows)
     mocks.api.usageSessions.mockResolvedValue(rows)
     mocks.api.usageLimit.mockResolvedValue(limitOk)
   })
@@ -59,6 +61,15 @@ describe('UsageView', () => {
     expect(sub).toContain('900 tokens')
     expect(sub).toContain('4 turns')
     expect(sub).not.toContain('$')
+  })
+
+  it('shows no empty table where nothing was used', async () => {
+    mocks.api.usagePeriods.mockResolvedValue([])
+    mocks.api.usageSessions.mockResolvedValue([])
+    const wrapper = mount(UsageView)
+    await flushPromises()
+    expect(wrapper.text()).toContain('No usage recorded in this range.')
+    expect(wrapper.text()).not.toContain('Cost by session')
   })
 
   it('shows money only on API rows, with the CLI the numbers come from', async () => {

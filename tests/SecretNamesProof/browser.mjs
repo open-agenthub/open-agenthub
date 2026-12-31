@@ -5,6 +5,7 @@
 // Run: node browser.mjs <chrome-headless-shell> <outdir>
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import newTask from '../new-task.cjs'
 
 const [chrome, out] = process.argv.slice(2)
 const { chromium } = createRequire(import.meta.url)('playwright-core')
@@ -44,18 +45,23 @@ check(renamed?.name === 'API_KEY_STAGING', 'renaming in Settings keeps the id', 
 await post('/secrets', { id: staging.id, name: 'API_KEY', delivery: 'env' })
 
 await page.goto('http://localhost:5173/')
-await page.click('text=+ Give an agent a task')
+await newTask.openNewTask(page, { details: true })
+await newTask.openSecrets(page)
+await newTask.openLibrary(page)
 await page.waitForSelector(`[data-secret-grant="${prod.id}"]`)
 await page.click(`[data-secret-grant="${prod.id}"] [data-grant-level="children"]`)
+await newTask.openLibrary(page) // folds up after each choice
 await page.click(`[data-secret-grant="${staging.id}"] [data-grant-level="session"]`)
 const conflict = await page.textContent('[data-secret-conflict]')
 check(conflict.includes('2 secrets as $API_KEY'), 'the new-session dialog shows the clash', conflict.replace(/\s+/g, ' ').trim())
-check(await page.isDisabled('[data-submit]'), 'and Start session is disabled')
+check(await page.isDisabled('[data-submit]'), 'and the start button is disabled')
 await page.locator('[data-secret-conflict]').scrollIntoViewIfNeeded()
 await page.screenshot({ path: `${out}/new-session-conflict.png`, fullPage: true })
 await page.click(`[data-secret-grant="${staging.id}"] [data-grant-level="none"]`)
 check(!(await page.$('[data-secret-conflict]')) && !(await page.isDisabled('[data-submit]')), 'revoking the grant clears it')
 
+// The menu shows on hover or focus, like the other row actions of the sidebar.
+await page.locator(`[data-project-menu="${project.id}"] .menu-btn`).focus()
 await page.click(`[data-project-menu="${project.id}"] .menu-btn`)
 await page.click(`[data-project-secrets-open="${project.id}"]`)
 await page.click(`[data-project-secret="${staging.id}"] [data-grant-level="project"]`)

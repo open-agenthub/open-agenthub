@@ -91,7 +91,8 @@ const createSchema = z.object({
 
 register('session_create', {
   description: 'Create and start a child session under this agent session. It joins this session\'s '
-    + 'project and, unless mcpConfigJson or mcpServerIds are given, gets the same MCP servers — so it '
+    + 'project and, unless mcpConfigJson or mcpServerIds are given, gets the same MCP servers (mcpServerIds can '
+    + 'name only library servers this session has) — so it '
     + 'shows up in agents_list and can be reached with agent_send, and has agent_inbox/agent_send '
     + 'itself to report back. Default mode is Interactive. New sessions run tools without asking '
     + 'unless auto-approve is turned off. Pass autoApprove: false to require approval. '
@@ -100,7 +101,7 @@ register('session_create', {
     + 'providerId on a repo to choose one yourself. hasMcp in the result counts '
     + 'only user MCP servers; the built-in agenthub tools are there in every mode except Scheduled. '
     + 'autoDeleteAfter ("90m", "12h", "3d") makes the child delete itself after that long since '
-    + 'its last activity (autoDeleteFrom "lastActivity", the default) or since its start. '
+    + 'its last use or work (autoDeleteFrom "lastActivity", the default) or since its start, even while it works. '
     + 'credentialId picks the stored provider login and gitPatIds (comma-separated, one per host, "none" for no '
     + 'token) the git tokens the child gets. secretIds (comma-separated ids from secrets_list, "none" for none) '
     + 'narrows the secrets it gets; omitted, it gets the project selection this session holds and grants marked inheritToChildren. Non-inheritable grants cannot be requested. accountFailover "off" keeps the child on its account '
@@ -257,9 +258,9 @@ register('agent_send', {
   description: 'Send a message/task to a peer agent (anyone in agents_list). "to" is a session id or a '
     + 'unique agent title (see agents_list); an ambiguous title fails with the candidate list. '
     + 'Shared sessions require collaborator access and accept normal priority only. '
-    + 'By default the peer reads it via its agent_inbox tool. priority pushes it straight into the '
+    + 'Plain messages wait for agent_inbox or the next turn on supported runtimes. priority pushes into the '
     + 'peer\'s running prompt; interrupt also stops the peer\'s current work first (implies priority). '
-    + 'The result\'s deliveredVia says where it went: inbox, injected, mod or next_turn (handed over when its current turn ends).',
+    + 'The result\'s deliveredVia says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).',
   inputSchema: z.object({
     to: z.string().min(1).max(256),
     message: z.string().min(1).max(4000),

@@ -6,10 +6,8 @@ const opener = window.opener
 function receive(event) {
   if (!opener || event.source !== opener || event.origin !== location.origin || event.data?.type !== 'browser-popout-state') return
   state.value = event.data
-  document.title = `${event.data.session.title || 'Session'} · Browser`
-}
-function bringBack() {
-  opener?.postMessage({ type: 'browser-popout-return' }, location.origin)
+  // The window has no bar of its own to say it (#826). First, because a long name cuts the end off.
+  document.title = `${event.data.canWrite ? '' : 'Read-only · '}${event.data.session.title || 'Session'} · Browser`
 }
 onMounted(() => {
   window.addEventListener('message', receive)
@@ -20,14 +18,13 @@ onBeforeUnmount(() => window.removeEventListener('message', receive))
 
 <template>
   <main class="browser-popout">
-    <button v-if="state" class="return-browser" type="button" @click="bringBack">Bring back to session</button>
+    <!-- The picture and nothing around it (#826). Closing the window brings the browser back, and the
+         session has a button for it. -->
     <BrowserPane v-if="state" :session="state.session" :can-write="state.canWrite" :shared-token="state.sharedToken" standalone />
     <p v-else>Open the browser from its session to use this window.</p>
   </main>
 </template>
 
 <style scoped>
-.browser-popout { height: 100dvh; display: flex; flex-direction: column; }
-.browser-popout :deep(.browser-pane) { flex: 1; }
-.return-browser { align-self: flex-end; margin: 4px 12px; }
+.browser-popout { height: 100dvh; }
 </style>

@@ -22,6 +22,41 @@ export function formatSecretSize(bytes) {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`
 }
 
+/** Why the hub took no answer to a secret request: somebody else was first (docs/session-secrets.md). */
+export function requestConflict(error) {
+  if (error?.status !== 409) return ''
+  const { error: code, answeredBy, status } = error.body || {}, who = answeredBy || 'Somebody else'
+  if (code === 'request_busy') return `${who} is entering it right now.`
+  if (code !== 'request_closed') return ''
+  return status === 'provided' ? `${who} has already entered it.` : status === 'refused' ? `${who} has refused it.` : 'The agent is no longer waiting for it.'
+}
+
+/**
+ * What became of an entry that did not count, in words that promise no more than the hub knows: it can
+ * have been in the session, or be there still. `cleanup` and `replaced` are the hub's; `sent` means
+ * that the connection broke and nobody here knows whether it arrived.
+ */
+export function entryFate({ cleanup, replaced, sent } = {}) {
+  const parts = []
+  if (replaced) parts.push('The stored secret may have its new value already, also in other sessions that use it.')
+  if (cleanup === 'pending') parts.push('Your entry can still be in this session; it is being removed.')
+  else if (cleanup === 'done') parts.push('Your entry may have been in this session for a moment; it has been removed.')
+  if (parts.length) return parts.join(' ')
+  return sent ? 'The connection broke while your entry was sent, so it may have arrived.' : 'What you typed was not saved.'
+}
+
+/** Why an answer failed, or '' when the message of the error itself has to do. */
+export function deliveryError(error) {
+  const conflict = requestConflict(error)
+  if (conflict) return error.body.error === 'request_closed' ? `${conflict} ${entryFate(error.body)}` : conflict
+  const { error: reason, cleanup, replaced } = error?.body || {}
+  const left = replaced || cleanup === 'pending' ? ` ${entryFate({ cleanup: cleanup === 'pending' ? cleanup : '', replaced })}` : ''
+  // Refused after the value was stored: the hub's own reason, and what is left.
+  if (error?.status === 400 && left) return `${reason}${left}`
+  if (reason !== 'secret_not_delivered') return ''
+  return `The hub could not deliver it.${left} Try again${cleanup === 'pending' ? ' in a few minutes' : ''}.`
+}
+
 export function deliveryLabel(delivery) {
   return delivery === 'file' ? 'file' : 'env'
 }

@@ -13,6 +13,9 @@ public sealed record SessionInterruption(
 {
     public const string Restarting = "restarting";
     public const string GaveUp = "gave_up";
+    /// <summary>Its owner is pausing or deleting it. Only seen by others when that ended before it was done;
+    /// <see cref="LastAttemptAt"/> is then when the recovery first saw it.</summary>
+    public const string Pausing = "pausing", Deleting = "deleting";
 }
 
 public interface ISessionInterruptionStore
@@ -30,6 +33,12 @@ public interface ISessionInterruptionStore
     /// whose pod is not healthy, instead of every running session on every pass.
     /// </summary>
     Task<IReadOnlyList<string>> ListCandidateIdsAsync(CancellationToken ct = default);
+    /// <summary>
+    /// Sessions that have been "starting" for a while with no request for their pod on its way. Most of them
+    /// have a pod that pulls its image; the caller looks. With <paramref name="only"/>, that session if it is one.
+    /// </summary>
+    Task<IReadOnlyList<string>> ListOldStartsAsync(string? only = null, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<string>>([]);
 }
 
 public sealed class PostgresSessionInterruptionStore(IConfiguration configuration) : ISessionInterruptionStore
@@ -52,6 +61,7 @@ public sealed class PostgresSessionInterruptionStore(IConfiguration configuratio
                 reason          TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_sessions_running ON sessions(status) WHERE status = 'Running';
+            CREATE INDEX IF NOT EXISTS idx_sessions_pending ON sessions(status) WHERE status = 'Pending';
             """, ct);
         await StoredFailureReasons.RewriteInterruptionsAsync(_db, ct);
     }
@@ -107,12 +117,28 @@ public sealed class PostgresSessionInterruptionStore(IConfiguration configuratio
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    public async Task<IReadOnlyList<string>> ListOldStartsAsync(string? only = null, CancellationToken ct = default)
+    {
+        // Setting up a start, before its request is noted, takes far less than these five minutes.
+        await using var command = _db.CreateCommand($"""
+            SELECT id FROM sessions s WHERE status = 'Pending' AND mode <> 'Scheduled' AND NOT provider_switch_pending
+              AND updated_at < now() - interval '5 minutes' AND NOT coalesce({PostgresSessionStartMarker.Unsettled}, false)
+              AND (@only::text IS NULL OR id = @only)
+              AND NOT EXISTS (SELECT 1 FROM session_interruptions i WHERE i.session_id = s.id AND i.state <> 'gave_up')
+            """);
+        command.Parameters.AddWithValue("only", (object?)only ?? DBNull.Value);
+        var ids = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) ids.Add(reader.GetString(0));
+        return ids;
+    }
+
     public async Task<IReadOnlyList<string>> ListCandidateIdsAsync(CancellationToken ct = default)
     {
         await using var command = _db.CreateCommand("""
             SELECT id FROM sessions WHERE status = 'Running' AND mode <> 'Scheduled'
             UNION
-            SELECT session_id FROM session_interruptions WHERE state = 'restarting'
+            SELECT session_id FROM session_interruptions WHERE state IN ('restarting', 'pausing', 'deleting')
             """);
         var ids = new List<string>();
         await using var reader = await command.ExecuteReaderAsync(ct);

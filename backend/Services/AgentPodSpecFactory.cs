@@ -258,6 +258,11 @@ public static class AgentPodSpecFactory
             new() { Name = "AGENTHUB_TRANSCRIPT_PUT_URL", Value = context.TranscriptPutUrl }
         };
 
+        // Older hubs cannot coordinate the mod with concurrent inbox and priority takes.
+        // Old runtimes ignore this capability and continue to own their local queue.
+        if (record.Agent == AgentKind.Claude && request.Mode == SessionMode.Interactive && record.UiMode != SessionUiMode.Chat)
+            env.Add(new V1EnvVar { Name = "AGENTHUB_MOD_NEXT_TURN", Value = "1" });
+
         void AddSubscriptionVolume(string name, string secretName)
         {
             // The secret holds every account of the user (docs/provider-accounts.md); the pod gets

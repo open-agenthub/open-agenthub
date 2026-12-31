@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 namespace AgentHub.Api.Models;
 
 /// <summary>How a stored secret reaches a session (docs/session-secrets.md).</summary>
@@ -24,7 +25,17 @@ public sealed record SessionSecretInfo(string Id, string Name, string Delivery, 
 /// again. The id identifies a secret, not the name: two may share a name (#253).
 /// </summary>
 public sealed record UpsertSessionSecretRequest(string? Name, string? Delivery, string? Value, string? Description,
-    string? Id = null);
+    string? Id = null)
+{
+    /// <summary>The id a new secret gets, chosen by the hub before it writes, so that an answer
+    /// that stops half-way can be found and removed (#827). Never read from a request body.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? NewId { get; init; }
+
+    // Only the hub knows who answered. Keep this decision out of the request body.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool EnteredByCollaborator { get; init; }
+}
 
 /// <summary>
 /// What answering a secret request gave the session: the secret, under the name the session sees
@@ -39,7 +50,7 @@ public sealed record SecretRequestBody(string? Name, string? Delivery, string? P
 /// <summary>
 /// The owner answers a request: with a stored secret by <see cref="SecretId"/>, or with
 /// <see cref="Secret"/>, which is stored in the same call so that a refused grant leaves nothing
-/// stored (#330).
+/// stored (#330). From a collaborator only the value in <see cref="Secret"/> counts (#827).
 /// </summary>
 public sealed record ProvideSecretRequestBody(string? SecretId, UpsertSessionSecretRequest? Secret = null);
 
@@ -47,6 +58,16 @@ public sealed record ProvideSecretRequestBody(string? SecretId, UpsertSessionSec
 public sealed record SessionSecretAccess(string SecretId, bool InheritToChildren = false);
 
 /// <summary>Persisted provenance is assigned by the service, never trusted from a request.</summary>
-public sealed record StoredSessionSecretGrant(string SecretId, bool InheritToChildren, string Source, string? SourceSessionId = null);
+public sealed record StoredSessionSecretGrant(string SecretId, bool InheritToChildren, string Source, string? SourceSessionId = null)
+{
+    /// <summary>The answers to secret requests this "requested" grant exists for, separated by spaces. Each takes
+    /// back its own entry only; without entries left the grant goes. Null for any other grant, and for one from
+    /// before this was recorded. Internal: not part of what the API returns.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Answers { get; init; }
+    /// <summary>One of <see cref="Answers"/> added the secret to the session's ceiling.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WidenedCeiling { get; init; }
+}
 
 public sealed record SessionSecretProvenance(string Id, string Name, string Delivery, string Provenance, bool InheritToChildren);

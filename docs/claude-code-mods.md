@@ -53,10 +53,9 @@ running it is submitted as a prompt, and with an interrupt it is submitted after
 The turn id comes from the main loop's `turn.start` and is cleared by its `turn.complete`. A
 subagent's turns fire the same events and are ignored. A passthrough `turn.step` observer counts
 the main loop's model requests. It is the only way to tell that a message appended while the
-last answer streamed was never read. Plain
-messages are submitted as a prompt too, but only once no turn runs; until then they set a
-status line, are printed by `/inbox`, and ride along as `context` with a prompt the person
-sends first (`docs/priority-messages.md` explains why they no longer wait for that prompt).
+last answer streamed was never read. Plain messages wait in the hub during a turn.
+The mod takes them at idle, on a person's prompt or on `/inbox` through the
+session agent. Older runtimes use the mod's local waiting list (#877).
 Its logic without the mods API sits in `hooks/lib.mjs`, so the session-agent node suite tests
 it; the hooks themselves are tested with `claude plugin test`, which the image build runs.
 

@@ -2,10 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, onMounted } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { SessionWorkspaceStub } from './session-workspace-stub.js'
 import TerminalView from '../TerminalView.vue'
 import WorkspaceComposer from './WorkspaceComposer.vue'
 import ConversationTimeline from './ConversationTimeline.vue'
-import { workspaceDrafts } from '../../lib/session-drafts.js'
+import { sendErrors, sending, workspaceDrafts } from '../../lib/session-drafts.js'
 
 const mocks = vi.hoisted(() => ({
   api: {
@@ -25,7 +26,7 @@ function view(props = {}) {
   const wrapper = mount(TerminalView, {
     props: { session, initialUi: 'terminal', ...props },
     global: { stubs: {
-      SessionWorkspace: { template: '<div><slot /></div>' }, ShareSessionDialog: true,
+      SessionWorkspace: SessionWorkspaceStub, ShareSessionDialog: true,
       TerminalPane: defineComponent({
         props: ['kind'], emits: ['status', 'activity', 'menu'],
         setup(props, { emit, expose }) {
@@ -48,12 +49,14 @@ function view(props = {}) {
   return wrapper
 }
 async function workspace(wrapper) {
-  await wrapper.get('[data-open-workspace]').trigger('click')
+  await wrapper.get('[data-view="chat"]').trigger('click')
   await flushPromises()
 }
 beforeEach(() => {
   localStorage.clear()
   workspaceDrafts.clear()
+  sending.clear()
+  sendErrors.clear()
   vi.clearAllMocks()
   mocks.holdConnection = false
   mocks.send.mockResolvedValue(undefined)
@@ -92,12 +95,12 @@ describe('integrated workspace', () => {
     expect(terminal.get('.tabs button.on').text()).toBe('Terminal')
     const workspaceView = view({ initialUi: 'workspace' })
     await flushPromises()
-    expect(workspaceView.get('.tabs button.on').text()).toBe('Workspace')
+    expect(workspaceView.get('.tabs button.on').text()).toBe('Chat')
     expect(localStorage.getItem('agenthub.preferredUi')).toBe('terminal')
     localStorage.setItem('agenthub.preferredUi', 'workspace')
     const preferred = view({ initialUi: null })
     await flushPromises()
-    expect(preferred.get('.tabs button.on').text()).toBe('Workspace')
+    expect(preferred.get('.tabs button.on').text()).toBe('Chat')
   })
   it('renders native roles, Markdown and compact activity, sends and stops through the existing terminal', async () => {
     const wrapper = view()
@@ -113,7 +116,7 @@ describe('integrated workspace', () => {
     await flushPromises()
     await wrapper.get('[aria-label="Stop the agent"]').trigger('click')
     expect(mocks.stop).toHaveBeenCalledOnce()
-    await wrapper.get('[data-drawer-agent]').trigger('click')
+    await wrapper.get('[data-view="terminal"]').trigger('click')
     await wrapper.get('[data-workspace-composer] textarea').setValue('Keep across views')
     await wrapper.findAll('.tabs button').find(button => button.text() === 'Terminal').trigger('click')
     await workspace(wrapper)
@@ -176,13 +179,13 @@ describe('integrated workspace', () => {
     expect(wrapper.get('textarea').element.value).toBe('Keep this draft')
   })
 
-  it('says "waiting for your reply", not "asking", for a turn that ended, in the terminal tab only (#343)', async () => {
-    const wrapper = view({ initialUi: 'terminal', session: { ...session, questionPending: true } })
-    await flushPromises()
-    expect(wrapper.get('[data-asking]').text()).toContain('THE AGENT IS WAITING FOR YOUR REPLY')
-    const workspace = view({ initialUi: 'workspace', session: { ...session, questionPending: true } })
-    await flushPromises()
-    expect(workspace.find('[data-asking]').exists()).toBe(false)
+  // The chat stays beside the terminal (#783), and its activity line and question notice say it.
+  it('needs no banner for a turn that ended, with the terminal open or closed (#343)', async () => {
+    for (const initialUi of ['terminal', 'workspace']) {
+      const wrapper = view({ initialUi, session: { ...session, questionPending: true } })
+      await flushPromises()
+      expect(wrapper.find('[data-asking]').exists()).toBe(false)
+    }
   })
 
   it('shows working separately from an approval, question or menu and clears it when stopped', async () => {
@@ -270,7 +273,7 @@ describe('integrated workspace', () => {
     let resolve
     mocks.api.getConversation.mockReturnValueOnce(new Promise(done => { resolve = done }))
     const wrapper = view()
-    await wrapper.get('[data-open-workspace]').trigger('click')
+    await wrapper.get('[data-view="chat"]').trigger('click')
     await wrapper.setProps({ session: { ...session, id: 's2' } })
     await flushPromises()
     resolve(page([entry('assistant', 'Old private message')]))
@@ -305,7 +308,7 @@ describe('workspace interaction boundaries', () => {
     expect(wrapper.get('[role=alert]').text()).toContain('Connection changed')
   })
 
-  it('keeps drafts per session and ignores the completion of a send from an old session', async () => {
+  it('keeps drafts per session, and does not bring back one that was sent after the person had left', async () => {
     let finish
     const wrapper = mount(WorkspaceComposer, { props: {
       sessionId: 's1', enabled: true, send: () => new Promise(resolve => { finish = resolve })
@@ -319,7 +322,9 @@ describe('workspace interaction boundaries', () => {
     await flushPromises()
     expect(wrapper.get('textarea').element.value).toBe('Second draft')
     await wrapper.setProps({ sessionId: 's1' })
-    expect(wrapper.get('textarea').element.value).toBe('First draft')
+    expect(wrapper.get('textarea').element.value).toBe('')
+    await wrapper.setProps({ sessionId: 's2' })
+    expect(wrapper.get('textarea').element.value).toBe('Second draft')
   })
 
   it('finds in message and tool contents while escaping untrusted output (#712)', async () => {

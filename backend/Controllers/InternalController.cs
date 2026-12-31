@@ -230,8 +230,9 @@ public sealed class InternalController : ControllerBase
         if (_completions is not null) await _completions.ResetAsync(id, false, ct);
         await _store.RecordTurnAsync(id, ct);
         // A reply can start another turn without reattaching the terminal. The old question
-        // would otherwise keep overriding live activity until the next socket connection.
-        await _store.SetQuestionPendingAsync(id, false, ct);
+        // would otherwise keep overriding live activity until the next socket connection. What
+        // the agent still waits for, a secret or a decision, stays (SessionQuestionFlag).
+        await _svc.ClearQuestionAsync(rec.Owner, id, ct);
         return NoContent();
     }
 
@@ -244,6 +245,8 @@ public sealed class InternalController : ControllerBase
 
         var stop = body.Event == "turn-ended";
         if (stop) await _store.RecordTurnAsync(id, ct);
+        // The end of a turn for the CLIs that report it only here, or a question. Sent once for each.
+        else await _store.TouchActivityAsync(id, ct);
         var completion = rec.Mode == SessionMode.Interactive && _completions is not null && (stop || body.Idle == true || rec.Agent == AgentKind.Cursor)
             && await _completions.TrackedAsync(id, ct);
         if (completion)
@@ -262,6 +265,37 @@ public sealed class InternalController : ControllerBase
             string.IsNullOrWhiteSpace(body.Message)
                 ? "The agent is waiting for your reply."
                 : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion);
+        return NoContent();
+    }
+
+    public record AgentStateBody(string? State);
+
+    /// <summary>
+    /// What the agent is doing, as the Workspace shows it (docs/session-expiry.md). The pod sends <c>working</c>
+    /// every <see cref="SessionActivity.ReportInterval"/> for as long as it does, and <c>waiting</c> or
+    /// <c>idle</c> once when that ends. Each counts as activity at the time it arrives.
+    /// </summary>
+    [HttpPost("agent-state")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> AgentState(string id, [FromBody] AgentStateBody body, CancellationToken ct)
+    {
+        var rec = await AuthAsync(id, ct);
+        if (rec is null) return Unauthorized();
+        if (body.State is not ("working" or "waiting" or "idle")) return BadRequest();
+        await _store.SetAgentWorkingAsync(id, rec.CallbackToken, ct);
+        return NoContent();
+    }
+
+    public record TerminalApprovalBody(Guid WaitId, bool Open);
+
+    // All the hub needs is that someone must return to the terminal. The command stays there.
+    [HttpPost("terminal-approval")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> TerminalApproval(string id, [FromBody] TerminalApprovalBody body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (body.WaitId == Guid.Empty) return BadRequest();
+        await _store.SetTerminalApprovalAsync(id, session.Owner, body.WaitId, body.Open, ct);
         return NoContent();
     }
 
@@ -485,7 +519,7 @@ public sealed class InternalController : ControllerBase
         return file is null ? Content("", "application/x-ndjson") : File(file, "application/x-ndjson");
     }
 
-    public record PermissionBody(string Tool, string? Input, string? Kind = null, string? Server = null);
+    public record PermissionBody(string Tool, string? Input, string? Kind = null, string? Server = null, string? Nonce = null);
     public record AgentPolicyBody(string Tool, JsonElement Input);
 
     /// <summary>
@@ -531,13 +565,15 @@ public sealed class InternalController : ControllerBase
 
         var req = new PermissionRequest
         {
-            Id = Guid.NewGuid().ToString("n")[..12],
+            Id = PermissionRequest.IdFor(id, body.Nonce, tool, body.Input, resourceServer),
             SessionId = id, Owner = rec.Owner,
             Tool = tool,
             McpServer = resourceServer,
             Summary = accountEmail ? "Sends the signed-in account's email address" : PermissionRequestDescriptor.ForTool(body.Tool)
         };
-        await _permissions.CreateAsync(req, ct);
+        // The hook repeats a request whose answer it lost. The first one may have been filed all the
+        // same; a second row would be asked twice, and one of the two would answer nothing.
+        if (!await _permissions.CreateAsync(req, ct)) return Ok(new { id = req.Id });
         await PermissionRelay.TryPostAsync(_permNotifiers, req, ct);
         return Ok(new { id = req.Id });
     }
@@ -738,7 +774,7 @@ public sealed class InternalController : ControllerBase
                 && !parentGrants.Any(g => g.SecretId == s && g.InheritToChildren)))
             return BadRequest("The requested secret is not selected for the child project.");
         var inheritedGrants = parentGrants.Where(g => g.InheritToChildren && requestedSecrets.Contains(g.SecretId))
-            .Select(g => g with { Source = "inherited", SourceSessionId = rec.Id }).ToList();
+            .Select(g => new StoredSessionSecretGrant(g.SecretId, g.InheritToChildren, "inherited", rec.Id)).ToList();
         forced = forced with
         {
             SecretIds = requestedSecrets.Where(s => projectSecrets is null || projectSecrets.Contains(s)).ToList(),
@@ -748,8 +784,10 @@ public sealed class InternalController : ControllerBase
         };
         try
         {
+            forced = await _svc.LimitChildMcpAsync(rec, forced, ct);
             return Ok(await _svc.CreateSessionAsync(rec.Owner, forced, ct));
         }
+        catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
         catch (ArgumentException e)
         {
             return BadRequest(e.Message);
@@ -758,6 +796,7 @@ public sealed class InternalController : ControllerBase
         {
             return StatusCode(StatusCodes.Status429TooManyRequests, e.Message);
         }
+        catch (ProjectDeletingException e) { return Conflict(e.Message); }
     }
 
     // ---------------------------------------------------------------- Secret requests (docs/session-secrets.md)
@@ -804,17 +843,23 @@ public sealed class InternalController : ControllerBase
         if (SessionSecretStore.NameError(name, delivery) is { } nameError) return BadRequest(new { error = nameError });
         var purpose = CleanPurpose(body.Purpose);
 
+        var open = await _secretRequests.ListPendingAsync(rec.Owner, rec.Id, ct);
+        // An answer in progress is already in the session but may still be taken back, so it is
+        // looked for before what the session holds. In every request, not the open ones: a late answer
+        // still being taken back is closed for people, and the session can hold its value until then.
+        if ((await _secretRequests.ListBySessionAsync(rec.Id, ct)).FirstOrDefault(r => r.Status == SecretRequest.Providing && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) is { } arriving)
+            return Ok(new { id = arriving.Id, status = arriving.PublicStatus });
+
         var held = await _svc.SessionSecretIdsAsync(rec.Owner, rec, ct);
         var existing = (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
             .FirstOrDefault(s => held.Contains(s.Id) && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
         if (existing is not null)
             return Ok(new { status = SecretRequest.Provided, name = existing.Name, delivery = existing.Delivery });
 
-        var open = await _secretRequests.ListPendingAsync(rec.Owner, rec.Id, ct);
         // Asking again for the same name waits on the request already open instead of posting a
         // second question for it.
         if (open.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) is { } same)
-            return Ok(new { id = same.Id, status = same.Status });
+            return Ok(new { id = same.Id, status = same.PublicStatus });
         if (open.Count >= MaxOpenSecretRequests)
             return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "too many open secret requests" });
 
@@ -843,6 +888,9 @@ public sealed class InternalController : ControllerBase
         return await SecretRequestAnswerAsync(rec, reqId, ct);
     }
 
+    // An answer usually takes well under a second to deliver; the tool's own call waits five minutes.
+    private static readonly TimeSpan ExpiryPatience = TimeSpan.FromSeconds(20);
+
     /// <summary>The tool gave up waiting. Returns the final state, which is "provided" when the
     /// owner's answer won the race against the expiry.</summary>
     [HttpPost("secret-requests/{reqId}/expire")]
@@ -852,7 +900,7 @@ public sealed class InternalController : ControllerBase
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
         if (await _secretRequests.GetAsync(reqId, ct) is { } r && r.SessionId == rec.Id)
-            await _secretRequests.ResolveAsync(reqId, SecretRequest.Expired, null, ct);
+            await new SecretRequestAnswers(_secretRequests, _svc, _store).ExpireAsync(r, ExpiryPatience, ct);
         return await SecretRequestAnswerAsync(rec, reqId, ct);
     }
 
@@ -861,7 +909,8 @@ public sealed class InternalController : ControllerBase
         var request = await _secretRequests!.GetAsync(reqId, ct);
         if (request is null || request.SessionId != rec.Id) return NotFound();
         if (request.Status != SecretRequest.Provided || request.SecretId is null)
-            return Ok(new { id = request.Id, status = request.Status });
+            // Given up on: the answer being delivered is taken back, so it never was one.
+            return Ok(new { id = request.Id, status = request.PublicStatus });
         var secret = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).FirstOrDefault(s => s.Id == request.SecretId);
         return secret is null
             ? Ok(new { id = request.Id, status = SecretRequest.Refused })
@@ -1075,7 +1124,7 @@ public sealed class InternalController : ControllerBase
                 if (shared is null || shared.Session.Owner == rec.Owner) continue;
                 var session = shared.Session;
                 result.Add(new ProjectAgentInfo(session.Id, session.Title, null, session.Status, session.Mode,
-                    session.Agent, session.QuestionPending, session.CreatedAt, Self: false,
+                    session.Agent, session.NeedsAnswer, session.CreatedAt, Self: false,
                     Owner: session.Owner, AccessRole: shared.Level.ToString()));
             }
         }

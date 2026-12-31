@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, onMounted } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
+import { SessionWorkspaceStub } from './session-workspace-stub.js'
 import TerminalView from '../TerminalView.vue'
 
 // #112: the agent CLI's own menus show up in the Workspace and can be answered there.
@@ -28,7 +29,7 @@ function view() {
   const wrapper = mount(TerminalView, {
     props: { session, initialUi: 'workspace' },
     global: { stubs: {
-      SessionWorkspace: { template: '<div><slot /></div>' }, ShareSessionDialog: true,
+      SessionWorkspace: SessionWorkspaceStub, ShareSessionDialog: true,
       TerminalPane: defineComponent({
         props: ['kind'], emits: ['status', 'menu', 'activity'],
         setup(props, { emit, expose }) {
@@ -48,7 +49,7 @@ function view() {
   wrappers.push(wrapper)
   return wrapper
 }
-const drawerOpen = wrapper => wrapper.get('[data-drawer-agent]').attributes('aria-pressed') === 'true'
+const terminalOpen = wrapper => wrapper.get('[data-view="terminal"]').attributes('aria-pressed') === 'true'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -91,14 +92,14 @@ describe('agent CLI menus in the Workspace', () => {
     const wrapper = view()
     await flushPromises()
     expect(wrapper.find('[data-cli-menu]').exists()).toBe(false)
-    expect(drawerOpen(wrapper)).toBe(false)
+    expect(terminalOpen(wrapper)).toBe(false)
 
     mocks.menu(login)
     await flushPromises()
     // #344: the login method menu is the sign-in's first step, and says so.
     expect(wrapper.get('[data-cli-menu]').text()).toContain('Sign in to the agent CLI')
     expect(wrapper.get('[data-cli-menu]').text()).toContain('Select login method:')
-    expect(drawerOpen(wrapper)).toBe(false)
+    expect(terminalOpen(wrapper)).toBe(false)
 
     await wrapper.get('[data-cli-option="2"]').trigger('click')
     expect(mocks.sendKeys).toHaveBeenCalledWith(['\x1b[B', '\r'])
@@ -107,7 +108,7 @@ describe('agent CLI menus in the Workspace', () => {
     mocks.menu(null)
     await flushPromises()
     expect(wrapper.find('[data-cli-menu]').exists()).toBe(false)
-    expect(drawerOpen(wrapper)).toBe(false)
+    expect(terminalOpen(wrapper)).toBe(false)
   })
 
   it('cancels with Esc', async () => {
@@ -119,16 +120,16 @@ describe('agent CLI menus in the Workspace', () => {
     expect(mocks.sendKeys).toHaveBeenCalledWith(['\x1b'])
   })
 
-  it('leaves the explicitly opened drawer open when the menu goes', async () => {
+  it('leaves the explicitly opened terminal open when the menu goes', async () => {
     const wrapper = view()
     await flushPromises()
     mocks.menu(login)
     await flushPromises()
     await wrapper.get('[data-cli-open-terminal]').trigger('click')
-    expect(drawerOpen(wrapper)).toBe(true)
+    expect(terminalOpen(wrapper)).toBe(true)
     mocks.menu(null)
     await flushPromises()
-    expect(drawerOpen(wrapper)).toBe(true)
+    expect(terminalOpen(wrapper)).toBe(true)
   })
 
   it('refuses a composer message while a menu is open and keeps the draft, then sends once it is gone', async () => {
@@ -203,9 +204,9 @@ describe('agent CLI menus in the Workspace', () => {
     await flushPromises()
     expect(wrapper.get('[data-cli-menu]').text()).toContain('waiting for input')
     expect(wrapper.find('[data-cli-option]').exists()).toBe(false)
-    expect(drawerOpen(wrapper)).toBe(false)
+    expect(terminalOpen(wrapper)).toBe(false)
     await wrapper.get('[data-cli-open-terminal]').trigger('click')
-    expect(drawerOpen(wrapper)).toBe(true)
+    expect(terminalOpen(wrapper)).toBe(true)
   })
 })
 
@@ -230,7 +231,7 @@ describe('CLI sign-in in Workspace', () => {
     expect(mocks.submit).not.toHaveBeenCalled()
     expect(wrapper.get('[data-workspace-composer] textarea').element.value).toBe('Run checks')
     expect(wrapper.get('[data-cli-signin-code]').element.value).toBe('')
-    expect(drawerOpen(wrapper)).toBe(false)
+    expect(terminalOpen(wrapper)).toBe(false)
     mocks.menu({ kind: 'signin', mode: 'outcome', status: 'failed', retry: true, options: [] })
     await flushPromises()
     expect(wrapper.get('[data-cli-signin]').text()).toContain('Sign-in failed')

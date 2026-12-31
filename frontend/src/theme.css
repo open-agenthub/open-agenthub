@@ -8,189 +8,204 @@
    data-theme on <html> before the first paint; the light block matches only that. */
 :root {
   color-scheme: dark;
-  /* Warm dark theme. */
-  --bg:        #131211;
-  --sidebar:   #171614;
-  --panel:     #1a1917;   /* cards */
-  --panel-2:   #23211d;   /* raised / active */
-  --hover:     #1d1b18;   /* row hover */
-  --input:     #161511;
-  --border:    #26241f;
-  --border-2:  #2e2b25;   /* card borders */
-  --border-3:  #3a362e;   /* outlined buttons */
-  --input-border: #6e695f;
-  --text:      #E9E6E1;
-  --strong:    #FFFFFF;
-  --btn-text:  #d6d1c8;
-  --code-text: #c9c4bb;
-  --muted:     #a39e96;
-  --muted-2:   #8d8880;
-  --muted-3:   #918c83;
-  --faint:     #8f8a81;   /* least prominent text; still 4.5:1 on every surface it sits on */
-  --section-label: #8a857c;
-  --avatar:    #3d3a33;
-  --badge:     #33302a;
-  --accent:    #5AA9F5;   /* signal blue: attention/control */
-  --accent-2:  #8CC5FA;   /* accent hover */
-  --on-accent: #10151C;
-  --running:   #5FD68B;   /* running/healthy */
-  --ok:        #5FD68B;
-  --warn:      #F5C55A;   /* waiting on you, auto approve */
-  --sched:     #c9b8f9;   /* scheduled */
-  --danger:    #F57A6A;
-  --danger-strong: #f0605a;
-  --paused:    #a39e96;
-  --on-danger: #1a0f0d;
+  /* Indigo dark theme (docs/design/ui-redesign.md). */
+  --bg:        #15173B;
+  --sidebar:   #0E1030;
+  --panel:     #15173B;   /* cards */
+  --panel-2:   #22265A;   /* raised / active */
+  --hover:     #1C1F4C;   /* row hover */
+  --input:     #0E1030;
+  --border:    #303466;
+  --border-2:  #3A3F78;   /* card borders */
+  --border-3:  #6E76BC;   /* outlined buttons */
+  --input-border: #6E76BC;
+  --text:      #F2F3FF;
+  --strong:    #F2F3FF;
+  --btn-text:  #E3E6FF;
+  --code-text: #DDE0FA;
+  --muted:     #ABB0DA;
+  --muted-2:   #ABB0DA;
+  --muted-3:   #A6ABD6;
+  --faint:     #A0A6D4;   /* least prominent text; still 4.5:1 on every surface it sits on */
+  --section-label: #ABB0DA;
+  --avatar:    #2A2F66;
+  --badge:     #4A2F2B;
+  --accent:    #8EA1FF;   /* action */
+  --accent-2:  #AEBBFF;   /* accent hover */
+  --on-accent: #0E1030;
+  --running:   #5FD68B;   /* a green dot, told apart from the other marks by its shape and its label */
+  --ok:        #7FE0B8;
+  --warn:      #FFB27D;   /* waiting on you, auto approve */
+  --sched:     #C9B8F9;   /* scheduled */
+  --danger:    #FF9489;
+  --danger-strong: #FF7E72;
+  --paused:    #ABB0DA;
+  --on-danger: #1A0B14;
+
+  /* From the redesign (#783): the person's own selection and messages, and an agent's question.
+     Text on --ask-strong is always dark: white on this orange is 2.2:1. */
+  --soft:          #2A2F66;
+  --ask:           #4A2F2B;
+  --ask-strong:    #FF9147;
+  --on-ask-strong: #15183D;
 
   /* Semantic surfaces: a banner or card that carries the meaning of warn/info/danger. */
-  --warn-surface:  #1f1b12;
-  --warn-line:     #4a3e1e;
-  --warn-text:     #d9a13c;
-  --warn-fill:     #2a2210;
-  --info-surface:  #121a24;
-  --info-surface-2: #0f1d2e;
-  --info-line:     #24405c;
-  --danger-surface: #1a1418;
+  --warn-surface:  #2E2433;
+  --warn-line:     #7A4B3A;
+  --warn-text:     #FFB27D;
+  --warn-fill:     #4A2F2B;
+  --info-surface:  #1C2052;
+  --info-surface-2: #2A2F66;
+  --info-line:     #4A5194;
+  --danger-surface: #35203F;
 
-  --overlay:        rgba(10, 9, 8, .7);
-  --overlay-strong: rgba(0, 0, 0, .73);
+  --overlay:        rgba(5, 6, 20, .7);
+  --overlay-strong: rgba(5, 6, 20, .8);
   --shadow-sm: rgba(0, 0, 0, .13);
   --shadow-md: rgba(0, 0, 0, .25);
   --shadow-lg: rgba(0, 0, 0, .5);
-  --well:      rgba(0, 0, 0, .25);   /* inset code and secret boxes */
+  --well:      rgba(5, 6, 20, .3);   /* inset code and secret boxes */
   --media-bg:  #000;
   /* An HTML file previewed in the Files pane is drawn on white in both themes: pages that set no
      background assume one, and their black text would vanish on the dark pane. */
   --doc-bg:    #fff;
 
-  /* Companion panes (Files, Browser, diff): a cooler surface family next to the conversation. */
-  --pane-bg:       #0c1118;
-  --pane-rail:     #121821;
-  --pane-bar:      #171c24;
-  --pane-bar-2:    #111721;
-  --pane-canvas:   #0b0f15;
-  --pane-code:     #111923;
-  --pane-line:     #29303a;
-  --pane-line-2:   #3b4655;
-  --pane-row-line: #202936;
-  --pane-hover:    #1b222c;
-  --pane-active:   #222b37;
-  --pane-selected: #1c2938;
-  --pane-text:     #dce5f1;
-  --pane-text-2:   #aeb8c8;
-  --pane-muted:    #8e9bad;
-  --pane-dim:      #8693a5;
-  --pane-strong:   #f2f6fb;
+  /* Companion panes (Files, Browser, diff): their own surface family next to the conversation. */
+  --pane-bg:       #0E1030;
+  --pane-rail:     #12143A;
+  --pane-bar:      #1B1E48;
+  --pane-bar-2:    #15173B;
+  --pane-canvas:   #0A0C26;
+  --pane-code:     #12143A;
+  --pane-line:     #303466;
+  --pane-line-2:   #6E76BC;
+  --pane-row-line: #22265A;
+  --pane-hover:    #1F2354;
+  --pane-active:   #2A2F66;
+  --pane-selected: #2A2F66;
+  --pane-text:     #F2F3FF;
+  --pane-text-2:   #CFD3F2;
+  --pane-muted:    #ABB0DA;
+  --pane-dim:      #A0A6D4;
+  --pane-strong:   #FFFFFF;
 
-  --diff-add-fg: #9be9ad;
-  --diff-add-bg: #173725;
-  --diff-del-fg: #ffb1b1;
-  --diff-del-bg: #412328;
-  --diff-hunk:   #98c9ff;
-  --diff-meta:   #b8c2cf;
+  --diff-add-fg: #C6F3DC;
+  --diff-add-bg: #174440;
+  --diff-del-fg: #FFCBD6;
+  --diff-del-bg: #4B2340;
+  --diff-hunk:   #AEBBFF;
+  --diff-meta:   #ABB0DA;
 
-  --seam-bg:   #151719;
-  --seam-line: #292a29;
-  --seam-grip: #353a40;
+  --seam-bg:   #15173B;
+  --seam-line: #303466;
+  --seam-grip: #6E76BC;
 
   /* The terminal's own surface; the ANSI palette lives in lib/theme.js (xterm takes an object). */
-  --term-bg: #0e0d0b;
-  --term-fg: #c9c4bb;
-  --term-dim: #8f8a81;
+  --term-bg: #0E1030;
+  --term-fg: #DDE0FA;
+  --term-dim: #A0A6D4;
 
-  --radius:    11px;
+  --radius:    12px;
   --radius-lg: 16px;
+  --radius-xl: 20px;
   --mono: 'JetBrains Mono', ui-monospace, monospace;
-  --ui: 'Public Sans', system-ui, sans-serif;
-  --display: 'Bricolage Grotesque Variable', 'Bricolage Grotesque', 'Public Sans', system-ui, sans-serif;
+  --ui: 'Funnel Sans Variable', system-ui, sans-serif;
+  --display: 'Funnel Display Variable', 'Funnel Sans Variable', system-ui, sans-serif;
 }
 
-/* Warm light theme. Text tokens are chosen for 4.5:1 against --bg, --panel and --sidebar, and
+/* Indigo light theme. Text tokens are chosen for 4.5:1 against --bg, --panel and --sidebar, and
    --input-border/--border-3 for 3:1, so controls stay recognisable on white. Semantic colours
-   are darker than their dark-theme twins: the dark theme's yellow warn on white is 1.6:1. */
+   are darker than their dark-theme twins: the dark theme's orange warn on white is 1.8:1. */
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg:        #f7f5f2;
-  --sidebar:   #efece7;
-  --panel:     #ffffff;
-  --panel-2:   #ebe7e0;
-  --hover:     #f1eee9;
-  --input:     #ffffff;
-  --border:    #e2ddd5;
-  --border-2:  #d6d0c6;
-  --border-3:  #8f887c;
-  --input-border: #8f887c;
-  --text:      #1f1c18;
-  --strong:    #0f0d0b;
-  --btn-text:  #2f2b26;
-  --code-text: #2f2b26;
-  --muted:     #57524a;
-  --muted-2:   #5c574f;
-  --muted-3:   #625d55;
-  --faint:     #6a645b;
-  --section-label: #625d55;
-  --avatar:    #e2ddd5;
-  --badge:     #f3e6c4;
-  --accent:    #1a62b0;
-  --accent-2:  #124f8f;
-  --on-accent: #ffffff;
-  --running:   #1b7140;
-  --ok:        #1b7140;
-  --warn:      #7d5000;
-  --sched:     #5f42b5;
-  --danger:    #b3352a;
-  --danger-strong: #a8231a;
-  --paused:    #625d55;
-  --on-danger: #ffffff;
+  --bg:        #FFFFFF;
+  --sidebar:   #EDF0FF;
+  --panel:     #FFFFFF;
+  --panel-2:   #E4E9FF;
+  --hover:     #F3F5FF;
+  --input:     #FFFFFF;
+  --border:    #DBE0F7;
+  --border-2:  #CDD4F2;
+  --border-3:  #7C83B8;
+  --input-border: #7C83B8;
+  --text:      #15183D;
+  --strong:    #15183D;
+  --btn-text:  #15183D;
+  --code-text: #15183D;
+  --muted:     #52567D;
+  --muted-2:   #52567D;
+  --muted-3:   #565A82;
+  --faint:     #5A5E86;
+  --section-label: #52567D;
+  --avatar:    #D8DFFF;
+  --badge:     #FFEBDC;
+  --accent:    #2746E6;
+  --accent-2:  #1B35BE;
+  --on-accent: #FFFFFF;
+  --running:   #1B7140;
+  --ok:        #1B7140;
+  --warn:      #9A4300;
+  --sched:     #5F42B5;
+  --danger:    #B3352A;
+  --danger-strong: #A8231A;
+  --paused:    #52567D;
+  --on-danger: #FFFFFF;
 
-  --warn-surface:  #fdf4de;
-  --warn-line:     #d9b260;
-  --warn-text:     #714800;
-  --warn-fill:     #fbe9bf;
-  --info-surface:  #eaf2fb;
-  --info-surface-2: #dceafa;
-  --info-line:     #a9c6e6;
-  --danger-surface: #fdf0ef;
+  /* From the redesign (#783): the person's own selection and messages, and an agent's question.
+     Text on --ask-strong is always dark: white on this orange is 2.2:1. */
+  --soft:          #D8DFFF;
+  --ask:           #FFEBDC;
+  --ask-strong:    #FF9147;
+  --on-ask-strong: #15183D;
 
-  --overlay:        rgba(40, 35, 28, .45);
-  --overlay-strong: rgba(20, 18, 15, .8);
-  --shadow-sm: rgba(40, 30, 20, .07);
-  --shadow-md: rgba(40, 30, 20, .12);
-  --shadow-lg: rgba(40, 30, 20, .18);
-  --well:      rgba(60, 50, 40, .05);
+  --warn-surface:  #FFF4EB;
+  --warn-line:     #E39A66;
+  --warn-text:     #8A3C00;
+  --warn-fill:     #FFEBDC;
+  --info-surface:  #EDF0FF;
+  --info-surface-2: #D8DFFF;
+  --info-line:     #B9C4F7;
+  --danger-surface: #FDF0EF;
+
+  --overlay:        rgba(21, 24, 61, .45);
+  --overlay-strong: rgba(14, 16, 48, .8);
+  --shadow-sm: rgba(21, 24, 61, .07);
+  --shadow-md: rgba(21, 24, 61, .12);
+  --shadow-lg: rgba(21, 24, 61, .22);
+  --well:      rgba(21, 24, 61, .05);
   --media-bg:  #000;
   --doc-bg:    #fff;
 
-  --pane-bg:       #f8fafc;
-  --pane-rail:     #f1f4f8;
-  --pane-bar:      #e8edf3;
-  --pane-bar-2:    #f1f4f8;
-  --pane-canvas:   #e4e9ef;
-  --pane-code:     #eef2f7;
-  --pane-line:     #cfd8e3;
-  --pane-line-2:   #788799;
-  --pane-row-line: #e1e7ee;
-  --pane-hover:    #e4ebf3;
-  --pane-active:   #d9e3ef;
-  --pane-selected: #d4e3f5;
-  --pane-text:     #1d2733;
-  --pane-text-2:   #33404f;
-  --pane-muted:    #4b5868;
-  --pane-dim:      #505d6d;
-  --pane-strong:   #0b1320;
+  --pane-bg:       #FFFFFF;
+  --pane-rail:     #EDF0FF;
+  --pane-bar:      #E4E9FF;
+  --pane-bar-2:    #F3F5FF;
+  --pane-canvas:   #DDE3FA;
+  --pane-code:     #F3F5FF;
+  --pane-line:     #DBE0F7;
+  --pane-line-2:   #7C83B8;
+  --pane-row-line: #E6EAFA;
+  --pane-hover:    #E4E9FF;
+  --pane-active:   #D8DFFF;
+  --pane-selected: #D8DFFF;
+  --pane-text:     #15183D;
+  --pane-text-2:   #2F3360;
+  --pane-muted:    #52567D;
+  --pane-dim:      #565A82;
+  --pane-strong:   #15183D;
 
-  --diff-add-fg: #14532d;
-  --diff-add-bg: #dcf5e4;
-  --diff-del-fg: #8a1c1c;
-  --diff-del-bg: #fde2e2;
-  --diff-hunk:   #1a5a9e;
-  --diff-meta:   #4b5868;
+  --diff-add-fg: #14532D;
+  --diff-add-bg: #DDF3E6;
+  --diff-del-fg: #8A1C1C;
+  --diff-del-bg: #FBE1DF;
+  --diff-hunk:   #2746E6;
+  --diff-meta:   #52567D;
 
-  --seam-bg:   #ebe7e0;
-  --seam-line: #d6d0c6;
-  --seam-grip: #a49d91;
+  --seam-bg:   #FFFFFF;
+  --seam-line: #DBE0F7;
+  --seam-grip: #7C83B8;
 
-  --term-bg: #fbfaf8;
-  --term-fg: #2b2824;
-  --term-dim: #66615a;
+  --term-bg: #F8F9FF;
+  --term-fg: #15183D;
+  --term-dim: #5A5E86;
 }

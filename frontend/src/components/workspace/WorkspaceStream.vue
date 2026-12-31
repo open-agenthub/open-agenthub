@@ -3,12 +3,13 @@ import ComposerIconButton from './ComposerIconButton.vue'
 import ComposerSendButton from './ComposerSendButton.vue'
 import ComposerStopButton from './ComposerStopButton.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onShownAgain } from '../../lib/shown-again.js'
 import { api, getSharedTranscript, sharedTerminalUrl, terminalUrl } from '../../api.js'
 import { limitHandshake } from '../../lib/handshake.js'
 import { reconnectDelay, watchResume } from '../../lib/reconnect.js'
-import { createAttachmentQueue } from '../../lib/attachments.js'
 import { createChatLog } from '../../lib/chat.js'
-import { chatDrafts as sessionDrafts } from '../../lib/session-drafts.js'
+import { beginSend, chatDrafts as sessionDrafts, endSend, openDraftAttachments, sendErrors, sending, setText } from '../../lib/session-drafts.js'
+import { DELIVERY_LOST, followDelivery, takeDelivery } from '../../lib/chat-delivery.js'
 import { renderMarkdown } from '../../lib/markdown.js'
 import { renderMermaidBlocks } from '../../lib/mermaid.js'
 import ChatAttachments from '../ChatAttachments.vue'
@@ -20,7 +21,7 @@ const props = defineProps({ dictation: String, session: Object, readonly: { type
 const emit = defineEmits(['status', 'activity'])
 
 const scroller = ref(null)
-const text = ref(sessionDrafts.get(props.session.id) || '')
+const text = computed({ get: () => sessionDrafts.get(props.session.id) || '', set: value => setText(sessionDrafts, props.session.id, value) })
 const fileInput = ref(null)
 const composerInput = ref(null)
 // The box grows with what is typed, up to its cap, and shrinks back once sent (#665): a fixed
@@ -39,9 +40,10 @@ function appendSpeech(words) {
 }
 const connectionStatus = ref('connecting…')
 const following = ref(true)
-const deliveryError = ref('')
+const deliveryError = computed(() => sendErrors.get(props.session.id) || '')
 let ws, reconnectTimer
-const pendingTurn = ref(null)
+// Possibly sent by an earlier view of this session, whose socket still waits for the answer.
+const pendingTurn = computed(() => sending.get(props.session.id) || null)
 let disposed = false
 let connectionGeneration = 0
 let reconnectAttempt = 0
@@ -61,7 +63,7 @@ const isLive = computed(() => ['Running', 'Pending'].includes(props.session?.pha
 const canSend = computed(() => isLive.value && !props.readonly)
 const canAttach = computed(() => canSend.value && !pendingTurn.value && !props.sharedToken)
 const attachmentVersion = ref(0)
-let attachmentQueue = makeAttachmentQueue()
+let { queue: attachmentQueue, leave: leaveAttachments } = openAttachments(props.session.id)
 const attachmentItems = computed(() => {
   void attachmentVersion.value
   return attachmentQueue.items.slice()
@@ -71,32 +73,12 @@ const attachmentsSettled = computed(() => attachmentItems.value.every(item => it
 const canSubmit = computed(() => canSend.value && !dictating.value && !pendingTurn.value && attachmentsSettled.value &&
   connectionStatus.value === 'connected' && Boolean(text.value.trim() || readyAttachments.value.length))
 
-function makeAttachmentQueue() {
-  return createAttachmentQueue({
-    sessionId: props.session?.id,
-    api,
-    onChange: () => { attachmentVersion.value += 1 }
-  })
-}
-
-function handleDeliveryFrame(data) {
-  for (const line of String(data).split('\n')) {
-    let event
-    try { event = JSON.parse(line) } catch { continue }
-    if (event?.type !== 'agenthub' || event.clientTurnId !== pendingTurn.value?.id) continue
-    if (event.subtype === 'chat_delivered') {
-      if (text.value === pendingTurn.value.text) text.value = ''
-      attachmentQueue.clearReady()
-      pendingTurn.value = null
-    } else if (event.subtype === 'error' && event.code === 'attachment_delivery_failed') {
-      pendingTurn.value = null
-      deliveryError.value = 'Message could not be delivered. Your draft and attachments are still here.'
-    }
-  }
+function openAttachments(sessionId) {
+  return openDraftAttachments(sessionId, api, () => { attachmentVersion.value += 1 })
 }
 
 function feed(data) {
-  handleDeliveryFrame(data)
+  if (pendingTurn.value) takeDelivery(data, props.session.id, pendingTurn.value)
   log.feed(data)
   version.value += 1
   scrollToEnd()
@@ -109,9 +91,11 @@ function feed(data) {
 // arriving in one frame cannot be mistaken for the reader having scrolled away.
 const STICK_THRESHOLD_PX = 48
 let stickToBottom = true
+let stopShownWatch
 function onScroll() {
   const el = scroller.value
-  if (!el) return
+  // Hidden, every number is 0 and reads as "at the end".
+  if (!el?.clientHeight) return
   stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_THRESHOLD_PX
   following.value = stickToBottom
 }
@@ -136,11 +120,24 @@ function clearReconnect() {
   reconnectTimer = undefined
 }
 
+// The message sent on this socket can no longer be answered. One from an earlier view is not on it.
+function loseTurn(socket) {
+  if (socket && pendingTurn.value?.socket === socket) endSend(props.session.id, pendingTurn.value, DELIVERY_LOST)
+}
+
+// The view turns away from `sessionId` while its message may still be on the way.
+function leaveTurn(sessionId) {
+  const message = sending.get(sessionId)
+  if (!ws || message?.socket !== ws) return
+  followDelivery(ws, sessionId, message)
+  ws = undefined
+}
+
 function closeSocket() {
   connectionGeneration += 1
   clearReconnect()
   const socket = ws
-  pendingTurn.value = null
+  loseTurn(socket)
   ws = undefined
   connectionStatus.value = 'disconnected'
   if (socket) {
@@ -195,9 +192,8 @@ async function connect() {
   }
   socket.onclose = () => {
     if (disposed || ws !== socket) return
+    loseTurn(socket)
     ws = undefined
-    if (pendingTurn.value) deliveryError.value = 'Connection lost before delivery was confirmed. Check the conversation before retrying.'
-    pendingTurn.value = null
     connectionStatus.value = 'disconnected'
     emit('status', 'disconnected')
     scheduleReconnect()
@@ -236,17 +232,17 @@ function dropFiles(event) {
 function submit() {
   const value = text.value.trim()
   if (!canSubmit.value || ws?.readyState !== WebSocket.OPEN) return
-  deliveryError.value = ''
+  sendErrors.delete(props.session.id)
   const ids = readyAttachments.value.map(item => item.id)
   try {
     // getRandomValues also works on local HTTP origins; randomUUID requires HTTPS.
     const clientTurnId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
     const payload = { type: 'chat', text: value, clientTurnId, ...(ids.length ? { attachments: ids } : {}) }
     ws.send(JSON.stringify(payload))
-    pendingTurn.value = { id: clientTurnId, text: value }
+    beginSend(props.session.id, { id: clientTurnId, socket: ws, text: text.value, keys: readyAttachments.value.map(item => item.key) })
     // Sending asks to see the reply, so re-pin even from a scrolled-up position.
     scrollToEnd({ force: true })
-  } catch { deliveryError.value = 'Could not send. Your draft and attachments are still here.' }
+  } catch { sendErrors.set(props.session.id, 'Could not send. Your draft and attachments are still here.') }
 }
 
 function interrupt() {
@@ -272,10 +268,7 @@ function onResume({ stale }) {
   if (state === 0) return
   if (state === 1 && !stale) return
   reconnectAttempt = 0
-  if (state === 1) {
-    if (pendingTurn.value) deliveryError.value = 'Connection lost before delivery was confirmed. Check the conversation before retrying.'
-    closeSocket()
-  }
+  if (state === 1) closeSocket()
   connect()
 }
 
@@ -283,8 +276,8 @@ function reconnectForCurrentSession() {
   closeSocket()
   reconnectAttempt = 0
   hasConnected = false
-  void attachmentQueue.cancelAll()
-  attachmentQueue = makeAttachmentQueue()
+  leaveAttachments()
+  ;({ queue: attachmentQueue, leave: leaveAttachments } = openAttachments(props.session.id))
   attachmentVersion.value += 1
   log.reset()
   version.value += 1
@@ -303,14 +296,13 @@ function clip(value) {
 
 onMounted(() => {
   stopResumeWatch = watchResume(onResume)
+  stopShownWatch = onShownAgain(scroller.value, () => { if (stickToBottom) scroller.value.scrollTop = scroller.value.scrollHeight })
   if (isLive.value) connect()
   else transcript()
 })
 
-watch(() => props.session.id, (id, previous) => {
-  sessionDrafts.set(previous, text.value)
-  text.value = sessionDrafts.get(id) || ''
-  deliveryError.value = ''
+watch(() => props.session.id, (_id, previous) => {
+  leaveTurn(previous)
   reconnectForCurrentSession()
 })
 watch(isLive, (live, wasLive) => {
@@ -319,11 +311,12 @@ watch(isLive, (live, wasLive) => {
 })
 
 onBeforeUnmount(() => {
-  sessionDrafts.set(props.session.id, text.value)
   disposed = true
   stopResumeWatch?.()
+  stopShownWatch?.()
+  leaveTurn(props.session.id)
   closeSocket()
-  void attachmentQueue.cancelAll()
+  leaveAttachments()
 })
 </script>
 <template>
@@ -381,7 +374,7 @@ onBeforeUnmount(() => {
     <div v-if="canSend" class="composer message-composer" @dragover.prevent @drop.prevent="dropFiles">
       <ChatAttachments v-if="attachmentItems.length" :items="attachmentItems"
         :retry="attachmentQueue.retry" :remove="attachmentQueue.remove" />
-      <textarea ref="composerInput" v-model="text" :disabled="!canSend" data-chat-input rows="1" aria-label="Message the agent" placeholder="Message the agent — paste, drop, or attach files"
+      <textarea ref="composerInput" v-model="text" :disabled="!canSend" data-chat-input rows="1" aria-label="Message the agent" placeholder="Message to the agent · paste, drop or attach files"
         @paste="pasteFiles" @keydown="composerKey"></textarea>
       <!-- One row of the shared controls (#665), as in the terminal session's composer: Stop and
            Send are marks named by their aria-label and title. -->
@@ -390,13 +383,14 @@ onBeforeUnmount(() => {
           @change="addFiles($event.target.files); $event.target.value = ''">
         <ComposerIconButton v-if="canAttach" class="attach" data-chat-attach aria-label="Attach files" title="Attach files"
           @click="fileInput?.click()" />
+        <slot name="controls" />
+        <span class="row-gap"></span>
+        <slot name="model" />
         <VoiceInput v-if="!sharedToken && !pendingTurn && ['hub', 'browser'].includes(dictation)"
           :key="session.id + ':' + dictation" :mode="dictation"
           @busy="dictating = $event" @transcript="appendSpeech" />
-        <slot name="controls" />
-        <span class="row-gap"></span>
         <ComposerStopButton :working="busy" :disabled="!busy" data-chat-stop @click="interrupt" />
-        <ComposerSendButton type="button" data-chat-send aria-label="Send" title="Send" :disabled="!canSubmit" @click="submit" />
+        <ComposerSendButton type="button" data-chat-send :aria-label="pendingTurn ? 'Sending…' : 'Send'" :title="pendingTurn ? 'Sending…' : 'Send'" :aria-busy="pendingTurn ? 'true' : undefined" :disabled="!canSubmit" @click="submit" />
       </div>
       <div class="composer-footer"><span>{{ session.agent || 'Agent' }} · {{ connectionStatus }}</span><span>Enter to send · Shift+Enter for newline</span></div>
       <p v-if="deliveryError" class="delivery-error" role="alert">{{ deliveryError }}</p>
@@ -408,9 +402,9 @@ onBeforeUnmount(() => {
 .chat-scroll { flex: 1; overflow-y: auto; min-height: 0; }
 .chat-inner { max-width: 840px; margin: auto; padding: 32px; display: flex; flex-direction: column; gap: 24px; }
 .empty { color: var(--muted-3); font-size: 13px; padding: 24px 0; text-align: center; }
-.bubble { font-size: 14px; line-height: 1.6; }
-.bubble.user { align-self: flex-end; max-width: 85%; background: var(--panel-2); border: 1px solid var(--border-2); border-radius: 16px; padding: 14px 18px; }
-.bubble.user pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 13px/1.6 var(--ui); color: var(--text); }
+.bubble { font-size: 16px; line-height: 1.5; }
+.bubble.user { align-self: flex-end; max-width: 88%; background: var(--soft); border-radius: 18px 18px 4px 18px; padding: 12px 17px; }
+.bubble.user pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 16px/1.5 var(--ui); color: var(--text); }
 .bubble.assistant { align-self: stretch; color: var(--text); display: flex; flex-direction: column; gap: 8px; }
 .muted-md { color: var(--muted-2); font-size: 13px; }
 .fold { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); }
@@ -424,14 +418,15 @@ onBeforeUnmount(() => {
 .composer button:not(.composer-icon, .composer-stop) { padding: 0 10px; font-size: 12px; white-space: nowrap; }
 .composer .attach:hover { color: var(--accent); }
 .file-input { display: none; }
-.composer { display: flex; flex-direction: column; flex-shrink: 0; gap: 4px; width: calc(100% - 64px); max-width: 840px; align-self: center; box-sizing: border-box; padding: 8px 10px 6px; margin: 6px 0 10px; border: 1px solid var(--border-2); border-radius: 18px; background: var(--panel); box-shadow: 0 6px 24px var(--shadow-sm); }
-.composer:focus-within { border-color: var(--accent); }
+.composer { display: flex; flex-direction: column; flex-shrink: 0; gap: 4px; width: calc(100% - 64px); max-width: 840px; align-self: center; box-sizing: border-box; padding: 12px 6px 6px; margin: 6px 0 10px; border-radius: 22px; background: var(--panel-2); }
+.composer:has(textarea:focus-visible) { box-shadow: 0 0 0 2px var(--accent); }
+.composer > :is(textarea, .composer-footer) { margin-inline: 14px; }
 /* The shared gap (#665): a touch control's hit area reaches into half of it on each side, and
    above the row by (hit - drawn) / 2, which the margin keeps off the text field. */
 .composer-row { display: flex; align-items: center; gap: var(--composer-gap); flex-wrap: nowrap; min-width: 0;
   margin-top: max(0px, calc((var(--composer-hit) - var(--composer-target)) / 2 - 4px)); }
 .composer-row > .row-gap { flex: 1 1 0; min-width: 0; }
-.composer textarea { display: block; min-width: 0; min-height: 24px; max-height: 180px; resize: none; overflow-y: auto; font: 14px/1.6 var(--ui); border: 0; padding: 0; background: transparent; box-shadow: none; }
+.composer textarea { display: block; min-width: 0; min-height: 24px; max-height: 180px; resize: none; overflow-y: auto; font: 16px/1.5 var(--ui); border: 0; padding: 0; background: transparent; box-shadow: none; }
 .composer textarea:placeholder-shown { overflow-y: hidden; }
 .composer textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* With a finger the whole field is a 44 px target, one line high. */
@@ -442,5 +437,5 @@ onBeforeUnmount(() => {
 .empty h2 { color: var(--strong); font-size: 24px; font-weight: 500; }
 .jump-latest { position: absolute; left: 50%; bottom: 240px; transform: translateX(-50%); border-radius: 20px; font-size: 12px; padding: 7px 14px; }
 @media(max-width: 640px) { .chat-inner { padding: 20px 16px; } .composer { width: calc(100% - 20px); } }
-@media (max-width: 640px) { .composer { padding-inline: 10px; } .composer-row :deep(.model-switch .chip .label) { display: none; } }
+@media (max-width: 640px) { .composer { padding-inline: 6px; } }
 </style>

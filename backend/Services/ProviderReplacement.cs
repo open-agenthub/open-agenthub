@@ -68,7 +68,8 @@ public sealed partial class KubernetesSessionService
             + $"\n\nReplacement request: {selection.RequestId:D}";
         if (framed.Length > HandoverPreviewBuilder.MaxCharacters) throw new ArgumentException("Handover including request marker exceeds 16000 characters.");
         var capacity = await TargetCapacityAsync(owner, target, framed, ct);
-        var digest = ReviewDigest(record, pod.Metadata.Uid, workspace?.ClaimUid ?? repositories!.ReviewHash, target, selection.RequestId, framed);
+        var digest = ReviewDigest(record, pod.Metadata.Uid, workspace?.ClaimUid ?? repositories!.ReviewHash, target, selection.RequestId, framed,
+            await ReviewedMcpAsync(record, ct));
         return new(framed, digest, target, capacity,
             "The session's approval mode, tool restrictions, MCP access, secret selection and network policy are preserved. Previous approvals are not transferred. Only the reviewed text enters fresh native context; visible history is not model context.", repositories);
     }
@@ -166,10 +167,17 @@ public sealed partial class KubernetesSessionService
         _runtimeUpdateLock is null ? throw new ProviderReplacementRefusedException("Session lifecycle lock is unavailable.")
             : await _runtimeUpdateLock.TryAcquireAsync(id, ct) ?? throw new ProviderReplacementRefusedException("Session maintenance is already in progress.");
 
-    private static string ReviewDigest(SessionRecord record, string podUid, string claimUid, ProviderSwitchTarget target, Guid request, string text) =>
+    /// <summary>The library servers the replacement would start with. The session's record names only its own, so a
+    /// project that gained or lost one after the review would otherwise go unnoticed.</summary>
+    private async Task<string> ReviewedMcpAsync(SessionRecord record, CancellationToken ct) =>
+        JsonSerializer.Serialize((await EffectiveLibraryServersAsync(record, ct)).OrderBy(s => s.Id, StringComparer.Ordinal)
+            .Select(s => new { s.Id, s.Name, s.Kind, s.ConfigJson, s.UpdatedAt }));
+
+    private static string ReviewDigest(SessionRecord record, string podUid, string claimUid, ProviderSwitchTarget target, Guid request, string text, string mcp) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
             { record.Id, record.ExecutionGeneration, record.AgentPolicyJson, record.AllowedToolsJson, record.AutoApprove,
                 record.McpConfigJson, record.McpServerIdsJson, record.SecretIdsJson, record.SecretGrantIdsJson, record.SecretCeilingJson,
+                record.McpCeilingJson, Mcp = mcp,
                 record.GitPatIdsJson, record.SystemPrompt, Pod = podUid, Claim = claimUid, Target = target, Request = request, Text = text }))));
 }
 
@@ -290,12 +298,15 @@ public sealed partial class KubernetesSessionService
                     progress = progress with { RepositoryStopVerified = true };
                     await _providerSwitches.MoveAsync(owner, id, request.RequestId, "stopping", progress, ct);
                 }
+                await EnsureLockKeptAsync(id, ct);
                 await _browsers.StopAsync(id, ct);
+                await EnsureLockKeptAsync(id, ct);
                 if (_containerCleanup is not null) await _containerCleanup.CleanupSessionAsync(id, ct);
                 var source = await TryReadPodAsync("session-" + id, ct);
                 if (source is not null)
                 {
                     if (source.Metadata.Uid != request.SourcePodUid) throw new ProviderReplacementRefusedException("Source pod identity changed; replacement is held.");
+                    await EnsureLockKeptAsync(id, ct);
                     await _k8s.CoreV1.DeleteNamespacedPodAsync(source.Metadata.Name, _opts.Namespace,
                         body: new V1DeleteOptions { Preconditions = new V1Preconditions { Uid = request.SourcePodUid },
                             GracePeriodSeconds = _opts.PauseGracePeriodSeconds }, cancellationToken: ct);
@@ -317,6 +328,8 @@ public sealed partial class KubernetesSessionService
             {
                 // Persist intent before create. A retry reconciles only this annotated pod;
                 // absence after an ambiguous attempt never authorizes replaying its prompt.
+                // Asked before the intent as well: a start that ends there is never repeated by itself.
+                await EnsureLockKeptAsync(id, ct);
                 progress = progress with { Phase = "target-starting" };
                 await _providerSwitches.MoveAsync(owner, id, request.RequestId, "target-admitted", progress, ct);
                 var sessionRequest = ReplacementSessionRequest(record);
@@ -368,6 +381,11 @@ public sealed partial class KubernetesSessionService
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        // Nothing was done without the lock. The next pass goes on, here or on the replica that has it.
+        catch (Exception error) when (error is SessionLockLostException or DatabaseBusyException)
+        {
+            _log.LogWarning("Provider replacement waits: the session's lock could not be confirmed ({Reason})", error.GetType().Name);
+        }
         catch (Exception error)
         {
             _log.LogWarning(error, "Provider replacement stopped; explicit owner retry is required.");

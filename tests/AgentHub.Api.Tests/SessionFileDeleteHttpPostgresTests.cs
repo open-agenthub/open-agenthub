@@ -279,7 +279,7 @@ public sealed class SessionFileDeleteHttpPostgresTests
     }
 
     /// <summary>The signed-in user, named by a header: what the real OIDC handler yields as preferred_username.</summary>
-    private sealed class HeaderUser(
+    internal sealed class HeaderUser(
         IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
         : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
     {

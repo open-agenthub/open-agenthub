@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
+import newTask from '../new-task.cjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const [executablePath, out, mode] = process.argv.slice(2)
@@ -8,18 +9,21 @@ const browser = await chromium.launch({ executablePath, args: ['--disable-gpu'] 
 const page = await browser.newPage({ baseURL: 'http://127.0.0.1:5174' })
 page.setDefaultTimeout(10000)
 const toggle = page.locator('[data-advanced]')
+// What the section folds: secrets, repositories and Git access on both pages (#857).
+const folded = page.locator('[data-new-secrets], [data-edit-secrets]')
 if (mode === 'connected') {
   await page.goto('/')
-  await page.locator('.task-btn').click()
+  await newTask.openNewTask(page)
+  // A connected provider opens the section until the person chooses.
   await page.locator('.result').first().waitFor()
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
   await page.locator('.result').first().click()
   await toggle.click()
   await page.reload()
-  await page.locator('.task-btn').click()
+  await newTask.openNewTask(page)
   await page.locator('.result').first().waitFor({ state: 'attached' })
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
-  console.log('PASS connected provider opens initially, manual close survives reload')
+  console.log('PASS a connected provider opens the section, closing it survives reload')
   await browser.close()
   process.exit(0)
 }
@@ -29,16 +33,16 @@ for (const dialog of ['new', 'edit']) {
   await page.setViewportSize({ width: 1440, height: 900 })
   if (dialog === 'new') {
     await page.goto('/')
-    await page.locator('.task-btn').click()
+    await newTask.openNewTask(page, { details: true })
   } else {
     await page.goto('/s/' + session.id)
     await page.locator('.session-bar [data-session-menu-toggle]').last().click()
     await page.locator('[data-edit-session]').click()
   }
   await toggle.waitFor()
-  await page.locator('.inline-secret').waitFor()
+  await page.locator('.inline-secret').waitFor({ state: 'attached' })
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
-  assert.equal(await page.locator('.manual').isVisible(), before)
+  assert.equal(await folded.isVisible(), before)
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     for (const colorScheme of ['light', 'dark']) {
@@ -59,7 +63,7 @@ for (const dialog of ['new', 'edit']) {
   if (before) continue
   await toggle.focus()
   await page.keyboard.press('Enter')
-  assert.ok(await page.locator('.manual').isVisible())
+  assert.ok(await folded.isVisible())
   await toggle.evaluate(el => el.scrollIntoView({ block: 'start' }))
   await page.waitForTimeout(300)
   await page.screenshot({ path: out + '/' + dialog + '-expanded.png' })
@@ -73,14 +77,14 @@ for (const dialog of ['new', 'edit']) {
   await config.fill('')
   if (dialog === 'new') {
     await page.locator('[data-resource=cpuLimit]').fill('invalid')
-    await toggle.click()
+    await page.locator('[data-new-more] > summary').click()
     const result = page.waitForResponse(r => r.url().endsWith('/api/sessions') && r.request().method() === 'POST')
     await submit.click()
     assert.equal((await result).status(), 400)
     await page.waitForFunction(() => document.activeElement.matches('[data-resource=cpuLimit]'))
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.reload()
-    await page.locator('.task-btn').click()
+    await newTask.openNewTask(page, { details: true })
     await toggle.waitFor()
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
   }
@@ -88,10 +92,10 @@ for (const dialog of ['new', 'edit']) {
 }
 if (!before) {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await toggle.click()
+  // MCP has a section of its own, so the check above left this one closed.
   await toggle.click()
   await page.goto('/')
-  await page.locator('.task-btn').click()
+  await newTask.openNewTask(page, { details: true })
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
   console.log('PASS edit preference carried to new session')
 }

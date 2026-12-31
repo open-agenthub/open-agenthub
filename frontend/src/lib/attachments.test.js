@@ -28,7 +28,7 @@ describe('chat attachments', () => {
     expect(item.error).not.toContain('20 MiB')
     expect(attachmentErrorMessage({ code: 'session_file_bytes_exceeded' })).toContain('storage limit')
     expect(attachmentErrorMessage({ code: 'session_file_count_exceeded' })).toContain('file limit')
-    expect(attachmentErrorMessage({ status: 413, message: '{"code":"attachment_bytes_exceeded"}' })).toContain('message size')
+    expect(attachmentErrorMessage({ status: 413, body: { code: 'attachment_bytes_exceeded' } })).toContain('message size')
     expect(attachmentErrorMessage({ status: 502 })).toBe('Upload failed. Try again.')
   })
 

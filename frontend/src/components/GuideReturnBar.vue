@@ -32,7 +32,7 @@ const autoApproveNote = computed(() => demo.value && props.onSession && props.se
     <span class="guide-return-actions">
       <button v-if="resume.answered" type="button" class="primary" data-guide-return-continue @click="$emit('continue')">Continue the guide</button>
       <template v-else>
-        <button v-if="demo && resume.asked && onSession" type="button" data-guide-return-home @click="$emit('home')">Go to Needs you</button>
+        <button v-if="demo && resume.asked && onSession" type="button" data-guide-return-home @click="$emit('home')">Go to the Inbox</button>
         <button type="button" class="primary" data-guide-return-open @click="$emit('back')">Back to the guide</button>
       </template>
       <button type="button" class="ghost" aria-label="Close the getting-started bar" data-guide-return-close @click="$emit('close')">✕</button>

@@ -25,7 +25,8 @@ export function parseFleetMessage(text) {
 }
 
 export function fleetLabel(message) {
-  return message.from ? `Message from agent “${message.fromTitle || message.from}”` : 'Message from outside the fleet'
+  if (message.from) return `Message from agent “${message.fromTitle || message.from}”`
+  return `Message from ${message.fromTitle || 'outside this project'}`
 }
 
 // PTY submission changes CRLF to LF. Keep every other character: a quoted substring or different

@@ -94,6 +94,8 @@ public sealed class GitWebhooksController : ControllerBase
         {
             var info = await _sessions.CreateSessionAsync(trigger.Owner, request, ct);
             await _store.TouchAsync(triggerId, ct);
+            // The session is kept, so a second delivery would only add another one.
+            if (SessionStatus.NotStarted(info) is { } reason) return Ok(new { status = "error", message = reason, sessionId = info.Id });
             return Ok(new { status = "started", sessionId = info.Id });
         }
         catch (Exception e) when (e is ArgumentException or SessionLimitExceededException

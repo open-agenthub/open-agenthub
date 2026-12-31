@@ -26,7 +26,12 @@ onBeforeUnmount(() => clearTimeout(timer))
 </template>
 <style scoped>
 .message-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-button { color: var(--muted-3); background: transparent; border: 0; padding: 3px 6px; border-radius: 5px; font-size: 11px; }
+button { position: relative; min-width: 24px; min-height: 24px; color: var(--muted-3); background: transparent; border: 0; padding: 3px 6px; border-radius: 5px; font-size: 11px; }
 button:hover { color: var(--text); background: var(--hover); }
 span { color: var(--danger); font-size: 11px; }
+/* A finger gets 44 px (#654). Drawn that high, two words would add a line to every message. */
+@media (pointer: coarse), (max-width: 760px) {
+  button { min-width: 44px; font-size: 13px; }
+  button::before { content: ''; position: absolute; inset: -10px 0; }
+}
 </style>

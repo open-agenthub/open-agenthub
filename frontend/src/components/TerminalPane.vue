@@ -1,6 +1,6 @@
 <script setup>
 import { parseActivityFrame, parseHandoverFrame, parsePersistenceFrame } from '../lib/agent-activity.js'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { api, getSharedTranscript, sharedTerminalUrl, shellUrl, terminalUrl } from '../api.js'
@@ -10,12 +10,23 @@ import { SUBMIT_ENTER_DELAY_MS } from '../lib/terminal-input.js'
 import { FILE_PASTE_NOTICE, attachTerminalClipboard } from '../lib/terminal-clipboard.js'
 import { terminalAttachmentPaths, terminalSafeFile, uploadAttachmentFiles } from '../lib/attachments.js'
 import { readPromptSuggestion } from '../lib/prompt-suggestion.js'
+import { withDialog } from '../lib/cli-approval.js'
 import { detectMenu, sameMenu } from '../lib/cli-menu.js'
 import { activeTheme, TERMINAL_MIN_CONTRAST, terminalTheme } from '../lib/theme.js'
 
 const props = defineProps({ session: Object, kind: { type: String, default: 'agent' }, active: { type: Boolean, default: true }, readonly: { type: Boolean, default: false }, sharedToken: { type: String, default: null } })
-const emit = defineEmits(['status', 'menu', 'activity', 'suggestion', 'persistence', 'handover'])
+const emit = defineEmits(['status', 'menu', 'activity', 'suggestion', 'persistence', 'handover', 'leave'])
 const host = ref(null)
+const leaveHint = useId()
+// The way out with the keyboard: Tab and Escape belong to the program in the terminal. None of the five
+// CLIs binds F6. Rejected: Ctrl+Shift+Escape, which opens the task manager on Windows and never
+// gets here. Only the plain key; with a modifier it still reaches the program.
+function onLeaveKey(event) {
+  if (event.key !== 'F6' || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!event.repeat) emit('leave')
+}
 const pasteNotice = ref('')
 let pasteNoticeTimer
 let term, fit, clipboard, ws, ro, reconnectTimer
@@ -191,10 +202,14 @@ function scheduleMenuCheck() {
 function checkMenu() {
   if (disposed || !term) return
   const buffer = term.buffer.active
-  const lines = []
+  const lines = [], wrapped = []
   // baseY is the top of the live screen; viewportY would follow a person scrolling back.
-  for (let y = 0; y < term.rows; y++) lines.push(buffer.getLine(buffer.baseY + y)?.translateToString(true) ?? '')
-  const menu = isLive.value && ws ? detectMenu(lines) : null
+  for (let y = 0; y < term.rows; y++) {
+    const line = buffer.getLine(buffer.baseY + y)
+    lines.push(line?.translateToString(true) ?? '')
+    wrapped.push(Boolean(line?.isWrapped))
+  }
+  const menu = isLive.value && ws ? withDialog(detectMenu(lines), lines, { cols: term.cols, wrapped }) : null
   reportMenu(menu)
   reportSuggestion(isLive.value && ws && !menu ? readPromptSuggestion(props.session.agent, term) : '')
 }
@@ -369,6 +384,7 @@ onMounted(() => {
   clipboard = attachTerminalClipboard(term, { allowOsc52: !props.sharedToken, host: host.value, notify: showPasteNotice,
     pasteFiles: props.kind === 'agent' ? pasteFilesIntoAgent : undefined })
   term.open(host.value)
+  term.textarea?.setAttribute('aria-describedby', leaveHint)
   fitNow()
   ro = new ResizeObserver(scheduleFit)
   ro.observe(host.value)
@@ -423,5 +439,8 @@ onBeforeUnmount(() => {
   fit = undefined
 })
 </script>
-<template><div class="pane"><div ref="host" class="term"></div><div v-if="pasteNotice" class="paste-notice" role="status" data-paste-notice>{{ pasteNotice }}</div></div></template>
-<style scoped>.pane { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); } .term { flex: 1; min-height: 0; padding: 10px 12px; overflow: hidden; } .paste-notice { position: absolute; top: 10px; right: 16px; max-width: min(420px, calc(100% - 32px)); padding: 8px 12px; background: var(--bg); color: var(--text); border: 1px solid var(--border-2); border-radius: var(--radius); font-size: 13px; }</style>
+<template><div class="pane"><div ref="host" class="term" @keydown.capture="onLeaveKey"></div><span :id="leaveHint" hidden>Press F6 to go to the session controls.</span><div v-if="pasteNotice" class="paste-notice" role="status" data-paste-notice>{{ pasteNotice }}</div></div></template>
+<style scoped>.pane { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg); } 
+/* content-box: the fit addon takes this box's computed size for rows and columns, and with the padding in it
+   the last row and column were cut. */
+.term { box-sizing: content-box; flex: 1; min-height: 0; padding: 10px 12px; overflow: hidden; } .paste-notice { position: absolute; top: 10px; right: 16px; max-width: min(420px, calc(100% - 32px)); padding: 8px 12px; background: var(--bg); color: var(--text); border: 1px solid var(--border-2); border-radius: var(--radius); font-size: 13px; }</style>

@@ -398,6 +398,12 @@ public sealed class TelegramUpdateService : BackgroundService
             return;
         }
 
+        if (Services.SessionStatus.NotStarted(info) is { } reason)
+        {
+            await ReplyAsync(u, $"⚠️ {reason} The session is kept; you can resume it in the web app.", ct);
+            return;
+        }
+
         // Open the session's conversation right away (instead of waiting for its first
         // question) and point the chat's plain replies at it.
         var binding = await _conversations.CreateBindingAsync(info.Id, info.Title, linked.Owner, info.Mode, ct);

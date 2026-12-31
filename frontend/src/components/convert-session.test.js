@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { SessionWorkspaceStub } from './workspace/session-workspace-stub.js'
 import TerminalView from './TerminalView.vue'
 import SessionsView from './SessionsView.vue'
 import ConvertSessionCard from './ConvertSessionCard.vue'
@@ -37,7 +38,7 @@ const finished = (extra = {}) => ({
 function mountTerminal(session, props = {}) {
   return mount(TerminalView, {
     props: { session, ...props },
-    global: { stubs: { TerminalPane: true, ChatPane: true, ShareSessionDialog: true, SessionWorkspace: { template: '<div><slot /></div>' } } }
+    global: { stubs: { TerminalPane: true, ChatPane: true, ShareSessionDialog: true, SessionWorkspace: SessionWorkspaceStub } }
   })
 }
 
@@ -59,6 +60,12 @@ describe('continuing an autonomous session interactively', () => {
     // A viewer of a shared session cannot manage it.
     expect(mountTerminal(finished({ accessRole: 'Viewer' })).find('[data-convert-card]').exists()).toBe(false)
     expect(mountTerminal(finished(), { sharedToken: 'tok' }).find('[data-convert-card]').exists()).toBe(false)
+  })
+
+  it.each([undefined, 'Ran out of memory (limit 4Gi)'])('calls a failed run failed and still says that its conversation is kept (reason: %s)', failureReason => {
+    const card = mountTerminal(finished({ phase: 'Failed', failureReason })).get('[data-convert-card]')
+    expect(card.text()).toContain('This autonomous run has failed.')
+    expect(card.get('[data-convert-hint]').text()).toContain('Claude keeps the conversation')
   })
 
   it('keeps the plain Resume next to the card, since resuming as autonomous stays valid', () => {
@@ -99,10 +106,10 @@ describe('continuing an autonomous session interactively', () => {
 
   it('switches the open session to the surface picked on the card', async () => {
     const wrapper = mountTerminal(finished({ agent: 'Codex' }), { initialUi: 'terminal' })
-    expect(wrapper.find('[data-open-workspace]').classes()).not.toContain('on')
+    expect(wrapper.find('[data-view="chat"]').classes()).not.toContain('on')
     await wrapper.find('[data-convert-workspace]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-open-workspace]').classes()).toContain('on')
+    expect(wrapper.find('[data-view="chat"]').classes()).toContain('on')
   })
 
   it('says per agent whether the conversation survives', () => {
@@ -114,7 +121,7 @@ describe('continuing an autonomous session interactively', () => {
   })
 
   it('shows a refusal inline instead of a popup and stays on the card', async () => {
-    const error = new Error('409 {"error":"Pause the session or wait for it to finish before converting it."}')
+    const error = new Error('Pause the session or wait for it to finish before converting it.')
     error.status = 409
     mocks.api.convertSession.mockRejectedValueOnce(error)
     // happy-dom has no alert; a popup would be the forbidden way to show this.
@@ -197,8 +204,7 @@ describe('the card on its own', () => {
 
 describe('conversion helpers', () => {
   it('unwraps the {error} body api.js folds into the message', () => {
-    expect(conversionErrorText(new Error('409 {"error":"Pause first."}'))).toBe('Pause first.')
-    expect(conversionErrorText(new Error('400 plain text'))).toBe('plain text')
+    expect(conversionErrorText(new Error('Pause first.'))).toBe('Pause first.')
     expect(conversionErrorText(new Error(''))).toBe('The session could not be converted.')
   })
 
@@ -272,6 +278,17 @@ describe('manual runtime update confirmation', () => {
     await flushPromises();
     expect(wrapper.text()).toContain('Quota exceeded');
     expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+  it('asks again when the person keeps the session running over unsaved progress', async () => {
+    mocks.api.updateRuntimeImage.mockRejectedValueOnce(Object.assign(new Error('Busy'), { code: 'runtime_update_confirmation_required' }));
+    // Without the app around it there is no save dialog, which counts as refused.
+    mocks.api.pauseAndResumeRuntimeImage.mockRejectedValueOnce(Object.assign(new Error('Unsaved'), { code: 'save_confirmation_required', version: 'v1' }));
+    const wrapper = mountTerminal(finished({ outdatedImage: true, mode: 'Interactive', phase: 'Running' }));
+    await wrapper.findAll('button').find(b => b.text() === 'Update now').trigger('click'); await flushPromises();
+    await wrapper.findAll('button').find(b => b.text() === 'Pause and resume now').trigger('click'); await flushPromises();
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true);
+    expect(wrapper.emitted('runtime-updated')).toBeUndefined();
     wrapper.unmount();
   });
   it('does not offer the fallback for an ordinary maintenance conflict', async () => {

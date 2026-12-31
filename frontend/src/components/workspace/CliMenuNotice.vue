@@ -1,5 +1,7 @@
 <script setup>
 import { ref } from 'vue'
+import ApprovalDetails from './ApprovalDetails.vue'
+import { visibleText } from '../../lib/visible-text.js'
 
 // The agent CLI is showing one of its own screens (#112): a menu is offered as buttons that send
 // the keys a person would press in the terminal; a prompt for typed input points at the
@@ -11,8 +13,9 @@ import { ref } from 'vue'
 // (#343); with no menu recognised on the screen they are shown to be answered in the terminal.
 // readonly: the person may not write to the session at all, as against canAnswer, which is also
 // false while the agent is not live.
-defineProps({ menu: Object, canAnswer: Boolean, readonly: Boolean })
-const emit = defineEmits(['choose', 'answer', 'step', 'confirm', 'cancel', 'open-terminal'])
+// autoApprove: whether the session answers approvals itself; the reason says why this one was not.
+defineProps({ menu: Object, autoApprove: Boolean, canAnswer: Boolean, readonly: Boolean })
+const emit = defineEmits(['choose', 'answer', 'step', 'confirm', 'back', 'page', 'cancel', 'open-terminal'])
 const drafts = ref({})
 
 function submit(number) {
@@ -29,15 +32,17 @@ function onKeydown(event, number) {
 }
 </script>
 <template>
-  <section class="cli-menu" role="status" aria-live="polite" data-cli-menu>
-    <p class="cli-menu-head">
+  <section class="cli-menu" :class="{ approval: menu.approval || menu.kind === 'scrolled', answerable: canAnswer }" :role="menu.approval ? 'region' : 'status'" :aria-live="menu.approval ? null : 'polite'" :aria-label="menu.approval ? 'Approval' : null" data-cli-menu>
+    <!-- For an approval only this line is announced: a screen reader would read out the whole command. -->
+    <p class="cli-menu-head" :role="menu.approval ? 'status' : null">
       <span class="dot" aria-hidden="true"></span>
-      <strong>{{ menu.kind === 'question' || menu.header !== undefined ? 'The agent is asking'
+      <strong>{{ menu.approval ? 'The agent needs your approval' : menu.kind === 'scrolled' ? 'The agent waits for your answer' : menu.kind === 'question' || menu.header !== undefined ? 'The agent is asking'
         : /^Select login method/i.test(menu.title || '') ? 'Sign in to the agent CLI'
           : menu.kind === 'choice' ? 'The agent is showing a menu' : menu.kind === 'confirm' ? 'The agent is waiting for you to submit' : 'The agent is waiting for input' }}</strong>
       <span v-if="menu.header" class="cli-menu-header" data-cli-header>{{ menu.header }}</span>
     </p>
-    <p v-if="menu.title" class="cli-menu-title" data-cli-title>{{ menu.title }}</p>
+    <ApprovalDetails v-if="menu.approval" :approval="menu.approval" :readonly="readonly" :auto-approve="autoApprove" />
+    <p v-if="menu.title" class="cli-menu-title" data-cli-title>{{ visibleText(menu.title) }}</p>
     <div v-if="menu.kind === 'question'" class="cli-menu-questions">
       <div v-for="(question, index) in menu.questions" :key="index" class="cli-menu-question" data-cli-question>
         <p v-if="question.header && menu.questions.length > 1" class="cli-menu-header">{{ question.header }}</p>
@@ -49,7 +54,7 @@ function onKeydown(event, number) {
         </ol>
       </div>
     </div>
-    <div v-if="menu.kind === 'choice' && canAnswer" class="cli-menu-options">
+    <div v-if="menu.kind === 'choice' && canAnswer" class="cli-menu-options" :class="{ pair: menu.approval && menu.options.length === 2 }">
       <template v-for="option in menu.options" :key="option.number">
         <form v-if="option.freeText" class="free-text" :class="{ current: option.selected }" :data-cli-free-text="option.number"
           @submit.prevent="submit(option.number)">
@@ -61,11 +66,15 @@ function onKeydown(event, number) {
         <button v-else type="button" :class="{ current: option.selected }"
           :data-cli-option="option.number" @click="$emit('choose', option.number)">
           <span class="number">{{ option.number }}</span>
-          <span class="option-text"><span>{{ option.label }}</span><span v-if="option.description" class="option-description" data-cli-option-description>{{ option.description }}</span></span>
+          <span class="option-text"><span>{{ visibleText(option.label) }}</span><span v-if="option.description" class="option-description" data-cli-option-description>{{ option.description }}</span></span>
         </button>
       </template>
       <button v-if="menu.step" type="button" class="step primary" :class="{ current: menu.step.selected }" data-cli-step
         @click="$emit('step')">{{ menu.step.label }} →</button>
+    </div>
+    <ApprovalDetails v-if="menu.kind === 'scrolled'" :approval="{ excerpt: menu.text }" />
+    <div v-if="menu.kind === 'scrolled' && canAnswer" class="cli-menu-options">
+      <button type="button" class="step primary" data-cli-back @click="$emit('back')">Show the answers</button>
     </div>
     <div v-if="menu.kind === 'confirm'" class="cli-menu-options" data-cli-confirm>
       <p v-for="(line, index) in menu.details || []" :key="index" class="detail">{{ line }}</p>
@@ -73,12 +82,16 @@ function onKeydown(event, number) {
     </div>
     <p class="cli-menu-hint">
       <!-- Someone who may not answer (a Viewer, a share link) is not told to (#667 review). -->
-      {{ readonly ? 'Waiting for someone with write access to answer.'
+      <span class="cli-menu-how">{{ readonly ? 'Waiting for someone with write access to answer.'
+        : menu.kind === 'scrolled' ? 'The agent terminal is scrolled up.'
         : menu.kind === 'confirm' ? 'Submit here or in the agent terminal.'
         : menu.kind === 'question' ? 'Answer it in the agent terminal.'
         : menu.kind !== 'choice' ? 'Type the answer in the agent terminal.'
           : menu.partial ? 'The terminal shows only part of the list; the rest is in the agent terminal.'
-            : menu.step ? `Tick what applies, then ${menu.step.label}.` : 'Choose here or in the agent terminal.' }}
+            : menu.step ? `Tick what applies, then ${menu.step.label}.` : 'Choose here or in the agent terminal.' }}</span>
+      <!-- Reads a request that is longer than the terminal without a keyboard: the CLI pages, the card shows it. -->
+      <button v-if="canAnswer && (menu.kind === 'scrolled' || menu.approval?.cut && !menu.approval.below)" type="button" class="link" data-cli-page-up @click="$emit('page', 'up')">Page Up</button>
+      <button v-if="canAnswer && menu.kind === 'scrolled'" type="button" class="link" data-cli-page-down @click="$emit('page', 'down')">Page Down</button>
       <button type="button" class="link" data-cli-open-terminal @click="$emit('open-terminal', $event.currentTarget)">Open terminal</button>
       <button v-if="canAnswer" type="button" class="link" data-cli-cancel @click="$emit('cancel')">Cancel (Esc)</button>
     </p>
@@ -106,6 +119,34 @@ p.cli-menu-header { display: inline-block; margin: 0 0 6px; }
 .free-text button { flex: none; justify-content: center; }
 .number { color: var(--muted-3); font-variant-numeric: tabular-nums; }
 .cli-menu-hint { margin: 8px 0 0; color: var(--muted-3); font-size: 11px; }
-.link { border: 0; background: none; padding: 0 4px; color: var(--accent); font-size: 11px; text-decoration: underline; }
-@media(max-width: 640px) { .cli-menu { width: calc(100% - 20px); } }
+.link { border: 0; background: none; min-height: 24px; padding: 0 4px; color: var(--accent); font-size: 11px; text-decoration: underline; }
+/* A phone: the same sheet as a question to the person (DecisionBanner, #783), right above the composer. */
+@media (max-width: 760px) {
+  .cli-menu { width: 100%; max-width: none; max-height: 60%; overflow-y: auto; margin: 0 0 8px; padding: 14px 16px; border: 0; border-radius: 20px 20px 0 0; background: var(--ask); color: var(--strong); font-size: 14px; }
+  /* What is asked for shrinks before the answers leave the screen. */
+  .cli-menu.approval { display: flex; flex-direction: column; max-height: 92%; }
+  .cli-menu.approval > * { flex: none; }
+  .cli-menu.approval > .approval-details { flex: 0 1 auto; min-height: 160px; overflow-y: auto; }
+  /* The links say it, and take one line without it. */
+  .cli-menu.approval.answerable .cli-menu-how { display: none; }
+  .cli-menu.approval .cli-menu-hint { margin-top: 2px; }
+  .cli-menu-title { color: inherit; font-size: 17px; }
+  .cli-menu-header { color: inherit; border-color: currentColor; font-size: 13px; }
+  .cli-menu-options { gap: 8px; }
+  .cli-menu-options button { min-height: 48px; align-items: center; background: var(--bg); color: var(--text); font-size: 16px; }
+  .cli-menu-options button.step { align-self: stretch; background: var(--strong); color: var(--bg); }
+  .free-text { align-items: center; background: var(--bg); } .free-text .number { padding: 0; }
+  .free-text textarea { min-height: 44px; padding-block: 9px; font-size: 16px; }
+  .option-description, .cli-menu-hint { color: inherit; font-size: 14px; }
+  .cli-menu-options button .option-description { color: var(--muted); }
+  .link { min-height: 44px; color: inherit; font-size: 14px; }
+}
+/* A short phone has no room for two rows of answers under the command and the reason. */
+@media (max-width: 760px) and (max-height: 700px) {
+  .cli-menu.approval { padding-block: 8px; }
+  .cli-menu.approval > .approval-details { min-height: 172px; }
+  .cli-menu.approval .cli-menu-title { margin-bottom: 4px; font-size: 15px; }
+  .cli-menu-options.pair { flex-direction: row; }
+  .cli-menu-options.pair button { flex: 1; }
+}
 </style>
