@@ -253,7 +253,7 @@ public sealed class InternalController : ControllerBase
             : rec.ExecutionGeneration > 0 && _executions is not null
                 ? (await _executions.SnapshotAsync(rec.Owner, rec.Id, rec.ExecutionGeneration, ct))?.Transcript
                 : await _store.GetTranscriptAsync(rec.Id, ct);
-        var last = NativeTranscript.Parse(transcript)
+        var last = NativeTranscript.Parse(transcript).Select(entry => entry.ForWorkspace())
             .LastOrDefault(e => e.Role is "assistant" or "user" or "boundary");
         return await CompletionNoticesAsync(rec, body.Status == "Succeeded" ? "done" : "failed",
             last?.Role == "assistant" ? last.Text : null,

@@ -133,6 +133,24 @@ public class SessionSecretCopyOrderTests
         Assert.False(rig.HasSecret(ScheduleClusterRig.CopyName(delivery)));
     }
 
+    [Theory, MemberData(nameof(Deliveries))]
+    public async Task ManyTexts_ShareOneLookAtTheCopies(string delivery)
+    {
+        var (rig, _) = await InteractiveAsync(delivery, grant: true);
+        await using var __ = rig;
+        await rig.Service.SyncSessionSecretsAsync("owner");
+        var value = rig.Copy(delivery)[Name];
+        rig.SecretReads = 0;
+
+        var texts = await rig.Service.MaskSessionTextsAsync("sid", ["", "plain", $"a {value} b", value + value]);
+
+        Assert.Equal(["", "plain", $"a [secret:{Name}] b", $"[secret:{Name}][secret:{Name}]"], texts);
+        Assert.Equal(3, rig.SecretReads);
+        Assert.Equal(texts[2], await rig.Service.MaskSessionSecretsAsync("sid", $"a {value} b"));
+        rig.SecretsUnreadable = true;
+        await Assert.ThrowsAnyAsync<Exception>(() => rig.Service.MaskSessionTextsAsync("sid", ["plain"]));
+    }
+
     [Fact]
     public async Task RepeatedConflicts_WithdrawTheCopies()
     {

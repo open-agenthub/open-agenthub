@@ -173,6 +173,28 @@ public class SharedTelegramTests
     }
 
     [PostgreSqlFact]
+    public async Task AReceiptRecordedAfterAnotherReplicaAnsweredUsesThePreparedText()
+    {
+        await using var db = await Setup();
+        var bot = new SlowChat();
+        var first = new Replica(db, bot);
+        var second = new Replica(db, bot);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var session = (await db.Sessions.GetByIdAsync("s"))!;
+            var request = await first.Decisions.CreateAsync(session, new("Continue?", null, true, null, null, null), deadline.Token);
+            await bot.Other.Task.WaitAsync(deadline.Token);
+            await second.Requests.ResolveAsync(request.Id,
+                new(DecisionRequest.Answered, "original", null, "owner", "web", "display"), deadline.Token);
+        }
+        finally { bot.Slow.TrySetResult(); }
+        await first.Relay.DrainAsync().WaitAsync(deadline.Token);
+        Assert.Contains("display", bot.LateEdit);
+        Assert.DoesNotContain("original", bot.LateEdit);
+    }
+
+    [PostgreSqlFact]
     public async Task OwnerDecisionAndApprovalDoNotWaitForCopies()
     {
         await using var db = await Setup();
@@ -180,7 +202,7 @@ public class SharedTelegramTests
         var replica = new Replica(db, bot);
         var owner = new OwnerObserver();
         var access = new SessionAccessService(db.Shares, new FakeEnterpriseLicense(true));
-        var decisions = new DecisionRequestService(replica.Requests, db.Sessions, access, [], [replica.Relay, owner]);
+        var decisions = new DecisionRequestService(replica.Requests, db.Sessions, access, replica.Cluster, [], [replica.Relay, owner]);
         var session = (await db.Sessions.GetByIdAsync("s"))!;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
@@ -214,6 +236,7 @@ public class SharedTelegramTests
 
     private sealed class SlowChat : HttpMessageHandler
     {
+        public string? LateEdit;
         public TaskCompletionSource Slow = new();
         public TaskCompletionSource Other = new();
         public int Count;
@@ -222,7 +245,12 @@ public class SharedTelegramTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
-            if (json.RootElement.GetProperty("chat_id").GetInt64() == 21) await Slow.Task.WaitAsync(ct);
+            if (json.RootElement.GetProperty("chat_id").GetInt64() == 21)
+            {
+                await Slow.Task.WaitAsync(ct);
+                if (request.RequestUri!.AbsolutePath.EndsWith("/editMessageText", StringComparison.Ordinal))
+                    LateEdit = json.RootElement.GetProperty("text").GetString();
+            }
             else { Interlocked.Increment(ref Count); Other.TrySetResult(); }
             return new(System.Net.HttpStatusCode.OK)
             {
@@ -320,8 +348,8 @@ public class SharedTelegramTests
             Store = new(db.Configuration, access);
             var telegram = new TelegramClient(new Factory(bot), options, NullLogger<TelegramClient>.Instance);
             Relay = new(Store, options, telegram, Cluster,
-                Requests, license, NullLogger<SharedTelegramRelay>.Instance);
-            Decisions = new(Requests, db.Sessions, access, [], [Relay]);
+                Requests, license, NullLogger<SharedTelegramRelay>.Instance, () => Decisions!);
+            Decisions = new(Requests, db.Sessions, access, Cluster, [], [Relay]);
             _updates = new(options, telegram, null!, null!, new UserDirectory(db.Configuration), null!, Cluster,
                 null!, null!, null!, null!, db.Configuration, NullLogger<TelegramUpdateService>.Instance,
                 Decisions, Requests, shared: Relay);
@@ -361,6 +389,8 @@ public class SharedTelegramTests
         protected override object? Invoke(MethodInfo? method, object?[]? args) =>
             Offline ? throw new HttpRequestException() : method?.Name switch
         {
+            nameof(ISessionService.MaskSessionTextsAsync) => Task.FromResult<IReadOnlyList<string>>(
+                ((IReadOnlyList<string>)args![1]!).Select(t => t.Replace("private-value", "***")).ToArray()),
             nameof(ISessionService.MaskSessionSecretsAsync) => Task.FromResult(((string)args![1]!).Replace("private-value", "***")),
             nameof(ISessionService.GetSessionAsync) => Task.FromResult(new SessionInfo { Id = "s", Owner = "owner", Title = "Session", Phase = "Running", Mode = SessionMode.Interactive }),
             _ => throw new InvalidOperationException(method?.Name)
