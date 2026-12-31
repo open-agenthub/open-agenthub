@@ -71,7 +71,7 @@ public sealed class InternalController : ControllerBase
     {
         _runs = runs;
         _interruptions = interruptions;
-        _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).ToArray();
+        _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedTelegramRelay).ToArray();
         _completions = _observers.Length > 0 ? completions : null;
         _decisions = decisions;
         _providerSwitches = providerSwitches;
@@ -102,8 +102,11 @@ public sealed class InternalController : ControllerBase
         // Fan out in parallel: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing)
         // must not delay the others or the agent hook's POST. Every notifier catches
         // its own failures internally, so WhenAll never observes an exception.
-        await Task.WhenAll(_notifiers.Where(n => !skipChat || n is not ICompletionObserver)
+        await Task.WhenAll(_notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver))
             .Select(n => n.NotifyAsync(rec, ev, message, ct)));
+        if (!skipChat)
+            foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
+                await relay.NotifyAsync(rec, ev, message, ct);
     }
 
 
@@ -314,9 +317,6 @@ public sealed class InternalController : ControllerBase
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();
-        if (body.Idle == true && rec.Mode == SessionMode.Interactive && !string.IsNullOrWhiteSpace(body.Message))
-            foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
-                await relay.CompleteAsync(rec, body.Message, ct);
 
         // An idle notification still opens the chat thread (the relays create one only on a
         // "question"), but it asks nothing: pending, it put "waiting on you" on every idle Claude
@@ -332,6 +332,12 @@ public sealed class InternalController : ControllerBase
             string.IsNullOrWhiteSpace(body.Message)
                 ? "The agent is waiting for your reply."
                 : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion);
+        // Cursor reports a turn end without the idle flag. Let the owner's hook finish
+        // first, since it only waits three seconds for all of its notifications.
+        if ((body.Idle == true || rec.Agent == AgentKind.Cursor) && rec.Mode == SessionMode.Interactive &&
+            !string.IsNullOrWhiteSpace(body.Message))
+            foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
+                await relay.CompleteAsync(rec, body.Message, ct);
         return NoContent();
     }
 

@@ -1,6 +1,6 @@
 <script setup>
 // The Inbox (#783): questions first, then what is running, whose turn it is and what ended.
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../api.js'
 import NeedsYouInbox from './NeedsYouInbox.vue'
 import SessionSearch from './SessionSearch.vue'
@@ -29,6 +29,21 @@ const projectName = computed(() => Object.fromEntries(props.projects.map(p => [p
 function where(s) {
   return [projectName.value[s.projectId], s.description].filter(Boolean).join(' · ')
 }
+const hasSubscription = computed(() => sections.value.shared.some(s => typeof s.sendMessages === 'boolean'))
+const telegramHint = ref('')
+watch(hasSubscription, async active => {
+  telegramHint.value = ''
+  if (!active) return
+  try {
+    const { telegram } = await api.chatMe()
+    if (!telegram.configured) telegramHint.value = 'Telegram is off on this hub.'
+    else if (!telegram.linked || telegram.forum) telegramHint.value = 'Link a private Telegram chat first in Settings → Notifications.'
+    else if (!telegram.enabled) telegramHint.value = 'Enable Telegram in Settings → Notifications to receive messages.'
+  } catch {
+    telegramHint.value = 'Could not check Telegram settings.'
+  }
+}, { immediate: true })
+
 const savingMessages = ref(null)
 const messageError = ref(null)
 async function toggleMessages(session) {
@@ -135,6 +150,7 @@ function removeOld() {
         </section>
         <section v-if="sections.shared.length" data-home-shared>
           <h3>Shared with you</h3>
+          <p v-if="telegramHint" class="sub wrap">{{ telegramHint }}</p>
           <div v-for="s in sections.shared" :key="s.id" class="shared">
             <button type="button" class="line pick" :data-home-session="s.id" @click="$emit('select', s.id)">
               <SessionMark :session="s" />
@@ -143,7 +159,7 @@ function removeOld() {
             <button v-if="typeof s.sendMessages === 'boolean'" type="button" class="soft" role="switch"
               :aria-label="`Send me messages for ${s.title} on Telegram`" :aria-checked="s.sendMessages"
               :aria-disabled="!!savingMessages" @click="toggleMessages(s)">
-              Send me messages · {{ s.sendMessages ? 'On' : 'Off' }}
+              Send me messages on Telegram · {{ s.sendMessages ? 'On' : 'Off' }}
             </button>
             <span v-if="messageError?.id === s.id" role="alert" class="sub failed wrap">{{ messageError.text }}</span>
           </div>

@@ -15,24 +15,64 @@ namespace AgentHub.Api.Ee.Sharing;
 /// <summary>Copies have their own route. They never pin a chat or change the owner's binding.</summary>
 public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions options, TelegramClient telegram,
     ISessionService sessions, IDecisionRequestStore requests, IEnterpriseLicense license,
-    ILogger<SharedTelegramRelay> log) : ICompletionObserver, IDecisionObserver
+    ILogger<SharedTelegramRelay> log, IHostApplicationLifetime? lifetime = null) : ICompletionObserver, IDecisionObserver
 {
     public const string Prefix = "📨 Shared by ";
     public const string Action = "shared:";
     public string Platform => "shared-telegram";
     public bool Enabled => options.CanRun && license.Enabled;
 
+    // Bound the in-memory backlog. The hook must never wait for the bot or transfer
+    // its short request deadline to copies. Restarting the hub can drop queued work.
+    private readonly HashSet<Task> _pending = [];
+
+    public Task DrainAsync()
+    {
+        lock (_pending) return Task.WhenAll(_pending);
+    }
+
+    private Task Queue(Func<CancellationToken, Task> work)
+    {
+        if (!Enabled) return Task.CompletedTask;
+        lock (_pending)
+        {
+            if (_pending.Count >= 128)
+            {
+                log.LogWarning("Shared Telegram queue full");
+                return Task.CompletedTask;
+            }
+            var task = Task.Run(async () =>
+            {
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(lifetime?.ApplicationStopping ?? default);
+                limit.CancelAfter(TimeSpan.FromMinutes(2));
+                try { await work(limit.Token); }
+                catch (Exception ex) { log.LogWarning(ex, "Shared Telegram delivery failed"); }
+            });
+            _pending.Add(task);
+            _ = task.ContinueWith(done => { lock (_pending) _pending.Remove(done); }, TaskScheduler.Default);
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task ForRecipientAsync(Func<CancellationToken, Task> send, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(45));
+        try { await send(limit.Token); }
+        catch (Exception ex) { log.LogWarning(ex, "Shared Telegram recipient unavailable"); }
+    }
+
     public Task CompleteAsync(SessionRecord session, string message, CancellationToken ct) =>
-        DeliverAsync(session, message, null, ct);
+        Queue(token => DeliverAsync(session, message, null, token));
 
     public Task NotifyAsync(SessionRecord session, string eventType, string message, CancellationToken ct = default) =>
         eventType is "finished" or "failed" ? CompleteAsync(session, message, ct) : Task.CompletedTask;
 
     public Task ApprovalAsync(SessionRecord session, CancellationToken ct) =>
-        DeliverAsync(session, $"An approval is waiting for {session.Owner}.", null, ct);
+        Queue(token => DeliverAsync(session, $"An approval is waiting for {session.Owner}.", null, token));
 
     public Task OpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct = default) =>
-        DeliverAsync(session, TelegramDecisionRelay.Body(request), request, ct);
+        Queue(token => DeliverAsync(session, TelegramDecisionRelay.Body(request), request, token));
 
     private static object Keyboard(DecisionRequest? question)
     {
@@ -58,25 +98,25 @@ public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions o
                 $"{session.Owner} shared this session with you. Turn off messages below or in Shared with you.\n", ct);
             var body = await sessions.MaskSessionSecretsAsync(session.Id, message, ct);
             var chunks = ChatFormatting.Split(body, 4000 - header.Length - intro.Length);
-            foreach (var target in targets)
+            await Task.WhenAll(targets.Select(target => ForRecipientAsync(async token =>
             {
                 for (int i = 0; i < chunks.Count; i++)
                 {
-                    if (i > 0) await Task.Delay(1100, ct);
+                    if (i > 0) await Task.Delay(1100, token);
                     var opening = i == 0 && !target.Introduced ? intro : "";
                     var mid = await telegram.SendMessageAsync(target.Chat, header + opening + chunks[i], null,
-                        Keyboard(question), ct, () => store.CurrentAsync(target, ct));
+                        Keyboard(question), token, () => store.CurrentAsync(target, token));
                     if (mid is null) break;
-                    await store.RecordAsync(target, mid, question?.Id, ct);
+                    await store.RecordAsync(target, mid, question?.Id, token);
                     // The closing observer on a different replica may already have read the receipts.
-                    if (question is not null && await requests.GetAsync(question.Id, ct) is { } latest &&
+                    if (question is not null && await requests.GetAsync(question.Id, token) is { } latest &&
                         latest.Status != DecisionRequest.Pending)
                     {
-                        await CloseAsync(new(target, mid, question.Id), latest, ct);
+                        await CloseAsync(new(target, mid, question.Id), latest, token);
                         break;
                     }
                 }
-            }
+            }, ct)));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -84,12 +124,11 @@ public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions o
         }
     }
 
-    public async Task ResolvedAsync(DecisionRequest request, CancellationToken ct = default)
+    public Task ResolvedAsync(DecisionRequest request, CancellationToken ct = default) => Queue(async token =>
     {
-        if (!Enabled) return;
-        foreach (var receipt in await store.ReceiptsAsync(request.Id, null, null, ct))
-            await CloseAsync(receipt, request, ct);
-    }
+        var copies = await store.ReceiptsAsync(request.Id, null, null, token);
+        await Task.WhenAll(copies.Select(copy => ForRecipientAsync(t => CloseAsync(copy, request, t), token)));
+    });
 
     private async Task CloseAsync(SharedReceipt receipt, DecisionRequest request, CancellationToken ct)
     {
@@ -101,38 +140,61 @@ public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions o
             () => store.CurrentAsync(target, ct));
     }
 
+    private const string Invalid = "This message is no longer valid.";
+    private const string Retry = "Could not check this reply. Please try again.";
+
     public async Task HandleAsync(TelegramUpdate update, DecisionRequestService decisions, CancellationToken ct)
     {
+        if (update.PrivateSender != update.ChatId) return;
+        string notice;
+        try { notice = await AnswerAsync(update, decisions, ct); }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "Shared Telegram reply check failed");
+            notice = Retry;
+        }
+        if (update.CallbackId is { } callback)
+            await telegram.AnswerCallbackAsync(callback, notice, ct);
+        else
+            await telegram.SendMessageAsync(update.ChatId, notice, null, null, ct);
+    }
+
+    private async Task<string> AnswerAsync(TelegramUpdate update, DecisionRequestService decisions, CancellationToken ct)
+    {
         var message = update.Kind == TelegramUpdateKind.Callback ? update.MessageId : update.ReplyToMessageId;
-        if (!Enabled || update.PrivateSender != update.ChatId || message is null || update.File is not null) return;
+        if (!Enabled || message is null || update.File is not null) return Invalid;
         var delivery = (await store.ReceiptsAsync(null, update.ChatId, message, ct)).SingleOrDefault();
-        if (delivery is null || !await store.CurrentAsync(delivery.Target, ct)) return;
+        if (delivery is null || !await store.CurrentAsync(delivery.Target, ct)) return Invalid;
         var target = delivery.Target;
         if (update.CallbackData == Action + "off")
-        {
-            if (await store.SetAsync(target.Recipient, target.Session, false, ct, target))
-                await telegram.AnswerCallbackAsync(update.CallbackId!, "Messages turned off.", ct);
-            return;
-        }
-        if (delivery.Decision is not { } id) return;
+            return await store.SetAsync(target.Recipient, target.Session, false, ct, target)
+                ? "Messages turned off." : Invalid;
+        if (delivery.Decision is not { } id) return "This message does not accept replies.";
         DecisionAnswerBody answer;
         if (update.Kind == TelegramUpdateKind.Callback)
         {
             if (update.CallbackData is not { } data || !data.StartsWith(Action, StringComparison.Ordinal) ||
-                !int.TryParse(data.AsSpan(Action.Length), out var index)) return;
+                !int.TryParse(data.AsSpan(Action.Length), out var index)) return Invalid;
             answer = new(index, null);
         }
         else answer = new(null, update.Text);
 
         if (await sessions.GetSessionAsync(target.Owner, target.Session, ct) is null ||
-            !await store.CurrentAsync(target, ct)) return;
+            !await store.CurrentAsync(target, ct)) return Invalid;
         try
         {
             await decisions.AnswerAsync(target.Recipient, id, answer, "telegram", ct, delivery);
+            return "Answer accepted.";
         }
-        catch (DecisionRefusedException)
+        catch (DecisionRefusedException e)
         {
-            // The winning replica edits all delivered copies, including this one.
+            if (!await store.CurrentAsync(target, ct)) return Invalid;
+            if (e.Code == "decision_closed" && await requests.GetAsync(id, ct) is { AnsweredBy: { } actor })
+            {
+                var name = await sessions.MaskSessionSecretsAsync(target.Session, actor, ct);
+                return await store.CurrentAsync(target, ct) ? $"Already answered by {name}." : Invalid;
+            }
+            return DecisionRelayText.Refused(e.Code);
         }
     }
 }

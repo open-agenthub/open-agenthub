@@ -1,6 +1,9 @@
 using System.Reflection;
 using System.Text.Json;
 using AgentHub.Api.Chat;
+using AgentHub.Api.Controllers;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using AgentHub.Api.Chat.Telegram;
 using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Models;
@@ -38,6 +41,7 @@ public class SharedTelegramTests
         Assert.Equal(result.AnsweredBy == copies[0].Target.Recipient ? "Yes" : "Other", result.Answer);
         Assert.Contains(result.AnsweredBy, copies.Select(c => c.Target.Recipient));
         Assert.Equal("telegram", result.AnsweredVia);
+        await Task.WhenAll(a.Relay.DrainAsync(), b.Relay.DrainAsync());
         var edits = bot.Calls.Where(c => c.Method == "editMessageText").ToList();
         Assert.Equal(2, edits.Count);
         Assert.All(edits, c =>
@@ -73,6 +77,7 @@ public class SharedTelegramTests
         await a.Handle(second);
         Assert.Equal(DecisionRequest.Pending, (await a.Requests.GetAsync(request.Id))!.Status);
         await a.Decisions.AnswerAsync("owner", request.Id, new(0, null), "web");
+        await a.Relay.DrainAsync();
         Assert.DoesNotContain(bot.Calls, c => c.Method == "editMessageText");
         await new AccountPurgeStore(db.Configuration, NullLogger<AccountPurgeStore>.Instance).PurgeAsync("two", []);
         Assert.Empty(await a.Store.ReceiptsAsync(request.Id, null, null, Ct));
@@ -88,12 +93,15 @@ public class SharedTelegramTests
         var copies = await a.Store.ReceiptsAsync(request.Id, null, null, Ct);
         await a.Handle(copies[0], button: "off");
         await a.Decisions.AnswerAsync("owner", request.Id, new(0, null), "web");
+        await a.Relay.DrainAsync();
         Assert.Contains("by owner", Assert.Single(bot.Calls, c => c.Method == "editMessageText").Text);
         var session = (await db.Sessions.GetByIdAsync("s"))!;
         await a.Relay.ApprovalAsync(session, Ct);
+        await a.Relay.DrainAsync();
         Assert.Contains("An approval is waiting for owner.", bot.Calls.Last().Text);
         Assert.DoesNotContain("perm:", bot.Calls.Last().Body);
         await a.Relay.NotifyAsync(session, "failed", "Result private-value");
+        await a.Relay.DrainAsync();
         Assert.Contains("Result", bot.Calls.Last().Text);
         Assert.DoesNotContain("private-value", bot.Calls.Last().Text);
         Assert.DoesNotContain("shared this session", bot.Calls.Last().Text);
@@ -122,9 +130,128 @@ public class SharedTelegramTests
         var copy = (await a.Store.ReceiptsAsync(request.Id, null, null, Ct)).First();
         ((Sessions)a.Cluster).Offline = true;
         await a.Relay.CompleteAsync((await db.Sessions.GetByIdAsync("s"))!, "Result", Ct);
-        await Assert.ThrowsAsync<HttpRequestException>(() => a.Handle(copy));
+        await a.Relay.DrainAsync();
+        await a.Handle(copy);
+        Assert.Contains("try again", bot.Calls.Last().Text);
         Assert.Equal(DecisionRequest.Pending, (await a.Requests.GetAsync(request.Id))!.Status);
-        Assert.Equal(2, bot.Calls.Count);
+        Assert.Equal(2, bot.Calls.Count(c => c.Method == "sendMessage"));
+    }
+
+    [PostgreSqlFact]
+    public async Task OwnerAndOtherRecipientsNeverWaitForASlowChat()
+    {
+        await using var db = await Setup();
+        var owner = new SecretRequestFlowTests.Notifier();
+        var bot = new SlowChat();
+        var a = new Replica(db, bot);
+        var controller = new InternalController(db.Sessions, [a.Relay, owner], a.Cluster, null!, [], [], db.Shares, null!)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        controller.Request.Headers["X-Agent-Token"] = "callback-s";
+        foreach (var agent in new[] { AgentKind.Codex, AgentKind.Cursor })
+        {
+            var session = (await db.Sessions.GetByIdAsync("s"))!;
+            session.Agent = agent;
+            await db.Sessions.UpsertAsync(session);
+            using var hook = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var text = new string('a', agent == AgentKind.Cursor ? 300 : 12000);
+            bot.Reset();
+            await controller.Notify("s", new(text, "question", agent != AgentKind.Cursor), hook.Token);
+            Assert.Equal(text, Assert.Single(owner.Events).Message);
+            owner.Events.Clear();
+            await hook.CancelAsync();
+            try
+            {
+                await bot.Other.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                Assert.False(bot.Slow.Task.IsCompleted);
+            }
+            finally { bot.Slow.TrySetResult(); }
+            await a.Relay.DrainAsync();
+            Assert.Equal(agent == AgentKind.Cursor ? 1 : 4, bot.Count);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task OwnerDecisionAndApprovalDoNotWaitForCopies()
+    {
+        await using var db = await Setup();
+        var bot = new SlowChat();
+        var replica = new Replica(db, bot);
+        var owner = new OwnerObserver();
+        var access = new SessionAccessService(db.Shares, new FakeEnterpriseLicense(true));
+        var decisions = new DecisionRequestService(replica.Requests, db.Sessions, access, [], [replica.Relay, owner]);
+        var session = (await db.Sessions.GetByIdAsync("s"))!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            var request = await decisions.CreateAsync(session, new("Continue?", ["Yes"], false, null, null, null), deadline.Token);
+            Assert.True(owner.Opened);
+            await bot.Other.Task.WaitAsync(deadline.Token);
+            await decisions.AnswerAsync("owner", request.Id, new(0, null), "web", deadline.Token);
+            Assert.True(owner.Closed);
+            await replica.Relay.ApprovalAsync(session, deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+        }
+        finally { bot.Slow.TrySetResult(); }
+        await replica.Relay.DrainAsync();
+    }
+
+    private sealed class OwnerObserver : IDecisionObserver
+    {
+        public bool Opened, Closed;
+        public Task OpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct = default)
+        {
+            Opened = true;
+            return Task.CompletedTask;
+        }
+        public Task ResolvedAsync(DecisionRequest request, CancellationToken ct = default)
+        {
+            Closed = true;
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class SlowChat : HttpMessageHandler
+    {
+        public TaskCompletionSource Slow = new();
+        public TaskCompletionSource Other = new();
+        public int Count;
+        public void Reset() { Count = 0; Slow = new(); Other = new(); }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            if (json.RootElement.GetProperty("chat_id").GetInt64() == 21) await Slow.Task.WaitAsync(ct);
+            else { Interlocked.Increment(ref Count); Other.TrySetResult(); }
+            return new(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { ok = true, result = new { message_id = Count } }))
+            };
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task RepliesAndButtonsAlwaysGetFeedback()
+    {
+        await using var db = await Setup();
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = new Replica(db, bot);
+        var request = await a.Ask(allowText: false);
+        var copy = (await a.Store.ReceiptsAsync(request.Id, null, null, Ct)).First();
+        await a.Handle(copy, text: "Other");
+        Assert.Contains("buttons", bot.Calls.Last().Text);
+        await a.Handle(copy);
+        await a.Relay.DrainAsync();
+        await a.Handle(copy);
+        await db.Shares.DeleteDirectAsync("owner", "s", copy.Target.Recipient);
+        await a.Handle(copy);
+        var feedback = bot.Calls.Where(c => c.Method == "answerCallbackQuery").Select(c => c.Text).ToArray();
+        Assert.Equal(new[] { "Answer accepted.", $"Already answered by {copy.Target.Recipient}.", "This message is no longer valid." }, feedback);
+        var next = await a.Ask();
+        var other = Assert.Single(await a.Store.ReceiptsAsync(next.Id, null, null, Ct));
+        await a.Handle(other, text: new string('x', 4001));
+        Assert.Contains("too long", bot.Calls.Last().Text);
     }
 
     private sealed class RateLimit(Func<Task> revoke) : HttpMessageHandler
@@ -200,8 +327,13 @@ public class SharedTelegramTests
                 Decisions, Requests, shared: Relay);
         }
 
-        public async Task<DecisionRequest> Ask() => await Decisions.CreateAsync((await _db.Sessions.GetByIdAsync("s"))!,
-            new("Continue private-value?", ["Yes", "No"], true, null, null, null));
+        public async Task<DecisionRequest> Ask(bool allowText = true)
+        {
+            var request = await Decisions.CreateAsync((await _db.Sessions.GetByIdAsync("s"))!,
+                new("Continue private-value?", ["Yes", "No"], allowText, null, null, null));
+            await Relay.DrainAsync();
+            return request;
+        }
 
         public Task Handle(SharedReceipt receipt, string? text = null, string button = "0", long? sender = null)
         {
