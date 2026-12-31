@@ -370,8 +370,8 @@ public class RunReportTests
         public Hub(PostgresSharingDatabase db, IScheduledRuns runs, string? run, string? pod = null, IBrowserService? browsers = null)
         {
             var store = DispatchProxy.Create<ISessionStore, StoreProxy>();
-            ((StoreProxy)(object)store).Hub = this;
-            ((StoreProxy)(object)store).Inner = new PostgresSessionStore(db.Configuration);
+            ((StoreProxy)store).Hub = this;
+            ((StoreProxy)store).Inner = new PostgresSessionStore(db.Configuration);
             var http = new DefaultHttpContext();
             http.Request.Headers["X-Agent-Token"] = store.GetByIdAsync("s1").GetAwaiter().GetResult()!.CallbackToken;
             if (run is not null) http.Request.Headers["X-Agent-Run"] = run;
