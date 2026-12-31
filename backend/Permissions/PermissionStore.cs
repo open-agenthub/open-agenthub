@@ -27,8 +27,9 @@ public sealed class PermissionRequest
     // A click can arrive before the posting replica has saved the message reference.
     public bool MatchesPrompt(string platform, string? channel, string? message) =>
         !string.IsNullOrEmpty(channel) && !string.IsNullOrEmpty(message) &&
-        (Platform is null || Platform == platform) && (Channel is null || Channel == channel) &&
-        (MessageTs is null || MessageTs == message);
+        (Platform is null || Platform == platform) && (MessageTs is null || MessageTs == message) &&
+        (Channel is null || Channel == channel ||
+            platform == "slack" && MessageTs == message && Ee.Slack.SlackTarget.IsAlias(Channel));
 
     /// <summary>
     /// The id of a request: random, or derived from the nonce of the hook run that sends it, so its
