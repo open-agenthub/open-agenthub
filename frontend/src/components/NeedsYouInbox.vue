@@ -118,10 +118,10 @@ watch(root, (list, _, onCleanup) => {
     return
   }
 
-  // Tab follows the page order. Other keys must show the selection before acting on it.
+  // Tab follows the page order. Shortcut keys must show the selection before acting on it.
   function firstKey(event) {
     if (event.target !== document.body || event.defaultPrevented || event.repeat || event.isComposing ||
-        event.metaKey || event.ctrlKey || event.altKey || ['Tab', 'Shift'].includes(event.key)) return
+        !inboxKey(event, selectedItem.value)) return
     list.focus({ preventScroll: true })
     event.preventDefault()
   }

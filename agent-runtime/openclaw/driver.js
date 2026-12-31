@@ -169,6 +169,7 @@ module.exports = {
   // authFilename: AgentHub Secret key + root state-tar exclusion under ~/.openclaw/.
   // stateExcludes: nested agent-store credentials (JSON + SQLite) for every agent id.
   // Runtime restore imports Secret into agents/main/agent/ via sync-auth-profiles.js.
+  modelEvidence: 'activity',
   name: 'OpenClaw', stateDir: '.openclaw', authFilename: 'auth-profiles.json',
   attachmentCapabilities: Object.freeze({
     nativeImages: false, localImagePaths: true, mcpImages: true }),

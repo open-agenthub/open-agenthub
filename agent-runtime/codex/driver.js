@@ -314,6 +314,7 @@ module.exports = {
     confirm: model => new RegExp('Model changed to ' + escapeRegExp(model) + '(?:\\s|$)'),
     refused: /Model '[^']*' is unavailable/
   },
+  modelEvidence: 'transcript',
   name: 'Codex', stateDir: '.codex', authFilename: 'auth.json',
   limitPatterns,
   // The TUI log only grows and the tmp dirs are per-process scratch; neither is needed to

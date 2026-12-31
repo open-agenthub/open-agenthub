@@ -31,6 +31,14 @@ async function check(browser, touch, theme) {
   const initial = await state()
   if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '-' + width + '-' + theme + '.png' })
   console.log(width, theme, initial)
+  if (touch) {
+    for (const key of ['PageDown', ' ', 'F5']) {
+      const handled = await page.evaluate(key =>
+        !document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })), key)
+      assert.equal(handled, false)
+      assert.deepEqual(await state(), initial)
+    }
+  }
   await page.keyboard.press('j')
   assert.deepEqual(await state(), [true, true, !touch])
   if (touch) {

@@ -326,6 +326,26 @@ public sealed class InternalController : ControllerBase
         return NoContent();
     }
 
+    public record ModelReport(string? Model);
+
+    [HttpPost("reported-model")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> ReportModel(string id, [FromBody] ModelReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (body.Model is { } model && !ModelCatalogSanitizer.IsModelId(model)) return BadRequest();
+        if (session.Mode == SessionMode.Scheduled)
+        {
+            if (_runs is null || Run is null) return NoContent();
+            if (await OtherRunAsync(session, ct) is { } other) return other;
+            if (_run.Unrecorded) return NoContent();
+        }
+        var launch = Request.Headers["X-Agent-Launch"].ToString();
+        if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
+        await _store.SetReportedModelAsync(id, session.CallbackToken, _run.Recorded, launch, body.Model, ct);
+        return NoContent();
+    }
+
     public record AgentStateBody(string? State);
 
     /// <summary>
