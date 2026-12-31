@@ -34,16 +34,16 @@ export function languageOf(text, spoken = 'en') {
 // The few things the page itself says. Another language gets none of them: an English phrase read by,
 // say, a Polish voice is noise.
 const PHRASES = {
-  en: { code: 'Code omitted.', table: 'Table omitted.', diagram: 'Diagram omitted.', more: 'The answer goes on. The rest is on the screen.',
+  en: { snippet: '(code)', code: 'Code omitted.', table: 'Table omitted.', diagram: 'Diagram omitted.', more: 'The answer goes on. The rest is on the screen.',
     approval: 'The agent needs your approval. Please decide on the screen.', question: 'The agent has a question. Please answer on the screen.',
     secret: 'The agent asks for a secret. Please enter it on the screen.' },
-  de: { code: 'Code ausgelassen.', table: 'Tabelle ausgelassen.', diagram: 'Diagramm ausgelassen.', more: 'Die Antwort geht weiter. Der Rest steht auf dem Bildschirm.',
+  de: { snippet: '(Code)', code: 'Code ausgelassen.', table: 'Tabelle ausgelassen.', diagram: 'Diagramm ausgelassen.', more: 'Die Antwort geht weiter. Der Rest steht auf dem Bildschirm.',
     approval: 'Der Agent braucht deine Freigabe. Bitte entscheide am Bildschirm.', question: 'Der Agent hat eine Frage. Bitte antworte am Bildschirm.',
     secret: 'Der Agent bittet um ein Geheimnis. Bitte gib es am Bildschirm ein.' },
-  fr: { code: 'Code omis.', table: 'Tableau omis.', diagram: 'Diagramme omis.', more: 'La réponse continue. La suite est à l’écran.',
+  fr: { snippet: '(code)', code: 'Code omis.', table: 'Tableau omis.', diagram: 'Diagramme omis.', more: 'La réponse continue. La suite est à l’écran.',
     approval: 'L’agent a besoin de votre accord. Décidez à l’écran.', question: 'L’agent a une question. Répondez à l’écran.',
     secret: 'L’agent demande un secret. Saisissez-le à l’écran.' },
-  es: { code: 'Código omitido.', table: 'Tabla omitida.', diagram: 'Diagrama omitido.', more: 'La respuesta continúa. El resto está en la pantalla.',
+  es: { snippet: '(código)', code: 'Código omitido.', table: 'Tabla omitida.', diagram: 'Diagrama omitido.', more: 'La respuesta continúa. El resto está en la pantalla.',
     approval: 'El agente necesita tu aprobación. Decide en la pantalla.', question: 'El agente tiene una pregunta. Responde en la pantalla.',
     secret: 'El agente pide un secreto. Introdúcelo en la pantalla.' }
 }
@@ -54,7 +54,7 @@ const isTableRow = line => /^\s*\|.*\|\s*$/.test(line)
 /** An answer's markdown as paragraphs to speak: no code, tables, addresses or markup. */
 export function spokenParagraphs(markdown, language) {
   const out = []
-  let current = [], fence = null, table = false
+  let current = [], fence = null, table = false, blank = true, inList = false, indented = false
   const flush = () => { if (current.length) out.push(current.join(' ')); current = [] }
   // One notice for several blocks in a row.
   const omit = key => { flush(); const said = phrase(key, language); if (said && out.at(-1) !== said) out.push(said) }
@@ -62,11 +62,17 @@ export function spokenParagraphs(markdown, language) {
     const mark = /^\s*(`{3,}|~{3,})\s*(\S*)/.exec(line)
     if (fence) { if (mark && mark[1].startsWith(fence) && !mark[2]) fence = null; continue }
     if (mark) { fence = mark[1]; omit(mark[2].toLowerCase() === 'mermaid' ? 'diagram' : 'code'); continue }
+    // Four spaces are code after an empty line, but inside a list they are the item's next paragraph.
+    if (line.trim() && /^(?: {4}|\t)/.test(line) && !inList && (blank || indented)) { if (!indented) omit('code'); indented = true; continue }
+    if (line.trim()) indented = false
     if (isTableRow(line)) { if (!table) omit('table'); table = true; continue }
     table = false
     const item = /^\s*(?:[-*+]|\d+[.)])\s+/.test(line), heading = /^\s*#{1,6}\s/.test(line)
-    if (!line.trim() || item || heading || /^\s*(?:[-*_]\s*){3,}$/.test(line)) flush()
-    const text = inline(line.replace(/^\s*(?:>\s*)+/, '').replace(/^\s*(?:#{1,6}|[-*+])\s+/, '').replace(/^\[[ xX]\]\s+/, '').replace(/^\s*(?:[-*_]\s*){3,}$/, ''))
+    blank = !line.trim()
+    if (item) inList = true
+    else if (!blank && !/^\s/.test(line)) inList = false
+    if (blank || item || heading || /^\s*(?:[-*_]\s*){3,}$/.test(line)) flush()
+    const text = inline(line.replace(/^\s*(?:>\s*)+/, '').replace(/^\s*(?:#{1,6}|[-*+])\s+/, '').replace(/^\[[ xX]\]\s+/, '').replace(/^\s*(?:[-*_]\s*){3,}$/, ''), language)
     if (text) current.push(text)
     if (heading) flush()
   }
@@ -75,13 +81,20 @@ export function spokenParagraphs(markdown, language) {
   return out.filter(text => /[\p{L}\p{N}]/u.test(text)).map(text => /[.!?:;…。！？]["'”»)]?$/u.test(text) ? text : text + '.')
 }
 
-function inline(text) {
+// Keys, tokens, hashes: twenty characters and more without a gap, letters and digits mixed. Nobody can
+// follow them by ear, and somebody else in the room could write them down. A path is not one.
+const KEY_LIKE = /(?<![\w/.-])(?=[\w+/=.-]*\d)(?=[\w+/=.-]*[A-Za-z])(?![\w./-]*\/[\w-]+\.\w{1,5}(?![\w/+=]))[\w+/=.-]{20,}/g
+const LONG_CODE = 40
+
+function inline(text, language) {
+  const left = phrase('snippet', language)
   return text
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     // An address is read as its host; letter by letter it takes half a minute.
     .replace(/<?\bhttps?:\/\/(?:www\.)?([^\s/<>)]+)[^\s<>)]*>?/g, '$1')
-    .replace(/`+([^`]+)`+/g, '$1')
+    .replace(/`+([^`]+)`+/g, (_, code) => code.length > LONG_CODE ? ` ${left} ` : code)
+    .replace(KEY_LIKE, ` ${left} `)
     // Tags go; a bracket left over ("a < b") is nothing a voice can say.
     .replace(/<[^<>]*>/g, ' ').replace(/[<>]/g, ' ')
     .replace(/(\*\*|__|~~)(?=\S)(.*?\S)\1/g, '$2')

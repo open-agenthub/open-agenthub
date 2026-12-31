@@ -44,6 +44,18 @@ graph TD
   expect(text.join(' ')).not.toMatch(/secret|npm test|\*|`|#/)
 })
 
+it('reads short code in a line, and leaves out long code, keys and indented code', () => {
+  const say = text => spokenParagraphs(text, 'en').join(' ')
+  expect(say('Run `npm test` in `src/app.js`.')).toBe('Run npm test in src/app.js.')
+  expect(say('Run `docker run --rm -e TOKEN=abc -v /data:/data image:1.2` now.')).toBe('Run (code) now.')
+  // Split, so that no scanner takes the samples for real ones.
+  for (const key of ['sk-' + 'ant-api03-Zx81kQ0pLm27', 'ghp' + '_16C7e42F292c6912E7710c838347Ae178B4a', '175099e185933a732f8d47d35ae0ac685bac32cc', 'AbCd' + '1234/efGH5678+ijKL=='])
+    for (const text of [`The key is ${key} now.`, `The key is \`${key}\` now.`]) expect(say(text)).toBe('The key is (code) now.')
+  expect(say('See frontend/src/components/v2/WorkspaceComposer.vue and version 1.42.0-rc.1.')).toBe('See frontend/src/components/v2/WorkspaceComposer.vue and version 1.42.0-rc.1.')
+  expect(say('Do this:\n\n    export KEY=1\n    run\n\nThen wait.')).toBe('Do this: Code omitted. Then wait.')
+  expect(say('- First\n\n    still the first point\n- Second')).toBe('First. still the first point. Second.')
+})
+
 it('keeps numbers, snake_case and an unclosed code block apart', () => {
   expect(spokenParagraphs('3 of 4 tests pass: my_test_name * 2', 'en')).toEqual(['3 of 4 tests pass: my_test_name * 2.'])
   expect(spokenParagraphs('Before.\n```\nnever read', 'en')).toEqual(['Before.', 'Code omitted.'])

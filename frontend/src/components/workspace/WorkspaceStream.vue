@@ -8,7 +8,7 @@ import { api, getSharedTranscript, sharedTerminalUrl, terminalUrl } from '../../
 import { limitHandshake } from '../../lib/handshake.js'
 import { reconnectDelay, watchResume } from '../../lib/reconnect.js'
 import { createChatLog } from '../../lib/chat.js'
-import { beginSend, chatDrafts as sessionDrafts, endSend, openDraftAttachments, sendErrors, sending, setText } from '../../lib/session-drafts.js'
+import { addToDraft, beginSend, chatDrafts as sessionDrafts, endSend, openDraftAttachments, sendErrors, sending, setText } from '../../lib/session-drafts.js'
 import { DELIVERY_LOST, followDelivery, takeDelivery } from '../../lib/chat-delivery.js'
 import { renderMarkdown } from '../../lib/markdown.js'
 import { renderMermaidBlocks } from '../../lib/mermaid.js'
@@ -39,7 +39,7 @@ function fitInput() {
 watch(text, () => { void nextTick(fitInput) })
 const dictating = ref(false)
 function appendSpeech(words) {
-  text.value += (/\S$/.test(text.value) ? ' ' : '') + words
+  addToDraft(sessionDrafts, props.session.id, words)
   void nextTick(() => composerInput.value?.focus())
 }
 const connectionStatus = ref('connecting…')
@@ -252,9 +252,11 @@ function submit() {
   } catch { sendErrors.set(props.session.id, 'Could not send. Your draft and attachments are still here.') }
 }
 
-// Conversation mode's words, sent like typed ones; false when they stayed in the field.
+// Conversation mode's words, as in WorkspaceComposer.
 async function sendWords(words) {
-  text.value = words
+  const occupied = !!text.value.trim() || attachmentItems.value.length > 0
+  addToDraft(sessionDrafts, props.session.id, words)
+  if (occupied) return 'draft'
   if (!canSubmit.value) return false
   submit()
   const id = props.session.id, turn = sending.get(id)
@@ -264,7 +266,7 @@ async function sendWords(words) {
   })
   return !sendErrors.get(id)
 }
-defineExpose({ sendWords, toDraft: appendSpeech, waiting: computed(() => !!pendingTurn.value), entries: () => streamEntries(log.items) })
+defineExpose({ sendWords, interrupt, waiting: computed(() => !!pendingTurn.value), entries: () => streamEntries(log.items) })
 
 function interrupt() {
   if (canSend.value && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'interrupt' }))

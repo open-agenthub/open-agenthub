@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import ConversationPanel from '../../components/workspace/ConversationPanel.vue'
 import { COUNTDOWN_S, createConversation } from './conversation.js'
 import { SpeechError } from './input.js'
 
-let conversation, input, output, send, toDraft, visibility
+let conversation, input, output, send, toDraft, visibility, allowed, taken
 const tick = ms => vi.advanceTimersByTimeAsync(ms)
 
 beforeEach(() => {
@@ -11,16 +13,20 @@ beforeEach(() => {
   localStorage.clear(); sessionStorage.clear()
   sessionStorage.setItem('agenthub.conversationNotice.hub', 'accepted')
   visibility = 'visible'
+  allowed = true
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
   input = { open: false, rounds: 0, unavailable: () => '', prepare: vi.fn(), close: vi.fn(), finish: vi.fn(),
-    listen({ signal, onListening, onPartial, language }) {
+    listen({ signal, onListening, onPartial, onEnd, language }) {
       // The rule everything else rests on: no open microphone while a voice speaks.
       expect(output.speaking).toBe(false)
-      Object.assign(input, { open: true, language, partial: onPartial, rounds: input.rounds + 1 })
-      onListening()
+      Object.assign(input, { open: true, language, heard: '', rounds: input.rounds + 1, ready: onListening, ended: onEnd })
+      input.partial = value => { input.heard = value; onPartial(value) }
+      if (!input.asks) onListening()
       return new Promise((resolve, reject) => {
         const end = settle => value => { input.open = false; settle(value) }
         input.say = end(resolve); input.fail = end(reject)
+        // Like the real ones: closed at once, the words so far come along.
+        input.suspend = () => input.fail(new SpeechError('', { silent: true, heard: input.heard }))
         signal.addEventListener('abort', () => end(reject)(new DOMException('Aborted', 'AbortError')))
       })
     } }
@@ -39,7 +45,7 @@ beforeEach(() => {
   conversation = make()
 })
 afterEach(() => { conversation.dispose(); vi.restoreAllMocks(); vi.useRealTimers() })
-const make = (channel = null) => createConversation({ mode: 'hub', send, toDraft, input, output, channel })
+const make = (channel = null) => createConversation({ mode: 'hub', allowed: () => allowed, send, toDraft, input, output, channel })
 const phase = () => conversation.state.phase
 const answered = (text, more = {}) => conversation.update({ turn: 'idle', asked: 1, last: 2, answer: { index: 2, text }, ...more })
 
@@ -227,7 +233,9 @@ it('neither listens nor speaks nor sends in the background', async () => {
   await tick(60000)
   expect(output.spoken).toEqual([])
   hide(false)
-  await tick(0)
+  expect(phase()).toBe('paused')
+  conversation.resume()
+  await tick(3000)
   expect(phase()).toBe('speaking')
   hide(true)
   expect(output.speaking).toBe(false)
@@ -248,17 +256,17 @@ it('stops a countdown that runs when the page goes away', async () => {
 
 it('pauses when a pane covers it and then still waits for the same answer', async () => {
   await toWorking()
-  conversation.covered()
+  conversation.update({ covered: true })
   answered('Done, and it is fine.')
   await tick(10000)
   expect(output.spoken).toEqual([])
+  conversation.update({ covered: false })
   conversation.resume()
   await tick(3000)
   expect(phase()).toBe('speaking')
 })
 
 it('gives way to the tab that started last', async () => {
-  let taken
   const channel = { claim: vi.fn(), onTaken: handler => { taken = handler }, close: vi.fn() }
   conversation.dispose()
   conversation = make(channel)
@@ -309,4 +317,163 @@ it('asks before the first use, per source, and opens nothing before the answer',
   conversation.stop()
   conversation.start()
   expect(phase()).toBe('listening')
+})
+
+it('puts words back into the field that something else was in, and says that nothing was sent', async () => {
+  send.mockResolvedValue('draft')
+  await toWorking()
+  expect(conversation.state.on).toBe(false)
+  expect(conversation.state.note).toMatch(/added there and nothing was sent/)
+})
+
+it('sends words from before an error only by hand', async () => {
+  conversation.start()
+  input.fail(new SpeechError('Speech recognition was cut off.', { heard: 'Delete the' }))
+  await tick(60000)
+  expect(conversation.state).toMatchObject({ phase: 'confirm', text: 'Delete the', left: null, note: 'Speech recognition was cut off.' })
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('keeps the words over an approval and hands them back for a tap', async () => {
+  conversation.start()
+  await say('Then deploy it')
+  await tick(1000)
+  conversation.update({ turn: 'waiting', attention: { kind: 'approval', key: 'p1' } })
+  await tick(10000)
+  expect(phase()).toBe('attention')
+  conversation.update({ turn: 'working', attention: null })
+  await tick(10000)
+  expect(conversation.state).toMatchObject({ phase: 'confirm', text: 'Then deploy it', left: null })
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('begins with the question that waits already, and never reads an answer from before', async () => {
+  conversation.start({ turn: 'waiting', attention: { kind: 'approval', key: 'p1' }, last: 7, answer: { index: 7, text: 'Old answer, and it is long gone.' }, asked: 3 })
+  await tick(0)
+  expect(phase()).toBe('attention')
+  expect(input.rounds).toBe(0)
+  output.end('done')
+  conversation.update({ turn: 'idle', attention: null })
+  await tick(10000)
+  expect(output.spoken).toHaveLength(1)
+})
+
+it('stops the agent, not the mode, on request', async () => {
+  const stopAgent = vi.fn()
+  conversation.dispose()
+  conversation = createConversation({ mode: 'hub', send, toDraft, stopAgent, input, output, channel: null })
+  await toWorking()
+  conversation.endTurn()
+  expect(stopAgent).toHaveBeenCalledOnce()
+  expect(conversation.state).toMatchObject({ on: true, phase: 'paused' })
+})
+
+it('announces the countdown while it is on the screen, and that it stopped', async () => {
+  const panel = mount(ConversationPanel, { props: { conversation, mode: 'hub' }, attachTo: document.body })
+  const status = () => panel.get('[data-conversation-status]').text()
+  conversation.start()
+  await tick(0)
+  await say('Run the tests')
+  expect(conversation.state.left).toBe(COUNTDOWN_S)
+  expect(status()).toBe('You said: Run the tests. It is sent in 4 seconds. Press any key here to stop that.')
+  await tick(1000)
+  expect(status()).toMatch(/in 4 seconds/)
+  conversation.hold()
+  await tick(0)
+  expect(status()).toBe('The countdown stopped. Nothing is sent until you select Send now.')
+  conversation.listen()
+  await tick(0)
+  conversation.setManual(true)
+  await say('Again')
+  expect(status()).toBe('You said: Again. Select Send now to send it.')
+  panel.unmount()
+})
+
+it.each([['hidden', { hide: true }], ['covered', { covered: true }], ['a question', { attention: { kind: 'question', key: 'q' }, turn: 'waiting' }]])(
+  'lets no tap around the gates: %s, not yet reported to the mode', async (_, { hide, ...now }) => {
+    // The page can change between two reports; a tap or a changed option asks again itself.
+    conversation.start()
+    await say('Go')
+    if (hide) visibility = 'hidden'
+    else conversation.update(now)
+    await conversation.submit()
+    expect(send).not.toHaveBeenCalled()
+    conversation.listen()
+    conversation.setLanguage('fr')
+    await tick(60000)
+    expect(input.open).toBe(false)
+    expect(input.rounds).toBe(1)
+  })
+
+// ---------------------------------------------------------------- every state x every interruption
+
+const WORDS = 'Do it'
+const STATES = {
+  notice: () => { sessionStorage.clear(); conversation.start() },
+  opening: () => { input.asks = true; conversation.start() },
+  listening: () => conversation.start(),
+  'listening, words so far': () => { conversation.start(); input.partial(WORDS) },
+  'listening, second silent round': async () => { conversation.start(); input.fail(new SpeechError('', { silent: true })); await tick(0) },
+  transcribing: () => { conversation.start(); input.ended() },
+  'counting down': async () => { conversation.start(); await say(WORDS) },
+  'waiting for a tap': async () => { conversation.start(); await say(WORDS); conversation.hold() },
+  sending: async () => { send.mockImplementation(() => new Promise(resolve => { input.sent = resolve })); conversation.start(); await say(WORDS); void conversation.submit() },
+  working: () => toWorking(WORDS),
+  speaking: async () => { await toWorking(WORDS); answered('Done, and it is fine.'); await tick(3000) },
+  'between answer and microphone': async () => { await toWorking(WORDS); answered('Done, and it is fine.'); await tick(3000); output.end('done'); await tick(100) },
+  attention: async () => { await toWorking(WORDS); conversation.update({ turn: 'waiting', attention: { kind: 'question', key: 'q0' } }) },
+  paused: async () => { conversation.start(); input.fail(new SpeechError('Lost.')); await tick(0) }
+}
+const ENDS = ['session change', 'share withdrawn', 'unmount', 'second tab']
+const EVENTS = {
+  hidden: () => { visibility = 'hidden'; conversation.shown() },
+  covered: () => conversation.update({ covered: true }),
+  approval: () => conversation.update({ turn: 'waiting', attention: { kind: 'approval', key: 'p1' } }),
+  error: () => input.fail?.(new SpeechError('network', { heard: input.heard })),
+  'session change': () => { allowed = false; conversation.dispose() },
+  'share withdrawn': () => { allowed = false; conversation.update({}) },
+  unmount: () => conversation.dispose(),
+  'second tab': () => taken()
+}
+const table = Object.keys(STATES).flatMap(state => Object.keys(EVENTS).map(event => [state, event]))
+
+it.each(table)('%s, then %s: no open microphone, nothing sent, nothing lost', async (state, event) => {
+  conversation.dispose()
+  conversation = make({ claim() {}, onTaken: handler => { taken = handler }, close() {} })
+  await STATES[state]()
+  const before = send.mock.calls.length, spoken = output.spoken.length
+  const owed = ['listening, words so far', 'counting down', 'waiting for a tap'].includes(state)
+  const errorEndsRound = event === 'error' && ['opening', 'listening', 'listening, words so far', 'listening, second silent round', 'transcribing'].includes(state)
+  if (event === 'error' && !errorEndsRound) return
+  EVENTS[event]()
+  // At once, not after the next result.
+  if (state !== 'transcribing') expect(input.open).toBe(false)
+  // What was on its way still arrives, also in the worst order.
+  await tick(0)
+  input.sent?.(true)
+  if (state === 'transcribing' && event !== 'error') input.say?.(WORDS)
+  await tick(0)
+  if (state === 'transcribing') expect(input.open).toBe(false)
+  input.ready?.()
+  answered('Late, and it is done now.')
+  if (event === 'approval') conversation.update({ turn: 'waiting' })
+  await tick(60000)
+  expect(input.open).toBe(false)
+  expect(send).toHaveBeenCalledTimes(before)
+  // An approval is announced; an answer that was being read may end first. Nothing else speaks.
+  if (event !== 'approval') expect(output.spoken.length).toBe(spoken)
+  expect(output.speaking && event !== 'approval').toBe(false)
+  if (ENDS.includes(event)) {
+    expect(conversation.state.on).toBe(false)
+    if (owed) expect(toDraft).toHaveBeenCalledExactlyOnceWith(WORDS)
+    return
+  }
+  // Back again: the words are still there and wait for a hand.
+  if (!owed && state !== 'transcribing' || event === 'error' && !owed) return
+  visibility = 'visible'
+  conversation.update({ covered: false, attention: null, turn: 'idle' })
+  if (phase() === 'paused') conversation.resume()
+  await tick(60000)
+  expect(conversation.state).toMatchObject({ phase: 'confirm', text: WORDS, left: null })
+  expect(send).toHaveBeenCalledTimes(before)
 })

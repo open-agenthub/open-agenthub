@@ -1,6 +1,6 @@
 // Conversation mode in real Chromium over the built app; see README.md.
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { chromium } from '../../browser-runtime/node_modules/playwright-core/index.mjs'
@@ -41,6 +41,7 @@ function engine({ voices }) {
 const VOICES = [{ name: 'English', lang: 'en-US', localService: true, default: true }, { name: 'Deutsch', lang: 'de-DE', localService: true, default: false }, { name: 'Cloud', lang: 'de-DE', localService: false, default: false }]
 const browser = await chromium.launch({ args: ['--no-sandbox', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--no-proxy-server', '--autoplay-policy=no-user-gesture-required',
   '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-audio-capture=${join(dir, 'speech.wav')}`] })
+const MENU = JSON.parse(readFileSync(new URL('../../frontend/src/lib/cli-question-screens.json', import.meta.url), 'utf8')).claude80x24.screen
 const SIZES = { desktop: { viewport: { width: 1440, height: 900 } }, phone: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } }
 
 async function open(hub, { size = 'desktop', voices = VOICES, theme = 'light', context, ...options } = {}) {
@@ -142,13 +143,74 @@ const cases = {
     assert.equal(await page.evaluate(() => window.mics.size), 0)
     assert.deepEqual(await page.evaluate(() => window.said.map(item => item.text)), ['Der Agent braucht deine Freigabe. Bitte entscheide am Bildschirm.'])
     await press(page, '[data-conversation-main]')
-    // On the row, not on Allow: the next key press must not approve.
-    assert.deepEqual(await page.evaluate(() => [!!document.activeElement.closest('[data-approval]'), document.activeElement.textContent]), [true, 'Bash command'])
+    // On the row, not on a button in it: the next Enter must not approve.
+    assert.equal(await page.evaluate(() => document.activeElement.matches('[data-approval]')), true)
+    await page.keyboard.press('Enter'); await page.keyboard.press('Space'); await page.waitForTimeout(300)
+    assert.deepEqual(hub.decided, [])
+    // The agent itself can still be stopped, and the button above ends only the mode.
+    assert.equal(await page.locator('[data-conversation-stop]').getAttribute('aria-label'), 'End conversation mode')
+    assert.equal(await page.locator('[data-conversation-halt]').isVisible(), true)
     await page.locator('[data-approval] .primary').tap()
     await phase(page, 'working')
     assert.deepEqual(hub.decided, ['allow'])
     hub.reply('Erledigt, und das war es.')
     await phase(page, 'speaking')
+    await page.context().close(); hub.close()
+  },
+  async 'Show it never puts the focus on an answer, whatever asks'() {
+    const cards = {
+      'approval without a summary': hub => { hub.permissions = [{ id: 'p1', tool: 'Bash', summary: '' }]; hub.set('waiting') },
+      decision: hub => { hub.decisions = [{ id: 'd1', status: 'pending', question: 'Deploy now?', options: ['Yes', 'No'], allowText: false, canAnswer: true, urgency: 'normal', createdAt: new Date().toISOString() }] },
+      secret: hub => { hub.secrets = [{ id: 'q1', sessionId: 's1', name: 'API_TOKEN', delivery: 'env', status: 'pending', canAnswer: true, access: 'Owner', createdAt: new Date().toISOString() }] },
+      'question in the terminal': hub => { hub.screen('\r\n' + [MENU].flat().join('\r\n').replace(/\r?\n/g, '\r\n')); hub.set('waiting') }
+    }
+    for (const [name, ask] of Object.entries(cards)) for (const size of ['phone', 'desktop']) {
+      const hub = await startHub({ dist }), page = await open(hub, { size })
+      hub.onMessage = () => setTimeout(() => ask(hub), 300)
+      try {
+        await begin(page); await phase(page, 'attention', 45000)
+        await fits(page, name)
+        await page.locator('[data-conversation-main]').focus()
+        await page.keyboard.press('Enter')
+        const focus = await page.evaluate(() => ({ tag: document.activeElement.tagName, tabIndex: document.activeElement.tabIndex, text: document.activeElement.textContent.slice(0, 40) }))
+        assert.ok(!['BUTTON', 'INPUT', 'TEXTAREA', 'BODY', 'A', 'SELECT'].includes(focus.tag) && focus.tabIndex === -1, JSON.stringify(focus))
+        await page.keyboard.press('Enter'); await page.waitForTimeout(200)
+        assert.deepEqual(hub.decided, [])
+        assert.equal(hub.sent.length, 1)
+      } catch (error) { error.message = `${name}, ${size}: ${error.message} ${page.errors}`; throw error }
+      await page.context().close(); hub.close()
+    }
+  },
+  async 'stopping the agent and ending the mode are two things, also in chat mode'() {
+    for (const uiMode of ['terminal', 'chat']) {
+      const hub = await startHub({ dist, uiMode }), page = await open(hub, { size: 'phone' })
+      hub.onMessage = () => {}; hub.workMs = 60000
+      await press(page, '[data-conversation-start]'); await phase(page, 'notice')
+      assert.equal(await page.locator('[data-conversation-stop]').innerText(), 'Cancel')
+      await press(page, '[data-conversation-main]')
+      await phase(page, 'working', 45000); await fits(page, 'working')
+      if (uiMode === 'terminal') await shot(page, 'phone-13-working')
+      await press(page, '[data-conversation-halt]')
+      await phase(page, 'paused')
+      assert.equal(hub.interrupted, 1)
+      assert.match(await page.locator('[data-conversation-note]').innerText(), /stopped the agent/)
+      await press(page, '[data-conversation-stop]')
+      await page.locator('[data-conversation-start]').waitFor()
+      assert.equal(hub.interrupted, 1)
+      await page.context().close(); hub.close()
+    }
+  },
+  async 'a quote taken while listening stays, and a screen reader hears the countdown'() {
+    const hub = await startHub({ dist }), page = await open(hub)
+    hub.reply('Original answer')
+    await page.locator('[aria-label="Quote message"]').first().waitFor()
+    await begin(page); await phase(page, 'listening')
+    await page.locator('[aria-label="Quote message"]').first().click()
+    await phase(page, 'confirm')
+    assert.match(await page.locator('[data-conversation-status]').textContent(), /^You said: Entwurf prüfen\. It is sent in 4 seconds/)
+    await page.locator('[data-conversation-ended]').waitFor()
+    assert.equal(await page.locator('.message-composer textarea').inputValue(), '> Original answer\n\nEntwurf prüfen')
+    assert.deepEqual(hub.sent, [])
     await page.context().close(); hub.close()
   },
   async 'two tabs: the newer one has the conversation'() {

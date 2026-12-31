@@ -1,16 +1,17 @@
 # Conversation mode
 
-Speak, see what was understood, let it be sent, hear the agent's final answer, go on, until Stop (#833).
+Speak, see what was understood, let it be sent, hear the agent's final answer, go on, until the person ends it (#833).
 A button in the empty composer starts it; it is there when dictation is configured
 (`voice-input.md`).
 
 ## One panel in the composer's place
 
-The panel shows one state at a time and always has Stop. Its main button stays the same element while its
+The panel shows one state at a time and always has "End conversation". It is not called Stop: next to "The agent
+is working" that reads as stopping the agent, which is a button of its own while a turn runs. Its main button stays the same element while its
 words change ("Done speaking", "Send now", "Interrupt and speak"), so the keyboard never loses its place.
 Escape stops. The mode lives in the session view, not in a composer: a question sheet takes the composer's
 place on a phone, and the mode has to go on under it. A pane that covers the panel pauses it, because then
-Stop is covered too.
+its way out is covered too.
 
 ## Nothing is sent unseen
 
@@ -20,7 +21,7 @@ people who read or hear the text more slowly. The words take the composer's own 
 queue and its errors, so a message that fails is in the field and not lost.
 
 An approval is never given by voice. It is announced without its command, which can hold anything, and
-answered in its row; "Show it" puts the focus on the row and not on Allow. While something waits for a
+answered in its row; "Show it" puts the focus on the row and never on a button, so the next Enter answers nothing. While something waits for a
 hand, the microphone is closed.
 
 ## Input behind one interface
@@ -57,7 +58,10 @@ voice for the language the panel says so and the mode goes on with text.
 
 The language is chosen once for the whole answer from small words ("der", "nicht", "the", "with"), so
 English terms in a German answer do not change the voice. Too short to tell, it is the language the person
-speaks. Code, tables and diagrams are left out with a short notice; a link is read as its text.
+speaks. Tables, diagrams and code blocks (fenced or indented) are left out with a short notice; a link is read
+as its text. Code in a line is read when it is short; longer than 40 characters it is left out, and so is
+anything that looks like a key or a hash, in code or not. That is a help for the ear and no protection:
+a short password would be read, and the notice says that everything in an answer is spoken.
 
 ## It never hears itself
 
@@ -66,10 +70,20 @@ price is that talking does not interrupt an answer; the main button does. Relyin
 cancellation was rejected: it works on the device's own output in some browsers only, and one missed word
 would be sent to an agent.
 
+## Three rules, each in one place
+
+A review found four ways around the rules above: a silent retry opened the microphone in a hidden tab, words
+were sent under an approval, half a sentence was sent after an error, a quote was overwritten. Each had
+decided for itself what comes next. In `conversation.js` one function alone opens the microphone, one alone
+sends, and one alone decides what follows, from what is true at that moment and what is still owed: words
+not sent, an answer not read, an answer not here yet. Words are never dropped except by "Discard". After any
+interruption or error they wait for a tap; when the mode ends they are in the message field, added to what
+is there. `conversation.test.js` crosses every state with every interruption.
+
 ## Interruptions
 
-- A page in the background neither listens nor speaks nor sends. Coming back, a tap goes on where it was.
-  While the agent works nothing has to pause; its answer waits until the page is seen.
+- A page in the background neither listens nor speaks nor sends, whatever the state. Coming back, a tap goes
+  on where it was, also with an answer that arrived meanwhile.
 - Two rounds without speech close the microphone.
 - The tab that started last has the conversation; the other one ends its own and says why.
 - The screen is kept on where the browser allows it.
