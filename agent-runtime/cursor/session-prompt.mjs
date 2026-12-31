@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeSystemPromptFile } from '../common/system-prompt-file.mjs';
 import platformCapabilities from '../common/platform-capabilities.js';
+import projectMcp from './project-mcp.js';
 
 // The owner's prompt behind the list of built-in tools this session has (#585).
 const { sessionSystemPrompt } = platformCapabilities;
@@ -76,4 +77,5 @@ export function writeCursorSystemPrompt(workdir, systemPrompt) {
 export { RULE_RELATIVE_PATH, ruleDocument, excludeFromGit };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  writeCursorSystemPrompt(process.argv[2], sessionSystemPrompt(process.env));
+  writeCursorSystemPrompt(process.argv[2],
+    sessionSystemPrompt(process.env, undefined, projectMcp.shadowedServers(process.argv[2])));

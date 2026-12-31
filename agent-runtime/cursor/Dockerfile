@@ -56,6 +56,7 @@ COPY session-agent/server.js /opt/session-agent/server.js
 COPY common /opt/session-agent/common
 RUN /opt/session-agent/common/install-gt.sh "$TARGETARCH"
 COPY common/git-profile.sh /etc/profile.d/agenthub-git.sh
+COPY browser /opt/session-agent/browser
 COPY files /opt/session-agent/files
 COPY sessions /opt/session-agent/sessions
 COPY network /opt/session-agent/network

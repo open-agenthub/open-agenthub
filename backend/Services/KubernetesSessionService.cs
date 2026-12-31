@@ -1384,7 +1384,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         if (req.Mode is SessionMode.Autonomous or SessionMode.Scheduled && string.IsNullOrWhiteSpace(req.Prompt))
             throw new ArgumentException("A prompt is required for Autonomous/Scheduled sessions.");
-        if (req.ScheduledBrowser) SessionUpdateValidator.ValidateBrowser(req.Mode, req.Agent);
+        if (req.ScheduledBrowser) SessionUpdateValidator.ValidateBrowser(req.Mode);
         var schedule = SessionSchedule.Normalize(req.Mode, req.Schedule);
         var timeZone = SessionSchedule.ValidateZone(req.Mode, req.TimeZone);
         if (allowMigratedClaudeAuto)
