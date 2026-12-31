@@ -1,3 +1,4 @@
+using AgentHub.Api.Services;
 using AgentHub.Api.Files;
 using AgentHub.Api.Network;
 using AgentHub.Api.Persistence;
@@ -16,7 +17,7 @@ namespace AgentHub.Api.Controllers;
 [Route("internal/sessions/{id}/network")]
 public sealed class NetworkPortsController(
     IAgentCallbackAuthorizer authorizer,
-    NetworkPortService network) : ControllerBase
+    NetworkPortService network, ISessionService sessions) : ControllerBase
 {
     public record PortRequestBody(string Direction, int Port, string? Protocol, string? Reason);
 
@@ -45,7 +46,13 @@ public sealed class NetworkPortsController(
         if (direction == PortDirection.BrowserToAgent && protocol != "TCP")
             return BadRequest("browser_to_agent supports TCP only.");
 
-        var outcome = await network.RequestAsync(rec, new PortRequestInput(direction, body.Port, protocol, body.Reason), ct);
+        PortRequestOutcome outcome;
+        try
+        {
+            outcome = await network.RequestAsync(rec, new PortRequestInput(direction, body.Port, protocol, body.Reason),
+                text => sessions.MaskSessionSecretsAsync(rec.Id, text, ct), ct);
+        }
+        catch (TextUnavailableException) { return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = TextUnavailableException.Code }); }
         return outcome.RequestId is not null
             ? Ok(new { id = outcome.RequestId })
             : Ok(new { decision = outcome.Decision, reason = outcome.Reason });

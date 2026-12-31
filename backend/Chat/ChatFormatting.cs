@@ -42,9 +42,9 @@ public static class ChatFormatting
         return (count == 1 ? match : default, count);
     }
 
-    public static string SessionLabel(string sessionId, string? title)
+    public static string SessionLabel(string sessionId, ChatTitle title)
     {
-        var singleLine = new string((title ?? "").Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+        var singleLine = new string((title.Text ?? "").Select(c => char.IsControl(c) ? ' ' : c).ToArray());
         var name = string.Join(" ", singleLine.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         if (name.Length == 0) return $"#{Tag(sessionId)}";
         if (name.Length > 80)
@@ -81,7 +81,7 @@ public static class ChatFormatting
     /// Answer to a message aimed at a deleted session. Without it the reply was either dropped
     /// with a generic "no active session" or, before #365, typed at a session that no longer exists.
     /// </summary>
-    public static string DeletedSessionAnswer(string sessionId, string? title, bool topic, string commandPrefix)
+    public static string DeletedSessionAnswer(string sessionId, ChatTitle title, bool topic, string commandPrefix)
         => (topic
             ? $"🗑 {SessionLabel(sessionId, title)} was deleted. This topic stays as its history."
             : $"🗑 The active session {SessionLabel(sessionId, title)} was deleted.")
@@ -92,13 +92,13 @@ public static class ChatFormatting
     /// No fallback to another session: the user picked this one on purpose, and typing their
     /// message into whichever session spoke last is exactly what the pin is there to prevent.
     /// </summary>
-    public static string PinnedSessionGoneAnswer(string sessionId, string? title, string commandPrefix)
+    public static string PinnedSessionGoneAnswer(string sessionId, ChatTitle title, string commandPrefix)
         => $"🗑 The session you selected with {commandPrefix}use, {SessionLabel(sessionId, title)}, was deleted."
            + $" {commandPrefix}sessions lists the remaining ones, {commandPrefix}use <tag> picks one,"
            + $" {commandPrefix}unpin follows the newest session again.";
 
     /// <summary>Confirmation of /use: says that the choice now holds, and how to undo it.</summary>
-    public static string PinnedAnswer(string sessionId, string? title, string commandPrefix)
+    public static string PinnedAnswer(string sessionId, ChatTitle title, string commandPrefix)
         => $"✅ Plain replies now go to {SessionLabel(sessionId, title)} until you choose another."
            + $" Other sessions' messages no longer change this; {commandPrefix}unpin follows the newest session again.";
 
@@ -110,16 +110,16 @@ public static class ChatFormatting
             ? "✅ Plain replies follow the newest session again: the next session to send a message becomes the active one."
             : "Plain replies already follow the newest session.";
 
-    public static string Header(string sessionId, string? title) => $"🤖 {SessionLabel(sessionId, title)}";
+    public static string Header(string sessionId, ChatTitle title) => $"🤖 {SessionLabel(sessionId, title)}";
 
     // Repeat the origin after splitting: a forwarded continuation must stand on its own.
-    public static IReadOnlyList<string> SessionMessages(string sessionId, string? title, string text, int maxLen = 4000)
+    public static IReadOnlyList<string> SessionMessages(string sessionId, ChatTitle title, string text, int maxLen = 4000)
     {
         var header = Header(sessionId, title) + "\n";
         return Split(text, maxLen - header.Length).Select(chunk => header + chunk).ToList();
     }
 
-    public static IReadOnlyList<string> BuildAnswerMessages(string sessionId, string? title, string message)
+    public static IReadOnlyList<string> BuildAnswerMessages(string sessionId, ChatTitle title, string message)
     {
         var header = Header(sessionId, title) + "\n";
         // Reserve room for continuation counters before splitting the content, so a long
@@ -277,4 +277,4 @@ public static class ChatFormatting
 }
 
 /// <summary>One line of the /sessions answer.</summary>
-public sealed record ChatSessionRow(string SessionId, string? Title, string Phase, DateTime LastActivityAt, bool Active);
+public sealed record ChatSessionRow(string SessionId, ChatTitle Title, string Phase, DateTime LastActivityAt, bool Active);

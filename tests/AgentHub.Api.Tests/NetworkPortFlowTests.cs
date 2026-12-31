@@ -168,6 +168,23 @@ public class NetworkPortFlowTests
     }
 
     [PostgreSqlFact]
+    public async Task TheReasonIsPreparedOnce_BeforeItIsStoredOrCut()
+    {
+        const string value = "example-value-0123456789";
+        await using var database = await PostgresPermissionDatabase.CreateAsync();
+        var fixture = Fixture(database.Store);
+        fixture.Texts.Value = value;
+        var body = new NetworkPortsController.PortRequestBody("egress", 5432, null, new string('r', 290) + value);
+        await fixture.Controller().RequestPort(SessionId, body, CancellationToken.None);
+        Assert.EndsWith("r[secret:TO", Assert.Single(await database.Store.GetPendingRequestsAsync(SessionId)).Summary);
+
+        fixture.Texts.CopiesUnreadable = true;
+        var refused = Assert.IsType<ObjectResult>(await fixture.Controller().RequestPort(SessionId, body with { Port = 3306 }, CancellationToken.None));
+        Assert.Equal(503, refused.StatusCode);
+        Assert.Single(await database.Store.GetPendingRequestsAsync(SessionId));
+    }
+
+    [PostgreSqlFact]
     public async Task Approval_AppliesThePoliciesOnTheNextPoll()
     {
         await using var database = await PostgresPermissionDatabase.CreateAsync();
@@ -333,10 +350,11 @@ public class NetworkPortFlowTests
     private sealed record TestFixture(
         NetworkPortService Service, InMemoryPortGrantStore Grants, RecordingPolicyClient Policies, SessionRecord Session)
     {
+        public SecretRequestFlowTests.Sessions Texts { get; } = new();
         public NetworkPortsController Controller(string? token = Token)
         {
             var controller = new NetworkPortsController(
-                new AgentCallbackAuthorizer(new SingleSessionStore(Session)), Service)
+                new AgentCallbackAuthorizer(new SingleSessionStore(Session)), Service, Texts)
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };

@@ -33,7 +33,7 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
                 ? (binding.ChatId, binding.ThreadId)
                 : (user.TelegramChatId, null);
 
-            var mid = await tg.SendMessageAsync(chatId, Text(session.Id, session.Title, request), threadId, Keyboard(request), ct);
+            var mid = await tg.SendMessageAsync(chatId, Text(session.Id, ChatTitle.Prepared(request.SessionTitle), request), threadId, Keyboard(request), ct);
             if (mid is not null) await requests.AddPromptAsync(request.Id, new DecisionPrompt(Platform, chatId, mid), ct);
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -50,7 +50,7 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
                 if (!await users.IsTelegramTargetAsync(request.Owner, prompt.Channel, ct)) continue;
                 // markup null removes the inline keyboard: a closed request must not look answerable.
                 await tg.EditMessageTextAsync(prompt.Channel, prompt.MessageRef,
-                    $"{ChatFormatting.Header(request.SessionId, request.SessionTitle)}\n❓ {request.Question}\n{DecisionRelayText.Closed(request)}", null, ct);
+                    $"{ChatFormatting.Header(request.SessionId, ChatTitle.Prepared(request.SessionTitle))}\n❓ {request.Question}\n{DecisionRelayText.Closed(request)}", null, ct);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             { log.LogWarning(e, "Could not close the Telegram decision prompt of {Id}", request.Id); }
@@ -58,7 +58,7 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
     }
 
     /// <summary>The prompt's text (plain, no parse_mode, so the agent's text goes out verbatim).</summary>
-    public static string Text(string sessionId, string? title, DecisionRequest r) =>
+    public static string Text(string sessionId, ChatTitle title, DecisionRequest r) =>
         ChatFormatting.Header(sessionId, title) + "\n" + Body(r);
 
     internal static string Body(DecisionRequest r)

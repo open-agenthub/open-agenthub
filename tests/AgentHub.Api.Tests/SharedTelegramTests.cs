@@ -84,6 +84,35 @@ public class SharedTelegramTests
     }
 
     [PostgreSqlFact]
+    public async Task ACopyShowsTheTitlePreparedForItsOwner()
+    {
+        await using var db = await Setup();
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = new Replica(db, bot);
+        // The label is cut at 80 characters, in the middle of the value.
+        await db.ExecuteAsync("UPDATE sessions SET title = 'Rotate the key of the shop and tell the team when it is done value-of-another-session' WHERE id = 's'");
+        var session = (await db.Sessions.GetByIdAsync("s"))!;
+        await a.Relay.CompleteAsync(session, "Done", Ct);
+        await a.Relay.ApprovalAsync(session, Ct);
+        await a.Ask();
+        await a.Relay.DrainAsync();
+        Assert.Equal(6, bot.Calls.Count);
+        Assert.All(bot.Calls, c =>
+        {
+            Assert.Contains("when it is done [secret:OTHER] (#s)", c.Text);
+            Assert.DoesNotContain("value-of", c.Text);
+        });
+        // Never with the store of the person who gets the copy.
+        Assert.Equal(["owner"], ((Sessions)a.Cluster).MaskedFor.Distinct());
+
+        ((Sessions)a.Cluster).StoreOffline = true;
+        await a.Relay.CompleteAsync(session, "Later", Ct);
+        await a.Relay.DrainAsync();
+        Assert.All(bot.Calls.Skip(6), c => { Assert.Contains("owner\n🤖 #s\n", c.Text); Assert.Contains("Later", c.Text); });
+        Assert.Equal(8, bot.Calls.Count);
+    }
+
+    [PostgreSqlFact]
     public async Task ResultsPreferencesAndWebAnswer()
     {
         await using var db = await Setup();
@@ -348,7 +377,7 @@ public class SharedTelegramTests
             Store = new(db.Configuration, access);
             var telegram = new TelegramClient(new Factory(bot), options, NullLogger<TelegramClient>.Instance);
             Relay = new(Store, options, telegram, Cluster,
-                Requests, license, NullLogger<SharedTelegramRelay>.Instance, () => Decisions!);
+                Requests, license, NullLogger<SharedTelegramRelay>.Instance, () => Decisions!, new ChatTitles(() => Cluster));
             Decisions = new(Requests, db.Sessions, access, Cluster, [], [Relay]);
             _updates = new(options, telegram, null!, null!, new UserDirectory(db.Configuration), null!, Cluster,
                 null!, null!, null!, null!, db.Configuration, NullLogger<TelegramUpdateService>.Instance,
@@ -386,9 +415,19 @@ public class SharedTelegramTests
     public class Sessions : DispatchProxy
     {
         public bool Offline { get; set; }
+        public bool StoreOffline { get; set; }
+        public System.Collections.Concurrent.ConcurrentBag<string> MaskedFor { get; } = [];
+        private Func<string, string> OwnerMask(string owner)
+        {
+            MaskedFor.Add(owner);
+            // In the owner's store, but not given to this session.
+            return text => text.Replace("value-of-another-session", "[secret:OTHER]");
+        }
         protected override object? Invoke(MethodInfo? method, object?[]? args) =>
             Offline ? throw new HttpRequestException() : method?.Name switch
         {
+            nameof(ISessionService.OwnerMaskAsync) => StoreOffline ? Task.FromException<Func<string, string>>(new HttpRequestException())
+                : Task.FromResult(OwnerMask((string)args![0]!)),
             nameof(ISessionService.MaskSessionTextsAsync) => Task.FromResult<IReadOnlyList<string>>(
                 ((IReadOnlyList<string>)args![1]!).Select(t => t.Replace("private-value", "***")).ToArray()),
             nameof(ISessionService.MaskSessionSecretsAsync) => Task.FromResult(((string)args![1]!).Replace("private-value", "***")),

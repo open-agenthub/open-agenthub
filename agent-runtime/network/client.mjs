@@ -27,11 +27,20 @@ export class NetworkBackendClient {
     }
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, init);
     const bytes = await readBounded(response, MAX_RESPONSE_BYTES);
-    if (!response.ok) throw new Error(`network_backend_http_${response.status}`);
+    if (!response.ok) {
+      const error = new Error(`network_backend_http_${response.status}`);
+      // One fixed code, compared and never shown: whatever else an answer says stays out of the tool's result.
+      error.tryAgain = response.status === 503 && errorCode(bytes) === 'temporarily_unavailable_try_again';
+      throw error;
+    }
     if (response.status === 204 || bytes.length === 0) return null;
     try { return JSON.parse(new TextDecoder().decode(bytes)); }
     catch { throw new Error('network_backend_invalid_json'); }
   }
+}
+
+function errorCode(bytes) {
+  try { return JSON.parse(new TextDecoder().decode(bytes))?.error; } catch { return undefined; }
 }
 
 async function readBounded(response, limit) {

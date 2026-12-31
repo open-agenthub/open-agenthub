@@ -2142,17 +2142,27 @@ function createCommonServer(options = {}) {
         if (chat) queueChatMessage(null, { text: formatFleetMessage(message) });
       } else if (mode === 'interactive' && term) {
         const target = term;
-        setTimeoutImpl(() => {
+        setTimeoutImpl(async function deliver() {
           if (term !== target || exited) return;
           if (nextTurn) {
             void nextTurn.typeMessage(target, formatFleetMessage(message), () => scrollback,
-              lastSize || { cols: 120, rows: 32 }, { id: message.id })
+              lastSize || { cols: 120, rows: 32 }, { id: message.id, deferred: message })
               .catch(error => console.log('[agent] Deferred message not typed: ' + (error && error.message || error)))
               .finally(() => releaseHeldKeys(target));
             return;
           }
-          void injectTerminalInput(target, formatFleetMessage(message), {
-            interrupt: false, guard: noDialog,
+          // Without a Stop hook there is no other handoff. Retry only before the first write.
+          await injectTerminalInput(target, formatFleetMessage(message), {
+            interrupt: false,
+            guard: async typed => {
+              const allowed = await noDialog(typed);
+              if (term !== target || exited) return false;
+              if (!typed && (!allowed || promptDraft)) {
+                setTimeoutImpl(deliver, RESTART_INPUT_DELAY_MS);
+                return false;
+              }
+              return allowed;
+            },
             wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms))
           });
         }, RESTART_INPUT_DELAY_MS);

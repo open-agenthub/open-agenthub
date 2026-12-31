@@ -294,6 +294,9 @@ if (process.env.AGENTHUB_CONTAINERS_ENABLED === '1') registerContainerTools(regi
 
 function safeError(error) {
   if (error?.detail === 'chat_inbox_unsupported') return error.detail;
+  if (error?.message === 'sessions_backend_http_503' && error.detail === 'temporarily_unavailable_try_again')
+    return 'Open AgentHub could not take this request right now, so nobody was asked. '
+      + 'Wait about half a minute, then call this tool again with the same input.';
   const message = error instanceof Error ? error.message : '';
   const stable = [
     'sessions_backend_not_configured', 'sessions_backend_invalid_url',

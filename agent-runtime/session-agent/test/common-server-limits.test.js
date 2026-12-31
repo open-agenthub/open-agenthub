@@ -165,3 +165,33 @@ test('a push receipt outlives the hub claim and a provider restart inside this p
   assert.equal((await push()).body, first.body);
   assert.deepEqual(harness.terminals[1].writes, []);
 });
+
+test('a message acknowledged during restart waits out a dialog on the replacement terminal', async () => {
+  for (const turnHooks of [true, false]) {
+    const pending = [];
+    const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'correct-token' }, { turnHooks }, {
+      setTimeout(callback, ms) { if (ms === 3000) pending.push(callback); else setImmediate(callback); return 1; }
+    });
+    await requestHttp(h, 'PUT', '/agenthub/credentials', credentialHeaders, '{"token":"t"}');
+    const sent = await requestHttp(h, 'POST', '/agenthub/messages', credentialHeaders,
+      JSON.stringify({ id: 'm', from: null, body: 'Review the draft', priority: true }));
+    assert.equal(JSON.parse(sent.body).deferred, true);
+    h.terminals[0].emitExit({ exitCode: 0, signal: 0 });
+    const target = h.terminals[1];
+    target.emitData('\x1b[2J\x1b[HChoose a theme\r\n❯ 1. Light\r\n  2. Dark\r\nEsc to cancel');
+    await pending.shift()();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual(target.writes, []);
+    target.emitData('\x1b[2J\x1b[H❯ ');
+    if (turnHooks) {
+      const stop = async () => JSON.parse((await requestHttp(h, 'POST', '/agenthub/turn', credentialHeaders,
+        '{"event":"stop"}', '127.0.0.1')).body);
+      assert.match((await stop()).text, /Review the draft/);
+      assert.deepEqual(await stop(), {});
+    } else {
+      await pending.shift()();
+      assert.deepEqual(target.writes, ['[AgentHub message from outside the fleet]\nReview the draft', '\r']);
+    }
+    assert.equal(pending.length, 0);
+  }
+});

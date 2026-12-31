@@ -14,6 +14,7 @@ public sealed class TelegramNotifier : ICompletionObserver
     public bool Enabled => _opts.CanRun;
     public string Platform => "telegram";
     private readonly ChatCompletions? _completions;
+    private readonly ChatTitles _titles;
     private readonly TelegramOptions _opts;
     private readonly TelegramClient _tg;
     private readonly ChatBindingStore _bindings;
@@ -24,9 +25,10 @@ public sealed class TelegramNotifier : ICompletionObserver
 
     public TelegramNotifier(TelegramOptions opts, TelegramClient tg, ChatBindingStore bindings,
         UserDirectory users, TelegramConversationFactory conversations, WorkingIndicator indicator,
-        ILogger<TelegramNotifier> log, ChatCompletions? completions = null)
+        ILogger<TelegramNotifier> log, ChatTitles titles, ChatCompletions? completions = null)
     {
         _completions = completions;
+        _titles = titles;
         _opts = opts; _tg = tg; _bindings = bindings; _users = users; _conversations = conversations;
         _indicator = indicator;
         _log = log;
@@ -49,7 +51,7 @@ public sealed class TelegramNotifier : ICompletionObserver
         if (binding is null)
         {
             var topic = user.TelegramForum
-                ? await _tg.CreateForumTopicAsync(chat, ChatFormatting.SessionLabel(s.Id, message.Split('\n')[0]), ct)
+                ? await _tg.CreateForumTopicAsync(chat, ChatFormatting.SessionLabel(s.Id, ChatTitle.Prepared(message.Split('\n')[0])), ct)
                 : null;
             binding = new ChatBinding(Platform, s.Id, s.Owner, chat, topic, null, false);
             await _bindings.UpsertAsync(binding, ct);
@@ -92,7 +94,7 @@ public sealed class TelegramNotifier : ICompletionObserver
                     && gone.Owner == s.Owner && await _users.IsTelegramTargetAsync(s.Owner, gone.ChatId, ct))
                     (chatId, threadId) = (gone.ChatId, gone.ThreadId);
                 if (chatId is not null)
-                    foreach (var chunk in ChatFormatting.SessionMessages(s.Id, s.Title, $"🏁 {eventType} — {message}"))
+                    foreach (var chunk in ChatFormatting.SessionMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), $"🏁 {eventType} — {message}"))
                         await _tg.SendMessageAsync(chatId, chunk, threadId, null, ct);
                 return;
             }
@@ -100,7 +102,7 @@ public sealed class TelegramNotifier : ICompletionObserver
 
             if (binding is null)
             {
-                binding = await _conversations.CreateBindingAsync(s.Id, s.Title, s.Owner, s.Mode, ct);
+                binding = await _conversations.CreateBindingAsync(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), s.Owner, s.Mode, ct);
                 if (binding is null) return; // user not linked / opted out
             }
 
@@ -109,7 +111,7 @@ public sealed class TelegramNotifier : ICompletionObserver
             // session must not take over, or the next plain message lands somewhere unchosen.
             await _bindings.FollowAsync("telegram", binding.ChatId, s.Id, s.Owner, ct);
 
-            var messages = ChatFormatting.BuildAnswerMessages(s.Id, s.Title, message);
+            var messages = ChatFormatting.BuildAnswerMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), message);
             for (var i = 0; i < messages.Count; i++)
             {
                 if (i > 0) await Task.Delay(1100, ct); // Telegram tolerates ~1 msg/s per chat

@@ -194,6 +194,22 @@ Hard-coded paths would miss object storage and provider-specific paste paths.
 Keep the resulting paths across prompt-readiness retries so a delayed CLI does
 not cause a second upload. No relay spool or archive extraction is needed.
 
+## Session titles
+
+A chat message names its session with a `ChatTitle`, not with the session's title. The shared text helpers take
+only that type, so a new relay cannot pass the title by mistake. `ChatTitles` prepares it like the agent's
+messages, with the owner's secret store.
+
+- One read of the store serves all sessions of an owner, also deleted ones, and is kept for 60 seconds. A
+  change of a secret forgets it at once on the same replica. Several messages at once share one read, and a
+  list asks once. At most 500 owners are kept; the one read first makes room, so sharing and the pause below
+  always apply.
+- Without the store the message goes out with the short session id, and the next read waits 30 seconds.
+- Credentials of MCP servers and the session's own token are not part of the owner's store and are not
+  looked for in titles.
+- *Rejected: the copies of each session, as for messages.* A list of 15 sessions would take 45 reads, and a
+  deleted session has none.
+
 ## Copies for direct Collaborators
 
 On Enterprise, an enabled private Telegram chat can receive results, failures

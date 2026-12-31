@@ -165,7 +165,8 @@ function createNextTurnDelivery(options) {
   async function takeAll() {
     // Cleared before the take, so a message accepted while it runs is not forgotten.
     pending = false;
-    const messages = held.concat(await takeFromHub());
+    const incoming = await takeFromHub();
+    const messages = held.concat(incoming);
     held = [];
     return messages;
   }
@@ -236,7 +237,7 @@ function createNextTurnDelivery(options) {
    * is out). False means the text may still sit in the prompt box, null that nothing was typed.
    * A dialog can open during the pause, so each write checks again (#1032).
    */
-  async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen, id } = {}) {
+  async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen, id, deferred } = {}) {
     const render = async () => (await renderScreen(scrollback(), screenSize, Terminal())).join('\n');
     if (interrupt) {
       for (const key of interruptKeys) {
@@ -247,6 +248,9 @@ function createNextTurnDelivery(options) {
     }
     const before = beforeScreen ? beforeScreen.join('\n') : await render();
     if (!await guard('')) {
+      // A restart already acknowledged this message. Only a refusal before the paste
+      // is certain to have left no text in the terminal.
+      if (deferred) held.push(deferred);
       log('next-turn: a dialog is open; nothing typed');
       return null;
     }
@@ -347,14 +351,14 @@ function createNextTurnDelivery(options) {
    * once it shows. Resolves false when the CLI did not take it; what is left in the prompt box
    * then counts as a draft, as on the idle path.
    */
-  async function typeMessage(term, text, scrollback, screenSize, { interrupt = false, id } = {}) {
+  async function typeMessage(term, text, scrollback, screenSize, { interrupt = false, id, deferred } = {}) {
     while (typing) await typing.catch(() => {});
     // During a turn the CLI queues the Enter and reports the prompt only when the turn ends —
     // Codex 0.160.0 when the running turn was done, which can be any time later. There is no
     // event to wait for then; the paste on the screen is the check.
     const confirm = interrupt || state !== 'busy';
     typedSubmitted = false;
-    typing = typeAndSubmit(term, text, scrollback, screenSize, { interrupt, confirm, id })
+    typing = typeAndSubmit(term, text, scrollback, screenSize, { interrupt, confirm, id, deferred })
       .then(async submitted => { await wait(SUBMIT_PAUSE_MS); return submitted; });
     try {
       const submitted = await typing;

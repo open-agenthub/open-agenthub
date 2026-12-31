@@ -282,9 +282,10 @@ public class SlackThreadSenderPostgresTests
         var resolver = new SlackTargetResolver(rig.Users, client, opts);
         var license = new FakeEnterpriseLicense(true);
         var notifier = new SlackNotifier(opts, license, client, rig.Threads, resolver,
-            new WorkingIndicator(), rig.Db.Configuration, NullLogger<SlackNotifier>.Instance);
+            new WorkingIndicator(), rig.Db.Configuration, NullLogger<SlackNotifier>.Instance, new ChatTitles(() => new SecretRequestFlowTests.Sessions { Value = "example-value-0123456789" }));
         var approvals = new SlackPermissionNotifier(opts, license, client, resolver, rig.Permissions, rig.Threads);
         var session = (await rig.Db.Sessions.GetByIdAsync("s1"))!;
+        session.Title = "Deploy example-value-0123456789";
         await rig.Users.SetSlackPrefsAsync("alice", true, Channel);
         Assert.Equal(Channel, await resolver.ResolveAsync("alice"));
 
@@ -303,6 +304,7 @@ public class SlackThreadSenderPostgresTests
         Assert.NotEqual(ThreadTs, thread.ThreadTs);
         Assert.Equal(2, rig.Slack.Posts.Count);
         Assert.Null(rig.Slack.Posts[0].Thread);
+        Assert.Contains("*Deploy [secret:TOKEN]*", rig.Slack.Posts[0].Text);
         Assert.Equal(thread.ThreadTs, rig.Slack.Posts[1].Thread);
         Assert.All(rig.Slack.Posts, p => Assert.Contains("\"channel\":\"CNEW\"", p.Body));
     }
@@ -459,6 +461,7 @@ public class SlackThreadSenderPostgresTests
         {
             nameof(ISessionService.GetSessionAsync) => Get((string)args![0]!, (string)args[1]!),
             nameof(ISessionService.TouchActivityAsync) => Task.CompletedTask,
+            nameof(ISessionService.OwnerMaskAsync) => Task.FromResult<Func<string, string>>(text => text.Replace("example-value-0123456789", "[secret:TOKEN]")),
             _ => throw new InvalidOperationException($"Unexpected session operation: {method?.Name}")
         };
 
