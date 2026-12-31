@@ -95,8 +95,10 @@ jobs:
 
       - name: Build and push by digest
         id: build
+        # The next step repeats it once. A pull request pushes nothing, so there is nothing to repeat.
+        continue-on-error: ${{ github.event_name != 'pull_request' }}
         uses: docker/build-push-action@v7
-        with:
+        with: &build
           # The backend needs the repository root for ee/ sources. Agent provider
           # runtimes share agent-runtime as their build context.
           context: ${{ matrix.component.context }}
@@ -112,6 +114,15 @@ jobs:
           outputs: ${{ github.event_name != 'pull_request' && format('type=image,name={0}/{1}/{2},push-by-digest=true,name-canonical=true,push=true', env.REGISTRY, github.repository, matrix.component.name) || (matrix.arch.name == 'amd64' && format('type=docker,dest={0}/image.tar', runner.temp)) || 'type=cacheonly' }}
           cache-from: type=gha,scope=${{ matrix.component.name }}-${{ matrix.arch.name }}
           cache-to: type=gha,scope=${{ matrix.component.name }}-${{ matrix.arch.name }},mode=max
+
+      # The registry sometimes refuses a finished image ("blob unknown to registry", #981), and a tag
+      # was then left without all of its images. The builder still has the layers, so this takes
+      # seconds. A real build error fails here again and ends the job.
+      - name: Repeat a failed build and push once
+        id: again
+        if: github.event_name != 'pull_request' && steps.build.outcome == 'failure'
+        uses: docker/build-push-action@v7
+        with: *build
 
       # Same settings and category as the scan of the published image in the merge job, so code
       # scanning compares the two and lists on the PR which alerts it introduces or fixes.
@@ -157,7 +168,13 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           mkdir -p "${{ runner.temp }}/digests"
-          digest="${{ steps.build.outputs.digest }}"
+          # By outcome: a failed attempt can report a digest too.
+          if [ "${{ steps.build.outcome }}" = success ]; then
+            digest="${{ steps.build.outputs.digest }}"
+          else
+            digest="${{ steps.again.outputs.digest }}"
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest from the build"; exit 1; }
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
 
       - name: Upload digest

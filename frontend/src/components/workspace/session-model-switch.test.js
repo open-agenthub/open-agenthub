@@ -23,6 +23,67 @@ async function opened(props) {
 }
 
 describe('session model switch', () => {
+  it.each([
+    ['restart', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-6-luna'],
+    ['restart', null, 'gpt-6-luna', 'gpt-6-luna'],
+    ['live', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-6.1-sol']
+  ])('allows %s with selected %s and reported %s to pick %s', async (switchMode, selected, reportedModel, pick) => {
+    const api = client({ sessionModels: vi.fn().mockResolvedValue(catalog({ switchMode, selected })),
+      switchSessionModel: vi.fn().mockResolvedValue({ mode: switchMode, model: pick }) })
+    const wrapper = await opened({ session: { ...session, modelName: selected, reportedModel }, client: api })
+    const option = id => wrapper.get(`[data-model-switch-option="${id}"]`)
+    await option(pick).trigger('click')
+    await flushPromises()
+    expect(api.switchSessionModel).toHaveBeenCalledWith('s1', pick)
+    wrapper.unmount()
+  })
+
+  it('distinguishes the next start from the model answering now', async () => {
+    const wrapper = await opened({ session: { ...session, reportedModel: 'gpt-6-luna' },
+      client: client({ sessionModels: vi.fn().mockResolvedValue(catalog({ switchMode: 'restart' })) }) })
+    expect(wrapper.get('[data-model-switch-option="gpt-6-luna"]').text()).toContain('in use')
+    expect(wrapper.get('[data-model-switch-option="gpt-6.1-sol"]').text()).toContain('from the next restart')
+    wrapper.unmount()
+  })
+
+  it('uses the exact resolved id for an alias, keeping unrelated ids literal', async () => {
+    const view = catalog({ selected: 'opus', catalog: { models: [
+      { id: 'default', isDefault: true, label: 'Default (recommended)', resolvedId: 'claude-opus-5-6' },
+      { id: 'opus', label: 'Opus', resolvedId: 'claude-opus-5-6' }
+    ] } })
+    const wrapper = await opened({ session: { ...session, reportedModel: 'claude-opus-5-6' },
+      client: client({ sessionModels: vi.fn().mockResolvedValue(view) }) })
+    expect(wrapper.get('[data-model-current]').text()).toBe('Opus')
+    expect(wrapper.get('[data-model-report]').text()).toBe('Opus · claude-opus-5-6')
+    await wrapper.setProps({ session: { ...session, reportedModel: 'claude-opus-5-5' } })
+    expect(wrapper.get('[data-model-current]').text()).toBe('claude-opus-5-5')
+    wrapper.unmount()
+  })
+
+  it('displays the reported label without copying the report into the model choice', async () => {
+    const view = catalog()
+    view.catalog.models[1].label = 'Luna'
+    const api = client({ sessionModels: vi.fn().mockResolvedValue(view) })
+    const wrapper = await opened({ session: { ...session, reportedModel: 'gpt-6-luna' }, client: api })
+    expect(wrapper.get('[data-model-current]').text()).toBe('Luna')
+    expect(wrapper.get('[data-model-report]').text()).toContain('Selected: gpt-6.1-sol')
+    expect(wrapper.get('[data-model-switch-input]').element.value).toBe(session.modelName)
+    await wrapper.setProps({ session: { ...session, reportedModel: 'different' } })
+    expect(wrapper.get('[data-model-current]').text()).toBe('different')
+    expect(api.switchSessionModel).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps the default visible for a viewer and drops the previous report on restart', async () => {
+    const api = client({ sessionModels: vi.fn().mockResolvedValue(catalog({ selected: null, canSwitch: false })) })
+    const wrapper = mount(SessionModelSwitch, { props: { session: { id: 's1', reportedModel: 'demo' }, client: api } })
+    await flushPromises()
+    expect(wrapper.get('[data-model-readonly]').attributes('title')).toContain('demo · CLI default')
+    await wrapper.setProps({ session: { id: 's1' } })
+    expect(wrapper.get('[data-model-current]').text()).toBe('CLI default')
+    wrapper.unmount()
+  })
+
   it('switches live, shows the agent\'s confirmation and the new model', async () => {
     const api = client({ switchSessionModel: vi.fn().mockResolvedValue({ model: 'gpt-6-luna', mode: 'live', confirmation: '• Model changed to gpt-6-luna medium' }) })
     const wrapper = await opened({ session, client: api })

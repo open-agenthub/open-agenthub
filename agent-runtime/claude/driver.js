@@ -291,6 +291,7 @@ module.exports = {
   isTurnInterrupt: data => data === '\x1b' || data === '\x03',
   fleetNextTurn: false,
   slashCommands: require('./slash-commands'),
+  modelEvidence: 'transcript',
   name: 'Claude',
   stateDir: '.claude',
   authFilename: '.credentials.json',

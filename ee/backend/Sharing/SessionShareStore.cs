@@ -1206,10 +1206,10 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
         sessions.memory, sessions.mcp_config, sessions.repos, sessions.question_open,
         sessions.question_title, sessions.parent_session_id, sessions.agent, sessions.ui_mode,
         sessions.execution_generation, sessions.provider_switch_pending, sessions.auth_mode, sessions.time_zone,
-        EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now())
+        EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), sessions.reported_model
         """;
     // The first column a query adds after SessionColumns.
-    private const int AfterSession = 28;
+    private const int AfterSession = 29;
 
     private static SessionRecord MapSession(NpgsqlDataReader reader) => new()
     {
@@ -1225,6 +1225,7 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
         Status = reader.GetString(7),
         QuestionPending = reader.GetBoolean(8),
         TerminalApprovalPending = reader.GetBoolean(27),
+        ReportedModel = reader.IsDBNull(28) ? null : reader.GetString(28),
         CallbackToken = reader.GetString(9),
         CreatedAt = reader.GetDateTime(10),
         UpdatedAt = reader.GetDateTime(11),

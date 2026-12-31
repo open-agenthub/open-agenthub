@@ -111,6 +111,7 @@ public static partial class ModelCatalogSanitizer
     // a shell, a TOML string or Cursor's option parser would read differently.
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._:/@\[\]+=,-]{0,199}$")]
     private static partial Regex ModelId();
+    public static bool IsModelId(string id) => id.Length <= 200 && !id.EndsWith('\n') && ModelId().IsMatch(id);
     [GeneratedRegex("^[a-z][a-z0-9_-]{0,23}$")]
     private static partial Regex Effort();
     [GeneratedRegex("^[a-z_]{1,40}$")]
