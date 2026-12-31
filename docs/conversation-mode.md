@@ -62,7 +62,9 @@ itself, which is what somebody on the move wants to hear. It waits for the perso
 - After two silent rounds the microphone is off, and the answer is still read; it stays off afterwards. In a
   hidden or covered page it waits for "Continue".
 - *Rejected: read whatever is new in the conversation.* A conversation loads late, loads again and can be
-  cleared, and each time old answers would have been read aloud.
+  cleared, and each time old answers would have been read aloud. For the same reason "nothing is loaded" is a
+  fact of its own and not an empty conversation: a short loss of the connection must neither make old answers
+  new nor hide which conversation it was.
 
 A long answer is read for about 45 seconds; "Read on" reads the next part.
 

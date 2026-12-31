@@ -17,6 +17,13 @@ public sealed class SessionRecord
     public required string Id { get; init; }
     public required string Owner { get; init; }
     public string Title { get; set; } = "";
+    /// <summary>A copy for a message, which names the session differently than the row does.</summary>
+    public SessionRecord Titled(string title)
+    {
+        var copy = (SessionRecord)MemberwiseClone();
+        copy.Title = title;
+        return copy;
+    }
     /// <summary>What this agent is for — shown in the UI and the project agent directory.</summary>
     public string? Description { get; set; }
     public SessionMode Mode { get; set; }

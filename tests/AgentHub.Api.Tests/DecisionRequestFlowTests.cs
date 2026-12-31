@@ -34,10 +34,11 @@ public class DecisionRequestFlowTests
     private sealed class Observer : IDecisionObserver
     {
         public List<string> Seen { get; } = [];
+        public List<(string? Title, DecisionRequest Request)> Texts { get; } = [];
         public Task OpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct = default)
-        { Seen.Add($"opened {request.Id}"); return Task.CompletedTask; }
+        { Texts.Add((session.Title, request)); Seen.Add($"opened {request.Id}"); return Task.CompletedTask; }
         public Task ResolvedAsync(DecisionRequest request, CancellationToken ct = default)
-        { Seen.Add($"{request.Status} {request.Id} by {request.AnsweredBy ?? "-"}"); return Task.CompletedTask; }
+        { Texts.Add((request.SessionTitle, request)); Seen.Add($"{request.Status} {request.Id} by {request.AnsweredBy ?? "-"}"); return Task.CompletedTask; }
     }
 
     private sealed class World
@@ -52,6 +53,7 @@ public class DecisionRequestFlowTests
         public SecretRequestFlowTests.Store Store { get; }
         public SecretRequestFlowTests.Notifier Notifier { get; } = new();
         public Observer Observer { get; } = new();
+        public SecretRequestFlowTests.Sessions Texts { get; } = new();
         public GitOAuthRefreshTests.ManualTime Clock { get; } = new(new DateTimeOffset(2026, 12, 17, 9, 0, 0, TimeSpan.Zero));
         public Dictionary<string, SessionAccessLevel> Levels { get; } = new()
         {
@@ -67,7 +69,7 @@ public class DecisionRequestFlowTests
             var config = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?> { ["FrontendOrigin"] = "https://hub.example.com/" })
                 .Build();
-            Service = new DecisionRequestService(Requests, Store, new Access(Levels, Session), [Notifier], [Observer],
+            Service = new DecisionRequestService(Requests, Store, new Access(Levels, Session), Texts, [Notifier], [Observer],
                 secretRequests: Secrets, configuration: config, time: Clock);
         }
 
@@ -337,6 +339,124 @@ public class DecisionRequestFlowTests
             answered.GetProperty("AnsweredVia").GetString(), answered.GetProperty("Answer").GetString()));
         Assert.IsType<NotFoundResult>(await world.Person("mallory").History("s1", CancellationToken.None));
     }
+
+    private const string Value = "example-value-0123456789";
+
+    [Fact]
+    public async Task EveryReaderGetsThePreparedText_AndTheAgentTheChosenIndex()
+    {
+        var w = new World { Texts = { Value = Value } };
+        w.Session.Title = $"Deploy {Value}";
+        // The value would be cut in half at 500 characters, and two options differ only behind it.
+        var question = new string('q', DecisionRequestService.MaxQuestion - 10) + Value;
+        var id = await w.AskAsync(new DecisionRequestBody(question, ["Keep", $"Use {Value}", " ", "Keep", $"Drop {Value}"], true, $"Why:\n{Value}", null, null));
+
+        var stored = (await w.Requests.GetAsync(id))!;
+        Assert.Equal(["Keep", "Use [secret:TOKEN]", "Drop [secret:TOKEN]"], stored.Options);
+        Assert.Equal("Why:\n[secret:TOKEN]", stored.Context);
+        Assert.EndsWith("q[secret:TO", stored.Question);
+        var opened = Assert.Single(w.Observer.Texts);
+        Assert.Equal("Deploy [secret:TOKEN]", opened.Title);
+        Assert.Equal($"Deploy {Value}", w.Session.Title);
+        var notified = Assert.Single(w.Notifier.Events);
+        Assert.Equal("Deploy [secret:TOKEN]", notified.Session.Title);
+
+        Assert.IsType<OkObjectResult>(await w.Person("carol").Answer(id, new DecisionAnswerBody(2, null), CancellationToken.None));
+        var answer = Body(await w.Agent().GetDecision("s1", id, CancellationToken.None));
+        Assert.Equal((2, "Drop [secret:TOKEN]"), (answer.GetProperty("option").GetInt32(), answer.GetProperty("answer").GetString()));
+
+        var everything = JsonSerializer.Serialize(new object?[] { stored, w.Observer.Texts.Select(t => new { t.Title, t.Request }), notified.Message, notified.Session.Title,
+            await w.Service.HistoryAsync("victor", "s1"), await w.Service.GetAsync("victor", id) });
+        Assert.DoesNotContain("example-value", everything);
+    }
+
+    [Fact]
+    public async Task ATypedAnswerReachesTheAgentAsTyped_AndPeoplePrepared()
+    {
+        var w = new World { Texts = { Value = Value } };
+        var id = await w.AskAsync(new DecisionRequestBody("Which token?", null, null, null, null, null));
+        var told = await w.Service.AnswerAsync("carol", id, new(null, $"Use {Value}"), "telegram");
+
+        Assert.Equal($"Use {Value}", Body(await w.Agent().GetDecision("s1", id, CancellationToken.None)).GetProperty("answer").GetString());
+        Assert.Equal("Use [secret:TOKEN]", told.Answer);
+        Assert.Equal("Use [secret:TOKEN]", w.Observer.Texts.Last().Request.Answer);
+        Assert.Equal("Use [secret:TOKEN]", Assert.Single((await w.Service.HistoryAsync("victor", "s1"))!).Answer);
+        Assert.Equal("Use [secret:TOKEN]", (await w.Service.GetAsync("victor", id))!.Answer);
+    }
+
+    [Fact]
+    public async Task WithoutTheSessionsCopies_NothingIsAsked_AndAnAnswerStillCounts()
+    {
+        var w = new World();
+        var id = await w.AskAsync(new DecisionRequestBody("Go?", ["Yes"], true, null, null, null));
+        w.Texts.CopiesUnreadable = true;
+        var refused = await w.Agent().CreateDecision("s1", new DecisionRequestBody("Really?", ["Yes"], true, null, null, null), CancellationToken.None);
+        Assert.Equal(503, Status(refused));
+        Assert.Single(await w.Requests.ListBySessionAsync("s1", 10));
+        Assert.Single(w.Observer.Texts);
+        Assert.Single(w.Notifier.Events);
+
+        Assert.IsType<OkObjectResult>(await w.Person("carol").Answer(id, new DecisionAnswerBody(null, "my words"), CancellationToken.None));
+        Assert.Equal((DecisionRequest.Answered, "my words"), ((await w.Requests.GetAsync(id))!.Status, (await w.Requests.GetAsync(id))!.Answer));
+        var closed = w.Observer.Texts.Last().Request;
+        Assert.Equal(("Go?", DecisionRequestService.NotShown), (closed.Question, closed.Answer));
+        // Stored with the answer, so it says the same later.
+        w.Texts.CopiesUnreadable = false;
+        Assert.Equal((DecisionRequestService.NotShown, "Go?"), (await w.Service.HistoryAsync("victor", "s1"))!.Select(d => (d.Answer, d.Question)).Single());
+    }
+
+    [Fact]
+    public async Task AnOlderRow_IsCompletedByItsFirstReader()
+    {
+        var w = new World { Texts = { Value = Value } };
+        w.Session.Title = $"Deploy {Value}";
+        await w.Requests.CreateAsync(new DecisionRequest { Id = "old", SessionId = "s1", Owner = Owner, Question = $"Use {Value}?", Options = [$"Yes {Value}", "No"], Context = Value });
+
+        // The cluster does not answer: placeholders, and the polls after it do not ask again.
+        w.Texts.CopiesUnreadable = true;
+        var held = Assert.Single(await w.Service.ListPendingAsync(Owner));
+        Assert.Equal((DecisionRequestService.NotShown, DecisionRequestService.NotShown, "#s1"), (held.Question, held.Context, held.SessionTitle));
+        Assert.Equal([DecisionRequestService.NotShown, DecisionRequestService.NotShown], held.Options);
+        var looks = w.Texts.Looks;
+        w.Texts.CopiesUnreadable = false;
+        await w.Service.ListPendingAsync(Owner);
+        Assert.Equal(looks, w.Texts.Looks);
+
+        w.Clock.Now += TimeSpan.FromSeconds(31);
+        var shown = Assert.Single(await w.Service.ListPendingAsync(Owner));
+        Assert.Equal(("Use [secret:TOKEN]?", "[secret:TOKEN]", "Deploy [secret:TOKEN]"), (shown.Question, shown.Context, shown.SessionTitle));
+        looks = w.Texts.Looks;
+        w.Texts.Value = null;
+        for (var i = 0; i < 3; i++) await w.Service.ListPendingAsync("carol");
+        var later = JsonSerializer.Serialize(new object?[] { await w.Service.ListPendingAsync(Owner), await w.Service.HistoryAsync("victor", "s1"), await w.Service.GetAsync("victor", "old"),
+            await w.Service.ShownAsync((await w.Requests.GetAsync("old"))!) });
+        Assert.Equal(looks, w.Texts.Looks);
+        Assert.DoesNotContain("example-value", later);
+        Assert.Equal("Yes [secret:TOKEN]", (await w.Service.AnswerAsync("carol", "old", new(0, null), "web")).Answer);
+    }
+
+    [Fact]
+    public async Task AnAnswerWrittenByAnOlderVersion_IsCompletedToo()
+    {
+        var w = new World { Texts = { Value = Value } };
+        var id = await w.AskAsync(new DecisionRequestBody("Which?", null, null, null, null, null));
+        await w.Requests.ResolveAsync(id, new DecisionResolution(DecisionRequest.Answered, $"Use {Value}", null, "carol", "web"));
+        Assert.Equal("Use [secret:TOKEN]", Assert.Single((await w.Service.HistoryAsync("victor", "s1"))!).Answer);
+        Assert.Equal("Use [secret:TOKEN]", (await w.Requests.GetAsync(id))!.AnswerShown);
+        // The agent may ask again after a lost reply.
+        for (var i = 0; i < 2; i++)
+            Assert.Equal($"Use {Value}", Body(await w.Agent().GetDecision("s1", id, CancellationToken.None)).GetProperty("answer").GetString());
+    }
+
+    [Fact]
+    public async Task TheHistoryStaysTheSame_WhenTheSessionLosesTheValue()
+    {
+        var w = new World { Texts = { Value = Value } };
+        var id = await w.AskAsync(new DecisionRequestBody("Which?", null, null, null, null, null));
+        await w.Service.AnswerAsync("carol", id, new(null, $"Use {Value}"), "web");
+        w.Texts.Value = null;
+        Assert.Equal("Use [secret:TOKEN]", Assert.Single((await w.Service.HistoryAsync("victor", "s1"))!).Answer);
+    }
 }
 
 /// <summary>The request lives in Postgres because the agent polls through one replica while the
@@ -388,5 +508,35 @@ public class DecisionRequestStorePostgresTests
         await store.DeleteBySessionAsync("s1");
         Assert.Null(await store.GetAsync("a"));
         Assert.Equal(["b"], (await store.ListBySessionAsync("s2", 10)).Select(r => r.Id));
+    }
+
+    [PostgreSqlFact]
+    public async Task RowsOfAnOlderVersion_AreCompletedOnce()
+    {
+        await using var database = await PostgresPurgeDatabase.CreateAsync();
+        var store = new PostgresDecisionRequestStore(database.Config);
+        await store.InitializeAsync();
+        await using var db = Npgsql.NpgsqlDataSource.Create(new Npgsql.NpgsqlConnectionStringBuilder(database.Config.GetConnectionString("Postgres")) { Pooling = false }.ConnectionString);
+        await using (var insert = db.CreateCommand("INSERT INTO decision_requests (id, session_id, owner, question, options_json) VALUES ('old', 's1', 'alice', 'raw', '[\"raw\"]')"))
+            await insert.ExecuteNonQueryAsync();
+        var old = (await store.GetAsync("old"))!;
+        Assert.Equal((false, false), (old.Prepared, old.Complete));
+
+        await store.CompleteAsync(old with { Question = "text", Options = ["text"], SessionTitle = "title" });
+        await store.CompleteAsync(old with { Question = "second", Options = ["second"], SessionTitle = "second" });
+        var first = (await store.GetAsync("old"))!;
+        Assert.Equal(("text", "title", true), (first.Question, first.SessionTitle, first.Complete));
+        Assert.Equal(["text"], first.Options);
+
+        await using (var answer = db.CreateCommand("UPDATE decision_requests SET status = 'answered', answer = 'raw' WHERE id = 'old'"))
+            await answer.ExecuteNonQueryAsync();
+        Assert.False((await store.GetAsync("old"))!.Complete);
+        await store.CompleteAsync(old with { Question = "third", AnswerShown = "text" });
+        var closed = (await store.GetAsync("old"))!;
+        Assert.Equal(("text", "raw", "text", true), (closed.Question, closed.Answer, closed.AnswerShown, closed.Complete));
+
+        await store.CreateAsync(new DecisionRequest { Id = "new", SessionId = "s1", Owner = "alice", Question = "Q", Prepared = true, SessionTitle = "T" });
+        var resolved = (await store.ResolveAsync("new", new DecisionResolution(DecisionRequest.Answered, "raw", null, "alice", "web", "text")))!;
+        Assert.Equal(("T", "raw", "text", true), (resolved.SessionTitle, resolved.Answer, resolved.AnswerShown, resolved.Complete));
     }
 }
