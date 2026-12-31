@@ -160,3 +160,42 @@ test('named typing requires supervisor page support and stays on that connection
   await assert.rejects(client.start(), /browser_text_unavailable/);
   assert.equal(typed, 1);
 });
+
+test('a stopped browser starts again after the hub gains page actions', async () => {
+  const { PageClient } = await import('../../browser/page-client.mjs');
+  let starts = 0, upgraded = false;
+  const client = new PageClient({
+    async start() { starts++; return connection(); },
+    async page({ action }) {
+      if (!upgraded) throw new Error('browser_backend_http_404');
+      if (starts === 1) throw new Error('browser_backend_http_409');
+      return action === 'open' ? { clientId: 'running' } : { value: 'new page' };
+    }
+  });
+  client.direct.start = async () => {};
+  client.direct.snapshot = async () => 'old page';
+  assert.equal(await client.snapshot(), 'old page');
+  upgraded = true;
+  await assert.rejects(client.snapshot(), /browser_backend_http_409/);
+  assert.equal(await client.snapshot(), 'new page');
+  assert.equal(starts, 2);
+});
+
+test('a replaced browser is looked up again while the hub still uses direct reads', async () => {
+  const { PageClient } = await import('../../browser/page-client.mjs');
+  let current = 'https://first.example.com';
+  const client = new PageClient({
+    async start() { return { cdpEndpoint: current }; },
+    async page() { throw new Error('browser_backend_http_404'); }
+  });
+  let connected;
+  client.direct.start = async ({ cdpEndpoint }) => {
+    if (cdpEndpoint !== current) throw new Error('browser_connection_lost');
+    connected = cdpEndpoint;
+  };
+  client.direct.snapshot = async () => connected;
+  assert.equal(await client.snapshot(), current);
+  current = 'https://second.example.com';
+  await assert.rejects(client.snapshot(), /browser_connection_lost/);
+  assert.equal(await client.snapshot(), current);
+});

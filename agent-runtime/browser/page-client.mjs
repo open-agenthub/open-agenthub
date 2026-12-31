@@ -15,8 +15,18 @@ export class PageClient {
   async open() {
     const connection = await this.backend.start();
     this.connection = connection;
-    await this.negotiate();
+    await this.connectPage();
     return connection;
+  }
+
+  async connectPage(direct = false) {
+    try {
+      return await (direct ? this.direct.start(this.connection) : this.negotiate());
+    } catch (error) {
+      // A stopped browser or a replacement needs a fresh address on the next call.
+      this.drop();
+      throw error;
+    }
   }
 
   async negotiate() {
@@ -37,6 +47,7 @@ export class PageClient {
   }
 
   drop() {
+    this.connection = undefined;
     this.clientId = undefined;
     this.directRefs = false;
     this.direct.drop();
@@ -51,12 +62,12 @@ export class PageClient {
     // resolve its number in a different connection, even during a rolling update.
     if (body.ref && this.directRefs) return legacy(this.direct);
     if (this.clientId === undefined) await this.start();
-    else if (!this.clientId) await this.negotiate();
+    else if (!this.clientId) await this.connectPage();
     const fallback = async () => {
       if (this.protectedPages) throw new Error('browser_text_unavailable');
       this.mixed = true;
       if (body.ref) throw new Error('stale_browser_reference');
-      await this.direct.start(this.connection);
+      await this.connectPage(true);
       this.directRefs = body.action === 'snapshot';
       return legacy(this.direct);
     };
