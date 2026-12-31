@@ -415,3 +415,26 @@ The list is an ARIA `listbox` of `option`s owned by an input with `role="combobo
 `aria-activedescendant` following the highlighted row, so focus never leaves the input and a
 screen reader announces the row the arrow keys reach. Options cancel `mousedown`, otherwise the
 input's blur would close the list before the click landed.
+
+## Private Telegram copies for direct Collaborators (#949)
+
+A direct Collaborator can turn **Send me messages** off for one session without
+changing its owner's notifications. Existing and new direct shares start on.
+Delivery also requires a private Telegram chat linked to that account, enabled
+notifications and current write access. Group and project grants require a
+separate opt-in design because one grant can cover many sessions. A Viewer
+or a link never qualifies.
+
+The first delivery explains the share and offers a way to turn messages off.
+Copies name the owner. Results and failures are informational. A decision can
+be answered by a button or a reply to that exact copy. A command approval
+only identifies who must act. A message sent before removal stays in the chat,
+but its buttons and replies stop working. Sharing again creates a fresh grant.
+
+Keep the owner's chat binding separate. Reusing it for recipients would let an
+unrelated message or a pinned chat select somebody else's session. A receipt
+identifies one delivery under one grant. Check the current grant, session owner,
+account link, preference and effective access again before sending, editing or
+accepting input. If the check fails, stop. A stored receipt alone grants nothing.
+Use the same conditional decision update as the web app, since two replicas
+cannot coordinate through an in-memory lock.

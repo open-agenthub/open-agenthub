@@ -41,6 +41,26 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
             CREATE INDEX IF NOT EXISTS idx_session_shares_recipient
                 ON session_shares(recipient_owner);
 
+            -- A removed grant must not become usable again if the same person is invited back.
+            ALTER TABLE session_shares ADD COLUMN IF NOT EXISTS message_grant uuid NOT NULL DEFAULT gen_random_uuid();
+            ALTER TABLE session_shares ADD COLUMN IF NOT EXISTS send_messages boolean NOT NULL DEFAULT true;
+            ALTER TABLE session_shares ADD COLUMN IF NOT EXISTS introduced boolean NOT NULL DEFAULT false;
+            CREATE TABLE IF NOT EXISTS shared_chat_receipts (
+                session_id text NOT NULL,
+                recipient_owner text NOT NULL,
+                session_owner text NOT NULL,
+                message_grant uuid NOT NULL,
+                link_id uuid NOT NULL,
+                chat_id text NOT NULL,
+                message_id text NOT NULL,
+                decision_id text,
+                PRIMARY KEY (chat_id, message_id),
+                FOREIGN KEY (session_id, recipient_owner)
+                    REFERENCES session_shares(session_id, recipient_owner) ON DELETE CASCADE ON UPDATE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS shared_chat_decisions ON shared_chat_receipts(decision_id);
+            CREATE INDEX IF NOT EXISTS shared_chat_recipient ON shared_chat_receipts(recipient_owner, session_id);
+
             CREATE TABLE IF NOT EXISTS session_share_links (
                 id            TEXT PRIMARY KEY,
                 session_id    TEXT NOT NULL,
@@ -274,10 +294,12 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
                   AND (reach.project IS NULL OR child.project_id IS DISTINCT FROM reach.project)
             )
             SELECT {SessionColumns}, reach.role, reach.source, reach.depth, reach.project, reach.project_name,
-                   reach.via_group, projects.id AS current_project_id, projects.name AS current_project_name
+                   reach.via_group, direct.send_messages, projects.id AS current_project_id, projects.name AS current_project_name
             FROM reach
             JOIN sessions ON sessions.id = reach.id
             LEFT JOIN projects ON projects.id = sessions.project_id AND projects.owner = sessions.owner
+            LEFT JOIN session_shares direct ON direct.session_id = sessions.id
+                AND direct.recipient_owner = @principal AND direct.role = 'Collaborator'
             ORDER BY sessions.created_at DESC, sessions.id, reach.depth
             """;
 
@@ -296,6 +318,7 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
                 grants[id] = [];
                 sessions[id] = new StoredSessionAccess(MapSession(reader), grants[id])
                 {
+                    SendMessages = reader["send_messages"] as bool?,
                     ProjectId = reader["current_project_id"] as string,
                     ProjectName = reader["current_project_name"] as string
                 };
@@ -328,6 +351,8 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
             INSERT INTO session_shares (session_id, recipient_owner, role)
             VALUES (@session, @recipient, @role)
             ON CONFLICT (session_id, recipient_owner) DO UPDATE SET
+                message_grant = CASE WHEN session_shares.role <> EXCLUDED.role THEN gen_random_uuid() ELSE session_shares.message_grant END,
+                introduced = session_shares.introduced AND session_shares.role = EXCLUDED.role,
                 role = EXCLUDED.role,
                 updated_at = now()
             RETURNING created_at, updated_at

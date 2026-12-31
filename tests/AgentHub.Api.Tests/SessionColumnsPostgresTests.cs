@@ -22,6 +22,7 @@ public class SessionColumnsPostgresTests
     // These are parsed, so a made-up text would fail for the wrong reason.
     private static readonly Dictionary<string, object> Parsed = new()
     {
+        [nameof(SessionRecord.RuntimeMcpProblems)] = new RuntimeMcpProblem[] { new("docs", "url") },
         [nameof(SessionRecord.MemorySample)] = new AgentMemory(42, 55, 30, 10),
         [nameof(SessionRecord.Mode)] = SessionMode.Autonomous,
         [nameof(SessionRecord.ConvertedFrom)] = SessionMode.Scheduled,
@@ -89,7 +90,7 @@ public class SessionColumnsPostgresTests
 
         async Task SetAsync(string column, object value, bool json)
         {
-            if (value is AgentMemory sample) value = System.Text.Json.JsonSerializer.Serialize(sample);
+            if (value is AgentMemory or RuntimeMcpProblem[]) value = System.Text.Json.JsonSerializer.Serialize(value);
             if (column == "terminal_approvals") (value, json) = (value is true ? "{\"wait\":\"2999-01-01\"}" : "{}", true);
             await using var update = new NpgsqlCommand($"UPDATE sessions SET \"{column}\" = @value{(json ? "::jsonb" : "")} WHERE id = 's'", connection);
             update.Parameters.AddWithValue("value", value);
@@ -100,12 +101,13 @@ public class SessionColumnsPostgresTests
         {
             var own = (await database.Sessions.GetAsync("alice", "s"))!;
             var shared = (await database.Shares.FindUserAccessAsync("bob", "s"))!.Session;
-            var wrong = expected.Where(e => !Equals(e.Key.GetValue(own), e.Value))
+            var comparer = System.Collections.StructuralComparisons.StructuralEqualityComparer;
+            var wrong = expected.Where(e => !comparer.Equals(e.Key.GetValue(own), e.Value))
                 .Select(e => $"own {e.Key.Name}: {e.Key.GetValue(own)} instead of {e.Value}")
-                .Concat(expected.Where(e => inShared.Contains(e.Key) && !Equals(e.Key.GetValue(shared), e.Value))
+                .Concat(expected.Where(e => inShared.Contains(e.Key) && !comparer.Equals(e.Key.GetValue(shared), e.Value))
                     .Select(e => $"shared {e.Key.Name}: {e.Key.GetValue(shared)} instead of {e.Value}"))
                 // A column it does not select must not be filled from another one either.
-                .Concat(expected.Where(e => !inShared.Contains(e.Key) && e.Value is not false && Equals(e.Key.GetValue(shared), e.Value))
+                .Concat(expected.Where(e => !inShared.Contains(e.Key) && e.Value is not false && comparer.Equals(e.Key.GetValue(shared), e.Value))
                     .Select(e => $"shared {e.Key.Name} is read but not selected"))
                 .ToList();
             Assert.True(wrong.Count == 0, $"With {step}: {string.Join("; ", wrong)}");

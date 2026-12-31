@@ -1,4 +1,5 @@
 'use strict';
+const mcpEntries = require('./mcp-entries');
 const crypto = require('node:crypto');
 const { createWorkspaceDiff } = require('./workspace-diff');
 const { listSlashCommands } = require('./slash-commands');
@@ -234,6 +235,14 @@ function createCommonServer(options = {}) {
         body: JSON.stringify({ model }), redirect: 'error', signal: AbortSignal.timeout(5000)
       }).then(response => response.ok || [401, 404].includes(response.status))
     }) : null;
+  // Which MCP servers this start had to leave out, for the person to see (#1012). Sent once.
+  const leftOut = mcpEntries.readReport(env);
+  if (leftOut.length && callback && token) void mcpEntries.sendReport(leftOut, servers =>
+    fetchImpl(callback + '/mcp-report', {
+      method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json',
+        ...(env.AGENTHUB_MODEL_LAUNCH ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
+      body: JSON.stringify({ servers }), redirect: 'error', signal: AbortSignal.timeout(5000)
+    }).then(response => response.ok || [401, 404].includes(response.status)));
   const workdir = env.AGENTHUB_WORKDIR || (hasRepo ? '/workspace/repo' : '/workspace');
   const cwd = fs.existsSync(workdir) ? workdir : '/workspace';
   // The account's models, asked from the CLI with the agent's own environment (#461,

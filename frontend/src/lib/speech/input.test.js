@@ -180,6 +180,20 @@ it('gives up while the browser still asks for the microphone, and releases it wh
   expect(track.stop).toHaveBeenCalled()
 })
 
+it('says that the service is broken, not the person, when recognition never starts or has no connection', async () => {
+  stubRecognition()
+  for (const error of [undefined, 'network', 'service-not-allowed', 'language-not-supported']) {
+    const heard = browserInput().listen({ language: 'en' })
+    if (error) { recognition.onstart(); recognition.onerror({ error }) }
+    recognition.onend()
+    await expect(heard).rejects.toMatchObject({ service: true, silent: false })
+  }
+  const heard = browserInput().listen({ language: 'en' })
+  recognition.onstart()
+  recognition.onend()
+  await expect(heard).rejects.toMatchObject({ service: false, silent: true })
+})
+
 it('lets the browser\u2019s own track go when speech ends, not when the service is done', async () => {
   stubRecognition()
   const stop = vi.fn(), track = { stop }

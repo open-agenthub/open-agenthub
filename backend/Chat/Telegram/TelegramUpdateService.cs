@@ -16,6 +16,7 @@ public sealed class TelegramUpdateService : BackgroundService
     private const int MaxLinkAttempts = 5;
     private static readonly TimeSpan LinkThrottleWindow = TimeSpan.FromMinutes(10);
 
+    private readonly Ee.Sharing.SharedTelegramRelay? _shared;
     private readonly TelegramOptions _opts;
     private readonly TelegramClient _tg;
     private readonly ChatBindingStore _bindings;
@@ -44,8 +45,10 @@ public sealed class TelegramUpdateService : BackgroundService
         ChatLinkCodeStore codes, UserDirectory users, PermissionStore permissions,
         ISessionService sessions, TelegramConversationFactory conversations, ChatRepoService repos,
         WorkingIndicator indicator, IAgentPodRequests pods, IConfiguration cfg, ILogger<TelegramUpdateService> log,
-        DecisionRequestService? decisions = null, IDecisionRequestStore? decisionRequests = null, ChatCompletions? completions = null, ChatFollowUps? followUps = null)
+        DecisionRequestService? decisions = null, IDecisionRequestStore? decisionRequests = null, ChatCompletions? completions = null, ChatFollowUps? followUps = null,
+        Ee.Sharing.SharedTelegramRelay? shared = null)
     {
+        _shared = shared;
         _followUps = followUps;
         _completions = completions;
         _decisions = decisions; _decisionRequests = decisionRequests;
@@ -118,7 +121,11 @@ public sealed class TelegramUpdateService : BackgroundService
     }
 
     private Task DispatchAsync(TelegramUpdate u, CancellationToken ct)
-        => u.Kind == TelegramUpdateKind.Callback ? HandleCallbackAsync(u, ct) : HandleMessageAsync(u, ct);
+    {
+        if (u.SharedReply || u.CallbackData?.StartsWith(Ee.Sharing.SharedTelegramRelay.Action, StringComparison.Ordinal) == true)
+            return _shared is not null && _decisions is not null ? _shared.HandleAsync(u, _decisions, ct) : Task.CompletedTask;
+        return u.Kind == TelegramUpdateKind.Callback ? HandleCallbackAsync(u, ct) : HandleMessageAsync(u, ct);
+    }
 
     // ------------------------------------------------------------------ callbacks
 

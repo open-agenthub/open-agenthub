@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { createInput } from './input.js'
+import { SWITCHED, SWITCHED_NOTE } from './sources.js'
 import { browserOutput } from './output.js'
 import { FIRST_PART, phrase, primary, speechOf } from './text.js'
 
@@ -46,7 +47,8 @@ export function languageName(language) {
 }
 
 /**
- * @param mode       'browser' or 'hub', the source the operator configured
+ * @param sources    'browser' and 'hub' in the operator's order; one that does not work gives way to the next, for good
+ * @param onSwitch   (source): that one was given up
  * @param allowed    () -> boolean: this session is still the one it began in and takes messages
  * @param send       (text) -> Promise<true | 'draft' | false>: the composer's own send, queue included.
  *                   'draft': something was in the field, the words were added there. False: not sent, with
@@ -54,10 +56,10 @@ export function languageName(language) {
  * @param toDraft    (text): adds text to that session's message field
  * @param stopAgent  () ends the agent's turn
  */
-export function createConversation({ mode, send, toDraft, allowed = () => true, stopAgent = () => {},
-  input = createInput(mode), output = browserOutput(), channel = openChannel() }) {
+export function createConversation({ sources, onSwitch = () => {}, send, toDraft, allowed = () => true, stopAgent = () => {},
+  inputs = sources.map(createInput), output = browserOutput(), channel = openChannel() }) {
   const state = reactive({
-    on: false, phase: 'off', text: '', left: null, note: '', spoken: '', rest: [], repeatable: false,
+    on: false, phase: 'off', text: '', left: null, note: '', spoken: '', rest: [], repeatable: false, source: sources[0],
     language: read(localStore(), 'agenthub.conversationLanguage') || (typeof navigator === 'undefined' ? 'en' : navigator.language) || 'en',
     manual: read(localStore(), 'agenthub.conversationManual') === '1',
     aloud: read(localStore(), 'agenthub.conversationAloud') !== '0'
@@ -77,8 +79,13 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
   let talking = false
   let latest = { key: '', at: 0 }, watcher = null
   let baseline = -1, idleSince = 0, answerSince = 0, answerKey = '', announced = '', silent = 0
+  let at = 0, input = inputs[0]
   let controller = null, clock = null, timer = null, said = null, lock = null
 
+  // The notice names every place from here on.
+  const notice = from => 'agenthub.conversationNotice.' + sources.slice(from).join('+')
+  // The next source too: a switch happens outside a tap, where a phone gives no sound.
+  const prepareInputs = () => { for (const each of inputs.slice(at)) each.prepare() }
   const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
   // Why it is paused, in words, or null.
   let paused = null
@@ -127,16 +134,16 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
     latest = { key: '', at: 0 }
     clearInterval(watcher)
     watcher = setInterval(later, 500)
-    if (read(sessionStore(), 'agenthub.conversationNotice.' + mode) === 'accepted') begin()
+    if (read(sessionStore(), notice(at)) === 'accepted') begin()
     else enter('notice')
   }
   function accept() {
-    write(sessionStore(), 'agenthub.conversationNotice.' + mode, 'accepted')
+    for (let i = at; i < sources.length; i++) write(sessionStore(), notice(i), 'accepted')
     begin()
   }
   // Inside the tap: phones allow neither sound nor speech otherwise.
   function begin() {
-    input.prepare()
+    prepareInputs()
     output.prepare()
     channel?.claim()
     void keepAwake()
@@ -149,8 +156,8 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
     keepVisible()
     const kept = words?.text
     enter('off')
+    for (const each of inputs) each.close()
     clearInterval(watcher)
-    input.close()
     void lock?.release?.()?.catch?.(() => {})
     lock = words = reading = paused = null
     waiting = false
@@ -221,12 +228,14 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
       })
     } catch (failure) { error = failure; heard = failure.heard || '' }
     if (signal.aborted) return
+    const switching = !!error?.service && at + 1 < inputs.length && !inputs[at + 1].unavailable()
+    if (switching) { onSwitch(sources[at]); input = inputs[++at]; state.source = sources[at] }
     state.text = ''
     if (heard) {
       silent = 0
       // Cut off by an error or an interruption it may be half a sentence: only a hand sends that.
       words = { text: heard, sure: !error && !cut && free() }
-      state.note = error && !error.silent ? error.message : ''
+      state.note = error && !error.silent ? [error.message, switching ? SWITCHED : ''].filter(Boolean).join(' ') : ''
       return next()
     }
     if (error?.silent) {
@@ -236,6 +245,7 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
       return silent < SILENT_ROUNDS ? next() : pause('Nothing was heard, so the microphone is off.')
     }
     silent = 0
+    if (switching) { state.note = SWITCHED_NOTE; return next() }
     if (!free()) return next()
     if (error?.final) stop(error.message)
     else pause(error?.message || 'Nothing was heard.')
@@ -397,7 +407,7 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
   function listen() {
     // Interrupting an answer that was read during a pause is a hand that asks to go on.
     if (paused && state.phase !== 'speaking') return
-    if (paused) { paused = null; input.prepare() }
+    if (paused) { paused = null; prepareInputs() }
     state.text = ''
     reading = words = null
     state.note = ''
@@ -408,7 +418,7 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
     paused = null
     state.note = ''
     silent = 0
-    input.prepare()
+    prepareInputs()
     next()
   }
   function shown() {
@@ -425,7 +435,7 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
 
   const store = (key, name, value, kept = value) => { state[name] = value; write(localStore(), 'agenthub.' + key, kept) }
   return {
-    state, start, accept, stop, hold, listen, readOn, resume, update, shown,
+    sources, state, start, accept, stop, hold, listen, readOn, resume, update, shown,
     submit: () => sendWords(),
     finish: () => input.finish(),
     repeat() { if (paused || !said) return; reading = { sentences: said.first, rest: said.rest }; next() },
