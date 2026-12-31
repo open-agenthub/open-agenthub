@@ -1,4 +1,5 @@
 'use strict';
+const mcpEntries = require('./mcp-entries');
 const crypto = require('node:crypto');
 const { createWorkspaceDiff } = require('./workspace-diff');
 const { listSlashCommands } = require('./slash-commands');

@@ -3,7 +3,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { convertEach, refuse, saveReport } = require('../common/mcp-entries');
 
 const SERVER_NAME = /^[A-Za-z0-9_-]+$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -39,11 +38,11 @@ function placeholders(value) {
 
 function stringMap(value, keyPattern, label) {
   if (value === undefined) return undefined;
-  if (!record(value)) refuse('shape', label + ' must be an object');
+  if (!record(value)) throw new Error(label + ' must be an object');
   const out = {};
   for (const [key, item] of Object.entries(value)) {
-    if (keyPattern && !keyPattern.test(key)) refuse('variable', label + ' has an invalid key');
-    if (typeof item !== 'string') refuse('shape', label + ' values must be strings');
+    if (keyPattern && !keyPattern.test(key)) throw new Error(label + ' has an invalid key');
+    if (typeof item !== 'string') throw new Error(label + ' values must be strings');
     out[key] = placeholders(item);
   }
   return out;
@@ -51,32 +50,32 @@ function stringMap(value, keyPattern, label) {
 
 /** Converts one server of the hub's Claude-format MCP config into OpenCode's `mcp` shape. */
 function convertServer(server) {
-  if (!record(server)) refuse('shape', 'server must be an object');
+  if (!record(server)) throw new Error('server must be an object');
   const hasCommand = server.command !== undefined;
   const hasUrl = server.url !== undefined;
-  if (hasCommand && hasUrl) refuse('both', 'both command and url are set');
+  if (hasCommand && hasUrl) throw new Error('both command and url are set');
   let type = server.type;
   if (type === undefined) type = hasCommand ? 'stdio' : hasUrl ? 'http' : undefined;
 
   const out = {};
   if (type === 'stdio') {
-    if (typeof server.command !== 'string' || !server.command) refuse('shape', 'command must be a string');
+    if (typeof server.command !== 'string' || !server.command) throw new Error('command must be a string');
     const args = server.args === undefined ? [] : server.args;
-    if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) refuse('shape', 'args must be strings');
+    if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) throw new Error('args must be strings');
     out.type = 'local';
     out.command = [server.command, ...args];
     const environment = stringMap(server.env, ENV_NAME, 'env');
     if (environment) out.environment = environment;
   } else if (type === 'http' || type === 'streamable-http' || type === 'sse') {
     let url;
-    try { url = new URL(server.url); } catch { refuse('url', 'url must be valid'); }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') refuse('url', 'url must be http or https');
+    try { url = new URL(server.url); } catch { throw new Error('url must be valid'); }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('url must be http or https');
     out.type = 'remote';
     out.url = server.url;
     const headers = stringMap(server.headers, null, 'headers');
     if (headers) out.headers = headers;
   } else {
-    refuse('transport', 'unsupported transport');
+    throw new Error('unsupported transport');
   }
   out.enabled = server.enabled !== false;
   return out;
@@ -87,20 +86,21 @@ function convertServer(server) {
  * is left out with a warning rather than failing the start: one bad entry in a shared catalogue
  * should cost that server, not the whole session.
  */
-function convertMcp(servers, report = []) {
-  if (!record(servers)) return {};
-  return convertEach(servers, (name, entry) => {
-    if (!SERVER_NAME.test(name)) refuse('name', 'invalid name');
-    return convertServer(entry);
-  }, report);
-}
-
-/** For the instructions file, which is written before this config and names the servers left out. */
-function reportServers(env) {
-  const report = [];
-  const mcpConfig = readJson(env.AGENTHUB_MCP_CONFIG);
-  convertMcp(record(mcpConfig) ? mcpConfig.mcpServers : undefined, report);
-  return report;
+function convertMcp(servers) {
+  const out = {};
+  if (!record(servers)) return out;
+  for (const name of Object.keys(servers).sort()) {
+    if (!SERVER_NAME.test(name)) {
+      warn('skipping MCP server with an invalid name');
+      continue;
+    }
+    try {
+      out[name] = convertServer(servers[name]);
+    } catch (error) {
+      warn('skipping MCP server ' + name + ': ' + error.message);
+    }
+  }
+  return out;
 }
 
 function readJson(file) {
@@ -187,9 +187,7 @@ function userConfig(env, deps = {}) {
   }
   const instructions = env.AGENTHUB_OPENCODE_INSTRUCTIONS;
   if (instructions && fs.existsSync(instructions)) config.instructions = [instructions];
-  const report = [];
-  const mcp = convertMcp(record(mcpConfig) ? mcpConfig.mcpServers : undefined, report);
-  saveReport(report, 'opencode-config', env);
+  const mcp = convertMcp(record(mcpConfig) ? mcpConfig.mcpServers : undefined);
   if (Object.keys(mcp).length) config.mcp = mcp;
   return config;
 }
@@ -209,5 +207,5 @@ if (require.main === module) {
 
 module.exports = {
   ENDPOINT_PROVIDER, GO_MODEL_PREFERENCE, convertMcp, convertServer, defaultModel, endpointProvider, goProviderFor,
-  reportServers,  selectGoModel, userConfig, writeUserConfig
+  selectGoModel, userConfig, writeUserConfig
 };
