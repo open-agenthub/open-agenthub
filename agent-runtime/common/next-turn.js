@@ -233,13 +233,14 @@ function createNextTurnDelivery(options) {
   /**
    * Pastes `text` into the prompt, presses Enter once the screen shows it has arrived, and
    * resolves true once the CLI reports the prompt as submitted (or, without `confirm`, once Enter
-   * is out). False means the text may still sit in the prompt box, null that nothing was typed. An Enter
-   * on a dialog that opened meanwhile would confirm its selected option (#1032), so each write asks first.
+   * is out). False means the text may still sit in the prompt box, null that nothing was typed.
+   * A dialog can open during the pause, so each write checks again (#1032).
    */
   async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen } = {}) {
     const render = async () => (await renderScreen(scrollback(), screenSize, Terminal())).join('\n');
     if (interrupt) {
       for (const key of interruptKeys) {
+        if (!await guard('')) return null;
         term.write(key);
         await wait(INTERRUPT_PAUSE_MS);
       }

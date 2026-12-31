@@ -9,6 +9,8 @@ const later = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('a dialog of the CLI is told from a list the person wrote', () => {
   assert.ok(openDialog(APPROVAL));
+  assert.ok(openDialog(['Choose a theme', '❯ Dark', '  Light', 'Enter to select · Esc to cancel']));
+  assert.equal(openDialog(['Esc to cancel', '❯ ']), null);
   assert.ok(openDialog(['Trust this folder?', '› 1. Yes', '  2. No']));
   // Not even by quoting its options.
   assert.ok(openDialog(APPROVAL, '1. Yes 2. Yes, and always allow 3. No'));
@@ -68,10 +70,11 @@ test('a peer message is not typed into a dialog, whichever way it takes', async 
   for (const driver of [{}, { turnHooks: true }]) {
     let onPause = () => {};
     const { draw, h, writes } = await agent(driver, { setTimeout(callback, ms) { onPause(ms); setImmediate(callback); return 1; } });
-    const send = async id => JSON.parse((await requestHttp(h, 'POST', '/agenthub/messages', headers,
-      JSON.stringify({ id, from: null, body: 'later', priority: true }))).body);
+    const send = async (id, interrupt = false) => JSON.parse((await requestHttp(h, 'POST', '/agenthub/messages', headers,
+      JSON.stringify({ id, from: null, body: 'later', priority: true, interrupt }))).body);
     draw(APPROVAL);
     assert.deepEqual(await send('m-1'), { delivered: 'unavailable', reason: 'not_submitted' });
+    assert.deepEqual(await send('interrupt', true), { delivered: 'unavailable', reason: 'not_submitted' });
     assert.deepEqual(writes, []);
     draw(['❯ ']);
     onPause = ms => { if (ms === 300) draw(APPROVAL); };

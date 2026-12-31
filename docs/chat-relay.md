@@ -212,3 +212,26 @@ and the same conditional update as a web answer.
 The queue is in memory. A restart or a full queue can drop a copy. We chose
 this over replay across restarts because the bot may already have accepted a
 message when the hub stops. Replaying could send it twice.
+
+## Replies to a dialog
+
+A terminal reply has two possible destinations, the ordinary prompt and the current
+question. The hub reads activity on the same connection it uses to write. For one
+single-choice question in Codex or OpenCode, it maps a unique number or exact label
+to one digit. Those CLIs submit on the digit. A final Enter is unnecessary. For one
+single-choice Claude Code question the existing text path remains available.
+A dialog the chat cannot answer gets a link to the session when a public address is
+configured. Missing activity leaves the reply unsent. An unknown first turn counts as
+a prompt only when the runtime reports it ready.
+
+The runtime counts questions within a launch. A write specifies either the ordinary
+prompt or the observed question number. The runtime drains pending screen updates,
+checks the current dialog and writes in the same event-loop turn. It repeats this
+for each key, including delayed Enter and interrupt keys. A refused write is not
+retried automatically. An older image supplies only activity reports, so it cannot
+perform the final check. Update the session runtime for that check.
+
+We rejected a single check in the hub because another dialog can appear during
+delivery. Matching labels by substring or picking the first match also fails for
+overlapping or repeated labels. The raw terminal remains available to the person
+operating the session.

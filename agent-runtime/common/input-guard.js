@@ -16,7 +16,12 @@ const squeeze = text => text.replace(/\s+/g, ' ').trim();
  */
 function openDialog(rows, typed = '') {
   const menu = detectMenu(rows);
-  if (!menu || menu.kind !== 'choice') return menu;
+  // A picker can show its navigation help before its rows, or use no numbers at all.
+  if (!menu) {
+    const footer = rows.findLastIndex(row => FOOTER.test(row));
+    return footer >= 0 && !rows.slice(footer + 1).some(row => PROMPT.test(row)) ? { kind: 'unknown' } : null;
+  }
+  if (menu.kind !== 'choice') return menu;
   const last = rows.findLastIndex(row => OPTION.test(row));
   const below = rows.slice(last + 1);
   if (below.some(row => FOOTER.test(row))) return menu;

@@ -68,7 +68,7 @@ function bracketed(text) {
 
 // Whether the runtime of this connection answers a guarded input, and who waits for that answer. It can be
 // typing a message of its own for ten seconds first.
-let inputGuards = false, inputAnswer
+let inputGuards = false, inputAnswer, legacyDialog = false
 const GUARD_TIMEOUT_MS = 13_000
 
 // Writes the pastes one after another on this pane's connection, then Enter when `submit` is
@@ -144,6 +144,7 @@ function writePastes(pieces, submit, files = 0) {
       if (unavailable()) return cancelSubmission?.()
       try {
         // Read now: the menu the Workspace knows is up to 150 ms old, and Enter would choose in it.
+        if (!inputGuards && (legacyDialog || readMenu())) return index ? uncertainText() : dialogOpen()
         if (files && readMenu()) return index ? uncertain() : notSent(false)
         if (index === pieces.length) {
           if (verify && !filePrompt(term, props.session.agent)) return uncertain()
@@ -160,15 +161,16 @@ function writePastes(pieces, submit, files = 0) {
         if (checkFile && index === 0 && before !== '') return notSent(!!before)
         if (checkFile && before == null) return uncertain()
         // Two ordinary paths would otherwise run together. Keep each image in its own paste.
-        if (checkFile && before && !/\[Image#?\d+\]$/.test(before))
-          socket.send(JSON.stringify({ type: 'input', data: ' ' }))
-        write(bracketed(pieces[index]), index ? uncertainText : dialogOpen, () => {
+        const needsSpace = checkFile && before && !/\[Image#?\d+\]$/.test(before)
+        const paste = () => write(bracketed(pieces[index]), index ? uncertainText : dialogOpen, () => {
           if (checkFile) return waitFor(prompt => pastedFile(before, prompt, pieces[index]), () => step(index + 1))
           const last = index === pieces.length - 1
           if (last && !submit) return finish()
           const delay = index < files ? UNVERIFIED_FILE_GAP_MS : last ? SUBMIT_ENTER_DELAY_MS : PATH_PASTE_GAP_MS
           timer = setTimeout(() => step(index + 1), delay)
         })
+        if (needsSpace) write(' ', uncertainText, paste)
+        else paste()
       } catch (error) { finish(error) }
     }
     step(0)
@@ -388,6 +390,7 @@ async function connect() {
   const socket = new WebSocket(url)
   ws = socket
   inputGuards = false
+  legacyDialog = false
   limitHandshake(socket)
   if (term) term.options.convertEol = false
   socket.onopen = () => {
@@ -412,6 +415,7 @@ async function connect() {
     const activity = props.kind === 'agent' && parseActivityFrame(event.data)
     if (activity) {
       inputGuards = Number.isInteger(activity.guard)
+      legacyDialog = activity.state === 'waiting' || (activity.state === 'unknown' && !activity.ready)
       if (activity.state === 'working') reportSuggestion('')
       emit('activity', activity)
       return

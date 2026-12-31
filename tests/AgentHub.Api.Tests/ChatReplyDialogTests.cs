@@ -1,3 +1,7 @@
+using System.Reflection;
+using AgentHub.Api.Chat.Telegram;
+using AgentHub.Api.Persistence;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text;
@@ -30,11 +34,11 @@ public class ChatReplyDialogTests
     {
         // At the prompt, and while the agent works, everything goes in as before.
         { AgentKind.Claude, Idle, "later", "later|\r" }, { AgentKind.Codex, Working, "2", "2|\r" }, { AgentKind.Cursor, Idle, "go on", "go on|\r" },
-        { AgentKind.OpenClaw, """ "state":"unknown" """, "go on", "go on|\r" },
+        { AgentKind.OpenClaw, """ "state":"unknown","ready":true """, "go on", "go on|\r" },
         // Claude Code's question has a field for free text.
         { AgentKind.Claude, Colours, "Blue, please", "Blue, please|\r" }, { AgentKind.Claude, Colours, "2", "2|\r" },
-        // The others take the digit alone. An Enter would answer what comes next.
-        { AgentKind.Codex, Colours, " 2 ", "2" }, { AgentKind.Codex, Colours, "green", "2" }, { AgentKind.OpenCode, Colours, "Red", "1" },
+        // The others submit on the digit alone.
+        { AgentKind.Codex, Colours, " 2 ", "2" }, { AgentKind.Codex, Colours, "Green", "2" }, { AgentKind.OpenCode, Colours, "Red", "1" },
         { AgentKind.Codex, Swapped, "3", "3" },
     };
 
@@ -52,6 +56,9 @@ public class ChatReplyDialogTests
     public static TheoryData<AgentKind, string, string, Reply> Refused => new()
     {
         { AgentKind.Codex, Colours, "Blue", Reply.Number }, { AgentKind.OpenCode, Colours, "Blue", Reply.Number },
+        { AgentKind.Codex, Colours, "green", Reply.Number },
+        { AgentKind.Codex, """ "state":"unknown" """, "go on", Reply.None },
+        { AgentKind.OpenCode, """ "state":"unknown","ready":false """, "go on", Reply.None },
         { AgentKind.Codex, Colours, "3", Reply.Number }, { AgentKind.Codex, Colours, "0", Reply.Number }, { AgentKind.Codex, Colours, "2 please", Reply.Number },
         // "1" is the number of one option and the name of another.
         { AgentKind.Codex, Swapped, "1", Reply.Number },
@@ -84,7 +91,7 @@ public class ChatReplyDialogTests
     }
 
     [Theory, InlineData(true), InlineData(false)]
-    public async Task ADialogThatOpensBeforeTheEnter_IsNotConfirmed(bool guards)
+    public async Task ADialogThatOpensDuringDelivery_StopsTheWrite(bool guards)
     {
         await using var pod = await Pod.StartAsync(guards, Idle);
         pod.AfterText = Approval;
@@ -121,13 +128,57 @@ public class ChatReplyDialogTests
     public void TheChatSaysWhatIsPossible()
     {
         Assert.EndsWith("open the session: https://hub.example.com/s/s1", ChatFormatting.DialogAnswer(Reply.Number, "https://hub.example.com/s/s1"));
-        Assert.All(Enum.GetValues<Reply>(), takes => Assert.StartsWith("Your reply was not sent. ", ChatFormatting.DialogAnswer(takes, null)));
+        Assert.All(Enum.GetValues<Reply>(), takes => Assert.StartsWith("Your reply was not sent", ChatFormatting.DialogAnswer(takes, null)));
         Assert.EndsWith("in the session.", ChatFormatting.DialogAnswer(Reply.None, null));
+    }
+
+    [PostgreSqlFact]
+    public async Task TelegramLinksToADialogTheChatCannotAnswer()
+    {
+        await using var pod = await Pod.StartAsync(true, Idle);
+        pod.Accepts = false;
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("owner", "s1");
+        await db.AddUserAsync("owner");
+        var cfg = db.Configuration;
+        cfg["AgentHub:AgentPort"] = pod.Port.ToString();
+        cfg["FrontendOrigin"] = "https://hub.example.com";
+        var users = new UserDirectory(cfg);
+        await users.SetTelegramLinkAsync("owner", "10", false);
+        var bindings = new ChatBindingStore(cfg);
+        await bindings.InitializeAsync();
+        await bindings.UpsertAsync(new("telegram", "s1", "owner", "10", null, null, false));
+        await bindings.FollowAsync("telegram", "10", "s1", "owner", default);
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var options = new TelegramOptions { Enabled = true, BotToken = "stand-in" };
+        var client = new TelegramClient(new Factory(bot), options, NullLogger<TelegramClient>.Instance);
+        var sessions = RuntimeProofProxy.Make<ISessionService>((method, _) => method.Name switch
+        {
+            nameof(ISessionService.GetSessionAsync) => Task.FromResult(new SessionInfo { Id = "s1", Owner = "owner",
+                Title = "Session", Mode = SessionMode.Interactive, Agent = AgentKind.Claude, Phase = "Running", PodIp = "127.0.0.1" }),
+            _ => throw new NotSupportedException(method.Name)
+        });
+        var service = new TelegramUpdateService(options, client, bindings, null!, users, null!, sessions,
+            null!, null!, null!, TestPods.Live(new HttpClient()), cfg, NullLogger<TelegramUpdateService>.Instance);
+        var update = TelegramUpdate.Parse("""{"message":{"message_id":50,"from":{"id":10},"chat":{"id":10,"type":"private"},"text":"later"}}""")!;
+        await (Task)typeof(TelegramUpdateService).GetMethod("DispatchAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(service, [update, CancellationToken.None])!;
+        var notice = Assert.Single(bot.Calls).Text;
+        Assert.Contains("Your reply was not sent", notice);
+        Assert.Contains("https://hub.example.com/s/s1", notice);
+        Assert.Empty(pod.Written);
+        Assert.Equal(["true"], pod.Guards);
+    }
+
+    private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 
     /// <summary>The session agent's side of the connection, with the guard or as before it had one.</summary>
     private sealed class Pod(WebApplication app, bool guards, string? state) : IAsyncDisposable
     {
+        public int Port => new Uri(app.Urls.Single()).Port;
         public ConcurrentQueue<string> Written { get; } = new();
         public ConcurrentQueue<string> Guards { get; } = new();
         public string? AfterText { get; set; }

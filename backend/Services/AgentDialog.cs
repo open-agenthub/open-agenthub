@@ -25,8 +25,7 @@ public sealed record AgentDialog(string Reason, IReadOnlyList<AgentDialog.Questi
 
     /// <summary>
     /// The keys that enter <paramref name="reply"/>, or null when it cannot be entered safely. Only what was seen to
-    /// work with the real CLI is let through: elsewhere the letters are ignored and Enter confirms the option that
-    /// happens to be selected.
+    /// work with the real CLI is let through: other dialogs must be answered in the session.
     /// </summary>
     public static Keys? KeysFor(AgentKind? agent, AgentDialog? open, string reply)
     {
@@ -38,7 +37,7 @@ public sealed record AgentDialog(string Reason, IReadOnlyList<AgentDialog.Questi
         var text = reply.Trim();
         // An option can be called "2" and stand first. Then the reply names two of them.
         var named = Enumerable.Range(1, options.Count)
-            .Where(number => text == number.ToString() || string.Equals(options[number - 1].Trim(), text, StringComparison.OrdinalIgnoreCase)).ToList();
+            .Where(number => text == number.ToString() || string.Equals(options[number - 1].Trim(), text, StringComparison.Ordinal)).ToList();
         return named is [<= 9 and var only] ? new(only.ToString(), false) : null;
     }
 
@@ -56,6 +55,13 @@ public sealed record AgentDialog(string Reason, IReadOnlyList<AgentDialog.Questi
             if (Is(root, "subtype", "input")) accepted = root.GetProperty("accepted").GetBoolean();
             if (!Is(root, "subtype", "activity")) return accepted is not null;
             int? guard = root.TryGetProperty("guard", out var number) ? number.GetInt32() : null;
+            // An idle CLI can report unknown until its first turn. Only a ready prompt identifies that case.
+            if (!Is(root, "state", "idle") && !Is(root, "state", "working") && !Is(root, "state", "waiting")
+                && !(Is(root, "state", "unknown") && root.TryGetProperty("ready", out var ready) && ready.ValueKind == JsonValueKind.True))
+            {
+                report = new(new("unknown", []), guard);
+                return true;
+            }
             report = new(!Is(root, "state", "waiting") ? null : new(root.TryGetProperty("reason", out var reason) ? reason.GetString() ?? "" : "",
                 root.TryGetProperty("questions", out var questions) && questions.ValueKind == JsonValueKind.Array
                     ? [.. questions.EnumerateArray().Select(Read)] : []), guard);

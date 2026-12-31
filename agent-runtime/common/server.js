@@ -745,7 +745,7 @@ function createCommonServer(options = {}) {
     // Everything the CLI has drawn so far.
     if (terminalScreen) await new Promise(resolve => terminalScreen.write('', resolve));
     const asking = activityWaitingFor === 'answer';
-    if (question === null) return !asking && !(terminalScreen && openDialog(terminalRows(), typed));
+    if (question === null) return !activityWaitingFor && !(terminalScreen && openDialog(terminalRows(), typed));
     return asking && question === questionNumber
       && !(terminalScreen && driver.terminalApprovals?.(detectMenu(terminalRows())));
   }

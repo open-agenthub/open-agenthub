@@ -250,11 +250,11 @@ public static class ChatFormatting
     }
 
     /// <summary>Answers a reply that was not typed because of a dialog (docs/chat-relay.md).</summary>
-    public static string DialogAnswer(AgentDialogOpenException.Reply takes, string? link) => "Your reply was not sent. " + takes switch
+    public static string DialogAnswer(AgentDialogOpenException.Reply takes, string? link) => "Your reply was not sent — " + takes switch
     {
-        AgentDialogOpenException.Reply.Number => "The agent asks you to choose, and from this chat it takes only the number or the exact text of an option. For another answer, open the session",
-        AgentDialogOpenException.Reply.Unknown => "It is not clear whether the agent is waiting for a choice. Open the session to answer",
-        _ => "The agent is waiting for a choice that can only be made in the session"
+        AgentDialogOpenException.Reply.Number => "reply with the number or exact text of one option, or open the session",
+        AgentDialogOpenException.Reply.Unknown => "open the session to check what the agent is waiting for",
+        _ => "answer this dialog in the session"
     } + (link is null ? "." : $": {link}");
 
     /// <summary>

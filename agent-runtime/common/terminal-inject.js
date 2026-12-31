@@ -12,8 +12,8 @@ const ESCAPE = String.fromCharCode(27);
 
 /**
  * Types `text` into a PTY the way a person would, optionally pressing Escape first to stop the
- * agent's current turn. `guard` is asked right before the text and right before Enter: where a dialog
- * has opened, the Enter would confirm its selected option (#1032). Resolves true once Enter has been
+ * agent's current turn. Each write checks the dialog again because the screen can change
+ * during a pause (#1032). Resolves true once Enter has been
  * written, false when the guard refused. `wait` is injectable so tests run without real pauses.
  */
 async function injectTerminalInput(term, text, options = {}) {
@@ -21,6 +21,7 @@ async function injectTerminalInput(term, text, options = {}) {
   const guard = options.guard || (() => true);
   if (options.interrupt) {
     for (const key of options.interruptKeys || [ESCAPE]) {
+      if (!await guard('')) return false;
       term.write(key);
       await wait(INTERRUPT_PAUSE_MS);
     }

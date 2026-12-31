@@ -59,6 +59,7 @@ public sealed class NetworkPortService : INetworkSessionCleanup
 
     public bool Enabled => _options.Enabled;
 
+    /// <summary>Applies the session network policy and requests a decision when the port needs one.</summary>
     public async Task<PortRequestOutcome> RequestAsync(SessionRecord session, PortRequestInput input, CancellationToken ct = default)
     {
         if (!_options.Enabled)
