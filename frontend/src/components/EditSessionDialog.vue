@@ -321,7 +321,8 @@ async function save() {
 
       <div v-if="scheduled" class="card sect">
         <RoutineFields v-model:schedule="f.schedule" v-model:time-zone="f.timeZone" :saved="session" />
-        <RoutineBrowserField v-model="f.scheduledBrowser" :auto-approve="f.autoApprove" />
+        <RoutineBrowserField v-model="f.scheduledBrowser" :auto-approve="f.autoApprove"
+          :updates-runtime="!!session.outdatedImage && !session.scheduledBrowser" :own-image="!!session.image" />
         <p class="note">A previous job may delay the run.</p>
       </div>
       <div class="card sect">

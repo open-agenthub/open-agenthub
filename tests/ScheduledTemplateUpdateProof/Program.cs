@@ -79,6 +79,12 @@ try
     Check("until its owner switches the browser on, which adds them and keeps the image", allowed.Image == "example.com/own:1"
         && allowed.Env.Single(e => e.Name == "AGENTHUB_BROWSER_ENABLED").Value == "1" && allowed.Env.Count(e => e.Name is Run or Pod) == 2);
 
+    // One step for the owner of an old routine: the switch brings the runtime that knows about it.
+    var newer = Service(stored, "example.com/claude:1.41.0");
+    await newer.UpdateSessionAsync("owner", ours, JsonSerializer.Deserialize<UpdateSessionRequest>("""{"ScheduledBrowser":true}""")!);
+    Check("switching the browser on also sets the new image, and the run in progress goes on", Agent(await Cron(ours)).Image == "example.com/claude:1.41.0"
+        && (await Pods(ours)).Single().Metadata.Uid == before.Metadata.Uid);
+
     await End(before);
     var next = await StartRun(ours);
     var field = next.Spec.Containers.Single(c => c.Name == "agent").Env.Single(e => e.Name == Run).ValueFrom.FieldRef.FieldPath;

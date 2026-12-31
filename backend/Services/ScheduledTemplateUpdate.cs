@@ -28,6 +28,18 @@ public static class ScheduledTemplateUpdate
             .Select(missing => new { op = "add", path = $"/spec/jobTemplate/spec/template/spec/containers/{container}/env/-", value = missing })];
     }
 
+    /// <summary>JSON Patch operations that set the runtime image, also of the init containers that use the same one.</summary>
+    public static IEnumerable<object> ImageOperations(V1PodSpec spec, string desired)
+    {
+        var old = spec.Containers.FirstOrDefault(c => c.Name == "agent")?.Image;
+        if (old is null || old == desired) return [];
+        return Of("containers", spec.Containers.Select(c => c.Name == "agent"))
+            .Concat(Of("initContainers", (spec.InitContainers ?? []).Select(c => c.Image == old)));
+
+        IEnumerable<object> Of(string list, IEnumerable<bool> chosen) => chosen.Select((yes, index) => (yes, index)).Where(c => c.yes)
+            .Select(c => new { op = "replace", path = $"/spec/jobTemplate/spec/template/spec/{list}/{c.index}/image", value = desired });
+    }
+
     private static V1EnvVar Field(string name, string path) =>
         new() { Name = name, ValueFrom = new V1EnvVarSource { FieldRef = new V1ObjectFieldSelector { FieldPath = path } } };
 }

@@ -166,8 +166,9 @@ not say that a person watches. They say: nobody can help; do not solve a captcha
 repeat a refused password; stop the browser when done. If a sign-in, a code or a captcha stops the
 work, begin the last message with "Stopped at a sign-in:", the site and what it asked for.
 
-The texts come with the runtime image. A routine that stays on an older image gets the browser, but the
-texts for a watched session, until its image is updated.
+The texts come with the runtime image, so switching the browser on also updates the runtime of a routine that has an
+older one, in the same patch and from its next run. A hint to press *Update now* first would be missed, and the agent
+would wait for help that does not come. An image of the owner's own is left alone, and the dialog says what that means.
 
 Rejected: a flag of its own in the template. Every template already says the mode, so a second value
 could only be missing from an old one or contradict it.

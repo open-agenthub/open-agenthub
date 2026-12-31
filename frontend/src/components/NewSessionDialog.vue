@@ -474,7 +474,7 @@ async function submit() {
             <RoutineFields v-if="needsSchedule" v-model:schedule="form.schedule" v-model:time-zone="form.timeZone" class="routine-fields">
               <small v-if="initialScheduleHint && form.schedule === initialSchedule && form.timeZone === browserZone()" class="hint" data-new-schedule-local>{{ initialScheduleHint }}</small>
             </RoutineFields>
-            <RoutineBrowserField v-if="needsSchedule" v-model="form.scheduledBrowser" :auto-approve="form.autoApprove" />
+            <RoutineBrowserField v-if="needsSchedule" v-model="form.scheduledBrowser" :auto-approve="form.autoApprove" :own-image="!!form.image.trim()" />
           </fieldset>
         <p v-if="unattendedBlocked" class="warn unattended" data-new-unattended-login>{{ needsSchedule ? 'This routine' : 'A task on its own' }} cannot start with the billing chosen here.<template v-if="readyAlternative"> Your saved {{ sourceName(readyAlternative) }} would work: choose it under the agent’s billing.</template>
           <button type="button" class="to-billing" data-open-billing @click="toBilling">Choose agent and billing</button></p>

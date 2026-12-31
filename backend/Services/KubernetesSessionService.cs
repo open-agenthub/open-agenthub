@@ -1857,18 +1857,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (record.Mode == SessionMode.Scheduled)
         {
             var cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{id}", _opts.Namespace, cancellationToken: ct);
-            var containers = cron.Spec.JobTemplate.Spec.Template.Spec.Containers;
-            var index = containers.ToList().FindIndex(c => c.Name == "agent");
-            if (index < 0) throw new InvalidOperationException("Agent container is missing.");
-            var operations = ScheduledTemplateUpdate.Operations(cron.Spec.JobTemplate.Spec.Template.Spec).ToList();
-            if (containers[index].Image != desired)
-            {
-                operations.Add(new { op = "replace", path = $"/spec/jobTemplate/spec/template/spec/containers/{index}/image", value = desired });
-                var init = cron.Spec.JobTemplate.Spec.Template.Spec.InitContainers;
-                for (var i = 0; i < (init?.Count ?? 0); i++)
-                    if (init![i].Image == containers[index].Image)
-                        operations.Add(new { op = "replace", path = $"/spec/jobTemplate/spec/template/spec/initContainers/{i}/image", value = desired });
-            }
+            var spec = cron.Spec.JobTemplate.Spec.Template.Spec;
+            if (spec.Containers.All(c => c.Name != "agent")) throw new InvalidOperationException("Agent container is missing.");
+            List<object> operations = [.. ScheduledTemplateUpdate.Operations(spec), .. ScheduledTemplateUpdate.ImageOperations(spec, desired)];
             if (operations.Count > 0)
             {
                 // An optimistic patch changes future jobs without replacing active jobs or losing history.
@@ -2711,12 +2702,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// rewrote the variable block in between cannot make this replace another variable; the patch
     /// is then read and tried again, like <see cref="RefreshScheduledSecretEnvAsync"/>.
     /// </summary>
-    private async Task PatchScheduledTemplateAsync(string id, string? prompt, bool? browser, CancellationToken ct)
+    private async Task PatchScheduledTemplateAsync(SessionRecord record, string? prompt, bool? browser, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
             V1CronJob cron;
-            try { cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{id}", _opts.Namespace, cancellationToken: ct); }
+            try { cron = await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{record.Id}", _opts.Namespace, cancellationToken: ct); }
             catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound)
             { throw new InvalidOperationException("The schedule of this session is missing. Recreate the session to change it."); }
             var operations = new List<object> {
@@ -2727,6 +2718,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             // and "replace" fails on a member that is not there.
             if (prompt is not null) operations.Add(new { op = "add", path = ScheduledTemplatePrompt.ValuePath(spec), value = prompt });
             if (browser is { } on) operations.AddRange(ScheduledTemplateBrowser.Operations(spec, on));
+            // An older runtime would tell the agent that somebody watches the browser, and it would wait for help at a sign-in.
+            if (browser == true && string.IsNullOrWhiteSpace(record.Image))
+                operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages)));
             try
             {
                 await _k8s.BatchV1.PatchNamespacedCronJobAsync(new V1Patch(KubernetesJson.Serialize(operations), V1Patch.PatchType.JsonPatch),
@@ -2954,7 +2948,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var newBrowser = req.ScheduledBrowser is { } wanted && wanted != rec.ScheduledBrowser ? req.ScheduledBrowser : null;
         if (newTask is not null || newBrowser is not null)
         {
-            await PatchScheduledTemplateAsync(id, newTask, newBrowser, ct);
+            await PatchScheduledTemplateAsync(rec, newTask, newBrowser, ct);
             rec.Prompt = newTask ?? rec.Prompt;
             rec.ScheduledBrowser = newBrowser ?? rec.ScheduledBrowser;
         }

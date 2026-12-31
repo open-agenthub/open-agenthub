@@ -60,6 +60,11 @@ $custom = Render @(
 )
 Assert-Contains $custom 'Browser__Scheduled__Enabled: "false"'
 Assert-Contains $custom 'Browser__Scheduled__MaxRunning: "2"'
+
+# As after an upgrade with --reuse-values from a chart that did not have the key.
+$reused = Render @('--set', 'browser.scheduled=null')
+Assert-Contains $reused 'Browser__Scheduled__Enabled: "true"'
+Assert-Contains $reused 'Browser__Scheduled__MaxRunning: "5"'
 Assert-Contains $custom 'Browser__Image: "registry.example.com/browser:pinned"'
 
 # The browser follows the shared image.tag like every other component, and the shared tag

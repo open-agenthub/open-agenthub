@@ -4,7 +4,8 @@
 import { computed, useId } from 'vue'
 import { config } from '../auth.js'
 const on = defineModel({ type: Boolean, required: true })
-const props = defineProps({ autoApprove: Boolean })
+// updatesRuntime: saving this switch brings an outdated runtime up to date. ownImage: the hub does not do that.
+const props = defineProps({ autoApprove: Boolean, updatesRuntime: Boolean, ownImage: Boolean })
 const allowed = computed(() => !!config.scheduledBrowserEnabled)
 const hint = useId()
 const text = computed(() => !allowed.value
@@ -16,6 +17,8 @@ const text = computed(() => !allowed.value
     <label><input v-model="on" type="checkbox" :disabled="!allowed && !on" :aria-describedby="hint" data-routine-browser-switch />
       <span>Let this routine use the browser</span></label>
     <small :id="hint" class="hint" data-routine-browser>{{ text }}</small>
+    <small v-if="allowed && on && props.updatesRuntime" class="hint" role="status" data-routine-browser-update>Saving also updates this routine's runtime, from the next run on. The older one does not tell the agent that nobody is watching.</small>
+    <small v-if="allowed && on && props.ownImage" class="hint" role="status" data-routine-browser-image>This routine has a container image of its own, which is not updated for you. If it is built on an older runtime, the agent does not know that nobody is watching.</small>
     <small v-if="allowed && on && !props.autoApprove" class="hint" role="status" data-routine-browser-approve>Auto approve is off, so the browser tools must be on the list of allowed tools. Otherwise they are denied.</small>
   </div>
 </template>

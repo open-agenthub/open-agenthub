@@ -528,6 +528,19 @@ describe('agent-aware session dialogs', () => {
     expect(interactive.find('[data-routine-browser-switch]').exists()).toBe(false)
   })
 
+  it.each([
+    [{ outdatedImage: true }, true, false],
+    [{ outdatedImage: true, scheduledBrowser: true }, false, false],
+    [{ image: 'example.com/own:1' }, false, true],
+    [{}, false, false]
+  ])('says at the switch what happens to the runtime of %o', async (session, updates, own) => {
+    const wrapper = mount(EditSessionDialog, { props: { session: { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', ...session }, projects: [] }, ...mountOptions })
+    if (!session.scheduledBrowser) expect(wrapper.text()).not.toContain('nobody is watching')
+    await wrapper.get('[data-routine-browser-switch]').setValue(true)
+    expect(wrapper.find('[data-routine-browser-update]').exists()).toBe(updates)
+    expect(wrapper.find('[data-routine-browser-image]').exists()).toBe(own)
+  })
+
   it('shows a scheduled session’s task editable and sends it only when changed (#724)', async () => {
     const wrapper = mount(EditSessionDialog, {
       props: { session: { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', prompt: 'Summarise the night' }, projects: [] },

@@ -37,6 +37,28 @@ public class ScheduledTemplateUpdateTests
         Assert.Equal(image, (await AgentAsync(rig)).Image);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("example.com/own:1")]
+    public async Task SwitchingTheBrowserOn_UpdatesTheRuntimeToo_ButNotAnImageOfItsOwn(string? own)
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        await rig.Service.UpdateRuntimeImageAsync("owner", "sid");
+        var current = (await AgentAsync(rig)).Image;
+        rig.Record.Image = own;
+        var old = own ?? "example.com/claude:old";
+        await PatchAsync(rig, new { op = "replace", path = "/spec/jobTemplate/spec/template/spec/containers/0/image", value = old });
+
+        // Switching it off is no reason to change the runtime.
+        rig.Record.ScheduledBrowser = true;
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { ScheduledBrowser = false });
+        Assert.Equal(old, (await AgentAsync(rig)).Image);
+
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { ScheduledBrowser = true });
+        Assert.Equal(own ?? current, (await AgentAsync(rig)).Image);
+        Assert.Equal("1", rig.TemplateEnvValue("AGENTHUB_BROWSER_ENABLED"));
+    }
+
     [Fact]
     public async Task ACustomImage_KeepsItsTemplate()
     {
