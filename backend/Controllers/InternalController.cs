@@ -902,10 +902,13 @@ public sealed class InternalController : ControllerBase
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
         var ids = await _svc.SessionSecretIdsAsync(rec.Owner, rec, ct);
-        var secrets = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).Where(s => ids.Contains(s.Id));
+        var secrets = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).Where(s => ids.Contains(s.Id)).ToList();
+        var changed = secrets.Any(s => s.Delivery == SessionSecretDelivery.Env)
+            && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct);
         var selected = await _svc.ResolveSessionSecretIdsAsync(rec.Owner, rec.ProjectId,
             SessionSecretSelection.Parse(rec.SecretIdsJson), ct);
         return Ok(new { secrets = secrets.Select(s => new { id = s.Id, name = s.Name, delivery = s.Delivery, description = s.Description,
+            restartRequired = changed && s.Delivery == SessionSecretDelivery.Env,
             provenance = SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.Source ?? "project",
             inheritToChildren = selected.Contains(s.Id) || SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.InheritToChildren == true }) });
     }
@@ -940,7 +943,8 @@ public sealed class InternalController : ControllerBase
         var existing = (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
             .FirstOrDefault(s => held.Contains(s.Id) && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
         if (existing is not null)
-            return Ok(new { status = SecretRequest.Provided, name = existing.Name, delivery = existing.Delivery });
+            return Ok(new { status = SecretRequest.Provided, name = existing.Name, delivery = existing.Delivery,
+                restartRequired = existing.Delivery == SessionSecretDelivery.Env && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct) });
 
         // Asking again for the same name waits on the request already open instead of posting a
         // second question for it.
@@ -1000,7 +1004,8 @@ public sealed class InternalController : ControllerBase
         var secret = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).FirstOrDefault(s => s.Id == request.SecretId);
         return secret is null
             ? Ok(new { id = request.Id, status = SecretRequest.Refused })
-            : Ok(new { id = request.Id, status = request.Status, name = secret.Name, delivery = secret.Delivery });
+            : Ok(new { id = request.Id, status = request.Status, name = secret.Name, delivery = secret.Delivery,
+                restartRequired = secret.Delivery == SessionSecretDelivery.Env && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct) });
     }
 
     // The purpose is the agent's text and goes into every chat relay; one line, bounded, so it
