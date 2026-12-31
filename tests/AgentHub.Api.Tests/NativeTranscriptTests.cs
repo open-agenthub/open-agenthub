@@ -98,6 +98,30 @@ public class NativeTranscriptTests
         Assert.Equal(new DateTime(2026, 10, 10, 7, 30, 8, 959, DateTimeKind.Utc), entries[0].At);
     }
 
+    // Codex 0.180.0 rollout with both global and project instructions. Keep the two content
+    // parts and their native kinds. Paths, timestamps and unrelated metadata are omitted.
+    [Fact]
+    public void Codex_StartupContextCannotDisplaceTheReviewedFirstTurn()
+    {
+        const string rollout = """
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /workspace\n\n<INSTRUCTIONS>\nUse session rules.\n\n--- project-doc ---\n\nUse project conventions.\n</INSTRUCTIONS>"},{"type":"input_text","text":"<environment_context>\n  <cwd>/workspace</cwd>\n</environment_context>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["agents_md.instructions","environments.environment_context"]}}}
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n<environment_context>reviewed</environment_context>  "}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+            """;
+        var first = Assert.Single(NativeTranscript.Parse(rollout));
+        Assert.Equal("user", first.Role);
+        Assert.Equal("# AGENTS.md instructions\n<environment_context>reviewed</environment_context>  ", first.Text);
+    }
+
+    [Fact]
+    public void Codex_AnEarlierTaggedUserTurnStillBlocksAHandover()
+    {
+        var entries = NativeTranscript.Parse("""
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>typed</environment_context>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"reviewed handover"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+            """);
+        Assert.Equal("<environment_context>typed</environment_context>", entries.First(e => e.Role == "user").Text);
+    }
+
     [Fact]
     public void Codex_ReadsResponseItemsOnceAndDropsInjectedInstructions()
     {

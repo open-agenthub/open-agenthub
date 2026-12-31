@@ -41,10 +41,8 @@ public static partial class NativeTranscript
 {
     public const int MaxToolChars = 2_000;
 
-    // Codex wraps the instructions and environment it injects as user messages in a single XML
-    // element; a person never typed those, and rendering them as "User" would make every
-    // transcript open with the contents of AGENTS.md.
-    [GeneratedRegex(@"^<([a-z_]+)>[\s\S]*</\1>\s*$")]
+    // Older rollouts predate content kinds. Limit the fallback to their known context wrappers.
+    [GeneratedRegex(@"^<(user_instructions|environment_context)>[\s\S]*</\1>\s*$")]
     private static partial Regex WrappedInjection();
 
     // Claude Code records a collapsed paste in the prompt as <pasted_content id="1a2b">, newline,
@@ -321,6 +319,27 @@ public static partial class NativeTranscript
 
     // ------------------------------------------------------------------ Codex
 
+    private static bool CodexContext(JsonElement payload, string text)
+    {
+        // The CLI labels startup instructions and environment as a user message. A real user
+        // can paste exactly the same text, so trust the ordered native kinds over the spelling.
+        if (!payload.TryGetProperty("internal_chat_message_metadata_passthrough", out var metadata) ||
+            metadata.ValueKind != JsonValueKind.Object || !metadata.TryGetProperty("content_item_kinds", out var kinds))
+            return WrappedInjection().IsMatch(text.Trim());
+
+        if (kinds.ValueKind != JsonValueKind.Array || kinds.GetArrayLength() is not (1 or 2) ||
+            !payload.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array ||
+            content.GetArrayLength() != kinds.GetArrayLength()) return false;
+        for (var i = 0; i < kinds.GetArrayLength(); i++)
+        {
+            var expected = i == kinds.GetArrayLength() - 1 ? "environments.environment_context" : "agents_md.instructions";
+            if (kinds[i].ValueKind != JsonValueKind.String || !kinds[i].ValueEquals(expected) ||
+                content[i].ValueKind != JsonValueKind.Object || !content[i].TryGetProperty("type", out var type) ||
+                type.ValueKind != JsonValueKind.String || !type.ValueEquals("input_text")) return false;
+        }
+        return true;
+    }
+
     private static void ParseCodexLine(JsonElement root, JsonElement payload, List<TranscriptEntry> entries)
     {
         var lineType = root.TryGetProperty("type", out var lt) ? lt.GetString() : null;
@@ -336,7 +355,7 @@ public static partial class NativeTranscript
                 var role = payload.TryGetProperty("role", out var r) ? r.GetString() : null;
                 if (role is not ("user" or "assistant")) return;
                 var text = ContentText(payload, "content");
-                if (role == "user" && WrappedInjection().IsMatch(text.Trim())) return;
+                if (role == "user" && CodexContext(payload, text)) return;
                 AddText(entries, role, text, at);
                 return;
             }
