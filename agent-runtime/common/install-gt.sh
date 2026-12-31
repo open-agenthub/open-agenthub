@@ -8,7 +8,7 @@ esac
 version=2.3.0
 file=$(mktemp)
 trap 'rm -f "$file"' EXIT
-curl -fsSL "https://gitea.com/gitea/cli/releases/download/v${version}/gitea-cli-${version}-linux-${1}.xz" -o "$file"
+curl -fsSL --retry 5 "https://gitea.com/gitea/cli/releases/download/v${version}/gitea-cli-${version}-linux-${1}.xz" -o "$file"
 echo "$sha  $file" | sha256sum -c -
 xz -dc "$file" > /usr/local/bin/gt
 chmod 755 /usr/local/bin/gt

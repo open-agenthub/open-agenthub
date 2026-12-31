@@ -35,9 +35,9 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
  && echo "$AGENT_VER" > /usr/local/share/cursor-agent/INSTALLED_VERSION \
  && agent --version 2>&1 | grep -Fq "$AGENT_VER" \
  && mkdir -p /tmp/gh /tmp/glab \
- && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" | tar xz -C /tmp/gh \
+ && curl -fsSL --retry 5 "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" | tar xz -C /tmp/gh \
  && install -m0755 "$(find /tmp/gh -type f -name gh | head -1)" /usr/local/bin/gh \
- && curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${TARGETARCH}.tar.gz" | tar xz -C /tmp/glab \
+ && curl -fsSL --retry 5 "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${TARGETARCH}.tar.gz" | tar xz -C /tmp/glab \
  && install -m0755 "$(find /tmp/glab -type f -name glab | head -1)" /usr/local/bin/glab \
  && rm -rf /tmp/gh /tmp/glab /root/.local /var/lib/apt/lists/* \
  && python3 --version \
