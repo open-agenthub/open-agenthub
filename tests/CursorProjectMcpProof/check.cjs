@@ -51,6 +51,7 @@ async function layouts() {
       fs.mkdirSync(path.join(dir, 'a/.git'), { recursive: true }); write(path.join(dir, 'a/.cursor/mcp.json'), all); return '';
     },
     'comments and trailing commas': dir => { write(path.join(dir, '.cursor/mcp.json'), '// c\n' + all.replace(/}}$/, '},}')); return ''; },
+    'comment that ends at a carriage return': dir => { write(path.join(dir, '.cursor/mcp.json'), '// config\r' + all); return ''; },
     'linked file': dir => {
       write(path.join(dir, 'x.json'), all); fs.mkdirSync(path.join(dir, '.cursor'));
       fs.symlinkSync('../x.json', path.join(dir, '.cursor/mcp.json')); return '';
