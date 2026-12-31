@@ -779,7 +779,8 @@ function createCommonServer(options = {}) {
   let turnEvents = 0;
   let stallProgress = '';
   const workReport = callback && token ? createWorkReport({ now, sample: workSample, send: state =>
-    fetchImpl(callback + '/agent-state', { method: 'POST', headers: { 'X-Agent-Token': token, 'Content-Type': 'application/json' },
+    fetchImpl(callback + '/agent-state', { method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json',
+        ...(env.AGENTHUB_MODEL_LAUNCH ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
       body: JSON.stringify({ state, memory: require('./memory').memorySample() }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
       .then(response => response.ok ? 'taken' : [401, 404].includes(response.status) ? 'refused' : 'lost') }) : null;
   function activityFrame(details = false) {

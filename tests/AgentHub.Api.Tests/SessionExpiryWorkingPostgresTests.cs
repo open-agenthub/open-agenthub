@@ -22,13 +22,30 @@ public sealed class SessionExpiryWorkingPostgresTests
         await scene.AddAsync("s", TimeSpan.FromHours(5));
         var memory = new AgentMemory(42, 55, 30, 10, 0, 0);
         var controller = scene.Controller("token-s");
-        await controller.AgentState("s", new("working", memory), default);
+        var launch = Guid.NewGuid().ToString("N");
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", launch);
+        controller.Request.Headers["X-Agent-Launch"] = launch;
+        var body = new InternalController.AgentStateBody("working", System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            current = 42, peak = 55, anon = 30, file = 10, max = 0, oom = 0
+        }));
+        await controller.AgentState("s", body, default);
         var first = (await scene.Db.Sessions.GetByIdAsync("s"))!;
         Assert.Equal(memory, first.MemorySample);
         Assert.NotNull(first.MemorySampleAt);
         await scene.ReportAsync("s");
         var last = (await scene.Db.Sessions.GetByIdAsync("s"))!;
         Assert.Equal(first.MemorySampleAt, last.MemorySampleAt);
+        var next = Guid.NewGuid().ToString("N");
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", next);
+        Assert.Null((await scene.Db.Sessions.GetByIdAsync("s"))!.MemorySample);
+        await controller.AgentState("s", body, default);
+        var late = (await scene.Db.Sessions.GetByIdAsync("s"))!;
+        Assert.Null(late.MemorySampleAt);
+        Assert.True(late.AgentWorkingAt > last.AgentWorkingAt);
+        controller.Request.Headers["X-Agent-Launch"] = next;
+        await controller.AgentState("s", body, default);
+        Assert.Equal(memory, (await scene.Db.Sessions.GetByIdAsync("s"))!.MemorySample);
     }
 
     private const int Hour = 3600;

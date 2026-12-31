@@ -10,8 +10,11 @@ limit and events with the sample for diagnosis.
 
 The authenticated work report carries the sample every 30 seconds during work
 and once when work ends. The same database update records hub receipt time.
-Only show a sample received within the terminated container's lifetime. This
-excludes previous runs. Transport delays and clock skew make the age approximate.
+A new launch clears the sample. The update checks the launch identifier
+atomically because a callback token can survive a resume. Missing, malformed
+or late readings leave activity reporting intact. Only show a sample received
+within the terminated container's lifetime. Recovery and session reads use
+the same policy so opening the list cannot erase the stored advice. Transport delays and clock skew make the age approximate.
 
 ## When to suggest a cause
 
@@ -19,7 +22,7 @@ excludes previous runs. Transport delays and clock skew make the age approximate
   slack. A missed interval or a long idle period leaves the cause open.
 - At 90% retained use there is little headroom even after discarding cache.
   Offer a higher limit only below the hub ceiling.
-- Suggest node pressure only if the total lifetime peak was at most half the
+- Mention both a spike and possible node pressure only if the total lifetime peak was at most half the
   limit and both max and OOM counters were zero. Even doubling observed use
   would fit. A sudden allocation after the report is still possible.
 - A private cgroup namespace can hide ancestors. Compare memory.max with the

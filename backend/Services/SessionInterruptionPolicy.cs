@@ -72,7 +72,7 @@ public static class SessionInterruptionPolicy
             return PodCondition.Lost;
         var agent = pod.Status?.ContainerStatuses?.FirstOrDefault(c => c.Name == "agent");
         // Avoid an automatic restart loop under either node or session memory pressure.
-        if (agent?.State?.Terminated?.Reason == "OOMKilled" || agent?.LastState?.Terminated?.Reason == "OOMKilled")
+        if (agent?.State?.Terminated?.Reason == "OOMKilled")
             return PodCondition.AgentFailure;
         if (pod.Metadata?.DeletionTimestamp is { } deleting)
             // A pod on a node that is gone stays in deletion until somebody force-deletes it.
@@ -89,10 +89,9 @@ public static class SessionInterruptionPolicy
         var limit = pod?.Spec?.Containers?.FirstOrDefault(c => c.Name == "agent")?.Resources?.Limits?
             .TryGetValue("memory", out var quantity) == true ? quantity.ToString() : null;
         const string prefix = "Ran out of memory";
-        const string unknown = ". It is not clear whether the session or its node ran short. Resume it. If it happens again, raise the memory limit or ask your administrator to check the node.";
+        const string unknown = ". It is not clear whether the session or its machine ran short. Resume it. If it happens again, ask your administrator to check the session limit and the machine running it.";
         var agent = pod?.Status?.ContainerStatuses?.FirstOrDefault(c => c.Name == "agent");
-        var end = agent?.State?.Terminated?.Reason == "OOMKilled"
-            ? agent.State.Terminated : agent?.LastState?.Terminated;
+        var end = agent?.State?.Terminated;
         // A resumed session keeps its row. Only the terminated container's lifetime identifies its samples.
         if (record?.MemorySampleAt is not { } at || record.MemorySample is not { Current: >= 0 } sample ||
             end?.StartedAt is not { } start || end.FinishedAt is not { } finish || at < start || at > finish)
@@ -109,7 +108,7 @@ public static class SessionInterruptionPolicy
         var configured = SessionResources.Parse(limit);
         var amount = configured is > 0 ? $"{GiB(retained)} of {GiB(configured.Value)}" : GiB(retained);
         var detail = $"{amount} GiB, {(long)age.TotalSeconds} s before it stopped";
-        var reading = $"{prefix}. It used {detail}";
+        var reading = $"{prefix}. The last estimate was {detail}";
         var podLimit = pod?.Spec?.Resources?.Limits?.TryGetValue("memory", out var shared) == true
             ? SessionResources.Parse(shared.ToString()) : null;
         // The kernel rounds down to a page. A genuinely different or shared cap makes attribution unsafe.
@@ -126,7 +125,7 @@ public static class SessionInterruptionPolicy
             return likely + ". Increase the session's memory limit, then resume it.";
         }
         if (sample.Peak >= sample.Current && sample.Peak <= cap / 2 && sample.Oom == 0 && sample.Max == 0)
-            return $"{prefix}, although it used only {detail}. The node was probably short of memory. Resume it. If it happens again, run fewer sessions at once, raise the session's memory request or add memory.";
+            return $"{prefix}, although the last estimate was only {detail}. Memory use may have risen quickly since then, or the machine ran short. Resume it. If it happens again, run fewer sessions at once, raise the session's memory request or add memory to the machine.";
         return reading + unknown;
     }
 

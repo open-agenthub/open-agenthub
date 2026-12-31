@@ -40,6 +40,11 @@ public class SessionInterruptionRecoveryTests
     {
         var pod = Pod("Failed", terminatedReason: "OOMKilled");
         Assert.Equal(PodCondition.AgentFailure, Classify(pod));
+        pod.Status.Phase = "Running";
+        var agent = pod.Status.ContainerStatuses.Single();
+        agent.LastState = agent.State;
+        agent.State = new() { Running = new() };
+        Assert.Equal(PodCondition.Healthy, Classify(pod));
     }
 
     [Theory]
@@ -54,7 +59,7 @@ public class SessionInterruptionRecoveryTests
     }
 
     [Theory]
-    [InlineData(3, 4, 40, "probably short")]
+    [InlineData(3, 4, 40, "machine ran short")]
     [InlineData(3, 4, 46, "not clear")]
     [InlineData(3, 19, 10, "not clear")]
     [InlineData(18, 19, 10, "probably reached")]
@@ -88,7 +93,7 @@ public class SessionInterruptionRecoveryTests
 
     [Fact]
     public void MissingSampleKeepsTheCauseOpen()
-        => AssertOutOfMemory("2Gi", "4Gi", "Ran out of memory. It is not clear whether the session or its node ran short. Resume it. If it happens again, raise the memory limit or ask your administrator to check the node.");
+        => AssertOutOfMemory("2Gi", "4Gi", "Ran out of memory. It is not clear whether the session or its machine ran short. Resume it. If it happens again, ask your administrator to check the session limit and the machine running it.");
 
     [Theory]
     [InlineData(null, null, "4Gi")]

@@ -352,7 +352,18 @@ public sealed class InternalController : ControllerBase
         return NoContent();
     }
 
-    public record AgentStateBody(string? State, AgentMemory? Memory = null);
+    public record AgentStateBody(string? State, JsonElement? Memory = null);
+
+    // Activity prevents deletion during a turn. An optional counter must never invalidate that signal.
+    private static AgentMemory? ReadMemory(JsonElement? element)
+    {
+        if (element is not { ValueKind: JsonValueKind.Object } data) return null;
+        foreach (var field in data.EnumerateObject())
+            if (field.Value.ValueKind != JsonValueKind.Number || !field.Value.TryGetInt64(out var value) || value < 0)
+                return null;
+        var sample = data.Deserialize<AgentMemory>(JsonSerializerOptions.Web);
+        return sample?.Current is null ? null : sample;
+    }
 
     /// <summary>
     /// What the agent is doing, as the Workspace shows it (docs/session-expiry.md). The pod sends <c>working</c>
@@ -366,7 +377,7 @@ public sealed class InternalController : ControllerBase
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
         if (body.State is not ("working" or "waiting" or "idle")) return BadRequest();
-        await _store.SetAgentWorkingAsync(id, rec.CallbackToken, ct, body.Memory);
+        await _store.SetAgentWorkingAsync(id, rec.CallbackToken, ct, ReadMemory(body.Memory), Request.Headers["X-Agent-Launch"].ToString());
         return NoContent();
     }
 

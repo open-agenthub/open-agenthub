@@ -240,7 +240,7 @@ public interface ISessionStore
     /// <paramref name="callbackToken"/>: a late report from before a handover says nothing about the session. Sets
     /// <c>agent_working_at</c> and the optional memory reading together.
     /// </summary>
-    Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null) => Task.CompletedTask;
+    Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null) => Task.CompletedTask;
     Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default) => Task.CompletedTask;
     Task SetReportedModelAsync(string id, string callbackToken, string? run, string? launch, string? model, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>
@@ -770,7 +770,7 @@ public sealed class PostgresSessionStore : ISessionStore
     {
         // The callback token survives an ordinary resume. Only the new pod may report its model.
         await using var cmd = _db.CreateCommand(
-            "UPDATE sessions SET model_launch = $1, reported_model = NULL WHERE id = $2 AND callback_token = $3");
+            "UPDATE sessions SET model_launch = $1, reported_model = NULL, memory_sample = NULL, memory_sample_at = NULL WHERE id = $2 AND callback_token = $3");
         cmd.Parameters.AddWithValue(launch);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(callbackToken);
@@ -792,15 +792,16 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null)
+    public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null)
     {
         // A report without counters must not make an older reading look fresh.
         await using var cmd = _db.CreateCommand("""
             UPDATE sessions SET agent_working_at=now(),
-                memory_sample=COALESCE(@sample, memory_sample),
-                memory_sample_at=CASE WHEN @sample IS NULL THEN memory_sample_at ELSE now() END
+                memory_sample=CASE WHEN model_launch=@launch THEN COALESCE(@sample, memory_sample) ELSE memory_sample END,
+                memory_sample_at=CASE WHEN @sample IS NOT NULL AND model_launch=@launch THEN now() ELSE memory_sample_at END
             WHERE id=@id AND callback_token=@token
             """);
+        cmd.Parameters.AddWithValue("launch", NpgsqlTypes.NpgsqlDbType.Text, (object?)launch ?? DBNull.Value);
         cmd.Parameters.AddWithValue("sample", NpgsqlTypes.NpgsqlDbType.Jsonb,
             memory is null ? DBNull.Value : JsonSerializer.Serialize(memory));
         cmd.Parameters.AddWithValue("id", id);
