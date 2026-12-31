@@ -43,6 +43,11 @@ public sealed class SharingController(ISessionSharingService sharing) : Controll
         }
     }
 
+    [HttpPut("messages")]
+    public async Task<IActionResult> SetMessages(string sessionId, [FromBody] bool enabled,
+        [FromServices] SharedChatStore messages, CancellationToken ct) =>
+        await messages.SetAsync(Owner, sessionId, enabled, ct) ? NoContent() : NotFound();
+
     [HttpGet("shares")]
     public async Task<IActionResult> List(string sessionId, CancellationToken ct)
     {

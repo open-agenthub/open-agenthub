@@ -149,7 +149,7 @@ public sealed class DecisionRequestService(
     /// same question in the conversation. A viewer reads it and cannot answer.
     /// </summary>
     public async Task<DecisionRequest> AnswerAsync(string principal, string id, DecisionAnswerBody answer, string via,
-        CancellationToken ct = default)
+        CancellationToken ct = default, SharedReceipt? receipt = null)
     {
         await ExpireDueAsync(ct);
         if (await store.GetAsync(id, ct) is not { } request) throw new DecisionRefusedException(404, "not_found");
@@ -175,6 +175,7 @@ public sealed class DecisionRequestService(
             resolution = new DecisionResolution(DecisionRequest.Answered, text, null, principal, via);
         }
 
+        if (receipt is not null) resolution = resolution with { Receipt = receipt };
         var closed = await store.ResolveAsync(id, resolution, ct) ?? throw new DecisionRefusedException(409, "decision_closed");
         await AfterResolvedAsync(closed, ct);
         return closed;

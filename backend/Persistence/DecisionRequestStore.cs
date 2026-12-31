@@ -56,7 +56,10 @@ public static class DecisionUrgency
 
 /// <summary>How a pending request was closed.</summary>
 public sealed record DecisionResolution(string Status, string? Answer = null, int? AnswerOption = null,
-    string? AnsweredBy = null, string? AnsweredVia = null);
+    string? AnsweredBy = null, string? AnsweredVia = null)
+{
+    internal Ee.Sharing.SharedReceipt? Receipt { get; init; }
+}
 
 public interface IDecisionRequestStore
 {
@@ -177,6 +180,7 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
             UPDATE decision_requests SET status = @status, answer = @answer, answer_option = @option,
                 answered_by = @by, answered_via = @via, resolved_at = now()
             WHERE id = @id AND status = 'pending'
+            {(x.Receipt is null ? "" : Ee.Sharing.SharedChatStore.AnswerCondition)}
             RETURNING {Columns}
             """);
         cmd.Parameters.AddWithValue("id", id);
@@ -185,6 +189,11 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
         cmd.Parameters.AddWithValue("option", (object?)x.AnswerOption ?? DBNull.Value);
         cmd.Parameters.AddWithValue("by", (object?)x.AnsweredBy ?? DBNull.Value);
         cmd.Parameters.AddWithValue("via", (object?)x.AnsweredVia ?? DBNull.Value);
+        if (x.Receipt is { } receipt)
+        {
+            cmd.Parameters.AddWithValue("chat", receipt.Target.Chat);
+            cmd.Parameters.AddWithValue("message", receipt.Message);
+        }
         var resolved = (await ReadAsync(cmd, ct)).FirstOrDefault();
         if (resolved?.Status == DecisionRequest.Answered) await SessionActivity.TryTouchAsync(_db, resolved.SessionId, ct);
         return resolved;

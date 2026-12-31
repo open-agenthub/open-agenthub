@@ -314,6 +314,9 @@ public sealed class InternalController : ControllerBase
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();
+        if (body.Idle == true && rec.Mode == SessionMode.Interactive && !string.IsNullOrWhiteSpace(body.Message))
+            foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
+                await relay.CompleteAsync(rec, body.Message, ct);
 
         // An idle notification still opens the chat thread (the relays create one only on a
         // "question"), but it asks nothing: pending, it put "waiting on you" on every idle Claude
@@ -671,6 +674,8 @@ public sealed class InternalController : ControllerBase
         // same; a second row would be asked twice, and one of the two would answer nothing.
         if (!await _permissions.CreateAsync(req, ct)) return Ok(new { id = req.Id });
         await PermissionRelay.TryPostAsync(_permNotifiers, req, ct);
+        foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
+            await relay.ApprovalAsync(rec, ct);
         return Ok(new { id = req.Id });
     }
 

@@ -105,6 +105,20 @@ public sealed class SharedChatStore(IConfiguration configuration, ISessionAccess
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    // A grant can change after the service's access check. Test the actual delivery
+    // in the same statement that elects the first answer across replicas.
+    internal const string AnswerCondition = """
+        AND EXISTS (
+            SELECT FROM shared_chat_receipts r
+            JOIN session_shares d USING(session_id, recipient_owner, message_grant)
+            JOIN app_users u ON u.owner=d.recipient_owner AND u.telegram_link_id=r.link_id
+            JOIN sessions s ON s.id=r.session_id AND s.owner=r.session_owner
+            WHERE r.decision_id=decision_requests.id AND r.session_id=decision_requests.session_id
+              AND r.session_owner=decision_requests.owner AND r.recipient_owner=@by
+              AND r.chat_id=@chat AND r.message_id=@message AND u.telegram_chat_id=r.chat_id
+              AND d.role='Collaborator' AND d.send_messages AND u.telegram_enabled AND NOT u.telegram_forum)
+        """;
+
     public async Task<List<SharedReceipt>> ReceiptsAsync(string? decision, string? chat, string? message, CancellationToken ct)
     {
         await using var cmd = _db.CreateCommand("""
