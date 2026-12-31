@@ -413,7 +413,7 @@ public sealed class SlackSocketModeService : BackgroundService
         var threadTs = container.ValueKind == JsonValueKind.Object && container.TryGetProperty("thread_ts", out var tts)
             ? tts.GetString() : null;
         if (!request.MatchesPrompt("slack", channel, ts) ||
-            await AllowedPrincipalAsync(slackUserId, request.Owner, request.SessionId, channel, threadTs, ct) is null ||
+            await AllowedPrincipalAsync(slackUserId, request.Owner, request.SessionId, channel, threadTs, ct, button: true) is null ||
             !await CurrentButtonAsync(request.Owner, request.SessionId, channel, slackUserId, threadTs, ct)) return;
 
         var resolved = await _permissions.ResolveAsync(reqId, decision, request.SessionId, ct, request.Owner);
@@ -521,8 +521,8 @@ public sealed class SlackSocketModeService : BackgroundService
         string? thread, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(channel)) return false;
-        if (_targets is null) return true;
-        var current = await _targets.ForThreadAsync(owner, await _threads.GetBySessionAsync(session, ct), ct);
+        var resolver = _targets ?? new SlackTargetResolver(_users, _slack, _opts);
+        var current = await resolver.ForThreadAsync(owner, await _threads.GetBySessionAsync(session, ct), ct);
         if (current is null)
             await NotifyDecisionAsync(channel, sender, thread, RetryButton, ct);
         return current == channel;
@@ -540,7 +540,8 @@ public sealed class SlackSocketModeService : BackgroundService
                 ? decision.Principal : null;
         }
         if (decision.Notice is { } notice && channel is not null && slackUser is not null)
-            await _slack.PostEphemeralAsync(channel, slackUser, notice, threadTs, ct);
+            await _slack.PostEphemeralAsync(channel, slackUser,
+                decision.Verdict == SlackSenderVerdict.Unlinked ? RetryButton : notice, threadTs, ct);
         return null;
     }
 
@@ -571,14 +572,15 @@ public sealed class SlackSocketModeService : BackgroundService
     // Refusals go to the sender alone and never repeat what they sent: the thread belongs to
     // the owner, and quoting a refused message would publish it a second time.
     private async Task<string?> AllowedPrincipalAsync(string? slackUser, string owner, string sessionId, string? channel,
-        string? threadTs, CancellationToken ct)
+        string? threadTs, CancellationToken ct, bool button = false)
     {
         var decision = await _senders.CheckAsync(slackUser, owner, sessionId, ct);
         if (decision.Allowed) return decision.Principal;
         _log.LogInformation("Ignoring Slack input for session {Id} from Slack user {User}: {Verdict}",
             sessionId, slackUser ?? "(none)", decision.Verdict);
         if (decision.Notice is { } notice && channel is not null && slackUser is not null)
-            await _slack.PostEphemeralAsync(channel, slackUser, notice, threadTs, ct);
+            await _slack.PostEphemeralAsync(channel, slackUser,
+                button && decision.Verdict == SlackSenderVerdict.Unlinked ? RetryButton : notice, threadTs, ct);
         return null;
     }
 

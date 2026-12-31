@@ -290,7 +290,7 @@ public class DecisionRelayPostgresTests
         await using var rig = await Rig.CreateAsync();
         var users = new UserDirectory(rig.Db.Configuration);
         var writer = new PermissionStore(rig.Db.Configuration);
-        foreach (var scenario in new[] { "clear", "move", "off", "closed", "channel", "message", "platform", "early", "partial", "topic", "current" })
+        foreach (var scenario in new[] { "clear", "move", "off", "closed", "channel", "message", "platform", "early", "partial", "legacy", "topic", "current" })
         {
             await users.SetTelegramEnabledAsync("alice", true);
             var topic = scenario == "topic";
@@ -302,6 +302,8 @@ public class DecisionRelayPostgresTests
                     scenario == "channel" ? "6" : chat, scenario == "message" ? "902" : "901");
             if (scenario == "partial")
                 await rig.Db.ExecuteAsync("UPDATE permission_requests SET message_ts=NULL WHERE id='partial'");
+            if (scenario == "legacy")
+                await rig.Db.ExecuteAsync("UPDATE permission_requests SET channel=NULL WHERE id='legacy'");
             if (scenario == "closed") await writer.ResolveAsync(scenario, "deny");
             if (scenario is "clear" or "closed") await users.ClearTelegramLinkAsync("alice");
             if (scenario == "move") await users.SetTelegramLinkAsync("bob", chat, false);
@@ -312,7 +314,7 @@ public class DecisionRelayPostgresTests
                 id = "cb", data = PermissionAction.Id("allowAlways", scenario), from = new { id = 5 },
                 message = new { message_id = 901, chat = new { id = long.Parse(chat), type = topic ? "supergroup" : "private" } }
             } });
-            bool current = scenario is "early" or "partial" or "topic" or "current";
+            bool current = scenario is "early" or "partial" or "legacy" or "topic" or "current";
             Assert.Equal(current ? "allowAlways" : scenario == "closed" ? "deny" : null, await writer.GetDecisionAsync(scenario));
             Assert.Equal(current, await writer.IsAlwaysAllowedAsync("s1", scenario));
             if (!current) Assert.Equal("This button is no longer valid", Assert.Single(rig.Telegram.Calls.Skip(before)).Text);
@@ -335,6 +337,49 @@ public class DecisionRelayPostgresTests
         } });
         Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(request.Id))!.Status);
         Assert.Equal("This button is no longer valid", rig.Telegram.Calls.Last().Text);
+    }
+
+    [PostgreSqlFact]
+    public async Task ChatSettingsCanBeReadAgain()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.Permissions.CreateAsync(new PermissionRequest { Id = "check", SessionId = "s1", Owner = "alice", Tool = "Test" });
+        await rig.Db.ExecuteAsync("ALTER TABLE app_users RENAME TO saved_users");
+        await rig.TelegramAsync(new { update_id = 1, callback_query = new
+        {
+            id = "cb", data = PermissionAction.Id("allowAlways", "check"), from = new { id = 5 },
+            message = new { message_id = 101, chat = new { id = 5, type = "private" } }
+        } });
+        await rig.SlackClickAsync("U_ALICE", PermissionAction.Id("allowAlways", "check"));
+        await rig.Db.ExecuteAsync("ALTER TABLE saved_users RENAME TO app_users");
+        Assert.Contains("try again", Assert.Single(rig.Telegram.Calls).Text);
+        Assert.Contains("try again", Assert.Single(rig.Slack.Ephemerals).Text);
+        Assert.Null(await rig.Permissions.ResolveAsync("check", "allowAlways", "s1", owner: "bob"));
+        Assert.Null(await rig.Permissions.GetDecisionAsync("check"));
+        Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", "Test"));
+    }
+
+    [PostgreSqlFact]
+    public async Task SlackButtonTargets()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.Permissions.CreateAsync(new PermissionRequest { Id = "req", SessionId = "s1", Owner = "alice", Tool = "Test" });
+        await rig.Permissions.SetPromptMessageAsync("req", "slack", SlackChannel, "1700000099.000001");
+        var action = PermissionAction.Id("allowAlways", "req");
+        await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "bob", ShareRole.Collaborator);
+        await rig.Db.Shares.DeleteDirectAsync("alice", "s1", "bob");
+        await rig.SlackClickAsync("U_BOB", action);
+        var users = new UserDirectory(rig.Db.Configuration);
+        await users.SetSlackPrefsAsync("alice", true, "COTHER");
+        await rig.SlackClickAsync("U_ALICE", action);
+        await users.SetSlackPrefsAsync("alice", false, SlackChannel);
+        await rig.SlackClickAsync("U_ALICE", action);
+        Assert.Null(await rig.Permissions.GetDecisionAsync("req"));
+        Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", "Test"));
+        Assert.DoesNotContain(rig.Slack.Posts, p => p.Method == "chat.update");
+        await users.SetSlackPrefsAsync("alice", true, SlackChannel);
+        await rig.SlackClickAsync("U_ALICE", action);
+        Assert.Equal("allowAlways", await rig.Permissions.GetDecisionAsync("req"));
     }
 
     private sealed class Rig : IAsyncDisposable
