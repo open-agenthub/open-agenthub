@@ -125,12 +125,17 @@ unavailable origins have an explicit unknown label.
 `browser_type` selects a text field and types into it in one step in the page. Selection, focus and
 the order of `input` and `change` are those of Playwright's `fill`, which needs two calls for the
 same; `browser-runtime/test/type-real.test.mjs` runs both in Chromium and compares them. When the
-field takes no text, the agent gets `browser_text_not_entered` instead of a success.
+field takes no text, the agent gets `browser_text_not_entered` instead of a success. That includes a
+page that passes the focus on to another field. When the field is empty or unchanged afterwards, the
+answer is `browser_text_unconfirmed`: look first, do not type again blindly. A text cut by
+`maxlength` counts as typed, and the answer names the length that was kept.
 
 The one difference is that `execCommand` sends no `beforeinput`. Rich editors
-(`contenteditable`) build on that event, so they keep `fill`, and the field is then checked for the
-longest word of the text. Comparing the whole text was rejected, because editors turn quotes, line
-breaks and Markdown into something else. Date, colour and range fields also keep `fill`, which sets
+(`contenteditable`) build on that event, so they keep `fill`, and what they hold is then compared
+with the text and with what they held before. Only letters and digits count, without regard to case,
+because editors change quotes, line breaks and Markdown; a text without any is compared by its
+visible characters. In doubt the answer is `browser_text_unconfirmed`. An emoji shown as an image, for
+example, cannot be confirmed. Date, colour and range fields also keep `fill`, which sets
 their value directly.
 
 Setting `value` and sending the events ourselves was rejected: frameworks that watch the value

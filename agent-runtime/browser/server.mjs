@@ -14,7 +14,8 @@ const text = value => ({
 const image = (data, mimeType) => ({ content: [{ type: 'image', data, mimeType }] });
 
 const ACTION_ERRORS = {
-  browser_text_not_entered: 'The text did not arrive in the field. Take a new snapshot and check the page before you go on.'
+  browser_text_not_entered: 'The field did not take the text; nothing was typed. Take a new snapshot.',
+  browser_text_unconfirmed: 'It could not be confirmed that the field holds the text. Take a new snapshot or a screenshot, and do not type again before you have looked.'
 };
 
 const backend = new BrowserBackendClient();

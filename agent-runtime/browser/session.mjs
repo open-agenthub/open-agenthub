@@ -12,52 +12,71 @@ const EDITOR_SETTLE_MS = 2_000;
 
 // Selects a text field and types into it in one step (docs/browser-reliability.md), with the same
 // selection, focus and events as Playwright's fill except beforeinput, which execCommand does not
-// send. Rich editors build on that event and keep fill, followed by a look whether the text arrived.
+// send. Rich editors build on that event and keep fill, followed by a look at what they hold.
+// Returns the length the field kept when its maxlength cut the text.
 async function fillField(field, value) {
   // What fill waits for; a read-only or disabled field runs into the same timeout.
   const deadline = Date.now() + FILL_TIMEOUT_MS;
   for (const state of ['visible', 'editable'])
     await field.waitForElementState(state, { timeout: Math.max(1, deadline - Date.now()) });
-  const outcome = await field.evaluate(typeInOneStep, value);
-  if (outcome === 'typed') return;
+  const { outcome, shortenedTo } = await field.evaluate(typeInOneStep, value);
+  if (outcome === 'typed') return shortenedTo;
   if (outcome === 'failed') throw new Error('browser_text_not_entered');
+  if (outcome === 'unconfirmed') throw new Error('browser_text_unconfirmed');
+  const before = outcome === 'editor'
+    ? await field.evaluateHandle(element => ({ text: element.textContent, html: element.innerHTML })) : undefined;
   await field.fill(value, { timeout: FILL_TIMEOUT_MS });
-  if (outcome === 'editor') {
-    try { await field.evaluate(waitForText, [value, EDITOR_SETTLE_MS]); }
-    catch { throw new Error('browser_text_not_entered'); }
-  }
+  if (before && !await field.evaluate(editorHolds, { value, before, patience: EDITOR_SETTLE_MS }).catch(() => false))
+    throw new Error('browser_text_unconfirmed');
 }
 
 // Runs in the page.
 function typeInOneStep(element, value) {
-  if (!element.isConnected) return 'failed';
-  if (element.isContentEditable) return 'editor';
+  if (!element.isConnected) return { outcome: 'failed' };
+  if (element.isContentEditable) return { outcome: 'editor' };
   const input = element.nodeName.toLowerCase() === 'input';
-  if (!input && element.nodeName.toLowerCase() !== 'textarea') return 'other';
-  if (input && !['text', 'email', 'number', 'password', 'search', 'tel', 'url'].includes(element.type)) return 'other';
+  if (!input && element.nodeName.toLowerCase() !== 'textarea') return { outcome: 'other' };
+  if (input && !['text', 'email', 'number', 'password', 'search', 'tel', 'url'].includes(element.type)) return { outcome: 'other' };
   if (input && element.type === 'number') {
     value = value.trim();
     // fill has the error for this.
-    if (isNaN(Number(value))) return 'other';
+    if (isNaN(Number(value))) return { outcome: 'other' };
   }
   // Nothing to insert: fill presses Delete.
-  if (!value) return 'other';
+  if (!value) return { outcome: 'other' };
+  const before = element.value;
   if (input) element.select();
-  else element.setSelectionRange(0, element.value.length);
+  else element.setSelectionRange(0, before.length);
   element.focus();
-  // Acts on this document only. False when it has no field in use that takes text.
-  return document.execCommand('insertText', false, value) ? 'typed' : 'failed';
+  // A page can pass the focus on at once, also to another field of the same document.
+  if (element.getRootNode().activeElement !== element) return { outcome: 'failed' };
+  if (!document.execCommand('insertText', false, value)) return { outcome: 'failed' };
+  const after = element.value;
+  if (!after || (after === before && after !== value)) return { outcome: 'unconfirmed' };
+  const shortened = element.maxLength >= 0 && value.length > element.maxLength && after.length <= element.maxLength;
+  return { outcome: 'typed', shortenedTo: shortened ? after.length : undefined };
 }
 
-// Runs in the page. Editors turn quotes, line breaks and Markdown into something else, so the longest
-// word stands for the text, which arrives as a whole or not at all.
-async function waitForText(element, [value, patience]) {
-  const word = (value.match(/[\p{L}\p{N}]+/gu) ?? []).reduce((longest, next) => next.length > longest.length ? next : longest, '');
-  const deadline = Date.now() + patience;
-  while (!element.textContent.includes(word)) {
-    if (Date.now() > deadline) throw new Error('not there');
+// Runs in the page. An editor may change case, quotes, line breaks and Markdown, so letters and digits
+// are compared, or all visible characters when the text has none. Anything else counts as unconfirmed.
+async function editorHolds(element, { value, before, patience }) {
+  const visible = text => text.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}\p{Variation_Selector}]/gu, '');
+  const words = text => visible(text).replace(/[^\p{L}\p{N}]/gu, '');
+  const reduce = words(value) ? words : visible;
+  const wanted = reduce(value);
+  const holds = () => {
+    if (!element.isConnected) return false;
+    const now = reduce(element.textContent);
+    if (now === wanted && reduce(before.text) === wanted && wanted) return true;
+    // Blank text shows in the markup only.
+    const changed = wanted ? element.textContent !== before.text : element.innerHTML !== before.html || now === '';
+    return changed && (wanted ? now.includes(wanted) : now === '');
+  };
+  for (const deadline = Date.now() + patience; !holds();) {
+    if (Date.now() > deadline) return false;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
+  return true;
 }
 
 export class BrowserSession {
@@ -172,9 +191,11 @@ export class BrowserSession {
   async type(ref, value, submit = false) {
     const locator = this.refs.resolve(ref);
     await this.#activePage();
-    await fillField(locator, value);
+    const shortenedTo = await fillField(locator, value);
     if (submit) await locator.press('Enter');
-    return { typed: ref, submitted: submit };
+    return { typed: ref, submitted: submit, ...(shortenedTo !== undefined && {
+      shortenedTo, note: `The field takes only ${shortenedTo} characters, so the text was cut.`
+    }) };
   }
 
   async screenshot(format = 'png', fullPage = false) {

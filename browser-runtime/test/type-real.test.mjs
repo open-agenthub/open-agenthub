@@ -98,18 +98,45 @@ test('real browser: typing into fields', {
   });
 
   await t.test('a field that passes the focus on gets the text, or the agent hears that it did not', async () => {
-    await show(`<input id="field"><iframe srcdoc="<input id='inside'>"></iframe>`);
-    const inside = page.frameLocator('iframe').locator('#inside');
-    await inside.waitFor();
-    for (const how of ['inner.focus()', 'setTimeout(() => inner.focus(), 0)']) {
-      await page.evaluate(code => { field.onfocus = () => { const inner = document.querySelector('iframe').contentDocument.getElementById('inside'); eval(code); }; }, how);
-      for (let round = 0; round < 10; round += 1) {
-        await page.evaluate(() => { field.value = ''; field.blur(); });
-        const failed = await type('after').then(() => false, error => error.message === 'browser_text_not_entered');
-        assert.equal(await value(), failed ? '' : 'after', how);
-        assert.equal(await inside.inputValue(), '', how);
+    const pages = {
+      'to a frame': [`<input id="field"><iframe srcdoc="<input id='other'>"></iframe>`, "document.querySelector('iframe').contentDocument.getElementById('other')"],
+      'to a field of the same document': ['<input id="field"><input id="other">', "document.getElementById('other')"],
+      'inside a shadow root': [`<div id="host"></div><script>
+        host.attachShadow({ mode: 'open' }).innerHTML = '<input id="field"><input id="other">';
+      </script>`, "document.getElementById('host').shadowRoot.getElementById('other')"],
+    };
+    for (const [name, [html, other]] of Object.entries(pages)) {
+      await show(html);
+      await page.waitForFunction(code => eval(code), other);
+      const field = page.locator('#field');
+      for (const [how, sync] of [[`${other}.focus()`, true], [`setTimeout(() => ${other}.focus(), 0)`, false]]) {
+        await field.evaluate((element, code) => { element.onfocus = () => eval(code); }, how);
+        for (let round = 0; round < 10; round += 1) {
+          await field.evaluate(element => { element.value = ''; element.blur(); });
+          const error = await type('after').then(() => undefined, failure => failure.message);
+          assert.equal(error, sync ? 'browser_text_not_entered' : undefined, `${name}: ${how}`);
+          assert.equal(await field.inputValue(), sync ? '' : 'after');
+          assert.equal(await page.evaluate(code => eval(code).value, other), '', `${name}: ${how}`);
+        }
       }
     }
+  });
+
+  await t.test('the answer says when the field kept less, or when that is not clear', async () => {
+    await show('<input id="field" maxlength="3">');
+    assert.deepEqual(await type('after').then(({ shortenedTo, note }) => [shortenedTo, note.includes('after')]), [3, false]);
+    await show('<textarea id="field" maxlength="5"></textarea>');
+    assert.equal((await type('after')).shortenedTo, undefined);
+    for (const html of [
+      '<input id="field" maxlength="0">',
+      '<input id="field" oninput="this.value = \'\'">',
+      '<input id="field" value="before" oninput="this.value = \'before\'">',
+    ]) {
+      await show(html);
+      await assert.rejects(type('after'), { message: 'browser_text_unconfirmed' }, html);
+    }
+    await show('<input id="field" value="after">');
+    await type('after');
   });
 
   await t.test('a field that is gone or takes no text is refused', async () => {
@@ -128,16 +155,42 @@ test('real browser: typing into fields', {
     }));
   });
 
-  await t.test('a rich editor gets the text as before, and a text that does not arrive is reported', async () => {
-    const text = () => page.locator('#field').innerText();
-    await show(`<div id="field" contenteditable><p>before</p></div><script>
-      field.addEventListener('beforeinput', event => { event.preventDefault(); setTimeout(() => { field.innerHTML = '<h1>' + event.data.slice(2) + '</h1>'; }, 200); });
-    </script>`);
-    await type('# after all');
-    assert.equal(await text(), 'after all');
-    await show(`<div id="field" contenteditable>before</div><iframe srcdoc="<input id='inside'>"></iframe>`);
-    await page.frameLocator('iframe').locator('#inside').waitFor();
-    await page.evaluate(() => { field.onfocus = () => document.querySelector('iframe').contentDocument.getElementById('inside').focus(); });
-    await assert.rejects(type('after'), { message: 'browser_text_not_entered' });
+  await t.test('a rich editor gets the text as before, and what it holds is compared', async () => {
+    // What the editor makes of the text, or null for one that keeps its content.
+    const editor = async (before, render, text) => {
+      await show('<div id="field" contenteditable></div>');
+      await page.evaluate(([html, code]) => {
+        field.innerHTML = html;
+        field.addEventListener('beforeinput', event => {
+          event.preventDefault();
+          const next = eval(code)(event.data);
+          if (next !== null) setTimeout(() => { field.innerHTML = next; }, 200);
+        });
+      }, [before, render]);
+      return type(text).then(() => 'typed', error => error.message);
+    };
+    const same = 'text => text', none = 'text => null';
+    for (const [before, render, text, expected] of [
+      ['<p>before</p>', same, 'after', 'typed'],
+      ['', "text => '<h1>' + text.slice(2) + '</h1>'", '# after all', 'typed'],
+      ['', 'text => text.toUpperCase()', 'Blue', 'typed'],
+      ['', 'text => text.replace(/"(.*)"/, "\u201c$1\u201d").replace(/\\n/g, "<br>")', 'one "two"\nthree', 'typed'],
+      ['', same, '👍', 'typed'],
+      ['', same, '...', 'typed'],
+      ['<p>after</p>', none, 'after', 'typed'],
+      ['Previous title', none, 'Previous title plus', 'browser_text_unconfirmed'],
+      ['Previous title plus', none, 'Previous title', 'browser_text_unconfirmed'],
+      ['before', none, 'after', 'browser_text_unconfirmed'],
+      ['before', none, '👍', 'browser_text_unconfirmed'],
+      ['', none, '👍', 'browser_text_unconfirmed'],
+      ['', "text => '<img alt=thumb>'", '👍', 'browser_text_unconfirmed'],
+    ]) assert.equal(await editor(before, render, text), expected, JSON.stringify([before, render, text]));
+
+    // Without a handler of its own, and emptied.
+    await show('<div id="field" contenteditable><p>before</p></div>');
+    await type('one\ntwo');
+    assert.equal(await page.locator('#field').innerHTML(), '<p>one</p><p>two</p>');
+    await type('');
+    assert.equal((await page.locator('#field').innerText()).trim(), '');
   });
 });
