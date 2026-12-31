@@ -26,9 +26,9 @@ on:
         type: boolean
         default: false
       provider_recovery_scope:
-        description: "Recovery proof: journal backend crashes or native runtime death/resume"
+        description: "Recovery proof: backend crashes, runtime restart, held cases or upgrade from 1.41.0"
         type: choice
-        options: [journal, runtime, held]
+        options: [journal, runtime, held, upgrade]
         default: journal
       prove_outage_recovery:
         description: "Kill the whole node with running Claude/Codex sessions; they must come back (#621)"

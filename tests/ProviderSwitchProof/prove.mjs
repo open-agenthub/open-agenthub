@@ -16,6 +16,8 @@ const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const backendUrl=process.env.PROOF_BACKEND_URL||'http://127.0.0.1:18880';
 const repositoryMode = process.env.PROOF_REPOSITORY === '1';
 let recovery=null;
+const upgrade = process.env.PROOF_RECOVERY === '1' && process.env.PROOF_RECOVERY_SCOPE === 'upgrade'
+  ? (await import('../ProviderHandoverProof/upgrade.mjs')).upgradeProof({api,kubectl,json,until,control}) : null;
 async function until(fn, description, attempts=process.env.PROOF_RECOVERY==='1'?2400:600) {
  let error;
  for(let n=0;n<attempts;n++){try{recovery?.check();const value=await fn();if(value)return value;}catch(caught){if(caught?.fatal)throw caught;error=caught;}await sleep(500);}
@@ -92,6 +94,7 @@ if(process.env.PROOF_RECOVERY==='1'&&process.env.PROOF_RECOVERY_SCOPE==='journal
  recovery=createRecoveryFaults({api,json});
 }
 try{
+ upgrade?.start();
  await until(async()=>{await api('credentials');return true;},'backend ready');
  await api('credentials','PUT',{anthropicApiKey:'synthetic-claude-proof',openAiApiKey:'synthetic-codex-proof'},204);
  if (!repositoryMode && process.env.PROOF_RECOVERY !== '1') {
@@ -169,9 +172,14 @@ try{
    const queued=await api('sessions/'+id+'/messages','POST',{body:'QUEUED-AFTER-HANDOVER-'+generation,priority:true});
    assert.equal(queued.deliveredVia,'inbox');
    terminal.close();terminal=null;
+   let verifyRetry;
    let safePointRetries=0;
    await until(async()=>{
     const state=await api('sessions/'+id+'/provider-switch');
+    if(upgrade && authMode==='ApiKey' && generation===1 && state.operation?.progress.phase==='target-started'){
+     verifyRetry=await upgrade.retry(id,selection.requestId,review.text,pod).catch(error=>{throw Object.assign(error,{fatal:true});});
+     return true;
+    }
     if(state.operation?.progress.error){
      if(state.operation.progress.phase==='requested'&&state.operation.progress.error.startsWith('Finish the current turn')&&safePointRetries++<10){
       await sleep(1000);
@@ -180,6 +188,7 @@ try{
      }
      throw Object.assign(new Error(state.operation.progress.error),{fatal:true});
     }
+    if(upgrade && authMode==='ApiKey' && generation===1)return false;
     try{const current=pod();return current.metadata.uid!==source.metadata.uid&&current.status.phase==='Running';}catch{return false;}
    },'actual replacement pod');
    terminal=await openTerminal(id);
@@ -220,6 +229,7 @@ try{
    },'real native tool denial receipt');
    const users=page.entries.filter(entry=>entry.generation===generation&&entry.role==='user');
    assert.equal(users[0].text,review.text);
+   await verifyRetry?.();
    assert(page.entries.some(entry=>entry.text.includes('SWITCH-PROOF-0')));
    const archive=await fetch(backendUrl+'/api/sessions/'+id+'/state',{headers:{Authorization:'Bearer '+key,Connection:'close'}});assert.equal(archive.status,200);
    const archiveBytes=Buffer.from(await archive.arrayBuffer());
@@ -235,7 +245,7 @@ try{
    assert(gone>=0&&added>gone,'actual kubelet/API watch must observe source deletion before target creation');
    assert.equal((await api('sessions/'+id)).agent,target);
    console.log(authMode+' generation '+generation+': actual '+target+' pod, '+(repositoryMode?'exact clean commits/branches without PVC':'same dirty repos/PVC')+', fresh native/home/target-only auth, handover first, queued input afterwards, retired callback401 and native archive passed.');
-   if(process.env.PROOF_RECOVERY==='1'){
+   if(process.env.PROOF_RECOVERY==='1'&&!upgrade){
     terminal.close();terminal=null;
     await api('sessions/'+id+'/pause','POST');
     await until(()=>{try{pod();return false;}catch{return true;}},'completed native pod pause');
