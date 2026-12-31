@@ -29,7 +29,7 @@ function startCallbackServer() {
     let body = '';
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
-      requests.push({ path: request.url, body: JSON.parse(body) });
+      requests.push({ path: request.url, run: request.headers['x-agent-run'], body: JSON.parse(body) });
       response.writeHead(204);
       response.end();
     });
@@ -76,6 +76,18 @@ test('forwards a genuine waiting-for-input notification', async () => {
     assert.equal(server.requests[0].path, '/notify');
     assert.equal(server.requests[0].body.event, 'question');
     assert.equal(server.requests[0].body.message, 'Claude is waiting for your input');
+  } finally {
+    await server.close();
+  }
+});
+
+test('names the run it belongs to, in a scheduled run only', async () => {
+  const server = await startCallbackServer();
+  try {
+    for (const run of [{}, { AGENTHUB_RUN_UID: '' }, { AGENTHUB_RUN_UID: 'run-a' }])
+      await runHook({ message: 'Claude is waiting for your input' },
+        { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_CALLBACK_TOKEN: 'tok', ...run });
+    assert.deepEqual(server.requests.map(request => request.run), [undefined, undefined, 'run-a']);
   } finally {
     await server.close();
   }

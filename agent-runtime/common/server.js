@@ -216,6 +216,8 @@ function createCommonServer(options = {}) {
   const hasRepo = env.AGENTHUB_HAS_REPO === '1';
   const callback = env.AGENTHUB_CALLBACK_URL || '';
   const token = env.AGENTHUB_CALLBACK_TOKEN || '';
+  // Every run of a scheduled session has the same token. This tells the hub which run reports.
+  const hubHeaders = { 'X-Agent-Token': token, ...(env.AGENTHUB_RUN_UID ? { 'X-Agent-Run': env.AGENTHUB_RUN_UID } : {}) };
   // Replaced by refreshArtifactUrls before they expire; the environment only holds the first set.
   let statePut = env.AGENTHUB_STATE_PUT_URL || '';
   let scrollPut = env.AGENTHUB_SCROLLBACK_PUT_URL || '';
@@ -624,7 +626,7 @@ function createCommonServer(options = {}) {
   let hubQuestionCalls = Promise.resolve();
   function hubCall(pathName, body) {
     hubQuestionCalls = hubQuestionCalls.then(() => fetchImpl(callback + pathName, { method: 'POST',
-      headers: { 'X-Agent-Token': token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { ...hubHeaders, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(5000) })).catch(() => {});
     return hubQuestionCalls;
   }
@@ -1392,15 +1394,38 @@ function createCommonServer(options = {}) {
       .catch(() => { if (required) failure = new Error('native_usage_not_acknowledged'); }).finally(() => done(failure));
   }
 
-  function postStatus(status, done, reason) {
+  // The hub answers 503 when it cannot tell which run is the current one, and a restart of the hub loses a
+  // report altogether. A run therefore repeats its report, but never past one deadline for all attempts, slow
+  // answers included: the pod waits for the last one before it exits. A repeated report has no second effect.
+  // Once it reports its end, no "Running" may follow: neither a repeated one nor one the hub still works on.
+  let ending = false;
+  let runningReport = Promise.resolve();
+  function postStatus(status, done, reason, deadline = now() + 60_000) {
     if (!callback) return done && done();
-    fetchImpl(callback + '/status', {
+    const run = Boolean(env.AGENTHUB_RUN_UID);
+    if (run && status === 'Running') {
+      if (ending) return;
+      runningReport = sendStatus(status, done, reason, deadline);
+    } else if (run && !ending) {
+      ending = true;
+      runningReport.then(() => sendStatus(status, done, reason, deadline));
+    } else sendStatus(status, done, reason, deadline);
+  }
+
+  function sendStatus(status, done, reason, deadline) {
+    const run = Boolean(env.AGENTHUB_RUN_UID);
+    return fetchImpl(callback + '/status', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Agent-Token': token },
+      headers: { 'Content-Type': 'application/json', ...hubHeaders },
       // The stored transcript can still belong to yesterday's scheduled run.
       body: JSON.stringify({ status, reason, ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
-        ? { hasTranscript: false } : {}) })
-    }).catch(() => {}).finally(() => done && done());
+        ? { hasTranscript: false } : {}) }),
+      ...(run ? { signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - now()))) } : {})
+    }).catch(() => null).then(response => {
+      const lost = !response || [502, 503, 504].includes(response.status);
+      if (run && lost && now() + 5000 < deadline) setTimeoutImpl(() => postStatus(status, done, reason, deadline), 5000);
+      else done?.();
+    });
   }
 
   function agenthubEvent(subtype, fields) {

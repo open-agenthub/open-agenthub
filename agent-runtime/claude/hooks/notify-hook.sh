@@ -61,5 +61,6 @@ body="$(printf '%s' "$payload" | "$NODE_BIN" -e '
 
 "$CURL_BIN" -fsS -X POST "${AGENTHUB_CALLBACK_URL}/notify" \
   -H "X-Agent-Token: ${AGENTHUB_CALLBACK_TOKEN}" \
+  ${AGENTHUB_RUN_UID:+-H "X-Agent-Run: ${AGENTHUB_RUN_UID}"} \
   -H "Content-Type: application/json" \
   -d "$body" >/dev/null 2>&1 || true

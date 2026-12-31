@@ -38,7 +38,8 @@ storage; without it there is no durable conversation to restore.
 
 Autonomous tasks are never restarted automatically: resuming their prompt may repeat external
 side effects. A scheduled session updates only the CronJob template for future runs; active jobs
-finish on their original image. Recreating a CronJob was rejected because it loses scheduler
+finish on their original image. The same patch adds variables that the new image reads and an older
+template lacks ([Reports of a scheduled run](scheduled-run-reports.md)). Recreating a CronJob was rejected because it loses scheduler
 history and risks duplicate executions. Unsupported agents and active turns remain outdated
 until a safe update is possible. The manual fallback never restarts an autonomous task or
 changes a custom image.
