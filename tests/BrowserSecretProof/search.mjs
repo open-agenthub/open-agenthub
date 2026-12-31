@@ -30,14 +30,15 @@ export function findIn(buffer, value) {
 export function findInFiles(root, value) {
   const hits = []
   let files = 0
+  const look = (file, name) => { files++; const forms = findIn(fs.readFileSync(file), value); if (forms.length) hits.push(`${name} (${forms.join(', ')})`) }
   const walk = dir => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name)
       if (entry.isDirectory()) walk(file)
-      else if (entry.isFile()) { files++; const forms = findIn(fs.readFileSync(file), value); if (forms.length) hits.push(`${path.relative(root, file)} (${forms.join(', ')})`) }
+      else if (entry.isFile()) look(file, path.relative(root, file))
     }
   }
-  if (fs.statSync(root).isFile()) { files = 1; const forms = findIn(fs.readFileSync(root), value); if (forms.length) hits.push(`${path.basename(root)} (${forms.join(', ')})`) } else walk(root)
+  try { walk(root) } catch (error) { if (error.code !== 'ENOTDIR') throw error; look(root, path.basename(root)) }
   return { files, hits }
 }
 

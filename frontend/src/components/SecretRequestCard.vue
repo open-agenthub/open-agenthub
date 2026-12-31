@@ -112,6 +112,8 @@ const siteMissing = (request, secret) => Boolean(request.site) && !secret.sites?
 const warningFor = request => request.site ? siteWarning(request.site, storedFor(request).flatMap(s => s.sites || [])) : ''
 const sitesFor = (request, known) => !request.site || known && !siteMissing(request, known) ? {}
   : known ? { sites: [...(known.sites || []), request.site] } : { sites: [request.site], anyField: Boolean(anyFields.value[request.id]) }
+// What the button does, in the action area itself: the choices above it scroll out of sight (#958).
+const replaced = request => storedFor(request).find(s => s.id === replaces.value[request.id])
 const canSave = request => !busy.value && Boolean(values.value[request.id]) && secretValueBytes(values.value[request.id]) <= MAX_SECRET_BYTES
 const holdsFocus = () => Boolean(root.value?.contains(document.activeElement))
 const link = request => `/settings/secrets?request=${encodeURIComponent(request.id)}`
@@ -237,6 +239,22 @@ function dismiss() { outcome.value = null; emit('done') }
 // The hub reports a pending restart only with the next poll of the session list.
 const restartSession = computed(() => ({ ...props.session, secretsPendingRestart: true, secretsWithdrawn: false, scheduleSecretsOutdated: false }))
 
+// With large text the action area can be taller than the card. Sticky, its top could then not be reached at all, and
+// that is where it says what the button allows. So the card takes more room, and if that is not enough the area scrolls.
+const room = ref('')
+const measure = () => {
+  const all = root.value?.parentElement?.clientHeight || 0
+  const foot = Math.max(0, ...[...root.value?.querySelectorAll('.foot') || []].map(e => e.offsetHeight))
+  room.value = !all || foot + 8 <= all * .6 ? '' : foot + 8 <= all ? 'tall' : 'flow'
+}
+const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+watch(requests, async () => {
+  await nextTick()
+  sizes?.disconnect()
+  if (root.value?.parentElement) sizes?.observe(root.value.parentElement)
+  for (const foot of root.value?.querySelectorAll('.foot') || []) sizes?.observe(foot)
+})
+onBeforeUnmount(() => sizes?.disconnect())
 onMounted(() => {
   loadSeen()
   refresh()
@@ -253,7 +271,7 @@ watch(() => props.session.id, () => {
 </script>
 
 <template>
-  <div ref="root" class="secret-requests" :class="{ none: !requests.length && !outcome && !notices.length && !recordShown }" data-secret-card>
+  <div ref="root" class="secret-requests" :class="{ tall: room, flow: room === 'flow', none: !requests.length && !outcome && !notices.length && !recordShown }" data-secret-card>
     <!-- Always in the page, so that a request or a result arriving in it is read out. -->
     <p class="news" role="status" data-secret-news>{{ news }}</p>
     <form v-for="(request, index) in requests" :key="request.id" class="request" :aria-labelledby="`${uid}-${request.id}`" :data-secret-request="request.id" @submit.prevent="provide(request)">
@@ -285,8 +303,13 @@ watch(() => props.session.id, () => {
            no room for both. -->
       <div class="foot">
       <p v-if="errors[request.id]" class="err" role="alert" data-secret-request-error>{{ errors[request.id] }}</p>
+      <p v-if="request.site" :id="`${uid}-${request.id}-allows`" class="allows" data-secret-request-allows>
+        <template v-if="replaced(request)">Replaces <code>{{ request.name }}</code> in every session that uses it. </template>
+        <template v-else>Saves <code>{{ request.name }}</code> {{ owns ? '' : `in ${request.owner}’s secrets ` }}for this session only. </template>
+        <template v-if="replaced(request) && !siteMissing(request, replaced(request))">Already allowed on <code>{{ request.site }}</code></template>
+        <template v-else>Allows <code>{{ request.site }}</code></template><template v-if="anyFields[request.id] && !replaced(request)">, also in normal text fields</template><b v-if="warningFor(request)"> Check this address.</b></p>
       <div class="actions">
-        <button type="submit" class="primary" :disabled="!canSave(request)" :aria-describedby="`${uid}-${request.id}`" data-secret-request-save>{{ busy === request.id ? 'Saving…' : request.site ? 'Save and allow this website' : 'Give it to the agent' }}</button>
+        <button type="submit" class="primary" :disabled="!canSave(request)" :aria-describedby="request.site ? `${uid}-${request.id}-allows` : `${uid}-${request.id}`" data-secret-request-save>{{ busy === request.id ? 'Saving…' : request.site ? replaced(request) && !siteMissing(request, replaced(request)) ? 'Replace the value' : 'Save and allow this website' : 'Give it to the agent' }}</button>
         <button type="button" :disabled="!!busy" :aria-describedby="`${uid}-${request.id}`" data-secret-request-refuse @click="refuse(request)">Refuse</button>
         <a v-if="owns" :href="link(request)" data-secret-request-add>Open in Settings</a>
       </div>
@@ -339,6 +362,7 @@ ul { margin: 0; padding: 0; list-style: none; }
 .request select { width: 100%; min-height: 36px; background: var(--input); color: var(--text); text-overflow: ellipsis; }
 .count, .when { font-weight: 400; }
 .foot { position: sticky; z-index: 1; bottom: 0; display: flex; flex-direction: column; gap: 6px; margin-block: -4px -14px; padding-block: 4px 14px; border-radius: 0 0 16px 16px; background: var(--ask); }
+.secret-requests.tall { max-height: 100%; } .secret-requests.flow .foot { position: static; }
 .told li { overflow-wrap: anywhere; }
 .record { display: flex; align-items: flex-start; gap: 12px; }
 .record .close { flex: none; width: 36px; min-height: 36px; padding: 0; border: 0; background: none; color: inherit; font-size: 20px; line-height: 1; }
@@ -349,9 +373,10 @@ label { margin: 0; color: inherit; font-size: 14px; font-weight: 600; }
 .request :deep(.meta:not(.over)) { color: inherit; }
 .hint { font-size: 13px; }
 /* An address is compared character by character: no ligatures for :// and --. */
-.site code, .stored code { font-variant-ligatures: none; }
+.site code, .stored code, .allows code { font-variant-ligatures: none; }
 .site { overflow-wrap: anywhere; } .site code { font-size: 1em; font-weight: 600; }
 .warning { display: block; margin-top: 4px; font-weight: 600; }
+.allows { font-size: 13px; overflow-wrap: anywhere; } .allows code { font-size: 1em; font-weight: 600; }
 .any { display: flex; align-items: center; gap: 8px; min-height: 32px; font-weight: 400; cursor: pointer; }
 .request .any input { flex: none; width: 18px; height: 18px; min-height: 18px; margin: 0; }
 .err { max-height: 4.5em; overflow-y: auto; color: var(--danger); overflow-wrap: anywhere; }

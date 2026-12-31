@@ -29,6 +29,8 @@ export const PLANS = {
     ...signIn({ secret: 'shop-login' }),
   ],
   have: signIn({ secret: 'shop-login' }),
+  // As `ask`, but nobody is there: the other website stays refused.
+  get routine() { return this.ask.slice(1) },
   // The control run: the old way, with the value as a text from the model.
   control: value => signIn({ text: value }),
 }
@@ -41,7 +43,7 @@ export function startModel({ port, dir, control }) {
     req.on('end', () => {
       let json = {}
       try { json = JSON.parse(body) } catch { /* a probe without a body */ }
-      const marker = /PLAN-(ask|have|control)/.exec(body)?.[1]
+      const marker = /PLAN-(ask|have|routine|control)/.exec(body)?.[1]
       if (marker) fs.appendFileSync(`${dir}/model-requests.jsonl`, body + '\n')
       const plan = marker && (marker === 'control' ? PLANS.control(control) : PLANS[marker])
       if (req.url.includes('count_tokens')) return send(res, { input_tokens: 10 })

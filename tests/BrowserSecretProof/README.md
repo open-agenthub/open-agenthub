@@ -16,8 +16,10 @@ it is built this way.
 
 1. **Claude Code**, interactive: asks for the secret, tries it on another website first (refused), signs in.
 2. **Codex**, unattended: the owner allowed the website before.
-3. **Control**: the model types the value as a text, as it had to before. The same search must find it, or finding
-   nothing in 1 and 2 would mean nothing.
+3. **A routine** with Claude Code: the cluster's own controllers start the run from the CronJob the hub wrote. The
+   other website is refused, nobody is asked, and no cookies are stored.
+4. **Control**: the model types the value as a text, as it had to before. The same search must find it, or finding
+   nothing in 1 to 3 would mean nothing.
 
 `search.mjs` looks for the value as it is, JSON-escaped, URL-encoded, in UTF-16 and base64, and inside gzip.
 
@@ -28,14 +30,14 @@ REPO=<repo> RIG=<scratch dir> KUBECTL=kubectl KUBECONFIG_ADMIN=<admin kubeconfig
   CHROME=<chromium> CLAUDE_BIN_DIR=<dir> CODEX_BIN_DIR=<dir> DISPLAY=:97 node proof.mjs
 ```
 
-PostgreSQL is expected on 127.0.0.1:54329 with an empty database. The cluster needs the namespace
-`agenthub-sessions` and its service account `agenthub-agent`. **Use a cluster made for this only: the proof deletes
-all pods in that namespace, and all secrets of the hub's user.** `frontend` and `browser-runtime` need `npm ci`.
-Screenshots and logs go to `RIG/out`, never into Git.
+PostgreSQL is expected on 127.0.0.1:54329 with an empty database. The cluster needs the controller manager with the
+CronJob and Job controllers, the namespace `agenthub-sessions` and its service account `agenthub-agent`. **Use a
+cluster made for this only: the proof deletes all pods, Jobs and CronJobs in that namespace, and all secrets of the
+hub's user.** `frontend` and `browser-runtime` need `npm ci`. Screenshots and logs go to `RIG/out`, never into Git.
 
 ## Result
 
-19 of 19, with Claude Code 2.1.358, Codex 0.180.0 and Chromium 1260. The control value turned up in the model
+27 of 27, with Claude Code 2.1.358, Codex 0.180.0 and Chromium 1260. The control value turned up in the model
 requests, the CLI's transcript, the state archive, the uploaded transcript and the database.
 
 ## What it does not show

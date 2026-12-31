@@ -14,7 +14,7 @@ export const deliveryOf = value => DELIVERIES.some(d => d.value === value) ? val
 
 // What the person is told wherever they allow a website (docs/design/browser-secrets.md).
 export const BROWSER_PROMISE = 'AgentHub types it only on websites you allow.'
-export const BROWSER_LIMIT = 'A page can still show what was typed, and an agent that deliberately inspects the browser can read it there.'
+export const BROWSER_LIMIT = 'A page can still show what was typed, and an agent that deliberately inspects the browser can read it there. If a page shows the value as readable text, a screenshot can contain it.'
 // SecretMask.MinLength.
 export const SHORT_SECRET_NOTE = 'Short values (under 8 characters) can\'t be hidden if a page shows them as text.'
 export const isShortSecret = value => Boolean(value) && value.length < 8

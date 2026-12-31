@@ -1,6 +1,6 @@
-// #958 end to end; README.md has the setup. Three sessions, one after another: Claude Code asks for the secret and a
-// person answers in the web app; Codex runs unattended with a website allowed before; and a control run in which the
-// model types the value as a text, which the same search has to find.
+// #958 end to end; README.md has the setup. Four sessions, one after another: Claude Code asks for the secret and a
+// person answers in the web app; Codex runs unattended with a website allowed before; Claude Code runs as a routine that
+// the cluster starts; and a control run in which the model types the value as a text, which the same search has to find.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -17,7 +17,7 @@ const { REPO, RIG, PGDB = 'agenthub958', PG_DUMP = 'pg_dump', BACKEND, DOTNET = 
 const { chromium } = createRequire(path.join(REPO, 'browser-runtime/package.json'))('playwright-core')
 const API = 'http://127.0.0.1:8080/api', SITE = 'https://signin.example'
 const random = name => `${name} ${crypto.randomBytes(9).toString('hex')} ä+/`
-const VALUES = { claude: random('claude value'), codex: random('codex value'), control: random('control value') }
+const VALUES = { claude: random('claude value'), codex: random('codex value'), routine: random('routine value'), control: random('control value') }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const results = []
 const check = (ok, what, detail = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${detail ? ` — ${detail}` : ''}`) }
@@ -77,7 +77,7 @@ start('hub', DOTNET, [BACKEND], { cwd: path.dirname(BACKEND), env: { ...process.
   S3__ServiceUrl: S3_ENDPOINT, S3__Region: 'local', S3__Bucket: S3_BUCKET, S3__AccessKey: S3_KEY, S3__SecretKey: S3_SECRET } })
 start('web', process.execPath, [path.join(REPO, 'frontend/node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', '5173', '--strictPort'], { cwd: path.join(REPO, 'frontend') })
 // What an earlier run left in the rig's cluster would run again.
-kubectl('delete', 'pods', '--all', '--force', '--grace-period=0')
+kubectl('delete', 'cronjobs,jobs,pods', '--all', '--force', '--grace-period=0')
 const pods = followPods()
 let person
 
@@ -93,9 +93,14 @@ async function finish(id, name) {
   return conversation
 }
 async function end(id, mode) {
-  if (mode !== 'Autonomous') await api('POST', `/sessions/${id}/pause`)
+  if (!mode) await api('POST', `/sessions/${id}/pause`)
   await until('the pods to stop', () => pods.exited(`session-${id}`) && pods.exited(`browser-${id}`), 60)
   await sleep(1500)
+}
+// A run of a routine has a pod of its own name.
+function agentPods(parts, id, value) {
+  const all = fs.readdirSync(parts).filter(name => name.startsWith(`session-${id}`)).map(name => findInFiles(path.join(parts, name), value))
+  return { files: all.reduce((sum, { files }) => sum + files, 0), hits: all.flatMap(({ hits }) => hits) }
 }
 // Everything a session leaves, with the value of that session.
 async function search(id, value) {
@@ -104,7 +109,7 @@ async function search(id, value) {
   const dump = path.join(out, 'database.sql')
   execFileSync(PG_DUMP, ['-h', '127.0.0.1', '-p', '54329', '-U', 'postgres', '--inserts', '-f', dump, PGDB])
   const parts = path.join(RIG, 'pods')
-  return { keys, found: { 'model requests': findInFiles(path.join(out, 'model-requests.jsonl'), value), 'agent pod (transcript, home, log)': findInFiles(path.join(parts, `session-${id}`), value),
+  return { keys, found: { 'model requests': findInFiles(path.join(out, 'model-requests.jsonl'), value), 'agent pod (transcript, home, log)': agentPods(parts, id, value),
     'browser pod log': findInFiles(path.join(parts, `browser-${id}`), value), 'object storage (archives, scrollback, cookies)': fs.existsSync(dir) ? findInFiles(dir, value) : { files: 0, hits: [] },
     'database (approvals, transcript)': findInFiles(dump, value), 'hub log': findInFiles(path.join(out, 'hub.log'), value),
     'chat messages': fs.existsSync(path.join(out, 'chat.log')) ? findInFiles(path.join(out, 'chat.log'), value) : { files: 0, hits: [] } } }
@@ -135,7 +140,7 @@ try {
     await sleep(400) } })()
   await page.goto(`http://127.0.0.1:5173/s/${claude.id}`)
   await page.locator('[data-secret-request-value]').waitFor({ timeout: 120_000 })
-  check((await page.locator('[data-secret-request-site]').innerText()).includes(SITE), 'the web app shows the exact website that Claude asks for')
+  check(await page.locator('[data-secret-request-site] code').innerText() === SITE, 'the web app shows the exact website that Claude asks for')
   await page.screenshot({ path: path.join(out, 'request.png') })
   await page.locator('[data-secret-request-value]').fill(VALUES.claude)
   await page.locator('[data-secret-request-save]').click()
@@ -173,7 +178,31 @@ try {
   report('codex', second)
   check(Object.values(second.found).every(({ hits }) => !hits.length), 'Codex: the value is nowhere')
 
-  // ---- 3. Control: the value as a text
+  // ---- 3. A routine: the cluster's own controllers start the run from the CronJob the hub wrote
+  const forRoutine = await api('POST', '/secrets', { name: 'shop-login', delivery: 'browser', value: VALUES.routine, sites: [SITE] })
+  const routine = await session('Claude', 'routine', { mode: 'Scheduled', schedule: '* * * * *', timeZone: 'Etc/UTC', scheduledBrowser: true, autoApprove: true, secretIds: [forRoutine.id] })
+  const before = received.length
+  const run = await until('the CronJob to start a run', () => Object.keys(pods.dirs).find(name => name.startsWith(`session-${routine.id}-`)), 90)
+  // One run is enough; the next would take the ports of the control.
+  kubectl('patch', 'cronjob', `session-${routine.id}`, '--type=merge', '-p', '{"spec":{"suspend":true}}')
+  const owner = JSON.parse(kubectl('get', 'pod', run, '-o', 'json')).metadata.ownerReferences?.[0]
+  check(owner?.kind === 'Job' && owner.controller, 'the routine ran in a pod of a Job the cluster made', run)
+  const routineText = await finish(routine.id, 'routine')
+  check(received.length > before && received.slice(before).every(({ host, value }) => value === VALUES.routine && host.startsWith('signin.example')), 'the routine signed in on the allowed website, and the other one got nothing')
+  check(routineText.includes('browser_site_not_allowed'), 'the routine heard that the other website is not allowed')
+  check(routineText.includes('Welcome, you entered [secret:shop-login]'), 'the page that shows the value again is masked for the routine')
+  await page.goto(`http://127.0.0.1:5173/s/${routine.id}`)
+  await page.locator('[data-typed-secret]').first().waitFor({ timeout: 30_000 }).catch(() => {})
+  check((await page.locator('[data-typed-secret]').allInnerTexts()).includes(`Typed shop-login on ${SITE}`), 'the routine\'s history says where it was typed')
+  await page.screenshot({ path: path.join(out, 'routine.png') })
+  inStoreOnly('routine', VALUES.routine)
+  await end(routine.id, 'Scheduled')
+  const scheduled = await search(routine.id, VALUES.routine)
+  report('routine', scheduled)
+  check(!scheduled.keys.some(key => /cookie/i.test(key)), 'the routine stored no browser cookies')
+  check(scheduled.keys.length > 0 && Object.values(scheduled.found).every(({ hits }) => !hits.length), 'the routine: the value is nowhere')
+
+  // ---- 4. Control: the value as a text
   const control = await session('Claude', 'control', { autoApprove: true })
   await finish(control.id, 'control')
   await end(control.id)

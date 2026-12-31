@@ -56,6 +56,10 @@ other alphabets as punycode, and shows that to the person in the chat message an
 
 ## What the person sees
 
+The area with the button says itself what the button allows: the name, the exact website and which sessions get it. On a
+phone the choices above it scroll out of sight, and a button that allows something nobody can see is no consent. With very
+large text on a small screen this area is taller than the card; it then scrolls with the button instead of staying fixed.
+
 The conversation has a line "Typed <name> on <site>" outside the folded steps, also in a routine's history. It
 comes from the browser tool's own confirmation in the transcript, so it needs no second record. Rejected as the
 only record: an agent could call the hub without the tool, and its transcript would not show that. The hub
@@ -83,7 +87,8 @@ site, counts from the next request on. The session's messages are masked with th
 
 ## What this does not protect from
 
-- A page can still show what was typed. The hub masks it in texts, but a screenshot of such a page has it as a picture.
+- A page can still show what was typed. If a page shows the value as readable text, a screenshot can contain it: the
+  hub masks texts, and only the field itself is covered in pictures. The web app says so.
 - An agent that deliberately inspects the browser, for example through its debugging port, can read the field.
 - A site the owner allows gets the value; that is the purpose.
 

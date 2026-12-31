@@ -574,6 +574,23 @@ describe('a request to sign in to a website (#958)', () => {
     wrapper.unmount()
   })
 
+  it('says in the action area what the button allows, for each choice', async () => {
+    mocks.api.listSecrets.mockResolvedValue([web, { ...web, id: 'ok', sites: [site] }])
+    const wrapper = await card()
+    const says = () => wrapper.get('.foot [data-secret-request-allows]').text().replace(/\s+/g, ' ')
+    const save = wrapper.get('[data-secret-request-save]')
+    expect(says()).toBe(`Saves shop-login for this session only. Allows ${site} Check this address.`)
+    expect(save.attributes('aria-describedby')).toBe(wrapper.get('[data-secret-request-allows]').attributes('id'))
+    await wrapper.get('[data-secret-request-any-field]').setValue(true)
+    expect(says()).toContain('also in normal text fields')
+    await wrapper.get('[data-secret-request-replace]').setValue('web')
+    expect(says()).toContain(`Replaces shop-login in every session that uses it. Allows ${site}`)
+    expect(says()).not.toContain('normal text fields')
+    await wrapper.get('[data-secret-request-replace]').setValue('ok')
+    expect(says()).toContain(`Already allowed on ${site}`)
+    expect(save.text()).toBe('Replace the value')
+  })
+
   it('changes no websites when the stored secret is allowed there already', async () => {
     mocks.api.listSecrets.mockResolvedValue([{ ...web, sites: [site] }])
     const wrapper = await card()

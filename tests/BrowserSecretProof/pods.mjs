@@ -11,14 +11,18 @@ export const kubectl = (...args) => execFileSync(KUBECTL, ['--kubeconfig', KUBEC
 const get = (...args) => { try { return JSON.parse(kubectl('get', ...args, '-o', 'json')) } catch { return null } }
 const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CLAUDE|CODEX|AGENTHUB|ANTHROPIC|OPENAI|OTEL|S3|NODE_OPTIONS|MCP|DISABLE)/.test(name)))
 
-function envOf(container) {
+const fieldOf = (pod, at) => {
+  const label = /^metadata\.labels\['(.+)'\]$/.exec(at)
+  return at === 'status.podIP' ? '127.0.0.1' : label ? pod.metadata.labels[label[1]] : at.split('.').reduce((value, key) => value?.[key], pod)
+}
+function envOf(pod, container) {
   const env = {}
   for (const entry of container.env || []) {
     if (entry.value !== undefined) env[entry.name] = entry.value
     else if (entry.valueFrom?.secretKeyRef) {
       const value = get('secret', entry.valueFrom.secretKeyRef.name)?.data?.[entry.valueFrom.secretKeyRef.key]
       if (value !== undefined) env[entry.name] = Buffer.from(value, 'base64').toString()
-    } else if (entry.valueFrom?.fieldRef) env[entry.name] = '127.0.0.1'
+    } else if (entry.valueFrom?.fieldRef) env[entry.name] = fieldOf(pod, entry.valueFrom.fieldRef.fieldPath) ?? ''
   }
   return env
 }
@@ -26,7 +30,7 @@ const report = (name, ready) => kubectl('patch', 'pod', name, '--subresource=sta
   phase: 'Running', podIP: '127.0.0.1', podIPs: [{ ip: '127.0.0.1' }], conditions: [{ type: 'Ready', status: ready ? 'True' : 'False' }] } }))
 
 function startSession(pod, dir) {
-  const agent = pod.spec.containers.find(container => container.name === 'agent'), env = envOf(agent)
+  const agent = pod.spec.containers.find(container => container.name === 'agent'), env = envOf(pod, agent)
   const kind = /codex/.test(agent.image) ? 'codex' : 'claude', runtime = path.join(dir, 'runtime'), secrets = path.join(dir, 'secrets')
   fs.cpSync(path.join(REPO, 'agent-runtime'), runtime, { recursive: true, filter: source => path.basename(source) !== 'node_modules' })
   for (const file of ['server.js', 'package.json']) fs.copyFileSync(path.join(runtime, 'session-agent', file), path.join(runtime, file))
@@ -38,7 +42,10 @@ function startSession(pod, dir) {
   const walk = at => fs.readdirSync(at, { withFileTypes: true }).forEach(entry => {
     const file = path.join(at, entry.name)
     if (entry.isDirectory()) walk(file)
-    else if (entry.isFile() && /\.(sh|m?js)$/.test(entry.name)) { const mode = fs.statSync(file).mode; fs.writeFileSync(file, moved(fs.readFileSync(file, 'utf8'), '(["\'` =>])')); fs.chmodSync(file, entry.name.endsWith('.sh') ? 0o755 : mode) }
+    else if (entry.isFile() && /\.(sh|m?js)$/.test(entry.name)) {
+      fs.writeFileSync(file, moved(fs.readFileSync(file, 'utf8'), '(["\'` =>])'))
+      if (entry.name.endsWith('.sh')) fs.chmodSync(file, 0o755)
+    }
   })
   walk(runtime)
   if (kind === 'codex') {
@@ -57,7 +64,7 @@ function startSession(pod, dir) {
 }
 
 function startBrowser(pod, dir) {
-  const env = envOf(pod.spec.containers[0])
+  const env = envOf(pod, pod.spec.containers[0])
   const chromium = spawn(CHROME, ['--remote-debugging-port=9223', `--user-data-dir=${path.join(RIG, 'profiles', pod.metadata.uid)}`, '--no-first-run', '--no-default-browser-check',
     '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--disable-sync', '--ignore-certificate-errors',
     '--host-resolver-rules=MAP signin.example 127.0.0.1:18443, MAP other.example 127.0.0.1:18443', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
@@ -102,6 +109,6 @@ export function followPods() {
       await new Promise(resolve => setTimeout(resolve, 400))
     }
   })()
-  return { dirs, exited: name => [...pods.values()].filter(entry => entry.name === name).every(entry => entry.exited),
+  return { dirs, exited: name => [...pods.values()].filter(entry => entry.name === name || entry.name.startsWith(`${name}-`)).every(entry => entry.exited),
     async stop() { stopped = true; await loop; for (const { child, exited } of pods.values()) if (!exited) child.kill('SIGTERM') } }
 }
