@@ -11,7 +11,7 @@ const load = createRequire(path.join(runtime, 'session-agent/package.json'));
 const { Client } = load('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = load('@modelcontextprotocol/sdk/client/stdio.js');
 
-async function proof() {
+async function proof(mode) {
   const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cursor-browser-proof-'));
   const config = path.join(home, '.cursor');
   fs.mkdirSync(config);
@@ -19,6 +19,14 @@ async function proof() {
   for (const dir of ['common', 'cursor', 'browser'])
     fs.cpSync(path.join(runtime, dir), path.join(home, dir), { recursive: true });
   fs.symlinkSync(path.join(runtime, 'session-agent/node_modules'), path.join(home, 'node_modules'));
+  // What Cursor really gives the server, not what the configuration asks for.
+  const given = path.join(home, 'given.json');
+  const names = ['AGENTHUB_MODE', 'AGENTHUB_RUN_UID', 'AGENTHUB_POD_UID'];
+  fs.renameSync(path.join(home, 'browser/server.mjs'), path.join(home, 'browser/shipped.mjs'));
+  fs.writeFileSync(path.join(home, 'browser/server.mjs'), `import fs from 'node:fs';
+fs.writeFileSync(${JSON.stringify(given)}, JSON.stringify(${JSON.stringify(names)}.map(name => process.env[name])));
+await import('./shipped.mjs');
+`);
   const page = http.createServer((req, res) => {
     res.setHeader('content-type', 'text/html');
     res.end('<title>Proof</title><button aria-label="Continue" onclick="this.textContent=123;this.ariaLabel=123">Continue</button>');
@@ -28,17 +36,21 @@ async function proof() {
       res.writeHead(403).end();
       return;
     }
+    asked.push([req.headers['x-agent-run'], req.headers['x-agent-pod']]);
     res.end(JSON.stringify({ phase: 'Running', cdpEndpoint }));
   });
   const client = new Client({ name: 'proof', version: '1' });
+  const asked = [];
   let cdpEndpoint, chrome;
   try {
     for (const server of [hub, page]) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const env = {
       PATH: process.env.PATH, HOME: home, RUNTIME: home, CURSOR_CONFIG_DIR: config,
       AGENTHUB_BROWSER_ENABLED: '1', AGENTHUB_CALLBACK_TOKEN: 'synthetic',
-      AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:' + hub.address().port + '/session'
+      AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:' + hub.address().port + '/session',
+      AGENTHUB_MODE: mode, ...(mode === 'scheduled' ? { AGENTHUB_RUN_UID: 'job-1', AGENTHUB_POD_UID: 'pod-1' } : {})
     };
+    const run = [env.AGENTHUB_RUN_UID, env.AGENTHUB_POD_UID];
     const source = fs.readFileSync(path.join(home, 'cursor/entrypoint.sh'), 'utf8');
     execFileSync('bash', ['--norc', '-eu', '-c', source.slice(source.indexOf('# Policy before CLI'), source.indexOf('# State restore always'))], { env, cwd: home });
     if (process.env.CURSOR_CLI) {
@@ -46,7 +58,10 @@ async function proof() {
         const output = execFileSync(process.env.CURSOR_CLI, ['--disable-auto-update', 'mcp', ...args], { env, cwd: work, timeout: 120000, encoding: 'utf8' });
         console.log(output.trim());
         if (args[0] === 'list') assert.match(output, /agenthub_browser: (ready|disabled)/);
-        if (args[0] === 'list-tools') assert.match(output, /browser_navigate/);
+        if (args[0] === 'list-tools') {
+          assert.match(output, /browser_navigate/);
+          assert.deepEqual(JSON.parse(fs.readFileSync(given)), names.map(name => env[name] ?? null));
+        }
       }
     }
     // The CLI lists tools but has no mcp call command. Use the same entry over stdio.
@@ -56,7 +71,7 @@ async function proof() {
       entry.env[key] = env[key];
     }
     chrome = spawn(process.env.CHROMIUM, ['--headless', '--remote-debugging-port=0', '--user-data-dir=' + path.join(home, 'profile'),
-      ...(process.env.CHROMIUM_FLAGS || '').split(' ').filter(Boolean), 'about:blank'], { env: { HOME: home, PATH: env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH }, stdio: ['ignore', 'ignore', 'pipe'] });
+      ...(process.env.CHROMIUM_FLAGS || '').split(' ').filter(Boolean), 'about:blank'], { env: { HOME: home, PATH: env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH, FONTCONFIG_FILE: process.env.FONTCONFIG_FILE }, stdio: ['ignore', 'ignore', 'pipe'] });
     cdpEndpoint = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Error('Chromium startup timed out')), 30000);
       chrome.on('error', reject);
@@ -67,6 +82,7 @@ async function proof() {
       });
     });
     await client.connect(new StdioClientTransport(entry));
+    assert.match(client.getInstructions(), mode === 'scheduled' ? /nobody can help/ : /shown live to the user/);
     async function call(name, args = {}) {
       const result = await client.callTool({ name, arguments: args });
       assert.ok(!result.isError, JSON.stringify(result.content));
@@ -77,7 +93,9 @@ async function proof() {
     assert.match(snapshot, /Continue/);
     await call('browser_click', { ref: snapshot.match(/e\d+-\d+/)[0] });
     assert.equal(JSON.parse(await call('browser_snapshot')).elements[0].name, '123');
-    console.log('Navigation, snapshot, click and changed snapshot passed.');
+    assert.ok(asked.length);
+    for (const headers of asked) assert.deepEqual(headers, run);
+    console.log(mode + ': navigation, snapshot, click and changed snapshot passed.');
   } finally {
     await client.close();
     if (chrome?.exitCode === null && chrome.pid) {
@@ -90,4 +108,4 @@ async function proof() {
     fs.rmSync(home, { force: true, recursive: true, maxRetries: 3 });
   }
 }
-proof().catch(error => { console.error(error); process.exitCode = 1; });
+(async () => { for (const mode of ['interactive', 'scheduled']) await proof(mode); })().catch(error => { console.error(error); process.exitCode = 1; });

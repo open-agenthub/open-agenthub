@@ -29,8 +29,9 @@ already decided for C.
   within minutes, when the owner turns the switch off during a run. A second value,
   `browser.scheduled.maxRunning`, default 5, limits how many runs have a browser at the same time.
 
-A routine with Cursor cannot have it yet, because that runtime has no browser tools: the switch is disabled with
-that reason, the API refuses it, and a copy made for Cursor starts without it. A switch that does nothing would be worse.
+The switch gives a run the browser, not the permission to use it. With auto-approve off the browser tools must be on the
+allow list, for every agent, or the run goes on without a browser. The dialog says so at the switch. Adding them to the list
+by itself was rejected: the owner would give a permission without having seen it.
 
 Only the owner can change the switch. An agent cannot turn it on: the session tools do not offer the
 field and say so.

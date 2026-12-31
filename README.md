@@ -48,8 +48,8 @@ air-gapped deployment has not been tested end to end. Internal tools need a reac
 network path and the access you grant; AgentHub does not provide a built-in VPN.
 The packaged Claude Code, Codex, Cursor, OpenCode and OpenClaw runtimes support the integrated browser
 when it is enabled and allowed. An interactive session can receive the next task;
-an autonomous session handles one task and ends. **Scheduled runs work without the
-integrated browser for now.**
+an autonomous session handles one task and ends. A scheduled run gets the browser
+only if its owner allows it.
 
 We use AgentHub to work on AgentHub itself, with us setting direction and reviewing
 decisions. [Meet our AI leads and inspect selected outputs](https://open-agenthub.github.io/blog/meet-our-ai-leads/).
@@ -77,8 +77,8 @@ sharing and governance features use a paid commercial Enterprise licence.
   in this browser. Claude Workspace sessions stream live; terminal sessions show
   their saved native conversation where available. Switch views without restarting the agent.
 - **Interactive, autonomous, or scheduled sessions** — watch and answer live, hand off a
-  prompt for unattended work, or run recurring jobs as CronJobs. Scheduled sessions do
-  not have the integrated browser.
+  prompt for unattended work, or run recurring jobs as CronJobs. A scheduled session has the
+  integrated browser only if its owner allows it.
 - **Claude, Codex, Cursor, OpenClaw, or OpenCode per session** — choose the agent and Subscription or API-key
   billing independently in every mode. OpenCode runs on an OpenCode Go subscription (or Zen) through
   one API key from the opencode.ai console. Cursor, OpenClaw, and OpenCode are peer agents with the same session

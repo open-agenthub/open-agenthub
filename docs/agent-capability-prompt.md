@@ -77,6 +77,10 @@ If either browser module is missing, clear the flag before writing the workspace
 Invoking a tool follows Cursor's existing permissions and auto-approve setting. Chromium
 runs in the separate browser pod, so the image needs only the browser scripts.
 
+Its entry also names the mode, the run and the pod. Cursor passes on only what an entry names. Without the mode, the agent
+of a routine would be told that a person watches. Without the run and pod, the hub would refuse the routine its browser
+([`scheduled-browser.md`](scheduled-browser.md)).
+
 ## Cursor built-in tools (#965)
 
 Cursor filters the environment of stdio servers. The runtime declares each built-in

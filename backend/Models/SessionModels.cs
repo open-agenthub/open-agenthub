@@ -797,7 +797,7 @@ public static class SessionDuplication
             // Configuration, like the deadline: a copy keeps the source's choice unless told otherwise.
             AccountFailover = request.AccountFailover ?? source.AccountFailover,
             // Cursor has no browser yet; the copy starts without it instead of being refused.
-            ScheduledBrowser = source.ScheduledBrowser && agent != AgentKind.Cursor
+            ScheduledBrowser = source.ScheduledBrowser
         };
     }
 

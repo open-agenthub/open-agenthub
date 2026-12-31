@@ -15,5 +15,8 @@ callback stands in for browser provisioning and checks a synthetic token. The CL
 no MCP call subcommand, so a stdio client exercises the generated entry. This does
 not verify a model's tool approval prompt or a deployed browser pod.
 
+It runs once as an interactive session and once as a run of a routine. For both it compares the mode, run and pod
+that Cursor passes to the browser server, the server's instructions, and the run and pod in its requests to the hub.
+
 Run `node --test test/cursor-browser.test.js` in `agent-runtime/session-agent` for the
 installation switch, blocked and missing servers, restored configuration and policy.

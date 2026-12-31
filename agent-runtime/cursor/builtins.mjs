@@ -14,8 +14,11 @@ function add(name, merge, extra = []) {
   config.mcpServers[name] = entry;
 }
 
+// Without the mode the server tells a routine's agent that somebody watches the browser. Without the run and
+// pod the hub refuses a routine the browser (BrowserRequestAuthorizer).
 if (env.AGENTHUB_BROWSER_ENABLED === '1')
-  add('agenthub_browser', (await import('../browser/configure-claude.mjs')).mergeClaudeMcp);
+  add('agenthub_browser', (await import('../browser/configure-claude.mjs')).mergeClaudeMcp,
+    ['AGENTHUB_MODE', 'AGENTHUB_RUN_UID', 'AGENTHUB_POD_UID']);
 if (env.AGENTHUB_SPAWN_MCP_ENABLED === '1')
   add('agenthub_sessions', (await import('../sessions/configure.mjs')).mergeSessionsMcp,
     ['AGENTHUB_SESSION_ID', 'AGENTHUB_SECRET_ENV', 'AGENTHUB_CONTAINERS_ENABLED', 'AGENTHUB_SECRETS_DIR', 'HOME']);

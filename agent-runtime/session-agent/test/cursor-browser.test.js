@@ -33,6 +33,7 @@ for (const state of ['enabled', 'disabled', 'blocked', 'missing', 'browser only'
       AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 'synthetic',
       AGENTHUB_HAS_MCP: state === 'browser only' ? '0' : '1',
       AGENTHUB_BROWSER_ENABLED: state === 'disabled' ? '0' : '1',
+      AGENTHUB_MODE: 'scheduled', AGENTHUB_RUN_UID: 'job-1', AGENTHUB_POD_UID: 'pod-1',
       AGENTHUB_BLOCKED_MCP_SERVERS: state === 'blocked' ? '["agenthub_browser"]' : '[]'
     };
     const flags = execFileSync('node', [path.join(root, 'common/mcp-startup-policy.js')], { env });
@@ -46,11 +47,16 @@ for (const state of ['enabled', 'disabled', 'blocked', 'missing', 'browser only'
     if (!enabled) return;
     assert.deepEqual(mcpServers.agenthub_browser, {
       command: 'node', args: [path.join(home, 'browser/server.mjs')],
-      env: { AGENTHUB_CALLBACK_URL: '${env:AGENTHUB_CALLBACK_URL}', AGENTHUB_CALLBACK_TOKEN: '${env:AGENTHUB_CALLBACK_TOKEN}' }
+      env: Object.fromEntries(['AGENTHUB_CALLBACK_URL', 'AGENTHUB_CALLBACK_TOKEN', 'AGENTHUB_MODE', 'AGENTHUB_RUN_UID', 'AGENTHUB_POD_UID']
+        .map(name => [name, '${env:' + name + '}']))
     });
-    const { args } = buildCommand({ AGENTHUB_MODE: 'autonomous', AGENTHUB_HAS_MCP: hasMcp, AGENTHUB_PROMPT: 'check' }, false);
+    assert.match(capabilityBlock(env, home), /nobody can help/);
+    // Having the server is no permission: without auto-approve an unattended run is held to the allow list.
+    for (const AGENTHUB_MODE of ['autonomous', 'scheduled']) {
+      const { args } = buildCommand({ AGENTHUB_MODE, AGENTHUB_HAS_MCP: hasMcp, AGENTHUB_PROMPT: 'check' }, false);
+      assert.deepEqual(args.filter(arg => /force|approve|yolo/.test(arg)), []);
+    }
     assert.equal(hasMcp, env.AGENTHUB_HAS_MCP);
-    assert.ok(!args.includes('--force'));
   });
 }
 
