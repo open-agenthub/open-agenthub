@@ -24,6 +24,15 @@ public sealed record TranscriptEntry(string Role, string Text, DateTime? At, str
     /// <summary>On a <c>note</c>: what kind it is and the text behind its line. The line alone is complete,
     /// so a reader that does not know this shows it as it is.</summary>
     public TranscriptNotice? Notice { get; init; }
+    /// <summary>What <see cref="NativeTranscript.Render"/> prints instead of <see cref="Text"/>: the text the
+    /// CLI recorded. Callers of the remote API and the MCP tools hold a character position in that
+    /// rendering. Printing the short line there made it shorter, and a poller carried over the update
+    /// would have skipped what came after a summary.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? Recorded { get; init; }
+    /// <summary>Which of the CLI's two ways of recording a task's end this came from.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SourceKind { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string? PromptId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
@@ -117,7 +126,7 @@ public static partial class NativeTranscript
                 "result" => "Result",
                 "note" => "Note",
                 _ => entry.Role
-            }).Append('\n').Append(entry.Text.TrimEnd()).Append('\n');
+            }).Append('\n').Append((entry.Recorded ?? entry.Text).TrimEnd()).Append('\n');
         }
         return sb.ToString();
     }
@@ -356,10 +365,10 @@ public static partial class NativeTranscript
 
     // ------------------------------------------------------------------ shared
 
-    private static void AddText(List<TranscriptEntry> entries, string role, string? text, DateTime? at)
+    private static void AddText(List<TranscriptEntry> entries, string role, string? text, DateTime? at, string? recorded = null)
     {
         if (!string.IsNullOrWhiteSpace(text))
-            entries.Add(role == "user" ? WithAttachments(new TranscriptEntry(role, text, at), PathAttachments(text))
+            entries.Add(role == "user" ? WithAttachments(new TranscriptEntry(role, text, at) { Recorded = recorded }, PathAttachments(text))
                 : new TranscriptEntry(role, text, at));
     }
 

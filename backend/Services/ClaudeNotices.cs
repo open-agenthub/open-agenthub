@@ -29,8 +29,8 @@ public static partial class NativeTranscript
     [GeneratedRegex(@"^\s*(?:<command-message>[^<]*</command-message>\s*)?<command-name>(/[^<\s]+)</command-name>\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-args>([\s\S]*)</command-args>)?\s*$")]
     private static partial Regex CommandLine();
 
-    // Has its own line already, or a boundary of its own.
-    private static readonly HashSet<string> SilentCommands = new(StringComparer.Ordinal) { "/clear", "/new", "/compact", "/model" };
+    // The Workspace renders a boundary of its own for these.
+    private static readonly HashSet<string> SilentCommands = new(StringComparer.Ordinal) { "/clear", "/new" };
 
     /// <summary>
     /// Adds what a line the CLI wrote on its own says, and returns true when it was one, including
@@ -45,7 +45,7 @@ public static partial class NativeTranscript
             // A task that ends while the agent works is delivered beside the next tool result.
             if (!root.TryGetProperty("attachment", out var queued) || StringOr(queued, "type") != "queued_command" ||
                 OriginKind(queued) != "task-notification") return false;
-            entries.Add(TaskNotice(ContentText(queued, "prompt"), at));
+            AddTask(ContentText(queued, "prompt"), at, entries, duringTurn: true);
             return true;
         }
         if (type == "system")
@@ -76,14 +76,14 @@ public static partial class NativeTranscript
             switch (StringOr(origin, "kind"))
             {
                 case "task-notification":
-                    entries.Add(TaskNotice(text, at));
+                    AddTask(text, at, entries, duringTurn: false);
                     return true;
                 case "human":
                     // A command or skill of the person's own. Typed text carries a promptSource, so
                     // the same markup written or pasted by hand is left alone.
                     if (StringOr(root, "promptSource") is null && CommandLine().Match(text) is { Success: true } own)
                     {
-                        if (!SilentCommands.Contains(own.Groups[1].Value)) AddText(entries, "user", CommandText(own), at);
+                        if (!SilentCommands.Contains(own.Groups[1].Value)) AddText(entries, "user", CommandText(own), at, recorded: text);
                         return true;
                     }
                     return false;
@@ -112,34 +112,39 @@ public static partial class NativeTranscript
         if (CommandLine().Match(text) is { Success: true } command)
         {
             if (!SilentCommands.Contains(command.Groups[1].Value))
-                entries.Add(new TranscriptEntry("note", "Command: " + OneLine(CommandText(command)), at) { Notice = new("command") });
+                entries.Add(new TranscriptEntry("note", "Command: " + OneLine(CommandText(command)), at) { Notice = new("command"), Recorded = text });
             return true;
         }
         var trimmed = text.Trim();
         if (Whole(trimmed, "bash-input") is { } shell)
         {
-            entries.Add(new TranscriptEntry("note", "Shell: " + OneLine(shell), at) { Notice = new("command") });
+            entries.Add(new TranscriptEntry("note", "Shell: " + OneLine(shell), at) { Notice = new("command"), Recorded = text });
             return true;
         }
         string? output = null;
-        if (Whole(trimmed, "local-command-stdout") is { } stdout)
-        {
-            // The boundary above it says so already.
-            if (AnsiEscape().Replace(stdout, "").TrimStart().StartsWith("Compacted", StringComparison.Ordinal)) return true;
-            output = stdout;
-        }
+        if (Whole(trimmed, "local-command-stdout") is { } stdout) output = stdout;
         else if (Whole(trimmed, "local-command-stderr") is { } stderr) output = stderr;
         else if (trimmed.StartsWith("<bash-stdout>", StringComparison.Ordinal) && trimmed.EndsWith("</bash-stderr>", StringComparison.Ordinal))
             output = Between(trimmed, "bash-stdout") + "\n" + Between(trimmed, "bash-stderr");
         if (output is null) return false;
         output = AnsiEscape().Replace(output, "").Trim();
-        if (output.Length == 0) return true;
-        entries.Add(Notice("output", "Command output: " + OneLine(output.Split('\n', 2)[0]), null, output, MaxToolChars, at));
+        entries.Add(Notice("output", "Command output: " + (output.Length == 0 ? "none" : OneLine(output.Split('\n', 2)[0])), null, output, MaxToolChars, at, text));
         return true;
     }
 
     private static string CommandText(Match command)
         => (command.Groups[1].Value + " " + command.Groups[2].Value.Trim()).TrimEnd();
+
+    // The CLI records a task's end either beside a tool result or as a line of its own. Should it do
+    // both, one is enough. The whole text decides, not the task's id: an agent that is sent on its
+    // way again ends a second time under the same id.
+    private static void AddTask(string text, DateTime? at, List<TranscriptEntry> entries, bool duringTurn)
+    {
+        var entry = TaskNotice(text, at) with { SourceKind = duringTurn ? "attachment" : "line" };
+        for (var index = entries.Count - 1; index >= 0; index--)
+            if (entries[index].SourceKind is { } kind && kind != entry.SourceKind && entries[index].Recorded == entry.Recorded) return;
+        entries.Add(entry);
+    }
 
     // <task-notification> with the parts id, output-file, status, summary and, depending on the task,
     // note, event and result. Every part can be missing; what is not understood stays in the body.
@@ -173,14 +178,15 @@ public static partial class NativeTranscript
         body.Append(summary);
         if (Between(text, "task-id")?.Trim() is { Length: > 0 } id) body.Append("\nTask: ").Append(OneLine(id));
         if (Decoded(Between(text, "output-file"))?.Trim() is { Length: > 0 } file) body.Append("\nOutput: ").Append(OneLine(file));
-        return Notice("task", title, state, body.ToString(), MaxToolChars, at);
+        return Notice("task", title, state, body.ToString(), MaxToolChars, at, text);
     }
 
-    private static TranscriptEntry Notice(string kind, string title, string? state, string body, int limit, DateTime? at)
+    private static TranscriptEntry Notice(string kind, string title, string? state, string body, int limit, DateTime? at, string? recorded = null)
     {
+        recorded ??= body;
         body = AnsiEscape().Replace(body, "").Trim();
         if (body.Length > limit) body = Cut(body, limit) + "…";
-        return new("note", title, at) { Notice = new(kind, state, body.Length == 0 ? null : body) };
+        return new("note", title, at) { Notice = new(kind, state, body.Length == 0 ? null : body), Recorded = UnwrapPastes(recorded) };
     }
 
     // Plain searches instead of an XML parser: the block is not XML, its values are free text that a

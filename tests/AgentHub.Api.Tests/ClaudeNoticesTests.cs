@@ -37,6 +37,8 @@ public class ClaudeNoticesTests
             ("output", null, "Command output: from the shell line"),
             ("scheduled", null, "Scheduled prompt"),
             ("compaction", null, "Earlier conversation was summarised"),
+            ("command", null, "Command: /compact"),
+            ("output", null, "Command output: Compacted (ctrl+o to see full summary)"),
         ], notes.Select(entry => (entry.Notice?.Kind, entry.Notice?.State, entry.Text)));
         Assert.All(notes, entry => Assert.NotNull(entry.At));
         Assert.StartsWith("ready\n\nMonitor \"Wait for the build\" stream ended\nTask: ", notes[2].Notice!.Body);
@@ -56,15 +58,62 @@ public class ClaudeNoticesTests
     }
 
     [Fact]
-    public void ReadersOfPlainTextGetTheLineWithoutTheFoldedText()
+    public void ReadersOfPlainTextGetTheRecordedTextUnderNote()
     {
         var text = NativeTranscript.Render(NativeTranscript.Parse(Recorded));
 
-        Assert.Contains("## Note\nBackground task failed: Run the checks (exit code 3)\n", text);
-        Assert.Contains("## Note\nEarlier conversation was summarised\n", text);
-        Assert.DoesNotContain("This session is being continued", text);
-        // The pasted one is the person's.
-        Assert.Single(text.Split("<task-notification>").Skip(1));
+        Assert.Contains("## Note\nThis session is being continued from a previous conversation", text);
+        Assert.Contains("<status>failed</status>", text);
+        // Only the one the person pasted is under their name.
+        Assert.Equal("pasted", Assert.Single(text.Split("## User\n<task-notification>\n<task-id>").Skip(1))[..6]);
+    }
+
+    // Callers of the remote API and the MCP tools keep a character position between two polls. The
+    // file is what release 1.41 printed for the same recording.
+    [Fact]
+    public void APositionFromBeforeTheUpdateNeverSkipsText()
+    {
+        var before = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "claude-own-messages.1.41.txt"));
+        var after = NativeTranscript.Render(NativeTranscript.Parse(Recorded));
+        string[] Blocks(string text) => text.Split("\n\n## ").Select(block => block[(block.IndexOf('\n') + 1)..].TrimEnd()).ToArray();
+        var old = Blocks(before);
+        Assert.True(old.Length > 40);
+        Assert.True(after.Length > before.Length);
+
+        for (var position = 0; position <= before.Length; position++)
+        {
+            // What the poller has not seen yet, as whole blocks, must all come in the next pages.
+            var unseen = before[position..].Split("\n\n## ").Skip(1).Select(block => block[(block.IndexOf('\n') + 1)..].TrimEnd());
+            var page = TranscriptPage.From("s", "Running", after, position, null);
+            var at = 0;
+            foreach (var block in unseen)
+            {
+                var found = page.Text.IndexOf(block, at, StringComparison.Ordinal);
+                Assert.True(found >= 0, $"skipped from {position}: {block}");
+                at = found + block.Length;
+            }
+        }
+    }
+
+    [Fact]
+    public void AnOpenConversationIsReadAgainAfterTheUpdate()
+    {
+        // 1.41 sent null here for a conversation without a boundary; a client reloads when it changes.
+        Assert.NotNull(ConversationPage.FromEntries("s", "Running", NativeTranscript.Parse(Recorded), 3, null).ConversationId);
+    }
+
+    [Fact]
+    public void ATaskRecordedBothWaysIsShownOnce_ButASecondEndIsNotLost()
+    {
+        const string text = "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent \"Look\" completed</summary>\n</task-notification>";
+        var during = new { type = "attachment", attachment = new { type = "queued_command", commandMode = "task-notification", prompt = text, origin = new { kind = "task-notification" } } };
+        string Lines(params object[] rows) => string.Join('\n', rows.Select(row => JsonSerializer.Serialize(row)));
+
+        Assert.Single(NativeTranscript.Parse(Lines(during, Task(text))));
+        Assert.Single(NativeTranscript.Append(NativeTranscript.Parse(Lines(Task(text))), Lines(during)));
+        // An agent sent on its way again ends twice under one id.
+        Assert.Equal(2, NativeTranscript.Parse(Lines(Task(text), Task(text))).Count);
+        Assert.Equal(2, NativeTranscript.Parse(Lines(during, Task(text.Replace("completed</status>", "failed</status>")))).Count);
     }
 
     [Theory]
@@ -152,7 +201,6 @@ public class ClaudeNoticesTests
     [Theory]
     [InlineData("/clear")]
     [InlineData("/new")]
-    [InlineData("/compact")]
     public void CommandsWithABoundaryOfTheirOwnAddNothing(string command)
     {
         var text = $"<command-name>{command}</command-name>\n<command-message>x</command-message>\n<command-args></command-args>";
@@ -170,7 +218,10 @@ public class ClaudeNoticesTests
     {
         var entry = NativeTranscript.Parse(Recorded).First(e => e.Notice?.State == "failed");
 
-        Assert.Equal(entry, JsonSerializer.Deserialize<TranscriptEntry>(JsonSerializer.Serialize(entry)));
+        var read = JsonSerializer.Deserialize<TranscriptEntry>(JsonSerializer.Serialize(entry))!;
+        Assert.Equal((entry.Role, entry.Text, entry.At, entry.Notice), (read.Role, read.Text, read.At, read.Notice));
+        // The folded text goes to the browser once, not a second time as the recorded block.
+        Assert.DoesNotContain("task-notification", JsonSerializer.Serialize(entry));
         Assert.Null(JsonSerializer.Deserialize<TranscriptEntry>("""{"Role":"note","Text":"Model switched","At":null,"Tool":null}""")!.Notice);
     }
 }

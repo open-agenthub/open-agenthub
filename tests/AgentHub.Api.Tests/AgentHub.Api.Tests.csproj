@@ -26,6 +26,7 @@
   <ItemGroup>
     <None Update="Fixtures/claude-startup.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/claude-own-messages.jsonl" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/claude-own-messages.1.41.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
