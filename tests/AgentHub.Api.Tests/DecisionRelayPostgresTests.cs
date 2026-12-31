@@ -284,6 +284,59 @@ public class DecisionRelayPostgresTests
         Assert.DoesNotContain(rig.Slack.Posts, c => c.Method == "chat.update");
     }
 
+    [PostgreSqlFact]
+    public async Task TelegramButtonTargets()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var users = new UserDirectory(rig.Db.Configuration);
+        var writer = new PermissionStore(rig.Db.Configuration);
+        foreach (var scenario in new[] { "clear", "move", "off", "closed", "channel", "message", "platform", "early", "partial", "topic", "current" })
+        {
+            await users.SetTelegramEnabledAsync("alice", true);
+            var topic = scenario == "topic";
+            var chat = topic ? "-55" : TelegramChat;
+            await users.SetTelegramLinkAsync("alice", chat, topic);
+            await writer.CreateAsync(new PermissionRequest { Id = scenario, SessionId = "s1", Owner = "alice", Tool = scenario });
+            if (scenario != "early")
+                await writer.SetPromptMessageAsync(scenario, scenario == "platform" ? "slack" : "telegram",
+                    scenario == "channel" ? "6" : chat, scenario == "message" ? "902" : "901");
+            if (scenario == "partial")
+                await rig.Db.ExecuteAsync("UPDATE permission_requests SET message_ts=NULL WHERE id='partial'");
+            if (scenario == "closed") await writer.ResolveAsync(scenario, "deny");
+            if (scenario is "clear" or "closed") await users.ClearTelegramLinkAsync("alice");
+            if (scenario == "move") await users.SetTelegramLinkAsync("bob", chat, false);
+            if (scenario == "off") await users.SetTelegramEnabledAsync("alice", false);
+            int before = rig.Telegram.Calls.Count;
+            await rig.TelegramAsync(new { update_id = 1, callback_query = new
+            {
+                id = "cb", data = PermissionAction.Id("allowAlways", scenario), from = new { id = 5 },
+                message = new { message_id = 901, chat = new { id = long.Parse(chat), type = topic ? "supergroup" : "private" } }
+            } });
+            bool current = scenario is "early" or "partial" or "topic" or "current";
+            Assert.Equal(current ? "allowAlways" : scenario == "closed" ? "deny" : null, await writer.GetDecisionAsync(scenario));
+            Assert.Equal(current, await writer.IsAlwaysAllowedAsync("s1", scenario));
+            if (!current) Assert.Equal("This button is no longer valid", Assert.Single(rig.Telegram.Calls.Skip(before)).Text);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task DecisionButtonsFollowChatSettings()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var request = await rig.AskAsync(Deploy);
+        var users = new UserDirectory(rig.Db.Configuration);
+        await users.SetTelegramEnabledAsync("alice", false);
+        await users.SetSlackPrefsAsync("alice", false, SlackChannel);
+        await rig.SlackClickAsync("U_ALICE", DecisionAction.Option(0, request.Id));
+        await rig.TelegramAsync(new { update_id = 1, callback_query = new
+        {
+            id = "cb", data = DecisionAction.Option(0, request.Id), from = new { id = 5 },
+            message = new { message_id = 101, chat = new { id = 5, type = "private" } }
+        } });
+        Assert.Equal(DecisionRequest.Pending, (await rig.Requests.GetAsync(request.Id))!.Status);
+        Assert.Equal("This button is no longer valid", rig.Telegram.Calls.Last().Text);
+    }
+
     private sealed class Rig : IAsyncDisposable
     {
         public required PostgresSharingDatabase Db { get; init; }
@@ -349,7 +402,8 @@ public class DecisionRelayPostgresTests
                 NullLogger<TelegramUpdateService>.Instance, decisions, requests);
             var slackService = new SlackSocketModeService(slackOpts, license, slackClient, threads, permissions, sessions, users,
                 new ChatRepoService(null!, NullLogger<ChatRepoService>.Instance), new WorkingIndicator(), pods,
-                new SlackSenderGate(slackClient, users, access), empty, NullLogger<SlackSocketModeService>.Instance, decisions, requests);
+                new SlackSenderGate(slackClient, users, access), empty, NullLogger<SlackSocketModeService>.Instance, decisions, requests,
+                targets: new SlackTargetResolver(users, slackClient, slackOpts));
             return new Rig
             {
                 Db = db, Permissions = permissions, Requests = requests, Decisions = decisions, Telegram = telegram, Slack = slack, Pods = pods,
