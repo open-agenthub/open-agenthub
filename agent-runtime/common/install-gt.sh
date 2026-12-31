@@ -8,7 +8,11 @@ esac
 version=2.3.0
 file=$(mktemp)
 trap 'rm -f "$file"' EXIT
-curl -fsSL --retry 5 "https://gitea.com/gitea/cli/releases/download/v${version}/gitea-cli-${version}-linux-${1}.xz" -o "$file"
+name="gitea-cli-${version}-linux-${1}.xz"
+# Two servers of the same project: one outage must not stop every image build (#1029). The checksum
+# below decides whether the file is the right one, wherever it came from.
+curl -fsSL --retry 3 --connect-timeout 20 "https://dl.gitea.com/gitea-cli/${version}/${name}" -o "$file" ||
+  curl -fsSL --retry 5 --connect-timeout 20 "https://gitea.com/gitea/cli/releases/download/v${version}/${name}" -o "$file"
 echo "$sha  $file" | sha256sum -c -
 xz -dc "$file" > /usr/local/bin/gt
 chmod 755 /usr/local/bin/gt
