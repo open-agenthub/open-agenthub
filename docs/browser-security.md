@@ -189,8 +189,65 @@ sessions/{owner-hash}/{sessionId}/browser-cookies.json
 The versioned JSON object contains only a cookie array with Playwright cookie fields such
 as name, value, domain, path, expiry, HTTP-only, secure, and same-site attributes. It does
 not contain browsing history, cache, downloads, local/session storage, passwords, or a
-Chromium profile. The backend enforces a 1 MiB default maximum. Invalid, oversized, or
-corrupt state is ignored and Chromium starts clean.
+Chromium profile. The backend enforces a 1 MiB default maximum.
+
+The browser saves cookies only once it knows what was stored. If the hub or the storage does not
+answer during the restore, answers with an error or sends something that is not a cookie state,
+the supervisor tries again, up to four times within 20 seconds. After that the browser starts
+without the cookies and saves none until it is stopped, neither periodically nor at the stop, so
+the stored sign-ins are still there for the next start. The pod log says so. Before, such a
+browser started with an empty jar and its first checkpoint replaced the stored one: a short
+outage signed the session out everywhere. The cost is that a sign-in made in that browser is not
+kept; `browser_stop` and `browser_start` try the restore again.
+
+A single cookie Chromium refuses is left out; the others are restored. If it refuses all of them,
+the restore has failed and nothing is saved. A browser that started while the hub had no object
+storage saves nothing either, even if storage is configured while it runs.
+
+The restore ends at its time limit: reading stops, and no further cookie is added. A cookie call
+already sent to Chromium cannot be recalled, so the browser is not reported ready until that call
+has returned, and the start fails if it does not return within five seconds. Otherwise the cookies
+could arrive in a page somebody is already using. Chromium's own start and the restore share 70
+seconds, and the restore gets at most what is left. With a limit each, the two could together pass
+the 90 seconds the hub waits (`browser.startupTimeoutSeconds`), and it would delete a browser that
+was about to be ready. The supervisor does not know the configured value: set below about 80
+seconds, a slow start can still be cut off.
+
+Rejected:
+
+- **Restoring late, once the storage answers.** By then pages have set cookies of their own, and
+  mixing two states of one site can break both.
+- **Not starting the browser.** Many pages need no sign-in.
+- **Replacing state that stays unreadable after it was read again.** A maintenance page with status
+  200 looks the same as a broken object, and lasts longer than the retries. The stored sign-ins would
+  be lost to an outage once more.
+
+### Removing a broken object
+
+The cost of never replacing unreadable state is that an object that really is broken stays, and the
+browsers of that session save nothing. The pod log then repeats `stored cookie state is not
+readable` or `response exceeds configured size limit` at every start, while the storage is healthy.
+The second line can also mean that `browser.cookieStateMaxBytes` was lowered; raising it again keeps
+the cookies. Otherwise an administrator deletes the object. The session loses its website sign-ins:
+
+1. Stop the browser of the session (`browser_stop`).
+2. Find the object, using the session ID in place of `<session-id>`, and look at it before deleting:
+
+   ```bash
+   aws s3 ls --recursive "s3://<bucket>/sessions/" | grep "/<session-id>/browser-cookies.json"
+   aws s3 rm "s3://<bucket>/sessions/<owner-hash>/<session-id>/browser-cookies.json"
+   ```
+
+   Add `--endpoint-url` for storage of your own. The object holds sign-ins, so do not copy it into a
+   ticket.
+3. Start the browser again. It finds nothing stored and saves from then on.
+
+### A missing object
+
+A 404 from the storage means that nothing is stored: the browser starts clean and saves. S3 answers
+403 instead of 404 when the credentials may not list the bucket. A new session's browser then never
+saves, so the hub's credentials need that permission. A 404 for any other reason, such as a wrong
+bucket name behind a proxy, cannot be told apart from a missing object.
 
 The browser pod receives short-lived presigned GET/PUT URLs, not S3 credentials. Cookie
 state survives browser stop, session pause, and resume. Deleting the session removes the
