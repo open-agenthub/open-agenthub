@@ -28,6 +28,7 @@ public sealed record BrowserCaller(SessionRecord Session, ScheduledRun? Run = nu
 
 public interface IBrowserRequestAuthorizer
 {
+    /// <summary>Finds the session, and for a scheduled one the run, that a browser request comes from. Null if it is not allowed.</summary>
     /// <param name="claimed">The run and pod the request names. Needed for a scheduled session and never enough: they have
     /// to be the ones that the cluster has at this address.</param>
     Task<BrowserCaller?> AuthorizeAsync(string sessionId, string? token, IPAddress sourceIp,
