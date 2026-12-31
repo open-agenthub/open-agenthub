@@ -1858,18 +1858,20 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var containers = cron.Spec.JobTemplate.Spec.Template.Spec.Containers;
             var index = containers.ToList().FindIndex(c => c.Name == "agent");
             if (index < 0) throw new InvalidOperationException("Agent container is missing.");
+            var operations = ScheduledTemplateUpdate.Operations(cron.Spec.JobTemplate.Spec.Template.Spec).ToList();
             if (containers[index].Image != desired)
             {
-                // An optimistic patch changes future jobs without replacing active jobs or losing history.
-                var operations = new List<object> {
-                    new { op = "test", path = "/metadata/resourceVersion", value = cron.Metadata.ResourceVersion },
-                    new { op = "replace", path = $"/spec/jobTemplate/spec/template/spec/containers/{index}/image", value = desired }
-                };
+                operations.Add(new { op = "replace", path = $"/spec/jobTemplate/spec/template/spec/containers/{index}/image", value = desired });
                 var init = cron.Spec.JobTemplate.Spec.Template.Spec.InitContainers;
                 for (var i = 0; i < (init?.Count ?? 0); i++)
                     if (init![i].Image == containers[index].Image)
                         operations.Add(new { op = "replace", path = $"/spec/jobTemplate/spec/template/spec/initContainers/{i}/image", value = desired });
-                var patch = new V1Patch(JsonSerializer.Serialize(operations), V1Patch.PatchType.JsonPatch);
+            }
+            if (operations.Count > 0)
+            {
+                // An optimistic patch changes future jobs without replacing active jobs or losing history.
+                operations.Insert(0, new { op = "test", path = "/metadata/resourceVersion", value = cron.Metadata.ResourceVersion });
+                var patch = new V1Patch(KubernetesJson.Serialize(operations), V1Patch.PatchType.JsonPatch);
                 await _k8s.BatchV1.PatchNamespacedCronJobAsync(patch, cron.Metadata.Name, _opts.Namespace, cancellationToken: ct);
             }
             return (await GetSessionAsync(owner, id, ct))!;
