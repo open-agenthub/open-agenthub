@@ -176,3 +176,56 @@ test('a dropped connection reports the curl exit code even in an autonomous run'
   assert.equal(result.decision, 'deny');
   assert.equal(agent.requests[0].body.curlExit, 52);
 });
+
+const MCP_CALLS = [
+  { tool_name: 'mcp__docs__read', tool_use_id: 'toolu_2', tool_input: { page: 1 } },
+  { tool_name: 'ReadMcpResourceTool', tool_use_id: 'toolu_3', tool_input: { server: 'docs', uri: 'docs://a' } }
+];
+
+test('tool requests without a policy answer', async () => {
+  for (const input of MCP_CALLS) {
+    const down = await run({ AGENTHUB_CALLBACK_URL: 'http://127.0.0.1:9', AGENTHUB_PERMISSION_RETRY_SECONDS: '0' }, input);
+    assert.equal(down.decision, 'deny');
+    assert.match(down.reason, /^Open AgentHub could not confirm .*Nothing was run\. Try again/);
+    for (const answers of [
+      [[401]], [[404]], [[200, {}]],
+      [[200, { id: 'req-1' }], [200, { decision: 'expired' }], [503]],
+      [[200, { id: 'req-1' }], [200, { decision: 'expired' }], ['cut', { decision: 'allow' }]],
+      [[200, { id: 'req-1' }], [200, { decision: 'expired' }], [200, { restricted: false }]],
+      [[200, { id: 'req-1' }], [200, { decision: 'expired' }], [200, { decision: 'deny', restricted: true }]]
+    ]) {
+      const hub = await serve(answers);
+      const result = await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PERMISSION_POLL_SECONDS: '0' }, input);
+      assert.equal(result.decision, 'deny', JSON.stringify(answers));
+      assert.equal(hub.requests.at(-1).path, '/mcp-policy');
+      await hub.close();
+    }
+  }
+});
+
+test('tool requests with a policy answer after the approval window', async () => {
+  for (const input of MCP_CALLS) {
+    const hub = await serve([[200, { id: 'req-1' }], [200, { decision: 'expired' }], [200, { decision: 'allow', restricted: true }]]);
+    const result = await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PERMISSION_POLL_SECONDS: '0' }, input);
+    assert.equal(result.decision, 'ask');
+    assert.match(result.reason, /got no answer/);
+    const { path: asked, body } = hub.requests.at(-1);
+    assert.deepEqual([asked, body.tool, body.server], ['/mcp-policy', input.tool_name, input.tool_input.server]);
+    await hub.close();
+  }
+});
+
+test('decided tool requests read no second policy answer', async () => {
+  for (const [answers, input, decision] of [
+    [[[200, { decision: 'allow' }]], MCP_CALLS[0], 'allow'],
+    [[[200, { decision: 'deny' }]], MCP_CALLS[0], 'deny'],
+    [[[401]], payload, 'ask']
+  ]) {
+    const hub = await serve(answers);
+    assert.equal((await run({ AGENTHUB_CALLBACK_URL: hub.url }, input)).decision, decision);
+    assert.deepEqual(hub.requests.map(request => request.path), ['/permission']);
+    await hub.close();
+  }
+  // No hub at all: nothing could have a policy.
+  assert.equal((await run({}, MCP_CALLS[0])).decision, 'ask');
+});

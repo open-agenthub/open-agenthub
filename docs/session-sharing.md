@@ -253,7 +253,11 @@ during an outage drops back to the environment flag, so a restriction added afte
 started is then not enforced until the backend answers again. With the backend reachable the
 live answer decides every call, and nothing in the pod changes that.
 
-Rejected: denying every MCP call whenever the endpoint is unreachable. It would take user MCP
+A tool request that ends without a decision reads the policy once more. MCP tools and resources need
+that answer; without it the request is denied with a text that asks to try again. Other tools go to
+the CLI's own dialog.
+
+Rejected: denying every MCP call as soon as the endpoint is unreachable. It would take user MCP
 servers away from unrestricted sessions for every backend blip, for no protection they asked for.
 Also rejected: the environment variable alone. It goes stale the moment the owner adds a block to
 a running session, which is the usual order (start, then share, then restrict).
