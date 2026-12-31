@@ -194,7 +194,7 @@ function convertMcp(agentHubJson, reservedServers = [], env = process.env, nodeB
 // the server. For agenthub_sessions that would have been AGENTHUB_SESSION_ID (every peer message
 // is addressed from it) and AGENTHUB_CONTAINERS_ENABLED (without it the container tools vanish).
 const BUILTIN_SERVERS = [
-  { name: 'agenthub_browser', dir: 'browser', flag: 'AGENTHUB_BROWSER_ENABLED', extraEnv: [] },
+  { name: 'agenthub_browser', dir: 'browser', flag: 'AGENTHUB_BROWSER_ENABLED', extraEnv: ['AGENTHUB_MODE'] },
   { name: 'agenthub_sessions', dir: 'sessions', flag: 'AGENTHUB_SPAWN_MCP_ENABLED',
     extraEnv: ['AGENTHUB_SESSION_ID', 'AGENTHUB_CONTAINERS_ENABLED', 'AGENTHUB_SECRETS_DIR', 'HOME'] },
   { name: 'agenthub_files', dir: 'files', flag: 'AGENTHUB_FILES_MCP_ENABLED', extraEnv: ['AGENTHUB_WORKDIR', 'AGENTHUB_FILE_ROOT'] },

@@ -33,7 +33,10 @@ public sealed record BrowserLease(
     string? PodIp,
     string? FailureCode,
     DateTime CreatedAt,
-    DateTime UpdatedAt)
+    DateTime UpdatedAt,
+    // Set only for a run of a scheduled session (docs/scheduled-browser.md).
+    string? RunUid = null,
+    string? AgentPodUid = null)
 {
     public static BrowserLease Pending(string sessionId, string leaseId, byte[] tokenHash)
     {

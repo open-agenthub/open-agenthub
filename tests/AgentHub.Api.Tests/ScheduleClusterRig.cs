@@ -290,7 +290,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
                 break;
             case "remove": parent.AsObject().Remove(key); break;
             default:
-                if (parent is JsonArray list) list[int.Parse(key)] = op["value"]!.DeepClone();
+                if (parent is JsonArray all && key == "-") all.Add(op["value"]!.DeepClone());
+                else if (parent is JsonArray list) list[int.Parse(key)] = op["value"]!.DeepClone();
                 else parent[key] = op["value"]!.DeepClone();
                 break;
         }

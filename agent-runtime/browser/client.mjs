@@ -1,5 +1,21 @@
 const MAX_RESPONSE_BYTES = 64 * 1024;
 
+// Why the hub gave no browser, in fixed words. Only these codes reach the agent; whatever else an answer
+// holds does not.
+export const START_ERRORS = Object.freeze({
+  browser_disabled: 'The browser is switched off for this session. Do the task without it or say that it needs one.',
+  browser_run_not_current: 'This is not the current run of this routine, so it gets no browser.',
+  browser_limit_reached: 'Too many browsers are running. Try again later.',
+  browser_previous_stopping: 'The previous browser is still stopping. Try again in a minute.',
+  browser_status_unknown: 'The cluster did not answer. Try again.',
+  unschedulable: 'No node has room for the browser. Try again later.',
+  image_pull: 'The browser image could not be loaded.',
+  startup_timeout: 'The browser did not start in time. Try again.',
+  cdp_unavailable: 'The browser failed to start. Try again.',
+  vnc_unavailable: 'The browser failed to start. Try again.',
+  lease_conflict: 'Another browser of this session is in the way. Try again.'
+});
+
 export class BrowserBackendClient {
   constructor(env = process.env, fetchImpl = globalThis.fetch) {
     const callbackUrl = env.AGENTHUB_CALLBACK_URL;
@@ -28,11 +44,18 @@ export class BrowserBackendClient {
       signal: AbortSignal.timeout(dialog ? 8000 : 300_000)
     });
     const bytes = await readBounded(response, MAX_RESPONSE_BYTES);
-    if (!response.ok) throw new Error(`browser_backend_http_${response.status}`);
+    if (!response.ok) throw new Error(startError(bytes) ?? `browser_backend_http_${response.status}`);
     if (response.status === 204 || bytes.length === 0) return null;
     try { return JSON.parse(new TextDecoder().decode(bytes)); }
     catch { throw new Error('browser_backend_invalid_json'); }
   }
+}
+
+function startError(bytes) {
+  try {
+    const { code } = JSON.parse(new TextDecoder().decode(bytes));
+    return Object.hasOwn(START_ERRORS, code) ? code : undefined;
+  } catch { return undefined; }
 }
 
 async function readBounded(response, limit) {

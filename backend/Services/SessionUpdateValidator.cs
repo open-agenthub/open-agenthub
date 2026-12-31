@@ -6,6 +6,8 @@ namespace AgentHub.Api.Services;
 /// <summary>Validates public partial updates before any session state is mutated.</summary>
 public static class SessionUpdateValidator
 {
+    public const string BrowserIsForRoutines = "The browser setting is only for scheduled sessions; others have the browser anyway.";
+
     public static void Validate(SessionRecord record, UpdateSessionRequest request)
     {
         if (record.Mode == SessionMode.Scheduled && HasRuntimeField(request))
@@ -14,6 +16,8 @@ public static class SessionUpdateValidator
 
         if (request.Prompt is not null)
             ScheduledTemplatePrompt.Validate(record.Mode, request.Prompt);
+        if (request.ScheduledBrowser == true && record.Mode != SessionMode.Scheduled)
+            throw new ArgumentException(BrowserIsForRoutines);
         if (request.TimeZone is not null)
             SessionSchedule.ValidateZone(record.Mode, request.TimeZone);
         if (request.Schedule is not null)

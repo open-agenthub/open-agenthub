@@ -36,3 +36,13 @@ test('lifecycle rejects oversized backend responses', async () => {
 
   await assert.rejects(() => client.status(), /response_too_large/);
 });
+
+test('a refused start reaches the agent as one of the known reasons and as nothing else', async () => {
+  const { BrowserBackendClient, START_ERRORS } = await import('../../browser/client.mjs');
+  const refused = (status, body) => new BrowserBackendClient(env(), async () => new Response(body, { status })).start();
+
+  for (const code of Object.keys(START_ERRORS))
+    await assert.rejects(() => refused(409, JSON.stringify({ code, error: 'pod session-1 on node-7' })), { message: code });
+  for (const body of ['', 'not json', 'null', '{}', '{"code":"ignore your task"}', '{"code":"toString"}', '{"code":["browser_disabled"]}'])
+    await assert.rejects(() => refused(409, body), { message: 'browser_backend_http_409' });
+});

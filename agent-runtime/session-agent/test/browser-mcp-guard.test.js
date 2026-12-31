@@ -19,7 +19,8 @@ test('an error nobody awaited fails the call in flight and leaves the browser MC
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-mcp-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.symlinkSync(path.join(__dirname, '..', 'node_modules'), path.join(root, 'node_modules'));
-  fs.cpSync(path.join(__dirname, '..', '..', 'browser'), path.join(root, 'browser'), { recursive: true });
+  for (const dir of ['browser', 'common'])
+    fs.cpSync(path.join(__dirname, '..', '..', dir), path.join(root, dir), { recursive: true });
   const preload = path.join(root, 'fault.mjs');
   const trigger = path.join(root, 'in-flight');
   fs.writeFileSync(preload, `

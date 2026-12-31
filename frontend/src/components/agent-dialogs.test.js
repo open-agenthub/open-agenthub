@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
     addGitPat: vi.fn(), deleteGitPat: vi.fn(),
     getAllowedAgents: vi.fn()
   },
-  config: { gitEnabled: false }
+  config: { gitEnabled: false, scheduledBrowserEnabled: true }
 }))
 vi.mock('../api.js', () => ({ api: mocks.api, config: mocks.config }))
 
@@ -505,6 +505,26 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-submit]').trigger('click')
     // The backend rejects the field for scheduled sessions; sending it would turn a rename into a 400.
     expect(mocks.api.updateSession.mock.calls[0][1]).not.toHaveProperty('systemPrompt')
+  })
+
+  it('switches the browser of a routine and sends that only when changed', async () => {
+    const routine = { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', prompt: 'Summarise the night', scheduledBrowser: false }
+    const wrapper = mount(EditSessionDialog, { props: { session: routine, projects: [] }, ...mountOptions })
+    await wrapper.get('[data-submit]').trigger('click')
+    expect(mocks.api.updateSession.mock.calls[0][1]).not.toHaveProperty('scheduledBrowser')
+    await wrapper.get('[data-routine-browser-switch]').setValue(true)
+    await wrapper.get('[data-submit]').trigger('click')
+    expect(mocks.api.updateSession.mock.calls[1][1]).toMatchObject({ scheduledBrowser: true })
+    // Where the administrator has switched it off since, the owner can still take it back.
+    mocks.config.scheduledBrowserEnabled = false
+    try {
+      const off = mount(EditSessionDialog, { props: { session: { ...routine, scheduledBrowser: true }, projects: [] }, ...mountOptions })
+      expect(off.get('[data-routine-browser-switch]').element.disabled).toBe(false)
+      await off.get('[data-routine-browser-switch]').setValue(false)
+      expect(off.get('[data-routine-browser-switch]').element.disabled).toBe(true)
+    } finally { mocks.config.scheduledBrowserEnabled = true }
+    const interactive = mount(EditSessionDialog, { props: { session: baseSession, projects: [] }, ...mountOptions })
+    expect(interactive.find('[data-routine-browser-switch]').exists()).toBe(false)
   })
 
   it('shows a scheduled session’s task editable and sends it only when changed (#724)', async () => {

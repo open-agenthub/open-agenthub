@@ -92,7 +92,7 @@ public sealed partial class KubernetesBrowserServiceTests
         };
         var service = Service(leases, cluster, new RecordingArtifacts());
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<BrowserStartException>(() =>
             service.EnsureAsync(Session(), IPAddress.Parse("10.0.0.8")));
 
         Assert.Equal(1, cluster.DeleteCalls);
@@ -257,7 +257,7 @@ public sealed partial class KubernetesBrowserServiceTests
     private static KubernetesBrowserService Service(
         IBrowserLeaseStore leases, IBrowserClusterClient cluster, IArtifactStore artifacts,
         IBrowserSessionLock? sessionLock = null, IBrowserRuntimeClient? runtime = null,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null, IAgentPodIdentityResolver? pods = null)
     {
         var config = configuration ?? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -266,7 +266,7 @@ public sealed partial class KubernetesBrowserServiceTests
             ["Browser:StartupTimeoutSeconds"] = "2"
         }).Build();
         return new KubernetesBrowserService(config, leases, new FixedSessionStore(Session()), artifacts, cluster,
-            runtime ?? new RecordingBrowserRuntime(), sessionLock ?? new RecordingBrowserSessionLock(), NullLogger<KubernetesBrowserService>.Instance);
+            runtime ?? new RecordingBrowserRuntime(), sessionLock ?? new RecordingBrowserSessionLock(), NullLogger<KubernetesBrowserService>.Instance, pods);
     }
 
     private static SessionRecord Session(string id = "session-1") => new()
@@ -348,8 +348,8 @@ public sealed partial class KubernetesBrowserServiceTests
         public Task<BrowserPodSnapshot?> GetAsync(string namespaceName, string sessionId,
             CancellationToken ct = default) => Get?.Invoke(ct) ??
                 Task.FromResult<BrowserPodSnapshot?>(new("10.0.0.9", true, null, CreatedLeaseId));
-        public Task DeleteAsync(string namespaceName, string sessionId, CancellationToken ct = default)
-        { Interlocked.Increment(ref DeleteCalls); return Task.CompletedTask; }
+        public Task<bool> DeleteAsync(string namespaceName, string sessionId, CancellationToken ct = default)
+        { Interlocked.Increment(ref DeleteCalls); return Task.FromResult(true); }
         public Task<IReadOnlyCollection<string>> ListSessionIdsAsync(string namespaceName,
             CancellationToken ct = default) => Task.FromResult<IReadOnlyCollection<string>>([]);
     }
@@ -360,6 +360,7 @@ public sealed partial class KubernetesBrowserServiceTests
         public Task InitializeAsync(CancellationToken ct = default) => Task.CompletedTask;
         public Task<bool> TryCreateAsync(BrowserLease lease, CancellationToken ct = default)
         { lock (Items) { if (Items.ContainsKey(lease.SessionId)) return Task.FromResult(false); Items[lease.SessionId] = lease; return Task.FromResult(true); } }
+        public Task<bool> TryCreateForRunAsync(BrowserLease lease, int limit, CancellationToken ct = default) => TryCreateAsync(lease, ct);
         public Task<BrowserLease?> GetBySessionAsync(string sessionId, CancellationToken ct = default)
         { lock (Items) return Task.FromResult(Items.GetValueOrDefault(sessionId)); }
         public Task<BrowserLease?> GetByLeaseAsync(string leaseId, CancellationToken ct = default)

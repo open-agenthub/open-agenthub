@@ -1,6 +1,7 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
 import RoutineFields from './RoutineFields.vue'
+import RoutineBrowserField from './RoutineBrowserField.vue'
 import { systemPromptError } from '../lib/new-task.js'
 import { useProgressWarnings } from '../lib/progress-warning.js'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
@@ -123,6 +124,7 @@ function reset(session) {
     commitTrailer: session.commitTrailer ?? null,
     runAsRoot: !!session.runAsRoot,
     autoApprove: !!session.autoApprove,
+    scheduledBrowser: !!session.scheduledBrowser,
     autoUpdateRuntimeImages: session.autoUpdateRuntimeImages ?? 'default',
     mcpConfigJson: session.mcpConfigJson || '',
     projectId: session.projectId || '',
@@ -231,6 +233,7 @@ async function save() {
       // safe to change for a scheduled session. Its schedule patches the CronJob itself;
       // the description ("" clears it) is plain metadata and applies immediately too.
       ? { commitTrailer: f.value.commitTrailer, schedule: f.value.schedule, timeZone: f.value.timeZone, title: f.value.title, description: f.value.description, projectId: f.value.projectId || null, autoApprove: f.value.autoApprove, ...expiry,
+          ...(f.value.scheduledBrowser !== !!props.session.scheduledBrowser ? { scheduledBrowser: f.value.scheduledBrowser } : {}),
           // The task is patched into the CronJob's template like the schedule (#724). Sent only when
           // changed, so saving a title does not rewrite the template.
           ...(taskEdited.value ? { prompt: f.value.prompt, expectedPrompt: openedPrompt.value } : {}) }
@@ -318,6 +321,7 @@ async function save() {
 
       <div v-if="scheduled" class="card sect">
         <RoutineFields v-model:schedule="f.schedule" v-model:time-zone="f.timeZone" :saved="session" />
+        <RoutineBrowserField v-model="f.scheduledBrowser" :auto-approve="f.autoApprove" />
         <p class="note">A previous job may delay the run.</p>
       </div>
       <div class="card sect">

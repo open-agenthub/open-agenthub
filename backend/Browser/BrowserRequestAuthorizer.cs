@@ -11,11 +11,23 @@ public interface IAgentPodIdentityResolver
     // Generated Job names are valid only for the scheduled credential delivery path.
     Task<bool> IsLiveScheduledAgentAsync(string sessionId, IPAddress address, string callbackToken, CancellationToken ct)
         => Task.FromResult(false);
+
+    /// <summary>The run whose agent pod has this address and token, or null. It is the only live Job the session's
+    /// CronJob lists, and the pod is the only one running in it.</summary>
+    Task<ScheduledRun?> FindRunAsync(string sessionId, IPAddress address, string callbackToken, CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    /// <summary>Whether the run's Job and this pod of it are still going. Throws when the cluster does not answer.</summary>
+    Task<bool> IsRunLiveAsync(string sessionId, ScheduledRun run, CancellationToken ct = default)
+        => throw new NotSupportedException();
 }
+
+/// <param name="Run">Set for a scheduled session, null for any other.</param>
+public sealed record BrowserCaller(SessionRecord Session, ScheduledRun? Run = null);
 
 public interface IBrowserRequestAuthorizer
 {
-    Task<SessionRecord?> AuthorizeAsync(string sessionId, string? token, IPAddress sourceIp,
+    Task<BrowserCaller?> AuthorizeAsync(string sessionId, string? token, IPAddress sourceIp,
         CancellationToken ct = default);
 }
 
@@ -23,14 +35,25 @@ public sealed class BrowserRequestAuthorizer(
     ISessionStore sessions,
     IAgentPodIdentityResolver pods) : IBrowserRequestAuthorizer
 {
-    public async Task<SessionRecord?> AuthorizeAsync(string sessionId, string? token,
+    // The CronJob's list of active Jobs is written by another process and can come after the pod's first request.
+    private static readonly TimeSpan RunListed = TimeSpan.FromSeconds(5);
+
+    public async Task<BrowserCaller?> AuthorizeAsync(string sessionId, string? token,
         IPAddress sourceIp, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(token)) return null;
         var session = await sessions.GetByCallbackTokenAsync(token, ct);
         if (session is null || !string.Equals(session.Id, sessionId, StringComparison.Ordinal))
             return null;
-        return await pods.IsLiveSessionPodAsync(sessionId, sourceIp, ct) ? session : null;
+        if (session.Mode != Models.SessionMode.Scheduled)
+            return await pods.IsLiveSessionPodAsync(sessionId, sourceIp, ct) ? new(session) : null;
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            if (await pods.FindRunAsync(sessionId, sourceIp, token, ct) is { } run) return new(session, run);
+            if (waited.Elapsed >= RunListed) return null;
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
+        }
     }
 }
 

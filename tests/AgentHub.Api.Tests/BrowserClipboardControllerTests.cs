@@ -254,6 +254,10 @@ public sealed class BrowserClipboardControllerTests
             throw new NotSupportedException();
         public Task StopAsync(string sessionId, CancellationToken ct = default) =>
             throw new NotSupportedException();
+        public Task<string?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
+            throw new NotSupportedException();
+        public Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default) =>
+            throw new NotSupportedException();
         public Task<BrowserStateUrls?> MintStateUrlsAsync(
             string leaseId, string token, CancellationToken ct = default) =>
             throw new NotSupportedException();

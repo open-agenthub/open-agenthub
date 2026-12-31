@@ -15,7 +15,9 @@ public interface IBrowserClusterClient
     Task CreateAsync(BrowserPodResources resources, CancellationToken ct = default);
     Task<BrowserPodSnapshot?> GetAsync(string namespaceName, string sessionId,
         CancellationToken ct = default);
-    Task DeleteAsync(string namespaceName, string sessionId, CancellationToken ct = default);
+    /// <summary>Deletes the session's browser pod and then its policies. False when the pod is still there after the
+    /// time a browser has to stop; its policies then stay too.</summary>
+    Task<bool> DeleteAsync(string namespaceName, string sessionId, CancellationToken ct = default);
     Task<IReadOnlyCollection<string>> ListSessionIdsAsync(string namespaceName,
         CancellationToken ct = default);
 }
@@ -31,6 +33,8 @@ public sealed class KubernetesBrowserClusterClient : IBrowserClusterClient
             : KubernetesClientConfiguration.BuildConfigFromConfigFile();
         _k8s = new Kubernetes(config);
     }
+
+    public KubernetesBrowserClusterClient(Kubernetes kubernetes) => _k8s = kubernetes;
 
     public async Task CreateAsync(BrowserPodResources resources, CancellationToken ct = default)
     {
@@ -54,17 +58,7 @@ public sealed class KubernetesBrowserClusterClient : IBrowserClusterClient
     public async Task<BrowserPodSnapshot?> GetAsync(string namespaceName, string sessionId,
         CancellationToken ct = default)
     {
-        V1Pod pod;
-        try
-        {
-            pod = await _k8s.CoreV1.ReadNamespacedPodAsync(
-                $"browser-{sessionId}", namespaceName, cancellationToken: ct);
-        }
-        catch (k8s.Autorest.HttpOperationException error)
-            when (error.Response.StatusCode == HttpStatusCode.NotFound)
-        {
-            return null;
-        }
+        if (await ReadPodAsync($"browser-{sessionId}", namespaceName, ct) is not { } pod) return null;
 
         var waitingReasons = pod.Status?.ContainerStatuses?
             .Select(status => status.State?.Waiting?.Reason)
@@ -103,19 +97,39 @@ public sealed class KubernetesBrowserClusterClient : IBrowserClusterClient
             pod.Status?.Phase is "Failed" or "Succeeded";
         return new BrowserPodSnapshot(pod.Status?.PodIP, ready && !gone, failureCode, leaseId, gone);
     }
-    public async Task DeleteAsync(string namespaceName, string sessionId, CancellationToken ct = default)
+    public async Task<bool> DeleteAsync(string namespaceName, string sessionId, CancellationToken ct = default)
     {
         var name = $"browser-{sessionId}";
-        await IgnoreNotFoundAsync(() => _k8s.CoreV1.DeleteNamespacedPodAsync(
-            name, namespaceName, gracePeriodSeconds: 50, cancellationToken: ct));
-        // Keep callback egress and the lease alive while SIGTERM triggers the final cookie checkpoint.
-        var deadline = DateTime.UtcNow.AddSeconds(55);
-        while (DateTime.UtcNow < deadline &&
-               await GetAsync(namespaceName, sessionId, ct) is not null)
-            await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
-        foreach (var suffix in BrowserPodSpecFactory.PolicySuffixes)
-            await IgnoreNotFoundAsync(() => _k8s.NetworkingV1.DeleteNamespacedNetworkPolicyAsync(
-                $"{name}-{suffix}", namespaceName, cancellationToken: ct));
+        // By UID, because the next browser of this session has the same names: a delete that timed out here can still
+        // arrive after that one exists, and the API server then refuses it.
+        if (await ReadPodAsync(name, namespaceName, ct) is { } pod)
+        {
+            await IgnoreReplacedAsync(() => _k8s.CoreV1.DeleteNamespacedPodAsync(
+                name, namespaceName, OnlyThis(pod.Metadata), gracePeriodSeconds: 50, cancellationToken: ct));
+            // Keep callback egress and the lease alive while SIGTERM triggers the final cookie checkpoint.
+            var deadline = DateTime.UtcNow.AddSeconds(55);
+            while ((await ReadPodAsync(name, namespaceName, ct))?.Metadata.Uid == pod.Metadata.Uid)
+            {
+                if (DateTime.UtcNow >= deadline) return false;
+                await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
+            }
+        }
+        var policies = await _k8s.NetworkingV1.ListNamespacedNetworkPolicyAsync(namespaceName,
+            labelSelector: $"agenthub.dev/browser-resource=true,agenthub.dev/session={sessionId}", cancellationToken: ct);
+        foreach (var policy in policies.Items)
+            await IgnoreReplacedAsync(() => _k8s.NetworkingV1.DeleteNamespacedNetworkPolicyAsync(
+                policy.Metadata.Name, namespaceName, OnlyThis(policy.Metadata), cancellationToken: ct));
+        return true;
+    }
+
+    private static V1DeleteOptions OnlyThis(V1ObjectMeta metadata) =>
+        new() { Preconditions = new V1Preconditions { Uid = metadata.Uid } };
+
+    private async Task<V1Pod?> ReadPodAsync(string name, string namespaceName, CancellationToken ct)
+    {
+        try { return await _k8s.CoreV1.ReadNamespacedPodAsync(name, namespaceName, cancellationToken: ct); }
+        catch (k8s.Autorest.HttpOperationException error)
+            when (error.Response.StatusCode == HttpStatusCode.NotFound) { return null; }
     }
 
     public async Task<IReadOnlyCollection<string>> ListSessionIdsAsync(
@@ -163,10 +177,11 @@ public sealed class KubernetesBrowserClusterClient : IBrowserClusterClient
             throw new InvalidOperationException(
                 $"Existing browser {resourceKind} belongs to a different lease generation.");
     }
-    private static async Task IgnoreNotFoundAsync(Func<Task> action)
+    // Gone, or replaced by another object of the same name. Either way the one to delete no longer exists.
+    private static async Task IgnoreReplacedAsync(Func<Task> action)
     {
         try { await action(); }
         catch (k8s.Autorest.HttpOperationException error)
-            when (error.Response.StatusCode == HttpStatusCode.NotFound) { }
+            when (error.Response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict) { }
     }
 }

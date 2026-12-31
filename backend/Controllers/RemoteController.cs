@@ -85,6 +85,7 @@ public sealed class RemoteController : ControllerBase
     {
         var caller = await ResolveCallerAsync(ct);
         if (caller is null) return Unauthorized();
+        if (req.ScheduledBrowser) return BadRequest(CreateSessionRequest.BrowserIsForTheOwner);
         try
         {
             if (caller.Scope is { } scope)

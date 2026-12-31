@@ -2,8 +2,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { chromium } from 'playwright-core';
 import { z } from 'zod';
-import { BrowserBackendClient } from './client.mjs';
+import { BrowserBackendClient, START_ERRORS } from './client.mjs';
 import { BrowserSession } from './session.mjs';
+import browserTexts from '../common/browser-texts.js';
+
+const { instructions } = browserTexts;
 
 const text = value => ({
   content: [{ type: 'text', text: JSON.stringify(value) }]
@@ -39,14 +42,7 @@ async function pageAction(run) {
 // Instructions, because a CLI that defers tool schemas shows the model little more than this
 // server's name: without them a session asked to sign in somewhere asked the user for screenshots
 // or a password instead of opening the page itself (#585).
-const server = new McpServer({ name: 'agenthub_browser', version: '1.0.0' }, {
-  instructions: 'A real Chromium browser for this session, shown live to the user next to the '
-    + 'conversation. Use it whenever a task involves a web page: reading a site, signing in, filling '
-    + 'a form, or checking a UI you built or started. browser_navigate opens a URL and starts the '
-    + 'browser if needed; browser_snapshot returns the page text with element references for '
-    + 'browser_click and browser_type; browser_screenshot shows what the user sees. When a sign-in '
-    + 'needs the user (a password, a second factor), say so: they can type into the same browser.'
-});
+const server = new McpServer({ name: 'agenthub_browser', version: '1.0.0' }, { instructions: instructions(process.env) });
 // Rejecters of the calls in flight, so an error nobody awaited can fail them instead of leaving
 // them waiting on a connection that is being dropped.
 const inFlight = new Set();
@@ -59,7 +55,7 @@ const register = (name, config, handler) => server.registerTool(name, config, as
   try { return await Promise.race([lifecycle ? run() : pageAction(run), faulted]); }
   catch (error) {
     const code = await browser.recover() ? 'browser_connection_lost' : safeError(error);
-    return { content: [{ type: 'text', text: JSON.stringify({ error: code }) }], isError: true };
+    return { ...text({ error: code, message: START_ERRORS[code] }), isError: true };
   } finally {
     inFlight.delete(fault);
   }
@@ -128,6 +124,7 @@ register('browser_tabs', {
 
 function safeError(error) {
   const message = error instanceof Error ? error.message : '';
+  if (Object.hasOwn(START_ERRORS, message)) return message;
   const stable = [
     'browser_backend_not_configured', 'browser_backend_invalid_url',
     'browser_backend_response_too_large', 'browser_backend_invalid_json',

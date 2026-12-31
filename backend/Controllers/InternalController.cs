@@ -234,7 +234,11 @@ public sealed class InternalController : ControllerBase
         if (!applied || !ends) return NoContent();
         // The end is stored, and a repeated report changes nothing. A pod that stops waiting for the answer
         // must therefore not take these with it.
-        if (_browsers is not null) await _browsers.StopAsync(rec.Id, CancellationToken.None);
+        // Only this pod's own browser. By now the next run, or another pod of this one, can have started another; without
+        // both IDs it is left to the reconciler.
+        if (_browsers is not null && Run is { } job && PodUid is { } pod
+            && await _browsers.RunLeaseAsync(rec.Id, new(job, pod), CancellationToken.None) is { } lease)
+            await _browsers.StopLeaseAsync(rec.Id, lease, CancellationToken.None);
         await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
             body.Status == "Succeeded" ? "Task completed." : "Session failed.", CancellationToken.None, skipChat: _completions is not null);
         return NoContent();
@@ -254,7 +258,9 @@ public sealed class InternalController : ControllerBase
     }
 
     // Which run the pod says it is. No credential: the token is, and it is the same for every run.
-    private string? Run => Request.Headers.TryGetValue("X-Agent-Run", out var run) && run.ToString() is { Length: > 0 and <= 64 } uid ? uid : null;
+    private string? Run => Uid("X-Agent-Run");
+    private string? PodUid => Uid("X-Agent-Pod");
+    private string? Uid(string header) => Request.Headers.TryGetValue(header, out var value) && value.ToString() is { Length: > 0 and <= 64 } uid ? uid : null;
 
     // What OtherRunAsync decided for this request.
     private RunReports.Entry _run;
@@ -793,6 +799,7 @@ public sealed class InternalController : ControllerBase
 
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
+        if (req.ScheduledBrowser) return BadRequest(CreateSessionRequest.BrowserIsForTheOwner);
 
         // A child joins its parent's project and MCP servers unless the request names its own. The
         // agent does not know its project id, so without this every spawned session landed outside

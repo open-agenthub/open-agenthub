@@ -12,6 +12,10 @@ public interface IBrowserService
     Task<BrowserConnection?> GetConnectionAsync(string sessionId, CancellationToken ct = default);
     Task ResizeAsync(string sessionId, BrowserViewport viewport, CancellationToken ct = default);
     Task StopAsync(string sessionId, CancellationToken ct = default);
+    /// <summary>The lease of exactly this run and pod, or null when the session's browser is another's.</summary>
+    Task<string?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default);
+    /// <summary>Stops the browser only while the session still has this lease.</summary>
+    Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default);
     Task<BrowserStateUrls?> MintStateUrlsAsync(
         string leaseId, string token, CancellationToken ct = default);
     Task DeleteStateAsync(SessionRecord session, CancellationToken ct = default);

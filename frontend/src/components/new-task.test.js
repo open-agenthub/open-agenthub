@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import NewSessionDialog from './NewSessionDialog.vue'
-const mocks = vi.hoisted(() => ({ api: {}, config: { browserEnabled: true } }))
+const mocks = vi.hoisted(() => ({ api: {}, config: { browserEnabled: true, scheduledBrowserEnabled: true } }))
 vi.mock('../api.js', () => ({ api: mocks.api, config: mocks.config }))
 vi.mock('../auth.js', () => ({ auth: {}, config: mocks.config }))
 
@@ -15,7 +15,7 @@ async function page(props = {}) {
 const sent = () => mocks.api.createSession.mock.calls.at(-1)[0]
 const submit = async wrapper => { await wrapper.get('[data-submit]').trigger('click'); await flushPromises() }
 beforeEach(() => {
-  mocks.config.browserEnabled = true
+  mocks.config.browserEnabled = mocks.config.scheduledBrowserEnabled = true
   Object.assign(mocks.api, { sessionDefaults: vi.fn().mockResolvedValue({ autoApprove: false }), getCredentialStatus: vi.fn().mockResolvedValue({ claudeSubscription: true, anthropicApiKey: true }),
     listProviderAccounts: vi.fn().mockResolvedValue({}), getAllowedAgents: vi.fn().mockResolvedValue({ agents: ['Claude'] }), mcpServers: vi.fn().mockResolvedValue([]), listSecrets: vi.fn().mockResolvedValue([]),
     previewSchedule: vi.fn().mockResolvedValue({ nextRunAt: null }), createSession: vi.fn().mockResolvedValue({ id: 'n1' }) })
@@ -47,7 +47,7 @@ describe('New task page (#783)', () => {
     expect(labels()[0]).toContain('Collect invoices from a portal')
     expect(wrapper.find('[data-routine-browser]').exists()).toBe(false)
     await wrapper.get('[data-when="routine"]').trigger('click')
-    expect(wrapper.get('[data-routine-browser]').text()).toContain('A routine has no browser')
+    expect(wrapper.get('[data-routine-browser]').text()).toContain('starts signed out every time')
     expect(labels().join()).not.toMatch(/portal|web form/)
     expect(wrapper.findAll('[data-examples] > .example-list [data-example]')).toHaveLength(4)
     wrapper.unmount()
@@ -314,6 +314,32 @@ describe('New task page (#783)', () => {
     expect(wrapper.get('[data-new-more]').attributes('open')).toBeUndefined()
     await submit(wrapper)
     expect(wrapper.get('[data-new-more]').attributes('open')).toBeDefined()
+    wrapper.unmount()
+  })
+  it('lets a routine use the browser only when that is switched on', async () => {
+    const wrapper = await page()
+    await wrapper.get('[data-new-task]').setValue('Collect the invoices.')
+    expect(wrapper.find('[data-routine-browser-switch]').exists()).toBe(false)
+    await wrapper.get('[data-when="routine"]').trigger('click')
+    await submit(wrapper)
+    expect(sent()).toMatchObject({ mode: 'Scheduled', scheduledBrowser: false })
+    await wrapper.get('[data-routine-browser-switch]').setValue(true)
+    expect(wrapper.get('[data-routine-browser-approve]').text()).toContain('allowed tools')
+    expect(wrapper.get('[data-examples]').text()).toContain('portal')
+    await submit(wrapper)
+    expect(sent()).toMatchObject({ mode: 'Scheduled', scheduledBrowser: true })
+    // The choice belongs to routines. A task that starts now has the browser anyway, and the hub refuses the field.
+    await wrapper.get('[data-when="now"]').trigger('click')
+    await submit(wrapper)
+    expect(sent()).toMatchObject({ mode: 'Interactive', scheduledBrowser: false })
+    wrapper.unmount()
+  })
+  it('says why the browser cannot be switched on where the administrator does not allow it', async () => {
+    mocks.config.scheduledBrowserEnabled = false
+    const wrapper = await page()
+    await wrapper.get('[data-when="routine"]').trigger('click')
+    expect(wrapper.get('[data-routine-browser-switch]').element.disabled).toBe(true)
+    expect(wrapper.get('[data-routine-browser]').text()).toContain('administrator has switched the browser off')
     wrapper.unmount()
   })
   it('says when the hub has no browser and offers no example that needs one', async () => {

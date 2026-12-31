@@ -138,6 +138,7 @@ public sealed partial class KubernetesBrowserServiceTests
         {
             var labels = resources.Pod.Metadata.Labels;
             Assert.True(Pods.TryAdd(labels["agenthub.dev/session"], labels[BrowserPodSpecFactory.LeaseLabel]));
+            Created.Enqueue(resources);
             Interlocked.Increment(ref Creates);
             return Task.CompletedTask;
         }
@@ -149,12 +150,17 @@ public sealed partial class KubernetesBrowserServiceTests
             if (HoldRead) await AllowRead.Task.WaitAsync(ct);
             return lease is null ? null : new("127.0.0.2", Ready, null, lease);
         }
-        public async Task DeleteAsync(string ns, string id, CancellationToken ct = default)
+        /// <summary>The pod is still there when the time to stop is over.</summary>
+        public bool Stuck;
+        public readonly ConcurrentQueue<BrowserPodResources> Created = new();
+        public async Task<bool> DeleteAsync(string ns, string id, CancellationToken ct = default)
         {
             DeleteEntered.TrySetResult();
             if (HoldDelete) await AllowDelete.Task.WaitAsync(ct);
-            Pods.TryRemove(id, out _);
             Interlocked.Increment(ref Deletes);
+            if (Stuck) return false;
+            Pods.TryRemove(id, out _);
+            return true;
         }
         public Task<IReadOnlyCollection<string>> ListSessionIdsAsync(string ns, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyCollection<string>>(Pods.Keys.ToArray());
@@ -166,6 +172,7 @@ public sealed partial class KubernetesBrowserServiceTests
         private readonly string schema;
         private readonly IConfiguration config;
         public PostgresBrowserLeaseStore Leases { get; }
+        public IConfiguration Configuration => config;
         private BrowserDatabase(string admin, string schema, IConfiguration config)
         { this.admin = admin; this.schema = schema; this.config = config; Leases = new(config); }
         public static async Task<BrowserDatabase> CreateAsync()
@@ -174,7 +181,7 @@ public sealed partial class KubernetesBrowserServiceTests
             var schema = "browser_" + Guid.NewGuid().ToString("N");
             await using var connection = new NpgsqlConnection(admin);
             await connection.OpenAsync();
-            await using var command = new NpgsqlCommand($"CREATE SCHEMA {schema}; CREATE TABLE {schema}.sessions (id text PRIMARY KEY); INSERT INTO {schema}.sessions VALUES ('session-1'); INSERT INTO {schema}.sessions SELECT 's-' || i FROM generate_series(0,23) i", connection);
+            await using var command = new NpgsqlCommand($"CREATE SCHEMA {schema}; CREATE TABLE {schema}.sessions (id text PRIMARY KEY); INSERT INTO {schema}.sessions VALUES ('session-1'); INSERT INTO {schema}.sessions SELECT 's-' || i FROM generate_series(0,39) i", connection);
             await command.ExecuteNonQueryAsync();
             var cs = new NpgsqlConnectionStringBuilder(admin) { SearchPath = schema, Timeout = 2 }.ConnectionString;
             var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
@@ -187,9 +194,9 @@ public sealed partial class KubernetesBrowserServiceTests
             await db.Leases.InitializeAsync();
             return db;
         }
-        public KubernetesBrowserService Service(IBrowserClusterClient cluster) =>
+        public KubernetesBrowserService Service(IBrowserClusterClient cluster, IAgentPodIdentityResolver? pods = null) =>
             KubernetesBrowserServiceTests.Service(Leases, cluster, new RecordingArtifacts(),
-                new PostgresBrowserSessionLock(config), configuration: config);
+                new PostgresBrowserSessionLock(config), configuration: config, pods: pods);
         public async ValueTask DisposeAsync()
         {
             await using var connection = new NpgsqlConnection(admin);

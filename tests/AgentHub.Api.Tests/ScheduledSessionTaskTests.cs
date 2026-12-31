@@ -1,3 +1,4 @@
+using AgentHub.Api.Browser;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
@@ -24,6 +25,40 @@ public class ScheduledSessionTaskTests
         Assert.Equal("Summarise the night\nand post it", info.Prompt);
         Assert.Equal(before, rig.TemplateEnvNames);
         Assert.Equal("0 3 * * *", rig.Record.Schedule);
+    }
+
+    [Fact]
+    public async Task TheBrowserSwitch_ReachesTheTemplateWithTheRunsIdentity()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        var before = rig.TemplateEnvNames.ToList();
+        Assert.DoesNotContain("AGENTHUB_POD_UID", before);
+
+        var info = await rig.Service.UpdateSessionAsync("owner", "sid", new UpdateSessionRequest { ScheduledBrowser = true, Prompt = "Collect the invoices" });
+
+        Assert.True(info.ScheduledBrowser && rig.Record.ScheduledBrowser);
+        Assert.Equal("1", rig.TemplateEnvValue(ScheduledTemplateBrowser.Variable));
+        Assert.Equal("Collect the invoices", rig.TemplateEnvValue(ScheduledTemplatePrompt.Variable));
+        // A routine of an older version could not say which run and pod its last report comes from.
+        Assert.Equal([.. before, "AGENTHUB_RUN_UID", "AGENTHUB_POD_UID"], rig.TemplateEnvNames);
+
+        await rig.Service.UpdateSessionAsync("owner", "sid", new UpdateSessionRequest { ScheduledBrowser = false });
+
+        Assert.False(rig.Record.ScheduledBrowser);
+        Assert.Equal("0", rig.TemplateEnvValue(ScheduledTemplateBrowser.Variable));
+        Assert.Equal(before.Count + 2, rig.TemplateEnvNames.Count);
+    }
+
+    [Fact]
+    public async Task OnlyARoutineTakesTheBrowserSwitch()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        rig.Record.Mode = SessionMode.Interactive;
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            rig.Service.UpdateSessionAsync("owner", "sid", new UpdateSessionRequest { ScheduledBrowser = true }));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            rig.Service.CreateSessionAsync("owner", new CreateSessionRequest { Prompt = "x", ScheduledBrowser = true }));
     }
 
     [Fact]

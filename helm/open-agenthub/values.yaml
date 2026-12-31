@@ -362,6 +362,13 @@ browser:
   # it is building and look at it (`browser_navigate` to http://$AGENTHUB_POD_IP:<port>).
   # The defaults cover the usual dev servers; set [] to disallow it entirely.
   previewPorts: [3000, 4173, 5173, 8000, 8080]
+  # Browsers for the runs of routines, which nobody watches. The owner of a routine still has to
+  # switch it on there. false: no run gets one, and a running one is stopped within minutes.
+  scheduled:
+    enabled: true
+    # Runs with a browser at the same time, for the whole instance; further ones are told to try
+    # again later. Each uses browser.resources on top of the agent's own.
+    maxRunning: 5
 
 # Kubernetes Secret data is base64-encoded, not automatically encrypted at rest.
 # Production clusters should enable API-server encryption at rest (preferably KMS),

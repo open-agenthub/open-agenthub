@@ -17,6 +17,7 @@ public sealed class KubernetesBrowserService : IBrowserService
     private readonly IBrowserRuntimeClient _runtime;
     private readonly ILogger<KubernetesBrowserService> _log;
     private readonly IBrowserSessionLock _sessionLock;
+    private readonly IAgentPodIdentityResolver? _pods;
     private readonly BrowserOptions _options;
     private readonly string _namespace;
     private readonly string _controlNamespace;
@@ -25,7 +26,8 @@ public sealed class KubernetesBrowserService : IBrowserService
 
     public KubernetesBrowserService(IConfiguration configuration, IBrowserLeaseStore leases,
         ISessionStore sessions, IArtifactStore artifacts, IBrowserClusterClient cluster,
-        IBrowserRuntimeClient runtime, IBrowserSessionLock sessionLock, ILogger<KubernetesBrowserService> log)
+        IBrowserRuntimeClient runtime, IBrowserSessionLock sessionLock, ILogger<KubernetesBrowserService> log,
+        IAgentPodIdentityResolver? pods = null)
     {
         _leases = leases;
         _sessions = sessions;
@@ -34,6 +36,7 @@ public sealed class KubernetesBrowserService : IBrowserService
         _runtime = runtime;
         _log = log;
         _sessionLock = sessionLock;
+        _pods = pods;
         _options = configuration.GetSection("Browser").Get<BrowserOptions>() ?? new BrowserOptions();
         _namespace = configuration["AgentHub:Namespace"] ?? "agenthub-sessions";
         _controlNamespace = configuration["AgentHub:ControlNamespace"] ?? "agenthub";
@@ -45,9 +48,10 @@ public sealed class KubernetesBrowserService : IBrowserService
         SessionRecord session, IPAddress agentPodIp, CancellationToken ct = default)
     {
         if (!_options.Enabled)
-            throw new InvalidOperationException("Integrated browsers are disabled.");
-        if (session.Mode == Models.SessionMode.Scheduled)
-            throw new InvalidOperationException("Scheduled sessions cannot start an interactive browser.");
+            throw new BrowserStartException(BrowserStartException.Disabled, "Integrated browsers are disabled.");
+        var scheduled = session.Mode == Models.SessionMode.Scheduled;
+        if (scheduled && !_options.AllowsRunsOf(session))
+            throw new BrowserStartException(BrowserStartException.Disabled, "This routine may not use the browser.");
 
         var gate = _sessionLocks.GetOrAdd(session.Id, _ => new SemaphoreSlim(1, 1));
         BrowserLease lease;
@@ -55,7 +59,13 @@ public sealed class KubernetesBrowserService : IBrowserService
         try
         {
             await using var distributedLock = await _sessionLock.AcquireAsync(session.Id, ct);
+            // Read again under the lock: a request that waited for it may belong to a run that has ended meanwhile.
+            var run = !scheduled ? null : await _pods!.FindRunAsync(session.Id, agentPodIp, session.CallbackToken, ct)
+                ?? throw new BrowserStartException(BrowserStartException.NotCurrentRun, "This is not the routine's current run.");
             var existing = await _leases.GetBySessionAsync(session.Id, ct);
+            // The caller is the current run, so whatever another run or an earlier pod left behind goes.
+            if (run is not null && existing is not null && !run.Owns(existing))
+                existing = existing with { Phase = BrowserPhase.Stopping };
             if (existing is { Phase: BrowserPhase.Running, PodIp: not null })
             {
                 // The lease says Running whatever has happened to the pod since. Handing out its
@@ -77,7 +87,10 @@ public sealed class KubernetesBrowserService : IBrowserService
             }
             if (existing?.Phase is BrowserPhase.Failed or BrowserPhase.Stopping)
             {
-                await _cluster.DeleteAsync(_namespace, session.Id, ct);
+                if (scheduled) await _leases.SetStoppingAsync(existing.LeaseId, ct);
+                if (!await _cluster.DeleteAsync(_namespace, session.Id, ct) && scheduled)
+                    throw new BrowserStartException(BrowserStartException.PreviousStopping,
+                        "The previous browser of this routine is still stopping. Try again later.");
                 await _leases.DeleteAsync(existing.LeaseId, ct);
                 existing = null;
             }
@@ -85,14 +98,18 @@ public sealed class KubernetesBrowserService : IBrowserService
             if (existing is null)
             {
                 var rawToken = RandomToken();
-                lease = BrowserLease.Pending(session.Id, RandomId(), HashToken(rawToken));
-                if (await _leases.TryCreateAsync(lease, ct))
+                lease = BrowserLease.Pending(session.Id, RandomId(), HashToken(rawToken)) with
+                    { RunUid = run?.JobUid, AgentPodUid = run?.PodUid };
+                if (run is null ? await _leases.TryCreateAsync(lease, ct)
+                    : await _leases.TryCreateForRunAsync(lease, _options.Scheduled.MaxRunning, ct))
                 {
                     var resources = BrowserPodSpecFactory.Build(session, lease, new BrowserPodContext
                     {
                         Namespace = _namespace,
                         ControlNamespace = _controlNamespace,
-                        CallbackUrl = $"{_callbackBaseUrl}/internal/browser-leases/{lease.LeaseId}/state",
+                        // Without an address the supervisor neither restores nor saves anything.
+                        CallbackUrl = run is not null ? "" : $"{_callbackBaseUrl}/internal/browser-leases/{lease.LeaseId}/state",
+                        Run = run,
                         LeaseToken = rawToken,
                         AgentPodIp = agentPodIp,
                         Options = _options
@@ -141,12 +158,12 @@ public sealed class KubernetesBrowserService : IBrowserService
                 if (pod?.FailureCode is { } failure)
                 {
                     await FinishStartupAsync(lease, () => FailAndCleanAsync(lease, failure, CancellationToken.None), ct);
-                    throw new InvalidOperationException($"Browser startup failed: {failure}.");
+                    throw new BrowserStartException(failure, $"Browser startup failed: {failure}.");
                 }
                 if (pod is not null && !string.Equals(pod.LeaseId, lease.LeaseId, StringComparison.Ordinal))
                 {
                     await FinishStartupAsync(lease, () => FailAndCleanAsync(lease, "lease_conflict", CancellationToken.None), ct);
-                    throw new InvalidOperationException("Browser pod belongs to a different lease generation.");
+                    throw new BrowserStartException("lease_conflict", "Browser pod belongs to a different lease generation.");
                 }
                 if (pod is { Ready: true, PodIp: not null })
                 {
@@ -201,7 +218,9 @@ public sealed class KubernetesBrowserService : IBrowserService
         var lease = await _leases.GetBySessionAsync(sessionId, ct);
         if (lease is { Phase: BrowserPhase.Running } && !await PodServesAsync(lease, ct))
         {
-            await _leases.SetFailedAsync(lease.LeaseId, PodGone, ct);
+            // A run's lease is only stored as failed once its pod is confirmed gone, because it counts until then.
+            // This one may still be stopping; the reconciler finds out.
+            if (lease.RunUid is null) await _leases.SetFailedAsync(lease.LeaseId, PodGone, ct);
             lease = lease with { Phase = BrowserPhase.Failed, FailureCode = PodGone };
         }
         return lease?.ToSummary(_options.ScreenWidth, _options.ScreenHeight)
@@ -259,7 +278,14 @@ public sealed class KubernetesBrowserService : IBrowserService
         await _runtime.ResizeAsync(lease.PodIp, viewport, ct);
     }
 
-    public async Task StopAsync(string sessionId, CancellationToken ct = default)
+    public Task StopAsync(string sessionId, CancellationToken ct = default) => StopAsync(sessionId, null, ct);
+
+    public async Task<string?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
+        await _leases.GetBySessionAsync(sessionId, ct) is { } lease && run.Owns(lease) ? lease.LeaseId : null;
+
+    public Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default) => StopAsync(sessionId, leaseId, ct);
+
+    private async Task StopAsync(string sessionId, string? only, CancellationToken ct)
     {
         var gate = _sessionLocks.GetOrAdd(sessionId, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
@@ -267,9 +293,11 @@ public sealed class KubernetesBrowserService : IBrowserService
         {
             await using var distributedLock = await _sessionLock.AcquireAsync(sessionId, ct);
             var lease = await _leases.GetBySessionAsync(sessionId, ct);
+            if (only is not null && lease?.LeaseId != only) return;
             if (lease is not null) await _leases.SetStoppingAsync(lease.LeaseId, ct);
-            await _cluster.DeleteAsync(_namespace, sessionId, ct);
-            if (lease is not null) await _leases.DeleteAsync(lease.LeaseId, ct);
+            var gone = await _cluster.DeleteAsync(_namespace, sessionId, ct);
+            // The lease of a run stays with a pod that does not stop: it counts, and the reconciler tries again.
+            if (lease is not null && (gone || lease.RunUid is null)) await _leases.DeleteAsync(lease.LeaseId, ct);
         }
         finally
         {
@@ -282,7 +310,7 @@ public sealed class KubernetesBrowserService : IBrowserService
     {
         if (string.IsNullOrEmpty(token) || token.Length > 512) return null;
         var lease = await _leases.GetByLeaseAsync(leaseId, ct);
-        if (lease is null) return null;
+        if (lease is null || lease.RunUid is not null) return null;
         var supplied = HashToken(token);
         if (supplied.Length != lease.TokenHash.Length ||
             !CryptographicOperations.FixedTimeEquals(supplied, lease.TokenHash))
@@ -303,15 +331,26 @@ public sealed class KubernetesBrowserService : IBrowserService
     private async Task CleanupCancelledAsync(BrowserLease lease)
     {
         using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        try { await _cluster.DeleteAsync(_namespace, lease.SessionId, cleanup.Token); }
-        finally { await _leases.DeleteAsync(lease.LeaseId, CancellationToken.None); }
+        var gone = lease.RunUid is null;
+        try { gone |= await _cluster.DeleteAsync(_namespace, lease.SessionId, cleanup.Token); }
+        finally
+        {
+            if (gone) await _leases.DeleteAsync(lease.LeaseId, CancellationToken.None);
+            else await _leases.SetStoppingAsync(lease.LeaseId, CancellationToken.None);
+        }
     }
+
     private async Task FailAndCleanAsync(BrowserLease lease, string failure, CancellationToken ct)
     {
         using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cleanup.CancelAfter(TimeSpan.FromSeconds(60));
-        try { await _cluster.DeleteAsync(_namespace, lease.SessionId, cleanup.Token); }
-        finally { await _leases.SetFailedAsync(lease.LeaseId, failure, CancellationToken.None); }
+        var gone = lease.RunUid is null;
+        try { gone |= await _cluster.DeleteAsync(_namespace, lease.SessionId, cleanup.Token); }
+        finally
+        {
+            if (gone) await _leases.SetFailedAsync(lease.LeaseId, failure, CancellationToken.None);
+            else await _leases.SetStoppingAsync(lease.LeaseId, CancellationToken.None);
+        }
         _log.LogWarning("Browser startup for session {SessionId} failed with {Failure}",
             lease.SessionId, failure);
     }

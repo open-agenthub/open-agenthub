@@ -224,7 +224,7 @@ public static class AgentPodSpecFactory
             new() { Name = "AGENTHUB_WORKDIR", Value = repos.Count == 1 ? "/workspace/repo" : "/workspace" },
             new() { Name = "AGENTHUB_BLOCKED_MCP_SERVERS", Value = System.Text.Json.JsonSerializer.Serialize(context.Runtime.BlockedMcpServers) },
             new() { Name = "AGENTHUB_HAS_MCP", Value = hasMcp ? "1" : "0" },
-            new() { Name = "AGENTHUB_BROWSER_ENABLED", Value = context.Runtime.BrowserEnabled && request.Mode != SessionMode.Scheduled ? "1" : "0" },
+            new() { Name = "AGENTHUB_BROWSER_ENABLED", Value = (request.Mode == SessionMode.Scheduled ? record.ScheduledBrowser : context.Runtime.BrowserEnabled) ? "1" : "0" },
             new() { Name = "AGENTHUB_SPAWN_MCP_ENABLED", Value = context.Runtime.SpawnMcpEnabled && request.Mode != SessionMode.Scheduled ? "1" : "0" },
             new() { Name = "AGENTHUB_NETWORK_MCP_ENABLED", Value = context.Runtime.NetworkMcpEnabled && request.Mode != SessionMode.Scheduled ? "1" : "0" },
             new() { Name = "AGENTHUB_CONTAINERS_ENABLED", Value = context.Runtime.ContainersEnabled && context.Runtime.SpawnMcpEnabled && request.Mode != SessionMode.Scheduled ? "1" : "0" },
@@ -260,11 +260,7 @@ public static class AgentPodSpecFactory
 
         // Every run has the same token. This tells its reports from the previous run's (RunReports).
         if (request.Mode == SessionMode.Scheduled)
-            env.Add(new V1EnvVar
-            {
-                Name = "AGENTHUB_RUN_UID",
-                ValueFrom = new V1EnvVarSource { FieldRef = new V1ObjectFieldSelector { FieldPath = "metadata.labels['batch.kubernetes.io/controller-uid']" } }
-            });
+            env.AddRange(AgentHub.Api.Browser.ScheduledTemplateBrowser.Identity());
 
         // Older hubs cannot coordinate the mod with concurrent inbox and priority takes.
         // Old runtimes ignore this capability and continue to own their local queue.

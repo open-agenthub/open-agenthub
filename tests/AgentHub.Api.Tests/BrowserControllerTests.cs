@@ -46,6 +46,45 @@ public sealed class BrowserControllerTests
         Assert.Equal(0, browser.StopCalls);
     }
 
+    public static TheoryData<Exception, int, string> Refusals => new()
+    {
+        { new BrowserStartException(BrowserStartException.LimitReached, "Too many browsers are running. Try again later."), 409, "browser_limit_reached" },
+        { new BrowserStartException("image_pull", "x"), 409, "image_pull" },
+        { new TimeoutException("x"), 409, "startup_timeout" },
+        { new HttpRequestException("x"), 503, "browser_status_unknown" }
+    };
+
+    [Theory]
+    [MemberData(nameof(Refusals))]
+    public async Task Start_TellsTheAgentWhyThereIsNoBrowser(Exception error, int status, string code)
+    {
+        var result = Assert.IsType<ObjectResult>(await Controller(Session(), new RecordingBrowserService(Connection()) { Error = error })
+            .Start("session-1", CancellationToken.None));
+
+        Assert.Equal(status, result.StatusCode);
+        Assert.Equal(code, result.Value!.GetType().GetProperty("code")!.GetValue(result.Value));
+    }
+
+    // A scheduled session has one browser record for all its runs.
+    [Theory]
+    [InlineData("job-1", "pod-1", true)]
+    [InlineData("job-2", "pod-2", false)]
+    [InlineData("job-1", "pod-2", false)]
+    public async Task ARun_SeesAndStopsOnlyItsOwnBrowser(string job, string pod, bool own)
+    {
+        var browser = new RecordingBrowserService(Connection())
+        { Lease = BrowserLease.Pending("session-1", "lease-1", [1]) with { RunUid = "job-1", AgentPodUid = "pod-1" } };
+        var controller = Controller(Session(), browser, new(job, pod));
+
+        var seen = (BrowserSummary)Assert.IsType<OkObjectResult>(await controller.Status("session-1", default)).Value!;
+        Assert.Equal(own ? BrowserPhase.Running : BrowserPhase.Stopped, seen.Phase);
+        if (!own) Assert.IsType<ConflictResult>(await controller.Dialog("session-1", new(null, null, null), null!, default));
+        await controller.Stop("session-1", default);
+
+        Assert.Equal(own ? ["lease-1"] : [], browser.Stopped);
+        Assert.Equal(0, browser.StopCalls);
+    }
+
     [Fact]
     public async Task LeaseState_RejectsOversizedTokenBeforeLookup()
     {
@@ -97,9 +136,9 @@ public sealed class BrowserControllerTests
         Assert.Equal(1, browser.StopCalls);
     }
 
-    private static BrowserController Controller(SessionRecord? authorized, RecordingBrowserService browser)
+    private static BrowserController Controller(SessionRecord? authorized, RecordingBrowserService browser, ScheduledRun? run = null)
     {
-        var controller = new BrowserController(new FixedAuthorizer(authorized), browser)
+        var controller = new BrowserController(new FixedAuthorizer(authorized, run), browser)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -136,11 +175,11 @@ public sealed class BrowserControllerTests
         public Task DeleteAsync(string id, CancellationToken ct = default) => Task.CompletedTask;
     }
 
-    private sealed class FixedAuthorizer(SessionRecord? session) : IBrowserRequestAuthorizer
+    private sealed class FixedAuthorizer(SessionRecord? session, ScheduledRun? run = null) : IBrowserRequestAuthorizer
     {
-        public Task<SessionRecord?> AuthorizeAsync(string sessionId, string? token,
+        public Task<BrowserCaller?> AuthorizeAsync(string sessionId, string? token,
             IPAddress sourceIp, CancellationToken ct = default) =>
-            Task.FromResult(session?.Id == sessionId ? session : null);
+            Task.FromResult(session?.Id == sessionId ? new BrowserCaller(session, run) : null);
     }
 
     private sealed class RecordingBrowserService(BrowserConnection connection) : IBrowserService
@@ -152,7 +191,7 @@ public sealed class BrowserControllerTests
         public int MintCalls { get; private set; }
         public BrowserStateUrls? StateUrls { get; init; }
         public Task<BrowserConnection> EnsureAsync(SessionRecord session, IPAddress agentPodIp, CancellationToken ct = default)
-        { EnsureCalls++; AgentPodIp = agentPodIp; return Task.FromResult(Connection); }
+        { EnsureCalls++; AgentPodIp = agentPodIp; return Error is null ? Task.FromResult(Connection) : Task.FromException<BrowserConnection>(Error); }
         public Task<BrowserSummary> GetSummaryAsync(string sessionId, CancellationToken ct = default) =>
             Task.FromResult(Connection.Browser);
         public Task<IReadOnlyDictionary<string, BrowserSummary>> GetSummariesAsync(
@@ -163,6 +202,13 @@ public sealed class BrowserControllerTests
         public Task ResizeAsync(string sessionId, BrowserViewport viewport, CancellationToken ct = default) => Task.CompletedTask;
         public Task StopAsync(string sessionId, CancellationToken ct = default)
         { StopCalls++; return Task.CompletedTask; }
+        public BrowserLease? Lease { get; init; }
+        public Exception? Error { get; init; }
+        public List<string> Stopped { get; } = [];
+        public Task<string?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
+            Task.FromResult(Lease is { } lease && run.Owns(lease) ? lease.LeaseId : null);
+        public Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default)
+        { Stopped.Add(leaseId); return Task.CompletedTask; }
         public Task<BrowserStateUrls?> MintStateUrlsAsync(string leaseId, string token,
             CancellationToken ct = default)
         { MintCalls++; return Task.FromResult(StateUrls); }

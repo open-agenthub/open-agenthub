@@ -27,4 +27,16 @@ public sealed class BrowserOptions
     /// Vite preview, Vite, python -m http.server, and a generic 8080.
     /// </summary>
     public int[] PreviewPorts { get; set; } = [3000, 4173, 5173, 8000, 8080];
+    public ScheduledBrowserOptions Scheduled { get; set; } = new();
+
+    /// <summary>The instance allows it and the owner switched it on for this routine.</summary>
+    public bool AllowsRunsOf(Persistence.SessionRecord session) => Enabled && Scheduled.Enabled && session.ScheduledBrowser;
+}
+
+/// <summary>browser.scheduled: browsers for the runs of routines (docs/scheduled-browser.md).</summary>
+public sealed class ScheduledBrowserOptions
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>How many runs of the instance may have a browser at the same time.</summary>
+    public int MaxRunning { get; set; } = 5;
 }

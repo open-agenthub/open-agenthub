@@ -486,6 +486,11 @@ public record CreateSessionRequest
     /// <c>off</c> keeps it where it is (docs/account-limits.md).
     /// </summary>
     public string? AccountFailover { get; init; }
+
+    /// <summary>Lets the runs of a scheduled session use the integrated browser (docs/scheduled-browser.md). Nobody
+    /// watches them, so it is off unless the owner turns it on in the web app; agents and API tokens cannot.</summary>
+    public bool ScheduledBrowser { get; init; }
+    public const string BrowserIsForTheOwner = "Only the owner can let a routine use the browser, in the web app.";
 }
 
 /// <summary>The two spellings of <see cref="CreateSessionRequest.AccountFailover"/> and how they
@@ -621,6 +626,8 @@ public record UpdateSessionRequest
     /// <summary><c>auto</c> or <c>off</c>; null = unchanged. Not a runtime field: the hub reads it
     /// when a limit is reported, so it applies to the running session.</summary>
     public string? AccountFailover { get; init; }
+    /// <summary>See <see cref="CreateSessionRequest.ScheduledBrowser"/>; null = unchanged. Applies from the next run.</summary>
+    public bool? ScheduledBrowser { get; init; }
     /// <summary>Replacement project assignment; null removes the assignment when supplied.</summary>
     private string? _projectId;
     [JsonIgnore]
@@ -788,7 +795,8 @@ public static class SessionDuplication
             AutoDeleteAfterSeconds = request.AutoDeleteAfterSeconds ?? source.AutoDeleteAfterSeconds,
             AutoDeleteFrom = request.AutoDeleteFrom ?? source.AutoDeleteFrom,
             // Configuration, like the deadline: a copy keeps the source's choice unless told otherwise.
-            AccountFailover = request.AccountFailover ?? source.AccountFailover
+            AccountFailover = request.AccountFailover ?? source.AccountFailover,
+            ScheduledBrowser = source.ScheduledBrowser
         };
     }
 
@@ -907,6 +915,8 @@ public record SessionInfo
     public string? Image { get; init; }
     public bool? CommitTrailer { get; init; }
     public bool RunAsRoot { get; init; }
+    /// <summary>Runs of this scheduled session may use the integrated browser.</summary>
+    public bool ScheduledBrowser { get; init; }
     /// <summary>Tool permissions are approved automatically for this session.</summary>
     public bool AutoApprove { get; init; }
     public string Cpu { get; init; } = "500m";

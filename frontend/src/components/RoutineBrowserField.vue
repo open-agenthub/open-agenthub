@@ -1,0 +1,28 @@
+<script setup>
+// The browser switch of a routine, for creating and editing one (docs/scheduled-browser.md). Off by default:
+// nobody watches a run, and a page can try to instruct the agent.
+import { computed, useId } from 'vue'
+import { config } from '../auth.js'
+const on = defineModel({ type: Boolean, required: true })
+const props = defineProps({ autoApprove: Boolean })
+const allowed = computed(() => !!config.scheduledBrowserEnabled)
+const hint = useId()
+const text = computed(() => !allowed.value
+  ? 'Your administrator has switched the browser off for routines. This one can read pages that need no sign-in, but it cannot click, type or sign in.'
+  : 'It works without you and starts signed out every time. If a site asks for a code or a captcha, the run cannot continue there. People who can open this routine see the pages.')
+</script>
+<template>
+  <div class="routine-browser">
+    <label><input v-model="on" type="checkbox" :disabled="!allowed && !on" :aria-describedby="hint" data-routine-browser-switch />
+      <span>Let this routine use the browser</span></label>
+    <small :id="hint" class="hint" data-routine-browser>{{ text }}</small>
+    <small v-if="allowed && on && !props.autoApprove" class="hint" role="status" data-routine-browser-approve>Auto approve is off, so the browser tools must be on the list of allowed tools. Otherwise they are denied.</small>
+  </div>
+</template>
+<style scoped>
+.routine-browser { margin-top: 14px; }
+.routine-browser label { display: flex; gap: 8px; align-items: center; min-height: 24px; }
+.routine-browser input { width: auto; flex: none; margin: 0; }
+.hint { display: block; margin-top: 4px; color: var(--muted); }
+@media (max-width: 720px) { .routine-browser label { min-height: 44px; } }
+</style>

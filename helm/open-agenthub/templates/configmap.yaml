@@ -111,6 +111,8 @@ data:
   Browser__StartupTimeoutSeconds: {{ .Values.browser.startupTimeoutSeconds | quote }}
   Browser__CookieCheckpointSeconds: {{ .Values.browser.cookieCheckpointSeconds | quote }}
   Browser__CookieStateMaxBytes: {{ .Values.browser.cookieStateMaxBytes | int64 | quote }}
+  Browser__Scheduled__Enabled: {{ .Values.browser.scheduled.enabled | quote }}
+  Browser__Scheduled__MaxRunning: {{ .Values.browser.scheduled.maxRunning | quote }}
   {{ range $i, $port := .Values.browser.extraEgressPorts }}
   Browser__ExtraEgressPorts__{{ $i }}: {{ $port | quote }}
   {{ end }}
