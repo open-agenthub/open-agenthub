@@ -110,6 +110,8 @@ public sealed partial class KubernetesBrowserServiceTests
         var service = Service(leases, new RecordingBrowserCluster(), artifacts);
 
         Assert.Null(await service.MintStateUrlsAsync("lease-1", "wrong"));
+        Assert.Null(await service.LeaseSessionAsync("lease-1", "wrong", default));
+        Assert.Equal("session-1", (await service.LeaseSessionAsync("lease-1", rawToken, default))!.Id);
         var urls = await service.MintStateUrlsAsync("lease-1", rawToken);
 
         Assert.NotNull(urls);

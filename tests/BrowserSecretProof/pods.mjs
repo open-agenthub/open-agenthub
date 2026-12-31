@@ -10,6 +10,7 @@ const { REPO, KUBECTL = 'kubectl', KUBECONFIG_ADMIN, RIG, CHROME, CLAUDE_BIN_DIR
 export const kubectl = (...args) => execFileSync(KUBECTL, ['--kubeconfig', KUBECONFIG_ADMIN, '-n', 'agenthub-sessions', ...args], { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] })
 const get = (...args) => { try { return JSON.parse(kubectl('get', ...args, '-o', 'json')) } catch { return null } }
 const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CLAUDE|CODEX|AGENTHUB|ANTHROPIC|OPENAI|OTEL|S3|NODE_OPTIONS|MCP|DISABLE)/.test(name)))
+own.NODE_OPTIONS = '--max-old-space-size=1024'
 
 const fieldOf = (pod, at) => {
   const label = /^metadata\.labels\['(.+)'\]$/.exec(at)
@@ -37,8 +38,9 @@ function startSession(pod, dir) {
   fs.symlinkSync('/opt/session-agent/node_modules', path.join(runtime, 'node_modules'))
   for (const name of ['home', 'work', 'tmp', 'secrets/mcp']) fs.mkdirSync(path.join(dir, name), { recursive: true })
   for (const [name, value] of Object.entries(get('secret', `mcp-${pod.metadata.labels['agenthub.dev/session']}`)?.data || {})) fs.writeFileSync(path.join(secrets, 'mcp', name), Buffer.from(value, 'base64'))
-  const moved = (text, start) => text.replaceAll('/opt/session-agent', runtime).replace(new RegExp(`${start}/tmp/`, 'g'), `$1${dir}/tmp/`)
-    .replace(new RegExp(`${start}/secrets/`, 'g'), `$1${secrets}/`)
+  // Expand the runtime last because the scratch directory itself may live in /tmp.
+  const moved = (text, start) => text.replace(new RegExp(`${start}/tmp/`, 'g'), `$1${dir}/tmp/`)
+    .replace(new RegExp(`${start}/secrets/`, 'g'), `$1${secrets}/`).replaceAll('/opt/session-agent', runtime)
   const walk = at => fs.readdirSync(at, { withFileTypes: true }).forEach(entry => {
     const file = path.join(at, entry.name)
     if (entry.isDirectory()) walk(file)

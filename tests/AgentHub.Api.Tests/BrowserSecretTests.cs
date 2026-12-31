@@ -141,7 +141,7 @@ public sealed class BrowserSecretTests
         rig.Record.ProjectId = null;
         rig.LivePod = true;
         var given = await rig.Service.UpsertSessionSecretAsync("owner", Browser());
-        await rig.Service.UpsertSessionSecretAsync("owner", Browser("other-login", "synthetic value 2"));
+        var other = await rig.Service.UpsertSessionSecretAsync("owner", Browser("other-login", "synthetic value 2"));
         var file = await rig.Service.UpsertSessionSecretAsync("owner", new("key", "file", "synthetic value 3", null));
         rig.SeedCopies();
         Assert.Null(await rig.Service.BrowserSecretAsync(rig.Record, "shop-login"));
@@ -161,9 +161,19 @@ public sealed class BrowserSecretTests
         Assert.Equal("[secret:shop-login] and synthetic value 2",
             await rig.Service.MaskSessionSecretsAsync("sid", $"{Value} and synthetic value 2"));
 
+        rig.BrowserUses.Add(other.Id);
+        Assert.Empty(await rig.Service.UsedBrowserSecretsAsync(rig.Record, default));
+        rig.BrowserUses.Clear();
+        rig.BrowserUses.Add(given.Id);
+        await rig.Service.GrantSessionSecretAsync("owner", "sid", other.Id);
+        await rig.Service.UpsertSessionSecretAsync("owner", Browser(value: "replacement value") with { Id = given.Id });
+        var restored = Assert.Single(await rig.Service.UsedBrowserSecretsAsync(rig.Record, default));
+        Assert.Equal((given.Id, "replacement value"), (restored.Id, Encoding.UTF8.GetString(restored.Value)));
+
         await rig.Service.UpsertSessionSecretAsync("owner", Browser(value: null) with { Id = given.Id, Sites = ["https://moved.example"] });
         Assert.Equal(["https://moved.example"], (await rig.Service.BrowserSecretAsync(rig.Record, "shop-login"))!.Sites);
         await rig.Service.DeleteSessionSecretAsync("owner", given.Id);
+        Assert.Empty(await rig.Service.UsedBrowserSecretsAsync(rig.Record, default));
         Assert.Null(await rig.Service.BrowserSecretAsync(rig.Record, "shop-login"));
     }
 

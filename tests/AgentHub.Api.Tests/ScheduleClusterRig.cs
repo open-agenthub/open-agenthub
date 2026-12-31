@@ -64,6 +64,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public bool RecordDeleted;
     /// <summary>The session's own pod is running.</summary>
     public bool LivePod;
+    public HashSet<string> BrowserUses { get; } = [];
     /// <summary>Whether an answer's claim still stands; Postgres asks the request's row.</summary>
     public Func<SecretAnswerClaim, bool>? ClaimHeld;
     /// <summary>Set: a pod that is created runs at once, at this address.</summary>
@@ -319,6 +320,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     {
         var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch
         {
+            "BrowserUsesAsync" => Task.FromResult<IReadOnlySet<string>>(BrowserUses),
             "GetAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Owner && args[1] as string == Record.Id ? Copy(Record) : null),
             "GetByIdAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Id ? Copy(Record) : null),
             "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>(_ready && !RecordDeleted ? [Copy(Record)] : []),
