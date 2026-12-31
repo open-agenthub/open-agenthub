@@ -74,6 +74,11 @@ requests a turn interrupt on that same agent connection (#704). Attachments go a
 the form every pinned CLI takes an image in; they have no delivery receipt either, so a failed
 hand-over keeps the draft and its files (#148, `terminal-clipboard.md`).
 
+The pane waits for each file path or image marker at the live input
+before it sends Enter once, then checks that the prompt clears (#987). The status bar and
+history can repeat the same marker. A longer delay still races image decoding. A timeout
+keeps the draft for inspection because another Enter could submit a second message.
+
 ### Stop belongs to the runtime (#704)
 
 The terminal composer sends an interrupt frame with `stop: true`. The runtime uses the driver's
@@ -536,3 +541,17 @@ converting a finished autonomous Codex run into the Workspace; New session with 
 This browser pass uses test responses, not a real model. A live provider/pod deployment remains
 a release check: the session container denies namespace creation and mounts, has read-only
 cgroups, and exposes no container runtime socket, so it cannot host a nested Kubernetes worker.
+
+Claude, Codex, OpenCode and OpenClaw have observed prompt layouts. If the prompt is unreadable
+or occupied, leave it alone and explain why before writing anything. When the screen clears
+and a menu opens together after Enter, the cleared prompt still counts. Cursor has no verified
+layout, so requiring that signal would disable its attachment sends. Keep its best-effort
+paste with a longer pause per file and one Enter. This gives no confirmation of delivery.
+
+The cursor at the start does not mean empty: Home puts it there too. What Claude (2.1.358) and Codex
+(0.180.0) suggest is dim in every cell, OpenCode (1.18.35) shows one fixed sentence that
+wraps on a phone. Any other text, also in the rows above or below the cursor, refuses the send. A menu is read from the screen right before every write. Keys in the same pane before our
+Enter end the sequence; focus reports, mouse and query replies do not. Limit: input from another tab or
+person cannot be told apart. It can mix with the files, or lead to "check the terminal" after a message
+that did arrive. A path alone gets a trailing space in OpenCode, which would otherwise look for a command.
+*Rejected: a longer fixed delay.* The same 4000×4000 PNG took Claude 3.1 to 4 s and Codex 0.1 s.
