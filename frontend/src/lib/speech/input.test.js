@@ -193,3 +193,57 @@ it('says that the service is broken, not the person, when recognition never star
   recognition.onend()
   await expect(heard).rejects.toMatchObject({ service: false, silent: true })
 })
+
+it('lets the browser\u2019s own track go when speech ends, not when the service is done', async () => {
+  stubRecognition()
+  const stop = vi.fn(), track = { stop }
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] })) } })
+  browserInput().listen({ language: 'en' }).catch(() => {})
+  recognition.onerror({ error: 'audio-capture' }); recognition.onend()
+  await vi.advanceTimersByTimeAsync(0)
+  recognition.onspeechend()
+  expect(stop).toHaveBeenCalled()
+})
+it('opens nothing it may not, also when the permission comes late', async () => {
+  stubRecognition()
+  const track = { stop: vi.fn() }
+  let grant
+  const getUserMedia = vi.fn(() => new Promise(resolve => { grant = () => resolve({ getTracks: () => [track], getAudioTracks: () => [track] }) }))
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  vi.stubGlobal('MediaRecorder', window.MediaRecorder = class { static isTypeSupported() { return true } start() { throw new Error('must not record') } })
+  let allowed = false
+  const may = () => allowed
+  recognition = null
+  await expect(browserInput().listen({ language: 'en', may })).rejects.toMatchObject({ silent: true })
+  expect(recognition).toBeNull()
+  await expect(serverInput().listen({ language: 'en', may })).rejects.toMatchObject({ silent: true })
+  expect(getUserMedia).not.toHaveBeenCalled()
+  allowed = true
+  for (const input of [browserInput(), serverInput()]) {
+    track.stop.mockClear()
+    const heard = expect(input.listen({ language: 'en', may })).rejects.toMatchObject({ silent: true })
+    if (getUserMedia.mock.calls.length === 0) { recognition.onerror({ error: 'audio-capture' }); recognition.onend() }
+    allowed = false
+    grant()
+    await heard
+    expect(track.stop).toHaveBeenCalled()
+    allowed = true
+  }
+})
+it('marks what the 45 second limit cut off, in both sources', async () => {
+  stubRecognition()
+  let heard = expect(browserInput().listen({ language: 'en' })).rejects.toMatchObject({ heard: 'and then', message: expect.stringContaining('45 seconds') })
+  recognition.onstart()
+  recognition.onresult(results('and then'))
+  await vi.advanceTimersByTimeAsync(45000)
+  await heard
+  // Speech with its dips, for longer than one recording may be.
+  let i = 0
+  stubRecorder({ levels: () => ++i % 16 < 12 ? 0.2 : 0.001 })
+  vi.spyOn(api, 'transcribe').mockResolvedValue('and so on')
+  const input = serverInput()
+  input.prepare()
+  heard = expect(input.listen({ language: 'en' })).rejects.toMatchObject({ heard: 'and so on', message: expect.stringContaining('45 seconds') })
+  await vi.advanceTimersByTimeAsync(46000)
+  await heard
+})

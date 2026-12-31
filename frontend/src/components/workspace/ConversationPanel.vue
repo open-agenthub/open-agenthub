@@ -86,8 +86,8 @@ watch(() => state.on, async on => {
         </template>
         <!-- The composer and its Stop are away while the mode is on. -->
         <button v-if="canStopAgent && ['working', 'attention'].includes(state.phase)" type="button" class="halt" data-conversation-halt @click="conversation.endTurn">Stop the agent</button>
-        <button v-if="state.rest.length && ['opening', 'listening', 'paused'].includes(state.phase)" type="button" data-conversation-more @click="conversation.readOn">Read on</button>
-        <button v-if="state.repeatable && ['opening', 'listening', 'paused'].includes(state.phase)" type="button" data-conversation-repeat @click="conversation.repeat">Repeat</button>
+        <button v-if="state.rest.length && ['opening', 'listening'].includes(state.phase)" type="button" data-conversation-more @click="conversation.readOn">Read on</button>
+        <button v-if="state.repeatable && ['opening', 'listening'].includes(state.phase)" type="button" data-conversation-repeat @click="conversation.repeat">Repeat</button>
         <details class="options">
           <summary>Options</summary>
           <div class="option-list">
