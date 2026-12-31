@@ -193,3 +193,26 @@ Workspace upload service and ask the runtime to materialize the completed IDs.
 Hard-coded paths would miss object storage and provider-specific paste paths.
 Keep the resulting paths across prompt-readiness retries so a delayed CLI does
 not cause a second upload. No relay spool or archive extraction is needed.
+
+## Ordinary questions shared with Collaborators
+
+Only a non-idle question from the notification hook can open a shared
+question. Secret requests need the web app. Decision requests already have
+their own identifiers, choices and conditional update.
+
+Keep a durable question identifier because the same session can ask the same
+thing twice. An exact reply to a delivered copy carries that identity through
+its receipt. Looking up the session's latest question instead would let an old
+answer go to a new prompt. Replies from the owner's chat join the same claim
+when copies exist. A conditional update in PostgreSQL elects one writer across
+replicas. A lock in one process would let two replicas type.
+
+A Collaborator's free text arrives as `[Reply from account] text`. This makes
+the author visible and keeps a leading slash such as `/clear` from running as a
+command. Structured decision options keep their existing values.
+
+Claim before writing, acknowledge after submission. A failure before any input
+can reopen the same question. Once a write might have happened, keep it closed.
+Retrying an uncertain submission could type twice. The web app and terminal
+send live input directly. A new turn or a closed dialog retires the question,
+but an open terminal alone says nothing about whether someone answered.
