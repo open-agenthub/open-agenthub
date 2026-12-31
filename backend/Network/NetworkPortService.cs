@@ -59,6 +59,7 @@ public sealed class NetworkPortService : INetworkSessionCleanup
 
     public bool Enabled => _options.Enabled;
 
+    /// <summary>Applies the session network policy and requests a decision when the port needs one.</summary>
     /// <param name="prepare">Prepares the reason for people. Passed in, because the session service needs this one.</param>
     public async Task<PortRequestOutcome> RequestAsync(SessionRecord session, PortRequestInput input, Func<string, Task<string>> prepare, CancellationToken ct = default)
     {

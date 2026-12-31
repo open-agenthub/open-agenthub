@@ -227,13 +227,18 @@ public sealed class SlackSocketModeService : BackgroundService
 
         try
         {
-            await AgentTerminal.SendInputAsync(_pods, thread.SessionId, podIp, _agentPort, textReply, ct,
+            await AgentTerminal.SendInputAsync(_pods, thread.SessionId, podIp, _agentPort, info.Agent, textReply, ct,
                 _completions is null ? null : () => _completions.BeginAsync(thread.SessionId, thread.Owner, "slack", ct));
         }
         catch (AgentPodNotConfirmedException)
         {
             // The stored address is no longer this session's pod (#229); the reply goes nowhere.
             if (await CurrentAsync(ct)) await _slack.PostMessageAsync(thread.Channel, ":warning: Session is not running — cannot deliver the reply.", threadTs, ct);
+            return;
+        }
+        catch (AgentDialogOpenException e)
+        {
+            if (await CurrentAsync(ct)) await _slack.PostMessageAsync(thread.Channel, ChatFormatting.DialogAnswer(e.Takes, SessionLink(thread.SessionId)), threadTs, ct);
             return;
         }
         await _sessions.TouchActivityAsync(thread.Owner, thread.SessionId, ct);
@@ -349,11 +354,13 @@ public sealed class SlackSocketModeService : BackgroundService
         await _slack.PostMessageAsync(channel, Escape(text), null, ct);
     }
 
+    private string? SessionLink(string sessionId) => _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{sessionId}";
+
     /// <summary>Answers a "!status" thread reply with the session's current state.</summary>
     private async Task PostStatusAsync(SlackThread thread, string threadTs, SessionInfo live, CancellationToken ct)
     {
         var pendingTool = await _permissions.GetPendingBySessionAsync(thread.SessionId, ct);
-        var link = _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{thread.SessionId}";
+        var link = SessionLink(thread.SessionId);
         var text = AgentHub.Api.Chat.ChatFormatting.StatusText(
             live?.Phase ?? "Unknown", live?.QuestionPending ?? false,
             pendingTool is null ? null : Escape(pendingTool), link, live?.Agent);

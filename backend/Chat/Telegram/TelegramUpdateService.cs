@@ -477,10 +477,12 @@ public sealed class TelegramUpdateService : BackgroundService
         var live = await _sessions.GetSessionAsync(binding.Owner, binding.SessionId, ct);
         var title = await _titles.ForChatAsync(binding.Owner, live?.Title, ct);
         var pendingTool = await _permissions.GetPendingBySessionAsync(binding.SessionId, ct);
-        var link = _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{binding.SessionId}";
+        var link = SessionLink(binding.SessionId);
         await ReplySessionAsync(u, binding.SessionId, title, ChatFormatting.StatusText(
             live?.Phase ?? "Unknown", live?.QuestionPending ?? false, pendingTool, link, live?.Agent), ct);
     }
+
+    private string? SessionLink(string sessionId) => _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{sessionId}";
 
     /// <summary>Plain reply: routed to a session and typed into its terminal.</summary>
     private async Task HandlePlainAsync(TelegramUpdate u, string text, CancellationToken ct)
@@ -544,13 +546,18 @@ public sealed class TelegramUpdateService : BackgroundService
 
         try
         {
-            await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, text, ct,
+            await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, info.Agent, text, ct,
                 _completions is null ? null : () => _completions.BeginAsync(binding.SessionId, binding.Owner, "telegram", ct));
         }
         catch (AgentPodNotConfirmedException)
         {
             // The stored address is no longer this session's pod (#229); the reply goes nowhere.
             await ReplySessionAsync(u, binding.SessionId, title, "⚠️ Session is not running — cannot deliver the reply.", ct);
+            return;
+        }
+        catch (AgentDialogOpenException e)
+        {
+            await ReplySessionAsync(u, binding.SessionId, title, ChatFormatting.DialogAnswer(e.Takes, SessionLink(binding.SessionId)), ct);
             return;
         }
         await _sessions.TouchActivityAsync(binding.Owner, binding.SessionId, ct);
