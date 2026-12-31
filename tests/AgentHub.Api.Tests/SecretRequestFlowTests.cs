@@ -706,8 +706,9 @@ public class SecretRequestFlowTests
         /// <summary>A value the session holds, and whether its copies can be read.</summary>
         public string? Value { get; set; }
         public bool CopiesUnreadable { get; set; }
+        public int Looks { get; private set; }
         public Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
-            CopiesUnreadable ? Task.FromException<string>(new HttpRequestException("no cluster"))
+            Looks++ < 0 || CopiesUnreadable ? Task.FromException<string>(new HttpRequestException("no cluster"))
             : Task.FromResult(Value is null ? text : text.Replace(Value, "[secret:TOKEN]"));
 
         public Dictionary<string, byte[]>? SecretData { get; set; }

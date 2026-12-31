@@ -136,8 +136,13 @@ read the same text.
   list is built from what the agent wrote, so two options that look the same afterwards keep their places.
 - If the texts cannot be prepared, nothing is stored or posted. The agent gets HTTP 503 with
   `temporarily_unavailable_try_again`.
-- A typed answer is stored as typed, because the agent works with it, and prepared where people read it. If
-  that fails, the answer still counts and a placeholder stands in for the text.
+- A typed answer is stored twice in one write: as typed for the agent, which may fetch it again after a lost
+  reply, and as the text for people, so the history does not change later. If that text cannot be prepared, the
+  answer still counts and a placeholder stands in for it.
+- `prepared` marks a complete row. A row without it, for instance from an older version during an update, is
+  completed by its first reader; until then it shows placeholders. The polled inbox makes no cluster call for
+  complete rows, and asks an unreachable cluster at most every 30 seconds.
+- The session title is stored with the request. Without one, people see the short session id.
 - *Rejected: one step per relay.* A new relay could forget it, and the web app and the history would
   show another text than the chats.
 

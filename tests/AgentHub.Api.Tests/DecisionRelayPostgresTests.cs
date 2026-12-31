@@ -76,6 +76,19 @@ public class DecisionRelayPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task AnOlderRowAsksInSlacksWindowWithThePreparedText()
+    {
+        const string value = "example-value-0123456789";
+        await using var rig = await Rig.CreateAsync();
+        var request = await rig.AskAsync(new("Which?", null, true, null, null, null));
+        await rig.Db.ExecuteAsync($"UPDATE decision_requests SET question = 'Use {value}?', prepared = FALSE, session_title = NULL");
+        rig.Texts.Value = value;
+        await rig.SlackClickAsync("U_ALICE", $"dec:text:{request.Id}", trigger: "trigger-1");
+        Assert.Contains("Use [secret:TOKEN]?", Assert.Single(rig.Slack.Posts, p => p.Method == "views.open").Body);
+        Assert.Equal("Use [secret:TOKEN]?", (await rig.Requests.GetAsync(request.Id))!.Question);
+    }
+
+    [PostgreSqlFact]
     public async Task ATelegramButtonAnswers_AndClosesTheSlackCopyToo()
     {
         await using var rig = await Rig.CreateAsync();
