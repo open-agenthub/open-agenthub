@@ -15,7 +15,7 @@ namespace AgentHub.Api.Ee.Sharing;
 /// <summary>Copies have their own route. They never pin a chat or change the owner's binding.</summary>
 public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions options, TelegramClient telegram,
     ISessionService sessions, IDecisionRequestStore requests, IEnterpriseLicense license,
-    ILogger<SharedTelegramRelay> log, Func<DecisionRequestService> getDecisions, IHostApplicationLifetime? lifetime = null) : ICompletionObserver, IDecisionObserver
+    ILogger<SharedTelegramRelay> log, Func<DecisionRequestService> getDecisions, ChatTitles titles, IHostApplicationLifetime? lifetime = null) : ICompletionObserver, IDecisionObserver
 {
     public const string Prefix = "📨 Shared by ";
     public const string Action = "shared:";
@@ -91,9 +91,11 @@ public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions o
         {
             var targets = await store.CandidatesAsync(session.Id, session.Owner, ct);
             if (targets.Count == 0) return;
+            // As the owner's own messages name it: the title is the owner's, and so is the store it is prepared with.
+            var title = await titles.ForChatAsync(session.Owner, session.Title, ct);
             // Mask before splitting. Button labels use numbers so an option cannot bypass masking.
             var header = Prefix + await sessions.MaskSessionSecretsAsync(session.Id,
-                session.Owner + "\n" + ChatFormatting.Header(session.Id, session.Title) + "\n", ct);
+                session.Owner + "\n" + ChatFormatting.Header(session.Id, title) + "\n", ct);
             var intro = targets.All(t => t.Introduced) ? "" : await sessions.MaskSessionSecretsAsync(session.Id,
                 $"{session.Owner} shared this session with you. Turn off messages below or in Shared with you.\n", ct);
             var body = await sessions.MaskSessionSecretsAsync(session.Id, message, ct);
