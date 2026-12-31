@@ -335,7 +335,7 @@ export class BrowserSupervisor {
       (this.callbackUrl ? this.callbackUrl + '/values' : ''));
     this.process = options.launcher;
     this.port = options.compatibility;
-    this.textReady = !this.preparationUrl;
+    this.textReady = !this.preparationUrl && !this.token;
     this.restricted = false;
     this.healthPort = options.healthPort ?? 6081;
     this.sleep = options.sleep ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
@@ -570,12 +570,7 @@ export class BrowserSupervisor {
       if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) throw new ClipboardTargetError('Another browser is meant');
       if (!await this.prepareText()) return response.writeHead(503).end();
       const secret = validateSecret(body);
-      if (this.exposed) {
-        this.restarting ??= this.restartPrivate();
-        await this.restarting;
-        response.writeHead(200, { 'Content-Type': 'application/json' });
-        return response.end(JSON.stringify({ refused: 'reopen_page' }));
-      }
+      if (this.exposed || this.restarting || (this.process && !this.restricted)) return response.writeHead(409).end();
       // A lost response can leave the value in the document.
       this.pageText.remember(secret.text, body.name, secret.sites);
       const answer = await this.typeSecret(secret);
@@ -686,6 +681,20 @@ export class BrowserSupervisor {
   }
 
   async handleRequest(request, response) {
+    if (request.method === 'POST' && request.url === '/secret/prepare-v3') {
+      if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) return response.writeHead(409).end();
+      try {
+        if (!await this.prepareText()) return response.writeHead(503).end();
+        if (this.exposed || this.restarting) {
+          this.restarting ??= this.restartPrivate();
+          await this.restarting;
+          return response.writeHead(202).end();
+        }
+        await this.process?.restrict();
+        this.restricted = true;
+        return response.writeHead(204).end();
+      } catch { return response.writeHead(503).end(); }
+    }
     if (this.restarting && request.url !== '/healthz') return response.writeHead(503).end();
     if (request.method === 'POST' && request.url === '/page' &&
         request.headers['content-type']?.split(';')[0] === 'application/json') {
@@ -758,6 +767,7 @@ export class BrowserSupervisor {
 
   async restartPrivate() {
     await this.port.close();
+    await this.process.restrict();
     this.pageTools.close();
     this.dialogs.clear();
     const checkpoint = this.mayCheckpoint;
@@ -776,6 +786,7 @@ export class BrowserSupervisor {
 
   async start() {
     const deadline = Date.now() + this.startBudgetMs;
+    this.restricted = await this.process?.restricted() ?? false;
     await this.process?.start();
     await this.attach(deadline);
     await this.prepareText(Math.max(1, Math.min(3000, deadline - Date.now())));
@@ -803,7 +814,7 @@ export class BrowserSupervisor {
   }
 
   async loadText(signal) {
-    if (!this.token) return false;
+    if (!this.token || !this.preparationUrl) return false;
     try {
       const response = await this.fetch(this.preparationUrl, {
         headers: { 'X-Browser-Token': this.token }, redirect: 'error', signal
@@ -815,7 +826,8 @@ export class BrowserSupervisor {
       if (!Array.isArray(entries) || !entries.every(item => typeof item?.text === 'string' &&
           item.text && typeof item.name === 'string' && Array.isArray(item.sites) && item.sites.every(site => typeof site === 'string'))) return false;
       for (const { text, name, sites } of entries) this.pageText.remember(text, name, sites);
-      this.restricted = restricted || entries.length > 0;
+      this.restricted ||= restricted || entries.length > 0;
+      if (this.restricted) await this.process?.restrict();
       this.textReady = true;
       return true;
     } catch { return false; }

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import net from 'node:net';
 
@@ -50,6 +50,17 @@ export class BrowserPort {
 export class BrowserProcess {
   constructor(command, args, directory, onExit) {
     Object.assign(this, { command, args, directory, onExit });
+  }
+
+  // This empty directory belongs to the pod, outside all Chromium profiles.
+  // Removing a grant cannot change the mode of a browser already in use.
+  async restricted() {
+    try { await access(join(this.directory, 'supervisor-only')); return true; }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  }
+
+  async restrict() {
+    await mkdir(join(this.directory, 'supervisor-only'), { recursive: true });
   }
 
   async start() {

@@ -161,6 +161,8 @@ public sealed class BrowserSecretTests
         Assert.Equal("[secret:shop-login] and synthetic value 2",
             await rig.Service.MaskSessionSecretsAsync("sid", $"{Value} and synthetic value 2"));
 
+        Assert.True(await rig.Service.HasBrowserGrantAsync(rig.Record, "shop-login", default));
+        Assert.False(await rig.Service.HasBrowserGrantAsync(rig.Record, "other-login", default));
         var start = await rig.Service.PrepareBrowserAsync(rig.Record, default);
         Assert.True(start.Restricted);
         Assert.Empty(start.Used);
@@ -235,6 +237,19 @@ public sealed class BrowserSecretTests
         if (site is not null) Assert.Contains(log.Written, line => line.Contains("id-1"));
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Accepted, "browser_reopen_page")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "browser_prepare_failed")]
+    [InlineData(HttpStatusCode.OK, "browser_prepare_failed")]
+    public async Task PrepareBeforeReadingTheRequestedValue(HttpStatusCode status, string reason)
+    {
+        var handler = new Answer(HttpStatusCode.OK, "{}") { Preparation = status };
+        using var http = new HttpClient(handler);
+        var result = await RunAsync(new BrowserRuntimeClient(http), new Lines(), Secret(), onRead: () => Assert.Fail("Unexpected read"));
+        Assert.Equal(reason, Code(result));
+        Assert.Null(handler.Uri);
+    }
+
     [Fact]
     public async Task UseIsRecordedBeforeTheBrowserReceivesTheRequest()
     {
@@ -293,11 +308,12 @@ public sealed class BrowserSecretTests
     private static BrowserSecret Secret() => new("id-1", "shop-login", Site, false, Encoding.UTF8.GetBytes(Value));
     private static string? Code(ObjectResult result) => JsonSerializer.SerializeToElement(result.Value).GetProperty("code").GetString();
 
-    private static async Task<ObjectResult> RunAsync(IBrowserRuntimeClient runtime, ILogger log, BrowserSecret? secret, bool running = true, Action? onRecord = null)
+    private static async Task<ObjectResult> RunAsync(IBrowserRuntimeClient runtime, ILogger log, BrowserSecret? secret, bool running = true, Action? onRecord = null, Action? onRead = null)
     {
         var sessions = DispatchProxy.Create<ISessionService, Sessions>();
         ((Sessions)sessions).Secret = secret;
         ((Sessions)sessions).OnRecord = onRecord;
+        ((Sessions)sessions).OnRead = onRead;
         var controller = new SecretsController(sessions) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
         return Assert.IsAssignableFrom<ObjectResult>(await BrowserSecretApi.RunAsync(controller,
             new SessionRecord { Id = "session-1", Owner = "alice", CallbackToken = "t" }, running ? ("10.0.0.9", "lease-1") : null, "shop-login", sessions, runtime, log, default));
@@ -306,14 +322,20 @@ public sealed class BrowserSecretTests
     public class Sessions : DispatchProxy
     {
         public BrowserSecret? Secret;
-        public Action? OnRecord;
+        public Action? OnRecord, OnRead;
+        private Task<BrowserSecret?> Read()
+        {
+            OnRead?.Invoke();
+            return Task.FromResult(Secret);
+        }
         private Task Record()
         {
             OnRecord?.Invoke();
             return Task.CompletedTask;
         }
-        protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name == nameof(ISessionService.BrowserSecretAsync)
-            ? Task.FromResult(Secret) : method.Name == nameof(ISessionService.RememberBrowserUseAsync)
+        protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name == nameof(ISessionService.HasBrowserGrantAsync)
+            ? Task.FromResult(Secret is not null) : method.Name == nameof(ISessionService.BrowserSecretAsync)
+            ? Read() : method.Name == nameof(ISessionService.RememberBrowserUseAsync)
                 ? Record() : throw new NotSupportedException(method.Name);
     }
 
@@ -329,9 +351,16 @@ public sealed class BrowserSecretTests
     private sealed class Answer(HttpStatusCode status, string body) : HttpMessageHandler
     {
         public string? Uri, Body, Lease;
+        public HttpStatusCode Preparation { get; init; } = HttpStatusCode.NoContent;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            Uri = request.RequestUri!.AbsoluteUri;
+            if (request.RequestUri!.AbsolutePath == "/secret/prepare-v3")
+            {
+                Assert.Null(request.Content);
+                Assert.Equal("lease-1", request.Headers.GetValues("X-Browser-Lease").Single());
+                return new(Preparation);
+            }
+            Uri = request.RequestUri.AbsoluteUri;
             Lease = request.Headers.GetValues("X-Browser-Lease").Single();
             Body = await request.Content!.ReadAsStringAsync(ct);
             return new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };

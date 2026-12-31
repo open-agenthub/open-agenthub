@@ -107,6 +107,13 @@ the agent to reopen the page. Closing only the listener would keep existing
 connections and site state. Keeping the old tabs would also retain that state.
 Deleting cookies would require another sign-in and often a second factor.
 
+An empty directory in the browser pod records the mode across process
+restarts. The hub checks the grant, waits for the supervisor to confirm
+preparation, then retrieves the current value for a fresh request. A restart
+ends the first request with this message.
+
+> The browser restarted. Open tabs, unsaved input and sign-ins not kept in cookies were lost. Direct browser access (9222) is now off. Open the page again.
+
 ## Decision replies
 
 The hub identifies repeat requests with a keyed digest of the original

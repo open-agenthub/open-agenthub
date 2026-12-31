@@ -24,6 +24,18 @@ public static class BrowserSecretApi
         controller.Response.Headers.CacheControl = "no-store";
         if (string.IsNullOrWhiteSpace(name) || name.Length > SessionSecretStore.MaxNameLength) return controller.BadRequest();
         if (browser is not { } target) return Refused("browser_not_running");
+        if (!await sessions.HasBrowserGrantAsync(session, name, ct)) return Refused("browser_secret_unknown");
+        try
+        {
+            if (!await runtime.PrepareTypingAsync(target.PodIp, target.LeaseId, ct))
+                return Refused("browser_reopen_page");
+        }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound) { return Refused("browser_restart_needed"); }
+        catch (Exception e) when (e is HttpRequestException || e is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            return Refused("browser_prepare_failed");
+        }
+        // The grant may have changed while the browser was preparing its profile.
         if (await sessions.BrowserSecretAsync(session, name, ct) is not { } secret) return Refused("browser_secret_unknown");
         if (Encoding.UTF8.GetString(secret.Value).EnumerateRunes().Take(8).Count() < 8)
             return Refused("browser_secret_too_short");
@@ -58,7 +70,6 @@ public static class BrowserSecretApi
         ["site_not_allowed"] = "browser_site_not_allowed", ["not_https"] = "browser_site_not_https",
         ["no_field"] = "browser_no_text_field", ["not_a_password_field"] = "browser_not_a_password_field",
         ["not_editable"] = "browser_field_not_editable", ["too_long"] = "browser_secret_too_long",
-        ["reopen_page"] = "browser_reopen_page",
         ["unconfirmed"] = Unconfirmed
     };
 }

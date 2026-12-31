@@ -444,6 +444,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return texts.Select(text => SecretMask.Apply(text, values)).ToList();
     }
 
+    public async Task<bool> HasBrowserGrantAsync(SessionRecord session, string name, CancellationToken ct)
+    {
+        var store = (await ReadSecretOrNullAsync(UserSecretsName(session.Owner), ct))?.Data;
+        var grants = (await SecretAccessResolverAsync(session.Owner, store, ct)).Effective(session);
+        return SessionSecretStore.Read(store).Count(entry => entry.Name == name &&
+            entry.Delivery == SessionSecretDelivery.Browser && grants.Contains(entry.Id)) == 1;
+    }
+
     public Task RememberBrowserUseAsync(SessionRecord session, string secretId)
         => _store.RecordBrowserUseAsync(session.Id, session.Owner, secretId, CancellationToken.None);
 

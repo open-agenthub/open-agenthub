@@ -20,6 +20,10 @@ public interface IBrowserRuntimeClient
 
     Task<string> CopyAsync(string podIp, bool cut, CancellationToken ct = default);
 
+    /// <summary>True when the page is still open. False asks the caller to reopen it.</summary>
+    Task<bool> PrepareTypingAsync(string podIp, string leaseId, CancellationToken ct)
+        => throw new NotSupportedException();
+
     /// <summary>Refused (409) by a browser with another lease, and when it is not clear which field is in use.</summary>
     Task<BrowserSecretAnswer> TypeSecretAsync(string podIp, string leaseId, BrowserSecret secret, CancellationToken ct = default)
         => throw new NotSupportedException();
@@ -60,6 +64,22 @@ public sealed class BrowserRuntimeClient(HttpClient client) : IBrowserRuntimeCli
         response.EnsureSuccessStatusCode();
         var copied = await response.Content.ReadFromJsonAsync<BrowserClipboardText>(timeout.Token);
         return copied?.Text ?? "";
+    }
+
+    public async Task<bool> PrepareTypingAsync(string podIp, string leaseId, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        using var message = new HttpRequestMessage(HttpMethod.Post, Control(podIp, "secret/prepare-v3"));
+        message.Headers.Add("X-Browser-Lease", leaseId);
+        using var response = await client.SendAsync(message, timeout.Token);
+        response.EnsureSuccessStatusCode();
+        return response.StatusCode switch
+        {
+            System.Net.HttpStatusCode.NoContent => true,
+            System.Net.HttpStatusCode.Accepted => false,
+            _ => throw new HttpRequestException("Unexpected browser preparation response.")
+        };
     }
 
     public async Task<BrowserSecretAnswer> TypeSecretAsync(string podIp, string leaseId, BrowserSecret secret, CancellationToken ct = default)

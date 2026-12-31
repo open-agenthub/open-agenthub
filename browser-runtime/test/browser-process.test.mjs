@@ -55,7 +55,20 @@ test('a later grant starts a fresh browser with the same cookies', {
     assert.equal(response.status, 200);
     return response.json();
   };
-  assert.deepEqual(await type(), { refused: 'reopen_page' });
+  const prepare = async () => (await fetch('http://127.0.0.1:' + supervisor.healthServer.address().port + '/secret/prepare-v3', {
+    method: 'POST', headers: { 'X-Browser-Lease': 'running' }
+  })).status;
+  let stops = 0;
+  const stop = launcher.stop.bind(launcher);
+  launcher.stop = async () => {
+    stops++;
+    assert.equal(await old.locator('input').inputValue(), '');
+    await assert.rejects(once(connect(), 'connect'), { code: 'ECONNREFUSED' });
+    await stop();
+  };
+  assert.deepEqual(await Promise.all([prepare(), prepare()]), [202, 202]);
+  assert.equal(stops, 1);
+  launcher.stop = stop;
   await closed;
   await assert.rejects(once(connect(), 'connect'), { code: 'ECONNREFUSED' });
   assert.equal(supervisor.context.pages().length, 1);
@@ -63,5 +76,31 @@ test('a later grant starts a fresh browser with the same cookies', {
   assert.equal(fresh.url(), 'about:blank');
   await visit(fresh);
   assert.deepEqual(await fresh.evaluate(() => [document.cookie, localStorage.length]), ['signed=in', 0]);
+  assert.equal(await prepare(), 204);
   assert.equal((await type()).typed, true);
+  await supervisor.shutdown();
+  const next = new BrowserSupervisor({ launcher, compatibility, preparationUrl, leaseId: 'running',
+    token: 'fixture', healthPort: 0, fetch: supervisor.fetch });
+  try {
+    await next.start();
+    assert.equal(next.restricted, true);
+    await assert.rejects(once(connect(), 'connect'), { code: 'ECONNREFUSED' });
+  } finally { await next.shutdown(); }
+});
+
+test('a failed restart keeps access closed and cannot confirm preparation', async t => {
+  const calls = [];
+  const supervisor = new BrowserSupervisor({
+    compatibility: { close: async () => calls.push('closed') },
+    launcher: { restrict: async () => calls.push('restricted'), stop: () => { throw new Error('test'); } },
+    context: { cookies: async () => [] }, leaseId: 'running'
+  });
+  supervisor.exposed = true;
+  const request = { method: 'POST', url: '/secret/prepare-v3', headers: { 'x-browser-lease': 'running' } };
+  const statuses = [];
+  const response = { writeHead(code) { statuses.push(code); return this; }, end() {} };
+  await supervisor.handleRequest(request, response);
+  await supervisor.handleRequest(request, response);
+  assert.deepEqual(statuses, [503, 503]);
+  assert.deepEqual(calls, ['closed', 'restricted']);
 });

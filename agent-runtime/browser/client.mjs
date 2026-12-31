@@ -14,7 +14,8 @@ export const SECRET_ERRORS = Object.freeze({
   browser_secret_too_long: 'The field is too short for this secret. Nothing was typed.',
   browser_secret_failed: 'The secret was not typed. Take a new snapshot.',
   browser_secret_unconfirmed: 'It could not be confirmed that the field holds the secret. Take a new screenshot, and do not type it again before you have looked.',
-  browser_reopen_page: 'The browser restarted with its sign-in cookies. Open the page again before typing by name.',
+  browser_reopen_page: 'The browser restarted. Open tabs, unsaved input and sign-ins not kept in cookies were lost. Direct browser access (9222) is now off. Open the page again.',
+  browser_prepare_failed: 'The browser could not confirm preparation. Nothing was typed. Stop the browser and open it again.',
   browser_restart_needed: 'This browser was started before an update. Call browser_stop, then browser_start, and sign in again.'
 });
 
@@ -66,7 +67,7 @@ export class BrowserBackendClient {
       headers: { 'X-Agent-Token': this.token, Accept: 'application/json', ...this.run,
         ...(payload && { 'Content-Type': 'application/json' }) },
       body: payload && JSON.stringify(payload),
-      signal: AbortSignal.timeout(path === '/page' ? 55000 : payload ? 8000 : 300_000)
+      signal: AbortSignal.timeout(path === '/page' || path === '/secret-v3' ? 55000 : payload ? 8000 : 300_000)
     });
     const bytes = await readBounded(response, path === '/page' ? 32 * 1024 * 1024 : MAX_RESPONSE_BYTES);
     if (!response.ok) throw refusal(bytes) ?? new Error(`browser_backend_http_${response.status}`);

@@ -93,6 +93,8 @@ public interface ISessionService
     /// hook sends on to the chat relays. Default unchanged, for test doubles without secrets.</summary>
     Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default)
         => Task.FromResult(text);
+    Task<bool> HasBrowserGrantAsync(Persistence.SessionRecord session, string name, CancellationToken ct)
+        => throw new NotSupportedException();
     Task RememberBrowserUseAsync(Persistence.SessionRecord session, string secretId)
         => throw new NotSupportedException();
     Task<(bool Restricted, IReadOnlyList<BrowserSecret> Used)> PrepareBrowserAsync(Persistence.SessionRecord session, CancellationToken ct)
