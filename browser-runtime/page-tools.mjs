@@ -72,7 +72,7 @@ export class PageTools {
       });
       return await Promise.race([dialog, run(session, body).then(value => ({ value }))]);
     } catch (error) {
-      if (await session.recover()) return { error: 'browser_connection_lost' };
+      if (!this.clients.has(id) || await session.recover()) return { error: 'browser_connection_lost' };
       if (error?.name === 'TimeoutError') return { error: 'browser_action_timeout' };
       return { error: errors.has(error?.message) ? error.message : 'browser_operation_failed' };
     } finally {

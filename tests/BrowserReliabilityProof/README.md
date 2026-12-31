@@ -31,3 +31,18 @@ a local hub stand-in and the real tool process. The first emulates a hub without
 Compare the snapshot lines after removing the elapsed milliseconds (second column).
 The fixture origin varies by run and is normalized. Check that the clicks and following navigations
 succeed in both runs. These times include local transport, not a cluster round trip.
+
+### Page tools through the hub
+
+Use the same dependencies and display as above. From the repository root run
+`dotnet run --project tests/BrowserReliabilityProof/PageHub` and wait for port 5189.
+In another shell run `node tests/BrowserReliabilityProof/page-hub.mjs`, then stop
+the local hub. The supervisor uses port 6081. Use an isolated test environment.
+
+This runs two real tool processes, the hub controller, request authorizer and
+runtime client, the supervisor and Chromium. The session store, pod identity and
+lease lookup are fixtures. Both leases intentionally have the same address.
+The proof checks that the session and lease must both match. It times a large
+snapshot alongside an edit from the viewer's page, stalls one tab for the full
+navigation timeout, then restarts the browser during another navigation. It
+requires the interrupted call to fail and the next navigation to start a fresh connection automatically.
