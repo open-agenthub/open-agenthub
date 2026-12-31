@@ -5,12 +5,13 @@ import { api } from '../../api.js'
  *
  *   unavailable()                      '' or the reason in words
  *   prepare()                          called inside the tap that starts the mode
- *   listen({ language, signal, onListening, onPartial, onEnd }) -> Promise<text>
+ *   listen({ language, signal, may, onListening, onPartial, onEnd }) -> Promise<text>
  *   finish()                           ends the current utterance now, as a pause would
  *   suspend()                          closes the microphone at once; listen() ends with what was heard so far
  *   close()
  *
- * listen() ends by itself when the person pauses. It rejects with a SpeechError: `silent` when nothing
+ * listen() ends by itself when the person pauses. It asks `may()` before it opens anything and once more
+ * when the browser has answered, which can take as long as a person needs to find the button. It rejects with a SpeechError: `silent` when nothing
  * was said, `final` when another try cannot help, with `heard` for words from before an error. A further source, such as a model in the browser,
  * is another object with these functions.
  */
@@ -22,6 +23,8 @@ const DENIED = 'Microphone access denied. Allow microphone access for this site 
 const NO_CAPTURE = 'Could not capture audio. Check that your microphone is connected and available.'
 export const LONGEST_MS = 45000
 const NOTHING_SAID_MS = 9000
+const TOO_LONG = 'That was 45 seconds, the most at a time. Check the end of your text.'
+const interrupted = (heard = '') => new SpeechError('Interrupted.', { silent: true, heard })
 
 export function inputUnavailable(mode, scope = window) {
   const policy = scope.document?.permissionsPolicy || scope.document?.featurePolicy
@@ -81,32 +84,39 @@ export function browserInput() {
     finish() { try { recognition?.stop() } catch { /* already ended */ } },
     suspend() { suspend?.() },
     close: drop,
-    listen({ language, signal, onListening, onPartial, onEnd }) {
+    listen({ language, signal, may = () => true, onListening, onPartial, onEnd }) {
       return utterance(signal, ({ done, fail, over }) => {
         const start = track => {
           const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
-          let heard = '', error = null
+          let heard = '', error = null, tooLong = false
+          if (!may()) return fail(interrupted())
           recognition = new Recognition()
           recognition.lang = language
           recognition.interimResults = true
           // Not stop(): that asks the service to finish and leaves the input open until it did.
-          suspend = () => heard ? fail(new SpeechError('', { silent: true, heard })) : fail(new SpeechError('Interrupted.', { silent: true }))
-          recognition.onstart = () => { clearTimeout(timer); timer = setTimeout(() => this.finish(), LONGEST_MS); onListening?.() }
+          suspend = () => fail(interrupted(heard))
+          recognition.onstart = () => { clearTimeout(timer); timer = setTimeout(() => { tooLong = true; this.finish() }, LONGEST_MS); onListening?.() }
           recognition.onresult = event => {
             heard = Array.from(event.results, result => result[0].transcript.trim()).join(' ').trim()
             onPartial?.(heard)
           }
-          recognition.onspeechend = () => onEnd?.()
+          recognition.onspeechend = () => { release(stream); onEnd?.() }
           recognition.onerror = event => { error = event.error }
           // The one event every engine sends, and Safari its results without `isFinal`: judged here.
           recognition.onend = async () => {
+            // Once: a second end would ask for a second microphone, and the first would stay open.
+            recognition.onend = null
+            release(stream)
+            if (heard && tooLong) return fail(new SpeechError(TOO_LONG, { heard }))
             if (heard && !error) return done(heard)
             if (heard) return fail(new SpeechError('Speech recognition was cut off. Check the text.', { heard }))
             // Some browsers cannot open their default input although the site can (docs/voice-input.md).
             if (error === 'audio-capture' && !track && navigator.mediaDevices?.getUserMedia) {
+              if (!may()) return fail(interrupted())
               try {
                 const live = await capture()
                 if (over()) return release(live)
+                if (!may()) { release(live); return fail(interrupted()) }
                 stream = live
                 return start(live.getAudioTracks()[0])
               } catch (failure) { return fail(failure) }
@@ -169,13 +179,15 @@ export function serverInput() {
     finish,
     suspend() { suspend?.() },
     close() { drop(); void context?.close?.()?.catch?.(() => {}); context = null },
-    listen({ language, signal, onListening, onEnd }) {
+    listen({ language, signal, may = () => true, onListening, onEnd }) {
       return utterance(signal, async ({ done, fail, over }) => {
         // While the browser still asks for permission; replaced once there is a recording.
-        suspend = () => fail(new SpeechError('Interrupted.', { silent: true }))
+        suspend = () => fail(interrupted())
+        if (!may()) return fail(interrupted())
         try {
           const live = await capture()
           if (over()) return release(live)
+          if (!may()) { release(live); return fail(interrupted()) }
           stream = live
           const type = recordingType(), chunks = []
           recorder = new MediaRecorder(live, { mimeType: type, audioBitsPerSecond: 64000 })
@@ -183,7 +195,7 @@ export function serverInput() {
           live.getAudioTracks()[0]?.addEventListener?.('ended', () => fail(new SpeechError('The microphone was disconnected.')))
           recorder.ondataavailable = event => { chunks.push(event.data) }
           recorder.onerror = () => fail(new SpeechError(NO_CAPTURE))
-          let spoke = !context, asked = false
+          let spoke = !context, asked = false, tooLong = false
           recorder.onstop = async () => {
             clearInterval(tick); clearTimeout(limit)
             release(live)
@@ -191,7 +203,8 @@ export function serverInput() {
             onEnd?.()
             try {
               const text = (await api.transcribe(new Blob(chunks, { type }), signal, language)).trim()
-              if (text) done(text)
+              if (text && tooLong) fail(new SpeechError(TOO_LONG, { heard: text }))
+              else if (text) done(text)
               else fail(new SpeechError('Nothing was heard.', { silent: true }))
             } catch { fail(new SpeechError('Transcription failed.')) }
           }
@@ -200,7 +213,7 @@ export function serverInput() {
           suspend = () => { finish(); release(live) }
           recorder.start()
           onListening?.()
-          limit = setTimeout(finish, LONGEST_MS)
+          limit = setTimeout(() => { tooLong = true; finish() }, LONGEST_MS)
           if (!context) return
           source = context.createMediaStreamSource(live)
           const analyser = context.createAnalyser(), samples = new Float32Array(analyser.fftSize = 1024), started = Date.now(), pause = pauseDetector()

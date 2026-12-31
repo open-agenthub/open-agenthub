@@ -9,12 +9,14 @@ import { FIRST_PART, phrase, primary, speechOf } from './text.js'
 //   notice -> opening -> listening -> transcribing -> confirm -> sending -> working -> speaking -> opening
 //                                                                             attention     paused
 //
-// Three rules, each kept in ONE place, because every shortcut around them opened a microphone or sent
-// words nobody wanted:
+// Rules, each kept in ONE place, because every shortcut around them opened a microphone or sent words
+// nobody wanted:
+//   mayListen()       says whether a microphone may be open, from what is true and not from what happened
+//                     in which order; check() closes it whenever the answer turns to no
 //   openMicrophone()  alone calls input.listen()
 //   sendWords()       alone calls send()
-//   next()            alone decides what follows, from what is true now (blocker()) and what is still owed
-//                     (`words`, `reading`, `waiting`), never from what the caller believed
+//   next()            alone decides what follows, from the same facts and what is still owed (`words`,
+//                     `reading`, `waiting`), never from what the caller believed
 
 export const COUNTDOWN_S = 4
 // The conversation is read once a second: an idle report can overtake the last message, and the
@@ -26,6 +28,13 @@ const NO_ANSWER_MS = 20000
 const SILENT_ROUNDS = 2
 export const HIDDEN_NOTE = 'Paused while this page was in the background.'
 export const COVERED_NOTE = 'Paused while the conversation was covered.'
+
+/**
+ * May a microphone be open? `paused` is a latch: it is set when the page is hidden or covered, however
+ * briefly, and only the person's Continue takes it back.
+ */
+export const mayListen = ({ on, allowed, visible, covered, attention, paused }) =>
+  Boolean(on && allowed && visible && !covered && !attention && !paused)
 
 const read = (store, key) => { try { return store?.getItem(key) } catch { return null } }
 const write = (store, key, value) => { try { store?.setItem(key, value) } catch { /* Private mode: this visit only. */ } }
@@ -62,11 +71,15 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
   let controller = null, clock = null, timer = null, said = null, lock = null
 
   const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
-  /** Why nothing may listen, count down or speak now; null when it may. */
-  const blocker = () => !allowed() ? 'gone' : hidden() ? 'hidden' : seen.covered ? 'covered' : seen.attention ? 'attention' : null
+  // Why it is paused, in words, or null.
+  let paused = null
+  const facts = () => ({ on: state.on, allowed: allowed(), visible: !hidden(), covered: seen.covered, attention: seen.attention, paused })
+  const free = () => mayListen(facts())
+  const ROUND = ['opening', 'listening', 'transcribing']
 
   // Everything the phase before was doing ends here: a late result finds its signal aborted.
   function enter(phase) {
+    keepVisible()
     controller?.abort()
     controller = new AbortController()
     clearInterval(clock); clearTimeout(timer)
@@ -77,13 +90,20 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
     return controller.signal
   }
 
+  // Words on the screen belong to the person: whatever ends the round, they are not lost and not sent
+  // by themselves.
+  function keepVisible() {
+    if (ROUND.includes(state.phase) && state.text && !words) words = { text: state.text, sure: false }
+    if (ROUND.includes(state.phase)) state.text = ''
+  }
+
   /** @param now what the session shows, as in update(): a question can wait already */
   function start(now = {}) {
     if (state.on) return
     const unavailable = input.unavailable()
     if (unavailable) { state.note = unavailable; return }
     Object.assign(state, { on: true, note: '', text: '', rest: [], repeatable: false })
-    said = words = reading = null
+    said = words = reading = paused = null
     waiting = false
     announced = ''
     silent = 0
@@ -108,83 +128,94 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
   /** Ends the mode. Words that were not sent go into the message field; only Discard drops them. */
   function stop(note = '') {
     if (!state.on) return
-    const kept = words?.text || (['opening', 'listening'].includes(state.phase) ? state.text : '')
+    keepVisible()
+    const kept = words?.text
     enter('off')
     input.close()
     void lock?.release?.()?.catch?.(() => {})
-    lock = words = reading = null
+    lock = words = reading = paused = null
     waiting = false
     Object.assign(state, { on: false, note, text: '', rest: [] })
     if (kept) toDraft(kept)
   }
   function pause(note) {
-    enter('paused')
-    state.text = ''
-    state.note = note
+    paused = note
+    next()
   }
 
   /** What follows now. */
   function next() {
     if (!state.on) return
-    const why = blocker()
-    if (why === 'gone') return stop('The session takes no messages now.')
-    if (why === 'hidden') return pause(HIDDEN_NOTE)
-    if (why === 'covered') return pause(COVERED_NOTE)
-    if (why === 'attention') return void attend()
+    const now = facts()
+    if (!now.allowed) return stop('The session takes no messages now.')
+    if (!now.visible) paused = HIDDEN_NOTE
+    else if (now.covered) paused = COVERED_NOTE
+    // Also while paused: a question is shown and announced, and afterwards it is paused as before.
+    else if (now.attention) return void attend()
+    if (paused) {
+      enter('paused')
+      state.text = ''
+      state.note = paused
+      return
+    }
     if (words) return confirm()
     if (reading) return void say()
     if (waiting) return waitForAnswer()
     void openMicrophone()
   }
-  /** Something changed that may forbid what is going on. */
+  /** Something changed. Closes what may not be open any more, at once and in every phase. */
   function check() {
-    const why = state.on && blocker()
-    if (!why) return
-    if (why === 'gone') return next()
-    if (['notice', 'off'].includes(state.phase)) return
-    // The microphone closes now; what was heard so far still arrives and next() finds it a place.
-    if (['opening', 'listening', 'transcribing'].includes(state.phase)) cut = true
-    if (['opening', 'listening'].includes(state.phase)) { state.phase = 'transcribing'; return input.suspend() }
-    // These end by themselves within moments and then go through next().
-    if (['transcribing', 'sending'].includes(state.phase)) return
-    if (state.phase === 'paused') return why === 'attention' ? next() : undefined
-    if (state.phase === 'attention') return why === 'attention' && seen.attention.key === announced ? undefined : next()
+    if (!state.on) return
+    const now = facts()
+    if (!now.allowed) return next()
+    if (state.phase === 'notice') return
+    if (!now.visible) paused = HIDDEN_NOTE
+    else if (now.covered) paused = COVERED_NOTE
+    if (free()) return
+    // The microphone closes now; what was heard so far still arrives, and next() finds it a place.
+    if (ROUND.includes(state.phase)) { cut = true; state.phase = 'transcribing'; return input.suspend() }
+    // Ends by itself within moments and then goes through next().
+    if (state.phase === 'sending') return
+    if (state.phase === 'paused') return now.attention && now.visible && !now.covered ? next() : undefined
+    if (state.phase === 'attention' && now.visible && !now.covered && seen.attention?.key === announced) return
     // A question that arrives during an answer waits for its end.
-    if (state.phase === 'speaking' && why === 'attention') return
+    if (state.phase === 'speaking' && !paused) return
     if (words) words.sure = false
     next()
   }
 
   async function openMicrophone() {
-    if (!state.on || blocker()) return next()
+    if (!free()) return next()
     const signal = enter('opening')
+    // The message that was sent stands here while the agent works; it is no word of this round.
     state.text = ''
     let heard = '', error = null
     cut = false
     try {
       heard = await input.listen({
-        language: state.language, signal,
+        language: state.language, signal, may: free,
         onListening: () => { if (!signal.aborted && state.phase === 'opening') state.phase = 'listening' },
         onPartial: value => { if (!signal.aborted) state.text = value },
         onEnd: () => { if (!signal.aborted) state.phase = 'transcribing' }
       })
     } catch (failure) { error = failure; heard = failure.heard || '' }
     if (signal.aborted) return
+    state.text = ''
     if (heard) {
       silent = 0
       // Cut off by an error or an interruption it may be half a sentence: only a hand sends that.
-      words = { text: heard, sure: !error && !cut && !blocker() }
+      words = { text: heard, sure: !error && !cut && free() }
       state.note = error && !error.silent ? error.message : ''
       return next()
     }
     if (error?.silent) {
       // Interrupted, or nothing to add to the turn that runs: neither is a silent round.
-      if (cut || blocker() || waiting) return next()
+      if (cut || !free() || waiting) return next()
       silent += 1
       return silent < SILENT_ROUNDS ? next() : pause('Nothing was heard, so the microphone is off.')
     }
     silent = 0
-    if (blocker()) return next()
+    if (!free()) return next()
     if (error?.final) stop(error.message)
     else pause(error?.message || 'Nothing was heard.')
   }
@@ -205,7 +236,7 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
   }
   async function sendWords() {
     if (state.phase !== 'confirm' || !words) return
-    if (blocker()) return check()
+    if (!free()) return check()
     const { text } = words
     enter('sending')
     state.note = ''
@@ -239,14 +270,14 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
       // The next one is announced even if it is the same question again.
       announced = ''
       // Somebody answered, so a turn goes on whose answer is still to come.
-      if (state.phase === 'attention') { waiting ||= !reading; return next() }
+      if (state.phase === 'attention') { waiting ||= !reading && !words; return next() }
     }
     check()
     if (state.phase === 'working') look()
   }
   function look() {
     if (state.phase !== 'working') return
-    if (blocker()) return check()
+    if (!free()) return check()
     const now = Date.now()
     if (seen.turn !== 'idle' || seen.queued) { idleSince = 0; return }
     idleSince ||= now
@@ -295,6 +326,7 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
     timer = setTimeout(() => { if (!signal.aborted) next() }, 300)
   }
   function readOn() {
+    if (paused) return
     let length = 0, count = 0
     const rest = [...state.rest]
     while (count < rest.length && (count === 0 || length + rest[count].length <= FIRST_PART)) length += rest[count++].length + 1
@@ -304,11 +336,15 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
 
   /** A hand asks to speak now: instead of the answer being read, or while the agent still works. */
   function listen() {
+    if (paused) return
+    state.text = ''
     reading = words = null
     state.note = ''
     void openMicrophone()
   }
+  /** Continue: the only way out of a pause. */
   function resume() {
+    paused = null
     state.note = ''
     silent = 0
     input.prepare()
@@ -317,8 +353,8 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
   function shown() {
     if (!state.on) return
     // The system drops the lock with the page.
-    if (hidden()) check()
-    else void keepAwake()
+    if (!hidden()) void keepAwake()
+    check()
   }
   async function keepAwake() {
     try { lock = await navigator.wakeLock?.request('screen') } catch { /* Low battery, or not offered. */ }
@@ -331,10 +367,10 @@ export function createConversation({ mode, send, toDraft, allowed = () => true, 
     state, start, accept, stop, hold, listen, readOn, resume, update, shown,
     submit: () => sendWords(),
     finish: () => input.finish(),
-    repeat() { reading = { sentences: said.first, rest: said.rest }; next() },
+    repeat() { if (paused || !said) return; reading = { sentences: said.first, rest: said.rest }; next() },
     edit: () => stop(),
     endTurn() { waiting = false; pause('You stopped the agent.'); void stopAgent() },
-    setLanguage(value) { store('conversationLanguage', 'language', value); if (['opening', 'listening'].includes(state.phase)) void openMicrophone() },
+    setLanguage(value) { store('conversationLanguage', 'language', value); if (['opening', 'listening'].includes(state.phase)) { keepVisible(); next() } },
     setManual(value) { store('conversationManual', 'manual', value, value ? '1' : '0'); if (value) hold() },
     setAloud(value) { store('conversationAloud', 'aloud', value, value ? '1' : '0'); if (!value && state.phase === 'speaking') { reading = null; next() } },
     dispose() { stop(); channel?.close() }

@@ -19,14 +19,15 @@ beforeEach(() => {
     listen({ signal, onListening, onPartial, onEnd, language }) {
       // The rule everything else rests on: no open microphone while a voice speaks.
       expect(output.speaking).toBe(false)
-      Object.assign(input, { open: true, language, heard: '', rounds: input.rounds + 1, ready: onListening, ended: onEnd })
+      Object.assign(input, { open: true, language, heard: '', rounds: input.rounds + 1, ready: onListening, ended() { input.recorded = true; onEnd() }, recorded: false })
       input.partial = value => { input.heard = value; onPartial(value) }
       if (!input.asks) onListening()
       return new Promise((resolve, reject) => {
         const end = settle => value => { input.open = false; settle(value) }
         input.say = end(resolve); input.fail = end(reject)
         // Like the real ones: closed at once, the words so far come along.
-        input.suspend = () => input.fail(new SpeechError('', { silent: true, heard: input.heard }))
+        // A finished recording is still transcribed; only its microphone goes.
+        input.suspend = () => { if (input.recorded) input.open = false; else input.fail(new SpeechError('', { silent: true, heard: input.heard })) }
         signal.addEventListener('abort', () => end(reject)(new DOMException('Aborted', 'AbortError')))
       })
     } }
@@ -405,6 +406,41 @@ it.each([['hidden', { hide: true }], ['covered', { covered: true }], ['a questio
     expect(input.rounds).toBe(1)
   })
 
+it('stays paused until Continue, whatever happens before it', async () => {
+  const hide = value => { visibility = value ? 'hidden' : 'visible'; conversation.shown() }
+  // Hidden and shown again before the late, empty end of the recording.
+  conversation.start()
+  input.ended()
+  hide(true); hide(false)
+  input.fail(new SpeechError('', { silent: true }))
+  await tick(60000)
+  expect(phase()).toBe('paused')
+  // A question comes and goes meanwhile.
+  conversation.update({ turn: 'waiting', attention: { kind: 'approval', key: 'p1' } })
+  await tick(0)
+  expect(phase()).toBe('attention')
+  output.end('done')
+  conversation.update({ turn: 'idle', attention: null })
+  await tick(60000)
+  expect(phase()).toBe('paused')
+  for (const tap of ['listen', 'repeat', 'readOn', 'submit']) await conversation[tap]()
+  await tick(60000)
+  expect(input.rounds).toBe(1)
+  conversation.resume()
+  expect(phase()).toBe('working')
+})
+
+it.each([['End', () => conversation.stop()], ['another language', () => conversation.setLanguage('fr')]])('keeps the words on the screen over %s', async (name, act) => {
+  conversation.start()
+  input.partial('Half a sentence')
+  if (name === 'End') input.ended()
+  act()
+  await tick(60000)
+  expect(send).not.toHaveBeenCalled()
+  if (name === 'End') expect(toDraft).toHaveBeenCalledExactlyOnceWith('Half a sentence')
+  else expect(conversation.state).toMatchObject({ phase: 'confirm', text: 'Half a sentence', left: null, language: 'fr' })
+})
+
 // ---------------------------------------------------------------- every state x every interruption
 
 const WORDS = 'Do it'
@@ -447,13 +483,12 @@ it.each(table)('%s, then %s: no open microphone, nothing sent, nothing lost', as
   if (event === 'error' && !errorEndsRound) return
   EVENTS[event]()
   // At once, not after the next result.
-  if (state !== 'transcribing') expect(input.open).toBe(false)
+  expect(input.open).toBe(false)
   // What was on its way still arrives, also in the worst order.
   await tick(0)
   input.sent?.(true)
   if (state === 'transcribing' && event !== 'error') input.say?.(WORDS)
   await tick(0)
-  if (state === 'transcribing') expect(input.open).toBe(false)
   input.ready?.()
   answered('Late, and it is done now.')
   if (event === 'approval') conversation.update({ turn: 'waiting' })

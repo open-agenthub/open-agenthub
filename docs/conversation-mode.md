@@ -70,15 +70,24 @@ price is that talking does not interrupt an answer; the main button does. Relyin
 cancellation was rejected: it works on the device's own output in some browsers only, and one missed word
 would be sent to an agent.
 
-## Three rules, each in one place
+## Facts decide, not the order of events
 
-A review found four ways around the rules above: a silent retry opened the microphone in a hidden tab, words
-were sent under an approval, half a sentence was sent after an error, a quote was overwritten. Each had
-decided for itself what comes next. In `conversation.js` one function alone opens the microphone, one alone
-sends, and one alone decides what follows, from what is true at that moment and what is still owed: words
-not sent, an answer not read, an answer not here yet. Words are never dropped except by "Discard". After any
-interruption or error they wait for a tap; when the mode ends they are in the message field, added to what
-is there. `conversation.test.js` crosses every state with every interruption.
+Two reviews found nine ways around the rules above: a silent retry in a hidden tab, words sent under an
+approval, half a sentence sent after an error, a pause forgotten because the page was shown again before a
+late result came. Each place had decided for itself what comes next, from what had happened last.
+
+Now `mayListen()` answers one question from facts alone: on, allowed, visible, not covered, nothing asked, not
+paused. "Paused" is a latch that hiding or covering the page sets, however briefly, and only "Continue" takes
+back, also when a question comes and goes in between. After every change the microphone is closed at once if
+the answer is no, in every state. One function alone opens it, one alone sends, one alone decides what
+follows, from those facts and from what is still owed: words not sent, an answer not read, an answer not
+here yet. Words on the screen are dropped only by "Discard". After an interruption, an error or the 45 second
+limit they wait for a tap; when the mode ends they are in the message field, added to what is there.
+
+`conversation.random.test.js` runs random orders of events over the real input sources and checks after every
+step: no open microphone that may not be, nothing sent by itself after an interruption, nothing sent twice or
+back in the field after sending, no voice for a page nobody sees. A table of states and events had missed what
+only a third event brings out.
 
 ## Interruptions
 
