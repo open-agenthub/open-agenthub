@@ -14,7 +14,7 @@ public class ClaudeNoticesTests
 
     private static object User(string content, string? origin = null, string? source = null) => new
     {
-        type = "user", message = new { role = "user", content }, origin = origin is null ? null : new { kind = origin }, promptSource = source
+        type = "user", isSidechain = false, message = new { role = "user", content }, origin = origin is null ? null : new { kind = origin }, promptSource = source
     };
 
     private static object Task(string content) => User(content, "task-notification", "system");
@@ -132,6 +132,19 @@ public class ClaudeNoticesTests
             var entry = Assert.Single(Parse(User(text, origin, source)));
             Assert.Equal(("user", text, null), (entry.Role, entry.Text, entry.Notice));
         }
+    }
+
+    [Fact]
+    public void AChatStreamKeepsThePersonsWordsAndFoldsTheClisOwn()
+    {
+        // The session agent's copy of a message sent in chat mode: no origin, no source.
+        const string pasted = "<bash-input>ls</bash-input>";
+        Assert.Equal(("user", pasted), Parse(new { type = "user", agenthub_echo = true, isSidechain = false, message = new { role = "user", content = pasted } }).Select(e => (e.Role, e.Text)).Single());
+        Assert.Equal("compaction", Parse(new { type = "user", isSynthetic = true, message = new { role = "user",
+            content = "This session is being continued from a previous conversation that ran out of context." } }).Single().Notice!.Kind);
+        Assert.Equal("system", Parse(new { type = "user", isSynthetic = true, message = new { role = "user", content = "Anything else" } }).Single().Notice!.Kind);
+        Assert.Equal("output", Parse(new { type = "user", isReplay = true, local_command_run = new { command = "compact" },
+            message = new { role = "user", content = "<local-command-stdout>Compacted </local-command-stdout>" } }).Single().Notice!.Kind);
     }
 
     [Theory]

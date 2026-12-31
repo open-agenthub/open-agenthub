@@ -38,7 +38,8 @@ public static partial class NativeTranscript
     /// </summary>
     private static bool ParseClaudeNotice(JsonElement root, string? type, List<TranscriptEntry> entries)
     {
-        if (type is not ("user" or "system" or "attachment") || IsTrue(root, "isSidechain")) return false;
+        // The session agent's copy of what a person sent in chat mode is theirs whatever it contains.
+        if (type is not ("user" or "system" or "attachment") || IsTrue(root, "isSidechain") || IsTrue(root, "agenthub_echo")) return false;
         var at = Timestamp(root, "timestamp");
         if (type == "attachment")
         {
@@ -66,7 +67,14 @@ public static partial class NativeTranscript
             content.EnumerateArray().Any(part => StringOr(part, "type") == "tool_result")) return false;
 
         var text = ContentText(message, "content");
-        if (IsTrue(root, "isCompactSummary"))
+        // Chat mode's stream marks its own lines "isSynthetic" and a summary not otherwise. The mark says
+        // who wrote it, the text only which of them it is.
+        if (IsTrue(root, "isSynthetic") && !text.StartsWith("This session is being continued from a previous conversation", StringComparison.Ordinal))
+        {
+            entries.Add(Notice("system", "System message", null, text, MaxToolChars, at));
+            return true;
+        }
+        if (IsTrue(root, "isCompactSummary") || IsTrue(root, "isSynthetic"))
         {
             entries.Add(Notice("compaction", "Earlier conversation was summarised", null, text, MaxSummaryChars, at));
             return true;
@@ -95,8 +103,10 @@ public static partial class NativeTranscript
                     return true;
             }
         }
-        // Chat mode and unattended runs record a prompt without an origin, but with its source.
-        return StringOr(root, "promptSource") is null && AddCommandNotice(text, at, entries);
+        // Chat mode and unattended runs record a prompt without an origin, but with its source. A line
+        // without what the CLI puts on every one of its own is not taken for one either.
+        return StringOr(root, "promptSource") is null && (root.TryGetProperty("isSidechain", out _) || root.TryGetProperty("local_command_run", out _)) &&
+               AddCommandNotice(text, at, entries);
     }
 
     private static string? OriginKind(JsonElement element)

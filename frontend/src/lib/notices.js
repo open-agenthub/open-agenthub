@@ -3,6 +3,50 @@
 
 const STATES = [['finished', 'finished'], ['failed', 'failed'], ['stopped', 'stopped']]
 
+const one = (text, limit = 200) => {
+  const line = String(text ?? '').replace(/\s+/g, ' ').trim()
+  return line.length > limit ? line.slice(0, limit) + '…' : line
+}
+const cut = (text, limit) => text.length > limit ? text.slice(0, limit) + '…' : text
+// eslint-disable-next-line no-control-regex -- terminal colours in a command's output
+const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/g
+const plain = text => String(text ?? '').replace(ANSI, '').trim()
+const TASK_STATES = { completed: 'finished', failed: 'failed', stopped: 'stopped', killed: 'stopped', cancelled: 'stopped', canceled: 'stopped' }
+
+/**
+ * The same notes from the events of chat mode, which reads the CLI's stream itself: the hub's
+ * backend/Services/ClaudeNotices.cs in the browser. Null for an event that is not the CLI's own.
+ */
+export function streamNotice(event) {
+  const note = (text, kind, body, state) => ({ role: 'note', text, notice: { kind, ...(state ? { state } : {}), ...(body ? { body } : {}) } })
+  if (event.type === 'system' && event.subtype === 'task_notification') {
+    const summary = one(event.summary, 2000)
+    if (!summary) return note('Background task', 'task', '')
+    const state = TASK_STATES[event.status] || null
+    const known = /^(Background command|Agent|Monitor event|Monitor):? "(.+)"(.*)$/.exec(summary)
+    const code = state !== 'finished' && /\bexit code (-?\d{1,10})\b/.exec(known?.[3] || '')
+    const text = known && state ? `${known[1] === 'Background command' ? 'Background task' : known[1]} ${state}: ${one(known[2])}${code ? ` (exit code ${code[1]})` : ''}`
+      : known ? `${known[1]}: ${one(known[2])}` : `Background task${state ? ` ${state}` : ''}: ${one(summary)}`
+    const body = [summary, event.task_id && `Task: ${one(event.task_id)}`, event.output_file && `Output: ${one(event.output_file)}`].filter(Boolean).join('\n')
+    return note(text, 'task', cut(body, 2000), state)
+  }
+  // The session agent's copy of what the person sent is theirs, whatever it contains.
+  if (event.type !== 'user' || event.agenthub_echo) return null
+  const content = event.message?.content
+  const text = typeof content === 'string' ? content : Array.isArray(content) && content.every(part => part?.type === 'text') ? content.map(part => part.text).join('\n') : null
+  if (text === null) return null
+  if (event.isSynthetic === true) {
+    return text.startsWith('This session is being continued from a previous conversation')
+      ? note('Earlier conversation was summarised', 'compaction', cut(plain(text), 20000)) : note('System message', 'system', cut(plain(text), 2000))
+  }
+  if (event.local_command_run) {
+    const output = /^<local-command-std(?:out|err)>([\s\S]*)<\/local-command-std(?:out|err)>$/.exec(text.trim())
+    const command = one(`/${event.local_command_run.command || ''} ${event.local_command_run.args || ''}`)
+    return note(`Command: ${command}`, 'command', cut(plain(output ? output[1] : text), 2000))
+  }
+  return null
+}
+
 /** "4 background tasks: 3 finished, 1 failed", so that a failure is never folded away unseen. */
 export function taskGroupLabel(items) {
   const parts = STATES.map(([state, word]) => [items.filter(item => item.notice.state === state).length, word])

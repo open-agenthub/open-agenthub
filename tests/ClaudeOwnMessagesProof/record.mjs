@@ -68,22 +68,24 @@ const env = {
   PATH: process.env.PATH, HOME: home, TERM: 'xterm-256color', COLORTERM: 'truecolor', DISABLE_AUTOUPDATER: '1',
   ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`, ANTHROPIC_API_KEY: 'synthetic-key-for-the-rig', ANTHROPIC_MODEL: 'claude-opus-5-5' }
 
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const run = (command, extra = {}) => 'DO ' + JSON.stringify(['Bash', { command, description: extra.description || command, run_in_background: extra.background !== false }])
 
 // Without a terminal, as chat mode and unattended sessions run: what does a person's prompt look like there?
 async function headless(args, input) {
-  const cli = spawn('claude', ['--dangerously-skip-permissions', ...args], { cwd: work, env, stdio: ['pipe', 'ignore', 'inherit'] })
-  if (input) cli.stdin.write(input)
-  setTimeout(() => cli.stdin.end(), input ? 8000 : 0)
+  const stream = input && fs.openSync(path.join(out, 'chat-stream.jsonl'), 'w')
+  const cli = spawn('claude', ['--dangerously-skip-permissions', ...args], { cwd: work, env, stdio: ['pipe', stream || 'ignore', 'inherit'] })
+  for (const text of input || []) { cli.stdin.write(line(text)); await wait(9000) }
+  cli.stdin.end()
   await new Promise(resolve => cli.on('exit', resolve))
 }
 const line = text => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n'
 await headless(['-p', 'Unattended prompt'])
-await headless(['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json'], line('Chat mode prompt') + line(run('sleep 1; echo chat', { description: 'From chat mode' })))
+await headless(['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json'], ['Chat mode prompt', run('sleep 1; echo chat', { description: 'From chat mode' }), run('sleep 1; exit 4', { description: 'Fails in chat mode' }), '/compact', 'After it'])
+if (process.env.CHAT_ONLY) process.exit(0)
 const child = pty.spawn('claude', ['--dangerously-skip-permissions'], { name: 'xterm-256color', cols: 120, rows: 45, cwd: work, env })
 child.onData(data => term.write(data))
 term.onData(data => child.write(data))
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const screen = () => Array.from({ length: term.rows }, (_, y) => term.buffer.active.getLine(term.buffer.active.viewportY + y)?.translateToString(true) || '').join('\n')
 const say = async (text, ms = 6000) => { child.write('\x1b[200~' + text + '\x1b[201~'); await wait(200); child.write('\r'); await wait(ms) }
 
