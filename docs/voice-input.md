@@ -25,6 +25,9 @@ leaving the composer so they cannot land in another session.
 The chart can run that private service itself (`dictation.bundled.enabled`); measurements,
 model choice and isolation are in `bundled-speech.md`.
 
+Conversation mode (`conversation-mode.md`) does send speech, after a visible countdown, and only
+because the person switched it on for that.
+
 ## Capture and recognition can fail independently
 
 A browser can expose a recognizer and grant site access to a working microphone,

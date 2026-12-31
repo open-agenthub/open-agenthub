@@ -868,9 +868,10 @@ const voiceAttention = computed(() => {
   if (secretsAsked.value) return { kind: 'secret', key: 'secret' }
   if (pendingPermissions.value.length) return { kind: 'approval', key: 'permission:' + pendingPermissions.value[0].id }
   if (decisionSheet.value) return { kind: 'question', key: 'decision' }
-  if (workspaceActivity.value.state !== 'waiting') return null
-  const { reason, approval, questions } = { ...workspaceActivity.value, ...agentActivity.value, reason: workspaceActivity.value.reason }
-  return { kind: reason === 'approval' ? 'approval' : 'question', key: `${reason}:${approval?.detail || approval?.tool || questions?.[0]?.question || cliMenu.value?.title || ''}` }
+  // Only what can be answered on the screen. The runtime says "waiting" a moment before the approval's
+  // row or the CLI's menu is there, and one question was announced twice.
+  const menu = questionMenu.value
+  return menu ? { kind: menu.approval || agentActivity.value.reason === 'approval' ? 'approval' : 'question', key: 'menu:' + (menu.question || menu.title || '') } : null
 })
 watch([talking, voiceEntries, voiceAttention, () => agentActivity.value.state, () => statuses.agent, () => talksTo()?.waiting], () => {
   if (!talking.value) return
@@ -902,7 +903,7 @@ function showAttention() {
   document.querySelector(':is([data-secret-request-heading], [data-decision-heading], [data-approvals] button, [data-cli-menu] button)')?.focus()
 }
 function leaveVoice() {
-  void nextTick(() => document.querySelector('.message-composer [data-conversation-start], .message-composer textarea')?.focus())
+  void nextTick(() => (document.querySelector('[data-conversation-start]') || document.querySelector('.message-composer textarea'))?.focus())
 }
 
 function sendWorkspaceMessage(text, options) {

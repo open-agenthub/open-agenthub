@@ -48,3 +48,9 @@ it('stops between sentences, and gives up on an engine that never answers', asyn
   await vi.advanceTimersByTimeAsync(7000)
   expect(await silent).toBe('failed')
 })
+
+it('survives an engine that throws', async () => {
+  engine([voice('Anna', 'de-DE')])
+  window.speechSynthesis.speak = () => { throw new TypeError('voice') }
+  expect(await browserOutput().speak(['Eins.'], 'de')).toBe('failed')
+})

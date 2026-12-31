@@ -317,6 +317,9 @@ function quote(value) {
   input.value?.focus()
 }
 function clearError() { error.value = '' }
+// The empty field offers conversation mode.
+const conversing = computed(() => !!props.conversation && props.conversation !== 'on' && !text.value && !attachmentItems.value.length
+  && !dictating.value && accepting.value && !pending.value)
 // Conversation mode's words take the same way as typed ones: queue, errors and all. False: they are
 // still in the field.
 async function sendWords(words) {
@@ -409,7 +412,7 @@ onBeforeUnmount(() => { generation += 1; leaveAttachments() })
         <VoiceInput v-if="['hub', 'browser'].includes(dictation) && accepting && !pending"
           :key="sessionId + ':' + dictation" :mode="dictation"
           @busy="dictating = $event" @transcript="appendSpeech" />
-        <ConversationButton v-if="conversation && conversation !== 'on' && !text && !attachmentItems.length && !dictating && accepting && !pending" :reason="conversation.reason"
+        <ConversationButton v-if="conversing" :reason="conversation.reason"
           @start="emit('converse')" @refused="emit('converse-refused', $event)" />
         <!-- Stop and Send are marks only, at every width (#665, owner): their words made the row too
              wide for one line. Each keeps its name for a screen reader and as a tooltip. Stop is there

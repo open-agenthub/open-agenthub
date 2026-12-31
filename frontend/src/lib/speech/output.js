@@ -46,17 +46,19 @@ export function browserOutput() {
       for (const [index, sentence] of sentences.entries()) {
         onSentence?.(index)
         const result = await new Promise(resolve => {
-          const utterance = new SpeechSynthesisUtterance(sentence)
-          utterance.voice = voice
-          utterance.lang = voice.lang
           // An engine that gives up says nothing at all in some browsers. Ten characters a second is
           // slower than any voice speaks.
           const timer = setTimeout(() => resolve('failed'), 5000 + sentence.length * 150)
           const end = value => { clearTimeout(timer); resolve(value) }
           stopSpeaking = () => { stopped = true; end('stopped') }
-          utterance.onend = () => end('done')
-          utterance.onerror = () => end('failed')
-          engine.speak(utterance)
+          try {
+            const utterance = new SpeechSynthesisUtterance(sentence)
+            utterance.voice = voice
+            utterance.lang = voice.lang
+            utterance.onend = () => end('done')
+            utterance.onerror = () => end('failed')
+            engine.speak(utterance)
+          } catch { end('failed') }
         })
         if (stopped) return 'stopped'
         if (result === 'failed') { engine.cancel(); return 'failed' }

@@ -1,6 +1,6 @@
 <script setup>
 // What conversation mode does right now, in the composer's place (docs/conversation-mode.md).
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { languageName } from '../../lib/speech/conversation.js'
 import { primary } from '../../lib/speech/text.js'
 
@@ -35,12 +35,14 @@ const action = computed(() => ({
   attention: ['Show it', () => emit('attention')], speaking: ['Interrupt and speak', props.conversation.listen],
   paused: ['Continue', props.conversation.resume]
 })[state.phase] || null)
-const shownText = computed(() => state.phase === 'speaking' ? state.spoken : state.text)
+const shownText = computed(() => state.phase === 'speaking' ? state.spoken : ['attention', 'paused'].includes(state.phase) ? '' : state.text)
 
 function key(event) {
   if (event.key === 'Escape') { event.preventDefault(); props.conversation.stop() }
   else props.conversation.hold()
 }
+// Mounted by the first start.
+onMounted(() => { if (state.on) main.value?.focus() })
 watch(() => state.on, async on => {
   const inside = panel.value?.contains(document.activeElement)
   await nextTick()

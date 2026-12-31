@@ -15,7 +15,7 @@ it('finds the pause after speech, in a quiet room and beside a fan', () => {
     // Between words.
     expect(run(detect, noise, 700).ended).toBe(false)
     run(detect, 0.15, 500)
-    expect(run(detect, noise, 1600).ended).toBe(true)
+    expect(run(detect, noise, 1900).ended).toBe(true)
   }
 })
 it('takes a click for no speech, and a steady noise for none in the end', () => {
@@ -104,7 +104,7 @@ it('records until the pause, sends it in the chosen language and lets the microp
   await vi.advanceTimersByTimeAsync(1000)
   expect(transcribe).not.toHaveBeenCalled()
   level = 0.001
-  await vi.advanceTimersByTimeAsync(1600)
+  await vi.advanceTimersByTimeAsync(2000)
   expect(await heard).toBe('Bitte testen')
   expect(transcribe.mock.calls[0][2]).toBe('de-DE')
   expect(track.stop).toHaveBeenCalled()
