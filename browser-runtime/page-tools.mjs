@@ -1,0 +1,85 @@
+import { randomUUID } from 'node:crypto';
+import { chromium } from 'playwright-core';
+import { BrowserSession } from '../agent-runtime/browser/session.mjs';
+
+function run(session, { action, url, ref, text, submit, format, fullPage, tab, index }) {
+  const validUrl = value => typeof value === 'string' && value.length <= 4096;
+  const validRef = typeof ref === 'string' && ref.length <= 64 && /^e\d+-\d+$/.test(ref);
+  switch (action) {
+    case 'snapshot': return session.snapshot();
+    case 'navigate': if (validUrl(url)) return session.navigate(url); break;
+    case 'click': if (validRef) return session.click(ref); break;
+    case 'focusField': if (validRef) return session.focusField(ref); break;
+    case 'submitField': if (validRef) return session.submitField(ref); break;
+    case 'type':
+      if (validRef && typeof text === 'string' && text.length <= 32768 && typeof submit === 'boolean')
+        return session.type(ref, text, submit);
+      break;
+    case 'screenshot':
+      if (['png', 'jpeg'].includes(format) && typeof fullPage === 'boolean')
+        return session.screenshot(format, fullPage);
+      break;
+    case 'tabs':
+      if (['list', 'select', 'new', 'close'].includes(tab) && (url === undefined || validUrl(url)) &&
+          (index === undefined || (Number.isInteger(index) && index >= 0 && index <= 50)))
+        return session.tabs(tab, index, url);
+  }
+  throw new Error('browser_operation_failed');
+}
+
+const errors = new Set(['browser_field_unclear', 'browser_text_not_entered', 'browser_text_unconfirmed', 'stale_browser_reference',
+  'invalid_browser_url', 'invalid_tab_index', 'browser_context_unavailable']);
+
+// Each tool process has its own selected tab and revision numbers. Bound abandoned
+// connections because a process can disappear without closing its session.
+export class PageTools {
+  clients = new Map();
+
+  constructor(cdpEndpoint) {
+    this.backend = { start: async () => ({ cdpEndpoint }) };
+  }
+
+  close() {
+    for (const { session } of this.clients.values()) session.drop();
+    this.clients.clear();
+  }
+
+  async handle(body) {
+    const { action, clientId } = body;
+    let client = this.clients.get(clientId);
+    if (!client && action !== 'open') return { error: 'browser_connection_lost' };
+    if (!client) {
+      if (this.clients.size >= 8) {
+        const [id, oldest] = this.clients.entries().next().value;
+        this.clients.delete(id);
+        oldest.session.drop();
+      }
+      const session = new BrowserSession(this.backend, chromium);
+      client = { id: randomUUID(), session, pending: new Set() };
+      session.onDialog = () => { for (const notify of client.pending) notify(); };
+    }
+    const { id, session, pending } = client;
+    this.clients.delete(id);
+    this.clients.set(id, client);
+    let notify;
+    try {
+      if (action === 'open') {
+        await session.start();
+        return { clientId: id };
+      }
+      // A click can wait on the very dialog that the caller needs to answer.
+      const dialog = new Promise(resolve => {
+        notify = () => resolve({ dialogPending: true });
+        pending.add(notify);
+      });
+      return await Promise.race([dialog, run(session, body).then(value => ({ value }))]);
+    } catch (error) {
+      if (!this.clients.has(id) || await session.recover()) return { error: 'browser_connection_lost' };
+      if (error?.name === 'TimeoutError') return { error: 'browser_action_timeout' };
+      return { error: errors.has(error?.message) ? error.message : 'browser_operation_failed' };
+    } finally {
+      pending.delete(notify);
+      if (!this.clients.has(id)) session.drop();
+    }
+  }
+}

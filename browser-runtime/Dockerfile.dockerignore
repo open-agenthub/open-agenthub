@@ -1,0 +1,9 @@
+**
+!browser-runtime/package*.json
+!browser-runtime/agenthub-browser.json
+!browser-runtime/entrypoint.sh
+!browser-runtime/supervisor.mjs
+!browser-runtime/page-tools.mjs
+!agent-runtime/browser/connection.mjs
+!agent-runtime/browser/session.mjs
+!agent-runtime/browser/snapshot.mjs

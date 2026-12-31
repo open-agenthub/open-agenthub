@@ -56,7 +56,7 @@ docker build --file "$script_dir/agent-runtime/codex/Dockerfile" --tag 'open-age
 docker build --file "$script_dir/agent-runtime/cursor/Dockerfile" --tag 'open-agenthub-dev/agent-runtime-cursor:local' "$script_dir/agent-runtime"
 docker build --file "$script_dir/agent-runtime/openclaw/Dockerfile" --tag 'open-agenthub-dev/agent-runtime-openclaw:local' "$script_dir/agent-runtime"
 docker build --file "$script_dir/agent-runtime/opencode/Dockerfile" --tag 'open-agenthub-dev/agent-runtime-opencode:local' "$script_dir/agent-runtime"
-docker build --tag 'open-agenthub-dev/browser:local' "$script_dir/browser-runtime"
+docker build --tag 'open-agenthub-dev/browser:local' -f "$script_dir/browser-runtime/Dockerfile" "$script_dir"
 
 decode_base64() {
   if printf '' | base64 --decode >/dev/null 2>&1; then

@@ -101,8 +101,7 @@ copy is edited to say how, and its buttons go.
   cannot put words in the owner's mouth. The parse is shared so every relay refuses the same
   payloads.
 - **What is posted.** The question, the options and up to 1200 characters of context. All of it
-  is the agent's own text meant for the person, like the agent's messages the relays already
-  post. Tool approvals are a different thing and keep the fixed descriptor (no tool input).
+  is the agent's own text meant for the person, prepared once for every reader (below). Tool approvals are a different thing and keep the fixed descriptor (no tool input).
 - **No double post.** New requests reach the generic notifiers as event `decision`, not
   `question`. The Telegram and Slack notifiers ignore it. They would otherwise post the text a
   second time and point the chat's plain replies at the agent's terminal, where the agent is
@@ -125,6 +124,27 @@ Implement `IDecisionObserver` (`OpenedAsync`: post and `AddPromptAsync` the copy
 edit every copy of your platform). Register it as one more `IDecisionObserver`. Parse button
 payloads with `DecisionAction`, then answer through `DecisionRequestService.AnswerAsync(principal, id,
 answer, "<platform>")`. Nothing in the request flow changes.
+
+## One text for every reader
+
+`DecisionRequestService.CreateAsync` prepares the question, the context, every option and the session
+title once, like the agent's chat messages (`MaskSessionTextsAsync`), before the request is stored and
+before the texts are cut to length. The inbox, the chats, the history and people the session is shared with
+read the same text.
+
+- The answer to the agent carries the option's index in the list without empty and repeated entries. The
+  list is built from what the agent wrote, so two options that look the same afterwards keep their places.
+- If the texts cannot be prepared, nothing is stored or posted. The agent gets HTTP 503 with
+  `temporarily_unavailable_try_again`.
+- A typed answer is stored twice in one write: as typed for the agent, which may fetch it again after a lost
+  reply, and as the text for people, so the history does not change later. If that text cannot be prepared, the
+  answer still counts and a placeholder stands in for it.
+- `prepared` marks a complete row. A row without it, for instance from an older version during an update, is
+  completed by its first reader; until then it shows placeholders. The polled inbox makes no cluster call for
+  complete rows, and asks an unreachable cluster at most every 30 seconds.
+- The session title is stored with the request. Without one, people see the short session id.
+- *Rejected: one step per relay.* A new relay could forget it, and the web app and the history would
+  show another text than the chats.
 
 The question and options are cleaned to one bounded line each before any relay sees them, so an
 agent's text cannot pose as the hub on a line of its own. The session is flagged as waiting for

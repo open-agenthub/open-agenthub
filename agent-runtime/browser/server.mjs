@@ -3,8 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { chromium } from 'playwright-core';
 import { z } from 'zod';
 import { BrowserBackendClient, SECRET_ERRORS, START_ERRORS } from './client.mjs';
-import { BrowserSession } from './session.mjs';
-import { limitSnapshot } from './snapshot.mjs';
+import { PageClient } from './page-client.mjs';
 import browserTexts from '../common/browser-texts.js';
 
 const { instructions } = browserTexts;
@@ -23,7 +22,7 @@ const ACTION_ERRORS = {
 };
 
 const backend = new BrowserBackendClient();
-const browser = new BrowserSession(backend, chromium);
+const browser = new PageClient(backend, chromium);
 const actions = new Set();
 browser.onDialog = () => {
   for (const notify of actions) notify();
@@ -55,9 +54,7 @@ const server = new McpServer({ name: 'agenthub_browser', version: '1.0.0' }, { i
 // Rejecters of the calls in flight, so an error nobody awaited can fail them instead of leaving
 // them waiting on a connection that is being dropped.
 const inFlight = new Set();
-// A handler returns a plain value or an image. Every value passes the hub's mask here, so that no tool can
-// forget it; `finish` shortens it afterwards.
-const register = (name, config, handler, finish = value => value) => server.registerTool(name, config, async input => {
+const register = (name, config, handler) => server.registerTool(name, config, async input => {
   let fault;
   const faulted = new Promise((_, reject) => { fault = reject; });
   inFlight.add(fault);
@@ -65,8 +62,7 @@ const register = (name, config, handler, finish = value => value) => server.regi
   const run = async () => {
     const value = await handler(input ?? {});
     if (value?.content) return value;
-    // What the hub itself says about the browser.
-    return text(lifecycle && name !== 'browser_dialog' ? value : finish(await browser.masked(value)));
+    return text(value);
   };
   try { return await Promise.race([lifecycle ? run() : pageAction(run), faulted]); }
   catch (error) {
@@ -93,7 +89,7 @@ register('browser_navigate', {
 }, async ({ url }) => browser.navigate(url));
 register('browser_snapshot', {
   description: 'Return visible page text and current-revision element references.', inputSchema: z.object({})
-}, async () => browser.snapshot(), limitSnapshot);
+}, async () => browser.snapshot());
 register('browser_click', {
   description: 'Click an element reference from the latest browser snapshot.',
   inputSchema: z.object({ ref: z.string().regex(/^e\d+-\d+$/).max(64) })
@@ -152,7 +148,7 @@ function safeError(error) {
     'browser_backend_not_configured', 'browser_backend_invalid_url',
     'browser_backend_response_too_large', 'browser_backend_invalid_json',
     'stale_browser_reference', 'invalid_browser_url', 'invalid_tab_index',
-    'browser_context_unavailable', 'invalid_dialog_answer'
+    'browser_connection_lost', 'browser_action_timeout', 'browser_context_unavailable', 'invalid_dialog_answer'
   ];
   if (error?.name === 'TimeoutError') return 'browser_action_timeout';
   return stable.find(code => message.includes(code)) ??

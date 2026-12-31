@@ -1,5 +1,4 @@
 const MAX_RESPONSE_BYTES = 64 * 1024;
-const MAX_PAGE_TEXT_BYTES = 2 * 1024 * 1024;
 
 // Why a secret was not typed, in fixed words as well. The site comes with it when the browser knows it.
 export const SECRET_ERRORS = Object.freeze({
@@ -54,30 +53,20 @@ export class BrowserBackendClient {
   status() { return this.#request('GET'); }
   async stop() { await this.#request('DELETE'); return { phase: 'Stopped' }; }
 
-  dialog(body = {}) { return this.#request('POST', { path: '/dialog', body }); }
-  typeSecret(name) { return this.#request('POST', { path: '/secret', body: { name } }); }
+  dialog(body = {}) { return this.#request('POST', body); }
+  typeSecret(name) { return this.#request('POST', { name }, '/secret-v2'); }
 
-  // Page texts without the values of this session's browser secrets, which only the hub knows. A hub from
-  // before these secrets has no such address, and no such secret either.
-  async maskTexts(texts) {
-    try {
-      const answer = await this.#request('POST', { path: '/text', body: { texts }, limit: MAX_PAGE_TEXT_BYTES });
-      if (answer?.texts?.length === texts.length) return answer.texts;
-    } catch (error) {
-      if (error.message === 'browser_backend_http_404') return texts;
-    }
-    throw new Error('browser_text_unavailable');
-  }
+  page(body) { return this.#request('POST', body, '/page'); }
 
-  async #request(method, { path = '', body, limit = MAX_RESPONSE_BYTES } = {}) {
-    const response = await this.fetchImpl(this.url + path, {
+  async #request(method, payload, path = '/dialog') {
+    const response = await this.fetchImpl(payload ? this.url + path : this.url, {
       method,
       headers: { 'X-Agent-Token': this.token, Accept: 'application/json', ...this.run,
-        ...(body && { 'Content-Type': 'application/json' }) },
-      body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(body ? 8000 : 300_000)
+        ...(payload && { 'Content-Type': 'application/json' }) },
+      body: payload && JSON.stringify(payload),
+      signal: AbortSignal.timeout(path === '/page' ? 55000 : payload ? 8000 : 300_000)
     });
-    const bytes = await readBounded(response, limit);
+    const bytes = await readBounded(response, path === '/page' ? 32 * 1024 * 1024 : MAX_RESPONSE_BYTES);
     if (!response.ok) throw refusal(bytes) ?? new Error(`browser_backend_http_${response.status}`);
     if (response.status === 204 || bytes.length === 0) return null;
     try { return JSON.parse(new TextDecoder().decode(bytes)); }

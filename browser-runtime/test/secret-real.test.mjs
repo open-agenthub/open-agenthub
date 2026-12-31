@@ -48,7 +48,7 @@ test('real browser: a secret goes only into a fitting field on an allowed site',
     contentType: 'text/html', body: SITES[new URL(route.request().url()).origin] ?? '',
   }));
   const page = context.pages()[0];
-  const send = (body, lease = 'lease') => fetch('http://127.0.0.1:6081/secret/type', {
+  const send = (body, lease = 'lease') => fetch('http://127.0.0.1:6081/secret/type-v2', {
     method: 'POST', headers: { 'X-Browser-Lease': lease }, body: JSON.stringify({ text: VALUE, ...body }),
   });
   const type = async (site, { field = '#field', frame = 0, allowed = [site], anyField } = {}) => {

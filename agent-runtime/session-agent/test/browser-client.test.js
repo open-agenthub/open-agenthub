@@ -75,7 +75,7 @@ test('a secret is asked for by name, and a refusal comes with its reason and sit
   const calls = [];
   const typed = { typed: 'shop-login', site: 'https://signin.example' };
   assert.deepEqual(await (await answering(200, typed, calls)).typeSecret('shop-login'), typed);
-  assert.deepEqual(calls, [['http://backend/internal/sessions/session-1/browser/secret', 'POST', { name: 'shop-login' }]]);
+  assert.deepEqual(calls, [['http://backend/internal/sessions/session-1/browser/secret-v2', 'POST', { name: 'shop-login' }]]);
 
   const refused = await answering(409, { code: 'browser_site_not_allowed', site: 'https://other.example', more: 'text' });
   await assert.rejects(refused.typeSecret('shop-login'), error => {
@@ -85,12 +85,31 @@ test('a secret is asked for by name, and a refusal comes with its reason and sit
   await assert.rejects((await answering(409, { code: 'made up' })).typeSecret('x'), { message: 'browser_backend_http_409' });
 });
 
-test('page texts are shown only once the hub has masked them', async () => {
+test('page actions share negotiation and a lost reply never repeats a click', async () => {
+  const { PageClient } = await import('../../browser/page-client.mjs');
   const calls = [];
-  assert.deepEqual(await (await answering(200, { texts: ['a [secret:x]'] }, calls)).maskTexts(['a value']), ['a [secret:x]']);
-  assert.deepEqual(calls[0], ['http://backend/internal/sessions/session-1/browser/text', 'POST', { texts: ['a value'] }]);
-  // A hub from before browser secrets.
-  assert.deepEqual(await (await answering(404, '')).maskTexts(['a']), ['a']);
-  for (const [status, body] of [[500, ''], [200, { texts: [] }], [200, 'no json'], [200, {}], [401, '']])
-    await assert.rejects((await answering(status, body)).maskTexts(['a']), { message: 'browser_text_unavailable' }, `${status}`);
+  const client = new PageClient({
+    start: async () => ({}),
+    async page({ action, clientId }) {
+      calls.push(action);
+      if (action === 'open') return { clientId: 'current' };
+      assert.equal(clientId, 'current');
+      if (action === 'click') throw new Error('browser_backend_http_404');
+      return { value: { title: 'Title' } };
+    }
+  });
+  const snapshots = await Promise.all([client.snapshot(), client.snapshot()]);
+  assert.equal(snapshots[0].title, 'Title');
+  await assert.rejects(client.click('e3-1'), /browser_backend_http_404/);
+  await client.snapshot();
+  assert.deepEqual(calls, ['open', 'snapshot', 'snapshot', 'click', 'open', 'snapshot']);
+});
+
+test('a failed page negotiation does not open a direct connection on a temporary error', async () => {
+  const { PageClient } = await import('../../browser/page-client.mjs');
+  const client = new PageClient({
+    start: async () => ({}),
+    async page() { throw new Error('browser_backend_http_503'); }
+  });
+  await assert.rejects(client.snapshot(), /browser_backend_http_503/);
 });

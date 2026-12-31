@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentHub.Api.Browser;
 using AgentHub.Api.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -60,6 +61,31 @@ public sealed class BrowserController(
     public Task<IActionResult> Status(string id, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
         Ok(caller.Run is null ? await browsers.GetSummaryAsync(id, ct) : await browsers.GetSummaryAsync(lease, ct)), ct);
 
+    [HttpPost("page")]
+    [RequestSizeLimit(256 * 1024)]
+    public Task<IActionResult> PageTool(string id, [FromBody] JsonElement request,
+        [FromServices] IBrowserRuntimeClient runtime, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
+    {
+        if (request.ValueKind != JsonValueKind.Object || !request.TryGetProperty("action", out var action) ||
+            action.ValueKind != JsonValueKind.String ||
+            action.GetString() is not ("open" or "navigate" or "snapshot" or "click" or "type" or "tabs" or "screenshot" or "focusField" or "submitField"))
+            return BadRequest();
+        (string Ip, string Lease)? browser = lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (address, lease.LeaseId) : null;
+        if (caller.Run is null && await browsers.GetConnectionAsync(id, ct) is { } connection)
+            browser = (connection.PodIp, connection.LeaseId);
+        if (browser is not { } target) return Conflict();
+        try
+        {
+            return File(await runtime.PageAsync(target.Ip, target.Lease, request, ct), "application/json");
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound && action.GetString() == "open")
+        {
+            return NotFound();
+        }
+        catch (HttpRequestException) { return StatusCode(502); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return StatusCode(504); }
+    }, ct);
+
     [HttpPost("dialog")]
     [RequestSizeLimit(BrowserDialogApi.MaxRequestBytes)]
     public Task<IActionResult> Dialog(string id, [FromBody] BrowserDialogRequest request,
@@ -67,19 +93,12 @@ public sealed class BrowserController(
         await BrowserDialogApi.RunAsync(this, await TargetAsync(caller, lease, ct), request, runtime, ct), ct);
 
     /// <summary>Types a secret of the session by its name (docs/design/browser-secrets.md).</summary>
-    [HttpPost("secret")]
+    [HttpPost("secret-v2")]
     [RequestSizeLimit(4096)]
     public Task<IActionResult> Secret(string id, [FromBody] BrowserSecretRequest request, [FromServices] ISessionService sessions,
         [FromServices] IBrowserRuntimeClient runtime, [FromServices] ILogger<BrowserController> log, CancellationToken ct) =>
         ForCallerAsync(id, async (caller, lease) => await BrowserSecretApi.RunAsync(this, caller.Session,
             await TargetAsync(caller, lease, ct), request.Name, sessions, runtime, log, ct), ct);
-
-    /// <summary>Texts of a page before the agent sees them, without the values of the session's browser secrets.</summary>
-    [HttpPost("text")]
-    [RequestSizeLimit(BrowserSecretApi.MaxTextBytes)]
-    public Task<IActionResult> Text(string id, [FromBody] BrowserPageTexts request, [FromServices] ISessionService sessions, CancellationToken ct) =>
-        ForCallerAsync(id, async (caller, _) => request.Texts is null || request.Texts.Any(t => t is null) ? BadRequest()
-            : Ok(new BrowserPageTexts(await sessions.MaskBrowserSecretsAsync(caller.Session, request.Texts, ct))), ct);
 
     private async Task<(string, string)?> TargetAsync(BrowserCaller caller, BrowserLease? lease, CancellationToken ct)
     {

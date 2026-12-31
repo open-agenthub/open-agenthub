@@ -413,9 +413,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     /// <summary>Masks with what the session's own copies hold — exactly the values the pod can
     /// see, rather than the whole store, whose other values the session never had.</summary>
-    public async Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default)
+    public async Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
+        (await MaskSessionTextsAsync(sessionId, [text], ct))[0];
+
+    public async Task<IReadOnlyList<string>> MaskSessionTextsAsync(string sessionId, IReadOnlyList<string> texts, CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(text)) return text;
+        if (texts.All(string.IsNullOrEmpty)) return texts;
         var files = (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.FilesSecretName(sessionId), ct))?.Data;
         var env = (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.EnvSecretName(sessionId), ct))?.Data;
         var record = await _store.GetByIdAsync(sessionId, ct);
@@ -423,28 +426,17 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var mcp = (await ReadSecretOrNullAsync($"mcp-{sessionId}", ct))?.Data;
         var config = mcp is not null && mcp.TryGetValue("mcp.json", out var raw)
             ? Encoding.UTF8.GetString(raw) : record?.McpConfigJson;
-        return SecretMask.Apply(text, (files ?? new Dictionary<string, byte[]>())
+        var values = (files ?? new Dictionary<string, byte[]>())
             .Concat(env ?? new Dictionary<string, byte[]>())
             .Concat(record is null ? [] : (await BrowserSecretsAsync(record, ct)).Select(s => KeyValuePair.Create(s.Name, s.Value)))
-            .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config)));
+            .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config)).ToList();
+        return texts.Select(text => SecretMask.Apply(text, values)).ToList();
     }
 
     public async Task<BrowserSecret?> BrowserSecretAsync(SessionRecord session, string name, CancellationToken ct = default)
         // Two of one name are refused wherever a session's set is decided. Should two edits at once have produced
         // them, neither is used, as in SessionSecretDeliveryFactory.
         => (await BrowserSecretsAsync(session, ct)).Where(s => s.Name == name).ToList() is [var only] ? only : null;
-
-    public async Task<IReadOnlyList<string>> MaskBrowserSecretsAsync(SessionRecord session, IReadOnlyList<string> texts, CancellationToken ct = default)
-    {
-        var values = (await BrowserSecretsAsync(session, ct)).SelectMany(s =>
-        {
-            var value = Encoding.UTF8.GetString(s.Value);
-            // A form sent with GET puts it into the address, in one of these spellings.
-            return new[] { value, Uri.EscapeDataString(value), System.Net.WebUtility.UrlEncode(value) }
-                .Select(v => KeyValuePair.Create(s.Name, Encoding.UTF8.GetBytes(v)));
-        }).ToList();
-        return values.Count == 0 ? texts : texts.Select(t => SecretMask.Apply(t, values)).ToList();
-    }
 
     // These have no copy per session: the pod never holds them, and a revoked one is gone with the next request.
     private async Task<IReadOnlyList<BrowserSecret>> BrowserSecretsAsync(SessionRecord session, CancellationToken ct)

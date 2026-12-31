@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Mvc;
 namespace AgentHub.Api.Browser;
 
 public sealed record BrowserSecretRequest(string? Name);
-public sealed record BrowserPageTexts(IReadOnlyList<string>? Texts);
 /// <summary>The browser's answer: typed, or why not, and the site the field is on.</summary>
 public sealed record BrowserSecretAnswer(bool Typed, string? Refused, string? Site);
 
@@ -17,7 +16,6 @@ public sealed record BrowserSecretAnswer(bool Typed, string? Refused, string? Si
 /// </summary>
 public static class BrowserSecretApi
 {
-    public const int MaxTextBytes = 2 * 1024 * 1024;
 
     public static async Task<IActionResult> RunAsync(ControllerBase controller, SessionRecord session, (string PodIp, string LeaseId)? browser,
         string? name, ISessionService sessions, IBrowserRuntimeClient runtime, ILogger log, CancellationToken ct)

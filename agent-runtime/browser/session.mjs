@@ -98,13 +98,13 @@ export class BrowserSession {
 
   // Concurrent tool calls share one connection attempt; two would leave the loser's connection
   // open and its page unwatched.
-  start() {
-    this.connecting ??= this.#start().finally(() => { this.connecting = null; });
+  start(connection) {
+    this.connecting ??= this.#start(connection).finally(() => { this.connecting = null; });
     return this.connecting;
   }
 
-  async #start() {
-    const connection = await this.backend.start();
+  async #start(connection) {
+    connection ??= await this.backend.start();
     // A replaced browser pod comes back on a new address. The old connection can still look
     // connected, so the endpoint decides, not isConnected().
     if (this.browser?.isConnected() && this.endpoint === connection.cdpEndpoint) return connection;
@@ -202,7 +202,7 @@ export class BrowserSession {
   }
 
   // The hub types it (docs/design/browser-secrets.md): this side names the field and never has the value.
-  async typeSecret(ref, name, submit = false) {
+  async focusField(ref) {
     const field = this.refs.resolve(ref);
     await this.#activePage();
     const deadline = Date.now() + FILL_TIMEOUT_MS;
@@ -212,27 +212,12 @@ export class BrowserSession {
       throw new Error('browser_field_unclear');
     // Before it is typed: also an unclear outcome can have left the value in the field.
     await field.evaluate((element, mark) => element.setAttribute(mark, ''), SECRET_MARK);
-    const { site } = await this.backend.typeSecret(name);
-    if (submit) await field.press('Enter');
-    return { typed: ref, secret: name, site, submitted: submit };
+    return { focused: true };
   }
 
-  // The same value with every text in it masked, for whatever goes to the agent. Pages can show a typed secret anywhere, also in
-  // their title or address.
-  async masked(value) {
-    const texts = [];
-    const collect = part => {
-      if (typeof part === 'string') texts.push(part);
-      else if (part && typeof part === 'object') Object.values(part).forEach(collect);
-    };
-    collect(value);
-    if (texts.length === 0) return value;
-    const clean = await this.backend.maskTexts(texts);
-    let next = 0;
-    const replace = part => typeof part === 'string' ? clean[next++]
-      : Array.isArray(part) ? part.map(replace)
-      : part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([key, inner]) => [key, replace(inner)])) : part;
-    return replace(value);
+  async submitField(ref) {
+    await this.refs.resolve(ref).press('Enter');
+    return { submitted: true };
   }
 
   async screenshot(format = 'png', fullPage = false) {
