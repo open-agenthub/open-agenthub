@@ -74,6 +74,13 @@ public sealed class BrowserController(
         ForCallerAsync(id, async (caller, lease) => await BrowserSecretApi.RunAsync(this, caller.Session,
             await TargetAsync(caller, lease, ct), request.Name, sessions, runtime, log, ct), ct);
 
+    /// <summary>Texts of a page before the agent sees them, without the values of the session's browser secrets.</summary>
+    [HttpPost("text")]
+    [RequestSizeLimit(BrowserSecretApi.MaxTextBytes)]
+    public Task<IActionResult> Text(string id, [FromBody] BrowserPageTexts request, [FromServices] ISessionService sessions, CancellationToken ct) =>
+        ForCallerAsync(id, async (caller, _) => request.Texts is null || request.Texts.Any(t => t is null) ? BadRequest()
+            : Ok(new BrowserPageTexts(await sessions.MaskBrowserSecretsAsync(caller.Session, request.Texts, ct))), ct);
+
     private async Task<(string, string)?> TargetAsync(BrowserCaller caller, BrowserLease? lease, CancellationToken ct)
     {
         if (caller.Run is null)

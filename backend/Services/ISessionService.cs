@@ -97,6 +97,9 @@ public interface ISessionService
     /// pod alone. Null when it has none, or one that is delivered another way.</summary>
     Task<BrowserSecret?> BrowserSecretAsync(Persistence.SessionRecord session, string name, CancellationToken ct = default)
         => Task.FromResult<BrowserSecret?>(null);
+    /// <summary>Texts of a web page with the values of the session's browser secrets masked, also as part of an address.</summary>
+    Task<IReadOnlyList<string>> MaskBrowserSecretsAsync(Persistence.SessionRecord session, IReadOnlyList<string> texts, CancellationToken ct = default)
+        => Task.FromResult(texts);
     /// <summary>What the session receives right now, grants included — the ceiling a spawned child
     /// is held to. Default: the selection alone, for test doubles without grants.</summary>
     Task<IReadOnlyList<string>> SessionSecretIdsAsync(string owner, Persistence.SessionRecord session,

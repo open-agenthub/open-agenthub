@@ -434,6 +434,18 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // them, neither is used, as in SessionSecretDeliveryFactory.
         => (await BrowserSecretsAsync(session, ct)).Where(s => s.Name == name).ToList() is [var only] ? only : null;
 
+    public async Task<IReadOnlyList<string>> MaskBrowserSecretsAsync(SessionRecord session, IReadOnlyList<string> texts, CancellationToken ct = default)
+    {
+        var values = (await BrowserSecretsAsync(session, ct)).SelectMany(s =>
+        {
+            var value = Encoding.UTF8.GetString(s.Value);
+            // A form sent with GET puts it into the address, in one of these spellings.
+            return new[] { value, Uri.EscapeDataString(value), System.Net.WebUtility.UrlEncode(value) }
+                .Select(v => KeyValuePair.Create(s.Name, Encoding.UTF8.GetBytes(v)));
+        }).ToList();
+        return values.Count == 0 ? texts : texts.Select(t => SecretMask.Apply(t, values)).ToList();
+    }
+
     // These have no copy per session: the pod never holds them, and a revoked one is gone with the next request.
     private async Task<IReadOnlyList<BrowserSecret>> BrowserSecretsAsync(SessionRecord session, CancellationToken ct)
     {

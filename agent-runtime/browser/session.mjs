@@ -6,6 +6,9 @@ import { SnapshotRefs, accessibilitySnapshot } from './snapshot.mjs';
 // leaves the WebSocket open with nobody behind it, and Playwright still reports it connected.
 const PROBE_TIMEOUT_MS = 5_000;
 
+// On a field that got a secret, so that a screenshot covers it. On the element rather than in this
+// process, which can start anew while the page stays.
+const SECRET_MARK = 'data-agenthub-secret';
 const FILL_TIMEOUT_MS = 10_000;
 // Editors that render on their own schedule show the text a moment later.
 const EDITOR_SETTLE_MS = 2_000;
@@ -198,9 +201,46 @@ export class BrowserSession {
     }) };
   }
 
+  // The hub types it (docs/design/browser-secrets.md): this side names the field and never has the value.
+  async typeSecret(ref, name, submit = false) {
+    const field = this.refs.resolve(ref);
+    await this.#activePage();
+    const deadline = Date.now() + FILL_TIMEOUT_MS;
+    for (const state of ['visible', 'editable'])
+      await field.waitForElementState(state, { timeout: Math.max(1, deadline - Date.now()) });
+    if (!await field.evaluate(element => { element.focus(); return element.getRootNode().activeElement === element; }))
+      throw new Error('browser_field_unclear');
+    // Before it is typed: also an unclear outcome can have left the value in the field.
+    await field.evaluate((element, mark) => element.setAttribute(mark, ''), SECRET_MARK);
+    const { site } = await this.backend.typeSecret(name);
+    if (submit) await field.press('Enter');
+    return { typed: ref, secret: name, site, submitted: submit };
+  }
+
+  // The same value with every text in it masked, for whatever goes to the agent. Pages can show a typed secret anywhere, also in
+  // their title or address.
+  async masked(value) {
+    const texts = [];
+    const collect = part => {
+      if (typeof part === 'string') texts.push(part);
+      else if (part && typeof part === 'object') Object.values(part).forEach(collect);
+    };
+    collect(value);
+    if (texts.length === 0) return value;
+    const clean = await this.backend.maskTexts(texts);
+    let next = 0;
+    const replace = part => typeof part === 'string' ? clean[next++]
+      : Array.isArray(part) ? part.map(replace)
+      : part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([key, inner]) => [key, replace(inner)])) : part;
+    return replace(value);
+  }
+
   async screenshot(format = 'png', fullPage = false) {
-    const data = await (await this.#activePage()).screenshot({
-      type: format, fullPage, timeout: 20_000
+    const page = await this.#activePage();
+    const data = await page.screenshot({
+      type: format, fullPage, timeout: 20_000,
+      // Many sites have a button that shows the password.
+      mask: page.frames().map(frame => frame.locator(`[${SECRET_MARK}]`)), maskColor: '#808080'
     });
     return { data: data.toString('base64'), mimeType: `image/${format === 'jpeg' ? 'jpeg' : 'png'}` };
   }

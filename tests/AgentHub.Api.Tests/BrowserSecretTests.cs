@@ -161,6 +161,9 @@ public sealed class BrowserSecretTests
         Assert.Equal("[secret:shop-login] and synthetic value 2",
             await rig.Service.MaskSessionSecretsAsync("sid", $"{Value} and synthetic value 2"));
 
+        Assert.Equal(["a [secret:shop-login]", "https://a.example/?p=[secret:shop-login]&q=1", "https://a.example/?p=[secret:shop-login]", "synthetic value 2"],
+            await rig.Service.MaskBrowserSecretsAsync(rig.Record, [$"a {Value}", "https://a.example/?p=synthetic+value+1&q=1", "https://a.example/?p=synthetic%20value%201", "synthetic value 2"]));
+
         await rig.Service.UpsertSessionSecretAsync("owner", Browser(value: null) with { Id = given.Id, Sites = ["https://moved.example"] });
         Assert.Equal(["https://moved.example"], (await rig.Service.BrowserSecretAsync(rig.Record, "shop-login"))!.Sites);
         await rig.Service.DeleteSessionSecretAsync("owner", given.Id);
