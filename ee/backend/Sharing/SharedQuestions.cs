@@ -14,7 +14,7 @@ public sealed record SharedQuestion(Guid Id, string State, string? Actor);
 public sealed partial class SharedChatStore
 {
     // Serialise replacements on the session, even when there was no previous question to lock.
-    public async Task<(Guid? Previous, Guid? Next)> ReplaceAsync(SessionRecord session, Guid? question, CancellationToken ct)
+    public async Task<(Guid? Previous, Guid? Next)> ReplaceAsync(SessionRecord session, Guid? question, CancellationToken ct, bool singleReply = true)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -27,7 +27,7 @@ public sealed partial class SharedChatStore
         if (await locked.ExecuteScalarAsync(ct) is null) return default;
         await using var retire = new NpgsqlCommand("""
             UPDATE shared_questions SET current_question=false,
-                state=CASE WHEN state='open' THEN 'closed' ELSE state END
+                state=CASE WHEN state IN ('open','notice','reserved') THEN 'closed' ELSE state END
             WHERE session_id=$1 AND current_question RETURNING id
             """, conn, tx);
         retire.Parameters.AddWithValue(session.Id);
@@ -36,12 +36,13 @@ public sealed partial class SharedChatStore
         if (question is not null)
         {
             await using var create = new NpgsqlCommand("""
-                INSERT INTO shared_questions(id,session_id,owner,generation,launch,run_id)
-                SELECT chat_question,id,owner,execution_generation,model_launch,run_uid FROM sessions WHERE id=$1
+                INSERT INTO shared_questions(id,session_id,owner,generation,launch,run_id,state)
+                SELECT chat_question,id,owner,execution_generation,model_launch,run_uid,$2 FROM sessions WHERE id=$1
                   AND EXISTS(SELECT FROM session_shares WHERE session_id=$1 AND role='Collaborator' AND send_messages)
                 ON CONFLICT DO NOTHING RETURNING id
                 """, conn, tx);
             create.Parameters.AddWithValue(session.Id);
+            create.Parameters.AddWithValue(singleReply ? "open" : "notice");
             next = await create.ExecuteScalarAsync(ct) as Guid?;
         }
         else
@@ -60,13 +61,28 @@ public sealed partial class SharedChatStore
         AND s.model_launch IS NOT DISTINCT FROM q.launch AND s.run_uid IS NOT DISTINCT FROM q.run_id
         """;
 
-    public async Task<bool> OpenAsync(Guid id, CancellationToken ct)
+    // A stopped replica cannot release its reservation. Before the write boundary
+    // a new attempt is safe. Beyond it a retry could deliver the same answer twice.
+    private async Task ExpireAsync(Guid id, CancellationToken ct)
     {
-        await using var cmd = _db.CreateCommand($"""
-            SELECT 1 FROM shared_questions q JOIN sessions s ON {SameRun}
-            WHERE q.id=$1 AND q.current_question AND q.state='open'
+        await using var cmd = _db.CreateCommand("""
+            UPDATE shared_questions SET state=CASE WHEN state='reserved' THEN 'open' ELSE 'uncertain' END,
+                claim=NULL, deadline=NULL
+            WHERE id=$1 AND state IN ('reserved','sending') AND (deadline IS NULL OR deadline<=clock_timestamp())
             """);
         cmd.Parameters.AddWithValue(id);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<bool> OpenAsync(Guid id, CancellationToken ct, bool includeNotice = false)
+    {
+        await ExpireAsync(id, ct);
+        await using var cmd = _db.CreateCommand($"""
+            SELECT 1 FROM shared_questions q JOIN sessions s ON {SameRun}
+            WHERE q.id=$1 AND q.current_question AND (q.state='open' OR ($2 AND q.state='notice'))
+            """);
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(includeNotice);
         return await cmd.ExecuteScalarAsync(ct) is not null;
     }
 
@@ -104,10 +120,19 @@ public sealed partial class SharedChatStore
         read.Parameters.AddWithValue(session);
         read.Parameters.AddWithValue(owner);
         if (await read.ExecuteScalarAsync(ct) is not Guid current) return null;
-        await using var check = new NpgsqlCommand(
-            "SELECT copied FROM shared_questions WHERE id=$1 FOR UPDATE", conn, tx);
+        // An ordinary message after delivery belongs to the owner even if the
+        // terminal's turn-start report never arrived. Only exact replies above
+        // remain associated with the answered question.
+        await using var check = new NpgsqlCommand("""
+            SELECT CASE WHEN state IN ('sent','uncertain','notice','closed')
+                     OR (state='sending' AND (deadline IS NULL OR deadline<=clock_timestamp())) THEN 'ordinary'
+                   WHEN copied THEN 'claim' END
+            FROM shared_questions WHERE id=$1 FOR UPDATE
+            """, conn, tx);
         check.Parameters.AddWithValue(current);
-        if (await check.ExecuteScalarAsync(ct) is true) return current;
+        var route = await check.ExecuteScalarAsync(ct);
+        if (route is "ordinary") return null;
+        if (route is "claim") return current;
 
         // The owner answered before even the first copy. Leave the existing input
         // path alone and prevent the queued hook from asking again.
@@ -121,12 +146,13 @@ public sealed partial class SharedChatStore
 
     // The socket is connected before the claim. Failure up to this point leaves the
     // question open. Beyond this point a write may have happened, so never retry.
-    public async Task<bool> ClaimAsync(Guid id, string actor, SharedReceipt? receipt, CancellationToken ct)
+    public async Task<bool> ClaimAsync(Guid id, string actor, SharedReceipt? receipt, Guid claim, CancellationToken ct)
     {
         if (receipt is not null && (receipt.Question != id || receipt.Target.Recipient != actor ||
             !await CurrentAsync(receipt.Target, ct))) return false;
         await using var cmd = _db.CreateCommand($"""
-            UPDATE shared_questions q SET state='sending', actor=@actor
+            UPDATE shared_questions q SET state='reserved', actor=@actor, claim=@claim,
+                deadline=clock_timestamp()+interval '60 seconds'
             FROM sessions s WHERE q.id=@id AND q.current_question AND q.copied AND q.state='open' AND {SameRun}
               AND (@chat IS NULL OR EXISTS (
                 SELECT FROM shared_chat_receipts r JOIN session_shares d USING(session_id,recipient_owner,message_grant)
@@ -138,22 +164,37 @@ public sealed partial class SharedChatStore
             """);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("actor", actor);
+        cmd.Parameters.AddWithValue("claim", claim);
         cmd.Parameters.AddWithValue("chat", NpgsqlTypes.NpgsqlDbType.Text, (object?)receipt?.Target.Chat ?? DBNull.Value);
         cmd.Parameters.AddWithValue("message", NpgsqlTypes.NpgsqlDbType.Text, (object?)receipt?.Message ?? DBNull.Value);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
-    public async Task FinishAsync(Guid id, bool sent, CancellationToken ct)
+    public async Task<bool> BeginWriteAsync(Guid id, Guid claim, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand($"""
+            UPDATE shared_questions q SET state='sending', deadline=clock_timestamp()+interval '60 seconds'
+            FROM sessions s WHERE q.id=$1 AND q.claim=$2 AND q.state='reserved' AND q.current_question
+              AND q.deadline>clock_timestamp() AND {SameRun}
+            """);
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(claim);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    public async Task FinishAsync(Guid id, Guid claim, bool sent, CancellationToken ct)
     {
         await using var cmd = _db.CreateCommand(
-            "UPDATE shared_questions SET state=$2 WHERE id=$1 AND state='sending'");
+            "UPDATE shared_questions SET state=$2,deadline=NULL,claim=NULL WHERE id=$1 AND claim=$3 AND state='sending'");
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(sent ? "sent" : "uncertain");
+        cmd.Parameters.AddWithValue(claim);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public async Task<SharedQuestion?> QuestionAsync(Guid id, CancellationToken ct)
     {
+        await ExpireAsync(id, ct);
         await using var cmd = _db.CreateCommand("SELECT state,actor FROM shared_questions WHERE id=$1");
         cmd.Parameters.AddWithValue(id);
         await using var reader = await cmd.ExecuteReaderAsync(ct);

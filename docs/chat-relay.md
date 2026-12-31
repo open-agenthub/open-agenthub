@@ -235,3 +235,27 @@ can reopen the same question. Once a write might have happened, keep it closed.
 Retrying an uncertain submission could type twice. The web app and terminal
 send live input directly. A new turn or a closed dialog retires the question,
 but an open terminal alone says nothing about whether someone answered.
+
+### Which questions accept a chat reply
+
+A private copy accepts text only for one Claude Code question that takes a
+single choice or a written answer. Older runtimes that omit this information,
+multiple questions and multiple selections get a summary with a link to the
+session. One Enter can advance to the next question or toggle a choice without
+finishing the dialog. The same link is used for other CLIs. In a real terminal
+with a local model, Codex 0.180.0 selected the highlighted option on Enter and
+OpenCode 1.18.35 showed the first option checked without returning the typed
+text. Treating a successful terminal write as an answer there would mislead
+the person who replied.
+
+The owner's ordinary chat messages resume immediately after delivery. Only
+an explicit reply to the recorded prompt still gets its outcome. Waiting for
+a turn report would block unrelated messages if that one report were lost.
+
+A reservation expires after 60 seconds by the database clock. Before the
+first write a second conditional update checks the reservation ID, deadline
+and current dialog. This prevents a delayed writer from using a replacement
+reservation. If the replica stops before this check, another reply can reserve
+the question. After the check the write may already have reached the terminal.
+The next read after 60 seconds then reports uncertain delivery instead of
+offering another attempt.

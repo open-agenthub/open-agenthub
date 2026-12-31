@@ -78,7 +78,7 @@ public partial class SharedTelegramTests
         foreach (var dialog in new[] { true, false })
         {
             using var hook = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await Controller(a).Notify("s", new("Which?", "question", false), hook.Token);
+            await Controller(a).Notify("s", new("Which?", "question", false, SingleReply: true), hook.Token);
             Assert.Equal("Which?", Assert.Single(owner.Events).Message);
             owner.Events.Clear();
             hook.Cancel();
@@ -94,6 +94,64 @@ public partial class SharedTelegramTests
             Assert.Contains("closed", bot.Calls.Last().Text);
         }
         Assert.Equal(4, bot.Calls.Count(c => c.Method == "editMessageText"));
+
+        foreach (var agent in new[] { "Claude", "Codex", "OpenCode" })
+        {
+            await db.ExecuteAsync("UPDATE sessions SET agent=@agent WHERE id='s'", new Npgsql.NpgsqlParameter("agent", agent));
+            await Controller(a).Notify("s", new("Choose", "question", false, SingleReply: agent != "Claude"), Ct);
+            await a.Relay.DrainAsync();
+            Assert.Equal("Choose", Assert.Single(owner.Events).Message);
+            owner.Events.Clear();
+            var notice = bot.Calls.Last();
+            Assert.Contains("Please answer this one in AgentHub", notice.Text);
+            Assert.Contains("https://example.com/s/s", notice.Text);
+            Assert.Null(await b.Store.ForOwnerAsync("s", "owner", null, Ct));
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task ASummaryWithALinkCannotBeAnsweredByReply()
+    {
+        await using var db = await Setup();
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = new Replica(db, bot);
+        var b = new Replica(db, bot);
+        var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid(), singleReply: false);
+        await db.Sessions.AskAsync("s", prompt.Id, Ct);
+        await a.Relay.AskAsync((await db.Sessions.GetByIdAsync("s"))!, "Choose several", prompt);
+        await a.Relay.DrainAsync();
+        var copy = (await b.Store.ReceiptsAsync(null, null, null, Ct, prompt.Id)).First();
+        await b.Handle(copy, text: "Blue");
+        Assert.Contains("Please answer this one in AgentHub", bot.Calls.Last().Text);
+        Assert.Equal("notice", (await a.Store.QuestionAsync(prompt.Id, Ct))!.State);
+        Assert.Null(await b.Store.ForOwnerAsync("s", "owner", null, Ct));
+    }
+
+    [PostgreSqlFact]
+    public async Task StoppedReplicaReopensOnlyBeforeWritingAndCannotResumeAnOldReservation()
+    {
+        await using var db = await Setup();
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = new Replica(db, bot);
+        var b = new Replica(db, bot);
+        await a.AskQuestion("Choose", "99");
+        var id = (await b.Store.ForOwnerAsync("s", "owner", null, Ct))!.Value;
+        var abandoned = Guid.NewGuid();
+        Assert.True(await a.Store.ClaimAsync(id, "owner", null, abandoned, Ct));
+        Assert.False(await b.Store.OpenAsync(id, Ct));
+        const string expire = "UPDATE shared_questions SET deadline=clock_timestamp()-interval '1 second'";
+        await db.ExecuteAsync(expire);
+        Assert.True(await b.Store.OpenAsync(id, Ct));
+        var replacement = Guid.NewGuid();
+        Assert.True(await b.Store.ClaimAsync(id, "owner", null, replacement, Ct));
+        Assert.False(await a.Store.BeginWriteAsync(id, abandoned, Ct));
+        Assert.True(await b.Store.BeginWriteAsync(id, replacement, Ct));
+        await db.ExecuteAsync(expire);
+        Assert.Null(await a.Store.ForOwnerAsync("s", "owner", null, Ct));
+        Assert.Equal(id, await a.Store.ForOwnerAsync("s", "owner", "1/99", Ct));
+        Assert.Equal("uncertain", (await a.Store.QuestionAsync(id, Ct))!.State);
+        Assert.False(await a.Store.OpenAsync(id, Ct));
+        Assert.False(await a.Store.ClaimAsync(id, "owner", null, Guid.NewGuid(), Ct));
     }
 
     [PostgreSqlFact]

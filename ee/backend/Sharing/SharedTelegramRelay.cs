@@ -107,10 +107,10 @@ public sealed partial class SharedTelegramRelay(SharedChatStore store, TelegramO
                     var opening = i == 0 && !target.Introduced ? intro : "";
                     var mid = await telegram.SendMessageAsync(target.Chat, header + opening + chunks[i], null,
                         Keyboard(question), token, async () => await store.CurrentAsync(target, token) &&
-                            (ordinary is null || await store.OpenAsync(ordinary.Value, token)));
+                            (ordinary is null || await store.OpenAsync(ordinary.Value, token, includeNotice: true)));
                     if (mid is null) break;
                     await store.RecordAsync(target, mid, question?.Id, token, ordinary);
-                    if (ordinary is { } key && !await store.OpenAsync(key, token))
+                    if (ordinary is { } key && !await store.OpenAsync(key, token, includeNotice: true))
                     {
                         await UpdateCopyAsync(new(target, mid, null, key), token);
                         break;

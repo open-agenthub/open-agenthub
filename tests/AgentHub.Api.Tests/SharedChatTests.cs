@@ -81,9 +81,11 @@ public class SharedChatTests
         await a.RecordOwnerAsync(first, "12", "2", ct);
         var copy = Assert.Single(await b.ReceiptsAsync(null, "11", "1", ct));
         Assert.Equal(first, await b.ForOwnerAsync("s", "owner", null, ct));
-        var winners = await Task.WhenAll(a.ClaimAsync(first, "owner", null, ct), b.ClaimAsync(first, "writer", copy, ct));
+        var claim = Guid.NewGuid();
+        var winners = await Task.WhenAll(a.ClaimAsync(first, "owner", null, claim, ct), b.ClaimAsync(first, "writer", copy, claim, ct));
         Assert.Single(winners, won => won);
-        await a.FinishAsync(first, true, ct);
+        Assert.True(await a.BeginWriteAsync(first, claim, ct));
+        await a.FinishAsync(first, claim, true, ct);
         Assert.Equal(winners[0] ? "owner" : "writer", (await b.QuestionAsync(first, ct))!.Actor);
         key = Guid.NewGuid();
         await db.Sessions.AskAsync("s", key, ct);
@@ -92,10 +94,10 @@ public class SharedChatTests
         await b.RecordAsync(target, "3", null, ct, next);
         Assert.Equal(first, await a.ForOwnerAsync("s", "owner", "12/2", ct));
         Assert.Equal(next, await a.ForOwnerAsync("s", "owner", null, ct));
-        Assert.False(await a.ClaimAsync(first, "writer", copy, ct));
-        Assert.False(await a.ClaimAsync(next!.Value, "writer", copy, ct));
+        Assert.False(await a.ClaimAsync(first, "writer", copy, claim, ct));
+        Assert.False(await a.ClaimAsync(next!.Value, "writer", copy, claim, ct));
         Assert.True(await a.OpenAsync(next.Value, ct));
         await b.ReplaceAsync(session, null, ct);
-        Assert.False(await a.ClaimAsync(next.Value, "owner", null, ct));
+        Assert.False(await a.ClaimAsync(next.Value, "owner", null, claim, ct));
     }
 }

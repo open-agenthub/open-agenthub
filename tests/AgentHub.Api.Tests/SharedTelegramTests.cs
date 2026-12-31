@@ -349,7 +349,7 @@ public partial class SharedTelegramTests
             var telegram = new TelegramClient(new Factory(bot), options, NullLogger<TelegramClient>.Instance);
             Relay = new(Store, options, telegram, Cluster,
                 Requests, license, NullLogger<SharedTelegramRelay>.Instance, () => Decisions!, pods,
-                new Microsoft.Extensions.Configuration.ConfigurationManager { ["AgentHub:AgentPort"] = port.ToString() });
+                new Microsoft.Extensions.Configuration.ConfigurationManager { ["AgentHub:AgentPort"] = port.ToString(), ["FrontendOrigin"] = "https://example.com" });
             Decisions = new(Requests, db.Sessions, access, Cluster, [], [Relay]);
             _updates = new(options, telegram, null!, null!, new UserDirectory(db.Configuration), null!, Cluster,
                 null!, null!, null!, null!, db.Configuration, NullLogger<TelegramUpdateService>.Instance,

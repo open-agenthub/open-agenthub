@@ -12,15 +12,16 @@ namespace AgentHub.Api.Ee.Sharing;
 public sealed partial class SharedTelegramRelay
 {
     private const string Failed = "Your answer did not reach the session.";
-    private const string Uncertain = "Your answer may not have reached the session. Delivery could not be confirmed. The question is closed to avoid sending twice.";
+    private const string Uncertain = "It is not certain that the answer arrived. Please look in AgentHub. The question is closed to avoid sending twice.";
     private const string Closed = "This question is closed.";
     private sealed class ClaimLost : Exception;
 
     // Collect owner message references in memory. Do not put database work or a
     // Collaborator's Telegram request in front of the owner's notification.
-    public sealed class Prompt(Guid id)
+    public sealed class Prompt(Guid id, bool singleReply = true)
     {
         public Guid Id => id;
+        public bool SingleReply => singleReply;
         public List<(string Chat, string Message)> Messages { get; } = [];
         public Task RecordAsync(string chat, string message)
         {
@@ -31,9 +32,15 @@ public sealed partial class SharedTelegramRelay
 
     public Task AskAsync(SessionRecord session, string message, Prompt prompt) => Queue(async ct =>
     {
-        var (previous, next) = await store.ReplaceAsync(session, prompt.Id, ct);
+        var (previous, next) = await store.ReplaceAsync(session, prompt.Id, ct, prompt.SingleReply);
         if (previous is { } old) await UpdateCopiesAsync(old, ct);
         if (next is not { } id) return;
+        if (!prompt.SingleReply)
+        {
+            var link = SessionUrl.For(configuration?["FrontendOrigin"], session.Id);
+            await DeliverAsync(session, $"{message}\nPlease answer this one in AgentHub. {link}", null, ct, id);
+            return;
+        }
         foreach (var (chat, mid) in prompt.Messages) await store.RecordOwnerAsync(id, chat, mid, ct);
         await DeliverAsync(session, message + "\nReply to this message to answer.", null, ct, id);
     });
@@ -52,7 +59,8 @@ public sealed partial class SharedTelegramRelay
     {
         "sent" => $"Answered by {Name(question.Actor!)}.",
         "uncertain" => Uncertain,
-        "sending" => $"An answer from {Name(question.Actor!)} is being sent.",
+        "notice" => "Please answer this one in AgentHub.",
+        "reserved" or "sending" => $"An answer from {Name(question.Actor!)} is being sent.",
         _ => Closed
     };
 
@@ -66,7 +74,7 @@ public sealed partial class SharedTelegramRelay
     {
         var question = await store.QuestionAsync(copy.Question!.Value, ct);
         // A fast turn-start can arrive between Enter and the end of SendInputAsync.
-        if (question?.State == "sending") return;
+        if (question?.State is "reserved" or "sending") return;
         var t = copy.Target;
         if (!await store.CurrentAsync(t, ct)) return;
         var text = await sessions.MaskSessionSecretsAsync(t.Session, $"{t.Owner}\n{Status(question)}", ct);
@@ -99,11 +107,13 @@ public sealed partial class SharedTelegramRelay
     private async Task<bool> SendAsync(Guid id, string session, string actor, string ip, string input,
         SharedReceipt? copy, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct, Func<Task<bool>>? current = null)
     {
+        var claim = Guid.NewGuid();
         var claimed = false;
         async Task Claim()
         {
             if (current is not null && !await current()) throw new ClaimLost();
-            claimed = await store.ClaimAsync(id, actor, copy, ct);
+            if (!await store.ClaimAsync(id, actor, copy, claim, ct)) throw new ClaimLost();
+            claimed = await store.BeginWriteAsync(id, claim, ct);
             if (!claimed) throw new ClaimLost();
         }
         try
@@ -124,14 +134,14 @@ public sealed partial class SharedTelegramRelay
             log.LogWarning(ex, "Question delivery did not complete for {Session}", session);
             if (claimed)
             {
-                await store.FinishAsync(id, false, CancellationToken.None);
+                await store.FinishAsync(id, claim, false, CancellationToken.None);
                 await Queue(token => UpdateCopiesAsync(id, token));
             }
             await report(claimed ? Uncertain : Failed);
             return false;
         }
 
-        await store.FinishAsync(id, true, CancellationToken.None);
+        await store.FinishAsync(id, claim, true, CancellationToken.None);
         await Queue(token => UpdateCopiesAsync(id, token));
         return true;
     }

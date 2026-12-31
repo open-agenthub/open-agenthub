@@ -85,6 +85,11 @@ public partial class SharedTelegramTests
             await a.Handle(copy, text: "Late");
             Assert.Empty(input);
             Assert.Contains("Answered by owner", bot.Calls.Last().Text);
+            // The one-shot turn report never arrives. A new owner message still goes through.
+            await reply();
+            indicator.Stop("s");
+            Assert.Equal(new[] { label, "\r" }, input.ToArray());
+            input.Clear();
             await b.AskQuestion("Which again?");
             id = (await b.Store.ForOwnerAsync("s", "owner", null, Ct))!.Value;
             copy = (await b.Store.ReceiptsAsync(null, null, null, Ct, id)).First();

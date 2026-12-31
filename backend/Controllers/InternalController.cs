@@ -99,9 +99,9 @@ public sealed class InternalController : ControllerBase
 
     private SharedTelegramRelay? SharedQuestions => _notifiers.OfType<SharedTelegramRelay>().FirstOrDefault();
 
-    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null)
+    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, bool singleReply = false)
     {
-        var question = ordinary is { } id ? new SharedTelegramRelay.Prompt(id) : null;
+        var question = ordinary is { } id ? new SharedTelegramRelay.Prompt(id, singleReply) : null;
         // Fan out in parallel: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing)
         // must not delay the others or the agent hook's POST. Every notifier catches
         // its own failures internally, so WhenAll never observes an exception.
@@ -169,7 +169,7 @@ public sealed class InternalController : ControllerBase
     /// <param name="Event">The relay event, "question" for every hook today.</param>
     /// <param name="Idle">The turn ended without a question of its own (Claude Code's
     /// <c>idle_prompt</c>, the Codex and OpenCode turn ends), so it does not mark the session pending.</param>
-    public record NotifyBody(string Message, string? Event, bool? Idle = null);
+    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false);
 
     [HttpGet("commit-trailer"), ResponseCache(NoStore = true)]
     public async Task<IActionResult> CommitTrailer(string id, [FromServices] SessionDefaultsStore defaults, CancellationToken ct)
@@ -345,7 +345,7 @@ public sealed class InternalController : ControllerBase
             string.IsNullOrWhiteSpace(body.Message)
                 ? "The agent is waiting for your reply."
                 : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion,
-                ordinary: ordinary);
+                ordinary: ordinary, singleReply: rec.Agent == AgentKind.Claude && body.SingleReply);
         // Cursor reports a turn end without the idle flag. Let the owner's hook finish
         // first, since it only waits three seconds for all of its notifications.
         if ((body.Idle == true || rec.Agent == AgentKind.Cursor) && rec.Mode == SessionMode.Interactive &&

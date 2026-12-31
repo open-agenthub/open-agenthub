@@ -663,7 +663,9 @@ function createCommonServer(options = {}) {
     const text = questions.map(entry => [(entry.header ? entry.header + ': ' : '') + entry.question,
       ...entry.options.map((option, index) => `${index + 1}. ${option.label}${option.description ? ' — ' + option.description : ''}`)].join('\n')).join('\n\n');
     const message = secretMask.mask(text || 'The agent is asking a question.').slice(0, 12000).replace(/[\uD800-\uDBFF]$/, '');
-    void hubCall('/notify', { event: 'question', message });
+    // One Enter cannot finish a multi-select or advance through a whole questionnaire.
+    const singleReply = questions.length === 1 && !questions[0].multiSelect;
+    void hubCall('/notify', { event: 'question', message, singleReply });
   }
   function closeHubQuestion() {
     reportQuestionDialog(null);
