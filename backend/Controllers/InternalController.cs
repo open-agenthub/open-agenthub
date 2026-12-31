@@ -342,7 +342,9 @@ public sealed class InternalController : ControllerBase
     {
         if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
         if (body.Servers is not { Length: > 0 and <= 50 } || body.Servers.Any(p =>
-            p?.Name is not { Length: > 0 and <= 64 } || p.Name.Any(char.IsControl) ||
+            string.IsNullOrEmpty(p?.Name) || p.Name.EnumerateRunes().Count() > 64 ||
+            p.Name.Any(c => char.IsControl(c) || c is '\u061c' or '\u200e' or '\u200f' or
+                >= '\u2028' and <= '\u202e' or >= '\u2066' and <= '\u2069') ||
             p.Reason is not ("name" or "shape" or "fields" or "both" or "transport" or "empty" or "variable" or
                 "header" or "token" or "url" or "other" or "approval"))) return BadRequest();
         if (session.Mode == SessionMode.Scheduled)

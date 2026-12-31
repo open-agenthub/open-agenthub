@@ -48,3 +48,20 @@ test('one line per server and no configuration values in the agent instructions'
   assert.deepEqual(report, [{ name: 'bad name', reason: 'shape' }, { name: 'next', reason: 'other' }]);
   assert.doesNotMatch(reportText(report), /private-value/);
 });
+
+test('the 64th code point stays whole alongside other startup notices', () => {
+  const { convertEach } = require('../../common/mcp-entries');
+  const name = 'a'.repeat(63) + '😀';
+  const report = [];
+  convertEach({ [name + 'tail']: null, other: null }, null, report);
+  assert.deepEqual(report.map(line => line.name), [name, 'other']);
+  assert.ok(JSON.stringify(report).includes(name));
+});
+
+test('server names cannot reorder or break lines in startup notices', () => {
+  const { convertEach } = require('../../common/mcp-entries');
+  const report = [];
+  convertEach({ ['a\x00\x85\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069b']: null }, null, report);
+  assert.equal(report[0].name, 'a b');
+  assert.match(reportText(report), /- a b:/);
+});

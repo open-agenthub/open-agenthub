@@ -35,7 +35,11 @@ class EntryError extends Error {
 function refuse(reason, message) { throw new EntryError(reason, message); }
 
 // Names come from the configuration and end up in a log, a prompt and a page: one short line.
-const plain = (text, limit) => String(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029`"<>]+/g, ' ').trim().slice(0, limit);
+function plain(text, limit) {
+  // A split surrogate makes the hub reject the entire report, including unrelated entries.
+  const line = String(text).toWellFormed().replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029`"<>]+/gu, ' ').trim();
+  return Array.from(line).slice(0, limit).join('');
+}
 
 /**
  * Converts every server on its own and returns the good ones. `report` receives one line for each that
