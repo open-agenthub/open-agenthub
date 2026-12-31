@@ -77,11 +77,24 @@ function enabledServers(env = process.env, runtimeDir = env.RUNTIME || '/opt/ses
     && fs.existsSync(path.join(runtimeDir, server.dir, 'server.mjs')));
 }
 
-/** The capability block for this session, or '' when it has none of the built-in servers. */
-function capabilityBlock(env = process.env, runtimeDir) {
-  const servers = enabledServers(env, runtimeDir);
-  if (!servers.length) return '';
-  return [HEADING, INTRO, ...servers.flatMap(server => server.lines(env))].join('\n');
+/**
+ * The capability block for this session, or '' when it has none of the built-in servers.
+ *
+ * `shadowed` names built-in servers that the project's own MCP file replaces (cursor/project-mcp.js). They
+ * are not connected, so the agent is told why instead of what they do. Only one the session would have had.
+ */
+function capabilityBlock(env = process.env, runtimeDir, shadowed = []) {
+  const enabled = enabledServers(env, runtimeDir);
+  const servers = enabled.filter(server => !shadowed.includes(server.name));
+  const missing = shadowed.filter(name => enabled.some(server => server.name === name)
+    || (name === 'skill-library' && env.AGENTHUB_SKILLS_MCP_ENABLED === '1' && !blockedServers(env).has(name)));
+  if (!servers.length && !missing.length) return '';
+  return [
+    HEADING,
+    ...(servers.length ? [INTRO, ...servers.flatMap(server => server.lines(env))] : []),
+    ...(missing.length ? ['Not connected: ' + missing.join(', ') + '. The project\'s own .cursor/mcp.json uses '
+      + (missing.length === 1 ? 'this reserved name, which has' : 'these reserved names, which have') + ' to be renamed there; tell the user if the task needs it.'] : [])
+  ].join('\n');
 }
 
 /**
@@ -91,9 +104,9 @@ function capabilityBlock(env = process.env, runtimeDir) {
  * specific instruction is the one a model follows, and an owner who writes "do not use the
  * browser" must win over a platform default.
  */
-function sessionSystemPrompt(env = process.env, runtimeDir) {
+function sessionSystemPrompt(env = process.env, runtimeDir, shadowed) {
   const own = typeof env.AGENTHUB_SYSTEM_PROMPT === 'string' ? env.AGENTHUB_SYSTEM_PROMPT.trim() : '';
-  const block = capabilityBlock(env, runtimeDir);
+  const block = capabilityBlock(env, runtimeDir, shadowed);
   if (!block) return own;
   if (!own) return block;
   return `${block}\n\n# Instructions from the session owner\n\n${own}`;

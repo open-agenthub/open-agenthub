@@ -12,11 +12,13 @@ user asks the agent when a browser is needed.
 
 ## MCP tools
 
-The managed MCP registration cannot be replaced by user MCP JSON. It exposes:
+The managed MCP registration cannot be replaced by the MCP JSON stored in the hub. A project's own file is another matter in
+Cursor sessions: an `agenthub_browser` entry in its `.cursor/mcp.json` takes the place of ours
+([`agent-capability-prompt.md`](agent-capability-prompt.md#a-project-that-uses-a-reserved-name)). It exposes:
 
 - `browser_start`, `browser_status`, and `browser_stop`
 - `browser_navigate`, `browser_snapshot`, `browser_click`, and `browser_type`
-- `browser_screenshot` and `browser_tabs`
+- `browser_screenshot`, `browser_tabs`, and `browser_dialog`
 
 With auto-approve off, autonomous policies must explicitly allow
 `mcp__agenthub_browser__*` or the required exact tool names. Cursor also accepts

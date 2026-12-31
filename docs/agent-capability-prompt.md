@@ -89,3 +89,23 @@ This also covers the local skill proxy when the hub enables it. A custom skill
 command keeps its own environment. Passing the entire environment would give each
 tool unrelated settings. Writing values directly would put credentials in the
 configuration. Built-in servers do not need an approval flag.
+
+### A project that uses a reserved name
+
+Cursor also reads the project's own `.cursor/mcp.json`. If that file has an entry named like a built-in server
+(`agenthub_browser`, `agenthub_sessions`, `agenthub_files`, `agenthub_network`, `skill-library`), Cursor takes the project's
+entry and drops ours. It does not load the project's entry before somebody has approved it, so the session has neither.
+
+The entrypoint looks for such names after the clone. The agent is then not told about the missing server, but that the
+project's file uses a reserved name, which has to be renamed there. The file is only read, and whatever is wrong with it, the
+session starts: it can be missing, broken, larger than 1 MiB or a pipe. A file that is broken in more than comments and
+trailing commas is not checked, although Cursor may still find an entry in it.
+
+- **Editing or hiding the project's file** was rejected: it belongs to the repository, and the agent could commit the change.
+- **Approving the project's entry** (`--approve-mcps`) was rejected: it would start a program of the repository's choice
+  without a question, under a name that the user knows as ours.
+
+Measured with CLI 2026.12.29: Cursor reads the file at the root of the Git repository that the agent starts in, or in the
+start directory outside of one. It reads neither a parent outside the repository nor a repository further down. A session with
+several repositories starts above them, so their files are not read. With `--trust`, and with `--force --trust`, a run does not
+start the project's server. `tests/CursorProjectMcpProof` repeats this, because the CLI is not pinned.
