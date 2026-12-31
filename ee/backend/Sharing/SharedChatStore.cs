@@ -1,0 +1,121 @@
+// -----------------------------------------------------------------------------
+// Open AgentHub Enterprise Edition — Session sharing.
+// Part of the Enterprise Edition; NOT covered by the AGPL-3.0 license of the
+// open-core. Source-available under the Open AgentHub Enterprise License
+// (see ee/LICENSE); a valid subscription is required for production use.
+// -----------------------------------------------------------------------------
+using AgentHub.Api.Persistence;
+using Npgsql;
+
+namespace AgentHub.Api.Ee.Sharing;
+
+public sealed record SharedTarget(string Session, string Owner, string Recipient, Guid Grant, Guid Link,
+    string Chat, bool Introduced);
+public sealed record SharedReceipt(SharedTarget Target, string Message, string? Decision);
+
+public sealed class SharedChatStore(IConfiguration configuration, ISessionAccessService access)
+{
+    private readonly NpgsqlDataSource _db = PostgresDataSources.Shared(configuration);
+
+    // Direct grants select subscribers. Effective access (including the licence)
+    // still comes from the same resolver as an authenticated terminal connection.
+    private const string Targets = """
+        SELECT d.session_id, s.owner, d.recipient_owner, d.message_grant, u.telegram_link_id,
+               u.telegram_chat_id, d.introduced
+        FROM session_shares d
+        JOIN sessions s ON s.id = d.session_id
+        JOIN app_users u ON u.owner = d.recipient_owner
+        WHERE d.session_id = $1 AND s.owner = $2 AND d.recipient_owner <> s.owner
+          AND d.role = 'Collaborator' AND d.send_messages AND u.telegram_enabled
+          AND NOT u.telegram_forum AND u.telegram_chat_id ~ '^[1-9][0-9]*$'
+        """;
+
+    public async Task<List<SharedTarget>> CandidatesAsync(string session, string owner, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand(Targets);
+        cmd.Parameters.AddWithValue(session);
+        cmd.Parameters.AddWithValue(owner);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var result = new List<SharedTarget>();
+        while (await reader.ReadAsync(ct)) result.Add(Read(reader));
+        return result;
+    }
+
+    private static SharedTarget Read(NpgsqlDataReader r) => new(r.GetString(0), r.GetString(1),
+        r.GetString(2), r.GetGuid(3), r.GetGuid(4), r.GetString(5), r.GetBoolean(6));
+
+    private async Task<bool> WriterAsync(string recipient, string id, string owner, CancellationToken ct) =>
+        await access.ResolveUserAsync(recipient, id, ct) is { } current && current.Session.Owner == owner &&
+        owner != recipient && SessionAccessRules.CanWriteTerminal(current.Level);
+
+    public async Task<bool> CurrentAsync(SharedTarget t, CancellationToken ct)
+    {
+        if (!await WriterAsync(t.Recipient, t.Session, t.Owner, ct)) return false;
+        await using var cmd = _db.CreateCommand(Targets + " AND d.recipient_owner=$3 AND d.message_grant=$4 AND u.telegram_link_id=$5 AND u.telegram_chat_id=$6");
+        Bind(cmd, t);
+        return await cmd.ExecuteScalarAsync(ct) is not null;
+    }
+
+    private static void Bind(NpgsqlCommand cmd, SharedTarget t)
+    {
+        cmd.Parameters.AddWithValue(t.Session);
+        cmd.Parameters.AddWithValue(t.Owner);
+        cmd.Parameters.AddWithValue(t.Recipient);
+        cmd.Parameters.AddWithValue(t.Grant);
+        cmd.Parameters.AddWithValue(t.Link);
+        cmd.Parameters.AddWithValue(t.Chat);
+    }
+
+    public async Task<bool> SetAsync(string recipient, string session, bool enabled, CancellationToken ct, SharedTarget? expected = null)
+    {
+        if (await access.ResolveUserAsync(recipient, session, ct) is not { } current ||
+            current.Session.Owner == recipient || !SessionAccessRules.CanWriteTerminal(current.Level)) return false;
+        if (expected is not null && !await CurrentAsync(expected, ct)) return false;
+        // Switching off invalidates outstanding buttons even if messages are later enabled again.
+        await using var cmd = _db.CreateCommand("""
+            UPDATE session_shares d SET send_messages=$3,
+                message_grant=CASE WHEN $3 THEN message_grant ELSE gen_random_uuid() END
+            FROM sessions s WHERE s.id=d.session_id AND s.owner=$4 AND d.session_id=$1
+              AND d.recipient_owner=$2 AND role='Collaborator' AND ($5 IS NULL OR message_grant=$5)
+            """);
+        cmd.Parameters.AddWithValue(session);
+        cmd.Parameters.AddWithValue(recipient);
+        cmd.Parameters.AddWithValue(enabled);
+        cmd.Parameters.AddWithValue(current.Session.Owner);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)expected?.Grant ?? DBNull.Value);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    public async Task RecordAsync(SharedTarget t, string message, string? decision, CancellationToken ct)
+    {
+        // Revocation during the network call must not attach a delivery to a later grant.
+        await using var cmd = _db.CreateCommand("""
+            WITH sent AS (
+                UPDATE session_shares d SET introduced=true FROM sessions s, app_users u
+                WHERE s.id=d.session_id AND s.owner=$2 AND d.session_id=$1 AND d.recipient_owner=$3
+                  AND d.message_grant=$4 AND u.owner=$3 AND u.telegram_link_id=$5 AND u.telegram_chat_id=$6
+                RETURNING d.session_id
+            )
+            INSERT INTO shared_chat_receipts(session_id,session_owner,recipient_owner,message_grant,link_id,chat_id,message_id,decision_id)
+            SELECT session_id,$2,$3,$4,$5,$6,$7,$8 FROM sent ON CONFLICT DO NOTHING
+            """);
+        Bind(cmd, t);
+        cmd.Parameters.AddWithValue(message);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)decision ?? DBNull.Value);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<List<SharedReceipt>> ReceiptsAsync(string? decision, string? chat, string? message, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("""
+            SELECT session_id, session_owner, recipient_owner, message_grant, link_id, chat_id, true, message_id, decision_id
+            FROM shared_chat_receipts WHERE decision_id=$1 OR (chat_id=$2 AND message_id=$3)
+            """);
+        foreach (var value in new[] { decision, chat, message })
+            cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)value ?? DBNull.Value);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var result = new List<SharedReceipt>();
+        while (await reader.ReadAsync(ct)) result.Add(new(Read(reader), reader.GetString(7), reader[8] as string));
+        return result;
+    }
+}

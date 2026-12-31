@@ -112,6 +112,7 @@ public sealed class SessionSharingService(
             if (SessionAccessRules.ForRecipient(access.Session, access.Grants) is { } result)
                 resolved.Add(SharedSessionSanitizer.Sanitize(result) with
                 {
+                    SendMessages = access.SendMessages,
                     ProjectId = access.ProjectId,
                     ProjectName = access.ProjectName,
                     AuthMode = access.Session.AuthMode,

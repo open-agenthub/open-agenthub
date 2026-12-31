@@ -419,6 +419,7 @@ public sealed record SharedSessionInfo
     public string? SharedViaProject { get; init; }
     /// <summary>The group key whose session share opens this session (#630); null otherwise.</summary>
     public string? SharedViaGroup { get; init; }
+    public bool? SendMessages { get; init; }
     public bool CanWrite { get; init; }
     public bool CanManage { get; init; }
     public bool CanShell { get; init; }
