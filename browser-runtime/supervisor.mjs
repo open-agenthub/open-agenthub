@@ -26,6 +26,7 @@ const RESTORE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 // not happen after that.
 const CLIPBOARD_BUDGET_MS = 4_000;
 const FOCUS_READ_TIMEOUT_MS = 1_500;
+const FRAME_READ_TIMEOUT_MS = 1_000;
 const TARGET_ID_TIMEOUT_MS = 500;
 const VIEWPORT_WINDOW_RETRY_ATTEMPTS = 40;
 const VIEWPORT_WINDOW_RETRY_DELAY_MS = 100;
@@ -70,12 +71,30 @@ export function readFrameSelection() {
   return { focused: document.hasFocus(), text };
 }
 
-// A document also reports focus when the focus is in a frame inside it, so the frame that holds it
-// is the one without a focused frame below. Undefined when that is none or more than one.
-export function focusedFrame(frames) {
-  const focused = frames.filter(frame => frame.focused);
-  const holders = focused.filter(frame => !focused.some(other => other.parentId === frame.id));
-  return holders.length === 1 ? holders[0] : undefined;
+// Also in the isolated world: the element that typed text goes to, in open shadow roots as well.
+export function readActiveElement() {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
+// The active element is a frame, or holds one in a closed shadow root, and which one is not known.
+const UNKNOWN_FRAME = Symbol('unknown frame');
+
+// The frames from the top document down to the one that typed text goes to, each the active element of
+// the one before. Undefined when a frame on the way is missing because it could not be read. While the
+// page has the focus, every document on the way must report it, and no other.
+export function focusPath(top, frames) {
+  const path = [top];
+  for (let frame = top; frame.into;) {
+    const focusedBelow = frames.filter(other => other.parentId === frame.id && other.focused);
+    const next = frame.into !== UNKNOWN_FRAME ? frames.find(other => other.id === frame.into)
+      : focusedBelow.length === 1 ? focusedBelow[0] : undefined;
+    if (!next || path.includes(next)) return undefined;
+    path.push(frame = next);
+  }
+  if (!top.focused) return path;
+  return frames.every(frame => frame.focused === path.includes(frame)) ? path : undefined;
 }
 
 // Reads which frame of one page has the focus, over CDP sessions of its own. A frame in another
@@ -88,15 +107,26 @@ class PageFocus {
     this.sessions = [];
   }
 
-  async open() {
+  // Nothing is kept between two reads: a frame or the page can have navigated meanwhile. The top frame
+  // has to answer. Others may fail, as frames come and go and some are broken for good; focusPath
+  // notices when one of those is on the way.
+  async read() {
     const main = this.page.mainFrame();
-    const sessions = await Promise.all([this.page, ...this.page.frames().filter(frame => frame !== main)]
-      // Refused for a frame without a process of its own.
-      .map(target => this.context.newCDPSession(target).catch(error => { if (target === this.page) throw error; })));
-    this.sessions = sessions.filter(Boolean);
-    // Given up on while the sessions were being opened.
-    if (this.closed) await this.close();
-    this.frames = (await Promise.all(this.sessions.map(session => this.openSession(session)))).flat();
+    const inside = this.page.frames().filter(frame => frame !== main);
+    const [own, ...others] = await Promise.all([this.readTarget(this.page), ...inside.map(frame =>
+      within(this.readTarget(frame), FRAME_READ_TIMEOUT_MS).catch(() => []))]);
+    const top = own.find(frame => !frame.parentId);
+    if (!top) throw new SupervisorError('The top frame could not be read');
+    return { focused: top.focused, path: focusPath(top, [...own, ...others.flat()]) };
+  }
+
+  async readTarget(target) {
+    // Refused for a frame without a process of its own.
+    const session = await this.context.newCDPSession(target);
+    this.sessions.push(session);
+    // Given up on meanwhile.
+    if (this.closed) void session.detach().catch(() => undefined);
+    return this.readSession(session);
   }
 
   // Playwright 1.66 turns on emulated focus for every tab it attaches to, noDefaults or not, and
@@ -105,39 +135,58 @@ class PageFocus {
   // off here, the page reports the browser's real focus until the next client attaches, hence right
   // before each read rather than once. Rejected: holding playwright-core at 1.65, because the agent
   // runtime has moved on and its connection alone re-enables the emulation.
-  async openSession(session) {
+  async readSession(session) {
     await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    const before = await this.framesOf(session);
+    const states = await Promise.all(before.map(frame => within(this.readFrame(session, frame), FRAME_READ_TIMEOUT_MS).catch(() => undefined)));
+    // Context ids start again in a new process, so after a navigation one could name a context of the
+    // next document. The answer counts only if the frame had the same document before and after.
+    const after = await this.framesOf(session);
+    return states.filter(state => state && after.some(frame => frame.id === state.id && frame.document === state.document));
+  }
+
+  async framesOf(session) {
     const { frameTree } = await session.send('Page.getFrameTree');
     const frames = [];
     const collect = ({ frame, childFrames = [] }) => {
-      frames.push({ id: frame.id, parentId: frame.parentId, session });
+      // The loader changes when the frame loads another document, its id does not.
+      frames.push({ id: frame.id, parentId: frame.parentId, document: frame.loaderId, session });
       childFrames.forEach(collect);
     };
     collect(frameTree);
-    await Promise.all(frames.map(async frame => {
-      // A frame can be gone again by now.
-      const world = await session.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agenthub-focus' })
-        .catch(() => undefined);
-      frame.contextId = world?.executionContextId;
-    }));
-    return frames.filter(frame => frame.contextId !== undefined);
+    return frames;
   }
 
-  async read() {
-    this.opening ??= this.open();
-    await this.opening;
-    const states = await Promise.all(this.frames.map(async frame => {
-      const { result } = await frame.session.send('Runtime.callFunctionOn', {
-        functionDeclaration: readFrameSelection.toString(), executionContextId: frame.contextId, returnByValue: true,
-      }).catch(() => ({}));
-      return { ...frame, focused: result?.value?.focused === true, text: result?.value?.text ?? '' };
-    }));
-    return { frame: focusedFrame(states), anyFocused: states.some(state => state.focused), top: states[0] };
+  async readFrame(session, frame) {
+    const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agenthub-focus' });
+    const call = async (read, returnByValue) => {
+      const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+        functionDeclaration: read.toString(), executionContextId, returnByValue,
+      });
+      if (exceptionDetails || !result) throw new SupervisorError('A frame could not be read');
+      return result;
+    };
+    const { value } = await call(readFrameSelection, true);
+    if (typeof value?.focused !== 'boolean' || typeof value.text !== 'string') throw new SupervisorError('A frame could not be read');
+    const active = await call(readActiveElement, false);
+    return { ...frame, ...value, into: active.objectId ? await this.frameIn(session, active.objectId) : undefined };
   }
 
-  async close() {
+  // The frame an element shows. The browser knows its id, also when it runs in another process.
+  async frameIn(session, objectId) {
+    const { node } = await session.send('DOM.describeNode', { objectId });
+    if (node.frameId) return node.frameId;
+    if (/^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME)$/i.test(node.nodeName)) return UNKNOWN_FRAME;
+    // For a closed shadow root, the page's document names only the element around it.
+    if (!node.shadowRoots?.some(root => root.shadowRootType === 'closed')) return undefined;
+    const { node: whole } = await session.send('DOM.describeNode', { objectId, depth: -1, pierce: true });
+    const showsFrame = part => Boolean(part.frameId) || [...part.children ?? [], ...part.shadowRoots ?? []].some(showsFrame);
+    return whole.shadowRoots.some(showsFrame) ? UNKNOWN_FRAME : undefined;
+  }
+
+  close() {
     this.closed = true;
-    await Promise.all(this.sessions.map(session => session.detach().catch(() => undefined)));
+    for (const session of this.sessions) void session.detach().catch(() => undefined);
   }
 }
 
@@ -339,12 +388,12 @@ export class BrowserSupervisor {
       const found = await this.locateFocus(opened);
       // The focus can have moved meanwhile, so everything is read again right before the action.
       const now = await this.locateFocus(opened);
-      if (now.id !== found.id || now.focused !== found.focused) throw new ClipboardTargetError('The focus moved');
+      if (now.key !== found.key) throw new ClipboardTargetError('The focus moved');
       if (Date.now() > deadline) throw new ClipboardTargetError('Chromium took too long');
-      return await action(now.session, now.text);
+      return await action(now.frame.session, now.frame.text);
     } finally {
       // Not awaited: a stuck page may never answer.
-      for (const focus of opened.values()) void focus.close();
+      for (const focus of opened.values()) focus.close();
     }
   }
 
@@ -357,13 +406,16 @@ export class BrowserSupervisor {
       try { return await within(focus.read(), FOCUS_READ_TIMEOUT_MS); }
       catch { throw new ClipboardTargetError('The page in front does not answer'); }
     }));
-    const focused = states.filter(state => state.anyFocused);
-    // No page has the focus: it is in the address bar, or the window has none. With one window, the
-    // tab in front is still the one the user is looking at.
-    if (focused.length === 0 && fronts.length === 1 && states[0]) return states[0].top;
-    const frame = focused.length === 1 ? focused[0].frame : undefined;
-    if (!frame) throw new ClipboardTargetError('No single page has the focus');
-    return frame;
+    const focused = states.filter(state => state.focused);
+    // No page has the focus: it is in the address bar, or the window has none. With one window, the tab
+    // in front is still the one the user is looking at, and text goes to its active element.
+    const target = focused.length === 0 && fronts.length === 1 ? states[0] : focused.length === 1 ? focused[0] : undefined;
+    if (!target?.path) throw new ClipboardTargetError('No single page has the focus');
+    return {
+      frame: target.path.at(-1),
+      // Every document on the way counts: a frame keeps its id when it loads another one.
+      key: JSON.stringify([target.focused, ...target.path.map(frame => [frame.id, frame.document])]),
+    };
   }
 
   // The front tab of every window, undefined for one that is no page of this context. No other tab is
@@ -389,9 +441,13 @@ export class BrowserSupervisor {
   async windowsOf(targets) {
     const session = await this.browser.newBrowserCDPSession();
     try {
-      // Refused for a target that is in no window, and so not on the screen.
+      // A target in no window is not on the screen. Any other failure must not be skipped: the next tab
+      // in the list would then pass for the one in front.
       return await within(Promise.all(targets.map(targetId => session.send('Browser.getWindowForTarget', { targetId })
-        .then(({ windowId }) => windowId, () => undefined))), FOCUS_READ_TIMEOUT_MS);
+        .then(({ windowId }) => windowId, error => {
+          if (/Browser window not found/.test(error?.message)) return undefined;
+          throw error;
+        }))), FOCUS_READ_TIMEOUT_MS);
     } finally {
       void session.detach().catch(() => undefined);
     }

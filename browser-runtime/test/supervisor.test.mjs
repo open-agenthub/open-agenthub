@@ -499,6 +499,9 @@ test('shutdown stops periodic work, checkpoints once, disconnects, and is idempo
 
 const unfocused = { focused: false, text: '' };
 const inUse = { focused: true, text: '' };
+// The active element of these is frame 1.
+const pointing = { ...inUse, into: 1 };
+const pointingUnfocused = { ...unfocused, into: 1 };
 
 test('clipboard paste inserts text into the focused page, not a background tab', async () => {
   const { context, browser, events } = clipboardContext([
@@ -513,7 +516,7 @@ test('clipboard targeting switches emulated focus off before it reads a page (#7
   const { context, browser, reads } = clipboardContext([{ id: 'background', frames: [unfocused] }, { id: 'viewed', frames: [inUse] }]);
   await makeSupervisor({ context, browser, fetch: targetList('viewed', 'background') }).paste('x');
   // Read again right before the text goes in. A tab behind the front one is not asked at all.
-  assert.deepEqual(reads, [['viewed', false], ['read', 'viewed'], ['read', 'viewed']]);
+  assert.deepEqual(reads, [['viewed', false], ['read', 'viewed'], ['viewed', false], ['read', 'viewed']]);
 });
 
 test('clipboard targeting takes the window with the focus, and of each window only the front tab', async () => {
@@ -542,7 +545,9 @@ test('clipboard targeting refuses when it is not clear which page is in use', as
     'the front tab is none of these pages': [[{ frames: [unfocused] }, { frames: [inUse] }], targetList('elsewhere', 'page-0', 'page-1')],
     'two windows focused': [[{ frames: [inUse] }, { frames: [inUse], window: 2 }], targetList('page-0', 'page-1')],
     'two windows, none focused': [[{ frames: [unfocused] }, { frames: [unfocused], window: 2 }], targetList('page-0', 'page-1')],
-    'two frames focused side by side': [[{ frames: [unfocused, inUse, inUse] }], targetList('page-0')],
+    'two frames focused side by side': [[{ frames: [pointing, inUse, inUse] }], targetList('page-0')],
+    'a focused frame that is not the active element': [[{ frames: [inUse, inUse] }], targetList('page-0')],
+    'the active frame without the focus of the page': [[{ frames: [pointing, unfocused] }], targetList('page-0')],
     'no page': [[], targetList()],
   };
   for (const [name, [pages, fetch]] of Object.entries(cases)) {
@@ -558,7 +563,8 @@ test('clipboard targeting refuses when the focus moves before the text goes in',
   const moved = [
     // Out of the page, to another frame of it, from the address bar into it, and to another window.
     [{ frames: [inUse], then: [unfocused] }],
-    [{ frames: [inUse, unfocused], then: [inUse, inUse] }],
+    [{ frames: [inUse, unfocused], then: [pointing, inUse] }],
+    [{ frames: [unfocused, unfocused], then: [pointingUnfocused, unfocused] }],
     [{ frames: [unfocused], then: [inUse] }],
     [{ frames: [inUse], then: [unfocused] }, { frames: [unfocused], then: [inUse], window: 2 }],
   ];
@@ -582,24 +588,84 @@ test('clipboard targeting refuses while the tab in front does not answer', async
   assert.deepEqual(events, []);
 });
 
+const isTop = params => params.executionContextId === 0 || params.frameId === 'page/0';
+
+for (const [name, method, answer] of [
+  ['its context is refused', 'Page.createIsolatedWorld', () => { throw new Error('No frame for given id found'); }],
+  ['the call fails', 'Runtime.callFunctionOn', () => { throw new Error('Cannot find context with specified id'); }],
+  ['the call has no result', 'Runtime.callFunctionOn', () => ({})],
+  ['the script throws', 'Runtime.callFunctionOn', () => ({ result: { value: { focused: true, text: '' } }, exceptionDetails: {} })],
+]) {
+  const pasteWith = async (frames, broken) => {
+    const { context, browser, events } = clipboardContext([{ id: 'page', frames,
+      replace: (sent, params) => sent === method && broken(params) ? answer : undefined }]);
+    const refused = await makeSupervisor({ context, browser, fetch: targetList('page') }).paste('x').then(() => false, error => error.status === 409);
+    return { refused, inserted: events.length === 1 };
+  };
+  const refused = { refused: true, inserted: false }, pasted = { refused: false, inserted: true };
+  test(`clipboard targeting and a frame that cannot be read, because ${name}`, async () => {
+    // Never taken for a page without focus.
+    assert.deepEqual(await pasteWith([unfocused, unfocused], isTop), refused, 'top frame');
+    assert.deepEqual(await pasteWith([inUse, inUse], isTop), refused, 'top frame above a focused one');
+    assert.deepEqual(await pasteWith([pointing, inUse], params => !isTop(params)), refused, 'the frame in use');
+    assert.deepEqual(await pasteWith([inUse, unfocused], params => !isTop(params)), pasted, 'another frame');
+    assert.deepEqual(await pasteWith([unfocused, unfocused], params => !isTop(params)), pasted, 'another frame, focus in the address bar');
+    assert.deepEqual(await pasteWith([pointingUnfocused, unfocused], params => !isTop(params)), refused, 'the active frame, focus in the address bar');
+    assert.deepEqual(await pasteWith([pointingUnfocused, unfocused], () => false), pasted, 'nothing broken, focus in the address bar');
+  });
+}
+
+test('clipboard targeting refuses when the document in use is replaced before the text goes in', async () => {
+  const loads = (frame, from) => ({ frame, from });
+  for (const [frames, load, refused] of [
+    // The frame tree is read twice in each of the two passes.
+    [[inUse], loads(0, 2), true], [[inUse], loads(0, 3), true], [[inUse], loads(0, 4), true],
+    [[unfocused], loads(0, 3), true],
+    [[pointing, inUse], loads(1, 2), true], [[pointing, inUse], loads(1, 3), true], [[pointing, inUse], loads(1, 4), true],
+    [[pointingUnfocused, unfocused], loads(0, 3), true], [[pointingUnfocused, unfocused], loads(1, 3), true],
+    [[inUse, unfocused], loads(1, 3), false], [[unfocused, unfocused], loads(1, 3), false],
+  ]) {
+    const { context, browser, events } = clipboardContext([{ id: 'page', frames, load }]);
+    const outcome = await makeSupervisor({ context, browser, fetch: targetList('page') }).paste('x').then(() => false, error => error.status === 409);
+    assert.equal(outcome, refused, JSON.stringify([frames, load]));
+    assert.equal(events.length, refused ? 0 : 1);
+  }
+});
+
+test('clipboard targeting skips a tab without a window, but not one whose window cannot be read', async () => {
+  for (const [message, expected] of [['Browser window not found', 'behind'], ['No target with given id', undefined]]) {
+    const { context, browser, events } = clipboardContext([
+      { id: 'front', frames: [inUse], windowError: message }, { id: 'behind', frames: [inUse] },
+    ]);
+    const paste = makeSupervisor({ context, browser, fetch: targetList('front', 'behind') }).paste('x');
+    if (expected) await paste; else await assert.rejects(paste, { status: 409 });
+    assert.deepEqual(events, expected ? [[expected, 'Input.insertText', { text: 'x' }]] : []);
+  }
+});
+
 test('nothing is pasted once the hub has given up waiting', async () => {
   const { context, browser, events } = clipboardContext([{ id: 'page', frames: [inUse] }]);
   await assert.rejects(makeSupervisor({ context, browser, fetch: targetList('page'), clipboardBudgetMs: -1 }).paste('x'), { status: 409 });
   assert.deepEqual(events, []);
 });
 
-test('the frame with the focus is the focused one without a focused frame below it', () => {
-  const frame = (id, parentId, focused = true) => ({ id, parentId, focused });
-  const { focusedFrame } = supervisorModule;
-  assert.equal(focusedFrame([frame('top'), frame('a', 'top'), frame('b', 'a')]).id, 'b');
-  assert.equal(focusedFrame([frame('top'), frame('a', 'top', false)]).id, 'top');
-  assert.equal(focusedFrame([frame('top'), frame('a', 'top'), frame('b', 'top')]), undefined);
-  assert.equal(focusedFrame([frame('top', undefined, false)]), undefined);
+test('the way from the top document to the active element leads through frames that were read', () => {
+  const { focusPath } = supervisorModule;
+  const frame = (id, parentId, into, focused = true) => ({ id, parentId, into, focused });
+  const ids = (top, ...others) => focusPath(top, [top, ...others])?.map(entry => entry.id);
+  assert.deepEqual(ids(frame('top')), ['top']);
+  assert.deepEqual(ids(frame('top', undefined, 'a'), frame('a', 'top', 'b'), frame('b', 'a'), frame('c', 'top', undefined, false)), ['top', 'a', 'b']);
+  assert.deepEqual(ids(frame('top', undefined, 'a', false), frame('a', 'top', undefined, false)), ['top', 'a']);
+  assert.equal(ids(frame('top', undefined, 'a')), undefined);
+  assert.equal(ids(frame('top', undefined, 'a', false)), undefined);
+  assert.equal(ids(frame('top', undefined, 'a'), frame('a', 'top', undefined, false)), undefined);
+  assert.equal(ids(frame('top'), frame('a', 'top')), undefined);
+  assert.equal(ids(frame('top', undefined, 'top')), undefined);
 });
 
 test('clipboard copy reads the focused frame before Chromium runs its copy or cut command', async () => {
   const { context, browser, events } = clipboardContext([
-    { id: 'page', frames: [{ focused: true, text: 'outer' }, { focused: true, text: 'inner' }] },
+    { id: 'page', frames: [{ ...pointing, text: 'outer' }, { focused: true, text: 'inner' }] },
   ]);
   const supervisor = makeSupervisor({ context, browser, fetch: targetList('page') });
 
@@ -742,33 +808,46 @@ function clipboardContext(pages) {
   const reads = [];
   const fakePages = pages.map(page => {
     const main = {};
-    return { id: page.id, window: page.window ?? 1, states: page.frames, later: page.then, stuck: page.stuck, mainFrame: () => main, frames: () => [main, ...page.frames.slice(1).map(() => ({}))] };
+    return { id: page.id, window: page.window ?? 1, states: page.frames, later: page.then, stuck: page.stuck, replace: page.replace, load: page.load, windowError: page.windowError, mainFrame: () => main, frames: () => [main, ...page.frames.slice(1).map(() => ({}))] };
   });
   return {
     events,
     reads,
     browser: { newBrowserCDPSession: async () => ({
-      send: async (method, { targetId }) => ({ windowId: fakePages.find(page => `target-${page.id}` === targetId)?.window ?? 1 }),
+      async send(method, { targetId }) {
+        const page = fakePages.find(entry => `target-${entry.id}` === targetId);
+        if (page?.windowError) throw new Error(page.windowError);
+        return { windowId: page?.window ?? 1 };
+      },
       detach: async () => {},
     }) },
     context: {
       pages: () => fakePages,
       async newCDPSession(page) {
         if (!page.id) throw new Error('This frame does not have a separate CDP session');
-        let round = 0;
         return {
           async send(method, params) {
             if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: `target-${page.id}` } };
             if (page.stuck) return new Promise(() => {});
             if (method === 'Emulation.setFocusEmulationEnabled') { reads.push([page.id, params.enabled]); return {}; }
-            if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: `${page.id}/0` },
-              childFrames: page.states.slice(1).map((_, index) => ({ frame: { id: `${page.id}/${index + 1}`, parentId: `${page.id}/0` } })) } };
+            if (method === 'Page.getFrameTree') {
+              page.trees = (page.trees ?? 0) + 1;
+              const [top, ...childFrames] = page.states.map((_, index) => ({ frame: {
+                id: `${page.id}/${index}`, ...(index && { parentId: `${page.id}/0` }),
+                loaderId: page.load?.frame === index && page.trees >= page.load.from ? 'next' : 'first',
+              } }));
+              return { frameTree: { ...top, childFrames } };
+            }
+            const replaced = page.replace?.(method, params);
+            if (replaced) return replaced();
             if (method === 'Page.createIsolatedWorld') return { executionContextId: Number(params.frameId.split('/')[1]) };
             if (method === 'Runtime.callFunctionOn') {
               const frame = params.executionContextId;
-              if (frame === 0) { round += 1; reads.push(['read', page.id]); }
-              return { result: { value: (round > 1 && page.later ? page.later : page.states)[frame] } };
+              if (frame === 0 && params.returnByValue) { page.round = (page.round ?? 0) + 1; reads.push(['read', page.id]); }
+              const { into, focused, text } = (page.round > 1 && page.later ? page.later : page.states)[frame];
+              return { result: params.returnByValue ? { value: { focused, text } } : { objectId: String(into ?? '') } };
             }
+            if (method === 'DOM.describeNode') return { node: { nodeName: 'IFRAME', frameId: `${page.id}/${params.objectId}` } };
             events.push([page.id, method, params]);
             return {};
           },

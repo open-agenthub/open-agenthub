@@ -47,16 +47,27 @@ The browser answers this, not the pages:
    activation, and `Browser.getWindowForTarget`. Tabs behind it are not asked. A tab filled in over
    CDP keeps reporting focus after it has left the front, so focus alone would find two tabs.
 2. **The frame** is read in an isolated world of every frame: the document is the page's, the
-   JavaScript objects are not, so scripts of the page do not take part in the answer. The frame in
-   use is the focused one without a focused frame below it. A frame in another process has a CDP
-   session of its own, and the text or shortcut goes to that session.
+   JavaScript objects are not, so scripts of the page do not take part in the answer. The way leads
+   from the active element of the top document into the frame it shows, and on from there. The last
+   frame on it is the one in use. A frame in another process has a CDP session of its own, and the
+   text or shortcut goes to that session.
 3. **Between two windows** the focus decides, because the list does not follow a click from one
    window into another. With one window and the focus in the address bar, it is the front tab.
+   Its documents then report no focus, but text still goes to the active element, so the same way
+   through the frames is followed.
 
-All of it is read a second time right before the text goes in. When the answers differ, when none or
-more than one frame has the focus, or when the front tab does not answer, nothing happens and the
-viewer reads that the paste or copy failed. The same applies after four seconds, because the hub
-stops waiting after five and must not report a failure for text that still arrives.
+All of it is read a second time right before the text goes in, from a new list of frames. Nothing
+happens, and the viewer reads that the paste or copy failed, when:
+
+- the way is not the same in both reads. A frame keeps its id when it loads another document, so the
+  loader of every document on the way is compared too;
+- a frame on the way cannot be read. That is never taken for "no focus". Other frames may fail,
+  because pages contain frames that come, go or stay broken;
+- the page has the focus and a frame that is not on the way reports it as well;
+- the page has no focus and its active element holds a frame in a closed shadow root, because then
+  nothing tells which frame it is;
+- four seconds have passed. The hub stops waiting after five and must not report a failure for text
+  that still arrives.
 
 Measured with raw X input on Chromium's own window: the list stayed right while the agent connected,
 took screenshots, filled in fields and reloaded tabs in the background.

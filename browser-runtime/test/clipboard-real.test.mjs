@@ -237,3 +237,76 @@ test('real browser: a tab that does not answer keeps nobody from using another o
   void stuck.evaluate(() => { for (;;); }).catch(() => undefined);
   await pasteInto(await use(await open('plain.example')), []);
 });
+
+// Focus set by a script in the first tab of a new browser is not the browser's focus: the documents
+// have an active element and report no focus, as with the focus in the address bar.
+for (const pageFocus of [true, false]) {
+  test(`real browser: a document replaced between the two reads gets nothing, ${pageFocus ? 'page focused' : 'focus outside the page'}`, real, async t => {
+    const { supervisor, open } = await start(t);
+    const page = await open('frames.example');
+    const locate = supervisor.locateFocus;
+    let change;
+    let states = [];
+    supervisor.locateFocus = async function (opened) {
+      if (states.length === 1) await change?.();
+      const found = await locate.call(this, opened);
+      states.push(JSON.parse(found.key)[0]);
+      return found;
+    };
+    const paste = async (frame, meanwhile) => {
+      if (pageFocus) await page.bringToFront();
+      await page.evaluate(() => document.activeElement?.blur());
+      await frame.locator('#field').evaluate(element => element.focus());
+      states = [];
+      change = meanwhile;
+      return (await send('paste', { text: 'pasted' })).status;
+    };
+    const nested = () => page.frames().find(entry => entry.parentFrame() === page.mainFrame());
+    const valueIn = frame => frame.locator('#field').inputValue();
+
+    // Same site and same frame, so neither the frame's id nor its process changes.
+    for (const [used, reloaded] of [[page, page], [nested, page], [nested, nested]]) {
+      const frame = () => typeof used === 'function' ? used() : used;
+      const moving = typeof reloaded === 'function' ? reloaded() : reloaded;
+      assert.equal(await paste(frame(), () => moving.goto(moving.url())), 409);
+      assert.equal(states[0], pageFocus);
+      await nested().waitForLoadState();
+      assert.equal(await valueIn(page), '');
+      assert.equal(await valueIn(nested()), '');
+    }
+
+    // A frame that has no part in it may go.
+    assert.equal(await paste(page, () => page.locator('iframe').evaluate(element => element.remove())), 204);
+    assert.deepEqual(states, [pageFocus, pageFocus]);
+    assert.equal(await valueIn(page), 'pasted');
+
+    // Text that went in gives the page the focus, so this comes last.
+    await page.goto(page.url());
+    assert.equal(await paste(nested()), 204);
+    assert.equal(await valueIn(nested()), 'pasted');
+  });
+}
+
+test('real browser: with the focus outside the page, a frame in a closed shadow root is not guessed', real, async t => {
+  const { open } = await start(t);
+  const page = await open('shadow.example');
+  const frame = page.frames()[1];
+  await frame.locator('#field').evaluate(element => element.focus());
+  assert.equal((await send('paste', { text: 'pasted' })).status, 409);
+  await page.bringToFront();
+  assert.equal((await send('paste', { text: 'pasted' })).status, 204);
+  assert.equal(await frame.locator('#field').inputValue(), 'pasted');
+});
+
+test('real browser: a frame that does not answer matters only when the focus is in it', real, async t => {
+  const { open, use } = await start(t);
+  const page = await open('framed.example');
+  const frame = page.frames()[1];
+  await use(page, frame);
+  void frame.evaluate(() => { for (;;); }).catch(() => undefined);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal((await send('paste', { text: 'pasted' })).status, 409);
+  await page.locator('#field').evaluate(element => element.focus());
+  assert.equal((await send('paste', { text: 'pasted' })).status, 204);
+  assert.equal(await page.locator('#field').inputValue(), 'pasted');
+});
