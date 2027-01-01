@@ -11,6 +11,22 @@ namespace AgentHub.Api.Tests;
 
 public sealed class BrowserReconcileServiceTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AbandonedPendingLease_PastStartupAndGrace_CleansThePod(bool ready)
+    {
+        var lease = BrowserLease.Pending("s1", "l1", [1]) with { CreatedAt = DateTime.UtcNow.AddMinutes(-7) };
+        var leases = new ReconcileLeaseStore(lease);
+        var cluster = new ReconcileCluster { Snapshot = new("10.0.0.9", ready, null, "l1") };
+
+        await Service(leases, cluster, Session(SessionStatus.Running)).ReconcileAsync(default);
+
+        Assert.Equal(1, cluster.DeleteCalls);
+        Assert.Equal(BrowserPhase.Failed, leases.Item?.Phase);
+        Assert.Equal("startup_timeout", leases.Item?.FailureCode);
+    }
+
     [Fact]
     public async Task PendingReadyPod_IsPromotedToRunning()
     {

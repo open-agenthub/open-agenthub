@@ -47,6 +47,23 @@ public sealed partial class KubernetesBrowserServiceTests
         Assert.Equal(1, cluster.DeleteCalls);
         Assert.Empty(leases.Items);
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreateErrorSurvivesUnavailableCleanupCheck(bool cancelled)
+    {
+        Exception original = cancelled ? new OperationCanceledException() : new HttpRequestException();
+        var leases = new MemoryLeaseStore();
+        var cluster = new RecordingBrowserCluster { Create = _ => throw original };
+        var service = Service(leases, cluster, new RecordingArtifacts(), new RecordingBrowserSessionLock { Offline = true });
+
+        var observed = await Record.ExceptionAsync(() => service.EnsureAsync(new(Session()), IPAddress.Loopback));
+
+        Assert.Same(original, observed);
+        Assert.Equal(0, cluster.DeleteCalls);
+        Assert.Equal(BrowserPhase.Pending, Assert.Single(leases.Items).Value.Phase);
+    }
+
     [Fact]
     public async Task CancelledCreate_CleansPartialResourcesAndLease()
     {
@@ -308,6 +325,8 @@ public sealed partial class KubernetesBrowserServiceTests
     {
         private readonly SemaphoreSlim gate = new(1, 1);
         private int concurrent;
+        public bool Offline;
+        public Task<bool> ConfirmAsync(string id) => Offline ? throw new DatabaseBusyException() : Task.FromResult(true);
         public int AcquireCalls;
         public int MaxConcurrent;
         public async Task<IAsyncDisposable> AcquireAsync(string sessionId, CancellationToken ct = default)

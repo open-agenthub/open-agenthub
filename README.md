@@ -278,9 +278,9 @@ redeploy.
 Each backend replica shares one Postgres pool across all of its stores, plus a small second
 pool for held advisory locks. A replica holds about 3 connections after startup and about 20
 under load. The ceiling is `backend.database.maxPoolSize + backend.database.lockPoolSize + 4`,
-which is 33 with the defaults (20 and 9). Size the database's `max_connections` for
+which is 32 with the defaults (20 and 8). Size the database's `max_connections` for
 `backend.replicas` times that, plus one surge pod during a rolling update and any other clients:
-99 for the default two replicas during an update. Browser locks share one dedicated connection
+96 for the default two replicas during an update. Browser locks share one dedicated connection
 per replica. Include reserved connections when sizing the database.
 [docs/postgres-connections.md](docs/postgres-connections.md) has the measurements.
 

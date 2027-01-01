@@ -6,6 +6,7 @@ namespace AgentHub.Api.Browser;
 public interface IBrowserSessionLock
 {
     Task<IAsyncDisposable> AcquireAsync(string sessionId, CancellationToken ct = default);
+    Task<IAsyncDisposable> AcquireForStartAsync(string id, CancellationToken ct) => AcquireAsync(id, ct);
     Task<bool> ConfirmAsync(string id) => Task.FromResult(true);
     Task<IAsyncDisposable> AcquireForStopAsync(string sessionId, CancellationToken ct) => AcquireAsync(sessionId, ct);
 }
@@ -24,12 +25,17 @@ public sealed class PostgresBrowserSessionLock : IBrowserSessionLock
     public Task<IAsyncDisposable> AcquireAsync(string sessionId, CancellationToken ct = default) =>
         WaitAsync(sessionId, false, ct);
 
+    // After any gap another replica may already be polling the same Pending lease.
+    // Getting the key back would give the original creator false authority to clean up.
+    public Task<IAsyncDisposable> AcquireForStartAsync(string id, CancellationToken ct) =>
+        WaitAsync(id, false, ct, reacquire: false);
+
     public Task<bool> ConfirmAsync(string id) => locks.ConfirmAsync(id, CancellationToken.None);
 
     public Task<IAsyncDisposable> AcquireForStopAsync(string sessionId, CancellationToken ct) =>
         WaitAsync(sessionId, true, ct);
 
-    private async Task<IAsyncDisposable> WaitAsync(string id, bool stopping, CancellationToken ct)
+    private async Task<IAsyncDisposable> WaitAsync(string id, bool stopping, CancellationToken ct, bool reacquire = true)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(30));
@@ -46,7 +52,7 @@ public sealed class PostgresBrowserSessionLock : IBrowserSessionLock
                     {
                         do
                         {
-                            if ((await locks.TryTakeAsync(id, limit.Token)).Lease is { } held) return held;
+                            if ((await locks.TryTakeAsync(id, limit.Token, reacquire)).Lease is { } held) return held;
                             if (!stopping) break;
                             await Task.Delay(50, limit.Token);
                         } while (true);

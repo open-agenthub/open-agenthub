@@ -47,6 +47,16 @@ no FIFO guarantee among them.
 
 A lost connection releases all its locks together. An in-flight creation can still finish.
 Another replica can adopt the Pending lease. The cluster permits only one pod with the fixed
-session name, and a conflict is accepted only for the expected lease. A failed creation checks
-the lock and lease again before deleting by name. Readiness still checks the generation on
+session name, and a conflict is accepted only for the expected lease. A failed creation deletes by name
+only while it still holds the original lock and its lease remains Pending. The creator never
+reacquires a lost lock. Another replica may already be waiting on that same Pending lease. Readiness still checks the generation on
 finalization. The connection budget is in [Postgres connections](postgres-connections.md).
+
+If the hub cannot confirm ownership after a failed or cancelled creation, it skips cleanup
+and reports the original error. `BrowserReconcileService.ReconcileAsync` runs at startup and
+every five minutes. It handles a missing pod on the next pass and adopts a ready pod for a
+live session during the startup window. A lease still Pending after the configured readiness
+timeout plus five minutes for creation is collected on the next successful pass. At the
+default 90 seconds, that normally means 6½ to 11½ minutes from lease creation. The sweep
+checks the phase and generation again under the lock, deletes the pod and records a failed
+start. A scheduled pod that cannot be removed stays in Stopping for the run sweep to retry.

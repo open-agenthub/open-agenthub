@@ -13,7 +13,7 @@ managed Postgres plans, and it caused the repeated `53300: sorry, too many clien
 | Connection | Count | Lifetime |
 |---|---|---|
 | Shared pool (`application_name=open-agenthub`), used by every store | up to `Postgres:MaxPoolSize` | closed after 5 minutes idle |
-| Lock pool (`open-agenthub-locks`), held advisory locks | up to `Postgres:LockPoolSize` (9) | opened on demand, closed after 5 minutes idle |
+| Lock pool (`open-agenthub-locks`), held advisory locks | up to `Postgres:LockPoolSize` (8) | opened on demand, closed after 5 minutes idle |
 | Session locks (`open-agenthub-session-locks`), unpooled | 1 for all of them | while a session lock is held, closed after 1 minute without one |
 | Browser locks (`open-agenthub-browser-locks`), unpooled | 1 for all of them | on demand, closed after 1 minute without a lock |
 | Event bus `LISTEN` | 1 | process lifetime |
@@ -28,9 +28,9 @@ Measured with the real backend against Postgres 15 (`tests/PostgresConnectionsPr
 | after, `Postgres:MaxPoolSize=5` | 3 | 6 | 3.98 s |
 
 The ceiling per replica is `MaxPoolSize` (shared pool) + `LockPoolSize` (lock pool) + 1
-(session locks) + 1 (browser locks) + 1 (`LISTEN`) + 1 (migration at startup), or 33 with the defaults. For the whole
-install, multiply by `backend.replicas`, plus one surge pod while a rolling update runs: 66 with two
-replicas, and briefly 99. Many managed Postgres plans allow only
+(session locks) + 1 (browser locks) + 1 (`LISTEN`) + 1 (migration at startup), or 32 with the defaults. For the whole
+install, multiply by `backend.replicas`, plus one surge pod while a rolling update runs: 64 with two
+replicas, and briefly 96. Many managed Postgres plans allow only
 `max_connections=100`, with a few of them reserved for the provider. On such a plan, lower
 `backend.database.maxPoolSize` (say to 15) to leave room for reserved connections and other clients,
 and before you add a third replica. The pools
@@ -47,8 +47,13 @@ it.
 - **A second pool for advisory locks.** Execution, provider-login and role-change locks keep a
   connection while held. If waiters used every connection in the query pool, the holder could
   stall waiting for the queries it must run before release. A separate pool leaves those queries
-  free to proceed. Its size defaults to 9 (`Postgres:LockPoolSize`). A request beyond that waits
+  free to proceed. Its size defaults to 8 (`Postgres:LockPoolSize`). A request beyond that waits
   up to the connection string's `Timeout` (15 seconds by default).
+  - Moving browser operations to their own connection frees the pool slot that a single slow
+    creation could hold for tens of seconds. Eight concurrent execution, login or role locks
+    remain available even during a browser burst. Additional callers queue until release.
+    Keeping nine would allow 99 connections during an update, above the 97 usable on a server
+    with 100 connections and three reserved. Eight keeps the previous ceiling of 96.
   - A pool size or minimum in the connection string does not apply to this pool.
   - Measured in `PostgresDataSourcesTests.LockPool_AtCapacity_StarvesNeitherQueriesNorQueuedLocks`
     with a pool of 10: 10 locks held and 4 more queued, during 1000 queries with 64 in flight.
@@ -145,7 +150,7 @@ session locks of a replica now share one (`SharedAdvisoryLocks`).
   `Retry-After` (`DatabaseBusy`). A statement that ran out of time stays an error 500: it may have
   been carried out, and "try again" would be wrong advice.
 
-*Rejected: a larger lock pool.* 40 instead of 9 would allow 189 connections with two replicas and a surge
+*Rejected: a larger lock pool.* 40 instead of 8 would allow 192 connections with two replicas and a surge
 pod, and the forty-first operation would fail the same way. *Rejected: a limit on starts at the same time.*
 It keeps a slow cluster from using up the pool, but ten sessions being saved do that as well. Starts that wait in
 memory are also gone when their replica dies. *Rejected: a row with an expiry instead of a lock.* It needs no

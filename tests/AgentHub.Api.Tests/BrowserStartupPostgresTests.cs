@@ -40,16 +40,7 @@ public sealed partial class KubernetesBrowserServiceTests
     {
         await using var db = await BrowserDatabase.CreateAsync();
         var cluster = new DelayedBrowserCluster { HoldCreate = true, Ready = true };
-        var app = "create_" + Guid.NewGuid().ToString("N");
-        var named = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["ConnectionStrings:Postgres"] = new NpgsqlConnectionStringBuilder(db.Configuration["ConnectionStrings:Postgres"])
-                { ApplicationName = app }.ConnectionString
-        }).Build();
-        var a = Service(db.Leases, cluster, new RecordingArtifacts(), new PostgresBrowserSessionLock(named), configuration: db.Configuration);
-        var first = a.EnsureAsync(new(Session()), IPAddress.Loopback);
-        await UntilAsync(() => cluster.Creating == 1);
-        await db.ExecAsync($"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND application_name='{app}'");
+        var first = await StartAndDisconnectAsync(db, cluster);
         var b = db.Service(cluster);
         if (replace)
         {
@@ -69,6 +60,44 @@ public sealed partial class KubernetesBrowserServiceTests
         await Task.WhenAll(first, second);
         Assert.Equal(1, cluster.Creating);
         Assert.Single(cluster.Pods);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task LateCreateReply_LeavesTheAdoptedPodAlone(bool ready, bool cancel)
+    {
+        await using var db = await BrowserDatabase.CreateAsync();
+        var cluster = new DelayedBrowserCluster { HoldReply = true, Ready = ready };
+        var first = await StartAndDisconnectAsync(db, cluster);
+        var second = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback);
+        await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (ready) await second;
+        Exception error = cancel ? new OperationCanceledException() : new HttpRequestException("No reply");
+        cluster.AllowCreate.TrySetException(error);
+        Assert.Same(error, await Record.ExceptionAsync(() => first));
+        cluster.Ready = true;
+        await second;
+        Assert.Single(cluster.Pods);
+        Assert.Equal(0, cluster.Deletes);
+        Assert.Equal(1, cluster.Creates);
+    }
+
+    private static async Task<Task<BrowserConnection>> StartAndDisconnectAsync(BrowserDatabase db, DelayedBrowserCluster cluster)
+    {
+        var app = "create_" + Guid.NewGuid().ToString("N");
+        var named = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Postgres"] = new NpgsqlConnectionStringBuilder(db.Configuration["ConnectionStrings:Postgres"])
+                { ApplicationName = app }.ConnectionString
+        }).Build();
+        var a = Service(db.Leases, cluster, new RecordingArtifacts(), new PostgresBrowserSessionLock(named), configuration: db.Configuration);
+        var first = a.EnsureAsync(new(Session()), IPAddress.Loopback);
+        await UntilAsync(() => cluster.Creating == 1 && (!cluster.HoldReply || !cluster.Pods.IsEmpty));
+        await db.ExecAsync($"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND application_name='{app}'");
+        return first;
     }
 
     [PostgreSqlFact]
@@ -223,7 +252,7 @@ public sealed partial class KubernetesBrowserServiceTests
     {
         public ConcurrentDictionary<string, string> Pods { get; } = new();
         public volatile bool Ready;
-        public bool HoldRead, HoldDelete, HoldCreate;
+        public bool HoldRead, HoldDelete, HoldCreate, HoldReply;
         public int Creating;
         public readonly TaskCompletionSource AllowCreate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Creates, Reads, Deletes;
@@ -239,6 +268,7 @@ public sealed partial class KubernetesBrowserServiceTests
             Assert.True(Pods.TryAdd(labels["agenthub.dev/session"], labels[BrowserPodSpecFactory.LeaseLabel]));
             Created.Enqueue(resources);
             Interlocked.Increment(ref Creates);
+            if (HoldReply) await AllowCreate.Task.WaitAsync(ct);
         }
         public async Task<BrowserPodSnapshot?> GetAsync(string ns, string id, CancellationToken ct = default)
         {

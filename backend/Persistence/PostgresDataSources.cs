@@ -22,7 +22,7 @@ public static class PostgresDataSources
     public const string LockPoolSizeKey = "Postgres:LockPoolSize";
     // Browser and session locks each have a connection of their own. Keep the remaining
     // pool small so a rolling update has room for a third replica.
-    public const int DefaultLockPoolSize = 9;
+    public const int DefaultLockPoolSize = 8;
 
     // Keyed by the pool's role as well: with an Application Name in the operator's connection
     // string both roles build the same string, and the lock pool would silently be the shared one.

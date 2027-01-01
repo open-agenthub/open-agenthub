@@ -178,9 +178,12 @@ public class PostgresDataSourcesTests(ITestOutputHelper output)
             var shared = PostgresDataSources.Shared(configuration);
             var lockPoolSize = PostgresDataSources.DefaultLockPoolSize;
 
-            var sessions = Enumerable.Range(0, lockPoolSize).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
+            var sessions = Enumerable.Range(0, lockPoolSize - 2).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
             var held = new List<IAsyncDisposable>();
             foreach (var session in sessions) held.Add(await locks.WriteAsync(session, default));
+            held.Add(await new UserRoleStore(configuration).LockAsync());
+            held.Add(await new PostgresProviderLoginLock(configuration).TryAcquireAsync("login-" + role, default)
+                ?? throw new InvalidOperationException("The test login is already locked."));
             // Beyond the pool: a second request for a held session and three for new ones.
             var queued = new[] { locks.WriteAsync(sessions[0], default) }
                 .Concat(Enumerable.Range(0, 3).Select(_ => locks.WriteAsync(Guid.NewGuid().ToString("N"), default)))

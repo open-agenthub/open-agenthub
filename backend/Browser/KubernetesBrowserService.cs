@@ -288,7 +288,7 @@ public sealed class KubernetesBrowserService : IBrowserService
     // hub is stopping the previous browser. Without this the agent got an unexplained error instead of that.
     private async Task<IAsyncDisposable> LockForStartAsync(string sessionId, CancellationToken ct)
     {
-        try { return await _sessionLock.AcquireAsync(sessionId, ct); }
+        try { return await _sessionLock.AcquireForStartAsync(sessionId, ct); }
         catch (DatabaseBusyException error) when (error.InnerException is OperationCanceledException)
         {
             throw new BrowserStartException(BrowserStartException.PreviousStopping, "The previous browser is still stopping. Try again in a minute.");
@@ -353,10 +353,23 @@ public sealed class KubernetesBrowserService : IBrowserService
             SanitizeOwner(session.Owner), session.Id), ct);
 
     // A CREATE may outlive its lock connection. Cleanup deletes by session name, so a late
-    // failure must not remove the replacement even when we got the same lock back.
-    private async Task<bool> CanCleanCreateAsync(BrowserLease lease) =>
-        await _sessionLock.ConfirmAsync(lease.SessionId) &&
-        (await _leases.GetBySessionAsync(lease.SessionId, CancellationToken.None))?.LeaseId == lease.LeaseId;
+    // failure must not remove a browser another replica adopted or replaced.
+    private async Task<bool> CanCleanCreateAsync(BrowserLease lease)
+    {
+        try
+        {
+            if (!await _sessionLock.ConfirmAsync(lease.SessionId)) return false;
+            var current = await _leases.GetBySessionAsync(lease.SessionId, CancellationToken.None);
+            return current is { Phase: BrowserPhase.Pending } && current.LeaseId == lease.LeaseId;
+        }
+        catch (Exception error) when (error is DatabaseBusyException or Npgsql.NpgsqlException or TimeoutException
+            or OperationCanceledException or IOException or InvalidOperationException)
+        {
+            // Preserve the original create error. The reconciler can retry with a fresh view.
+            _log.LogWarning("Browser cleanup deferred after {Failure}", error.GetType().Name);
+            return false;
+        }
+    }
 
     private async Task CleanupCancelledAsync(BrowserLease lease)
     {
