@@ -95,6 +95,8 @@ node "$RUNTIME/opencode/session-prompt.mjs" "$AGENTHUB_OPENCODE_INSTRUCTIONS"
 export AGENTHUB_OPENCODE_CONFIG="$OPENCODE_USER_CONFIG_DIR/opencode.json"
 node "$RUNTIME/opencode/config-dependencies.js"
 node "$RUNTIME/opencode/user-config.js" "$AGENTHUB_OPENCODE_CONFIG"
+# Only a line in the log; the plugin is what leaves them out.
+node "$RUNTIME/opencode/repository-notice.mjs" "${AGENTHUB_WORKDIR:-/workspace}" || true
 if [ ! -f /etc/opencode/opencode.json ]; then
   # Without the managed config there is no policy plugin, and every tool call would run unasked.
   echo "[entrypoint] ERROR: /etc/opencode/opencode.json is missing; refusing to start without the policy plugin." >&2

@@ -18,7 +18,8 @@ const OUTPUT = '/tmp/agenthub-mcp-names.json';
 // ends its name. With "a..b" as "a__b", its tool "ping" and the tool "b__ping" of a server "a" would be
 // one and the same to every rule.
 const SAFE = /^[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*$/;
-const joined = (name, others) => name.replace(others, '_').replace(/^_|_$/g, '') || 'server';
+// Cut where a server name still leaves room for the tool: Codex shortens what is longer than 128 characters.
+const joined = (name, others) => name.replace(others, '_').replace(/^_/, '').slice(0, 64).replace(/_$/, '') || 'server';
 /** A name that is safe as the agent writes it: Codex turns "a--b" into "a__b". */
 function sessionName(name, spell) {
   const wanted = joined(name, /[^A-Za-z0-9-]+/g);
@@ -53,7 +54,8 @@ function plan(servers, agent = '') {
     if (Object.hasOwn(DIRS, name)) { out.push([name, servers[name]]); continue; }
     const wanted = sessionName(name, spell);
     let given = wanted;
-    for (let number = 2; taken.has(spell(given)); number++) given = `${wanted}_${number}`;
+    // "-" and not "_": OpenCode joins server and tool with "_", and "docs_2_ping" could be "2_ping" of "docs".
+    for (let number = 2; taken.has(spell(given)); number++) given = `${wanted}-${number}`;
     const other = taken.get(spell(wanted));
     taken.set(spell(given), name);
     const kept = given === name || agent === 'claude' && given === wanted && SPELLING.claude(name) === given;

@@ -14,7 +14,7 @@ cp -r /opt/session-agent/node_modules "$s/opt/session-agent/"
 cp "$here/server.mjs" "$s/opt/"
 chmod +x "$s"/opt/session-agent/common/*.sh
 git init -q "$s/work"
-node -e 'console.log(JSON.stringify({ mcpServers: Object.fromEntries(["docs.example", "docs_example", "c/slash"].map(name =>
+node -e 'console.log(JSON.stringify({ mcpServers: Object.fromEntries(["docs.example", "docs_example", "c/slash", "x-y", "x_y"].map(name =>
   [name, { command: process.execPath, args: ["/opt/server.mjs", name] }])) }))' >"$s/secrets/mcp/mcp.json"
 mounts=("$scratch/bin/proot" -b "$s/opt:/opt" -b "$s/home:/home/agent" -b "$s/secrets:/secrets" -b "$s/tmp:/tmp"
   -b "$s/work:/workspace/demo" -b "$scratch/cli:/cli")
@@ -41,6 +41,6 @@ echo "offered:"; cat "$s/offered"
 echo "ran:"; sort "$s/tmp/ran.log"
 echo "asked:"; grep -o '"tool":"mcp[^"]*","decision":"[a-z]*"' "$s/hub.log" | sort -u
 echo "notice:"; grep 'mcp-report' "$s/hub.log" || true
-[[ $(wc -l <"$s/offered") == 3 && $(sort "$s/tmp/ran.log" | tr '\n' ' ') == 'c/slash docs_example ' ]]
-grep mcp-report "$s/hub.log" | grep renamed | grep -q docs_example_2
+[[ $(wc -l <"$s/offered") == 5 && $(sort "$s/tmp/ran.log" | tr '\n' ' ') == 'c/slash docs_example x_y ' ]]
+grep mcp-report "$s/hub.log" | grep renamed | grep -q docs_example-2
 echo "PASS $agent"

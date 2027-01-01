@@ -38,7 +38,7 @@ fi
 # (docs/builtin-server-config.md).
 node "$RUNTIME/common/builtin-servers.js"
 node "$RUNTIME/codex/mcp-config.js" --builtin >> "$CODEX_HOME/config.toml"
-node "$RUNTIME/codex/mcp-config.js" --managed
+node "$RUNTIME/codex/mcp-config.js" --managed "${AGENTHUB_USER_MCP:-}"
 chmod 600 "$CODEX_HOME/config.toml"
 
 # Appends the project-trust table and writes the caller's system prompt, after config.toml is

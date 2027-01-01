@@ -21,24 +21,31 @@ test('a name no agent has to change stays, every other one is translated', () =>
 });
 
 test('the second server with one name gets a free name, and the report has both', () => {
-  const { servers: out, names: map, report } = names.plan(servers(['a.b', 'a/b', 'a_b', 'a_b_2']));
-  assert.deepEqual(out, { a_b: entry('a_b'), a_b_2: entry('a_b_2'), a_b_3: entry('a.b'), a_b_4: entry('a/b') });
-  assert.deepEqual(map, { a_b_3: 'a.b', a_b_4: 'a/b' });
-  assert.deepEqual(report, [{ name: 'a.b', reason: 'renamed', as: 'a_b_3', other: 'a_b' },
-    { name: 'a/b', reason: 'renamed', as: 'a_b_4', other: 'a_b' }]);
-  assert.match(reportText(report), /- a\.b: called a_b_3 in this session, because "a_b" has its name already/);
+  const { servers: out, names: map, report } = names.plan(servers(['a.b', 'a/b', 'a_b', 'a_b-2']));
+  assert.deepEqual(out, { a_b: entry('a_b'), 'a_b-2': entry('a_b-2'), 'a_b-3': entry('a.b'), 'a_b-4': entry('a/b') });
+  assert.deepEqual(map, { 'a_b-3': 'a.b', 'a_b-4': 'a/b' });
+  assert.deepEqual(report, [{ name: 'a.b', reason: 'renamed', as: 'a_b-3', other: 'a_b' },
+    { name: 'a/b', reason: 'renamed', as: 'a_b-4', other: 'a_b' }]);
+  assert.match(reportText(report), /- a\.b: called a_b-3 in this session, because "a_b" has its name already/);
+});
+
+test('Codex writes "-" as "_", so these two are one name there and only there', () => {
+  const list = servers(['x-y', 'x_y']);
+  assert.deepEqual(names.plan(list, 'codex').names, { 'x-y-2': 'x-y' });
+  assert.deepEqual(names.plan(list, 'codex').report, [{ name: 'x-y', reason: 'renamed', as: 'x-y-2', other: 'x_y' }]);
+  for (const agent of ['claude', 'opencode', 'openclaw', 'cursor']) assert.deepEqual(names.plan(list, agent).names, {});
 });
 
 test('a translated name never becomes that of a built-in server, which keeps its own', () => {
   const { servers: out, names: map } = names.plan(servers(['agenthub.sessions', 'skill_library', 'skill-library']), 'codex');
   assert.deepEqual(out['skill-library'], entry('skill-library'));
-  assert.deepEqual(map, { agenthub_sessions_2: 'agenthub.sessions', skill_library_2: 'skill_library' });
+  assert.deepEqual(map, { 'agenthub_sessions-2': 'agenthub.sessions', 'skill_library-2': 'skill_library' });
 });
 
 test('Claude Code keeps a configured name while its own translation is clear', () => {
   const { servers: out, names: map } = names.plan(servers(['x.y', 'a.b', 'a_b', 'c..d']), 'claude');
-  assert.deepEqual(Object.keys(out), ['a_b', 'a_b_2', 'c_d', 'x.y']);
-  assert.deepEqual(map, { a_b_2: 'a.b', c_d: 'c..d' });
+  assert.deepEqual(Object.keys(out), ['a_b', 'a_b-2', 'c_d', 'x.y']);
+  assert.deepEqual(map, { 'a_b-2': 'a.b', c_d: 'c..d' });
 });
 
 test('every reported tool leads back to exactly the server that runs it', () => {
@@ -46,7 +53,7 @@ test('every reported tool leads back to exactly the server that runs it', () => 
   let seed = 1112;
   const random = limit => (seed = (seed * 1103515245 + 12345) % 2147483648) % limit;
   const text = (parts, length) => Array.from({ length: 1 + random(length) }, () => parts[random(parts.length)]).join('');
-  const PARTS = ['a', 'b', '_', '__', '.', '..', '-', '_2', '_3', '/', 'ü', '😀', ' '];
+  const PARTS = ['a', 'b', '_', '__', '.', '..', '-', '_2', '-2', '-3', '/', 'long'.repeat(20), 'ü', '😀', ' '];
   const written = { claude: names.SPELLING.claude, codex: names.SPELLING.codex, opencode: name => name };
   for (let round = 0; round < 20000; round++) {
     const list = [...new Set(Array.from({ length: 2 + random(5) }, () => text(PARTS, 5)))];
@@ -92,10 +99,10 @@ test('the step writes a new document only when a name changes, and never the one
   for (const broken of ['{', '[]', '{"mcpServers":[]}', '{}']) { write(broken); assert.deepEqual(names.main(input, settings), {}); }
   assert.equal(fs.existsSync(output), false);
   write({ mcpServers: servers(['a.b', 'a_b']) });
-  assert.deepEqual(names.main(input, settings), { a_b_2: 'a.b' });
+  assert.deepEqual(names.main(input, settings), { 'a_b-2': 'a.b' });
   assert.equal(fs.statSync(output).mode & 0o777, 0o600);
-  assert.deepEqual(JSON.parse(fs.readFileSync(output)).mcpServers, { a_b: entry('a_b'), a_b_2: entry('a.b') });
-  assert.deepEqual(readReport(settings.env), [{ name: 'a.b', reason: 'renamed', as: 'a_b_2', other: 'a_b' }]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(output)).mcpServers, { a_b: entry('a_b'), 'a_b-2': entry('a.b') });
+  assert.deepEqual(readReport(settings.env), [{ name: 'a.b', reason: 'renamed', as: 'a_b-2', other: 'a_b' }]);
   // A converter adds its own lines to these.
   require('../../common/mcp-entries').saveReport([{ name: 'old', reason: 'transport' }], 'test', settings.env);
   assert.deepEqual(readReport(settings.env).map(line => line.name), ['a.b', 'old']);
@@ -163,4 +170,23 @@ test('the hooks of Claude Code, Codex and OpenCode name a server as it is config
       ['mcp__a.b__ping', ''], ['read_mcp_resource', 'a.b']
     ]);
   } finally { hub.close(); hub.closeAllConnections(); }
+});
+
+test('OpenCode: a numbered name is no possible tool of the other server, and both keep their own rules', async () => {
+  const { hubTools } = await import('../../opencode/policy-gate.mjs');
+  const planned = names.plan(servers(['docs.example', 'docs_example']));
+  const own = env(planned.names);
+  const read = tool => hubTools(tool, {}, Object.keys(planned.servers), name => names.configuredServer(name, own)).map(reading => reading.name);
+  assert.deepEqual(read('docs_example-2_ping'), ['mcp__docs.example__ping']);
+  assert.deepEqual(read('docs_example_ping'), ['mcp__docs_example__ping']);
+});
+
+test('every agent converts the translated document, never the one the user configured', () => {
+  const root = path.join(__dirname, '../..');
+  const readers = fs.readdirSync(root, { recursive: true })
+    .filter(file => /\.(?:sh|js|mjs)$/.test(file) && !/node_modules|session-agent[/\\]test/.test(file))
+    .filter(file => fs.readFileSync(path.join(root, file), 'utf8').includes('/secrets/mcp/mcp.json'))
+    .map(file => file.replaceAll('\\', '/')).sort();
+  // The driver's is for a start without the shared entrypoint.
+  assert.deepEqual(readers, ['claude/driver.js', 'common/entrypoint-common.sh']);
 });

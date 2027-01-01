@@ -116,6 +116,13 @@ jobs:
               ln -s /usr/local/bin/claude "$RIG_HOME/clis/node_modules/.bin/claude"
               bash /proof/run.sh
             '
+      # Which settings win is the CLI's decision, so the pinned CLI in the image is what has to show it (docs/claude-hooks.md).
+      # /tmp with exec: the proof runs a copy of the runtime from there.
+      - name: Check the session's own Claude hooks in the image
+        run: |
+          docker run --rm --network none --read-only --user 1000:1000 \
+            --tmpfs /tmp:rw,exec,mode=1777 -v "$PWD/tests/ClaudeSessionHooksProof:/proof:ro" \
+            --entrypoint node open-agenthub-dev/agent-runtime-claude:test /proof/proof.mjs
       - name: Build Codex runtime
         run: docker build --file agent-runtime/codex/Dockerfile --tag open-agenthub-dev/agent-runtime-codex:test agent-runtime
       - name: Smoke Codex runtime
