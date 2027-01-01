@@ -100,7 +100,7 @@ public sealed class TelegramUpdateService : BackgroundService
                     var u = TelegramUpdate.Parse(raw);
                     if (u is null) continue;
                     try { await DispatchAsync(u, stoppingToken); }
-                    catch (OperationCanceledException) { throw; }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
                     catch (Exception ex) { _log.LogWarning(ex, "Handling a Telegram update failed; continuing"); }
                 }
 
@@ -114,8 +114,8 @@ public sealed class TelegramUpdateService : BackgroundService
                     lastPrune = DateTime.UtcNow;
                 }
             }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception ex) when (BackgroundPass.GoesOn(ex, stoppingToken))
             {
                 _log.LogWarning(ex, "Telegram poll loop failed; retrying in 5s");
                 try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); } catch { break; }
@@ -422,7 +422,7 @@ public sealed class TelegramUpdateService : BackgroundService
         {
             info = await _sessions.CreateSessionAsync(linked.Owner, new Models.CreateSessionRequest
             {
-                Title = ChatFormatting.TitleFromPrompt(rest),
+                Title = ChatFormatting.TitleFromPrompt(await _titles.ForChatAsync(linked.Owner, rest, ct)),
                 Mode = Models.SessionMode.Autonomous,
                 Prompt = rest,
                 Repos = resolution.Repos.ToList()
@@ -551,7 +551,7 @@ public sealed class TelegramUpdateService : BackgroundService
 
         try
         {
-            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(binding.SessionId, binding.Owner, "telegram", ct);
+            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(binding.SessionId, binding.Owner, "telegram", ct, text);
             var handled = _shared is null ? (bool?)null :
                 await _shared.OwnerAnswerAsync(info.Agent, binding.SessionId, binding.Owner, binding.Owner, podIp, text,
                     u.ReplyToMessageId is { } mid ? u.ChatId + "/" + mid : null, begin, async message =>

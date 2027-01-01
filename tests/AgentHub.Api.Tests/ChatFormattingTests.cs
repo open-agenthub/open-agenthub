@@ -180,17 +180,19 @@ public class ChatFormattingTests
     [Fact]
     public void TitleFromPrompt_UsesTheFirstLine_TrimmedAtAWordBoundary()
     {
-        Assert.Equal("Fix the login bug", ChatFormatting.TitleFromPrompt("Fix the login bug\nSteps: …"));
-        Assert.Equal("Chat session", ChatFormatting.TitleFromPrompt("   \n  "));
+        Assert.Equal("Fix the login bug", ChatFormatting.TitleFromPrompt(ChatTitle.Prepared("Fix the login bug\nSteps: …")));
+        Assert.Equal("Chat session", ChatFormatting.TitleFromPrompt(ChatTitle.Prepared("   \n  ")));
 
-        var longTitle = ChatFormatting.TitleFromPrompt(
-            "Investigate why the usage dashboard sometimes shows zero for subscription sessions");
+        var longTitle = ChatFormatting.TitleFromPrompt(ChatTitle.Prepared(
+            "Investigate why the usage dashboard sometimes shows zero for subscription sessions"));
         Assert.True(longTitle.Length <= 49);
         Assert.EndsWith("…", longTitle);
         Assert.DoesNotContain("  ", longTitle);
 
-        var unbreakable = ChatFormatting.TitleFromPrompt(new string('x', 100));
+        var unbreakable = ChatFormatting.TitleFromPrompt(ChatTitle.Prepared(new string('x', 100)));
         Assert.Equal(48, unbreakable.Length); // 47 chars + ellipsis
+        // No text at hand, for example because the store did not answer.
+        Assert.Equal("Chat session", ChatFormatting.TitleFromPrompt(default));
     }
 
     [Theory]

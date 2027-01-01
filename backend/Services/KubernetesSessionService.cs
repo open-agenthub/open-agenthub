@@ -2205,34 +2205,35 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var pods = await _k8s.CoreV1.ListNamespacedPodAsync(_opts.Namespace,
             labelSelector: $"{ComponentLabel}=agent", cancellationToken: ct);
         var ids = pods.Items.Select(p => (p.Metadata?.Labels is { } labels && labels.TryGetValue(SessionLabel, out var sid) ? sid : null))
-            .Where(id => id is not null).Distinct();
+            .OfType<string>().Distinct();
         var cronJobs = await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
             labelSelector: $"{ComponentLabel}=cronjob", cancellationToken: ct);
         ids = ids.Concat(cronJobs.Items.Select(p => (p.Metadata?.Labels is { } labels && labels.TryGetValue(SessionLabel, out var sid) ? sid : null)))
-            .Where(id => id is not null).Distinct();
-        foreach (var id in ids)
+            .OfType<string>().Distinct();
+        var failed = new System.Collections.Concurrent.ConcurrentDictionary<string, TimeSpan>();
+        // Last those that failed in the pass before, the slowest at the very end: a runtime that does not answer takes
+        // its place for minutes, every time.
+        await SessionMaintenance.ForEachAsync(ids.OrderBy(id => _failedRuntimeUpdates.GetValueOrDefault(id)), async id =>
         {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                var record = await _store.GetByIdAsync(id!, ct);
-                if (record is null || !(record.AutoUpdateRuntimeImages ?? _opts.AutoUpdateRuntimeImages)) continue;
+                var record = await _store.GetByIdAsync(id, ct);
+                if (record is null || !(record.AutoUpdateRuntimeImages ?? _opts.AutoUpdateRuntimeImages)) return;
                 await UpdateRuntimeImageAsync(record.Owner, record.Id, ct);
             }
-            catch (InvalidOperationException exception) { _log.LogDebug(exception, "Runtime update deferred for {SessionId}", id); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (HttpRequestException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (k8s.Autorest.HttpOperationException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (Npgsql.NpgsqlException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (Amazon.Runtime.AmazonServiceException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (KeyNotFoundException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (ArgumentException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (OperationCanceledException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (AgentNotAllowedException exception) { LogRuntimeUpdateFailure(exception, id); }
-        }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                failed[id] = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                _log.Log(exception is InvalidOperationException ? LogLevel.Debug : LogLevel.Warning, exception, "Runtime update deferred for {SessionId}", id);
+            }
+        }, ct);
+        _failedRuntimeUpdates = failed;
     }
 
-    private void LogRuntimeUpdateFailure(Exception exception, string? id) =>
-        _log.LogWarning(exception, "Runtime update deferred for {SessionId}", id);
+    /// <summary>The automatic updates that failed in the last pass, and how long each took. Only for the order of the next.</summary>
+    private IReadOnlyDictionary<string, TimeSpan> _failedRuntimeUpdates = new Dictionary<string, TimeSpan>();
 
     public async Task<SessionInfo> UpdateRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
     {
@@ -2294,20 +2295,24 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     private async Task<SessionInfo> CheckpointAndPauseAsync(SessionRecord record, V1Pod pod, bool update,
-        bool automatic, CancellationToken ct, string? accepted = null)
+        bool automatic, CancellationToken ct, string? accepted = null, Func<CancellationToken, Task>? beforeStop = null)
     {
         // A locked phone or proxy timeout must not cancel a long upload. The caller has
         // already authorized the action and holds the session maintenance lock.
         ct.ThrowIfCancellationRequested();
         var limit = TimeSpan.FromSeconds(480 + _opts.PauseGracePeriodSeconds);
         using var operation = new CancellationTokenSource(limit);
-        await _store.SetSaveStatusAsync(record.Id, null, null, DateTime.UtcNow.Add(limit), operation.Token);
+        // A busy agent may decline the drain repeatedly. Keep its existing warning and
+        // leave the page alone until the runtime has accepted the idle pause.
+        var probing = automatic && beforeStop is not null;
+        if (!probing) await _store.SetSaveStatusAsync(record.Id, null, null, DateTime.UtcNow.Add(limit), operation.Token);
         try
         {
-            var result = await SaveAndPauseCoreAsync(record, pod, update, automatic, operation.Token, accepted);
+            var result = await SaveAndPauseCoreAsync(record, pod, update, automatic, operation.Token, accepted, beforeStop);
             await _store.SetSaveStatusAsync(record.Id, result.SaveWarning, result.WarningSaveTime, null, operation.Token);
             return result with { MaintenanceInProgress = false };
         }
+        catch (RuntimeUpdateConfirmationRequiredException) when (probing) { throw; }
         catch (Exception error)
         {
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -2327,7 +2332,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     private async Task<SessionInfo> SaveAndPauseCoreAsync(SessionRecord record, V1Pod pod, bool update,
-        bool automatic, CancellationToken ct, string? accepted)
+        bool automatic, CancellationToken ct, string? accepted, Func<CancellationToken, Task>? beforeStop)
     {
         var owner = record.Owner;
         var id = record.Id;
@@ -2341,11 +2346,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var when = previous?.LastModified is DateTime time
                 ? $"Last confirmed save: {time.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC. Work after that {(legacy ? "may" : "will probably")} be lost."
                 : "No verified save time is available. You may lose the entire conversation.";
+            if (beforeStop is not null)
+                return new ControlRefusedException("A fresh save could not be verified. Check the session and storage in AgentHub.");
             return automatic ? new InvalidOperationException(reason)
                 : new SaveConfirmationRequiredException(reason, when, version, previous?.LastModified, legacy);
         }
         async Task<SessionInfo> Complete()
         {
+            if (beforeStop is not null) await beforeStop(ct);
             return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, pod.Metadata.Uid, automatic, ct)
                 : await PauseSessionCoreAsync(owner, id, ct, pod.Metadata.Uid);
         }
@@ -2378,6 +2386,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         try
         {
             using var admitRequest = Drain(HttpMethod.Post);
+            if (automatic && !update) admitRequest.Headers.Add("X-Agent-Idle-Pause", "1");
             if (!automatic) admitRequest.Headers.Add("X-Agent-Confirmed-Pause", "1");
             HttpResponseMessage admission;
             try
@@ -2644,7 +2653,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// <param name="recovery">The interruption recovery restarts the session, not its owner
     /// (docs/session-interruption-recovery.md): its restart count stays, and the idle countdown is
     /// not reset by a start nobody asked for.</param>
-    private async Task<SessionInfo> ResumeSessionCoreAsync(string owner, string id, CancellationToken ct, bool recovery = false)
+    private async Task<SessionInfo> ResumeSessionCoreAsync(string owner, string id, CancellationToken ct, bool recovery = false, bool requireArchive = false,
+        Func<CancellationToken, Task>? beforeResume = null)
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
@@ -2656,6 +2666,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // conversation cannot reconstruct the already committed native generation.
         var archive = _artifacts.IsConfigured
             ? await _artifacts.HeadAsync(AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), rec), ct) : null;
+        if (requireArchive && archive is not { Size: > 0 }) throw new InvalidOperationException("The saved conversation is missing.");
         if (rec.ExecutionGeneration > 0 && archive is null)
             throw new InvalidOperationException("The current generation's saved conversation archive is unavailable. Restore it before resuming; the workspace is retained.");
         await RequireExecutionRepositoryCheckpointAsync(rec, ct);
@@ -2663,6 +2674,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await EnforceUsageLimitAsync(owner, rec.Agent, rec.AuthMode, rec.Mode, ct);
 
         await EnsureLockKeptAsync(id, ct);
+        if (beforeResume is not null) await beforeResume(ct);
         await _browsers.StopAsync(id, ct);
         if (rec.WorkspacePersistent) await ProducerCleanup(id).DeleteAsync(id, ct);
         else
@@ -2708,7 +2720,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
 
         var req = RequestFromRecord(rec);
-        try { await SpawnAsync(owner, rec, req, resume: true, ct); }
+        try { await SpawnAsync(owner, rec, req, resume: true, ct, requireArchive: requireArchive); }
         // The recovery counts the attempt and tries again.
         catch (Exception e) when (!recovery && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
         _log.LogInformation("Resuming session {Id} (claudeSessionId={Csid})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), rec.AgentSessionId);
@@ -3504,7 +3516,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     };
 
-    private async Task SpawnAsync(string owner, SessionRecord rec, CreateSessionRequest req, bool resume, CancellationToken ct, ProviderSwitchRequest? replacement = null, bool refuseWithoutLogin = false)
+    private async Task SpawnAsync(string owner, SessionRecord rec, CreateSessionRequest req, bool resume, CancellationToken ct, ProviderSwitchRequest? replacement = null, bool refuseWithoutLogin = false, bool requireArchive = false)
     {
         // Resolved fresh on every (re)start so catalog entries stay live:
         // an updated shared server lands in the pod on the next resume, and
@@ -3590,6 +3602,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             context = context with { RepositoryCheckpoint = checkpoint };
         }
         var podSpec = AgentPodSpecFactory.Build(rec, req, context);
+        if (requireArchive)
+        {
+            if (string.IsNullOrEmpty(context.StateGetUrl)) throw new InvalidOperationException("The saved conversation is missing.");
+            podSpec.Containers.Single(c => c.Name == "agent").Env.Single(e => e.Name == "AGENTHUB_REQUIRE_NATIVE_RESUME").Value = "1";
+        }
 
         if (rec.Mode == SessionMode.Scheduled)
         {
@@ -3648,12 +3665,21 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 var start = Guid.NewGuid().ToString("n");
                 (meta.Annotations ??= new Dictionary<string, string>())[StartAnnotation] = start;
                 podSpec.Containers.First(c => c.Name == "agent").Env.Add(new V1EnvVar { Name = "AGENTHUB_MODEL_LAUNCH", Value = start });
-                await _store.BeginModelLaunchAsync(rec.Id, rec.CallbackToken, start, ct);
+                await _store.BeginModelLaunchAsync(rec.Id, rec.CallbackToken, start, ct,
+                    first: !resume && replacement is null && rec.ExecutionGeneration == 0);
                 await CreateMarkedAsync(owner, rec.Id, token => _k8s.CoreV1.CreateNamespacedPodAsync(new V1Pod { Metadata = meta, Spec = podSpec },
                         _opts.Namespace, cancellationToken: token),
                     created => _k8s.CoreV1.DeleteNamespacedPodAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid)), ct,
                     async token => await TryReadPodAsync(meta.Name, token) is { } there && there.Metadata.Annotations?.TryGetValue(StartAnnotation, out var by) == true && by == start
                         ? there : null);
+            }
+            catch (k8s.Autorest.HttpOperationException ex) when (!resume && replacement is null &&
+                (int)ex.Response.StatusCode is 400 or 403 or 422 or 429)
+            {
+                // A definite refusal of this creation is different from a lost reply.
+                if (podSpec.Containers.Single(c => c.Name == "agent").Env.FirstOrDefault(e => e.Name == "AGENTHUB_MODEL_LAUNCH")?.Value is { } launch)
+                    await _store.NoteUnstartedAsync(rec.Id, launch, ct);
+                throw;
             }
             // Everybody else settles a refusal like any other start without a pod. A provider switch looks for its pod next.
             catch (k8s.Autorest.HttpOperationException ex) when (replacement is not null && (int)ex.Response.StatusCode is (400 or 403 or 422))
@@ -4526,6 +4552,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // Keep the last diagnostic when a finished pod is collected, but discard a transient
         // image/scheduling warning once the same pod becomes healthy.
         if (pod is null || LostByPlatform(record, pod)) return;
+        if (pod.Status?.Phase == "Failed" && pod.Metadata.Annotations?.TryGetValue(StartAnnotation, out var launch) == true &&
+            NeverRan(pod)) await _store.NoteUnstartedAsync(record.Id, launch, ct);
         var reason = failure?.Message;
         if (reason == record.FailureReason) return;
         await _store.SetFailureReasonAsync(record.Id, reason, failure?.Terminal == true, ct);

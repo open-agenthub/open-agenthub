@@ -1,0 +1,87 @@
+[
+  {
+    "prompt": "And the tests?",
+    "text": "And the tests?",
+    "key": "ebe8120ed873ff3054002450e3df0763"
+  },
+  {
+    "prompt": "  two  spaces \t and a tab ",
+    "text": "two spaces and a tab",
+    "key": "c1a534ba722500459d7195544d844cd6"
+  },
+  {
+    "prompt": "first line\nsecond line\n\nfourth",
+    "text": "first line second line fourth",
+    "key": "b7e90f559d04e077275887079efa47d8"
+  },
+  {
+    "prompt": "first line\r\nsecond",
+    "text": "first line second",
+    "key": "d85142c0e19d0d0d4d2db351dc50037e"
+  },
+  {
+    "prompt": "\u00fcn\u00efcode \ud83d\ude00 \u4fdd\u5b58\u3057\u307e\u3059\u304b\uff1f",
+    "text": "\u00fcn\u00efcode \ud83d\ude00 \u4fdd\u5b58\u3057\u307e\u3059\u304b\uff1f",
+    "key": "8863c33054e67573dc144e1805e70e56"
+  },
+  {
+    "prompt": "<pasted_content id=\"223d\">\nword word word\n</pasted_content>",
+    "text": "word word word",
+    "key": "9fdbfd8b057aaf8514ca75f47408d320"
+  },
+  {
+    "prompt": "before <pasted_content id=\"1\">\nin the middle\n</pasted_content> after",
+    "text": "before in the middle after",
+    "key": "38e55cc0e2c61b9629ae86a4dca3195f"
+  },
+  {
+    "prompt": "<pasted_contents> stays",
+    "text": "<pasted_contents> stays",
+    "key": "6b3fe28bd68ac6a710ff20aafa9a4348"
+  },
+  {
+    "prompt": "a\u00a0no-break space",
+    "text": "a\u00a0no-break space",
+    "key": "111c5ed918493b60bc33c217d1ba0774"
+  },
+  {
+    "prompt": "a\u0085next line",
+    "text": "a\u0085next line",
+    "key": "79edd5ed65bb1c0096b57f6458edf52f"
+  },
+  {
+    "prompt": "\ufeffmark",
+    "text": "\ufeffmark",
+    "key": "4e5ee5267306c9a2b46709fa7f91ed5d"
+  },
+  {
+    "prompt": "zero\u200bwidth",
+    "text": "zero\u200bwidth",
+    "key": "997a3795805fadd5c22eabe881334303"
+  },
+  {
+    "prompt": "",
+    "text": "",
+    "key": "6930c8016aac052c0b7b9c12ec23fe89"
+  },
+  {
+    "prompt": "   ",
+    "text": "",
+    "key": "6930c8016aac052c0b7b9c12ec23fe89"
+  },
+  {
+    "prompt": "<b>& \"quotes\"</b>",
+    "text": "<b>& \"quotes\"</b>",
+    "key": "b6fc9869a456ec740417a5e17393278c"
+  },
+  {
+    "prompt": "/clear",
+    "text": "/clear",
+    "key": "f1c8050e252bf3656a5d09ced2ce1a2e"
+  },
+  {
+    "prompt": "line\u2028separator",
+    "text": "line\u2028separator",
+    "key": "4179f7bbcea0a59ff25b8cb6561cf21d"
+  }
+]

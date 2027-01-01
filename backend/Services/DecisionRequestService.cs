@@ -86,7 +86,13 @@ public sealed class DecisionRequestService(
     internal async Task<bool> UseIndicesAsync(string owner, CancellationToken ct) =>
         (await sessionTexts.ListSessionSecretsAsync(owner, ct)).Any(s => s.Delivery == SessionSecretDelivery.Browser);
 
-    public async Task<DecisionRequest> CreateAsync(SessionRecord session, DecisionRequestBody body, CancellationToken ct = default)
+    public Task<DecisionRequest> CreateAsync(SessionRecord session, DecisionRequestBody body, CancellationToken ct = default)
+        => CreateCoreAsync(session, body, null, ct);
+
+    internal Task<DecisionRequest> AskResumeAsync(SessionRecord session, string question, string reason, string binding, CancellationToken ct)
+        => CreateCoreAsync(session, new(question, ["Keep paused", "Allow one resume"], false, reason, null, 10), binding, ct);
+
+    private async Task<DecisionRequest> CreateCoreAsync(SessionRecord session, DecisionRequestBody body, string? binding, CancellationToken ct)
     {
         if (OneLine(body.Question, MaxQuestion) is null) throw new DecisionRefusedException(400, "question_required");
         // Told apart as the agent wrote them: the index of the answer is a place in this list.
@@ -121,7 +127,7 @@ public sealed class DecisionRequestService(
         // Tie retries to the original question even when several labels have the same display text.
         var key = Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(session.CallbackToken),
             JsonSerializer.SerializeToUtf8Bytes(new { body.Question, Options = offered })));
-        if (open.FirstOrDefault(r => r.RequestKey is not null ? r.RequestKey == key :
+        if (open.Where(r => r.ResumeBinding == binding).FirstOrDefault(r => r.RequestKey is not null ? r.RequestKey == key :
             !indices && r.Question == question && r.Options.SequenceEqual(options)) is { } same) return same;
         if (open.Count >= MaxOpen) throw new DecisionRefusedException(429, "too_many_open_decisions");
 
@@ -130,7 +136,7 @@ public sealed class DecisionRequestService(
             Id = Guid.NewGuid().ToString("n")[..12],
             SessionId = session.Id,
             Owner = session.Owner,
-            RequestKey = key,
+            RequestKey = key, ResumeBinding = binding,
             IndexOnly = indices,
             Question = question,
             Options = options,
@@ -187,7 +193,7 @@ public sealed class DecisionRequestService(
         var level = await LevelAsync(principal, request.SessionId, ct);
         // Somebody who cannot see the session is told nothing about the request either.
         if (level == SessionAccessLevel.None) throw new DecisionRefusedException(404, "not_found");
-        if (level < SessionAccessLevel.Collaborator) throw new DecisionRefusedException(403, "decision_not_allowed");
+        if (level < SessionAccessLevel.Collaborator || request.ResumeBinding is not null && request.Owner != principal) throw new DecisionRefusedException(403, "decision_not_allowed");
         if (request.Status != DecisionRequest.Pending) throw new DecisionRefusedException(409, "decision_closed");
 
         DecisionResolution resolution;
@@ -363,7 +369,7 @@ public sealed class DecisionRequestService(
         var title = r.SessionTitle ?? $"#{ChatFormatting.Tag(r.SessionId)}";
         return new DecisionView(r.Id, r.SessionId, title, r.Owner, r.Question, r.Options, r.AllowText, r.Context,
             r.Urgency, r.DeadlineAt, r.Status, r.Answer, r.AnswerOption, r.AnsweredBy, r.AnsweredVia, r.CreatedAt,
-            r.ResolvedAt, level >= SessionAccessLevel.Collaborator && r.Status == DecisionRequest.Pending);
+            r.ResolvedAt, level >= SessionAccessLevel.Collaborator && (r.ResumeBinding is null || level == SessionAccessLevel.Owner) && r.Status == DecisionRequest.Pending);
     }
 
     private async Task<DecisionRequest> AfterResolvedAsync(DecisionRequest closed, CancellationToken ct)

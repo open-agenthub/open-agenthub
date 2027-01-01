@@ -69,8 +69,8 @@ public sealed class SignalReceiveService : BackgroundService
         while (!stoppingToken.IsCancellationRequested)
         {
             try { await RunOnceAsync(stoppingToken); }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex) { _log.LogWarning(ex, "Signal receive connection dropped; reconnecting in 5s"); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception ex) when (BackgroundPass.GoesOn(ex, stoppingToken)) { _log.LogWarning(ex, "Signal receive connection dropped; reconnecting in 5s"); }
             try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); } catch { break; }
         }
     }
@@ -116,7 +116,7 @@ public sealed class SignalReceiveService : BackgroundService
             if (envelope is not null)
             {
                 try { await DispatchAsync(envelope, ct); }
-                catch (OperationCanceledException) { throw; }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex) { _log.LogWarning(ex, "Handling a Signal message failed; continuing"); }
             }
         }
@@ -304,7 +304,7 @@ public sealed class SignalReceiveService : BackgroundService
         {
             info = await _sessions.CreateSessionAsync(user.Owner, new Models.CreateSessionRequest
             {
-                Title = ChatFormatting.TitleFromPrompt(rest),
+                Title = ChatFormatting.TitleFromPrompt(await _titles.ForChatAsync(user.Owner, rest, ct)),
                 Mode = Models.SessionMode.Autonomous,
                 Prompt = rest,
                 Repos = resolution.Repos.ToList()

@@ -104,23 +104,22 @@ public sealed class SessionInterruptionRecoveryService(
         var pods = await runtime.ListAgentPodsAsync(ct);
         var rows = await interruptions.GetManyAsync(ids, ct);
         var acted = 0;
-        foreach (var id in ids)
+        await SessionMaintenance.ForEachAsync(ids, async id =>
         {
-            ct.ThrowIfCancellationRequested();
             var condition = SessionInterruptionPolicy.Classify(pods.GetValueOrDefault(id), Now, options.StuckDeletion);
             // The common case — a running session with a healthy pod and no interruption — costs no
             // lock and no further read.
-            if (condition == PodCondition.Healthy && !rows.ContainsKey(id)) continue;
+            if (condition == PodCondition.Healthy && !rows.ContainsKey(id)) return;
             try
             {
-                if (await ReconcileAsync(id, ct)) acted++;
+                if (await ReconcileAsync(id, ct)) Interlocked.Increment(ref acted);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception exception)
+            catch (Exception exception) when (BackgroundPass.GoesOn(exception, ct))
             {
                 logger.LogWarning(exception, "Interruption recovery of session {SessionId} failed; retrying next pass", id);
             }
-        }
+        }, ct);
         foreach (var id in starts.Where(id => !pods.ContainsKey(id)))
         {
             ct.ThrowIfCancellationRequested();
@@ -129,7 +128,7 @@ public sealed class SessionInterruptionRecoveryService(
                 if (await FailAbandonedStartAsync(id, ct)) acted++;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception exception)
+            catch (Exception exception) when (BackgroundPass.GoesOn(exception, ct))
             {
                 logger.LogWarning(exception, "Checking the start of session {SessionId} failed; retrying next pass", id);
             }
@@ -303,7 +302,7 @@ public sealed class SessionInterruptionRecoveryService(
             {
                 break;
             }
-            catch (Exception exception)
+            catch (Exception exception) when (BackgroundPass.GoesOn(exception, stoppingToken))
             {
                 logger.LogError(exception, "Session interruption recovery pass failed");
             }

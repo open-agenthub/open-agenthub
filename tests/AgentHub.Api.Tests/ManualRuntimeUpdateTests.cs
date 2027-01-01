@@ -28,6 +28,67 @@ namespace AgentHub.Api.Tests;
 
 public class ManualRuntimeUpdateTests
 {
+    [PostgreSqlTheory]
+    [InlineData("idle")]
+    [InlineData("autonomous")]
+    [InlineData("interrupt")]
+    [InlineData("stale")]
+    [InlineData("changed")]
+    [InlineData("disabled")]
+    public async Task AgentControlsPauseOnlyAfterThisPodsSaveAndCurrentProjectCheck(string scenario)
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await Rig.Start(AgentKind.Claude, "terminal", false, 200);
+        var projects = new PostgresProjectStore(db.Configuration);
+        await projects.InitializeAsync();
+        var project = await projects.CreateAsync("owner", new("Reports", null));
+        rig.Record.ProjectId = project.Id;
+        if (scenario == "autonomous") rig.Record.Mode = SessionMode.Autonomous;
+        await db.Sessions.UpsertAsync(rig.Record);
+        var store = new AgentControlStore(db.Configuration);
+        var controls = new AgentControls(new AgentControlPolicy(db.Sessions, projects), store, rig.Lock, rig.Service(db.Sessions), null!);
+        rig.HoldSave = true;
+        rig.Stale = scenario == "stale";
+        rig.ReplacedOnceSaved = scenario == "changed";
+        var request = new ControlRequest("Save the report", Guid.NewGuid(), scenario == "interrupt");
+        Task<ControlReply> Pause(ControlRequest attempt) =>
+            controls.ActAsync(new("owner", "via API token desk"), "session", false, attempt, default);
+        if (scenario == "autonomous")
+        {
+            var refusal = await Pause(request);
+            Assert.Contains("interrupt=true", refusal.Message);
+            Assert.False(rig.Saving.Task.IsCompleted);
+            request = request with { Interrupt = true, RequestId = Guid.NewGuid() };
+        }
+        var task = Pause(request);
+        await Task.WhenAny(task, rig.Saving.Task).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(rig.Saving.Task.IsCompleted);
+        Assert.Equal("pending", (await Pause(request)).Status);
+        Assert.Equal(!request.Interrupt, rig.IdleRequested);
+        Assert.False(rig.Deleting);
+        if (scenario == "disabled")
+            await projects.UpdateAsync("owner", project.Id, new(null, null, null, AgentControls: false));
+        rig.FinishSave.TrySetResult();
+        var result = await task;
+        var paused = scenario is "idle" or "interrupt" or "autonomous";
+        if (scenario == "autonomous") Assert.Contains("Only the owner", result.Message);
+        Assert.Equal(paused ? "paused" : "refused", result.Status);
+        if (scenario == "idle") Assert.Equal(result, await Pause(request));
+        if (scenario == "stale")
+        {
+            var again = await Pause(request with { Interrupt = true });
+            Assert.Equal("failed", again.Status);
+            Assert.Contains("new request ID", again.Message);
+            rig.Stale = false;
+            var retry = await Pause(request with { Interrupt = true, RequestId = Guid.NewGuid() });
+            Assert.Equal("paused", retry.Status);
+            paused = true;
+        }
+        Assert.Equal(paused, rig.Deleting);
+        Assert.Equal(paused, (await store.ReadAsync("owner", "session", default)).AgentPaused);
+        Assert.Equal(paused ? "Paused" : "Running", (await db.Sessions.GetByIdAsync("session"))!.Status);
+    }
+
     [Fact]
     public async Task TerminalApprovalStopsAutomaticUpdateBeforeSaving()
     {
@@ -400,7 +461,7 @@ public class ManualRuntimeUpdateTests
         public RepositoryCheckpoint? Checkpoint;
         public DateTime SaveTime = new(2026, 12, 16, 0, 0, 0, DateTimeKind.Utc);
         public volatile bool Deleting, OldPodGone, Saved, Released;
-        public bool Legacy, Stale, HoldSave, Quota, ResourceChange, ReplacedOnceSaved, ReplacedAtDelete;
+        public bool IdleRequested, Legacy, Stale, HoldSave, Quota, ResourceChange, ReplacedOnceSaved, ReplacedAtDelete;
         public volatile string PodUid = "old";
         public readonly MemoryLock Lock = new();
         public readonly TaskCompletionSource Saving = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -439,6 +500,7 @@ public class ManualRuntimeUpdateTests
             rig._app.UseAuthorization();
             rig._app.MapControllers();
             rig._app.MapPost("/agenthub/runtime-drain", async (HttpRequest request) => {
+                rig.IdleRequested = request.Headers.ContainsKey("X-Agent-Idle-Pause");
                 rig.Saving.TrySetResult();
                 if (rig.HoldSave) await rig.FinishSave.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 var status = !rig.Legacy && request.Headers.ContainsKey("X-Agent-Confirmed-Pause") && drainStatus != 503 ? 200 : drainStatus;
@@ -479,7 +541,7 @@ public class ManualRuntimeUpdateTests
             return rig;
         }
 
-        public KubernetesSessionService Service()
+        public KubernetesSessionService Service(ISessionStore? database = null)
         {
             var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch {
                 "GetAsync" => Task.FromResult(args![0] as string == Record.Owner ? Record : null),
@@ -500,7 +562,7 @@ public class ManualRuntimeUpdateTests
                 ["AgentHub:AgentPort"] = Http.BaseAddress!.Port.ToString(), ["AgentHub:PauseGracePeriodSeconds"] = "37",
                 ["AgentHub:SkillLibraryMcp"] = "false"
             }).Build();
-            return new(config, store, RuntimeProofProxy.Make<IProjectStore>((method, _) => method.Name == "ListAsync"
+            return new(config, database ?? store, RuntimeProofProxy.Make<IProjectStore>((method, _) => method.Name == "ListAsync"
                     ? Task.FromResult<IReadOnlyList<ProjectInfo>>([]) : null), artifacts, RuntimeProofProxy.Make<IBrowserService>(), RuntimeProofProxy.Make<IGitAuthService>(),
                 new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []), new AllowAllAgentsProvider(), null!, null!,
                 new InMemoryEphemeralApiMcpStore(), null!, NullLogger<KubernetesSessionService>.Instance, runtimeUpdateLock: Lock, cluster: _cluster,

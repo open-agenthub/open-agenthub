@@ -105,6 +105,10 @@ export class AgentHubClient {
     });
   }
 
+  control(id, operation, request) {
+    return this.#request('POST', `/api/remote/sessions/${encodeURIComponent(id)}/control/${operation}`, request);
+  }
+
   async delete(id) {
     await this.#request('DELETE', `/api/remote/sessions/${encodeURIComponent(id)}`);
     return { deleted: true };

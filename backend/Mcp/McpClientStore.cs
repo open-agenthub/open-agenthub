@@ -95,13 +95,21 @@ public sealed class McpClientStore
 
     /// <summary>True when the user already approved this client on the consent screen.</summary>
     public async Task<bool> IsApprovedByAsync(string? clientId, string owner, CancellationToken ct = default)
+        => await ApprovedNameAsync(clientId, owner, ct) is not null;
+
+    // Attribution and approval must refer to the same registration.
+    public async Task<string?> ApprovedNameAsync(string? clientId, string owner, CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(clientId)) return false;
-        const string sql = "SELECT 1 FROM mcp_client_approvals WHERE client_id=@id AND owner=@owner;";
+        if (string.IsNullOrEmpty(clientId)) return null;
+        const string sql = """
+            SELECT c.display_name FROM mcp_clients c
+            JOIN mcp_client_approvals a USING (client_id)
+            WHERE c.client_id = @id AND a.owner = @owner
+            """;
         await using var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("id", clientId);
         cmd.Parameters.AddWithValue("owner", owner);
-        return await cmd.ExecuteScalarAsync(ct) is not null;
+        return await cmd.ExecuteScalarAsync(ct) as string;
     }
 
     /// <summary>Records an approval. Returns false when the client is not registered.</summary>

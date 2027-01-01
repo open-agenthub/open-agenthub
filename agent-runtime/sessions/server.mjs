@@ -237,6 +237,18 @@ register('session_wait', {
 }, async ({ id, timeoutMs, intervalMs }) =>
   text(await waitForSession(childId => client.get(childId), id, { timeoutMs, intervalMs })));
 
+register('session_pause', {
+  description: 'Save and pause a running session. Pausing stops background processes. Check session_get for mode. Autonomous sessions require interrupt=true and only their owner can resume them. Wait for idle unless the owner explicitly wants to interrupt. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.',
+  inputSchema: z.object({ id: z.string().min(1).max(128), requestId: z.string().uuid(),
+    reason: z.string().min(1).max(500), interrupt: z.boolean().optional() })
+}, async ({ id, ...request }) => text(await client.control(id, 'pause', request)));
+
+register('session_resume', {
+  description: 'Resume a paused or failed session. Autonomous tasks must never have started. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt. If the owner paused, wait for the returned decision and repeat with its decisionId.',
+  inputSchema: z.object({ id: z.string().min(1).max(128), requestId: z.string().uuid(),
+    reason: z.string().min(1).max(500), decisionId: z.string().max(64).optional() })
+}, async ({ id, ...request }) => text(await client.control(id, 'resume', request)));
+
 register('session_delete', {
   description: 'Delete a descendant session (pod and record). Does not cascade to its children.',
   inputSchema: z.object({ id: z.string().min(1).max(128) })

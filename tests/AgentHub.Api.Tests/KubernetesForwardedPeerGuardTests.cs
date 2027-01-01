@@ -70,6 +70,19 @@ public sealed class KubernetesForwardedPeerGuardTests
         public async ValueTask DisposeAsync() { await Guard.StopAsync(default); Guard.Dispose(); await _app.DisposeAsync(); }
     }
 
+    /// <summary>A proxy's error page with status 200, for example: not one of the exceptions the client names.</summary>
+    [Fact]
+    public async Task AnAnswerThatIsNotJson_EndsTheTrustUntilTheNextGoodOne()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.UntilAsync(() => rig.TrustedAsync(Proxy));
+        rig.List = c => c.Response.WriteAsync("<html>");
+        await rig.UntilAsync(async () => !await rig.TrustedAsync(Proxy));
+        rig.List = Rig.Pods;
+        await rig.UntilAsync(() => rig.TrustedAsync(Proxy));
+        Assert.Null(rig.Guard.ExecuteTask!.Exception);
+    }
+
     [Fact]
     public async Task AWatchWithoutEvents_KeepsTheInventory_AndSaysNothing()
     {

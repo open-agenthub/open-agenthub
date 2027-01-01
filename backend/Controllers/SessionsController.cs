@@ -84,6 +84,10 @@ public sealed class SessionsController : ControllerBase
         catch (ArgumentException error) { return BadRequest(error.Message); }
     }
 
+    [HttpGet("{id}/control-history")]
+    public async Task<IActionResult> ControlHistory(string id, [FromServices] AgentControlStore store, CancellationToken ct)
+        => Ok(await store.HistoryAsync(Owner, id, ct));
+
     [HttpGet("{id}")]
     public async Task<ActionResult<SessionInfo>> Get(string id, CancellationToken ct)
     {

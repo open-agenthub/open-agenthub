@@ -149,7 +149,7 @@ public sealed class GitOAuthRefreshService(GitOAuthRefresher refresher, GitOAuth
             {
                 return;
             }
-            catch (Exception error) when (error is not OperationCanceledException)
+            catch (Exception error) when (BackgroundPass.GoesOn(error, stoppingToken))
             {
                 logger.LogWarning(error, "Renewing git provider tokens failed; retrying next pass");
             }
