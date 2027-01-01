@@ -46,7 +46,7 @@ public sealed class PermissionSweepService : BackgroundService
                     _log.LogInformation("Expired {Count} stale permission request(s)", stale.Count);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception ex) { _log.LogWarning(ex, "Permission sweep failed; retrying next cycle"); }
+            catch (Exception ex) when (Services.BackgroundPass.GoesOn(ex, stoppingToken)) { _log.LogWarning(ex, "Permission sweep failed; retrying next cycle"); }
         }
     }
 }

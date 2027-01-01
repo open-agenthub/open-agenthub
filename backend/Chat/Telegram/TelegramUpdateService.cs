@@ -115,7 +115,7 @@ public sealed class TelegramUpdateService : BackgroundService
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception ex)
+            catch (Exception ex) when (BackgroundPass.GoesOn(ex, stoppingToken))
             {
                 _log.LogWarning(ex, "Telegram poll loop failed; retrying in 5s");
                 try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); } catch { break; }

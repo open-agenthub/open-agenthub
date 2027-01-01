@@ -86,7 +86,7 @@ public sealed class SlackSocketModeService : BackgroundService
         {
             try { await RunOnceAsync(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception ex) { _log.LogWarning(ex, "Slack Socket Mode connection dropped; reconnecting in 5s"); }
+            catch (Exception ex) when (BackgroundPass.GoesOn(ex, stoppingToken)) { _log.LogWarning(ex, "Slack Socket Mode connection dropped; reconnecting in 5s"); }
             try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); } catch { break; }
         }
     }

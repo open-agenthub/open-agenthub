@@ -9,12 +9,14 @@ sweeps, the chat connections. This file records what happens when one pass fails
 list of expected exceptions, and each list missed one. A database without a free lock connection during an automatic
 runtime update ended every hub pod that was updating, for everybody.
 
-Now the catch around a pass uses one rule, `BackgroundPass.GoesOn`: log it, and go on with the next pass. Two things
-end a service: the hub's own shutdown, and lack of memory.
+Now there is one rule for the catch around a pass, `BackgroundPass.GoesOn`: log it, and go on with the next pass. Only
+two things get past it: the hub's own shutdown, and lack of memory. Services that already caught every exception were
+left as they are.
 
 **A timeout is not a shutdown.** `HttpClient` throws `OperationCanceledException` for both. Some services took every
-one of them for a shutdown and ended without a word; a chat connection or a sweep then stood still until the next
-restart. So ask the stopping token, not the type of the exception.
+one of them for a shutdown and ended without a word. Telegram and Signal stopped answering until the next restart when the
+cluster did not answer while the hub handled a message, and Slack also when Slack itself was slow to give out a new
+connection. So ask the stopping token, not the type of the exception.
 
 Rejected:
 - **`BackgroundServiceExceptionBehavior.Ignore`.** The hub stays up, but the service is gone, and nothing shows it.

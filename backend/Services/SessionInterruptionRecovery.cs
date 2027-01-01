@@ -115,7 +115,7 @@ public sealed class SessionInterruptionRecoveryService(
                 if (await ReconcileAsync(id, ct)) Interlocked.Increment(ref acted);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception exception)
+            catch (Exception exception) when (BackgroundPass.GoesOn(exception, ct))
             {
                 logger.LogWarning(exception, "Interruption recovery of session {SessionId} failed; retrying next pass", id);
             }
@@ -128,7 +128,7 @@ public sealed class SessionInterruptionRecoveryService(
                 if (await FailAbandonedStartAsync(id, ct)) acted++;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception exception)
+            catch (Exception exception) when (BackgroundPass.GoesOn(exception, ct))
             {
                 logger.LogWarning(exception, "Checking the start of session {SessionId} failed; retrying next pass", id);
             }
@@ -302,7 +302,7 @@ public sealed class SessionInterruptionRecoveryService(
             {
                 break;
             }
-            catch (Exception exception)
+            catch (Exception exception) when (BackgroundPass.GoesOn(exception, stoppingToken))
             {
                 logger.LogError(exception, "Session interruption recovery pass failed");
             }

@@ -110,7 +110,7 @@ public class ChatLoopTimeoutTests
             if (!context.WebSockets.IsWebSocketRequest) return;
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
             for (var n = 1; n <= 2; n++)
-                await socket.SendAsync(Encoding.UTF8.GetBytes($$$"""{"envelope":{"sourceNumber":"+15550001111","timestamp":{{{n}}},"dataMessage":{"message":"hello"}}}"""),
+                await socket.SendAsync(Encoding.UTF8.GetBytes($$$$"""{"envelope":{"sourceNumber":"+15550001111","timestamp":{{{{n}}}},"dataMessage":{"message":"hello"}}}"""),
                     WebSocketMessageType.Text, true, context.RequestAborted);
             try { await socket.ReceiveAsync(new byte[16], context.RequestAborted); } catch (Exception e) when (e is WebSocketException or OperationCanceledException) { }
         });
