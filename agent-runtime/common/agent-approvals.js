@@ -47,8 +47,11 @@ function approvalOf(payload) {
 // The session agent refuses a report above its bound, and the person would see no command at all.
 function withoutLongTexts({ complete, ...approval }) {
   const fit = value => value.length > MAX_DESCRIPTION ? TOO_LONG : value;
-  return { ...approval, tool: fit(approval.tool), description: fit(approval.description), detail: fit(approval.detail), truncated: true,
+  const short = { ...approval, tool: fit(approval.tool), description: fit(approval.description), detail: fit(approval.detail), truncated: true,
     ...(approval.more ? { more: approval.more.slice(0, MAX_MORE).map(entry => ({ name: fit(entry.name), value: fit(entry.value) })) } : {}) };
+  // Many values, each below its bound, can still be too much together.
+  return Buffer.byteLength(JSON.stringify(short)) <= MAX_REPORT_BYTES ? short
+    : { tool: short.tool, description: '', detail: short.detail || TOO_LONG, truncated: true };
 }
 
 /** What the session's viewers get of a reported approval. The session agent cannot trust the sender for

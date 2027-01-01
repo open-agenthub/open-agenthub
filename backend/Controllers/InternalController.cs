@@ -592,7 +592,11 @@ public sealed class InternalController : AgentResponseController
         if (rec is null) return Unauthorized();
         if (body.Source is not ("mod" or "output")) return BadRequest("source must be mod or output");
         if (_accountFailover is null) return Ok(new AccountFailoverOutcome(null, null, AccountFailoverOutcome.Ignored));
-        return Ok(await _accountFailover.HandleAsync(rec, body, ct));
+        // The line is only an explanation. Without it the limit itself is still handled.
+        string? detail;
+        try { detail = string.IsNullOrWhiteSpace(body.Detail) ? null : await _svc.MaskSessionSecretsAsync(id, body.Detail, ct); }
+        catch (Exception) when (!ct.IsCancellationRequested) { detail = null; }
+        return Ok(await _accountFailover.HandleAsync(rec, body with { Detail = detail }, ct));
     }
 
     /// <summary>Persists a subscription credential file uploaded by the matching provider agent.</summary>

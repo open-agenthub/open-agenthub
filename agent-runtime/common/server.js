@@ -1541,12 +1541,14 @@ function createCommonServer(options = {}) {
    */
   function reportLimit(report) {
     if (!callback || !token) return Promise.resolve();
+    if (report.detail) secretMask.refresh();
     const body = {
       source: report.source,
       kind: report.kind || null,
       percentUsed: typeof report.percentUsed === 'number' ? report.percentUsed : null,
       resetsAt: report.resetsAt || null,
-      detail: report.detail || null
+      // The hub shortens it.
+      detail: report.detail ? reminderTurn.whole(secretMask.mask(report.detail)) : null
     };
     console.log('[agent] Usage limit reported to the hub (' + report.source +
       (report.kind ? ', ' + report.kind : '') + (report.resetsAt ? ', resets ' + report.resetsAt : '') + ')');

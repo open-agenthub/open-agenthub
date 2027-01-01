@@ -477,6 +477,13 @@ test('long approvals are shortened by the session agent, not by the hook', () =>
   assert.equal(huge.detail, '/a');
   assert.match(huge.more[0].value, /too long/);
   assert.deepEqual([huge.truncated, huge.complete], [true, undefined]);
+  const fields = Object.fromEntries(Array.from({ length: 64 }, (_, i) => ['字'.repeat(990) + i, '字'.repeat(1000)]));
+  for (const [input, detail] of [[fields, /too long/], [{ command: 'ls', ...fields }, /^ls$/]]) {
+    const many = approvalOf({ tool_name: 'T', tool_input: input });
+    assert.ok(Buffer.byteLength(JSON.stringify(many)) < 200 * 1024);
+    assert.deepEqual([many.tool, many.truncated, many.more, many.complete], ['T', true, undefined, undefined]);
+    assert.match(many.detail, detail);
+  }
 });
 
 test('a read-only viewer gets no approval details, whenever they join (#835)', async () => {
