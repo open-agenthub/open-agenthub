@@ -1546,6 +1546,9 @@ function createCommonServer(options = {}) {
     }).catch(() => null).then(response => {
       const lost = !response || [502, 503, 504].includes(response.status);
       if (run && lost && now() + 5000 < deadline) setTimeoutImpl(() => postStatus(status, done, reason, deadline), 5000);
+      // A run whose browser was blocked failed for the hub, whatever the agent's exit code says.
+      else if (run && done && response?.status === 200)
+        response.json().then(answer => answer?.status === 'Failed', () => false).then(done);
       else done?.();
     });
   }
@@ -1678,8 +1681,8 @@ function createCommonServer(options = {}) {
       // Read once: a repeated report says the same, and the note goes away with the first.
       if (exitCode === 0 && mode !== 'interactive') runSummary = reminderTurn.runSummary(env, fs);
       reminderTurn.forget(env, fs);
-      const report = () => postStatus(exitCode === 0 ? 'Succeeded' : 'Failed', () =>
-        setTimeoutImpl(() => processLike.exit(exitCode || 0), mode === 'interactive' ? 1500 : 200), failureReason);
+      const report = () => postStatus(exitCode === 0 ? 'Succeeded' : 'Failed', failed =>
+        setTimeoutImpl(() => processLike.exit(exitCode || (failed ? 1 : 0)), mode === 'interactive' ? 1500 : 200), failureReason);
       if (exitCode === 0) return report();
       // Whoever can read the session list must see nothing a scrollback reader could not. The
       // sign-in filter is flushed first, so a code drawn just before the exit is already known;

@@ -818,6 +818,24 @@ test('a scheduled run names itself and repeats a lost report within one deadline
   assert.equal('X-Agent-Run' in other.statuses[0].headers || 'X-Agent-Pod' in other.statuses[0].headers || 'signal' in other.statuses[0], false);
 });
 
+test('a run that the hub counts as failed ends its pod with an error, and no other does (#975)', async () => {
+  const run = { AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session', AGENTHUB_CALLBACK_TOKEN: 'synthetic', AGENTHUB_RUN_UID: 'run-a', AGENTHUB_POD_UID: 'pod-a' };
+  const { AGENTHUB_RUN_UID: _, ...session } = run;
+  const failed = { status: 200, json: async () => ({ status: 'Failed' }) };
+  for (const [environment, answer, exitCode, expected] of [
+    [run, failed, 0, 1], [run, failed, 3, 3], [run, { status: 204 }, 0, 0], [session, failed, 0, 0],
+    [run, { status: 200, json: async () => ({}) }, 0, 0], [run, { status: 200, json: async () => { throw new Error('cut off'); } }, 0, 0]
+  ]) {
+    const harness = createHarness(environment, {}, {
+      fetchResponse: (url, options) => url.endsWith('/status') && JSON.parse(options.body).status !== 'Running'
+        ? { ok: true, text: async () => '', ...answer } : { ok: true, status: 204, text: async () => '' }
+    });
+    harness.terminals[0].emitExit({ exitCode, signal: 0 });
+    await waitForExport(() => harness.exits.length > 0);
+    assert.deepEqual(harness.exits, [expected]);
+  }
+});
+
 test('no "Running" follows once a run reports its end (#974)', async () => {
   const environment = { AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session', AGENTHUB_CALLBACK_TOKEN: 'synthetic', AGENTHUB_RUN_UID: 'run-a', AGENTHUB_POD_UID: 'pod-a' };
   const settled = async () => { for (let turn = 0; turn < 40; turn += 1) await tick(); };
