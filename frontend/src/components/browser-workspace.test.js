@@ -15,6 +15,8 @@ vi.mock('../api.js', async importOriginal => {
     api: {
       ...actual.api,
       browserDownloads: vi.fn().mockResolvedValue([]),
+      browserUploads: vi.fn().mockResolvedValue([]),
+      decideBrowserUpload: vi.fn().mockResolvedValue(null),
       armBrowserDownload: vi.fn(),
       sessionFileCapabilities: vi.fn().mockResolvedValue({ limits: { presentationPollMilliseconds: 60_000 } }),
       listSessionFiles: vi.fn().mockResolvedValue([]),
@@ -242,5 +244,26 @@ it('explains how to arm after a navigation without claiming a timeout', async ()
   await flushPromises()
   expect(wrapper.text()).toContain('Open the page with the file, then press Save next download again.')
   expect(wrapper.text()).not.toContain('60 seconds')
+  wrapper.unmount()
+})
+
+it('shows the website and selection and asks again for a new upload', async () => {
+  const request = { id: 'one', state: 'pending', site: 'https://example.com:8443', label: 'Choose',
+    items: [{ name: 'one.csv', size: 12 }, { fileId: 'two', name: 'two.csv', size: 15 }] }
+  api.browserUploads.mockResolvedValueOnce([request]).mockResolvedValueOnce([{ ...request, id: 'next' }])
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { id: 's1', browser: { phase: 'Running' } }, canWrite: true }
+  })
+  await flushPromises()
+  const card = wrapper.get('[data-upload-card]')
+  expect(card.text()).toContain(request.site)
+  expect(card.text()).toContain('Field text from the page Choose')
+  expect(card.findAll('li')).toHaveLength(2)
+  await card.get('button.primary').trigger('click')
+  await flushPromises()
+  expect(api.decideBrowserUpload).toHaveBeenCalledWith('one', true)
+  await wrapper.get('[data-upload-card] button:not(.primary)').trigger('click')
+  await flushPromises()
+  expect(api.decideBrowserUpload).toHaveBeenCalledWith('next', false)
   wrapper.unmount()
 })

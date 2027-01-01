@@ -62,3 +62,5 @@ A test-only identity header switches between the session owner and another
 account on the loopback host. Check the masked names, one decision per
 selection, no files after decline or a same-size edit, and exact bytes after
 approval. The fixture uses no external chat or web service.
+
+Use --upload with screens.mjs to check the owner decision card at both widths and themes.
