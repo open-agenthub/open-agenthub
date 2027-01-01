@@ -129,7 +129,8 @@ too, it answers that one, and the others stay open.
   before the end of a background command that came earlier. A prompt has started when its text follows.
 
 A text the CLI changed, an unreadable transcript or an older runtime means "nothing waits", as before. Only
-Claude Code reports this. OpenCode and Cursor are not measured.
+Claude Code reports this. OpenCode 1.18.35 needs no report: it answers a waiting message before it is idle,
+so the one end it reports carries that answer. Cursor is not measured.
 
 An older runtime sends neither field and behaves as before. An older hub ignores both: it gets the answer
 in `message` for a plain reminder turn, and only the later text when something else was answered.

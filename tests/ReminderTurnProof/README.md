@@ -41,6 +41,9 @@ transcript says about waiting prompts at each Stop.
 `RUNTIME_SOURCE=<checkout>/agent-runtime` runs the hooks of another version against this backend. For a
 new runtime with an older backend, build the relay host in a checkout of that version.
 
+`opencode.mjs` measures the same for OpenCode, through the CLI's own server instead of its TUI. Read its header
+before the first run: the CLI can take many GB of memory.
+
 Differences from a session pod: Codex reads the hooks from its user configuration instead of
 `/etc/codex`, and the approval hooks are left out. `IDLE_MS` shortens Claude's
 minute through the CLI's own setting. Cursor is not covered, its CLI needs a login.
