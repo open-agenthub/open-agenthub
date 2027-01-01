@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } f
 import { orderedSessions } from './lib/session-order.js'
 import { api, auth } from './api.js'
 import ProjectSidebar from './components/ProjectSidebar.vue'
+import StartFilesWaiting from './components/StartFilesWaiting.vue'
+import { startUploads } from './lib/start-uploads.js'
 import TerminalView from './components/TerminalView.vue'
 import HomeView from './components/HomeView.vue'
 import SessionsView from './components/SessionsView.vue'
@@ -39,6 +41,7 @@ import { forgetGoneSessions } from './lib/session-drafts.js'
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, clampSidebarWidth, loadSidebarLayout, saveSidebarLayout } from './lib/sidebar-layout.js'
 
 const sessions = ref([])
+const { transfers, deliver } = startUploads(sessions, api, auth, refresh)
 const { dialog: progressDialog, withheld, saveBefore } = provideProgressWarnings()
 const projects = ref([])
 const activeId = ref(null)
@@ -620,6 +623,9 @@ onBeforeUnmount(() => {
         <div v-else-if="page === 'edit' && editSession" class="page"><EditSessionDialog @project-updated="projectUpdated" :key="editSession.id" :field="editField" embedded :session="editSession" :projects="projects" @close="closePage" @updated="created" /></div>
         <div v-else-if="page === 'duplicate' && editSession" class="page"><DuplicateSessionDialog :key="editSession.id" embedded :session="editSession" :projects="projects" @close="closePage" @duplicated="created" /></div>
         <div v-else-if="page === 'share' && editSession" class="page"><ShareSessionDialog :key="editSession.id" embedded :session="editSession" @close="closePage" /></div>
+        <StartFilesWaiting v-else-if="activeSession?.waitingForFiles" :key="activeSession.id" :session="activeSession"
+          @navigation="openNavigation" :transfer="transfers.get(activeSession.id)" @deliver="(action, file) => deliver(transfers.get(activeSession.id), action, file)"
+          @delete="remove(activeSession.id)" @resume="resume(activeSession.id)" />
         <TerminalView @runtime-updated="refresh" @transferred="refresh" v-else-if="activeSession" :key="activeSession.id" :session="activeSession" :initial-ui="initialUi"
           :show-title="sidebarCollapsed" :navigation-open="mobileNavigationOpen" @navigation="openNavigation" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" />
         <SessionsView v-else-if="sessionsLoaded && (page === 'sessions' || page === 'routines')" :key="page" :routines="page === 'routines'" :initial-filter="sessionsFilter" :sessions="sessions" :projects="projects" :query="query" @select="selectSession" @new="page === 'routines' ? openRoutine() : openPage('new')" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" @clear-query="query = ''; searchOpen = false" />

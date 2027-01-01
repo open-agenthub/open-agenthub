@@ -1,3 +1,4 @@
+import { clearStarts } from './lib/start-blobs.js'
 import { orderedSources } from './lib/speech/order.js'
 import { UserManager, WebStorageStateStore } from 'oidc-client-ts'
 import { reactive } from 'vue'
@@ -166,7 +167,12 @@ export const auth = {
   get displayName() { return mode === 'oidc' && enabled ? (user?.profile?.name ?? this.user) : this.user },
   get email() { return mode === 'oidc' && enabled ? (user?.profile?.email ?? null) : null },
   login,
-  logout: () => {
+  get startOwner() {
+    if (mode === 'oidc') return user?.profile?.sub ? JSON.stringify([user.profile.iss, user.profile.sub]) : null
+    return this.user === '–' ? null : JSON.stringify([mode, this.user])
+  },
+  logout: async () => {
+    await clearStarts(auth.startOwner)
     if (mode === 'apiKey') { forgetApiKey(); location.reload(); return }
     return manager?.signoutRedirect()
   }

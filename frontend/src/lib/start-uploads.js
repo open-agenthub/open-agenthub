@@ -1,0 +1,72 @@
+import { reactive, watch } from 'vue'
+import { sessionCapabilities } from './access.js'
+import { attachmentErrorMessage } from './attachments.js'
+import { collectStarts, discardStart, findStart } from './start-blobs.js'
+
+// Owned by the application, so changing the selected session never interrupts a transfer.
+export function startUploads(sessions, api, auth, refresh) {
+  const transfers = reactive(new Map())
+  const owner = auth.startOwner
+  void collectStarts()
+  watch(sessions, list => {
+    const waiting = list.filter(session => session.waitingForFiles && sessionCapabilities(session).canManage)
+    for (const [id, transfer] of transfers) {
+      if (waiting.some(session => session.id === id)) continue
+      transfers.delete(id)
+      if (transfer.key) void discardStart(owner, transfer.key)
+    }
+    for (const session of waiting) {
+      const id = session.id
+      if (!transfers.has(id)) transfers.set(id, { id, busy: false, error: '', state: null })
+      const transfer = transfers.get(id)
+      if (session.phase !== 'Running') transfer.attempted = false
+      // The runtime can report an unreadable file after the last PUT succeeded.
+      if (session.waitingForFiles.readFailed && !transfer.readFailed) transfer.attempted = false
+      transfer.readFailed = session.waitingForFiles.readFailed
+      if (session.phase === 'Running' && !transfer.attempted) {
+        transfer.attempted = true
+        void deliver(transfer)
+      }
+    }
+  }, { immediate: true })
+
+  async function deliver(transfer, action, replacement) {
+    if (!transfer || transfer.busy || auth.startOwner !== owner) return
+    const { id } = transfer
+    transfer.busy = true
+    transfer.error = ''
+    try {
+      if (action) {
+        transfer.state = await api.decideStartFiles(id, action, transfer.state.revision)
+        return
+      }
+      const state = transfer.state = await api.startFiles(id)
+      const local = await findStart(owner, id, api)
+      transfer.key = local?.key
+      transfer.unsaved = local?.unsaved
+      if (state.released || state.confirmed || state.readFailed && !replacement) return
+      for (const [index, slot] of state.files.entries()) {
+        if (slot.id && slot.id !== state.failedId) continue
+        if (transfers.get(id) !== transfer || owner !== auth.startOwner) return
+        const file = replacement?.index === index ? replacement.file : local?.files[index]
+        if (!file || file.name !== slot.spec.name || file.size !== slot.spec.size) {
+          transfer.error = 'Choose each missing file again, or start without it.'
+          continue
+        }
+        transfer.current = file.name
+        await api.uploadStartFile(id, index, file)
+        transfer.state = await api.startFiles(id)
+      }
+    } catch (error) {
+      transfer.error = error.status === 409
+        ? 'The file list changed or another upload is in progress. Check the list and retry in a minute.'
+        : attachmentErrorMessage(error)
+      transfer.state = await api.startFiles(id).catch(() => null)
+    } finally {
+      transfer.current = ''
+      transfer.busy = false
+      void refresh()
+    }
+  }
+  return { transfers, deliver }
+}

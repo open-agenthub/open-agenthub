@@ -5,7 +5,11 @@ import { usedByDefault, useRepositoryChoices } from "../lib/repository-settings.
 import RoutineBrowserField from './RoutineBrowserField.vue'
 import { browserZone } from '../lib/schedule.js'
 import RoutineFields from './RoutineFields.vue'
-import { config } from '../auth.js'
+import { auth, config } from '../auth.js'
+import ComposerFilePicker from './workspace/ComposerFilePicker.vue'
+import ChatAttachments from './ChatAttachments.vue'
+import { attachmentFingerprint, attachmentType, composerFiles, pasteAttachments, validateAttachmentBatch } from '../lib/attachments.js'
+import { keepStart, discardStart } from '../lib/start-blobs.js'
 import { EXAMPLES, RULES, ruleConflicts, rulesPrompt, scheduleWords, systemPromptError, titleFrom, withRules } from '../lib/new-task.js'
 import { ref, computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, watch, nextTick, useId } from 'vue'
 import { api } from '../api.js'
@@ -331,6 +335,24 @@ function selectPlaceholder() {
 // How far a start is (#946). Until the session request leaves, Cancel stops it: 'preparing'. After that the
 // hub starts the session whatever this page does: 'sent', and once Cancel was pressed 'late', then
 // { session, uiMode }. The page then says so, instead of closing over an agent that works unseen.
+const attachments = ref([])
+const storageWarning = ref(false)
+let attachmentKey = 0
+function addFiles(list, pasted = false) {
+  if (busy.value || !list?.length) return
+  if (needsSchedule.value) { error.value = 'Attachments are available for one-time tasks only.'; return }
+  const { accepted, errors } = validateAttachmentBatch(composerFiles(list, pasted), attachments.value)
+  for (const file of accepted) attachments.value.push({
+    key: String(++attachmentKey), file, fingerprint: attachmentFingerprint(file),
+    name: file.name, size: file.size, mimeType: attachmentType(file), state: 'ready'
+  })
+  for (const { file, message } of errors) attachments.value.push({
+    key: String(++attachmentKey), name: file?.name || 'Files', error: message, state: 'failed', validationError: true
+  })
+  emit('touched')
+}
+function removeFile(key) { attachments.value = attachments.value.filter(row => row.key !== key) }
+
 const start = ref('')
 const started = computed(() => typeof start.value === 'object' ? start.value : null)
 let attempt = null
@@ -358,6 +380,10 @@ async function failedStart(e) {
   if (!e.settled) return String(e.message || e)
   const key = startKey
   startKey = null
+  if (attachments.value.length && e.code !== 'creation_changed') {
+    void discardStart(auth.startOwner, key)
+    if ([404, 405].includes(e.status)) return 'Update the hub to start tasks with files. Nothing was started.'
+  }
   if (e.code !== 'creation_changed') return String(e.message || e)
   // The start before this one had arrived after all, and the form was changed since.
   const earlier = await api.createdSession(key).catch(() => null)
@@ -367,6 +393,10 @@ async function failedStart(e) {
 
 async function submit() {
   error.value = ''
+  if (attachments.value.length && (needsSchedule.value || attachments.value.some(item => item.error))) {
+    error.value = needsSchedule.value ? 'Remove attachments or choose a one-time task.' : 'Remove the files marked with an error before starting.'
+    return
+  }
   if (needsSchedule.value && !form.value.schedule.trim()) {
     error.value = 'Choose when this routine runs before you save it.'
     void jump('[data-routine-time], [data-schedule]')
@@ -471,7 +501,13 @@ async function submit() {
       throw new Error(`${label} is not available on this hub, so nothing was started.` + (next ? ` ${next.label} is selected now. Check the agent and the billing, then start again.` : ''))
     }
     startKey ??= takeKey()
-    const session = await startSession(api, request, { key: startKey, routine: needsSchedule.value, onLost: () => { answerLost.value = true },
+    const files = attachments.value.map(({ name, mimeType, size }) => ({ name, mimeType, size }))
+    if (files.length) {
+      const owner = auth.startOwner
+      storageWarning.value = !await keepStart(owner, startKey, attachments.value.map(item => item.file))
+      if (mine.cancelled) { await discardStart(owner, startKey); return }
+    }
+    const session = await startSession(api, request, { key: startKey, files, routine: needsSchedule.value, onLost: () => { answerLost.value = true },
       sending: () => { if (!mine.cancelled) start.value = 'sent'; return !mine.cancelled } })
     startKey = null
     if (remember) void api.rememberRepositorySettings(request.repos.map(repo => repo.url), request.repositorySettings).catch(() => {})
@@ -501,12 +537,18 @@ async function submit() {
       <h1 class="form-title">What should get done?</h1>
       <!-- Nothing here can be changed while it starts or after it has started; Cancel below stays. -->
       <div class="fields" :inert="busy" data-new-fields>
-          <div class="task-card">
+          <div class="task-card" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer?.files)">
             <label for="new-task-text">Describe it the way you would to a colleague</label>
             <small v-if="placeholders.length" class="hint" data-new-placeholders>Replace the parts in [brackets]: {{ placeholders.join(', ') }}</small>
             <p v-if="replaced" class="undo" role="status" data-example-undo>The example replaced your text. <button type="button" @click="undoExample">Undo</button></p>
-            <textarea id="new-task-text" ref="taskBox" v-model="form.prompt" class="task" data-new-task @input="replaced = ''"
+            <textarea id="new-task-text" ref="taskBox" v-model="form.prompt" class="task" data-new-task @paste="pasteAttachments($event, addFiles)" @input="replaced = ''"
               :placeholder="needsPrompt ? 'What should the agent do?' : 'What should the agent do? Leave it empty to start and write in the chat.'"></textarea>
+            <div v-if="!needsSchedule || attachments.length" class="answer-controls task-files">
+              <ComposerFilePicker v-if="!needsSchedule" @files="addFiles" />
+              <span v-if="!attachments.length">Attach files or paste an image</span>
+              <ChatAttachments v-else :items="attachments" :remove="removeFile" :retry="() => {}" />
+            </div>
+            <small v-if="storageWarning" role="status">Keep this page open until all files arrive. This browser could not save a copy.</small>
             <small v-if="wantsRepository" class="hint below" role="status" data-example-repository>This example works in a repository. <button type="button" @click="jump('[data-new-repositories] input')">Choose one under Developer settings</button></small>
             <SystemPromptField v-model="form.systemPrompt" :added="rulesText" class="standing" />
             <small v-if="!browserReady" class="hint below" data-no-browser>The browser is switched off on this hub. The agent cannot click, type or sign in on web pages.</small>
@@ -698,6 +740,8 @@ async function submit() {
 .form-title { margin: 4px 0 18px; font-size: clamp(30px, 4vw, 40px); font-weight: 600; line-height: 1.1; }
 .columns { display: flex; flex-wrap: wrap; margin-top: 18px; gap: 28px 40px; align-items: flex-start; }
 .left { flex: 3 1 440px; min-width: 0; } .right { flex: 2 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 22px; }
+.task-files { display: flex; align-items: center; gap: var(--composer-gap); color: var(--muted); font-size: 13px; }
+.task-files :deep(button) { min-width: max(24px, var(--composer-hit)); min-height: max(24px, var(--composer-hit)); }
 .task-card { padding: 18px 22px; border-radius: 20px; background: var(--panel-2); }
 .task-card label, legend { margin: 0 0 12px; padding: 0; color: var(--strong); font: 600 16px/1.4 var(--ui); }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
