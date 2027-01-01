@@ -115,6 +115,9 @@ session locks of a replica now share one (`SharedAdvisoryLocks`).
 - **If the server refuses to end it, its locks wait.** Some managed servers keep that right to themselves. The locks stay on
   the old connection until the server gives it up, and until then nobody gets them, on any replica. All other
   sessions go on with the new connection. The refusal is logged once.
+- **An ended connection does not lead to a wrong "already in progress".** Measured with the lock taken 39,577 times while its
+  connection was ended 9,720 times: no wrong refusal, and 30 times the plain "no database connection" answer. Not measured
+  this way: a dead network and a server that refuses to end the old connection, where the lock can stay taken as described above.
 - **A pooler has to keep sessions.** In transaction mode, consecutive statements reach different server
   processes, and no advisory lock held longer than a transaction works, these or the older ones.
 - **A lock another replica got in between is lost.** That is logged with the session. Until its holder ends, nobody
