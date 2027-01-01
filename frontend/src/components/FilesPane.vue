@@ -352,6 +352,8 @@ async function download(file) {
 /* One line. Beside the preview there is not always room for both, and then the size is the one to go. */
 .file-facts { display: flex; flex-wrap: wrap; gap: 0 8px; height: 1.3em; overflow: hidden; line-height: 1.3; white-space: nowrap; }
 .file-facts .exact { display: none; }
+/* Inside the row: the list scrolls, and cuts off what is drawn outside its left and upper edge. */
+.file-select:focus-visible { outline-offset: -2px; border-radius: 10px; }
 .file-select:focus-visible .file-facts { height: auto; white-space: normal; }
 .file-select:focus-visible .short { display: none; }
 .file-select:focus-visible .exact { display: inline; }
