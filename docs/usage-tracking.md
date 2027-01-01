@@ -5,8 +5,8 @@ the numbers come from and how the hub decides whether a number is money. The dat
 owner-scoped: every query filters on the caller's owner, and the owner of a row comes from the
 sessions registry, never from the payload that delivered the numbers.
 
-A report carries totals or deltas without a reliable time for each charge. The current owner and
-reporting month therefore receive the API cost. Reconstructing a split at handover would require
+A report carries totals or deltas without a reliable time for each charge. While the session still exists,
+late API costs count toward the current owner’s budget for the reporting month. Splitting them would require
 timestamps the reports do not supply. Reports lock the session before writing session usage and
 then monthly totals, matching the order in which handover moves them. For a deleted session,
 the retained usage row supplies the accounting owner.
