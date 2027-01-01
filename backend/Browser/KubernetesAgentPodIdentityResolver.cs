@@ -70,7 +70,11 @@ public sealed class KubernetesAgentPodIdentityResolver : IAgentPodIdentityResolv
         if (!MatchesScheduledAgent(agent, cron.Status!.Active, sessionId, address, callbackToken)) return null;
         var ends = job.Status?.StartTime is { } started && job.Spec?.ActiveDeadlineSeconds is { } seconds
             ? started.ToUniversalTime().AddSeconds(seconds) : (DateTime?)null;
-        return new(job.Metadata.Uid, agent.Metadata.Uid, ends);
+        var annotations = job.Spec?.Template?.Metadata?.Annotations;
+        return new(job.Metadata.Uid, agent.Metadata.Uid, ends) {
+            UploadGrants = annotations is not null && annotations.TryGetValue(Services.RoutineUploadPolicy.Annotation, out var grants)
+                ? grants.Split(',', StringSplitOptions.RemoveEmptyEntries) : []
+        };
     }
 
     public static bool IsLive(V1CronJob cron, IEnumerable<V1Job> jobs, IEnumerable<V1Pod> pods, ScheduledRun run) =>

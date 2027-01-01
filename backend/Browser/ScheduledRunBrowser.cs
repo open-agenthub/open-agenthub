@@ -5,6 +5,8 @@ namespace AgentHub.Api.Browser;
 /// <param name="EndsAt">When Kubernetes ends the Job, if it has a deadline.</param>
 public sealed record ScheduledRun(string JobUid, string PodUid, DateTime? EndsAt = null)
 {
+    public string[] UploadGrants { get; init; } = [];
+
     /// <summary>Whether both mean the same pod of the same Job. The end is not part of the identity.</summary>
     public bool Is(ScheduledRun? other) => other is not null && other.JobUid == JobUid && other.PodUid == PodUid;
     public bool Owns(BrowserLease lease) => lease.RunUid == JobUid && lease.AgentPodUid == PodUid;

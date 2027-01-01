@@ -106,6 +106,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public bool Suspended => _cron["spec"]?["suspend"]?.GetValue<bool>() == true;
     public IReadOnlyList<string> MoveAnnotations => (_cron["metadata"]!["annotations"] as JsonObject)?
         .Select(a => a.Key).Where(k => k.StartsWith("agenthub.dev/project-move")).ToList() ?? [];
+    public string? UploadSnapshot => _cron["spec"]!["jobTemplate"]!["spec"]!["template"]!["metadata"]?["annotations"]?["upload-grants"]?.GetValue<string>();
     public IReadOnlyList<string> TemplateEnvNames => _cron["spec"]!["jobTemplate"]!["spec"]!["template"]!["spec"]!["containers"]!
         .AsArray().Single(c => c!["name"]!.GetValue<string>() == "agent")!["env"]!.AsArray().Select(e => e!["name"]!.GetValue<string>()).ToList();
     /// <summary>The template's reference for <paramref name="name"/> into the variable copy: what a run's pod resolves.</summary>

@@ -13,6 +13,26 @@ namespace AgentHub.Api.Tests;
 public class ScheduledSessionTaskTests
 {
     [Fact]
+    public async Task OnlyTheOwnerSetsTheNextJobsUploadSites()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        var edit = new UpdateSessionRequest { ScheduledBrowser = true, RoutineUploadSites = ["https://EXAMPLE.com:443"] };
+        await Assert.ThrowsAsync<ArgumentException>(() => rig.Service.UpdateSessionAsync("owner", "sid", edit));
+        edit = edit with { OwnerMoves = true };
+        var info = await rig.Service.UpdateSessionAsync("owner", "sid", edit);
+        Assert.Equal(["https://example.com"], info.RoutineUploadSites);
+        var original = Assert.Single(rig.Record.RoutineUploadSites).Value;
+        Assert.Equal(original, rig.UploadSnapshot);
+        await rig.Service.UpdateSessionAsync("owner", "sid", edit with { RoutineUploadSites = ["example.com", "example.com:444"] });
+        Assert.Contains(original, rig.UploadSnapshot);
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { ScheduledBrowser = false });
+        Assert.Empty(rig.Record.RoutineUploadSites);
+        Assert.Equal("", rig.UploadSnapshot);
+        await rig.Service.UpdateSessionAsync("owner", "sid", edit);
+        Assert.NotEqual(original, rig.UploadSnapshot);
+    }
+
+    [Fact]
     public async Task ANewTask_ReachesTheTemplateAndTheRecord_AndLeavesTheOtherVariablesAlone()
     {
         await using var rig = await ScheduleClusterRig.Start();

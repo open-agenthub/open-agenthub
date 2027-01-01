@@ -100,6 +100,7 @@ public sealed class SessionsController : ControllerBase
         if (creationKey is not null && !Guid.TryParseExact(creationKey, "D", out _)) return BadRequest($"{CreationKeyHeader} must be a UUID.");
         try
         {
+            req = req with { OwnerSetsUploads = true };
             return Ok(creationKey is null ? await _svc.CreateSessionAsync(Owner, req, ct)
                 : await _svc.CreateSessionOnceAsync(Owner, req, Guid.ParseExact(creationKey, "D"), ct));
         }
