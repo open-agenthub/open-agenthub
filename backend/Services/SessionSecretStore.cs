@@ -78,11 +78,15 @@ public static class SessionSecretStore
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AnyField = false);
 
     public static SessionSecretInfo Info(Entry e) => new(e.Id, e.Name, e.Delivery, e.Description, e.UpdatedAt, e.Sites, e.AnyField,
-        IsWithheld(e) ? "This name is reserved now, so no session receives this secret. Rename it or deliver it as a file." : null);
+        IsWithheld(e) ? WithheldNotice : null);
+
+    public const string WithheldNotice = "This name is reserved now, so no session receives this secret. Rename it or deliver it as a file.";
 
     /// <summary>A variable stored before its name became reserved. It stays listed, masked, renamable and
     /// removable like any other, but no session receives it.</summary>
-    public static bool IsWithheld(Entry e) => e.Delivery == SessionSecretDelivery.Env && IsReservedEnvName(e.Name);
+    public static bool IsWithheld(Entry e) => IsWithheld(e.Name, e.Delivery);
+
+    public static bool IsWithheld(string name, string delivery) => delivery == SessionSecretDelivery.Env && IsReservedEnvName(name);
 
     /// <summary>The stored entries whose value is present. Malformed metadata yields an empty list:
     /// it was validated when stored, so a bad document is corruption, and throwing here would stop
@@ -221,7 +225,7 @@ public static class SessionSecretStore
 
     /// <summary>Why a new secret cannot have this name, or null when it can.</summary>
     public static string? NameError(string? name, string delivery) => FormatError(name, delivery)
-        ?? (delivery == SessionSecretDelivery.Env && IsReservedEnvName(name!)
+        ?? (IsWithheld(name!, delivery)
             ? $"'{name}' is set by the session runtime and cannot be overridden by a secret." : null);
 
     private static string? FormatError(string? name, string delivery)

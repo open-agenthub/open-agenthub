@@ -78,7 +78,8 @@ public sealed record StoredSessionSecretGrant(string SecretId, bool InheritToChi
     public bool WidenedCeiling { get; init; }
 }
 
-public sealed record SessionSecretProvenance(string Id, string Name, string Delivery, string Provenance, bool InheritToChildren);
+public sealed record SessionSecretProvenance(string Id, string Name, string Delivery, string Provenance, bool InheritToChildren,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Notice = null);
 
 /// <summary>A secret on its way to the browser pod. Never part of an answer, and its text form names no value.</summary>
 public sealed record BrowserSecret(string Id, string Name, IReadOnlyList<string> Sites, bool AnyField, byte[] Value)

@@ -45,6 +45,15 @@ test('secret_request waits for the owner and reports where the variable is, neve
   assert.equal(JSON.stringify(result).includes('value'), false);
 });
 
+test('secrets_list promises nothing about a variable whose name is reserved now', async () => {
+  const { listSecrets } = await load();
+  const secret = { id: 's1', name: 'BUN_SAMPLE', delivery: 'env', restartRequired: true, notice: 'Rename it.' };
+  const list = await listSecrets(fakeClient({ list: { secrets: [secret] } }), {});
+  assert.deepEqual(list.secrets, [{ id: 's1', name: 'BUN_SAMPLE', delivery: 'env', present: false, note: 'Rename it.' }]);
+  // A container started before still has it.
+  assert.equal((await listSecrets(fakeClient({ list: { secrets: [secret] } }), { BUN_SAMPLE: 'x' })).secrets[0].present, true);
+});
+
 test('secret_request for a file waits until the file is in the pod', async () => {
   const { requestSecret } = await load();
   const client = fakeClient({ create: { status: 'provided', name: 'sa.json', delivery: 'file' } });

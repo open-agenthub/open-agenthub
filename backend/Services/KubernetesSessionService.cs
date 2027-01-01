@@ -839,6 +839,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var stored = SessionSecretStore.Read(data);
         var entry = stored.FirstOrDefault(e => e.Id == secretId)
             ?? throw new ArgumentException($"No stored secret with id '{secretId}'.");
+        // Nothing would arrive, and the agent asking for it would be told that it has it.
+        if (SessionSecretStore.IsWithheld(entry)) throw new ArgumentException(SessionSecretStore.WithheldNotice);
         if (await AddAnswerAsync(owner, rec, secretId, null, ct) || change is not null)
         {
             var (sessions, projects) = await SecretSelectionsAsync(owner, ct);
@@ -4453,7 +4455,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         {
             var grant = grants.FirstOrDefault(g => g.SecretId == s.Id);
             return new SessionSecretProvenance(s.Id, s.Name, s.Delivery, grant?.Source ?? "project",
-                selected.Contains(s.Id) || grant?.InheritToChildren == true);
+                selected.Contains(s.Id) || grant?.InheritToChildren == true, s.Notice);
         }).ToList();
     }
 

@@ -179,6 +179,25 @@ public class SessionSecretCopyOrderTests
     }
 
     [Fact]
+    public async Task ASecretWhoseNameIsReservedNow_CannotBeGranted_UntilTheAnswerChangesIt()
+    {
+        var (rig, id) = await InteractiveAsync("env", grant: false);
+        await using var _ = rig;
+        rig.RenameStored(Name, "NODE_SAMPLE");
+
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => rig.Service.GrantSessionSecretAsync("owner", "sid", id));
+        Assert.Equal(SessionSecretStore.WithheldNotice, refused.Message);
+        await Assert.ThrowsAsync<ArgumentException>(() => rig.Service.EnsureSecretGrantFitsAsync("owner", "sid", id, null));
+        await Assert.ThrowsAsync<ArgumentException>(() => rig.Service.EnsureSecretGrantFitsAsync("owner", "sid", id, new("NODE_SAMPLE", "env", Two, null, id)));
+
+        var asFile = new UpsertSessionSecretRequest("NODE_SAMPLE", "file", null, null, id);
+        await rig.Service.EnsureSecretGrantFitsAsync("owner", "sid", id, asFile);
+        await rig.Service.UpsertSessionSecretAsync("owner", asFile);
+        await rig.Service.GrantSessionSecretAsync("owner", "sid", id);
+        Assert.Equal(One, rig.Copy("file")["NODE_SAMPLE"]);
+    }
+
+    [Fact]
     public async Task OwnerMask_IsReadOnce_AndForgottenWithEveryWrite()
     {
         var (rig, id) = await InteractiveAsync("env", grant: false);

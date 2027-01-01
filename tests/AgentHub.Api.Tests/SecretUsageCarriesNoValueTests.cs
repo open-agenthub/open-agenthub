@@ -28,7 +28,7 @@ public class SecretUsageCarriesNoValueTests
     [Fact]
     public void TheProvenanceAndProjectTypes_HaveNoValueField()
     {
-        Assert.Equal(["Id", "Name", "Delivery", "Provenance", "InheritToChildren"],
+        Assert.Equal(["Id", "Name", "Delivery", "Provenance", "InheritToChildren", "Notice"],
             typeof(SessionSecretProvenance).GetProperties().Select(p => p.Name));
         Assert.DoesNotContain(PropertyPaths(typeof(ProjectInfo)), p => p.Contains("Value", StringComparison.OrdinalIgnoreCase));
     }
