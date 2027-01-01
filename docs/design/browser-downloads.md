@@ -1,0 +1,58 @@
+# Delivering a browser download to Files
+
+## Decision
+
+An agent asks for one file with `browser_click(download: true)`. A person who
+can control the session and write Files can arm the next click in the browser
+bar. The control is in the session when the picture is in a separate window.
+A share link grants no transfer rights. The hub chooses the transfer ID and
+records the session, owner, lease and principal before asking the supervisor
+to arm. The browser has one slot across all clients.
+
+A trusted click in the selected document starts the watch for a response.
+A directly opened tab belongs to that click too. The supervisor reads the
+original document response before the PDF viewer can replace it. A regular
+HTML navigation is left alone. This preserves POST bodies, cookies and
+responses from a service worker. Page-generated blob and data downloads
+get their own result code until the next increment.
+
+The browser allows 60 seconds for the start and two minutes from the first
+byte. It stages the first file on a 64 MiB memory volume and counts bytes
+even without a response length. It counts additional files seen during
+capture, including a short settling interval of 300 ms. A later independent
+download cannot be attributed to that click. The transfer limit is 50 MiB.
+Files can impose a smaller limit. A native download must have the expected
+browser-generated ID in that click's temporary directory. No path reported
+by a page or another client is used as a source.
+
+## Completion
+
+The lease callback streams the bytes to the hub. One conditional database
+update claims the transfer across replicas. The hub checks access again,
+reserves a new Files ID, records it, streams the bytes and checks the lease
+and access again before completing. Files validation, quotas and storage
+apply. Routines need object storage. The Ready state in Files determines
+completion, including when a response was lost. Stopping a browser ends
+unfinished transfers. The user can retry with a new click. The local copy
+can be retried separately with `browser_download_status` and the transfer ID.
+
+Recent status is kept separately from the conversation. The viewer and
+tools can see up to 25 recent transfers. Removing the session or changing
+the owner clears transfer history. This does not change Files retention.
+
+A site can put sensitive data into file bytes, including text entered by
+name. As with screenshots, page text masking cannot protect that content.
+Only save files from a trusted source. The tool treats names and content as
+untrusted data and gives no instruction to run or unpack a file. Files owns
+its previews. HTML stays opaque and SVG follows the Files image rules.
+
+## Alternatives considered
+
+- A shared directory would couple pod lifetimes and bypass Files quotas.
+- Watching a folder cannot establish which click produced a file or that the
+  browser has finished writing it.
+- Repeating the request from the hub loses browser state and could repeat a
+  form submission.
+- Saving every unsolicited download would let a background page fill Files.
+- Retrying a click after a failed local copy could duplicate a purchase or
+  report. Retrying the Files lookup is sufficient.

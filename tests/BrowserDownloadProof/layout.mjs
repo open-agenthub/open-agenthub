@@ -22,6 +22,7 @@ await writeFile(join(root, 'display.js'), `export default class {
 await writeFile(join(root, 'fixture.js'), `import { createApp, h } from 'vue'
 import SessionWorkspace from './src/components/SessionWorkspace.vue'
 import Conversation from './src/components/workspace/ConversationTimeline.vue'
+import SecretRequestCard from './src/components/SecretRequestCard.vue'
 import BrowserSiteFields from './src/components/BrowserSiteFields.vue'
 import './src/fonts.js'
 import './src/theme.css'
@@ -29,7 +30,12 @@ import './src/style.css'
 const params = new URLSearchParams(location.search)
 document.documentElement.dataset.theme = params.get('theme') || 'light'
 const rows = [{ state:'complete', name:'invoice-127.pdf', size:36864, site:'https://example.com', fileId:'one', transferId:'first' }]
+if (params.has('errors')) rows.splice(0,1,
+  { transferId:'large', state:'failed', reason:'too_large' },
+  { transferId:'generated', state:'failed', reason:'page_generated_file' })
 window.fetch = async (url, opts = {}) => {
+  if (String(url).includes('/secret-requests/history')) return Response.json([{ id:'order', sessionId:'demo',
+    name:'portal', delivery:'browser', site:'https://example.com', status:'pending', canAnswer:true }])
   if (String(url).includes('/downloads')) {
     if (opts.method === 'POST') {
       rows.unshift({ state:'armed', transferId:'next', viewer:true })
@@ -41,12 +47,13 @@ window.fetch = async (url, opts = {}) => {
     }
     return Response.json(rows)
   }
-  return Response.json(String(url).endsWith('/files') ? [] : {})
+  return Response.json((String(url).endsWith('/files') || String(url).endsWith('/secrets')) ? [] : {})
 }
-const session = { id:'demo', title:'Invoices', browser:{phase:'Running'} }
+const session = { id:'demo', title:'Invoices', mode:'Interactive', phase:'Running', browser:{phase:'Running'} }
 const items = [{role:'user',text:'Save the January invoice.',index:0}, {role:'assistant',text:'I found invoice 127.',index:1}]
 createApp({ render: () => params.has('grant')
   ? h('main',{style:'max-width:560px;margin:0 auto;padding:16px'},[h('h2','Browser access'),h(BrowserSiteFields,{id:'demo',sites:'https://example.com'})])
+  : params.has('request') ? h('main',{style:'max-width:560px;height:100%;margin:0 auto'},[h(SecretRequestCard,{session})])
   : h(SessionWorkspace,{session,canWrite:true,working:true},{default:()=>h(Conversation,{sessionId:'demo',items})})
 }).mount('#app')`)
 const server = await createServer({ root, configFile: false, plugins: [vue()],

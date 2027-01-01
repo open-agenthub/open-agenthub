@@ -17,7 +17,7 @@ Cursor sessions: an `agenthub_browser` entry in its `.cursor/mcp.json` takes the
 ([`agent-capability-prompt.md`](agent-capability-prompt.md#a-project-that-uses-a-reserved-name)). It exposes:
 
 - `browser_start`, `browser_status`, and `browser_stop`
-- `browser_navigate`, `browser_snapshot`, `browser_click`, and `browser_type`
+- `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_download_status` and `browser_type`
 - `browser_screenshot`, `browser_tabs`, and `browser_dialog`
 
 With auto-approve off, autonomous policies must explicitly allow

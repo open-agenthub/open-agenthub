@@ -281,14 +281,14 @@ onBeforeUnmount(() => {
   <section data-browser-pane class="browser-pane" :class="[`is-${phase.toLowerCase()}`, { standalone }]" :aria-label="statusLabel">
     <div v-if="!standalone" class="browser-strip">
       <!-- Nobody holds the browser alone: there is no lock, so the bar does not claim one (#783). -->
-      <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared' : 'The agent’s browser' }}</span></span>
+      <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared with the agent' : 'The agent’s browser' }}</span></span>
       <span v-if="clipboardNotice" class="browser-state is-notice" role="status">{{ clipboardNotice }}</span>
       <span v-else-if="connectionState !== 'connected' || phase !== 'Running'" class="browser-state">{{ statusLabel }}</span>
       <span class="strip-gap"></span>
-      <DownloadButton v-if="canSave" />
       <button v-if="canWrite && working && !standalone && !poppedOut" type="button" data-browser-stop aria-label="Stop the agent" title="Stop the agent — ends its current turn" @click="emit('stop')">Stop<span class="long">&nbsp;the agent</span></button>
       <button v-if="!standalone && !poppedOut" type="button" class="cover" data-browser-cover @click="emit('cover', !covers)">{{ covers ? 'Show chat' : 'Full screen' }}</button>
       <button v-if="!standalone && !poppedOut" type="button" class="pop-out" @click="popOut()">Pop out</button>
+      <DownloadButton v-if="canSave" />
     </div>
     <span v-if="standalone && clipboardNotice" class="browser-notice" role="status">{{ clipboardNotice }}</span>
     <div v-show="!poppedOut" ref="host" class="browser-canvas" data-browser-canvas @keydown.capture="keypad"></div>
@@ -310,7 +310,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .browser-pane { --frame: var(--accent); position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; box-sizing: border-box; overflow: hidden; border: 4px solid var(--frame); border-top: 0; border-radius: 18px; background: var(--frame); }
 .browser-strip { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 6px 0 12px; color: var(--on-accent); font-size: 15px; }
-.browser-strip button { flex: none; min-height: 36px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--bg); color: var(--text); font-size: 14px; font-weight: 600; }
+.browser-strip button { flex: none; min-height: 36px; padding: 0 14px; border-radius: 10px; font-size: 14px; font-weight: 600; }
+.browser-strip button:not(.save-download) { border: 0; background: var(--bg); color: var(--text); }
 .browser-mark { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .strip-gap { flex: 1; }
 .short, .browser-strip .cover { display: none; }
@@ -333,8 +334,8 @@ onBeforeUnmount(() => {
   .browser-strip:has(.save-download) button { padding-inline: 8px; }
   .browser-strip .browser-state.is-notice { white-space: normal; }
 }
-@container (max-width: 370px) {
-  .browser-strip:has(.save-download) .browser-mark { display: none; }
+@container (max-width: 530px) {
+  .browser-strip:has(.save-download[aria-pressed=true]) .browser-mark { display: none; }
 }
 @media (pointer: coarse), (max-width: 760px) { .browser-strip button { min-height: 44px; } }
 .browser-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

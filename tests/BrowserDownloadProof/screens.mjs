@@ -10,10 +10,12 @@ try {
   for (const width of [390, 1440]) {
     const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 }, hasTouch: width === 390 })
     page.setDefaultTimeout(10000)
+    const errors = []
+    page.on("pageerror", error => errors.push(error.message))
     for (const theme of ['light', 'dark']) {
-      for (const panel of ['viewer', 'grant']) {
+      for (const panel of ['viewer', 'grant', 'request', ...(stage === 'after' ? ['errors'] : [])]) {
         await page.goto('http://127.0.0.1:5173/?theme=' + theme + '&' + panel)
-        await page.locator(panel === 'grant' ? '[data-browser-sites]' : '[data-browser-canvas] a').waitFor()
+        await page.locator(panel === 'grant' ? '[data-browser-sites]' : panel === 'request' ? '[data-secret-request-site]' : '[data-browser-canvas] a').waitFor()
         await page.evaluate(() => document.fonts.ready)
         if (stage === 'after' && panel === 'viewer') {
           const button = page.locator('[data-save-download]')
@@ -24,17 +26,21 @@ try {
           console.log(width, theme, controls)
           const min = width === 390 ? 44 : 24
           assert.ok(controls.every(([,w,h,b]) => w >= min && h >= min && b <= inner(page)))
-          await page.keyboard.press('Tab')
+          for (let i = 0; i < 4 && !await button.evaluate(el => el.matches(':focus-visible')); i++)
+            await page.keyboard.press('Tab')
           assert.equal(await button.evaluate(el => el.matches(':focus-visible')), true)
           await page.keyboard.press('Enter')
-          await page.getByRole('button', { name: 'Cancel save' }).waitFor()
+          await page.getByRole('button', { name: 'Saving next download · Cancel' }).waitFor()
+          await page.screenshot({path:join(out, ['954',stage,'armed',width,theme].join('-') + '.png')})
           await page.keyboard.press('Space')
           await page.getByRole('button', { name: 'Save next download' }).waitFor()
         }
+        if (panel === 'errors') await page.locator('.downloads summary').click()
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
         await page.screenshot({path:join(out, ['954',stage,panel,width,theme].join('-') + '.png')})
       }
     }
+    assert.deepEqual(errors, [])
     await page.close()
   }
 } finally { await browser.close() }
