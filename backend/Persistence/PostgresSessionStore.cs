@@ -282,7 +282,7 @@ public interface ISessionStore
     /// <c>agent_working_at</c> and the optional memory reading together.
     /// </summary>
     Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null, bool firstTurn = false) => Task.CompletedTask;
-    Task ReopenStartFilesAsync(string owner, string id, CancellationToken ct) => throw new NotSupportedException();
+    Task ReopenStartFilesAsync(string owner, string id, CancellationToken ct, bool saved = false) => throw new NotSupportedException();
     Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default) => Task.CompletedTask;
     Task SetRuntimeMcpProblemsAsync(string id, string callbackToken, string? run, string launch, RuntimeMcpProblem[] problems, CancellationToken ct = default) => Task.CompletedTask;
     Task SetRepositorySettingsReportAsync(string id, string callbackToken, string? run, string launch, RepositorySettingsReport report, CancellationToken ct = default) => Task.CompletedTask;
@@ -1074,12 +1074,12 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task ReopenStartFilesAsync(string owner, string id, CancellationToken ct)
+    public async Task ReopenStartFilesAsync(string owner, string id, CancellationToken ct, bool saved = false)
     {
         // Invalidate a late acknowledgement from the retired pod before another launch can read the set.
         await using var cmd = _db.CreateCommand("""
             UPDATE sessions SET model_launch = NULL,
-                start_files = CASE WHEN start_files->>'Started' = 'true' OR start_files->>'Released' IS NULL THEN start_files
+                start_files = CASE WHEN ($4 AND start_files->>'Started' = 'true') OR start_files->>'Released' IS NULL THEN start_files
                     ELSE start_files || jsonb_build_object('Released', NULL, 'Revision', $3::uuid,
                         'Deadline', clock_timestamp() + interval '30 minutes') END
             WHERE owner = $1 AND id = $2 AND start_files IS NOT NULL
@@ -1087,6 +1087,7 @@ public sealed class PostgresSessionStore : ISessionStore
         cmd.Parameters.AddWithValue(owner);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(Guid.NewGuid());
+        cmd.Parameters.AddWithValue(saved);
         if (await cmd.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("The task changed. Refresh and retry.");
     }
 

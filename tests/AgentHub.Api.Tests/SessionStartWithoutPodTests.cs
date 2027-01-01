@@ -15,7 +15,7 @@ public class SessionStartWithoutPodTests
 {
     private sealed record Scene(PostgresSharingDatabase Database, ScheduleClusterRig Rig, KubernetesSessionService Service, PostgresSessionExpiryLock Locks) : IAsyncDisposable
     {
-        public static async Task<Scene> StartAsync(string status = "Paused")
+        public static async Task<Scene> StartAsync(string status = "Paused", bool savedState = false)
         {
             var database = await PostgresSharingDatabase.CreateAsync();
             await new PostgresSessionInterruptionStore(database.Configuration).InitializeAsync();
@@ -25,7 +25,7 @@ public class SessionStartWithoutPodTests
             // One object for both, as in a real replica: the service asks it whether the recovery's lock still holds.
             var locks = new PostgresSessionExpiryLock(database.Configuration);
             var service = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration),
-                startMarker: new PostgresSessionStartMarker(database.Configuration), interruptions: new PostgresSessionInterruptionStore(database.Configuration), lifecycle: locks);
+                startMarker: new PostgresSessionStartMarker(database.Configuration), interruptions: new PostgresSessionInterruptionStore(database.Configuration), lifecycle: locks, savedState: savedState);
             await service.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
             return new(database, rig, service, locks);
         }
@@ -136,7 +136,7 @@ public class SessionStartWithoutPodTests
     [PostgreSqlFact]
     public async Task StartFilesUseOneKeyAndOnlyTheCurrentLaunchCanConfirm()
     {
-        await using var scene = await Scene.StartAsync();
+        await using var scene = await Scene.StartAsync(savedState: true);
         var key = Guid.NewGuid();
         var request = Asked() with { InitialFiles = [new("chart.png", "image/png", 9)] };
         var first = await scene.Service.CreateSessionOnceAsync("owner", request, key);
@@ -205,11 +205,12 @@ public class SessionStartWithoutPodTests
     }
 
     [PostgreSqlTheory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task StartFilesNeverReplayAfterWorkEvenWithNoHistoryOrFiles(bool clear)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task StartFilesResumeAccordingToSavedStateEvenWhenHistoryIsEmpty(bool clear, bool saved)
     {
-        await using var scene = await Scene.StartAsync();
+        await using var scene = await Scene.StartAsync(savedState: saved);
         var session = await scene.Service.CreateSessionOnceAsync("owner",
             Asked() with { InitialFiles = [new("chart.png", "image/png", 9)] }, Guid.NewGuid());
         var id = session.Id;
@@ -238,8 +239,19 @@ public class SessionStartWithoutPodTests
             Assert.True(outcome.Scheduled);
         }
         await scene.Service.PauseSessionAsync("owner", id);
-        Assert.Null((await scene.Service.ResumeSessionAsync("owner", id)).WaitingForFiles);
+        var resumed = await scene.Service.ResumeSessionAsync("owner", id);
         Assert.True((await scene.RowAsync(id)).StartFiles!.Started);
+        if (saved) Assert.Null(resumed.WaitingForFiles);
+        else
+        {
+            Assert.NotNull(resumed.WaitingForFiles);
+            var missing = await db.ChangeAsync("owner", id,
+                (s, now) => s.Acknowledge(s.Revision, "replacement", "deleted", now), default);
+            Assert.True(missing!.ReadFailed);
+            Assert.Equal(1, (await scene.Service.GetSessionAsync("owner", id))!.WaitingForFiles!.Missing);
+            var partial = await db.ChangeAsync("owner", id, (s, now) => s.Confirm(missing.Revision, now), default);
+            Assert.Null(Assert.Single(partial!.Files).Id);
+        }
     }
 
     private sealed class LoseOnce : ISessionExpiryLock, IAsyncDisposable

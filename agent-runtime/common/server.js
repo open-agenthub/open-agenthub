@@ -821,6 +821,7 @@ function createCommonServer(options = {}) {
   let modelOutput;
   let fileTurnStarted = false;
   let firstFileReport = false;
+  let loginWrapper = false;
   function filePromptDelivered() {
     if (env.AGENTHUB_WAIT_FOR_FILES !== '1' || fileTurnStarted) return;
     // All terminal drivers hand over the prompt in argv. A pipe must finish its write first.
@@ -828,7 +829,7 @@ function createCommonServer(options = {}) {
     workReport?.check();
   }
   function workSample() {
-    if (env.AGENTHUB_WAIT_FOR_FILES === '1' && !fileTurnStarted) return { state: 'idle' };
+    if (env.AGENTHUB_WAIT_FOR_FILES === '1' && !fileTurnStarted && !loginWrapper) return { state: 'idle' };
     if (firstFileReport) {
       firstFileReport = false;
       return { state: 'working', mark: 'first-file-turn' };
@@ -841,6 +842,7 @@ function createCommonServer(options = {}) {
     const state = mode !== 'interactive' ? (exited ? 'idle' : 'working') : activityState(WORK_REPORT_MS);
     // A CLI's spinner is output as well and would hide a turn that hangs. So output is progress
     // only where nothing better is known.
+    if (loginWrapper && state === 'working') fileTurnStarted = true;
     const better = nextTurn || typeof driver.findTranscript === 'function';
     return { state, mark: turnEvents + '|' + stallProgress + '|' + transcriptMark() + '|' + (better ? '' : activityLastOutput) };
   }
@@ -1764,7 +1766,6 @@ function createCommonServer(options = {}) {
   let waitingForFiles = env.AGENTHUB_WAIT_FOR_FILES === '1';
   function startAgent(allowResume) {
     if (waitingForFiles) return;
-    if (fileTurnStarted) env.AGENTHUB_PROMPT = '';
     if (modNextTurn) {
       // A replacement CLI must establish its own liveness before we promise a next turn.
       lastModHeartbeat = Number.NEGATIVE_INFINITY;
@@ -1807,7 +1808,9 @@ function createCommonServer(options = {}) {
       cwd, env: agentEnv
     });
 
-    filePromptDelivered();
+    // A login wrapper can wait for a person before it runs the command.
+    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash';
+    if (!loginWrapper) filePromptDelivered();
     // Without it there is no telling whether an Enter would answer a dialog.
     if (stallWatch || mode === 'interactive') {
       try { terminalScreen?.dispose(); } catch {}

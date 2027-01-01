@@ -151,3 +151,43 @@ test('waiting refuses terminal input, chat and queued messages without starting 
     assert.equal(h.spawns.length + h.children.length, 0);
   }
 });
+
+test('saved state uses each ordinary resume command, including the autonomous prompt', () => {
+  const { createHarness } = require('./common-server-harness');
+  for (const name of ['claude', 'codex', 'cursor', 'opencode', 'openclaw']) {
+    const driver = require('../../' + name + '/driver');
+    for (const mode of ['interactive', 'autonomous']) {
+      const session = { ...env, AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1',
+        AGENTHUB_CLAUDE_SESSION_ID: 'ae34908e-4001-488b-a977-fb53ec251100', AGENTHUB_MODE: mode };
+      const h = createHarness(session, { buildCommand: driver.buildCommand });
+      assert.equal(h.spawns.length, 1, name);
+      assert.equal(h.spawns[0].args.includes(env.AGENTHUB_PROMPT), mode === 'autonomous', name);
+      assert.ok(!h.requests.some(r => r.url.endsWith('/start-files')));
+    }
+  }
+});
+
+test('a sign-in wrapper and its in-pod credential restart keep the complete file prompt', async () => {
+  const { createHarness, requestHttp } = require('./common-server-harness');
+  const driver = require('../../claude/driver');
+  const file = { id: 'a'.repeat(32), name: 'chart.png', size: 12, mimeType: 'image/png' };
+  const h = createHarness({ ...env, AGENTHUB_CLAUDE_SIGN_IN: '1', AGENTHUB_WAIT_FOR_FILES: '1' },
+    { buildCommand: driver.buildCommand }, {
+      fetchResponse(url, options) {
+        if (url.endsWith('/start-files')) return options.method === 'GET'
+          ? Response.json({ revision: 'r', files: [file] }) : { status: 204 };
+      }
+    });
+  h.materializer.materializeResult = [{ ...file, localPath: '/files/chart.png' }];
+  await tick();
+  assert.equal(h.spawns[0].cmd, 'bash');
+  assert.match(h.spawns[0].args[0], /sign-in\.sh$/);
+  assert.ok(!h.requests.some(r => r.url.endsWith('/agent-state')));
+  const result = await requestHttp(h, 'PUT', '/agenthub/credentials',
+    { 'X-Agent-Token': 'fixture', 'X-Agent-Provider': 'test', 'Content-Type': 'application/json' }, '{"token":"t"}');
+  assert.equal(result.status, 202);
+  h.terminals[0].emitExit({ exitCode: 0, signal: 0 });
+  assert.equal(h.spawns.length, 2);
+  for (const { args } of h.spawns)
+    assert.ok(args.some(arg => arg.includes('/files/chart.png') && arg.endsWith(env.AGENTHUB_PROMPT)));
+});

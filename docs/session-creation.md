@@ -164,11 +164,17 @@ after that deadline. The hard limit including delivery is 60 minutes.
 The hub records expiry before removing the pod so a later callback cannot
 start the task and another hub can finish the cleanup.
 
-A confirmation only covers the current launch. The runtime reports the first
-turn as soon as the terminal process starts with its prompt or the chat pipe
-accepts the write. The hub records this once for the matching launch and
-callback token. Only a task without that record prepares the files again.
-A cleared context or unavailable transcript therefore cannot replay a task.
+A confirmation only covers the current launch. The runtime reports prompt
+delivery on terminal launch or after writing to the chat pipe. For a shell
+wrapper it waits for a working report, which can include sign-in activity.
+The hub records this once for the matching launch and callback token.
+
+With saved state and a recorded start, the driver follows its normal resume
+rules. Interactive sessions continue their conversation. Autonomous commands
+still get the original task. Without saved state a fresh conversation needs
+the files again, even if a previous launch already ran. A missing file
+returns the owner to the choice to retry or start without it. Without a
+recorded start, even a pod that restored state prepares the files first.
 If the process takes the prompt and dies before its report reaches the hub,
 a resume can repeat the first task.
 

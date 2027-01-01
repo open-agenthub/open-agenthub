@@ -2601,9 +2601,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
 
         // A cleared or unavailable transcript says nothing about whether the task already ran.
-        if (rec.StartFiles is { Started: false })
+        if (rec.StartFiles is { } files && (!files.Started || archive is null || files.Released is null))
         {
-            await _store.ReopenStartFilesAsync(owner, id, ct);
+            await _store.ReopenStartFilesAsync(owner, id, ct, archive is not null);
             rec = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
         }
 
@@ -4496,7 +4496,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         SaveWarning = r.SaveWarning, WarningSaveTime = r.WarningSaveTime,
         MaintenanceInProgress = r.MaintenanceUntil > DateTime.UtcNow,
         WaitingForFiles = r.StartFiles is { Released: null, Expired: false } start
-            ? new(start.Files.Count(file => file.Id is null), start.Files.Length, start.Deadline, start.Confirmed, start.ReadFailed)
+            ? new(start.Files.Count(file => file.Id is null || file.Id == start.FailedId), start.Files.Length, start.Deadline, start.Confirmed, start.ReadFailed)
             : null,
         FailureReason = r.StartFiles?.Expired == true ? StartFiles.TimeoutReason : string.IsNullOrEmpty(r.FailureReason) ? null : SessionStartupFailure.Redact(r.FailureReason),
         Phase = phase, PodIp = podIp, CreatedAt = r.CreatedAt, Schedule = r.Schedule,
