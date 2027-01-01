@@ -9,7 +9,7 @@ using AgentHub.Api.Storage;
 namespace AgentHub.Api.Browser;
 
 public sealed record UploadSource(string? FileId, string? Name, long Size, string? Sha256);
-public sealed record UploadRequest(string Id, string ClientId, string Ref, UploadSource[] Files);
+public sealed record UploadRequest(string Id, string ClientId, string Ref, UploadSource[] Files, bool RunOutput = false);
 public sealed record UploadReply(string? Ticket, string? Site, string? Label, string? Error, bool Uploaded);
 
 /// <summary>Bind the owner's choice to one field and the bytes of every file in order.</summary>
@@ -45,16 +45,24 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
     }
 
     public async Task<object> AskAsync(SessionRecord session, BrowserTarget browser, string lease,
-        UploadRequest request, CancellationToken ct)
+        UploadRequest request, CancellationToken ct, ScheduledRun? run = null)
     {
-        if (!Guid.TryParseExact(request.Id, "N", out _) || request.Files is not { Length: >= 1 and <= 10 } || request.ClientId is not { Length: > 0 and <= 64 }
-            || request.Ref is not { Length: > 0 and <= 64 }) return new { state = "invalid" };
+        if (!Guid.TryParseExact(request.Id, "N", out _)) return new { state = "invalid" };
+        async Task<object> Refuse(string reason)
+        {
+            if (run is null) return new { state = reason };
+            await store.RefuseAsync(session, lease, run, request.Id, ct);
+            return new { state = "routine" };
+        }
+        if (run is not null && !request.RunOutput) return await Refuse("invalid");
+        if (request.Files is not { Length: >= 1 and <= 10 } || request.ClientId is not { Length: > 0 and <= 64 }
+            || request.Ref is not { Length: > 0 and <= 64 }) return await Refuse("invalid");
         var parts = new List<UploadPart>();
         long remaining = Limit;
         foreach (var source in request.Files)
         {
-            if (source is null || await DescribeAsync(session, source, remaining, ct) is not { } part)
-                return new { state = "invalid" };
+            if (source is null || (run is not null && source.FileId is not null) || await DescribeAsync(session, source, remaining, ct) is not { } part)
+                return await Refuse("invalid");
             remaining -= part.Size;
             parts.Add(part);
         }
@@ -63,23 +71,23 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
         // approval. Release the lock before notifying or waiting for the owner.
         await using (await locks.AcquireAsync("upload:" + session.Id, ct))
         {
-            if (await store.StatusAsync(session, request.Id, ct) is { } existing)
+            if (await store.StatusAsync(session, request.Id, ct, run) is { } existing)
                 return new { id = request.Id, state = existing };
-            if (await store.BusyAsync(session, request.ClientId, ct)) return new { state = "busy" };
+            if (await store.BusyAsync(session, request.ClientId, ct)) return await Refuse("busy");
             var field = await runtime.UploadAsync(browser, lease, new { request.ClientId, request.Ref, count = parts.Count }, null, ct);
-            if (field.Error == "browser_upload_https") return new { state = "https" };
-            if (field.Ticket is null || field.Site is null || field.Label is null) return new { state = "field" };
+            if (field.Error == "browser_upload_https") return await Refuse("https");
+            if (field.Ticket is null || field.Site is null || field.Label is null) return await Refuse("field");
             var masked = await sessions.MaskSessionTextsAsync(session.Id, [field.Site, field.Label, ..parts.Select(p => p.Name)], ct);
             // Never ask the owner to approve an obscured destination.
-            if (masked[0] != field.Site) return new { state = "field" };
+            if (masked[0] != field.Site) return await Refuse("field");
             var label = string.Concat(masked[1].Where(c => !char.IsControl(c)).Take(160));
             var items = parts.Select((p, i) => new UploadItem(masked[i+2], p.Size, p.FileId)).ToArray();
             // Keep only display names. Sending an unmasked name would also disclose it to the website.
             var manifest = parts.Select((p, i) => p with { Name = items[i].Name }).ToArray();
-            id = await store.BeginAsync(session, lease, new(request.ClientId, field.Ticket, field.Site, manifest), label, items, ct, request.Id);
-            if (id is null) return new { state = "busy" };
+            id = await store.BeginAsync(session, lease, new(request.ClientId, field.Ticket, field.Site, manifest), label, items, ct, request.Id, run);
+            if (id is null) return await Refuse("busy");
         }
-        var state = await store.StatusAsync(session, id, ct);
+        var state = await store.StatusAsync(session, id, ct, run);
         if (state != "pending") return new { id, state };
         var link = configuration["FrontendOrigin"]?.TrimEnd('/');
         var notice = "A website upload needs your approval. Open the session in AgentHub.";
@@ -90,10 +98,10 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
     }
 
     public async Task<string> DeliverAsync(SessionRecord session, BrowserTarget browser, string lease, string id,
-        Stream workspace, long? size, CancellationToken ct)
+        Stream workspace, long? size, CancellationToken ct, ScheduledRun? run = null)
     {
-        var target = await store.ClaimAsync(session, id, lease, ct);
-        if (target is null) return await store.StatusAsync(session, id, ct) ?? "page_changed";
+        var target = await store.ClaimAsync(session, id, lease, ct, run);
+        if (target is null) return await store.StatusAsync(session, id, ct, run) ?? "page_changed";
         var state = "unconfirmed";
         try
         {

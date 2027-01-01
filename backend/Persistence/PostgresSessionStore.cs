@@ -526,7 +526,8 @@ public sealed class PostgresSessionStore : ISessionStore
             """, ct);
         await SchemaScript.ApplyAsync(_db, "RoutineUploadSites", """
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS routine_upload_sites jsonb NOT NULL DEFAULT '{}';
-            ALTER TABLE browser_uploads ADD COLUMN IF NOT EXISTS run_uid text, ADD COLUMN IF NOT EXISTS agent_pod_uid text;
+            ALTER TABLE browser_uploads ADD COLUMN IF NOT EXISTS run_uid text, ADD COLUMN IF NOT EXISTS agent_pod_uid text,
+                ADD COLUMN IF NOT EXISTS run_summary text;
             CREATE OR REPLACE FUNCTION reset_routine_upload_sites() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
                 IF OLD.owner IS DISTINCT FROM NEW.owner OR OLD.mode IS DISTINCT FROM NEW.mode OR NOT NEW.scheduled_browser THEN
