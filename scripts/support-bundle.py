@@ -30,6 +30,7 @@ SCHEMA_NAMES = frozenset((
     'AllowedAgentsStore',
     'ApiTokenStore',
     'BrowserUses',
+    'BrowserDownloads',
     'ChatBindingStore',
     'ChatCompletions',
     'ChatLinkCodeStore',

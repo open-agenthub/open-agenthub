@@ -550,9 +550,9 @@ describe('a request to sign in to a website (#958)', () => {
   it('names the website and what allowing it means, and stores the value for that website only', async () => {
     const wrapper = await card()
     expect(wrapper.get('[data-secret-request-site]').text()).toContain(site)
-    expect(wrapper.text()).toContain('AgentHub types it only on websites you allow.')
-    expect(wrapper.text()).toContain('A screenshot can show text displayed by the site')
-    expect(wrapper.text()).toContain('Direct access (9222) turns off.')
+    expect(wrapper.text()).toContain('AgentHub types it only on these exact https addresses.')
+    expect(wrapper.text()).toContain('A screenshot or a downloaded file can contain the value')
+    expect(wrapper.text()).toContain('Direct access on port 9222 turns off.')
     expect(wrapper.text()).not.toContain('$shop-login')
     await wrapper.get('[data-secret-request-value]').setValue('synthetic value 1')
     await wrapper.get('[data-secret-request]').trigger('submit')

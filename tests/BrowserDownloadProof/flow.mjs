@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { createServer } from 'node:http'
+import { mkdtemp, cp, symlink, rm, readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { BrowserSupervisor } from '../../browser-runtime/supervisor.mjs'
+import { launchBrowser } from '../../browser-runtime/test/launch-browser.mjs'
+const require = createRequire(resolve('agent-runtime/session-agent/package.json'))
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
+const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js')
+const root = await mkdtemp(join(tmpdir(), 'invoice-'))
+const cleanup = [() => rm(root, { force: true, recursive: true })]
+try {
+  const hub = spawn('dotnet', ['tests/BrowserDownloadProof/bin/Debug/net10.0/BrowserDownloadProof.dll'],
+    { stdio: ['pipe', 'pipe', 'inherit'] })
+  cleanup.push(async () => {
+    if (hub.exitCode !== null) return
+    hub.stdin.end('\n')
+    await once(hub, 'exit')
+  })
+  const api = await Promise.race([
+    once(hub.stdout, 'data').then(([data]) => data.toString().trim()),
+    once(hub, 'exit').then(() => { throw new Error('Hub stopped') })
+  ])
+  assert.match(api, /^http:\/\/127\.0\.0\.1:\d+$/)
+  const portal = createServer((req, res) => {
+    if (req.url === '/') {
+      res.setHeader('content-type', 'text/html')
+      res.end('<a target="_blank" href="/first">Invoice</a><form method="post" action="/slow"><button>Build</button></form><a href="/export">Large</a><a href="/short">Short</a><form method="post" action="/cut"><button>Cut</button></form>')
+    } else if (req.url === '/first' || req.url === '/slow') {
+      setTimeout(() => {
+        res.setHeader('content-type', 'application/pdf')
+        res.setHeader('content-disposition', 'inline; filename="invoice.pdf"')
+        res.write('%PDF-1.6\n')
+        res.end(req.method + '\n%%EOF')
+      }, req.url === '/slow' ? 11000 : 0)
+    } else if (['/short', '/cut'].includes(req.url)) {
+      res.setHeader('content-type', 'application/pdf')
+      if (req.url === '/short') res.setHeader('content-length', 80)
+      res.write('%PDF-1.6\n')
+      setTimeout(() => res.destroy(), 150)
+    } else if (req.url === '/export') {
+      res.setHeader('content-disposition', 'attachment; filename="invoice.zip"')
+      res.end(Buffer.alloc(1025))
+    } else res.writeHead(404).end()
+  })
+  portal.listen(0, '127.0.0.1')
+  await once(portal, 'listening')
+  cleanup.push(() => { portal.closeAllConnections(); portal.close() })
+  const cdpUrl = await launchBrowser({ diagnostic: console.log }, cleanup)
+  const supervisor = new BrowserSupervisor({ cdpUrl, healthPort: 6081, leaseId: 'one', token: 'fixture-browser',
+    preparationUrl: api + '/internal/browser-leases/one/state/values', downloadDirectory: root })
+  cleanup.push(() => supervisor.shutdown())
+  await supervisor.start()
+  for (const dir of ['common','files','browser']) await cp('agent-runtime/' + dir, join(root, dir), { recursive: true })
+  await symlink(resolve('agent-runtime/session-agent/node_modules'), join(root, 'node_modules'))
+  const client = new Client({ name: 'invoice-proof', version: '1' })
+  cleanup.push(() => client.close())
+  await client.connect(new StdioClientTransport({command: process.execPath, args:[join(root, 'browser/server.mjs')],
+    env: { AGENTHUB_CALLBACK_URL: api + '/internal/sessions/demo', AGENTHUB_CALLBACK_TOKEN:'fixture-agent',
+      AGENTHUB_FILE_ROOT: join(root,'files-root'), AGENTHUB_SESSION_ID: 'demo' }
+  }))
+  const call = async (name, args = {}) => {
+    const reply = await client.callTool({ name, arguments: args })
+    const value = JSON.parse(reply.content[0].text)
+    assert.ok(!reply.isError, name + ' ' + value.error)
+    return value
+  }
+  const paths = new Set()
+  for (const [label, method] of [['Invoice','GET'], ['Build','POST']]) {
+    await call('browser_navigate', {url:'http://127.0.0.1:' + portal.address().port})
+    const { ref } = (await call('browser_snapshot')).elements.find(item => item.name === label)
+    const start = Date.now()
+    const { transferId } = await call('browser_click', { ref, download:true })
+    assert.ok(transferId)
+    let result
+    do {
+      result = await call('browser_download_status', { transferId })
+    } while (['armed','receiving','saving'].includes(result.state) && Date.now() - start < 30000)
+    assert.equal(result.state, 'complete', JSON.stringify(result))
+    assert.equal(result.name, 'invoice.pdf')
+    assert.equal(await readFile(result.localPath, 'utf8'), '%PDF-1.6\n' + method + '\n%%EOF')
+    paths.add(result.localPath)
+    console.log(method, 'saved in', Date.now() - start, 'ms')
+  }
+  for (const label of ['Short', 'Cut']) {
+    const { ref } = (await call('browser_snapshot')).elements.find(item => item.name === label)
+    const { transferId } = await call('browser_click', { ref, download:true })
+    assert.ok(transferId)
+    let result
+    const start = Date.now()
+    do {
+      result = await call('browser_download_status', { transferId })
+    } while (['armed','receiving','saving'].includes(result.state) && Date.now() - start < 10000)
+    assert.equal(result.state, 'failed', JSON.stringify(result))
+    assert.ok(!result.fileId && !result.localPath)
+    console.log(label, 'ended without a file')
+  }
+  const { ref } = (await call('browser_snapshot')).elements.find(item => item.name === 'Large')
+  const { transferId } = await call('browser_click', { ref, download:true })
+  const failed = await call('browser_download_status', { transferId })
+  assert.equal(failed.state, 'failed')
+  assert.equal(failed.reason, 'file_too_large')
+  assert.equal(failed.name, 'invoice.zip')
+  assert.equal(failed.limitBytes, 1024)
+  assert.ok(!failed.fileId)
+  console.log('The configured 1024-byte limit refused 1025 bytes')
+  assert.equal(paths.size, 2)
+  assert.equal((await call('browser_download_status')).downloads.length, 5)
+} finally {
+  for (const fn of cleanup.reverse()) await fn()
+}

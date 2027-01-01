@@ -2,7 +2,8 @@
 // Where a secret with the delivery "browser" may be typed (docs/design/browser-secrets.md). Only its owner
 // gets these fields; a collaborator confirms the one website asked for, in SecretRequestCard.
 import { computed } from 'vue'
-import { BROWSER_LIMIT, BROWSER_PROMISE, siteWarning } from '../lib/secrets.js'
+import BrowserGrantNotice from './BrowserGrantNotice.vue'
+import { siteWarning } from '../lib/secrets.js'
 
 // asked: the website an agent wants. allowed: what stored secrets of that name have so far.
 const props = defineProps({ id: String, asked: String, allowed: Array, disabled: Boolean })
@@ -17,7 +18,8 @@ const warning = computed(() => props.asked ? siteWarning(props.asked, props.allo
     <textarea :id="`${id}-sites`" v-model="sites" rows="2" wrap="off" :disabled="disabled" placeholder="https://example.com" inputmode="url"
       autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" :aria-describedby="`${id}-sites-hint`" data-secret-sites></textarea>
     <p v-if="warning" class="warning" role="note" data-secret-site-warning>{{ warning }}</p>
-    <p :id="`${id}-sites-hint`" class="hint">Each address counts exactly: other subdomains are other websites. Only https. {{ BROWSER_PROMISE }} {{ BROWSER_LIMIT }}</p>
+    <p :id="`${id}-sites-hint`" class="hint">Other subdomains count as different websites.</p>
+    <BrowserGrantNotice />
     <label class="any"><input v-model="anyField" type="checkbox" :disabled="disabled" data-secret-any-field />
       <span>Also type it into normal text fields, for example a user name. Pages show what is in them.</span></label>
   </div>

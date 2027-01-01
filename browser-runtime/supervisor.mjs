@@ -1,3 +1,4 @@
+import { BrowserDownloads } from './downloads.mjs';
 import { BrowserPort, BrowserProcess } from './browser-process.mjs';
 import { PageText } from './page-text.mjs';
 import { PageTools } from './page-tools.mjs';
@@ -336,7 +337,8 @@ export class BrowserSupervisor {
     this.addCookiesSettleMs = options.addCookiesSettleMs ?? ADD_COOKIES_SETTLE_MS;
     this.clipboardBudgetMs = options.clipboardBudgetMs ?? CLIPBOARD_BUDGET_MS;
     this.pageText = new PageText();
-    this.pageTools = new PageTools(this.cdpUrl, this.pageText.read);
+    this.downloads = new BrowserDownloads(this, options.downloadDirectory);
+    this.pageTools = new PageTools(this.cdpUrl, this.pageText.read, this.downloads);
     this.preparationUrl = options.preparationUrl ?? (process.env.AGENTHUB_BROWSER_PREPARATION_URL ||
       (this.callbackUrl ? this.callbackUrl + '/values' : ''));
     this.process = options.launcher;
@@ -718,8 +720,10 @@ export class BrowserSupervisor {
       }
       try {
         const body = await readJsonRequestBounded(request, 256 * 1024);
-        const result = body?.action === 'open' || await this.prepareText()
-          ? await this.pageTools.handle(body) : { error: 'browser_text_unavailable' };
+        let result;
+        if (body?.action !== 'open' && !await this.prepareText()) result = { error: 'browser_text_unavailable' };
+        else if (['armDownload', 'cancelDownload'].includes(body?.action)) result = await this.downloads.viewer(body);
+        else result = await this.pageTools.handle(body);
         response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         response.end(JSON.stringify(result));
       } catch { response.writeHead(400).end(); }
@@ -775,6 +779,7 @@ export class BrowserSupervisor {
     this.context.on('page', page => void this.targetIdOf(page).catch(() => undefined));
     for (const page of this.context.pages()) void this.targetIdOf(page).catch(() => undefined);
     await Promise.all(this.context.pages().map(page => this.watchDialogPage(page)));
+    if (this.browser.newBrowserCDPSession) await this.downloads.watch(this.browser);
     await this.context.addInitScript(openPopupsAsTabs);
     this.context.on('page', page => void this.keepInFirstWindow(page).catch(() => undefined));
   }
@@ -782,6 +787,7 @@ export class BrowserSupervisor {
   async restartPrivate() {
     await this.port.close();
     await this.process.restrict();
+    await this.downloads.stop();
     this.pageTools.close();
     this.dialogs.clear();
     const checkpoint = this.mayCheckpoint;
@@ -969,6 +975,7 @@ export class BrowserSupervisor {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
     await this.port?.close();
+    await this.downloads.stop();
     this.pageTools.close();
     if (this.timer) this.clearInterval(this.timer);
     await Promise.race([this.checkpoint(), new Promise(resolve => { const timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS); timer.unref?.(); })]);

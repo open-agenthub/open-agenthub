@@ -64,6 +64,7 @@ export class PageClient {
     if (this.clientId === undefined) await this.start();
     else if (!this.clientId) await this.connectPage();
     const fallback = async () => {
+      if (body.action === 'downloadClick') throw new Error('browser_download_update');
       if (this.protectedPages) throw new Error('browser_text_unavailable');
       this.mixed = true;
       if (body.ref) throw new Error('stale_browser_reference');
@@ -88,6 +89,8 @@ export class PageClient {
       return {};
     }
     if (reply.error === 'browser_connection_lost') this.drop();
+    if (body.action === 'downloadClick' && reply.error === 'browser_operation_failed')
+      throw new Error('browser_download_update');
     if (reply.error) throw new Error(reply.error);
     return reply.value;
   }
@@ -102,7 +105,11 @@ export class PageClient {
 
   snapshot() { return this.call({ action: 'snapshot' }, s => s.snapshot()); }
   navigate(url) { return this.call({ action: 'navigate', url }, s => s.navigate(url)); }
-  click(ref) { return this.call({ action: 'click', ref }, s => s.click(ref)); }
+  click(ref, download = false) {
+    if (!download) return this.call({ action: 'click', ref }, s => s.click(ref));
+    // An older image must never turn a download request into an ordinary click.
+    return this.call({ action: 'downloadClick', ref }, () => { throw new Error('browser_restart_needed'); });
+  }
   type(ref, text, submit) { return this.call({ action: 'type', ref, text, submit }, s => s.type(ref, text, submit)); }
   screenshot(format = 'png', fullPage = false) {
     return this.call({ action: 'screenshot', format, fullPage }, s => s.screenshot(format, fullPage));

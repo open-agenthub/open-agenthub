@@ -19,6 +19,30 @@ public sealed class BrowserClipboardController(
         ?? User.FindFirstValue(ClaimTypes.NameIdentifier)
         ?? throw new UnauthorizedAccessException();
 
+    [HttpGet("~/api/sessions/{id}/browser/downloads")]
+    public async Task<IActionResult> Downloads(string id, [FromServices] BrowserDownloads downloads, CancellationToken ct)
+    {
+        var current = await access.ResolveUserAsync(Principal, id, ct);
+        if (current is null || !SessionAccessRules.CanReadFiles(current.Level)) return NotFound();
+        return Ok(await downloads.RecentAsync(current.Session, null, null, ct));
+    }
+
+    [HttpPost("~/api/sessions/{id}/browser/downloads")]
+    [HttpDelete("~/api/sessions/{id}/browser/downloads/{transferId}")]
+    public async Task<IActionResult> Arm(string id, [FromRoute] string? transferId,
+        [FromServices] BrowserDownloads downloads, CancellationToken ct)
+    {
+        var current = await access.ResolveUserAsync(Principal, id, ct);
+        if (current is null) return NotFound();
+        if (!SessionAccessRules.CanWriteTerminal(current.Level) || !SessionAccessRules.CanWriteFiles(current.Level)) return Forbid();
+        if (await browsers.GetConnectionAsync(id, ct) is not { } browser) return Conflict();
+        var reply = transferId is null
+            ? await downloads.ArmAsync(current.Session, browser.Target, browser.LeaseId, Principal, null, null, ct)
+            : await runtime.PageAsync(browser.Target, browser.LeaseId,
+                System.Text.Json.JsonSerializer.SerializeToElement(new { action = "cancelDownload", transferId }), ct);
+        return File(reply, "application/json");
+    }
+
     [HttpPost("~/api/sessions/{id}/browser/dialog")]
     [RequestSizeLimit(BrowserDialogApi.MaxRequestBytes)]
     public async Task<IActionResult> Dialog(
