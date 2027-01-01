@@ -34,6 +34,13 @@ one, a message goes out once, seven days before the end, through a session that 
 for it (`AgentHub:ClaudeLoginRefresh`); switched off, there is no message. Like the other account events it reaches the webhook;
 the chat relays post only questions and ends of sessions.
 
+## Removing and handing over
+
+After a token is removed, a session for which the person chose that account does not move to another one: it needs a new choice.
+Every other session takes the default account at its next start, or another one that is available, and that plan then pays. The
+page says so before it removes anything. An ownership handover moves a token only together with the other credentials, by the same
+tick as a sign-in (`docs/apikey-handover.md`). The new owner can then use that person's plan until the token ends, and the dialog names it.
+
 ## Without the extension
 
 An organisation can forbid extensions of Claude Code, and a setup token may not be allowed to ask for that policy. Our extension
