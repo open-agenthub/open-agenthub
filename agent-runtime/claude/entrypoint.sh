@@ -46,6 +46,10 @@ CLAUDE_WORKDIR="${AGENTHUB_WORKDIR:-/workspace}"
 [ -d "$CLAUDE_WORKDIR" ] || CLAUDE_WORKDIR="/workspace"
 node "$RUNTIME/claude/workspace-trust.mjs" "$HOME/.claude.json" "$CLAUDE_WORKDIR"
 
+# Claude Code gives the `env` of a project's settings to every MCP server. The built-in ones start with
+# the pod's values instead (docs/builtin-server-config.md).
+node "$RUNTIME/common/builtin-servers.js" "${AGENTHUB_MCP_CONFIG:-}"
+
 # The session's MCP servers in Claude's user scope — central, outside the workspace, and usable
 # from any directory. Runs after workspace-trust, which writes the same file. The agent itself is
 # still launched with --mcp-config; this is what anything else running `claude` in the session sees,

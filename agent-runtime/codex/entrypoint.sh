@@ -34,10 +34,11 @@ fi
 if [ "${AGENTHUB_HAS_MCP:-0}" = "1" ] && [ -f /secrets/mcp/mcp.json ]; then
   node "$RUNTIME/codex/mcp-config.js" /secrets/mcp/mcp.json agenthub_browser agenthub_sessions agenthub_files agenthub_network >> "$CODEX_HOME/config.toml"
 fi
-# Codex clears the environment for MCP subprocesses and only forwards the
-# variables named in env_vars; the script renders each builtin server with an
-# absolute node path and the full forwarding list (PATH, RUNTIME, callbacks).
+# The built-in servers start with the pod's values, not with what Codex or a project sets
+# (docs/builtin-server-config.md).
+node "$RUNTIME/common/builtin-servers.js"
 node "$RUNTIME/codex/mcp-config.js" --builtin >> "$CODEX_HOME/config.toml"
+node "$RUNTIME/codex/mcp-config.js" --managed
 chmod 600 "$CODEX_HOME/config.toml"
 
 # Appends the project-trust table and writes the caller's system prompt, after config.toml is

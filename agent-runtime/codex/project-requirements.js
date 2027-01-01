@@ -1,6 +1,8 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
+const { MANAGED_FILE } = require('./mcp-config');
 
 const SOURCE_RUNTIME = '/opt/session-agent/codex';
 const SUPPORTED_RUNTIMES = new Set([
@@ -21,6 +23,11 @@ function projectRequirements(source, destination, managedRuntime) {
   const projected = requirements.replaceAll(SOURCE_RUNTIME, managedRuntime);
   fs.writeFileSync(destination, projected, { encoding: 'utf8', mode: 0o444 });
   fs.chmodSync(destination, 0o444);
+  // The servers depend on the session, and this runs before its entrypoint, so the read-only directory
+  // gets a link. Codex skips the file while it does not exist.
+  const link = path.join(path.dirname(destination), 'managed_config.toml');
+  fs.rmSync(link, { force: true });
+  fs.symlinkSync(MANAGED_FILE, link);
 }
 
 if (require.main === module) {
