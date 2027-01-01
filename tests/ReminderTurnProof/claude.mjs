@@ -24,7 +24,7 @@ const scenario = process.argv[2] || 'plain'
 const root = path.resolve(import.meta.dirname, '..', '..')
 const runtime = process.env.RUNTIME_SOURCE || path.join(root, 'agent-runtime')
 const started = Date.now()
-const log = (...parts) => console.log(((Date.now() - started) / 1000).toFixed(1).padStart(6), ...parts)
+const log = (...parts) => console.log(((Date.now() - started) / 1000).toFixed(1).padStart(6), ...parts.map(part => String(part).replace(/[\r\n]/g, ' ')))
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const until = async (condition, ms) => { const end = Date.now() + ms; while (!condition() && Date.now() < end) await wait(100) }
 const body = async request => { const parts = []; for await (const part of request) parts.push(part); return Buffer.concat(parts).toString() }
@@ -186,7 +186,7 @@ try {
   }
 } finally {
   try { process.kill(-cli.pid, 'SIGKILL') } catch {}
-  fs.writeFileSync(path.join(process.env.PROOF_TMP || os.tmpdir(), `claude-${scenario}-screen.txt`), screen)
+  fs.writeFileSync(path.join(home, 'screen.txt'), screen)
 }
 console.log('\nsent to the hub as messages:')
 for (const call of calls.filter(call => call.url === '/notify')) console.log('  ', JSON.stringify(call.data))

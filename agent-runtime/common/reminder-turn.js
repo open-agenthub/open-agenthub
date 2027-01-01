@@ -13,7 +13,6 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const REMINDER =
@@ -29,9 +28,10 @@ const TOO_LONG = 'The answer is too long for chat. Read it in the session.';
 const MAX_NOTE_BYTES = 1024 * 1024;
 const MAX_TAIL_BYTES = 8 * 1024 * 1024;
 
-/** TMPDIR is private to the pod's user and outside what a pause saves. */
+/** TMPDIR is private to the pod's user and outside what a pause saves. Without it there is no note:
+ * the shared temporary directory is no place for an answer, and no note means "send". */
 function directory(env) {
-  return env.TMPDIR || env.TEMP || os.tmpdir();
+  return env.TMPDIR;
 }
 
 function conversationOf(payload) {
@@ -100,6 +100,7 @@ function readFrom(file, from, limit, fsImpl = fs) {
 }
 
 function noteFiles(env, fsImpl) {
+  if (!directory(env)) return [];
   try {
     return fsImpl.readdirSync(directory(env)).filter(name => name.startsWith(PREFIX)).map(name => path.join(directory(env), name));
   } catch { return []; }
@@ -122,8 +123,8 @@ function promptSubmitted(payload, env = process.env, fsImpl = fs) {
 /** Called by the reminder hook when it asks. `answer` is the last text before the reminder. */
 function remember(payload, answer, env = process.env, fsImpl = fs) {
   const conversation = conversationOf(payload);
+  if (!conversation || !directory(env)) return;
   forget(env, fsImpl);
-  if (!conversation) return;
   const transcript = transcriptInHome(payload.transcript_path, env, fsImpl);
   let offset = null;
   try { if (transcript) offset = fsImpl.statSync(transcript).size; } catch { /* then nothing can be compared later */ }
@@ -154,7 +155,7 @@ function load(file, fsImpl = fs) {
 /** The note for exactly this turn of this conversation, or null. */
 function noteFor(payload, env = process.env, fsImpl = fs) {
   const conversation = conversationOf(payload);
-  if (!conversation) return null;
+  if (!conversation || !directory(env)) return null;
   const note = load(noteFile(conversation, env), fsImpl);
   return note && note.conversation === conversation && note.turn === turnOf(payload) ? note : null;
 }

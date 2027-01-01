@@ -202,17 +202,27 @@ test('the note is private, replaces a planted link and is read through none', { 
   w.ask();
   const [note] = w.notes();
   assert.equal(fs.statSync(note).mode & 0o777, 0o600);
+  // The same note behind a link.
   const target = path.join(w.home, 'target');
-  const content = fs.readFileSync(note, 'utf8');
-  fs.writeFileSync(target, content);
-  fs.rmSync(note);
+  fs.renameSync(note, target);
   fs.symlinkSync(target, note);
   w.write(claude.reminder, claude.answer(N));
   assert.equal(reminderTurn.isReminderTurn(w.end(N), w.env), false, 'a link is not read');
-  w.ask();
-  assert.equal(fs.readFileSync(target, 'utf8'), content, 'and not written through');
+  reminderTurn.remember(w.payload, 'another answer', w.env);
+  assert.match(fs.readFileSync(target, 'utf8'), /THE REAL ANSWER/, 'and not written through');
   assert.ok(fs.lstatSync(note).isFile());
   assert.deepEqual(w.notes(), [note], 'no temporary file stays behind');
+});
+
+test('without a directory of its own there is no note, and everything is sent', () => {
+  const w = world(claude);
+  const { TMPDIR, ...env } = w.env;
+  reminderTurn.remember(w.payload, R, env);
+  w.write(claude.reminder, claude.answer(N));
+  assert.equal(reminderTurn.isReminderTurn(w.end(N), env), false);
+  assert.equal(reminderTurn.idleMessage(w.payload, N, env), null);
+  assert.equal(reminderTurn.runSummary(env), null);
+  reminderTurn.promptSubmitted(w.payload, env);
 });
 
 test('the note lies outside everything a pause saves', () => {
