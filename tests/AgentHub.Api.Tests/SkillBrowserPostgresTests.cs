@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Claims;
 using AgentHub.Api.Controllers;
 using AgentHub.Api.Ee.Sharing;
@@ -185,6 +186,57 @@ public class SkillBrowserPostgresTests
         }
     }
 
+    [PostgreSqlFact]
+    public async Task A_save_while_a_page_is_read_does_not_mix_two_versions()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var id = await rig.SaveAsync("alice", "checkout", why: "first");
+        var store = BeforeCall.On(rig.Db.Skills, nameof(ISkillStore.ListSaveInfosAsync), () => rig.Db.Skills.UpdateAsync("alice", id,
+            new("checkout", "changed", "# 2", Comment: "second", SavedBy: "session:s1", Files: [new("a.sh", "1")])));
+
+        var item = Assert.Single((await rig.Browser(skills: store).BrowseAsync("alice", new()))!.Items);
+
+        Assert.Equal((1, "d", "first", 0, "you"), (item.Version, item.Description, item.Comment, item.FileCount, item.SavedBy.Kind));
+        Assert.Equal(2, Assert.Single((await rig.BrowseAsync("alice", new())).Items).Version);
+    }
+
+    [PostgreSqlFact]
+    public async Task Search_hits_of_equal_rank_keep_their_order_over_the_pages()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var ids = new List<string>();
+        for (var i = 0; i < 12; i++) ids.Add(await rig.SaveAsync("alice", $"same-{(char)('a' + i)}"));
+        await rig.Db.ScalarAsync<object>("UPDATE skills SET updated_at = now(), search_text = 'same words'");
+
+        var seen = new List<string>();
+        for (var at = 0; at < 12; at += 5)
+            seen.AddRange((await rig.BrowseAsync("alice", new(Text: "words", Offset: at, Limit: 5))).Items.Select(i => i.Id));
+
+        Assert.Equal(ids.Order(StringComparer.Ordinal), seen);
+    }
+
+    /// <summary>A store that lets something happen right before one of its methods.</summary>
+    public class BeforeCall : DispatchProxy
+    {
+        private ISkillStore _inner = null!;
+        private string _method = "";
+        private Func<Task>? _first;
+
+        public static ISkillStore On(ISkillStore inner, string method, Func<Task> first)
+        {
+            var proxy = Create<ISkillStore, BeforeCall>();
+            var self = (BeforeCall)(object)proxy;
+            (self._inner, self._method, self._first) = (inner, method, first);
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            if (method!.Name == _method && _first is { } first) { _first = null; Task.Run(first).GetAwaiter().GetResult(); }
+            return method.Invoke(_inner, args);
+        }
+    }
+
     [PostgreSqlTheory]
     [InlineData("recent", 0, 0)]
     [InlineData("recent", 0, 101)]
@@ -222,7 +274,7 @@ public class SkillBrowserPostgresTests
         private LibraryAccessService Access(bool licensed) => new(Db.McpServers, Db.Skills, Db.Shares, new FakeEnterpriseLicense(licensed));
         private SkillSearchService Search => LibraryTest.SearchService(Db.Skills);
 
-        public SkillBrowser Browser(bool licensed = true) => new(Access(licensed), Db.Skills, Search, Projects,
+        public SkillBrowser Browser(bool licensed = true, ISkillStore? skills = null) => new(Access(licensed), skills ?? Db.Skills, Search, Projects,
             new SessionAccessService(Sessions, new FakeEnterpriseLicense(licensed)), _sessionStore);
 
         public Task SessionAsync(string id, string owner, string title, string? projectId = null) => _sessionStore.UpsertAsync(new SessionRecord

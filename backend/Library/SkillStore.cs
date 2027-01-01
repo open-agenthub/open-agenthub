@@ -4,8 +4,8 @@ using Npgsql;
 
 namespace AgentHub.Api.Library;
 
-/// <summary>Who saved the newest version of a skill, why, and how many files it has.</summary>
-public sealed record SkillHeadSave(string SkillId, string SavedBy, string Comment, int FileCount);
+/// <summary>Who saved one version of a skill, why, and how many files it has.</summary>
+public sealed record SkillSaveInfo(string SkillId, string SavedBy, string Comment, int FileCount);
 
 public sealed record SkillSave(string SkillId, int Version);
 
@@ -53,8 +53,9 @@ public interface ISkillStore
 
     /// <summary>Version history, newest first. Access is the caller's concern.</summary>
     Task<IReadOnlyList<SkillVersionRecord>> ListVersionsAsync(string id, CancellationToken ct = default);
-    /// <summary>The newest version's save of each skill, without reading any content. Access is the caller's concern.</summary>
-    Task<IReadOnlyList<SkillHeadSave>> ListHeadSavesAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default);
+    /// <summary>The save of each of these versions, without reading any content. By version and not "the newest": a
+    /// skill may be saved again after the caller read it. Access is the caller's concern.</summary>
+    Task<IReadOnlyList<SkillSaveInfo>> ListSaveInfosAsync(IReadOnlyCollection<SkillSave> versions, CancellationToken ct = default);
     /// <summary>Every version one saver wrote (see <see cref="SkillVersionRecord.CreatedBy"/>).</summary>
     Task<IReadOnlyList<SkillSave>> ListSavesAsync(string savedBy, CancellationToken ct = default);
     /// <summary>SKILL.md content of one specific version; null when the version is unknown.</summary>
@@ -543,18 +544,19 @@ public sealed class SkillStore : ISkillStore
         return list;
     }
 
-    public async Task<IReadOnlyList<SkillHeadSave>> ListHeadSavesAsync(
-        IReadOnlyCollection<string> ids, CancellationToken ct = default)
+    public async Task<IReadOnlyList<SkillSaveInfo>> ListSaveInfosAsync(
+        IReadOnlyCollection<SkillSave> versions, CancellationToken ct = default)
     {
-        if (ids.Count == 0) return [];
+        if (versions.Count == 0) return [];
         await using var cmd = _db.CreateCommand("""
             SELECT v.skill_id, v.created_by, v.comment,
                    (SELECT count(*) FROM skill_files f WHERE f.skill_id = v.skill_id AND f.version = v.version)::int
-            FROM skills s JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.version
-            WHERE s.id = ANY(@ids)
+            FROM unnest(@ids, @versions) AS asked(id, version)
+            JOIN skill_versions v ON v.skill_id = asked.id AND v.version = asked.version
             """);
-        cmd.Parameters.AddWithValue("ids", ids.ToArray());
-        var list = new List<SkillHeadSave>();
+        cmd.Parameters.AddWithValue("ids", versions.Select(v => v.SkillId).ToArray());
+        cmd.Parameters.AddWithValue("versions", versions.Select(v => v.Version).ToArray());
+        var list = new List<SkillSaveInfo>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
             list.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
@@ -605,7 +607,7 @@ public sealed class SkillStore : ISkillStore
               AND (to_tsvector('simple', name || ' ' || description || ' ' || search_text)
                        @@ plainto_tsquery('simple', @q)
                    OR name ILIKE @like OR description ILIKE @like)
-            ORDER BY rank DESC, updated_at DESC
+            ORDER BY rank DESC, updated_at DESC, id
             LIMIT @limit
             """;
         await using var cmd = _db.CreateCommand(sql);
