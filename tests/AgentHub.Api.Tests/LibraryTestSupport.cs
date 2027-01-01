@@ -234,25 +234,54 @@ internal sealed class InMemorySkillStore : ISkillStore
 
     public Task<SkillRecord> CreateAsync(string owner, SaveSkillRequest request, CancellationToken ct = default)
     {
-        var name = LibraryValidation.ValidateSkillName(request.Name);
-        if (_items.Values.Any(i => i.Owner == owner && i.Name == name && i.ProjectId == request.ProjectId))
-            throw new ArgumentException("A skill with this name already exists in this scope.");
-        var record = new SkillRecord
+        lock (_items)
         {
-            Id = $"skill-{++_next}",
-            Owner = owner,
-            Name = name,
-            Description = LibraryValidation.ValidateDescription(request.Description),
-            ProjectId = request.ProjectId
-        };
-        _items[record.Id] = record;
-        _contents[(record.Id, 1)] = LibraryValidation.ValidateSkillContent(request.Content);
-        _files[(record.Id, 1)] = LibraryValidation.ValidateSkillFiles(request.Files) ?? [];
-        _versions[record.Id] = [NewVersion(record, request, 1, request.SavedBy ?? owner)];
-        return Task.FromResult(record);
+            var name = LibraryValidation.ValidateSkillName(request.Name);
+            if (_items.Values.Any(i => i.Owner == owner && i.Name == name && i.ProjectId == request.ProjectId))
+                throw new ArgumentException("A skill with this name already exists in this scope.");
+            var record = new SkillRecord
+            {
+                Id = $"skill-{++_next}",
+                Owner = owner,
+                Name = name,
+                Description = LibraryValidation.ValidateDescription(request.Description),
+                ProjectId = request.ProjectId
+            };
+            _items[record.Id] = record;
+            _contents[(record.Id, 1)] = LibraryValidation.ValidateSkillContent(request.Content);
+            _files[(record.Id, 1)] = LibraryValidation.ValidateSkillFiles(request.Files) ?? [];
+            _versions[record.Id] = [NewVersion(record, request, 1, request.SavedBy ?? owner)];
+            return Task.FromResult(record);
+        }
+    }
+
+    public Task<SessionSave> SaveFromSessionAsync(string owner, string id, SaveSkillRequest request,
+        int? baseVersion, bool import, CancellationToken ct)
+    {
+        lock (_items)
+        {
+            if (!_items.TryGetValue(id, out var current) || current.Owner != owner)
+                throw SkillConflict.Missing(request.Name);
+            SkillConflict.Check(current, request, null);
+            if (import)
+            {
+                for (var v = current.Version; v > 0; v--)
+                    if (_contents[(id, v)] == request.Content &&
+                        _files[(id, v)].OrderBy(f => f.Path, StringComparer.Ordinal)
+                            .SequenceEqual((request.Files ?? []).OrderBy(f => f.Path, StringComparer.Ordinal)))
+                        return Task.FromResult(new SessionSave(current, v));
+            }
+            SkillConflict.Check(current, request, baseVersion);
+            return Task.FromResult(new SessionSave(Update(owner, id, request)));
+        }
     }
 
     public Task<SkillRecord> UpdateAsync(string owner, string id, SaveSkillRequest request, CancellationToken ct = default)
+    {
+        lock (_items) return Task.FromResult(Update(owner, id, request));
+    }
+
+    private SkillRecord Update(string owner, string id, SaveSkillRequest request)
     {
         if (!_items.TryGetValue(id, out var record) || record.Owner != owner)
             throw new KeyNotFoundException();
@@ -264,18 +293,21 @@ internal sealed class InMemorySkillStore : ISkillStore
         _contents[(id, record.Version)] = LibraryValidation.ValidateSkillContent(request.Content);
         _files[(id, record.Version)] = files;
         _versions[id].Add(NewVersion(record, request, record.Version, request.SavedBy ?? owner));
-        return Task.FromResult(record);
+        return record;
     }
 
     public Task DeleteAsync(string owner, string id, CancellationToken ct = default)
     {
-        if (!_items.TryGetValue(id, out var record) || record.Owner != owner)
-            throw new KeyNotFoundException();
-        _items.Remove(id);
-        _versions.Remove(id);
-        foreach (var key in _contents.Keys.Where(k => k.Id == id).ToList()) _contents.Remove(key);
-        foreach (var key in _files.Keys.Where(k => k.Id == id).ToList()) _files.Remove(key);
-        return Task.CompletedTask;
+        lock (_items)
+        {
+            if (!_items.TryGetValue(id, out var record) || record.Owner != owner)
+                throw new KeyNotFoundException();
+            _items.Remove(id);
+            _versions.Remove(id);
+            foreach (var key in _contents.Keys.Where(k => k.Id == id).ToList()) _contents.Remove(key);
+            foreach (var key in _files.Keys.Where(k => k.Id == id).ToList()) _files.Remove(key);
+            return Task.CompletedTask;
+        }
     }
 
     public Task<IReadOnlyList<SkillRecord>> ListByOwnerAsync(string owner, CancellationToken ct = default) =>

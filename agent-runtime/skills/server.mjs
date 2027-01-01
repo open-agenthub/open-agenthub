@@ -12,7 +12,9 @@
 // single definition of the tools, their descriptions and their scoping rules; this file
 // only adds the two arguments and the file handling behind them.
 
+import fs from 'node:fs';
 import path from 'node:path';
+import sync from '../common/skills.js';
 import { pathToFileURL } from 'node:url';
 import { SkillsBackendClient } from './client.mjs';
 import { collectSource, writeBundle } from './collect.mjs';
@@ -95,6 +97,97 @@ export function createProxy(options = {}) {
   const client = options.client ?? new SkillsBackendClient();
   const deps = { fs: options.fs, run: options.run, tmpdir: options.tmpdir };
 
+  const root = sync.skillsDirFor(options.env || process.env);
+  const reads = new Map();
+  const announced = new Set();
+
+  function noticeFor(name, base) {
+    // The manifest is editable session state. Only emit our own fixed wording
+    // in the instructions, never arbitrary text from a folder.
+    if (!sync.NAME_RE.test(name) || !base?.notice) return null;
+    const version = Number(/is now v(\d+)/.exec(base.notice)?.[1]);
+    return sync.conflictNotice(name, version);
+  }
+
+  function inLibrary(dir, name) {
+    if (!root || path.basename(dir) !== name) return false;
+    try {
+      return fs.realpathSync(path.dirname(dir)) === fs.realpathSync(root);
+    } catch {
+      return path.dirname(dir) === root;
+    }
+  }
+
+  function prepareUpload(message) {
+    const args = { ...message.params.arguments };
+    const source = typeof args.path === 'string' ? path.resolve(args.path) : null;
+    // A pull can advance the managed folder independently of an external
+    // copy or an inline read. Never use one of those bases for another.
+    let base;
+    if (source) {
+      if (root && fs.existsSync(root) && fs.existsSync(source))
+        base = sync.copyBase(root, source, args.name);
+    } else {
+      base = reads.get(args.name);
+    }
+    // Zero lets the hub create a new name but never silently overwrite an
+    // existing one. Older proxies omit the field altogether.
+    args.base_version ??= base?.version ?? 0;
+    if (base?.id) args.base_id = base.id;
+    return { ...message, params: { ...message.params, arguments: args } };
+  }
+
+  async function download(outDir, archive, skill) {
+    const target = path.resolve(outDir);
+    const refuse = (managed = false) => {
+      const discard = managed ? ' To discard your edit, delete this skill folder and the next sync will restore the current library version.' : '';
+      throw new Error('Local edits kept, use get_skill in another directory to compare.' + discard);
+    };
+    if (!skill || !root) {
+      if (fs.existsSync(target) && (!fs.lstatSync(target).isDirectory() || fs.readdirSync(target).length)) refuse();
+      return writeBundle(target, archive, deps);
+    }
+    const result = await sync.withSkillLock(root, fs, async () => {
+      const managed = inLibrary(target, skill.name);
+      const dir = managed ? path.join(root, skill.name) : target;
+      const parent = path.dirname(managed ? root : dir);
+      fs.mkdirSync(parent, { recursive: true });
+      // Extract away from the live tree so removed and renamed files cannot
+      // survive a download or leave a half-written skill visible to sync.
+      const staging = fs.mkdtempSync(path.join(parent, '.skill-download-'));
+      try {
+        const { written } = await writeBundle(staging, archive, deps);
+        const hash = sync.hashDirectory(staging, fs, true);
+        if (fs.existsSync(dir)) {
+          if (!fs.lstatSync(dir).isDirectory()) refuse();
+          if (fs.readdirSync(dir).length) {
+            const copy = sync.copyBase(root, dir, skill.name);
+            const expected = managed ? sync.readManifest(root).hashes[skill.name]
+              : copy?.dir === fs.realpathSync(dir) && copy.hash;
+            if (!expected || sync.hashDirectory(dir, fs, true) !== expected) refuse(managed && sync.readManifest(root).skills.includes(skill.name));
+          }
+        }
+        fs.mkdirSync(root, { recursive: true });
+        const previous = staging + '.old';
+        if (fs.existsSync(dir)) fs.renameSync(dir, previous);
+        try {
+          fs.renameSync(staging, dir);
+        } catch (error) {
+          if (fs.existsSync(previous)) fs.renameSync(previous, dir);
+          throw error;
+        }
+        fs.rmSync(previous, { recursive: true, force: true });
+        if (managed) sync.recordBase(root, skill, hash, true);
+        else sync.recordCopy(root, dir, skill, hash);
+        return { dir, written: written.map(file => path.join(dir, path.relative(staging, file))) };
+      } finally {
+        fs.rmSync(staging, { recursive: true, force: true });
+      }
+    });
+    if (result.skippedReason) throw new Error('Skills are syncing, retry get_skill.');
+    return result;
+  }
+
   /** upload_skill(path): read the files here, hand the hub an ordinary inline upload. */
   async function uploadFromPath(request) {
     const args = { ...request.params.arguments };
@@ -128,6 +221,25 @@ export function createProxy(options = {}) {
     const result = response?.result;
     if (!result || result.isError) return response;
 
+    const saved = result._meta?.skill;
+    if (saved && collected.kind === 'directory') {
+      if (root) {
+        // The next pull also recognizes matching content if the lock
+        // remains busy after this bounded wait.
+        await sync.withSkillLock(root, fs, () => {
+          const manifest = sync.readManifest(root);
+          const hash = sync.hashPayload(args);
+          // Never advance the base of a different local edit made while the
+          // upload was in flight, or of files omitted from the upload.
+          if (sync.hashDirectory(collected.source) !== hash) return;
+          if (inLibrary(collected.source, saved.name))
+            sync.recordBase(root, saved, hash, manifest.skills.includes(saved.name));
+          else
+            sync.recordCopy(root, collected.source, saved, hash);
+        }, 1500);
+      }
+    }
+
     const read = collected.files.length === 1
       ? `1 file (${formatSize(collected.chars)})`
       : `${collected.files.length} files (${formatSize(collected.chars)})`;
@@ -159,8 +271,13 @@ export function createProxy(options = {}) {
     const result = response?.result;
     if (!result || result.isError) return response;
 
-    const archive = await client.bundle(args.name, args.version);
-    const { dir, written } = await writeBundle(outDir, archive, deps);
+    // Older hubs include the revision only in the first line. Pin their bundle
+    // too so even a mixed rollout keeps a fetched folder out of automatic import.
+    const header = /^skill: ([a-z0-9-]+) \(v(\d+), (?:project|personal|shared), id ([a-zA-Z0-9-]+)\)/.exec(
+      result.content?.[0]?.text || '');
+    const skill = result._meta?.skill || (header && { name: header[1], version: Number(header[2]), id: header[3] });
+    const archive = await client.bundle(skill?.id ?? args.name, skill?.version ?? args.version);
+    const { dir, written } = await download(outDir, archive, skill);
     // Reported the way the library stores them, so the names in the reply match the names
     // the skill's own files have.
     const relative = written.map(file => path.relative(dir, file).split(path.sep).join('/')).sort();
@@ -184,11 +301,37 @@ export function createProxy(options = {}) {
 
   /** Handles one JSON-RPC message; null means the message needs no reply. */
   async function handle(message) {
+    const response = await forward(message);
+    const result = response?.result;
+    const skill = result?._meta?.skill;
+    if (skill && message.params?.name === 'get_skill' && !message.params.arguments?.out_dir) {
+      // After two different inline reads the proxy cannot tell which one
+      // was edited. Keep that ambiguity until an explicit save.
+      const prior = reads.get(skill.name);
+      const same = prior?.id === skill.id && prior?.version === skill.version;
+      reads.set(skill.name, prior === undefined || same ? skill : null);
+    }
+    if (skill && message.params?.name === 'upload_skill') reads.delete(skill.name);
+    if (root && result && !result.isError && (message.method === 'initialize' || result.content)) {
+      for (const [name, base] of Object.entries(sync.readManifest(root).bases)) {
+        if (!sync.NAME_RE.test(name) || !fs.existsSync(path.join(root, name))) continue;
+        const notice = sync.undoNotice(name, base) || noticeFor(name, base);
+        if (!notice || announced.has(notice)) continue;
+        if (message.method === 'initialize') result.instructions += '\n' + notice;
+        else result.content.push({ type: 'text', text: notice });
+        announced.add(notice);
+      }
+    }
+    return response;
+  }
+
+  async function forward(message) {
     const isToolCall = message?.method === 'tools/call' && message.params?.arguments;
     if (isToolCall) {
       const name = message.params.name;
       const args = message.params.arguments;
       try {
+        if (name === 'upload_skill') message = prepareUpload(message);
         if (name === 'upload_skill' && typeof args.path === 'string' && args.path.length > 0)
           return reply(message, await uploadFromPath(message));
         if (name === 'get_skill' && typeof args.out_dir === 'string' && args.out_dir.length > 0)
