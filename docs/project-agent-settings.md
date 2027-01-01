@@ -35,7 +35,7 @@ agent settings are allowed again. An instruction file that a pull adds there is 
 
 A settings file that somebody deleted without committing it stays deleted in `git status`, now and after allowing. Git would
 otherwise take the deletion for its own and bring the file back.
- The state before is kept in `.git/agenthub-sparse-checkout.json`.
+The state before is kept in `.git/agenthub-sparse-checkout.json`.
 
 The agent is told which files are missing. Otherwise it takes them for deleted, and `git add` refuses a file outside the
 selection with a message about "sparse-checkout".
@@ -47,6 +47,8 @@ selection with a message about "sparse-checkout".
   note to the agent names it.
 - A hidden file with local changes stays in place, and Git writes a hidden file when a merge has a conflict in it. Nothing is
   overwritten. The log and the note to the agent name the file, and it is left out again at the first start without changes.
+- A settings file that was deleted without committing it at a start: if the deletion is committed in the session and somebody then
+  switches to a branch that still has the file, it is in the folder until the next start.
 - Submodules, and repositories that are cloned later by hand.
 
 ## Rejected
