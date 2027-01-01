@@ -51,3 +51,7 @@ uses Enter to request another download while the slot is busy.
 
 Use `--navigation` instead of `--return` to capture the message after
 a click opens a page instead of starting a download.
+
+The separate-tab PDF cases in `browser-runtime/test/downloads.test.mjs`
+need a browser with the built-in PDF viewer. Run them with a headed
+Chromium and a display. The headless shell skips those cases.

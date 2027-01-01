@@ -7,7 +7,7 @@ const [stage, out] = process.argv.slice(2)
 await mkdir(out, { recursive: true })
 const browser = await chromium.launch({ executablePath: process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, headless: false })
 try {
-  const panelFilter = ['return', 'navigation'].find(name => process.argv.includes('--' + name))
+  const panelFilter = ['return', 'navigation', 'errors'].find(name => process.argv.includes('--' + name))
   for (const width of [390, 1440]) {
     const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 }, hasTouch: width === 390 })
     page.setDefaultTimeout(10000)

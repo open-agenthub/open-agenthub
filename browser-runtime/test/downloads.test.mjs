@@ -548,3 +548,65 @@ test('a large generated file releases its staging directory before another arm',
   const files = await readdir(directory, { recursive: true });
   assert.deepEqual(files, []);
 });
+
+test('a PDF opened by a page in a separate tab', {
+  timeout: 60000, skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE
+}, async t => {
+  const clean = [];
+  t.after(async () => { for (const fn of clean.reverse()) await fn(); });
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(`<button>Open</button><button>Menu</button><script>
+      document.querySelector('button').onclick = () => {
+        const mode = location.pathname;
+        const url = URL.createObjectURL(new Blob(['%PDF-1.6\\n%%EOF'], {
+          type: mode === '/html' ? 'text/html' : 'application/pdf'
+        }));
+        if (mode === '/delayed' || mode === '/later') {
+          const tab = window.open('about:blank');
+          setTimeout(() => { tab.location.href = url; }, mode === '/later' ? 1000 : 250);
+        } else window.open(url);
+        if (mode === '/revoked') URL.revokeObjectURL(url);
+      };
+    </script>`);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  clean.push(() => { server.closeAllConnections(); server.close(); });
+  const endpoint = await launchBrowser(t, clean);
+  const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+  clean.push(() => browser.close());
+  const page = browser.contexts()[0].pages()[0];
+  if (!await page.evaluate(() => navigator.pdfViewerEnabled)) return t.skip('requires the built-in PDF viewer');
+  for (const mode of ['ordinary', 'armed', 'delayed', 'html', 'revoked', 'later']) await t.test(mode, async () => {
+    await page.bringToFront();
+    await page.goto('http://127.0.0.1:' + server.address().port + '/' + mode);
+    const done = Promise.withResolvers();
+    const transfer = new Download({ directory: tmpdir(), startMs: 4000 });
+    transfer.viewer = mode === 'later';
+    try {
+      if (mode !== 'ordinary') {
+        await transfer.arm(endpoint, page, async (file, stream) => {
+          const chunks = [];
+          for await (const chunk of stream) chunks.push(chunk);
+          done.resolve({ name: file.name, bytes: Buffer.concat(chunks).toString(), discarded: file.discarded });
+        }, error => done.resolve({ error: error.message }));
+      }
+      await page.getByText('Open').click({ noWaitAfter: true });
+      if (mode === 'later') {
+        await page.bringToFront();
+        await page.getByText('Menu').click();
+      }
+      if (mode === 'ordinary') {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        assert.ok(browser.contexts()[0].pages().some(tab => tab.url().startsWith('blob:')));
+      } else {
+        const result = await done.promise;
+        if (mode === 'html' || mode === 'later') assert.equal(result.error, 'download_not_started');
+        else if (mode === 'revoked') assert.equal(result.error, 'page_generated_file');
+        else assert.deepEqual(result, { name: 'document.pdf', bytes: '%PDF-1.6\n%%EOF', discarded: 0 });
+      }
+      assert.ok(browser.isConnected());
+    } finally { if (mode !== 'ordinary') await transfer.close(); }
+  });
+});
