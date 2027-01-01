@@ -7,7 +7,7 @@ import { inOneYear, setupTokenMistake, startsLikeSetupToken } from '../lib/setup
 const props = defineProps({ account: { type: Object, default: null } })
 const emit = defineEmits(['stored', 'cancel'])
 
-const label = ref(''), token = ref(''), expires = ref('')
+const label = ref(''), token = ref(''), expires = ref(inOneYear())
 const error = ref(''), busy = ref(false)
 const problem = computed(() => setupTokenMistake(token.value) || error.value)
 const ready = computed(() => !busy.value && startsLikeSetupToken(token.value) && (!!props.account || !!label.value.trim()))
@@ -43,8 +43,8 @@ async function store() {
       <label v-if="!account">Name<input v-model="label" data-setup-label maxlength="80" placeholder="Build server" autocomplete="off" /></label>
       <label>Token<input v-model="token" data-setup-token type="password" autocomplete="off" spellcheck="false"
         placeholder="sk-ant-oat01-…" :aria-describedby="problem ? 'setup-token-error' : null" :aria-invalid="!!problem" @input="error = ''" /></label>
-      <div class="field"><label for="setup-token-expires">Expires (optional)</label>
-        <span class="date"><input id="setup-token-expires" v-model="expires" type="date" data-setup-expires /><button type="button" @click="expires = inOneYear()">In one year</button></span></div>
+      <label>Expires<input v-model="expires" type="date" data-setup-expires aria-describedby="setup-token-expires-hint" />
+        <small id="setup-token-expires-hint">About one year after you created it.</small></label>
     </div>
     <p v-if="problem" id="setup-token-error" class="warn" :role="error ? 'alert' : null" data-setup-problem>{{ problem }}</p>
     <details :open="!account"><summary>What is different from a sign-in</summary>
@@ -73,16 +73,14 @@ code { font: 13px var(--mono); }
 .fields label { margin: 0; }
 .fields input { margin-top: 4px; }
 .fields input { min-height: 40px; }
-.date { display: flex; flex-wrap: wrap; gap: 6px; align-items: end; }
-.date input { flex: 1 1 130px; min-width: 0; width: auto; }
-.date button { flex: none; min-height: 40px; }
+.fields small { display: block; margin-top: 4px; text-align: left; }
 .send { display: flex; justify-content: flex-end; gap: 8px; }
 details { color: var(--muted); font-size: 13px; }
 summary { min-height: 24px; cursor: pointer; }
 ul { margin: 6px 0 0; padding-left: 18px; }
 small { color: var(--muted); font-size: 12px; text-align: right; }
 @media (pointer: coarse), (max-width: 760px) {
-  .send button, .date button, .fields input { min-height: 44px; }
+  .send button, .fields input { min-height: 44px; }
   /* Below 16px a phone zooms into the page when the field gets the focus. */
   input { font-size: 16px; }
   summary { min-height: 44px; padding-block: 12px; box-sizing: border-box; }

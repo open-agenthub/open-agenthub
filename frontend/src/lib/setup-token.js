@@ -20,6 +20,18 @@ function daysLeft(account, now) {
   return Math.round((localDay(account.expiresAt) - today) / DAY)
 }
 
+/** Refused, or past the date the person entered: nothing to start new work on. */
+export const isEndedToken = (account, now = Date.now()) =>
+  isRefusedToken(account) || (isSetupToken(account) && !!account.expiresAt && daysLeft(account, now) < 0)
+
+/** What an ended token that is the default means for new tasks. The hub passes over a refused one while there is
+ * another account; the date is only what somebody typed, so it still uses one that should have ended. */
+export function endedDefaultNote(account, accounts, now = Date.now()) {
+  if (!account.isDefault || !isEndedToken(account, now)) return ''
+  return isRefusedToken(account) && accounts.some(other => !isRefusedToken(other))
+    ? 'It is your default; new tasks use another account until then.' : 'New tasks use this account.'
+}
+
 /** The line below an account in the settings: `{ text, warn }`, or null when there is nothing to say. */
 export function accountValidity(account, now = Date.now()) {
   if (!isSetupToken(account)) return account?.needsLogin ? { warn: true, text: 'No longer accepted. Sign in again in a session.' } : null

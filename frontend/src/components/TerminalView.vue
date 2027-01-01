@@ -569,8 +569,15 @@ const accountAtLimit = computed(() => !props.sharedToken && capabilities.value.c
 const openSettings = inject('openSettings', null)
 const hasRuntimeNotice = name => !props.sharedToken && capabilities.value.canManage && isLive.value && !!props.session?.runtimeNotices?.includes(name)
 const tokenRefused = computed(() => hasRuntimeNotice('setup-token-refused'))
+// Said once per session in this browser: nothing is broken, so a reload must not bring it back.
+const extensionKey = id => `agenthub:extension-note:${id}`
+const extensionSeen = id => { try { return localStorage.getItem(extensionKey(id)) === '1' } catch { return false } }
 const extensionDismissed = ref('')
-const extensionMissing = computed(() => hasRuntimeNotice('extension-missing') && extensionDismissed.value !== props.session.id)
+const extensionMissing = computed(() => hasRuntimeNotice('extension-missing') && extensionDismissed.value !== props.session.id && !extensionSeen(props.session.id))
+function dismissExtension() {
+  extensionDismissed.value = props.session.id
+  try { localStorage.setItem(extensionKey(props.session.id), '1') } catch { /* private mode: until the next reload */ }
+}
 const hasAlternative = computed(() => availableAlternatives(accountList.value, currentAccountId.value).length > 0)
 const pendingAccountId = ref('')
 const pendingAccount = computed(() =>
@@ -1076,10 +1083,10 @@ function interruptWorkspaceAgent() {
       </div>
       <div v-if="openSettings" class="perm-actions"><button class="bar-btn" data-setup-token-settings @click="openSettings('credentials')">Open settings</button></div>
     </div>
-    <div v-if="extensionMissing" class="perm acct-note" data-extension-missing>
+    <div v-if="extensionMissing" class="perm calm" data-extension-missing>
       <span class="ask-dot msg-dot"></span>
-      <div class="perm-text"><span class="perm-summary whole">The AgentHub extension for Claude Code is not running here. Usage limits are read from the screen, and messages from other sessions arrive at the end of a turn.</span></div>
-      <div class="perm-actions"><button class="bar-btn" data-extension-missing-dismiss @click="extensionDismissed = session.id">Dismiss</button></div>
+      <div class="perm-text"><span class="perm-summary whole">With this account, messages from other sessions arrive when the agent has finished its turn.</span></div>
+      <div class="perm-actions"><button class="bar-btn" data-extension-missing-dismiss @click="dismissExtension">Dismiss</button></div>
     </div>
     <div v-if="accountAtLimit" class="perm" data-account-at-limit :data-has-alternative="hasAlternative ? 'true' : 'false'">
       <span class="ask-dot"></span>
@@ -1825,6 +1832,9 @@ function interruptWorkspaceAgent() {
 @container session-view (min-width: 1100px) {
   .bar-status { display: inline; }
 }
+/* News without a problem: not in the colour of a warning. */
+.perm.calm { color: var(--text); background: var(--panel-2); border-bottom-color: var(--border-2); }
+.perm.calm .ask-dot { background: var(--muted-3); }
 /* Advice, not a command to recognise: cut after a few words it says nothing. */
 .perm-summary.whole { white-space: normal; overflow: visible; }
 </style>

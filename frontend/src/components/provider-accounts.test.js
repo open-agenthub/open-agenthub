@@ -378,6 +378,8 @@ describe('notices of the session agent about the account', () => {
     const { wrapper } = await view({ runtimeNotices: ['extension-missing'] })
     await wrapper.get('[data-extension-missing-dismiss]').trigger('click')
     expect(wrapper.find('[data-extension-missing]').exists()).toBe(false)
+    expect((await view({ runtimeNotices: ['extension-missing'] })).wrapper.find('[data-extension-missing]').exists()).toBe(false)
+    expect((await view({ id: 's2', runtimeNotices: ['extension-missing'] })).wrapper.find('[data-extension-missing]').exists()).toBe(true)
     expect((await view({})).wrapper.find('[data-extension-missing], [data-setup-token-refused]').exists()).toBe(false)
   })
 })

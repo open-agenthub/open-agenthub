@@ -2,8 +2,9 @@
 import { nextTick, onMounted, ref } from 'vue'
 import { api } from '../api.js'
 import { accountLimitLabel, accountsFor, agentOptions, isAccountExhausted } from '../lib/agent.js'
-import { accountValidity, isRefusedToken, isSetupToken } from '../lib/setup-token.js'
+import { accountValidity, endedDefaultNote, isEndedToken, isRefusedToken, isSetupToken } from '../lib/setup-token.js'
 import SetupTokenForm from './SetupTokenForm.vue'
+import SessionMenu from './workspace/SessionMenu.vue'
 
 /**
  * The stored provider logins, as accounts: one list per agent with label, identity, default
@@ -83,7 +84,14 @@ const form = ref('')
 const note = ref('')
 const removing = ref('')
 const root = ref(null)
-const focus = async selector => { await nextTick(); root.value?.querySelector(selector)?.focus() }
+// The first match that takes it: on a phone some of a row's buttons are in its menu instead.
+async function focus(selector) {
+  await nextTick()
+  for (const element of root.value?.querySelectorAll(selector) || []) {
+    element.focus()
+    if (document.activeElement === element) return
+  }
+}
 function openForm(id) {
   removing.value = ''
   note.value = ''
@@ -113,7 +121,7 @@ function askRemove(agent, account) {
 }
 function keep(id) {
   removing.value = ''
-  return focus(`[data-provider-account="${id}"] [data-account-remove]`)
+  return focus(`[data-provider-account="${id}"] :is([data-account-remove], [data-session-menu-toggle])`)
 }
 async function removeToken(agent, account) {
   await remove(agent, account)
@@ -137,7 +145,6 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
 <template>
   <div ref="root" class="accounts" data-provider-accounts>
     <div class="head">
-      <label>Provider logins</label>
       <small>Sign-in happens inside an Interactive session; every login is kept as an account you can pick per session.</small>
     </div>
     <section v-for="agent in providers" :key="agent" class="provider" :data-provider-accounts-for="agent">
@@ -161,9 +168,9 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
                   :title="account.exhaustedReason || ''">{{ accountLimitLabel(account) }}</span>
               </template>
               <span v-if="identity(account)" class="identity" data-account-identity>{{ identity(account) }}</span>
-              <span v-if="accountValidity(account)" class="until" :class="{ warn: accountValidity(account).warn }" data-account-validity>{{ accountValidity(account).text }}</span>
+              <span v-if="accountValidity(account)" class="until" :class="{ warn: accountValidity(account).warn }" data-account-validity>{{ accountValidity(account).text }} {{ endedDefaultNote(account, accountsFor(accounts, agent)) }}</span>
             </div>
-            <div class="actions" :class="{ refused: isRefusedToken(account) }">
+            <div class="actions" :class="{ token: isSetupToken(account) }">
               <template v-if="editing === `${agent}/${account.id}`">
                 <button type="button" class="chip" data-account-save-label :disabled="busy === `${agent}/${account.id}`"
                   @click="saveLabel(agent, account)">save</button>
@@ -175,11 +182,18 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
                 <button type="button" class="chip" data-account-rename @click="startRename(agent, account)">rename</button>
                 <button v-if="isSetupToken(account)" type="button" class="chip replace" data-token-replace
                   :aria-label="`Replace token of ${account.label}`" @click="openForm(account.id)">replace token</button>
-                <button v-if="!account.isDefault" type="button" class="chip" data-account-make-default
+                <button v-if="!account.isDefault && !isEndedToken(account)" type="button" class="chip" data-account-make-default
                   :disabled="busy === `${agent}/${account.id}`" @click="makeDefault(agent, account)">make default</button>
                 <button type="button" class="chip del" data-account-remove :disabled="busy === `${agent}/${account.id}`"
                   :aria-label="`Remove stored ${agent} login ${account.label}`"
                   @click="askRemove(agent, account)">{{ busy === `${agent}/${account.id}` ? 'removing…' : 'remove ✕' }}</button>
+                <!-- On a phone four buttons would fill two lines of every row. -->
+                <SessionMenu v-if="isSetupToken(account)" class="row-menu" placement="sidebar" :label="`More for ${account.label}`">
+                  <button type="button" class="menu-item" data-menu-closes data-menu-rename @click="startRename(agent, account)">Rename</button>
+                  <button v-if="!account.isDefault && !isEndedToken(account)" type="button" class="menu-item" data-menu-closes data-menu-default
+                    @click="makeDefault(agent, account)">Make default</button>
+                  <button type="button" class="menu-item del" data-menu-closes data-menu-remove @click="askRemove(agent, account)">Remove</button>
+                </SessionMenu>
               </template>
             </div>
             <div v-if="removing === account.id" class="ask" role="group" :aria-label="`Remove ${account.label}?`" data-remove-ask>
@@ -231,6 +245,11 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
 .ask { padding-top: 8px; border-top: 1px solid var(--border-2); font-size: 13px; }
 .ask p { margin: 0 0 8px; }
 .ask span { display: flex; justify-content: flex-end; gap: 8px; }
+.ask .danger { border-color: var(--danger); color: var(--danger); }
+.row-menu { display: none; }
+.menu-item { min-height: 44px; padding: 6px 12px; border: 0; background: none; color: var(--text); font-size: 14px; font-weight: 500; text-align: left; }
+.menu-item:is(:hover, :focus-visible) { background: var(--panel-2); }
+.menu-item.del { color: var(--danger); }
 .row:has(.ask), .row:has(.replace-form) { flex-wrap: wrap; }
 .badge.limit { color: var(--warn); border-color: var(--warn); }
 .identity { font-family: var(--mono); font-size: 11px; color: var(--muted-3); overflow: hidden; text-overflow: ellipsis; }
@@ -247,8 +266,9 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
 @media (max-width: 600px) {
   .row { flex-wrap: wrap; }
   .actions { flex-wrap: wrap; flex-shrink: 1; }
-  /* The one thing that helps a refused token comes first. */
-  .actions.refused .replace { order: -1; }
+  .actions.token > .chip:not(.replace, [data-account-clear-exhausted], [data-account-save-label], [data-account-cancel-label]) { display: none; }
+  .row-menu { display: block; }
+  .row-menu :deep(.menu-btn) { width: 44px; height: 44px; }
 }
 @media (pointer: coarse), (max-width: 760px) {
   .add, .ask button { min-height: 44px; }

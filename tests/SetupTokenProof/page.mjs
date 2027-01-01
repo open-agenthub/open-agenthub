@@ -30,12 +30,13 @@ const say = (ok, text) => { if (!ok) { failed++; console.log('FAIL ' + text) } }
 const claude = '[data-provider-accounts-for="Claude"]'
 const add = async p => { await p.locator('[data-add-setup-token]').click(); await p.locator('[data-setup-label]').fill('Release server') }
 const CASES = {
-  list: {}, form: { go: async p => { await add(p); await p.locator('[data-setup-token]').fill(TOKEN); await p.getByRole('button', { name: 'In one year' }).click() }, look: '.token-form' },
-  stored: { go: async p => { await add(p); await p.locator('[data-setup-token]').fill(TOKEN); await p.getByRole('button', { name: 'In one year' }).click(); await p.locator('[data-setup-store]').click(); await p.locator('[data-setup-note]').waitFor() }, look: '[data-setup-note]' },
+  list: {}, form: { go: async p => { await add(p); await p.locator('[data-setup-token]').fill(TOKEN) }, look: '.token-form' },
+  stored: { go: async p => { await add(p); await p.locator('[data-setup-token]').fill(TOKEN); await p.locator('[data-setup-store]').click(); await p.locator('[data-setup-note]').waitFor() }, look: '[data-setup-note]' },
   wrong: { go: async p => { await add(p); await p.locator('[data-setup-token]').fill('sk-ant-' + 'api03-made-up') }, look: '.token-form' },
   replace: { go: p => p.locator('[data-provider-account="a4"] [data-token-replace]').click(), look: '.token-form' },
   replaced: { go: async p => { await p.locator('[data-provider-account="a4"] [data-token-replace]').click(); await p.locator('[data-setup-token]').fill(TOKEN); await p.locator('[data-setup-store]').click(); await p.locator('[data-setup-note]').waitFor() }, look: '[data-setup-note]' },
-  remove: { go: p => p.locator('[data-provider-account="a2"] [data-account-remove]').click(), look: '[data-provider-account="a2"]' },
+  menu: { phone: true, go: p => p.locator('[data-provider-account="a2"] .row-menu button').first().click(), look: '[data-provider-account="a2"]' },
+  remove: { go: async (p, phone) => { if (!phone) return p.locator('[data-provider-account="a2"] [data-account-remove]').click(); await p.locator('[data-provider-account="a2"] .row-menu button').first().click(); await p.locator('[data-provider-account="a2"] [data-menu-remove]').click() }, look: '[data-provider-account="a2"]' },
   refused: { path: '/s/s1', notices: ['setup-token-refused'], go: p => p.locator('[data-setup-token-refused]').waitFor(), root: '[data-setup-token-refused]' },
   missing: { path: '/s/s1', notices: ['extension-missing'], go: p => p.locator('[data-extension-missing]').waitFor(), root: '[data-extension-missing]' },
   picker: { path: '/', go: async (p, phone) => { const b = p.getByRole('button', { name: 'New task' }); if (phone) await p.locator('[data-phone-new]').click(); else await b.first().click(); await p.locator('textarea').first().fill('Check the nightly stock import'); if (!await p.locator('[data-account-select]').isVisible().catch(() => false)) await p.locator('[data-developer] summary, [data-agent-summary], [data-developer] button').first().click().catch(() => {}); await p.locator('[data-account-select]').waitFor(); await p.locator('[data-account-select]').selectOption('a3'); await p.evaluate(() => { const s = document.querySelector('[data-account-select]'); s.size = s.options.length; s.style.height = 'auto' }) }, look: '[data-account-choice]', root: '[data-account-choice]' },
@@ -43,6 +44,7 @@ const CASES = {
 }
 for (const [key, one] of Object.entries(CASES)) { if (only && only !== key) continue
   for (const [width, height] of [[1440, 900], [390, 844]]) for (const theme of ['light', 'dark']) {
+    if (one.phone && width !== 390) continue
     const name = `b-${key}-${width}-${theme}`, phone = width === 390, p = await browser.newPage({ viewport: { width, height }, colorScheme: theme, hasTouch: phone, isMobile: phone })
     p.setDefaultTimeout(7000); const errors = []; p.on('pageerror', e => errors.push(e.message))
     accounts.Claude.length = 4; Object.assign(accounts.Claude[3], { needsLogin: true, expiresAt: null }); Object.assign(session, { runtimeNotices: one.notices || [], credentialId: one.notices?.[0] === 'setup-token-refused' ? 'a4' : 'a2' })
@@ -55,6 +57,8 @@ for (const [key, one] of Object.entries(CASES)) { if (only && only !== key) cont
       say(!(await p.evaluate(t => document.documentElement.outerHTML.includes(t), TOKEN)), name + ': the token is in the page')
       say(!await p.evaluate(r => [...document.querySelectorAll(r + ' .perm-summary')].some(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline'), one.root || claude), name + ': a notice is cut off')
       say(!await p.evaluate(() => { const f = document.querySelector('.token-form'); return f && [...f.querySelectorAll('button, input')].some(e => e.getBoundingClientRect().right > f.getBoundingClientRect().right - 12) }), name + ': sticks out of the form')
+      if (key === 'remove') { await p.locator('[data-remove-keep]').click(); await p.waitForTimeout(100); say(await p.evaluate(() => !!document.activeElement.closest('[data-provider-account="a2"]')), name + ': the focus is lost after "Keep"') }
+      if (key === 'missing') { await p.locator('[data-extension-missing-dismiss]').click(); await p.reload(); await p.getByText('Session starting').first().waitFor(); await p.waitForTimeout(500); say(!await p.locator('[data-extension-missing]').count(), name + ': back after a reload') }
       say(!seen.wide, name + ': scrolls sideways'); say(!errors.length, name + ': ' + errors.join(' | '))
     } catch (e) { await p.screenshot({ path: path.join(out, 'error-' + name + '.png') }).catch(() => {}); say(false, name + ': ' + String(e.message).split('\n')[0]) }
     await p.close() } }

@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ProviderAccountsPane from './ProviderAccountsPane.vue'
 import AgentDecisionCard from './AgentDecisionCard.vue'
 import { accountOptionLabel, availableAlternatives, defaultAccountId } from '../lib/agent.js'
-import { accountValidity, inOneYear, setupTokenMistake, setupTokenNote, startsLikeSetupToken } from '../lib/setup-token.js'
+import { accountValidity, endedDefaultNote, inOneYear, setupTokenMistake, setupTokenNote, startsLikeSetupToken } from '../lib/setup-token.js'
 
 const api = vi.hoisted(() => ({
   listProviderAccounts: vi.fn(), updateProviderAccount: vi.fn(), deleteProviderAccount: vi.fn(),
@@ -52,6 +52,13 @@ describe('what is said about a setup token', () => {
     expect(defaultAccountId([token, { ...signIn, needsLogin: true }])).toBe('a1')
     expect(availableAlternatives([signIn, token, refused], 'a1').map(a => a.id)).toEqual(['a2'])
   })
+  it('says what an ended default means for new tasks', () => {
+    const asDefault = { ...refused, isDefault: true }, ended = { ...token, isDefault: true }, later = new Date(2028, 0, 1).getTime()
+    expect(endedDefaultNote(asDefault, [asDefault])).toBe('New tasks use this account.')
+    expect(endedDefaultNote(asDefault, [asDefault, token])).toContain('another account')
+    expect(endedDefaultNote(ended, [ended, signIn], later)).toBe('New tasks use this account.')
+    expect([endedDefaultNote(ended, [ended], now), endedDefaultNote(refused, [refused])]).toEqual(['', ''])
+  })
   it('tells an API key from a token, and says nothing while one is typed', () => {
     for (const text of ['', 'sk-', 'sk-ant-oat01-', TOKEN, TOKEN.slice(0, 30) + '\n  ' + TOKEN.slice(30)]) expect(setupTokenMistake(text)).toBe('')
     expect(setupTokenMistake('sk-ant-' + 'api03-made-up')).toContain('API key')
@@ -76,7 +83,7 @@ describe('the settings', () => {
     expect(store.element.disabled).toBe(false)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(api.addSetupToken).toHaveBeenCalledExactlyOnceWith({ token: TOKEN, expiresAt: null, label: 'Build server' })
+    expect(api.addSetupToken).toHaveBeenCalledExactlyOnceWith({ token: TOKEN, expiresAt: inOneYear(), label: 'Build server' })
     expect(wrapper.find('form').exists()).toBe(false)
     expect(wrapper.get('[data-setup-note]').text()).toBe('Token stored.')
     expect(wrapper.emitted('changed')).toHaveLength(1)
@@ -120,6 +127,23 @@ describe('the settings', () => {
     await wrapper.get('[data-provider-account="a1"] [data-account-remove]').trigger('click')
     await flushPromises()
     expect(api.deleteProviderAccount.mock.calls).toEqual([['Claude', 'a2'], ['Claude', 'a1']])
+    wrapper.unmount()
+  })
+  it('does not offer a refused token as the default', async () => {
+    const wrapper = await pane()
+    expect(wrapper.find('[data-provider-account="a2"] [data-account-make-default]').exists()).toBe(true)
+    expect(wrapper.find('[data-provider-account="a3"] [data-account-make-default]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('sends no date when it was cleared', async () => {
+    api.replaceSetupToken.mockResolvedValue({ account: token })
+    const wrapper = await pane()
+    await wrapper.get('[data-provider-account="a2"] [data-token-replace]').trigger('click')
+    await wrapper.get('[data-setup-token]').setValue(TOKEN)
+    await wrapper.get('[data-setup-expires]').setValue('')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.replaceSetupToken).toHaveBeenCalledExactlyOnceWith('a2', { token: TOKEN, expiresAt: null })
     wrapper.unmount()
   })
   it('offers no token on a hub that lists no accounts', async () => {
