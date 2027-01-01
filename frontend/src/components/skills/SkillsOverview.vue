@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../../api.js'
 import { readableError } from '../../lib/errors.js'
 import { counted, libraryWords } from '../../lib/skills.js'
@@ -20,7 +20,7 @@ const shown = ref({ library: '', query: '' })
 const recent = ref([]), saved = ref([]), list = ref(null)
 const loading = ref(true), more = ref(false)
 const error = ref(''), moreError = ref('')
-const searchField = ref(null)
+const searchField = ref(null), heading = ref(null), root = ref(null)
 
 const names = computed(() => Object.fromEntries((libraries.value?.libraries || []).map(l => [l.key, libraryWords(l).name])))
 const groups = computed(() => ['Projects', 'Only you', 'From others'].map(label => ({
@@ -64,14 +64,23 @@ async function loadMore() {
     if (mine !== asked) return
     // A skill saved between two pages can move onto the next one.
     const known = new Set(list.value.items.map(s => s.id))
-    list.value = { ...page, items: [...list.value.items, ...page.items.filter(s => !known.has(s.id))] }
+    const added = page.items.filter(s => !known.has(s.id))
+    list.value = { ...page, items: [...list.value.items, ...added] }
+    // On the last page the button is gone, and the focus with it.
+    await nextTick()
+    if (page.nextOffset == null && added.length && lostFocus()) [...root.value.querySelectorAll('[data-skills-all] .skill-row, [data-skills-hits] .skill-row')].at(-added.length)?.focus()
   } catch (e) { if (mine === asked) moreError.value = readableError(e) }
   finally { if (mine === asked) more.value = false }
 }
 
+const lostFocus = () => !document.activeElement || document.activeElement === document.body
+// For buttons that go away with what they do. The heading and not the search: on a phone that opens the keyboard.
+async function thenHeading(action) { action(); await nextTick(); if (lostFocus()) heading.value?.focus() }
+
 let typing
 watch(query, () => { clearTimeout(typing); typing = setTimeout(load, 250) })
 watch([library, () => props.session], load)
+async function searchAll() { library.value = ''; await nextTick(); heading.value?.focus() }
 function clearSearch() { query.value = ''; searchField.value?.focus() }
 
 // Read once, the explanation makes room for the list on a phone.
@@ -88,17 +97,17 @@ defineExpose({ reload: load })
 </script>
 
 <template>
-  <div class="overview" data-skills-overview>
+  <div ref="root" class="overview" data-skills-overview>
     <header>
       <div class="head">
-        <h2>{{ session ? 'Skills in this session' : 'What your agents know' }}</h2>
+        <h2 ref="heading" tabindex="-1">{{ session ? 'Skills in this session' : 'What your agents know' }}</h2>
         <button type="button" class="add" data-skills-add @click="openSettings('skills')"><NavIcon name="plus" />Add a skill</button>
       </div>
       <p v-if="explained" class="explain" data-skills-explained>A skill is a short guide for one kind of task. Agents write them when they have solved something, and read them by themselves the next time. You can add your own.</p>
-      <button v-else type="button" class="ghost what" @click="explained = true">What is a skill?</button>
+      <button v-else type="button" class="ghost what" @click="thenHeading(() => { explained = true })">What is a skill?</button>
     </header>
     <p v-if="session && counts" class="from-session" data-skills-session><span>Session “{{ counts.title }}”: it can use {{ counted(counts.usable, 'skill') }} and saved {{ counts.saved }} itself.</span>
-      <button type="button" @click="emit('leave-session')">Show all skills</button></p>
+      <button type="button" @click="thenHeading(() => emit('leave-session'))">Show all skills</button></p>
     <div class="body" :class="{ single: session || !libraries }">
       <nav v-if="!session && libraries" class="libraries" aria-label="Libraries">
         <button type="button" :class="{ on: !library }" :aria-current="!library ? 'true' : null" data-library="" @click="library = ''"><span>All</span><small>{{ libraries.total }}</small></button>
@@ -115,7 +124,7 @@ defineExpose({ reload: load })
             :placeholder="byMeaning ? 'Describe what you need' : 'Search for words'" data-skills-search @keydown.esc="query && ($event.stopPropagation(), clearSearch())">
             <button v-if="query" type="button" aria-label="Clear search" @click="clearSearch">×</button></div>
         </div>
-        <div v-if="error" class="state" role="alert" data-skills-error><strong>The skills could not be loaded.</strong><span>{{ error }}</span><button type="button" @click="load">Try again</button></div>
+        <div v-if="error" class="state" role="alert" data-skills-error><strong>The skills could not be loaded.</strong><span>{{ error }}</span><button type="button" @click="thenHeading(load)">Try again</button></div>
         <p v-else-if="!list" class="who" role="status">Loading the skills…</p>
         <div v-else class="results" :class="{ stale: loading }" :aria-busy="loading">
           <template v-if="shown.query">
@@ -123,7 +132,7 @@ defineExpose({ reload: load })
               <div class="card"><SkillRow v-for="s in list.items" :key="s.id" :skill="s" :library="where(s)" @open="emit('open', $event)" /></div></section>
             <div v-else class="state" role="status" data-skills-none><strong>No skill for “{{ shown.query }}”{{ shown.library ? ` in ${current.name}` : '' }}.</strong>
               <span>{{ byMeaning ? 'Your agents have not learned this yet.' : 'The search finds the exact words. Try another one.' }}</span>
-              <button v-if="shown.library" type="button" data-skills-search-all @click="library = ''">Search all libraries</button></div>
+              <button v-if="shown.library" type="button" data-skills-search-all @click="searchAll">Search all libraries</button></div>
           </template>
           <template v-else>
             <p v-if="shown.library && list.total" class="who">{{ current.who }}</p>
@@ -144,7 +153,7 @@ defineExpose({ reload: load })
 <style scoped>
 .overview { container-type: inline-size; display: flex; flex-direction: column; gap: 18px; }
 .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
-h2 { margin: 0; font-size: clamp(24px, 3vw, 38px); }
+h2 { margin: 0; font-size: clamp(24px, 3vw, 38px); outline: none; }
 .add { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 15px; }
 .explain { max-width: 74ch; margin: 6px 0 0; color: var(--muted); }
 .what { min-height: 24px; margin-left: -8px; font-size: 14px; }

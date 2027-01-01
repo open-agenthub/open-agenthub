@@ -226,6 +226,7 @@ describe('an open skill', () => {
     await page.get('[data-skill-restore-yes]').trigger('click'); await flushPromises()
     expect(api.restoreSkillVersion).toHaveBeenCalledWith('a', 1)
     expect(api.skill).toHaveBeenCalledTimes(2)
+    expect(page.get('[data-skill-restore-done]').text()).toBe('Version 1 was restored. It is now version 3, and in use.')
     wrapper.unmount()
 
     api.skill.mockResolvedValue(full(3, '# three', { mine: false, owner: 'alice' }))
@@ -235,6 +236,39 @@ describe('an open skill', () => {
     expect(other.find('[data-skill-restore]').exists()).toBe(false)
     expect(other.find('[data-skill-settings]').exists()).toBe(false)
     expect(other.text()).toContain('shared by alice')
+  })
+
+  it('tells that a restore failed, whatever is open by then, and keeps the keyboard in place', async () => {
+    const page = await open('/skills/a')
+    await page.get('[data-skill-changes]').trigger('click'); await flushPromises()
+    await page.get('[data-skill-version="1"]').trigger('click')
+    const focused = name => expect(document.activeElement.hasAttribute(name)).toBe(true)
+    await page.get('[data-skill-restore]').trigger('click'); await flushPromises(); focused('data-skill-restore-no')
+    await page.get('[data-skill-restore-ask]').trigger('keydown', { key: 'Escape' }); await flushPromises(); focused('data-skill-restore')
+    await page.get('[data-skill-restore]').trigger('click'); await flushPromises()
+    await page.get('[data-skill-restore-no]').trigger('click'); await flushPromises(); focused('data-skill-restore')
+
+    let fail
+    api.restoreSkillVersion.mockReturnValue(new Promise((_, no) => { fail = no }))
+    await page.get('[data-skill-restore]').trigger('click')
+    await page.get('[data-skill-restore-yes]').trigger('click')
+    expect(page.get('[data-skill-version="2"]').attributes('disabled')).toBeDefined()
+    await page.get('[data-skill-read]').trigger('click')
+    fail(new Error('The skill changed concurrently')); await flushPromises()
+    expect(page.get('[data-skill-restore-error]').text()).toContain('Version 1 was not restored.')
+  })
+
+  it('refreshes the list also when the person has left before the restore was done', async () => {
+    const page = await open('/skills/a')
+    await page.get('[data-skill-changes]').trigger('click'); await flushPromises()
+    await page.get('[data-skill-version="1"]').trigger('click')
+    let done
+    api.restoreSkillVersion.mockReturnValue(new Promise(ok => { done = ok }))
+    await page.get('[data-skill-restore]').trigger('click'); await page.get('[data-skill-restore-yes]').trigger('click')
+    await page.get('[data-skill-back]').trigger('click'); await flushPromises()
+    const before = api.browseSkills.mock.calls.length
+    done({}); await flushPromises()
+    expect(api.browseSkills.mock.calls.length).toBeGreaterThan(before)
   })
 
   it('says so when it is gone', async () => {

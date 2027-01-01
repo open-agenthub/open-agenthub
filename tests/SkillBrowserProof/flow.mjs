@@ -24,8 +24,8 @@ try {
   await page.locator('[data-skills-all]').waitFor()
   say(page.url().endsWith('/skills') && /72 skills/.test(await text('[data-skills-all] h3')), 'the sidebar opens every library: ' + await text('[data-skills-all] h3'))
   say(/From a deleted project/.test(await text('.libraries')), 'the skill of a deleted project can be found')
-  await page.locator('[data-skills-more]').click(); await page.waitForFunction(() => document.querySelectorAll('[data-skills-all] .skill-row').length === 72)
-  say(true, 'the second page completes the list')
+  await page.locator('[data-skills-more]').focus(); await page.keyboard.press('Enter'); await page.waitForFunction(() => document.querySelectorAll('[data-skills-all] .skill-row').length === 72)
+  await page.waitForTimeout(150); say(await page.evaluate(() => document.activeElement === document.querySelectorAll('[data-skills-all] .skill-row')[50]), 'the second page completes the list, and the focus is on its first skill')
 
   for (const words of ['double invoice', 'Second text', 'checkout-double-invoice']) {
     await page.locator('[data-skills-search]').fill(words)
@@ -40,10 +40,27 @@ try {
   const changes = (await page.locator('[data-skill-change]').allInnerTexts()).join('\n')
   say(/First text/.test(changes) && /Second text/.test(changes) && /echo one/.test(changes) && /echo two/.test(changes) && /Shorter/.test(await text('[data-skill-why]')), 'guide and file are compared, with the reason')
 
-  await page.locator('[data-skill-version="1"]').click(); await page.locator('[data-skill-restore]').click(); await page.locator('[data-skill-restore-yes]').click()
+  // By keyboard only, as far as the question: the focus must be where the next key is needed.
+  const on = name => page.evaluate(name => document.activeElement.hasAttribute(name), name), steps = []
+  await page.locator('[data-skill-version="1"]').click(); await page.locator('[data-skill-restore]').focus()
+  await page.keyboard.press('Enter'); await page.waitForTimeout(100); steps.push(await on('data-skill-restore-no'))
+  await page.keyboard.press('Escape'); await page.waitForTimeout(100); steps.push(await on('data-skill-restore'))
+  await page.keyboard.press('Enter'); await page.waitForTimeout(100); await page.keyboard.press('Enter'); await page.waitForTimeout(100); steps.push(await on('data-skill-restore'))
+  await page.keyboard.press('Enter'); await page.waitForTimeout(100); await page.keyboard.press('Tab'); steps.push(await on('data-skill-restore-yes'))
+  say(steps.every(Boolean), 'Restore by keyboard: Cancel has the focus, Escape and Cancel return it, Tab reaches Restore ' + steps)
+  // The refusal of the hub when an agent saves at the same moment, sent late; meanwhile the other tab is opened.
+  await page.route('**/restore', async route => { await new Promise(ok => setTimeout(ok, 600)); await route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"The skill changed concurrently — retry the save."}' }) }, { times: 1 })
+  await page.keyboard.press('Enter'); await page.waitForTimeout(100)
+  const blocked = await page.locator('[data-skill-version="2"]').isDisabled()
+  await page.locator('[data-skill-read]').click(); await page.locator('[data-skill-restore-error]').waitFor()
+  say(blocked && /Version 1 was not restored\. .*changed concurrently/.test(await text('[data-skill-restore-error]')), 'a refused restore is told, also on the other tab: ' + await text('[data-skill-restore-error]'))
+  await page.locator('[data-skill-changes]').click(); await page.locator('[data-skill-restore-yes], [data-skill-restore]').first().waitFor()
+  if (await page.locator('[data-skill-restore]').count()) await page.locator('[data-skill-restore]').click()
+  await page.locator('[data-skill-restore-yes]').click()
   await page.locator('[data-skill-version="3"]').waitFor()
   const stored = (await call('GET', '/skills/' + checkout.id)).body
   say(stored.version === 3 && /First text/.test(stored.content) && stored.files[0].content === 'echo one\n', 'restoring made version 3 with text and file of version 1')
+  await page.waitForTimeout(300); say(await on('data-skill-version'), 'after restoring, the focus is on the new version: ' + await text('[data-skill-restore-done]'))
   say(/Restored version 1/.test(await text('[data-skill-why]')), 'the new version says what it is')
   await page.locator('[data-skill-read]').click()
   say(/<img src=x/.test(await text('[data-skill-text]')) && !await page.evaluate(() => window.__ran) && await page.locator('[data-skill-text] img').count() === 0, 'markup in the guide stays text')

@@ -26,7 +26,7 @@ async function back() {
   </div>
   <div v-if="at.id" class="skills-page">
     <!-- A new one for each skill: an answer that comes late then has nobody left to mislead. -->
-    <SkillReader :key="at.id" :id="at.id" @back="back" @changed="overview?.reload()" />
+    <SkillReader :key="at.id" :id="at.id" :restored="() => overview?.reload()" @back="back" />
   </div>
 </template>
 <style scoped>

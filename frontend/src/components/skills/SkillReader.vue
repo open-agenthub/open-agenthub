@@ -7,8 +7,12 @@ import { renderMermaidBlocks } from '../../lib/mermaid.js'
 import { ago, counted, guideText, savedByWords, skillTitle, versionChanges } from '../../lib/skills.js'
 
 // One skill for its whole life: the page makes a new reader for another one.
-const props = defineProps({ id: { type: String, required: true } })
-const emit = defineEmits(['back', 'changed'])
+const props = defineProps({
+  id: { type: String, required: true },
+  // A function and not an event: a restore may end after the person has left, and then an event is dropped.
+  restored: { type: Function, default: () => {} }
+})
+const emit = defineEmits(['back'])
 const openSettings = inject('openSettings', () => {})
 
 const GONE = 'This skill was deleted, or you can no longer open it.'
@@ -23,15 +27,15 @@ async function load() {
   try {
     const [full, history] = await Promise.all([api.skill(props.id), api.skillVersions(props.id)])
     if (mine !== asked) return
-    contents.clear()
-    contents.set(full.version, full)
+    contents = new Map([[full.version, full]])
     skill.value = full
     versions.value = history
     if (!files.value.some(f => f.path === path.value)) path.value = 'SKILL.md'
     await pick(full.version)
   } catch (e) { if (mine === asked) error.value = e.status === 404 ? GONE : readableError(e) }
 }
-onMounted(async () => { await load(); await nextTick(); heading.value?.focus() })
+async function open() { await load(); await nextTick(); heading.value?.focus() }
+onMounted(open)
 onBeforeUnmount(() => { asked++; picking++ })
 
 const files = computed(() => skill.value ? [{ path: 'SKILL.md', content: skill.value.content || '' }, ...(skill.value.files || [])] : [])
@@ -51,17 +55,19 @@ const ROWS = 1000
 const drawn = ref(ROWS)
 const entry = computed(() => versions.value.find(v => v.version === picked.value))
 const earlier = computed(() => versions.value.filter(v => v.version < picked.value))
-const contents = new Map()
+// Replaced with every load, so that an answer asked for before it goes into a map nobody reads any more.
+let contents = new Map()
 let picking = 0
 async function content(version) {
-  if (!contents.has(version)) contents.set(version, await api.skillVersion(props.id, version))
-  return contents.get(version)
+  const kept = contents
+  if (!kept.has(version)) kept.set(version, await api.skillVersion(props.id, version))
+  return kept.get(version)
 }
 async function pick(version, other = 0) {
   const mine = ++picking
   picked.value = version
   against.value = other || earlier.value[0]?.version || 0
-  changes.value = null; changesError.value = ''; drawn.value = ROWS; asking.value = false; restoreError.value = ''
+  changes.value = null; changesError.value = ''; drawn.value = ROWS; asking.value = false
   if (tab.value !== 'changes' || !against.value) return
   try {
     const [before, after] = await Promise.all([content(against.value), content(version)])
@@ -69,6 +75,7 @@ async function pick(version, other = 0) {
   } catch (e) { if (mine === picking) changesError.value = e.status === 404 ? 'One of the two versions can no longer be read.' : readableError(e) }
 }
 function show(name) { tab.value = name; if (name === 'changes' && !changes.value) void pick(picked.value, against.value) }
+function moreRows() { drawn.value += ROWS; if (drawn.value >= total.value) void focusOn('.changes') }
 const total = computed(() => (changes.value || []).reduce((sum, c) => sum + c.rows.length, 0))
 const visible = computed(() => {
   let left = drawn.value
@@ -76,22 +83,34 @@ const visible = computed(() => {
 })
 
 // --- bringing a version back ---
-const asking = ref(false), restoring = ref(false), restoreError = ref('')
+const asking = ref(false), restoring = ref(false), restoreError = ref(''), restoreDone = ref('')
+const reader = ref(null)
+// The button that was pressed goes away each time; without this the keyboard starts at the top of the page again.
+async function focusOn(selector) { await nextTick(); reader.value?.querySelector(selector)?.focus() }
+function ask() { asking.value = true; restoreError.value = ''; restoreDone.value = ''; return focusOn('[data-skill-restore-no]') }
+function keep() { asking.value = false; return focusOn('[data-skill-restore]') }
 async function restore() {
+  const version = picked.value
   restoring.value = true; restoreError.value = ''
   try {
-    await api.restoreSkillVersion(props.id, picked.value)
-    emit('changed')
+    await api.restoreSkillVersion(props.id, version)
+    props.restored()
     await load()
-  } catch (e) { restoreError.value = e.status === 404 ? GONE : readableError(e) }
-  finally { restoring.value = false }
+    restoring.value = false
+    restoreDone.value = `Version ${version} was restored. It is now version ${skill.value?.version}, and in use.`
+    await focusOn('.versions .on')
+  } catch (e) {
+    restoring.value = false
+    restoreError.value = `Version ${version} was not restored. ${e.status === 404 ? GONE : readableError(e)}`
+    await focusOn('[data-skill-restore-no]')
+  }
 }
 </script>
 
 <template>
-  <article class="reader" data-skill-reader>
+  <article ref="reader" class="reader" data-skill-reader>
     <button type="button" class="back" data-skill-back @click="emit('back')"><span aria-hidden="true">‹</span> All skills</button>
-    <div v-if="error" class="state" role="alert" data-skill-error><strong>This skill could not be opened.</strong><span>{{ error }}</span><button type="button" @click="load">Try again</button></div>
+    <div v-if="error" class="state" role="alert" data-skill-error><strong>This skill could not be opened.</strong><span>{{ error }}</span><button type="button" @click="open">Try again</button></div>
     <p v-else-if="!skill" class="meta" role="status">Loading the skill…</p>
     <template v-else>
       <header>
@@ -106,6 +125,9 @@ async function restore() {
         </div>
         <button v-if="skill.mine" type="button" class="ghost edit" data-skill-settings @click="openSettings('skills', skill.id)">Edit<span> in Settings</span></button>
       </div>
+      <!-- Above both tabs: the answer may come when something else is open. The element stays, so that it is read out. -->
+      <p class="done" :class="{ none: !restoreDone }" role="status" data-skill-restore-done>{{ restoreDone }}</p>
+      <p v-if="restoreError" class="err failed" role="alert" data-skill-restore-error>{{ restoreError }}</p>
       <div v-if="tab === 'read'" class="split" :class="{ alone: files.length === 1 }">
         <nav v-if="files.length > 1" class="rail" aria-label="Files of this skill">
           <button v-for="f in files" :key="f.path" type="button" :class="{ on: f.path === file.path }" :aria-current="f.path === file.path ? 'true' : null" :data-skill-file="f.path" @click="path = f.path"><template v-if="f.path === 'SKILL.md'">Guide <small>SKILL.md</small></template><template v-else>{{ f.path }}</template></button>
@@ -117,20 +139,19 @@ async function restore() {
       </div>
       <div v-else class="split">
         <ol class="rail versions" aria-label="Versions">
-          <li v-for="v in versions" :key="v.version"><button type="button" :class="{ on: v.version === picked }" :aria-current="v.version === picked ? 'true' : null" :data-skill-version="v.version" @click="pick(v.version)">
+          <li v-for="v in versions" :key="v.version"><button type="button" :class="{ on: v.version === picked }" :aria-current="v.version === picked ? 'true' : null" :data-skill-version="v.version" :disabled="restoring" @click="pick(v.version)">
             <strong>Version {{ v.version }}<small v-if="v.version === skill.version">in use</small></strong><span>{{ ago(v.createdAt) }} by {{ savedByWords(v.savedBy) }}</span></button></li>
         </ol>
-        <div class="changes">
+        <div class="changes" tabindex="-1">
           <div class="why">
             <div class="which"><strong>Version {{ picked }}</strong>
-              <label v-if="earlier.length">compared with <select :value="against" data-skill-against @change="pick(picked, Number($event.target.value))"><option v-for="v in earlier" :key="v.version" :value="v.version">version {{ v.version }}</option></select></label>
-              <button v-if="skill.mine && picked !== skill.version && !asking" type="button" data-skill-restore @click="asking = true">Restore this version</button></div>
+              <label v-if="earlier.length">compared with <select :value="against" :disabled="restoring" data-skill-against @change="pick(picked, Number($event.target.value))"><option v-for="v in earlier" :key="v.version" :value="v.version">version {{ v.version }}</option></select></label>
+              <button v-if="skill.mine && picked !== skill.version && !asking" type="button" data-skill-restore @click="ask">Restore this version</button></div>
             <p data-skill-why>{{ entry?.comment ? `Why: ${entry.comment}` : 'No reason was written down.' }}</p>
-            <div v-if="asking" class="ask" role="group" aria-label="Restore this version?" data-skill-restore-ask @keydown.esc="asking = false">
+            <div v-if="asking" class="ask" role="group" aria-label="Restore this version?" data-skill-restore-ask @keydown.esc="restoring || keep()">
               <p>Text and files of version {{ picked }} become the newest version. Your agents use it from then on, and nothing is lost.</p>
-              <span><button type="button" :disabled="restoring" @click="asking = false">Cancel</button>
+              <span><button type="button" :disabled="restoring" data-skill-restore-no @click="keep">Cancel</button>
                 <button type="button" class="primary" :disabled="restoring" data-skill-restore-yes @click="restore">{{ restoring ? 'Restoring…' : 'Restore' }}</button></span>
-              <p v-if="restoreError" class="err" role="alert">{{ restoreError }}</p>
             </div>
           </div>
           <p v-if="!earlier.length" class="why">There is no earlier version to compare it with.</p>
@@ -141,7 +162,7 @@ async function restore() {
             <h3><span>{{ c.path === 'SKILL.md' ? 'Guide' : c.path }}<small v-if="c.state">{{ c.state }}</small></span><small>{{ c.count }}</small></h3>
             <pre v-if="c.rows.length" tabindex="0" :aria-label="`Changes in ${c.path}`"><code><span v-for="(row, i) in c.rows" :key="i" class="line" :class="row.kind"><span class="number" aria-hidden="true">{{ row.number }}</span><span class="mark">{{ row.mark }}</span><span class="text">{{ row.text }}</span></span></code></pre>
           </section>
-          <button v-if="total > drawn" type="button" class="more" data-skill-more-rows @click="drawn += ROWS">Show more lines ({{ total - drawn }} left)</button>
+          <button v-if="total > drawn" type="button" class="more" data-skill-more-rows @click="moreRows">Show more lines ({{ total - drawn }} left)</button>
         </div>
       </div>
     </template>
@@ -174,10 +195,13 @@ small { margin-left: 6px; color: var(--muted); font-size: 13px; font-weight: 400
 .md { max-width: 74ch; font-size: 15px; }
 .md :deep(:is(h3, h4)) { margin-top: 18px; font-size: 17px; }
 .md :deep(> :first-child) { margin-top: 0; }
-.changes { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.changes { outline: none; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .why { margin: 0; padding: 12px 16px; border-radius: var(--radius); background: var(--panel-2); overflow-wrap: anywhere; }
 .why p { margin: 4px 0 0; }
 .err { color: var(--danger); }
+.done { margin: 0; padding: 10px 16px; border-radius: var(--radius); background: var(--soft); }
+.done.none { position: absolute; padding: 0; }
+.failed { margin: 0; padding: 10px 16px; border-radius: var(--radius); background: var(--danger-surface); overflow-wrap: anywhere; }
 .which { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .which label { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; color: var(--text); }
 .which select { width: auto; min-height: 36px; padding-block: 4px; }
