@@ -204,7 +204,7 @@ public interface ISessionStore
     Task<IReadOnlyList<SessionRecord>> ListAsync(string owner, CancellationToken ct = default);
     /// <summary>The routines of every owner that select this library MCP server, themselves or through their project, and
     /// optionally marked routines whose stored configuration may still contain a removed server.</summary>
-    Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default, bool includePending = false)
+    Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default, bool includePending = true)
         => Task.FromResult<IReadOnlyList<(string, string)>>([]);
     /// <summary>The mark of a routine whose stored MCP configuration is older than its selection; null when it has none.</summary>
     Task<string?> GetRoutineMcpMarkAsync(string id, CancellationToken ct = default) => Task.FromResult<string?>(null);
@@ -815,7 +815,7 @@ public sealed class PostgresSessionStore : ISessionStore
         return list;
     }
 
-    public Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default, bool includePending = false) =>
+    public Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default, bool includePending = true) =>
         // Ids are quoted in both columns, so one cannot match inside another.
         RoutinesAsync("strpos(s.mcp_server_ids, @quoted) > 0 OR strpos(p.mcp_servers, @quoted) > 0"
             + (includePending ? " OR s.mcp_pending IS NOT NULL" : ""), $"\"{serverId}\"", ct);

@@ -535,7 +535,7 @@ public class ProjectMcpLimitTests
         await rig.McpServers.DeleteAsync("somebody-else", shared.Id);
         var restarted = rig.CreateService(db, projectStore: db.Projects);
         if (byTheRegularCheck) Assert.Equal(0, await restarted.RepairRoutineMcpAsync(default));
-        else await restarted.SyncMcpServerAsync(shared.Id, includePending: true);
+        else await restarted.SyncMcpServerAsync(shared.Id);
         Assert.Empty(Names(rig));
         Assert.Null(await db.Sessions.GetRoutineMcpMarkAsync("sid"));
         Assert.Empty(await db.Sessions.ListRoutinesWithMcpServersAsync());
@@ -607,7 +607,7 @@ public class ProjectMcpLimitTests
         Assert.NotNull(a);
         Assert.NotNull(b);
         var service = rig.CreateService(db, projectStore: db.Projects);
-        var pending = await Assert.ThrowsAsync<RoutineMcpPendingException>(() => service.SyncMcpServerAsync(server.Id));
+        var pending = await Assert.ThrowsAsync<RoutineMcpPendingException>(() => service.SyncMcpServerAsync(server.Id, includePending: false));
         Assert.Equal(1, pending.Sessions);
     }
 
@@ -625,8 +625,8 @@ public class ProjectMcpLimitTests
         await Add("bob", "none", SessionMode.Scheduled, null);
 
         await db.ExecuteAsync("UPDATE sessions SET mcp_pending='repair' WHERE id='other'");
-        Assert.Equal([("alice", "own"), ("bob", "project")], await db.Sessions.ListRoutinesUsingMcpServerAsync("abc"));
-        Assert.Equal(["other", "own", "project"], (await db.Sessions.ListRoutinesUsingMcpServerAsync("abc", includePending: true)).Select(r => r.Id));
+        Assert.Equal([("alice", "own"), ("bob", "project")], await db.Sessions.ListRoutinesUsingMcpServerAsync("abc", includePending: false));
+        Assert.Equal(["other", "own", "project"], (await db.Sessions.ListRoutinesUsingMcpServerAsync("abc")).Select(r => r.Id));
         Assert.Equal(["other", "own", "project"], (await db.Sessions.ListRoutinesWithMcpServersAsync()).Select(r => r.Id));
     }
 
