@@ -274,3 +274,12 @@ test('a stash with a change in a hidden file loses nothing', t => {
   bringBack(clone);
   assert.match(git(clone, 'status', '--porcelain'), /^ M \.codex\/config\.toml$/m);
 });
+
+test('a saved selection that cannot be read stops the start and is not overwritten', t => {
+  const { clone } = repositories(t);
+  write(clone, '.git/agenthub-sparse-checkout.json', '{broken');
+  assert.throws(() => leaveOut(clone), SyntaxError);
+  assert.equal(fs.readFileSync(path.join(clone, '.git/agenthub-sparse-checkout.json'), 'utf8'), '{broken');
+  assert.equal(startScript(clone, '0').status, 1);
+  assert.ok(startScript(clone, '1').started);
+});
