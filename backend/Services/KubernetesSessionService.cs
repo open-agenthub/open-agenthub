@@ -2988,11 +2988,17 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     }
 
+    private async Task<bool> RepositorySettingsOffUnlessChosenAsync(CancellationToken ct) =>
+        _defaults is not null && (await _defaults.ReadAsync(ct)).RepositorySettings == RepositorySettingsDefault.OffUnlessChosen;
+
     /// <summary>However the session was created: an agent must not be the one that brings the settings in.</summary>
     private async Task<(bool? Value, string? Reason)> RepositorySettingsForAsync(string owner, CreateSessionRequest req, List<RepoRef> repos, CancellationToken ct)
     {
         if (req.ParentSessionId is not { Length: > 0 } id || await _store.GetByIdAsync(id, ct) is not { } parent || parent.Owner != owner)
-            return (req.RepositorySettings, null);
+            // Without a repository there is nothing to decide yet.
+            return req.RepositorySettings is null && repos.Count > 0 && await RepositorySettingsOffUnlessChosenAsync(ct)
+                ? (false, "The repository's own agent settings are left out, because this AgentHub leaves them out unless somebody chooses to use them.")
+                : (req.RepositorySettings, null);
         var choices = _settingsChoices is null ? new Dictionary<string, bool>() : await _settingsChoices.ListAsync(owner, ct);
         return ChildRepositorySettings.Decide(parent.RepositorySettings, ParseRepos(parent), repos, req.RepositorySettings, choices);
     }
@@ -3148,6 +3154,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             // a working session into one that fails to come back.
             SessionRepos.Validate(repos);
             await ValidateRepoCredentialsAsync(owner, repos, ct);
+            // The first repository of a session that was created without one: as at a creation, nobody has decided yet.
+            if (rec.RepositorySettings is null && req.RepositorySettings is null && repos.Count > 0 && ParseRepos(rec).Count == 0
+                && await RepositorySettingsOffUnlessChosenAsync(ct)) rec.RepositorySettings = false;
             rec.ReposJson = SerializeRepos(repos);
             rec.RepoUrl = repos.FirstOrDefault()?.Url;
         }

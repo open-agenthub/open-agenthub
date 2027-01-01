@@ -792,7 +792,9 @@ public static class SessionDuplication
             // supersedes legacy AllowedTools instead of rehydrating it later.
             AllowedTools = request.Policy is null ? Deserialize<List<string>>(source.AllowedToolsJson) : new List<string>(),
             Image = source.Image,
-            CommitTrailer = source.CommitTrailer, RepositorySettings = source.RepositorySettings, RunAsRoot = source.RunAsRoot,
+            CommitTrailer = source.CommitTrailer, RunAsRoot = source.RunAsRoot,
+            // Said, because nothing would mean the administrator's default, and a copy does what its source does.
+            RepositorySettings = source.RepositorySettings ?? (source.ReposJson is null && source.RepoUrl is null ? null : true),
             AutoApprove = source.AutoApprove,
             Cpu = request.Cpu ?? source.Cpu,
             Memory = request.Memory ?? source.Memory,

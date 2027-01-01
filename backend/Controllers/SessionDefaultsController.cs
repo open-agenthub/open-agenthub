@@ -40,4 +40,16 @@ public sealed class SessionDefaultsController(SessionDefaultsStore defaults, Adm
         await defaults.SetAsync(request.AutoApprove, ct);
         return Ok(await defaults.ReadAsync(ct));
     }
+
+    public sealed record RepositorySettingsUpdate { public required RepositorySettingsDefault Value { get; init; } }
+
+    [HttpPut("repository-settings")]
+    public async Task<IActionResult> SaveRepositorySettings(RepositorySettingsUpdate request, CancellationToken ct)
+    {
+        if (Account is not string user || !await access.IsAdminAsync(user, ct)) return Forbid();
+        // The converter also takes a number, whatever it is.
+        if (!Enum.IsDefined(request.Value)) return BadRequest("Unknown value.");
+        await defaults.SetRepositorySettingsAsync(request.Value, ct);
+        return Ok(await defaults.ReadAsync(ct));
+    }
 }
