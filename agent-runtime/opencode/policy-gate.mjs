@@ -1,4 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import hubWait from '../common/hub-wait.js';
+
+const { hubError, isPassingStatus, waitForHub } = hubWait;
 
 /**
  * The decision logic behind policy-plugin.mjs, kept apart so it can be tested on its own.
@@ -121,20 +125,24 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
     const timer = setTimeout(() => controller.abort(), CALLBACK_TIMEOUT_MS);
     try {
       const init = { method: options.method || 'GET', headers: { 'X-Agent-Token': token },
-        redirect: 'error', signal: controller.signal };
+        redirect: 'manual', signal: controller.signal };
       if (options.body !== undefined) {
         init.headers['Content-Type'] = 'application/json';
         init.body = JSON.stringify(options.body);
       }
-      const response = await fetchImpl(url, init);
-      if (!response || !response.ok) throw new Error('callback rejected');
-      const text = await response.text();
+      const response = await fetchImpl(url, init).catch(() => { throw hubError('callback unreachable', true); });
+      if (!response || !response.ok) throw hubError('callback rejected', isPassingStatus(response?.status));
+      // A transfer that breaks off is no answer, whatever arrived of it.
+      const text = await response.text().catch(() => { throw hubError('callback broke off', true); });
       if (text.length > MAX_RESPONSE_BYTES) throw new Error('response limit');
       return JSON.parse(text);
     } finally {
       clearTimeout(timer);
     }
   }
+
+  // For as long as the hub may be away. The same POST can be repeated: its nonce lets the hub file it once.
+  const patient = (pathname, options) => waitForHub(() => request(pathname, options), { env, fetchImpl, sleep });
 
   function decision(response, allowed) {
     if (!response || typeof response !== 'object' || !allowed.includes(response.decision)) {
@@ -144,7 +152,7 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
   }
 
   async function policy(name, input) {
-    return decision(await request('/agent-policy', { method: 'POST', body: { tool: name, input } }),
+    return decision(await patient('/agent-policy', { method: 'POST', body: { tool: name, input } }),
       ['allow', 'deny', 'ask']);
   }
 
@@ -155,8 +163,8 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
   }
 
   async function askPermission(name, input) {
-    const initial = await request('/permission', {
-      method: 'POST', body: { tool: name, input: approvalDescriptor(name), ...resourceServer(name, input) }
+    const initial = await patient('/permission', {
+      method: 'POST', body: { tool: name, input: approvalDescriptor(name), nonce: crypto.randomUUID(), ...resourceServer(name, input) }
     });
     if (typeof initial.decision === 'string') {
       const answer = decision(initial, ['allow', 'allowAlways', 'deny', 'ask']);
@@ -176,7 +184,10 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
       let answer;
       try {
         answer = decision(await request('/permission/' + id), ['allow', 'allowAlways', 'deny', 'pending', 'expired']);
-      } catch {
+      } catch (error) {
+        // The request is filed, so a person can still answer it once the hub is back. A refusal or an
+        // answer that is none stays that way, and asking on would only hold the turn for the whole window.
+        if (!error.passing) return false;
         continue;
       }
       if (answer === 'pending') continue;

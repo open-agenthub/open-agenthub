@@ -185,6 +185,8 @@ public sealed class SkillLibraryMcpController : ControllerBase
             return (null, NotFound(new { error = "skill_not_found", message = e.Message }));
         }
         var effectiveVersion = version ?? record.Version;
+        if (!await _mcp.CanReadVersionAsync(session, record, effectiveVersion, ct))
+            return (null, NotFound(new { error = "version_not_found" }));
         var files = await _skills.GetFilesAsync(record.Id, effectiveVersion, ct);
         var content = effectiveVersion == record.Version
             ? await _skills.GetContentAsync(record, ct)

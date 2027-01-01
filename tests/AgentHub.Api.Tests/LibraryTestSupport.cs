@@ -112,6 +112,9 @@ internal sealed class FakeLibraryShareReader : ILibraryShareReader
     public Task<IReadOnlyCollection<string>> ListAccessibleItemIdsAsync(
         string itemType, string owner, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyCollection<string>>(Ids);
+
+    public Task<int?> SkillSharedSinceVersionAsync(string skillId, string owner, CancellationToken ct = default) =>
+        Task.FromResult<int?>(null);
 }
 
 internal sealed class InMemoryMcpServerStore : IMcpServerStore
@@ -463,6 +466,10 @@ internal sealed class InMemoryLibraryShareStore : ILibraryShareStore
         }
         return Task.FromResult<IReadOnlyCollection<string>>(ids);
     }
+
+    // The rule itself is SQL and is tested on Postgres; here nobody has a known start.
+    public Task<int?> SkillSharedSinceVersionAsync(string skillId, string owner, CancellationToken ct = default) =>
+        Task.FromResult<int?>(null);
 
     public Task<bool> GetUserSkillPublishingAsync(CancellationToken ct = default) =>
         Task.FromResult(UserSkillPublishing);
