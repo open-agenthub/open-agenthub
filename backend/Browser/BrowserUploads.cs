@@ -14,7 +14,8 @@ public sealed record UploadReply(string? Ticket, string? Site, string? Label, st
 
 /// <summary>Bind the owner's choice to one field and the bytes of every file in order.</summary>
 public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClient runtime, ISessionFileService files,
-    ISessionService sessions, SessionFileOptions options, IArtifactStore artifacts, IEnumerable<INotifier> notifiers)
+    ISessionService sessions, SessionFileOptions options, IArtifactStore artifacts, IEnumerable<INotifier> notifiers,
+    IBrowserSessionLock locks, IConfiguration configuration)
 {
     private static SessionFileActor Actor(SessionRecord session) =>
         new(session.Id, session.Owner, session.Owner, false, false);
@@ -55,20 +56,30 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
             remaining -= part.Size;
             parts.Add(part);
         }
-        var field = await runtime.UploadAsync(browser, lease, new { request.ClientId, request.Ref, count = parts.Count }, null, ct);
-        if (field.Error == "browser_upload_https") return new { state = "https" };
-        if (field.Ticket is null || field.Site is null || field.Label is null) return new { state = "field" };
-        var masked = await sessions.MaskSessionTextsAsync(session.Id, [field.Site, field.Label, ..parts.Select(p => p.Name)], ct);
-        // Never ask the owner to approve an obscured destination.
-        if (masked[0] != field.Site) return new { state = "field" };
-        var label = string.Concat(masked[1].Where(c => !char.IsControl(c)).Take(160));
-        var items = parts.Select((p, i) => new UploadItem(masked[i+2], p.Size, p.FileId)).ToArray();
-        // Keep only display names. Sending an unmasked name would also disclose it to the website.
-        var manifest = parts.Select((p, i) => p with { Name = items[i].Name }).ToArray();
-        var id = await store.BeginAsync(session, lease, new(request.ClientId, field.Ticket, field.Site, manifest), label, items, ct);
-        if (id is null) return new { state = "busy" };
+        string? id;
+        // A second replica must not replace the field of a request waiting for
+        // approval. Release the lock before notifying or waiting for the owner.
+        await using (await locks.AcquireAsync("upload:" + session.Id, ct))
+        {
+            if (await store.BusyAsync(session, ct)) return new { state = "busy" };
+            var field = await runtime.UploadAsync(browser, lease, new { request.ClientId, request.Ref, count = parts.Count }, null, ct);
+            if (field.Error == "browser_upload_https") return new { state = "https" };
+            if (field.Ticket is null || field.Site is null || field.Label is null) return new { state = "field" };
+            var masked = await sessions.MaskSessionTextsAsync(session.Id, [field.Site, field.Label, ..parts.Select(p => p.Name)], ct);
+            // Never ask the owner to approve an obscured destination.
+            if (masked[0] != field.Site) return new { state = "field" };
+            var label = string.Concat(masked[1].Where(c => !char.IsControl(c)).Take(160));
+            var items = parts.Select((p, i) => new UploadItem(masked[i+2], p.Size, p.FileId)).ToArray();
+            // Keep only display names. Sending an unmasked name would also disclose it to the website.
+            var manifest = parts.Select((p, i) => p with { Name = items[i].Name }).ToArray();
+            id = await store.BeginAsync(session, lease, new(request.ClientId, field.Ticket, field.Site, manifest), label, items, ct);
+            if (id is null) return new { state = "busy" };
+        }
+        var link = configuration["FrontendOrigin"]?.TrimEnd('/');
+        var notice = "A website upload needs your approval. Open the session in AgentHub.";
+        if (!string.IsNullOrEmpty(link)) notice += $" {link}/s/{session.Id}";
         await Task.WhenAll(notifiers.Where(n => n is not Ee.Sharing.SharedTelegramRelay)
-            .Select(n => n.NotifyAsync(session, "question", "A website upload needs your approval. Open the session in AgentHub.", ct)));
+            .Select(n => n.NotifyAsync(session, "question", notice, ct)));
         return new { id, state = "pending" };
     }
 

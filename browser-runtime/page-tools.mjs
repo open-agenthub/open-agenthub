@@ -89,11 +89,14 @@ export class PageTools {
     const site = await this.uploadSite(session, control);
     if (!await control.evaluate(el => el.matches('input[type=file],button,label,[role=button],input[type=button]')))
       throw new Error('browser_upload_field');
-    const { direct, label } = await control.evaluate(element => ({
-      direct: element.tagName === 'INPUT' && element.type === 'file',
-      label: (element.getAttribute('aria-label') || element.innerText || element.labels?.[0]?.innerText ||
-        element.getAttribute('name') || '').trim()
-    }));
+    const { direct, label } = await session.readPage(session.page, async mask => {
+      const details = await control.evaluate(element => ({
+        direct: element.tagName === 'INPUT' && element.type === 'file',
+        label: (element.getAttribute('aria-label') || element.innerText || element.labels?.[0]?.innerText ||
+          element.getAttribute('name') || '').trim()
+      }));
+      return { direct: details.direct, label: mask(details.label, false, 300).slice(0, 300) };
+    });
     let field = control;
     if (!direct) {
       const page = session.page;

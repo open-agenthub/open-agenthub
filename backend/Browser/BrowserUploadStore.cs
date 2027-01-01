@@ -34,6 +34,14 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    public async Task<bool> BusyAsync(SessionRecord session, CancellationToken ct)
+    {
+        await ExpireAsync(session.Owner, ct);
+        await using var cmd = db.CreateCommand($"SELECT 1 FROM browser_uploads WHERE session_id=@session AND {Active}");
+        cmd.Parameters.AddWithValue("session", session.Id);
+        return await cmd.ExecuteScalarAsync(ct) is not null;
+    }
+
     public async Task<string?> BeginAsync(SessionRecord session, string lease, UploadTarget target,
         string label, UploadItem[] items, CancellationToken ct)
     {

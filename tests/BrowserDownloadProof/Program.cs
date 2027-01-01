@@ -47,6 +47,7 @@ try
     services.AddSingleton<ISessionFileService, SessionFileService>();
     services.AddSingleton<BrowserDownloads>();
     services.AddSingleton<BrowserUploadStore>();
+    services.AddSingleton<IBrowserSessionLock, PostgresBrowserSessionLock>();
     services.AddTransient<BrowserUploads>();
     services.AddAuthorization();
     services.AddHttpClient<IBrowserRuntimeClient, BrowserRuntimeClient>();

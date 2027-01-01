@@ -720,7 +720,10 @@ export class BrowserSupervisor {
       };
       try {
         const meta = JSON.parse(Buffer.from(request.headers['x-browser-upload'], 'base64').toString());
-        if (request.url === '/upload/field') return reply(await this.pageTools.prepareUpload(meta));
+        if (request.url === '/upload/field') {
+          if (!await this.prepareText()) return reply({ error: 'browser_text_unavailable' });
+          return reply(await this.pageTools.prepareUpload(meta));
+        }
         const files = await readUpload(request, meta.files);
         const field = await this.pageTools.takeUpload(meta, files.length);
         // The page can start sending the file before its change handler returns.

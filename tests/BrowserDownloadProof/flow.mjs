@@ -133,6 +133,8 @@ try {
     }
     assert.ok(card)
     assert.equal(card.label, 'Choose')
+    const competing = await call('browser_upload', { ref: choose.ref, files: [{ fileId: invoice }] })
+    assert.equal(competing.state, 'busy')
     assert.deepEqual(card.items.map(item => item.name), ['invoice.pdf', '[masked].csv'])
     const decide = who => fetch(cards + '/' + card.id, { method: 'POST',
       headers: { ...headers, 'X-Fixture-User': who }, body: JSON.stringify({ allow: expected !== 'declined' }) })
