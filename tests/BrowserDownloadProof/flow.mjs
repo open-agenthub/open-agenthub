@@ -171,6 +171,55 @@ try {
       Array.from(field.files, file => file.type)), ['application/pdf', 'text/csv'])
     console.log(expected, received.length, 'files selected')
   }
+  // Intercept the two fixture origins locally so no file leaves this browser.
+  const site = 'https://portal.example.com'
+  await portalPage.route('**/*', route => route.request().url() === site + '/redirect'
+    ? route.fulfill({ contentType: 'text/html', body: '<script>location.replace("https://other.example.com/")</script>' })
+    : route.fulfill({ contentType: 'text/html', body: '<input id="picker" type="file">' }))
+  const list = async () => (await fetch(cards + '?sessionId=demo&includeSites=true', { headers })).json()
+  const request = async url => {
+    await portalPage.goto(url)
+    await portalPage.locator('#picker').waitFor({ timeout: 3000 })
+    const { ref } = (await call('browser_snapshot')).elements[0]
+    const { id, state } = await call('browser_upload', { ref, files: [{ path: workspace }] })
+    assert.equal(state, 'pending')
+    assert.ok(id)
+    return id
+  }
+  const status = async id => (await call('browser_upload_status', { id, waitMinutes: 0 })).state
+  const allow = (id, who) => fetch(cards + '/' + id + '/site', {
+    method: 'POST', headers: { ...headers, 'X-Fixture-User': who }
+  })
+  const first = await request(site)
+  assert.equal((await allow(first, 'bob')).status, 409)
+  assert.equal((await allow(first, 'alice')).status, 204)
+  assert.equal(await status(first), 'uploaded')
+  const [allowed] = (await list()).sites
+  assert.equal(allowed.site, site)
+  const next = await request(site + '/another')
+  assert.equal(await status(next), 'uploaded')
+  assert.equal(await portalPage.locator('#picker').evaluate(field => field.files[0].text()), 'one,two')
+  const line = (await list()).uploads.find(row => row.id === next)
+  assert.equal(line.byPermission, true)
+  assert.equal(line.site, site)
+  assert.equal(line.items[0].name, '[masked].csv')
+  assert.equal(line.items[0].size, 7)
+  const redirect = await request(site)
+  await portalPage.goto(site + '/redirect', { waitUntil: 'commit' })
+  await portalPage.waitForURL('https://other.example.com/', { timeout: 5000 })
+  assert.equal(await status(redirect), 'page_changed')
+  assert.equal(await portalPage.locator('#picker').evaluate(field => field.files.length), 0)
+  for (const url of [site + ':8443', 'https://other.example.com/']) {
+    const id = await request(url)
+    assert.equal(await status(id), 'pending')
+    await call('browser_upload_cancel', { id })
+  }
+  const last = await request(site)
+  assert.equal((await fetch(cards + '/sites/' + allowed.id, { method: 'DELETE', headers })).status, 204)
+  assert.equal(await status(last), 'cancelled')
+  assert.equal(await portalPage.locator('#picker').evaluate(field => field.files.length), 0)
+  assert.deepEqual((await list()).sites, [])
+  console.log('Exact website, automatic upload, receipt, redirect and removal passed')
 } finally {
   for (const fn of cleanup.reverse()) await fn()
 }

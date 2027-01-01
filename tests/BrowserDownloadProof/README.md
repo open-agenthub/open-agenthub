@@ -75,3 +75,8 @@ For the local path handoff, run
 unavailable. On a headed build start a display first. The test measures
 50 MiB including staging, checks both selections from the page after a
 delay, and checks that document replacement frees their storage.
+
+The end of the flow intercepts local fixture pages for two HTTPS origins.
+It exercises the owner decision, transfer on another path of the same
+site, the visible receipt, a page redirect, a different port and removal
+before delivery. The browser never needs a portal account.

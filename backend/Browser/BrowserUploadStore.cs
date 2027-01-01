@@ -8,7 +8,8 @@ public sealed record UploadItem(string Name, long Size, string? FileId);
 public sealed record UploadPart(string Name, long Size, string Sha256, string? FileId);
 public sealed record UploadTarget(string ClientId, string Ticket, string Site, UploadPart[] Files);
 public sealed record UploadCard(string Id, string SessionId, DateTime CreatedAt, string State,
-    string Site, string Label, UploadItem[] Items);
+    string Site, string Label, UploadItem[] Items, bool CanAllowSite, bool ByPermission);
+public sealed record UploadSite(string Id, string Site);
 
 /// <summary>One owner decision and one delivery attempt per selection, including across hub replicas.</summary>
 public sealed class BrowserUploadStore(IConfiguration configuration)
@@ -60,9 +61,15 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
         await ExpireAsync(session.Owner, ct);
         var id = requestId ?? Guid.NewGuid().ToString("N");
         await using var cmd = db.CreateCommand("""
-            INSERT INTO browser_uploads(id,session_id,owner,lease_id,state,site,label,items,client_id,ticket,manifest)
-            SELECT @id,s.id,s.owner,b.lease_id,'pending',@site,@label,@items::jsonb,@client,@ticket,@manifest::jsonb
+            INSERT INTO browser_uploads(id,session_id,owner,lease_id,state,site,label,items,client_id,ticket,manifest,grant_id)
+            SELECT @id,s.id,s.owner,b.lease_id,CASE WHEN g.id IS NULL THEN 'pending' ELSE 'approved' END,
+                   @site,@label,@items::jsonb,@client,@ticket,@manifest::jsonb,g.id
             FROM sessions s JOIN browser_leases b ON b.session_id=s.id
+            LEFT JOIN LATERAL (
+                SELECT id FROM browser_upload_sites
+                WHERE session_id=s.id AND owner=s.owner AND launch=s.model_launch AND site=@site
+                    AND s.mode='Interactive' FOR SHARE
+            ) g ON true
             WHERE s.id=@session AND s.owner=@owner AND b.lease_id=@lease AND b.phase='Running'
             ON CONFLICT DO NOTHING
             """);
@@ -83,7 +90,12 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
     {
         await ExpireAsync(owner, ct);
         await using var cmd = db.CreateCommand("""
-            SELECT id,session_id,created_at,state,site,label,items FROM browser_uploads
+            SELECT id,session_id,created_at,state,site,label,items,
+                site LIKE 'https://%' AND EXISTS (
+                    SELECT 1 FROM sessions s WHERE s.id=u.session_id AND s.owner=u.owner
+                      AND s.mode='Interactive' AND NULLIF(s.model_launch,'') IS NOT NULL),
+                grant_id IS NOT NULL
+            FROM browser_uploads u
             WHERE owner=@owner AND ((@session='' AND state='pending') OR session_id=@session)
             ORDER BY created_at DESC LIMIT 200
             """);
@@ -93,8 +105,69 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
         await using var rows = await cmd.ExecuteReaderAsync(ct);
         while (await rows.ReadAsync(ct))
             cards.Add(new(rows.GetString(0), rows.GetString(1), rows.GetDateTime(2), rows.GetString(3),
-                rows.GetString(4), rows.GetString(5), JsonSerializer.Deserialize<UploadItem[]>(rows.GetString(6))!));
+                rows.GetString(4), rows.GetString(5), JsonSerializer.Deserialize<UploadItem[]>(rows.GetString(6))!,
+                rows.GetBoolean(7), rows.GetBoolean(8)));
         return cards;
+    }
+
+    public async Task<List<UploadSite>> SitesAsync(string owner, string session, CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand("""
+            SELECT id,site FROM browser_upload_sites WHERE owner=@owner AND session_id=@session ORDER BY site
+            """);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("session", session);
+        var sites = new List<UploadSite>();
+        await using var rows = await cmd.ExecuteReaderAsync(ct);
+        while (await rows.ReadAsync(ct)) sites.Add(new(rows.GetString(0), rows.GetString(1)));
+        return sites;
+    }
+
+    // Only the stored origin from the browser can be approved. Lock the launch
+    // so a simultaneous restart either precedes this decision or clears it.
+    public async Task<bool> AllowSiteAsync(string owner, string id, CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand($"""
+            WITH current_session AS (
+                SELECT s.id,s.model_launch FROM sessions s JOIN browser_uploads u ON s.id=u.session_id
+                WHERE u.id=@id AND s.owner=@owner AND u.owner=@owner AND s.mode='Interactive'
+                    AND NULLIF(s.model_launch,'') IS NOT NULL FOR UPDATE OF s
+            ), allowed AS (
+                UPDATE browser_uploads u SET state='approved', grant_id=@grant
+                FROM current_session s WHERE u.id=@id AND u.session_id=s.id AND u.state='pending'
+                    AND u.site LIKE 'https://%' AND u.created_at>now()-interval '30 minutes' AND {Live}
+                RETURNING u.session_id,u.site,s.model_launch
+            )
+            INSERT INTO browser_upload_sites(id,session_id,owner,launch,site)
+            SELECT @grant,session_id,@owner,model_launch,site FROM allowed
+            """);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("owner", owner);
+        cmd.Parameters.AddWithValue("grant", Guid.NewGuid().ToString("N"));
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    // Cancellation and delivery compete on the same row. Deleting a grant
+    // by ID also makes a stale Remove button harmless after a new grant.
+    public async Task<bool> RevokeAsync(string owner, string id, CancellationToken ct)
+    {
+        await using var connection = await db.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using var remove = new NpgsqlCommand(
+            "DELETE FROM browser_upload_sites WHERE id=@id AND owner=@owner", connection, transaction);
+        remove.Parameters.AddWithValue("id", id);
+        remove.Parameters.AddWithValue("owner", owner);
+        if (await remove.ExecuteNonQueryAsync(ct) == 0) return false;
+        // A registration may have held FOR SHARE when DELETE began. A new
+        // statement sees its newly committed selection on this replica too.
+        await using var cancel = new NpgsqlCommand($"""
+            UPDATE browser_uploads SET state='cancelled', {Clear}
+            WHERE grant_id=@id AND state='approved'
+            """, connection, transaction);
+        cancel.Parameters.AddWithValue("id", id);
+        await cancel.ExecuteNonQueryAsync(ct);
+        await transaction.CommitAsync(ct);
+        return true;
     }
 
     public async Task<bool> DecideAsync(string owner, string id, bool allow, CancellationToken ct)
@@ -133,6 +206,10 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
             UPDATE browser_uploads u SET state='sending', sending_at=now()
             WHERE owner=@owner AND session_id=@session AND id=@id AND lease_id=@lease AND state='approved'
                 AND created_at>now()-interval '30 minutes' AND {Live}
+                AND (grant_id IS NULL OR EXISTS (
+                    SELECT 1 FROM browser_upload_sites g JOIN sessions s ON s.id=g.session_id
+                    WHERE g.id=u.grant_id AND g.session_id=u.session_id AND g.owner=u.owner
+                        AND s.owner=g.owner AND s.mode='Interactive' AND s.model_launch=g.launch AND g.site=u.site))
             RETURNING client_id,ticket,site,manifest
             """);
         Bind(cmd, session, id);

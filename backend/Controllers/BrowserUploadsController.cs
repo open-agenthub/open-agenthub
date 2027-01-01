@@ -13,10 +13,26 @@ public sealed class BrowserUploadsController(BrowserUploadStore uploads) : Contr
     private string? Owner => User.FindFirstValue("preferred_username") ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
 
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] string sessionId, CancellationToken ct)
+    public async Task<IActionResult> List([FromQuery] string sessionId, CancellationToken ct, bool includeSites = false)
     {
         Response.Headers.CacheControl = "no-store";
-        return Owner is { } owner ? Ok(await uploads.ListAsync(owner, sessionId, ct)) : Unauthorized();
+        if (Owner is not { } owner) return Unauthorized();
+        var rows = await uploads.ListAsync(owner, sessionId, ct);
+        return includeSites ? Ok(new { uploads = rows, sites = await uploads.SitesAsync(owner, sessionId, ct) }) : Ok(rows);
+    }
+
+    [HttpPost("{id}/site")]
+    public async Task<IActionResult> AllowSite(string id, CancellationToken ct)
+    {
+        if (Owner is not { } owner) return Unauthorized();
+        return await uploads.AllowSiteAsync(owner, id, ct) ? NoContent() : Conflict();
+    }
+
+    [HttpDelete("sites/{id}")]
+    public async Task<IActionResult> Revoke(string id, CancellationToken ct)
+    {
+        if (Owner is not { } owner) return Unauthorized();
+        return await uploads.RevokeAsync(owner, id, ct) ? NoContent() : NotFound();
     }
 
     public sealed record Decision(bool Allow);
