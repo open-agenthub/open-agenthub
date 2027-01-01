@@ -44,6 +44,8 @@ if (completionProof)
     builder.Services.AddSingleton<INotifier, TelegramNotifier>();
     builder.Services.AddSingleton<INotifier, SlackNotifier>();
     builder.Services.AddHostedService<ChatCompletionWorker>();
+    builder.Services.AddSingleton<ChatDeliveries>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<ChatDeliveries>());
 }
 var service = DispatchProxy.Create<ISessionService, Unused>();
 builder.Services.AddSingleton(service);
@@ -75,10 +77,11 @@ builder.Services.AddSingleton<ISecretRequestStore, PostgresSecretRequestStore>()
 builder.Services.AddSingleton<INotifier, RecordingRelay>();
 builder.Services.AddSingleton<IDecisionObserver, RecordingRelay>();
 builder.Services.AddSingleton<DecisionRequestService>();
+// CHAT_URL: stand-ins of the chats outside this process, which live on when it stops (tests/ChatDeliveryProof).
 var selfUrl = Environment.GetEnvironmentVariable("PROOF_URL") ?? "http://127.0.0.1:8613";
 var standIns = new StandIns();
 builder.Services.AddSingleton(standIns);
-builder.Services.AddSingleton<IHttpClientFactory>(new StandInFactory(new Uri(selfUrl)));
+builder.Services.AddSingleton<IHttpClientFactory>(new StandInFactory(new Uri(Environment.GetEnvironmentVariable("CHAT_URL") ?? selfUrl)));
 builder.Services.AddSingleton(new TelegramOptions { Enabled = true, BotToken = "stand-in" });
 builder.Services.AddSingleton<TelegramClient>();
 builder.Services.AddSingleton(new SlackOptions { Enabled = true, BotToken = "xoxb-proof", AppToken = "xapp-proof" });
@@ -93,7 +96,7 @@ builder.Services.AddSingleton<IDecisionObserver, TelegramDecisionRelay>();
 builder.Services.AddSingleton<IDecisionObserver, SlackDecisionRelay>();
 builder.Services.AddTransient<InternalController>(s => new InternalController(
     s.GetRequiredService<ISessionStore>(), s.GetServices<INotifier>(), service, null!, [], [], null!, null!,
-    configuration: s.GetRequiredService<IConfiguration>(), decisions: s.GetRequiredService<DecisionRequestService>(), completions: s.GetService<ChatCompletions>()));
+    configuration: s.GetRequiredService<IConfiguration>(), decisions: s.GetRequiredService<DecisionRequestService>(), completions: s.GetService<ChatCompletions>(), deliveries: s.GetService<ChatDeliveries>()));
 var app = builder.Build();
 
 var sessions = app.Services.GetRequiredService<PostgresSessionStore>();

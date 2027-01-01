@@ -149,17 +149,18 @@ public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier
             // redraws once stripped. The web terminal (linked in the thread header) has
             // the full context; here we keep it readable and answerable.
             var messages = BuildAnswerMessages(message);
-            for (var i = 0; i < messages.Count; i++)
-            {
-                if (i > 0) await Task.Delay(1100, ct); // Slack tolerates ~1 msg/s/channel
-                if (await _resolver.ForThreadAsync(s.Owner, thread, ct) != thread.Channel) return;
-                if (await _slack.PostMessageAsync(thread.Channel, messages[i], thread.ThreadTs, ct) is null)
+            if (!await ChatFormatting.SendPartsAsync(messages,
+                async token => await _threads.GetBySessionAsync(s.Id, token) is { } current && current.ThreadTs == thread.ThreadTs
+                    && await _resolver.ForThreadAsync(s.Owner, thread, token) == thread.Channel,
+                async (i, text, token) =>
                 {
-                    _log.LogWarning("Slack chunk {Index}/{Count} failed for session {Id} — stopping to avoid silent gaps", i + 1, messages.Count, s.Id);
-                    break;
-                }
-                if (i == 0 && _completions is not null) await _completions.AnsweredAsync(s, Platform, ct);
-            }
+                    // The first part too: resolving the conversation and sending are two steps.
+                    if (i == 0 && await _resolver.ForThreadAsync(s.Owner, thread, token) != thread.Channel) return false;
+                    if (await _slack.PostMessageAsync(thread.Channel, text, thread.ThreadTs, token) is null) return false;
+                    if (i == 0 && _completions is not null) await _completions.AnsweredAsync(s, Platform, token);
+                    return true;
+                }, ct))
+                _log.LogWarning("Not every part of a message reached Slack for session {Id}", s.Id);
         }
         catch (Exception ex) { _log.LogWarning(ex, "Slack notify failed for session {Id}", s.Id); }
     }

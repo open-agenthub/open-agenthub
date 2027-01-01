@@ -116,20 +116,18 @@ public sealed class TelegramNotifier : ICompletionObserver
             await _bindings.FollowAsync("telegram", binding.ChatId, s.Id, s.Owner, ct);
 
             var messages = ChatFormatting.BuildAnswerMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), message);
-            for (var i = 0; i < messages.Count; i++)
-            {
-                if (i > 0) await Task.Delay(1100, ct); // Telegram tolerates ~1 msg/s per chat
-                if (i > 0 && !await _users.IsTelegramTargetAsync(s.Owner, binding.ChatId, ct)) return;
-                var mid = await _tg.SendMessageAsync(binding.ChatId, messages[i], binding.ThreadId, null, ct);
-                if (mid is null)
+            if (!await ChatFormatting.SendPartsAsync(messages,
+                async token => await _bindings.GetAsync(Platform, s.Id, token) is { } current && current.ChatId == binding.ChatId
+                    && await _users.IsTelegramTargetAsync(s.Owner, binding.ChatId, token),
+                async (i, text, token) =>
                 {
-                    _log.LogWarning("Telegram chunk {Index}/{Count} failed for session {Id} — stopping to avoid silent gaps", i + 1, messages.Count, s.Id);
-                    break;
-                }
-                if (i == 0 && _completions is not null) await _completions.AnsweredAsync(s, Platform, ct);
-                if (recordQuestion is not null) await recordQuestion(binding.ChatId, mid);
-                await _bindings.RecordMessageAsync("telegram", binding.ChatId, mid, s.Id, ct);
-            }
+                    if (await _tg.SendMessageAsync(binding.ChatId, text, binding.ThreadId, null, token) is not { } mid) return false;
+                    if (i == 0 && _completions is not null) await _completions.AnsweredAsync(s, Platform, token);
+                    if (recordQuestion is not null) await recordQuestion(binding.ChatId, mid);
+                    await _bindings.RecordMessageAsync(Platform, binding.ChatId, mid, s.Id, token);
+                    return true;
+                }, ct))
+                _log.LogWarning("Not every part of a message reached Telegram for session {Id}", s.Id);
         }
         catch (Exception ex) { _log.LogWarning(ex, "Telegram notify failed for session {Id}", s.Id); }
     }

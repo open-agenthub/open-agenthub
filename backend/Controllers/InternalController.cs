@@ -67,8 +67,10 @@ public sealed class InternalController : AgentResponseController
         ISessionContextClear? contextClear = null, ISessionAccessService? access = null, ISessionSharingService? sharing = null,
         ISessionModelCatalogs? modelCatalogs = null, ISessionExecutionStore? executions = null, IProviderSwitchStore? providerSwitches = null,
         ISessionInterruptionStore? interruptions = null,
-        DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null)
+        DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null,
+        ChatDeliveries? deliveries = null)
     {
+        _deliveries = deliveries;
         _runs = runs;
         _interruptions = interruptions;
         _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedTelegramRelay).ToArray();
@@ -97,19 +99,30 @@ public sealed class InternalController : AgentResponseController
             ?? true;
     }
 
+    private readonly ChatDeliveries? _deliveries;
+
     private SharedTelegramRelay? SharedQuestions => _notifiers.OfType<SharedTelegramRelay>().FirstOrDefault();
 
     private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null)
     {
         var question = ordinary is { } id ? new SharedTelegramRelay.Prompt(id, dialog) : null;
-        // Fan out in parallel: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing)
-        // must not delay the others or the agent hook's POST. Every notifier catches
-        // its own failures internally, so WhenAll never observes an exception.
-        await Task.WhenAll(_notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver))
-            .Select(n => question is not null && n is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram
-                ? telegram.NotifyAsync(rec, ev, message, ct, question.RecordAsync)
-                : n.NotifyAsync(rec, ev, message, ct)));
-        if (question is not null) await SharedQuestions!.AskAsync(rec, message, question);
+        // Each chat on its own: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing) must not delay the others
+        // or the agent hook's POST. Every notifier catches its own failures internally.
+        async Task NotifyAsync(INotifier notifier, CancellationToken token)
+        {
+            if (question is not null && notifier is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram)
+            {
+                await telegram.NotifyAsync(rec, ev, message, token, question.RecordAsync);
+                await SharedQuestions!.AskAsync(rec, message, question);
+            }
+            else await notifier.NotifyAsync(rec, ev, message, token);
+        }
+        var notifiers = _notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver)).ToList();
+        await Task.WhenAll(notifiers.Select(n =>
+            _deliveries?.Enqueue(rec.Id, n.GetType().Name, token => NotifyAsync(n, token)) == true ? Task.CompletedTask : NotifyAsync(n, ct)));
+        // The copies name the owner's Telegram messages, so they follow those.
+        if (question is not null && !notifiers.Any(n => n is AgentHub.Api.Chat.Telegram.TelegramNotifier))
+            await SharedQuestions!.AskAsync(rec, message, question);
         if (!skipChat && SharedQuestions is { } relay)
             await relay.NotifyAsync(rec, ev, message, ct);
     }
