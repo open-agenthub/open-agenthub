@@ -34,7 +34,7 @@ const server = new McpServer({ name: 'agenthub_sessions', version: '1.0.0' }, {
 const register = (name, config, handler) => server.registerTool(name, config, async input => {
   try { return await handler(input ?? {}); }
   catch (error) {
-    const code = safeError(error);
+    const code = safeError(error, name);
     const message = code === 'chat_inbox_unsupported'
       ? 'This session runs in chat mode and cannot receive inbox messages. Type into its conversation as the owner or a Collaborator instead.'
       : undefined;
@@ -111,7 +111,9 @@ register('session_create', {
     + 'when that hits a usage limit; the default "auto" moves it to another available one. '
     + 'A repository this session does not have starts without its own agent settings (MCP servers, hooks, plugins, skills) '
     + 'unless the owner allowed them for it; repositorySettingsReason in the result then says so, and only the owner can change it. '
-    + 'repositorySettings: false leaves them out in any case.',
+    + 'repositorySettings: false leaves them out in any case. '
+    + 'Values of this session\'s secrets in title and prompt are replaced by their names, such as [secret:DEPLOY_TOKEN], and the '
+    + 'result\'s note says so; the child gets a secret through secretIds.',
   inputSchema: createSchema
 }, async (body) => text(sanitizeSession(await client.create(withCredentialSelection(withExpiry(body))))));
 
@@ -281,7 +283,9 @@ register('agent_send', {
     + 'Shared sessions require collaborator access and accept normal priority only. '
     + 'Plain messages wait for agent_inbox or the next turn on supported runtimes. priority pushes into the '
     + 'peer\'s running prompt; interrupt also stops the peer\'s current work first (implies priority). '
-    + 'The result\'s deliveredVia says where it went: inbox, injected, mod (queued for the running agent, which may not have read it yet) or next_turn (waiting for the next turn, still available to agent_inbox).',
+    + 'The result\'s deliveredVia says where it went: inbox, injected, mod (queued for the running agent, which may not have read it yet) or next_turn (waiting for the next turn, still available to agent_inbox). '
+    + 'Values of this session\'s secrets are replaced by their names, such as [secret:DEPLOY_TOKEN], and the result\'s note says so; '
+    + 'a peer that needs the value asks for it with secret_request.',
   inputSchema: z.object({
     to: z.string().min(1).max(256),
     message: z.string().min(1).max(4000),
@@ -312,10 +316,10 @@ register('agent_inbox', {
 
 if (process.env.AGENTHUB_CONTAINERS_ENABLED === '1') registerContainerTools(register, client);
 
-function safeError(error) {
+function safeError(error, tool) {
   if (error?.detail === 'chat_inbox_unsupported') return error.detail;
   if (error?.message === 'sessions_backend_http_503' && error.detail === 'temporarily_unavailable_try_again')
-    return 'Open AgentHub could not take this request right now, so nobody was asked. '
+    return 'Open AgentHub could not take this request right now, so ' + ({ agent_send: 'the message was not sent. ', agents_list: 'there is no list. ', session_create: 'no session was created. ' }[tool] ?? 'nobody was asked. ')
       + 'Wait about half a minute, then call this tool again with the same input.';
   const message = error instanceof Error ? error.message : '';
   const stable = [

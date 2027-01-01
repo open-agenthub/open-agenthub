@@ -846,6 +846,14 @@ public record RuntimeMcpProblem(string Name, string Reason, string? As = null, s
 /// because of local changes, and files that are not from the repository. Empty lists mean there was nothing.</summary>
 public record RepositorySettingsReport(string[] LeftOut, string[] Present, string[] Own);
 
+/// <summary>A session an agent has started, with what it has to know about the texts it gave.</summary>
+public sealed record SpawnedSessionInfo : SessionInfo
+{
+    [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
+    public SpawnedSessionInfo(SessionInfo session) : base(session) { }
+    public string? Note { get; init; }
+}
+
 public record SessionInfo
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

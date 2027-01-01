@@ -256,6 +256,19 @@ the file value, a PEM and an environment value; with the masking none of them di
 - **The live terminal is not masked.** The person watching it is the owner or someone the owner
   gave terminal input, and either can read `~/.secrets` from that terminal anyway. A collaborator
   with terminal input can read everything the pod holds; the sharing dialog has to say so.
+- **A message from one agent to another has the names instead of the values.** The hub replaces the values of the
+  sending session that the normal masking rules cover (eight characters or more) before it stores the message, so the inbox, the delivery into the running agent and the notice
+  have one text. The sender is told (`note` in the answer of `agent_send`), because it would otherwise believe that
+  the value arrived; a peer that needs it asks with `secret_request`, or the project gets the secret. When the
+  session's secrets cannot be read, the message is refused with an answer that asks to send it again, and nothing is
+  stored. Messages a person writes, in the web app or with a personal token, stay as written.
+  Rejected: replacing the values where a message is read, because the receiving session would need the
+  sender's values to recognise them, and storing the message as written when the secrets cannot be read, because a
+  delivered message cannot be taken back. The same holds for the title, prompt, description and system prompt that an
+  agent gives a session it starts (`session_create`); that session gets a secret through `secretIds`. `mcpConfigJson`
+  and repository addresses stay as given, because the new session signs in with them. The cost is that an agent cannot pass a value on in a message on purpose.
+  Time: 200 sends in a row against a real API server on one machine took 18 to 24 ms each (median) without reading
+  the secrets, and 25 to 30 ms with it. The notice needs the same values, so they are read once for both.
 - An agent can still copy a value into the workspace and upload that file, or send it anywhere its
   network policy allows. Secrets are for an agent the owner trusts with them; the masking keeps
   them out of the records, it does not make the agent unable to use them.
