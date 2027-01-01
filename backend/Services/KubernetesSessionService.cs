@@ -1795,6 +1795,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var source = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
         await ValidateProjectAsync(owner, request.ProjectId, ct);
+        if (source.StartFiles is not null && (source.StartFiles.Released is null
+            || (await GetConversationAsync(owner, id, ct))?.Any(entry => entry.Role is "user" or "assistant") != true))
+            throw new InvalidOperationException("Finish uploading the task files before copying this session.");
         var copy = SessionDuplication.CopyableRequest(source, request);
         var allowMigratedClaudeAuto = copy.Agent == AgentKind.Claude && copy.AuthMode == AgentAuthMode.Auto;
         return await CreateSessionCoreAsync(owner, copy, allowMigratedClaudeAuto, ct);
@@ -2107,16 +2110,23 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         foreach (var (owner, id) in await starts.DueAsync(ct))
         {
-            await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
-            if (_runtimeUpdateLock is not null && held is null) continue;
-            // Commit the refusal before touching the pod. Another hub can finish deletion after a restart.
-            var expired = await starts.ChangeAsync(owner, id, (s, now) => s.Due(now) && !s.Collected
-                ? s with { Expired = true } : null, ct);
-            if (expired is null) continue;
-            await EnsureLockKeptAsync(id, ct);
-            await TryDeletePodAsync($"session-{id}", ct);
-            if (await TryReadPodAsync($"session-{id}", ct) is null)
-                await starts.ChangeAsync(owner, id, (s, _) => s.Expired ? s with { Collected = true } : null, ct);
+            try
+            {
+                await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
+                if (_runtimeUpdateLock is not null && held is null) continue;
+                // Commit the refusal before touching the pod. Another hub can finish deletion after a restart.
+                var expired = await starts.ChangeAsync(owner, id, (s, now) => s.Due(now) && !s.Collected
+                    ? s with { Expired = true } : null, ct);
+                if (expired is null) continue;
+                await EnsureLockKeptAsync(id, ct);
+                await TryDeletePodAsync($"session-{id}", ct);
+                if (await TryReadPodAsync($"session-{id}", ct) is null)
+                    await starts.ChangeAsync(owner, id, (s, _) => s.Expired ? s with { Collected = true } : null, ct);
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested && error is not OutOfMemoryException)
+            {
+                _log.LogWarning(error, "Could not expire task files for {SessionId}. The next pass will retry.", id);
+            }
         }
     }
 
@@ -2591,6 +2601,16 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await TryDeletePodAsync($"session-{id}", ct);
         }
 
+        // A release confirms local files, not that the first turn made it into a conversation.
+        if (rec.StartFiles is not null && rec.ExecutionGeneration == 0)
+        {
+            if (rec.StartFiles.Released is null || (await GetConversationAsync(owner, id, ct))?.Any(entry => entry.Role is "user" or "assistant") != true)
+            {
+                await _store.ReopenStartFilesAsync(owner, id, ct);
+                rec = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
+            }
+        }
+
         var saved = archive?.LastModified;
         var older = saved?.AddMinutes(5) < (rec.LastAgentActivityAt ?? rec.LastActivityAt);
         rec.SaveWarning = older ? "The restored conversation was saved before the last activity." : null;
@@ -2664,6 +2684,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
+        if (rec.StartFiles is { Released: null })
+            throw new InvalidOperationException("Finish uploading the task files before converting this session.");
         RefusePendingReplacement(rec);
         var pod = await TryReadPodAsync($"session-{id}", ct);
         // The live pod's phase, as everywhere else: a record still saying Running for a pod that

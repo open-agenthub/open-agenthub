@@ -11,14 +11,15 @@ public sealed class SessionRuntimeImageSweepService(ISessionService sessions,
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            try
+            if (sessions is not KubernetesSessionService cluster) continue;
+            try { await cluster.ExpireFileStartsAsync(starts, stoppingToken); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception error) when (error is not OutOfMemoryException)
             {
-                if (sessions is KubernetesSessionService cluster)
-                {
-                    await cluster.ExpireFileStartsAsync(starts, stoppingToken);
-                    await cluster.ReconcileRuntimeImagesAsync(stoppingToken);
-                }
+                logger.LogWarning(error, "Task file expiry failed. The next pass will retry.");
             }
+
+            try { await cluster.ReconcileRuntimeImagesAsync(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (HttpRequestException exception) { LogFailure(exception); }
             catch (k8s.Autorest.HttpOperationException exception) { LogFailure(exception); }

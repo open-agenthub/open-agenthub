@@ -66,6 +66,13 @@ if (Environment.GetEnvironmentVariable("START_FILES") == "1")
         CallbackToken = "proof-token", StartFiles = StartFiles.New([new("notes.txt", "text/plain", 5),
             new("next.txt", "text/plain", 4)], DateTime.UtcNow) });
     await sessions.BeginModelLaunchAsync("s1", "proof-token", "launch");
+    app.MapPost("/__replace", async () =>
+    {
+        if ((await sessions.GetByIdAsync("s1"))?.StartFiles?.Released != "launch") return Results.Conflict();
+        await sessions.ReopenStartFilesAsync("alice", "s1", default);
+        await sessions.BeginModelLaunchAsync("s1", "proof-token", "replacement");
+        return Results.NoContent();
+    });
 }
 else
 {

@@ -7,7 +7,8 @@ const { join } = require('node:path');
 const { createCommonServer } = require('../../agent-runtime/common/server');
 const { FakeTerminal } = require('../../agent-runtime/session-agent/test/common-server-harness');
 
-const home = fs.mkdtempSync(join(tmpdir(), 'first-turn-'));
+const first = process.argv[2] === 'first';
+const home = first ? process.argv[3] : fs.mkdtempSync(join(tmpdir(), 'first-turn-'));
 const hub = 'http://127.0.0.1:18581';
 const url = hub + '/api/sessions/s1/start-files';
 const starts = [];
@@ -18,11 +19,26 @@ const env = { HOME: home, AGENTHUB_WORKDIR: home, AGENTHUB_FILE_ROOT: join(home,
   AGENTHUB_CALLBACK_URL: hub + '/internal/sessions/s1', AGENTHUB_PROMPT: 'Explain', AGENTHUB_WAIT_FOR_FILES: '1' };
 
 async function run() {
+  if (!first) {
+    const child = require('node:child_process').spawnSync(process.execPath, [__filename, 'first', home],
+      { stdio: 'inherit', timeout: 10000 });
+    assert.equal(child.status, 42);
+    assert.equal((await fetch(hub + '/__replace', { method: 'POST' })).status, 204);
+    env.AGENTHUB_MODEL_LAUNCH = 'replacement';
+    env.AGENTHUB_RESUME = '1';
+  }
   createCommonServer({ env, driver: {
     name: 'Proof', stateDir: '.proof', authFilename: 'proof.json', attachmentCapabilities: { localImagePaths: true, nativeImages: false, mcpImages: true },
     prepare() {}, isMissingResume: () => false, isResumeCommand: () => false,
     buildCommand: e => ({ cmd: 'proof', args: [e.AGENTHUB_PROMPT] })
   }, dependencies: {
+    async fetch(input, options) {
+      const response = await fetch(input, options);
+      // Lose the first runtime after the hub has committed, before the launch callback returns.
+      if (first && String(input).endsWith('/start-files') && options.method === 'POST' && response.status === 204)
+        process.exit(42);
+      return response;
+    },
     http: { createServer(handle) {
       const server = http.createServer(handle);
       const listen = server.listen.bind(server);
@@ -40,15 +56,18 @@ async function run() {
     const response = await fetch(url + '/' + slot, { method: 'PUT', body });
     assert.equal(response.status, 200, await response.text());
   };
-  await put(0, 'alpha');
-  await new Promise(resolve => setTimeout(resolve, 2300));
-  assert.equal(starts.length, 0);
-  await put(1, 'beta');
+  if (first) {
+    await put(0, 'alpha');
+    await new Promise(resolve => setTimeout(resolve, 2300));
+    assert.equal(starts.length, 0);
+    await put(1, 'beta');
+  }
   for (let i = 0; i < 80 && !starts.length; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(first, false);
   assert.equal(starts.length, 1);
   assert.deepEqual(starts[0].contents, ['alpha', 'beta']);
   assert.match(starts[0].prompt, /notes\.txt[\s\S]*next\.txt[\s\S]*Explain$/);
-  console.log('PASS: both files readable at the first launch, no early launch');
+  console.log('PASS: both files readable on replacement at the first launch, no early launch');
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {

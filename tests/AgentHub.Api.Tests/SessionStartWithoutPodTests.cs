@@ -163,6 +163,65 @@ public class SessionStartWithoutPodTests
         Assert.Equal("new", (await Ack("new", ready.Revision))!.Released);
         Assert.Equal("new", (await Ack("new", ready.Revision))!.Released);
         Assert.Null((await scene.Service.FindCreatedAsync("owner", key))!.WaitingForFiles);
+
+        // The pod disappeared after confirming its local copy but before writing a turn.
+        await scene.SqlAsync($"UPDATE sessions SET status='Paused' WHERE id='{id}'");
+        var resumed = await scene.Service.ResumeSessionAsync("owner", id);
+        Assert.NotNull(resumed.WaitingForFiles);
+        var again = (await scene.RowAsync(id)).StartFiles!;
+        Assert.True(again.Confirmed);
+        Assert.Null(again.Released);
+        Assert.Equal("file", Assert.Single(again.Files).Id);
+        Assert.NotEqual(ready.Revision, again.Revision);
+        Assert.Null(await Ack("new", ready.Revision));
+    }
+
+    [PostgreSqlFact]
+    public async Task StartFilesSurvivePauseAndPreventCopyOrConversion()
+    {
+        await using var scene = await Scene.StartAsync();
+        var session = await scene.Service.CreateSessionOnceAsync("owner",
+            Asked() with { InitialFiles = [new("chart.png", "image/png", 9)] }, Guid.NewGuid());
+        var id = session.Id;
+        await scene.Service.PauseSessionAsync("owner", id);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            scene.Service.DuplicateSessionAsync("owner", id, new("copy", null, false)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            scene.Service.ConvertSessionAsync("owner", id, new()));
+        var resumed = await scene.Service.ResumeSessionAsync("owner", id);
+        Assert.Equal(session.WaitingForFiles, resumed.WaitingForFiles);
+    }
+
+    private sealed class LoseOnce : ISessionExpiryLock, IAsyncDisposable
+    {
+        private bool _lost;
+        public Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default) =>
+            Task.FromResult<IAsyncDisposable?>(this);
+        public Task EnsureKeptAsync(string sessionId, CancellationToken ct = default)
+        {
+            if (_lost) return Task.CompletedTask;
+            _lost = true;
+            throw new SessionLockLostException();
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [PostgreSqlFact]
+    public async Task StartFilesContinueAfterLostLockAndRetryNextPass()
+    {
+        await using var scene = await Scene.StartAsync();
+        var db = new StartFileStore(scene.Database.Configuration);
+        var service = scene.Rig.CreateService(scene.Database, lifecycle: new LoseOnce());
+        for (var i = 0; i < 2; i++)
+        {
+            var created = await scene.Service.CreateSessionOnceAsync("owner",
+                Asked() with { InitialFiles = [new("chart.png", "image/png", 9)] }, Guid.NewGuid());
+            await db.ChangeAsync("owner", created.Id, (s, now) => s with { Deadline = now.AddMinutes(-1) }, default);
+        }
+        await service.ExpireFileStartsAsync(db, default);
+        Assert.Single(await db.DueAsync(default));
+        await service.ExpireFileStartsAsync(db, default);
+        Assert.Empty(await db.DueAsync(default));
     }
 
     [PostgreSqlFact]

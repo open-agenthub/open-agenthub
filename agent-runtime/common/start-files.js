@@ -2,7 +2,7 @@
 
 // The file server has to run before a pod-backed upload can arrive. Only the
 // provider waits. A lost acknowledgement must retry the same revision.
-async function waitForStartFiles({ url, headers, fetch, materializer, format, stopped, later, launch }) {
+async function waitForStartFiles({ url, headers, fetch, materializer, format, stopped, later, launch, failed }) {
   const request = body => fetch(url, {
     method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(10000),
     headers: { ...headers, 'Content-Type': 'application/json' },
@@ -17,14 +17,21 @@ async function waitForStartFiles({ url, headers, fetch, materializer, format, st
     const records = [];
     // A resumed pod may have lost a local file but still have every object-backed one.
     for (const file of chosen) {
-      try {
-        const [record] = await materializer.materialize([file.id]);
-        if (!record || record.id !== file.id || record.name !== file.name || record.size !== file.size)
-          throw new Error('attachment_batch_invalid');
-        records.push(record);
-      } catch {
-        await request({ revision, failedId: file.id });
-        return;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        if (stopped()) return;
+        try {
+          const [record] = await materializer.materialize([file.id]);
+          if (!record || record.id !== file.id || record.name !== file.name || record.size !== file.size)
+            throw new Error('attachment_batch_invalid');
+          records.push(record);
+          break;
+        } catch {
+          if (attempt === 3) {
+            await request({ revision, failedId: file.id });
+            return;
+          }
+          await new Promise(resolve => later(resolve, 5000));
+        }
       }
     }
     let prompt;
@@ -43,7 +50,7 @@ async function waitForStartFiles({ url, headers, fetch, materializer, format, st
     // The hub may restart while a user is still selecting files.
     const prompt = await check().catch(() => undefined);
     if (stopped()) return;
-    if (prompt === undefined) later(poll, 2000);
+    if (prompt === undefined) later(() => poll().catch(failed), 2000);
     else launch(prompt);
   }
   return poll();

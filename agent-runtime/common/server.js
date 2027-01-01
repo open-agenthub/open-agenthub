@@ -1952,6 +1952,10 @@ function createCommonServer(options = {}) {
         return;
       }
       if (exited) return;
+      if (waitingForFiles) {
+        safeSend(socket, agenthubEvent('error', { code: 'waiting_for_files', clientTurnId: message.clientTurnId }));
+        return;
+      }
       if (runtimeDraining) {
         // Native startup still needs terminal negotiation and geometry. They carry no prompt
         // text; blocking them can leave a correctly reserved target unable to draw its input.
@@ -2324,6 +2328,7 @@ function createCommonServer(options = {}) {
       return;
     }
     const unavailable = reason => sendJson(response, 200, { delivered: 'unavailable', reason });
+    if (waitingForFiles) return unavailable('waiting_for_files');
     if (exited) return unavailable('agent_exited');
 
     // A resumed CLI can be listening before it has drawn a prompt. Reuse the
@@ -3314,6 +3319,7 @@ function createCommonServer(options = {}) {
     void require('./start-files').waitForStartFiles({
       url: callback + '/start-files', headers: { ...hubHeaders, 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH },
       fetch: fetchImpl, materializer: attachmentMaterializer, later: setTimeoutImpl,
+      failed: () => handleAgentExit(1),
       stopped: () => shuttingDown || runtimeDraining,
       format(records, missing) {
         const text = [
@@ -3329,7 +3335,7 @@ function createCommonServer(options = {}) {
         waitingForFiles = false;
         startAgent(false);
       }
-    });
+    }).catch(() => handleAgentExit(1));
   }));
 
   // An idle agent's waiting messages, once the screen has been still long enough to tell.

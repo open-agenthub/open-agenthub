@@ -18,3 +18,8 @@ The host seeds a waiting session. The hub, session agent HTTP service, file
 storage, registration, materialization and release callback are real. The
 session lookup, authentication and pod identity use local fixtures. A recording
 terminal checks both file contents at launch. No model or cluster is needed.
+
+The first process exits immediately after the hub accepts its confirmation.
+The fixture calls the same store operation as a resume without a conversation.
+A second process uses the retained volume and a fresh launch ID. It must put
+both file paths and the original task into its first prompt.

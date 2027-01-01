@@ -94,3 +94,53 @@ test('all provider commands receive the prompt on the first launch after a wait'
     assert.ok(prompts[0].includes('"/files/chart.png"'));
   }
 });
+
+test('one transient read retries locally and a failed launch reports a failed session', async () => {
+  const file = { id: 'b'.repeat(32), name: 'chart.png', size: 12 };
+  const delays = [], replies = [];
+  const { createHarness } = require('./common-server-harness');
+  const h = createHarness({ ...env, AGENTHUB_WAIT_FOR_FILES: '1' },
+    { buildCommand() { throw new Error('spawn failed'); } }, {
+      setTimeout(fn, ms) { if (ms === 5000) delays.push(ms); fn(); },
+      fetchResponse(url, options) {
+        if (!url.endsWith('/start-files')) return;
+        if (options.method === 'GET') return Response.json({ revision: 'r', files: [file] });
+        replies.push(JSON.parse(options.body));
+        return { status: 204 };
+      }
+    });
+  let attempts = 0;
+  h.materializer.materialize = async () => {
+    if (++attempts === 1) throw new Error('retry');
+    return [{ ...file, localPath: '/files/chart.png' }];
+  };
+  await tick();
+  await tick();
+  assert.deepEqual(delays, [5000]);
+  assert.deepEqual(replies, [{ revision: 'r' }]);
+  await require('./common-server-harness').until(() => h.exits.length, 'no reported exit');
+  assert.deepEqual(h.exits, [1]);
+});
+
+test('waiting refuses terminal input, chat and queued messages without starting a provider', async () => {
+  const { FakeSocket, requestHttp, createHarness } = require('./common-server-harness');
+  for (const create of [createHarness, createChatHarness]) {
+    const h = create({ ...env, AGENTHUB_WAIT_FOR_FILES: '1' }, {}, { setTimeout() {} });
+    const socket = new FakeSocket();
+    h.runtime.webSocketServer.connect(socket, '/');
+    for (const message of [{ type: 'input', data: 'test' }, { type: 'chat', text: 'test' }, { type: 'stop' }]) {
+      socket.emit('message', JSON.stringify(message));
+      assert.match(socket.sent.at(-1), /waiting_for_files/);
+    }
+    for (const route of ['model', 'context-clear']) {
+      const result = await requestHttp(h, 'POST', '/agenthub/' + route, { 'X-Agent-Token': 'fixture' }, '{}');
+      assert.ok([400, 409].includes(result.status));
+    }
+    for (const priority of [true, false]) {
+      const sent = await requestHttp(h, 'POST', '/agenthub/messages', { 'X-Agent-Token': 'fixture' },
+        JSON.stringify({ body: 'test', priority }));
+      assert.deepEqual(JSON.parse(sent.body), { delivered: 'unavailable', reason: 'waiting_for_files' });
+    }
+    assert.equal(h.spawns.length + h.children.length, 0);
+  }
+});

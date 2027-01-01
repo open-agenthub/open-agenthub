@@ -88,8 +88,11 @@ public sealed class StartFilesController(ISessionAccessService access, ISessionS
         {
             if (!completed)
             {
-                await starts.ChangeAsync(actor.Owner, id, (s, now) => s.Finish(index, upload, null, now), CancellationToken.None);
-                if (reserved is not null) await files.CancelUploadAsync(actor, reserved, CancellationToken.None);
+                try { await starts.ChangeAsync(actor.Owner, id, (s, now) => s.Finish(index, upload, null, now), CancellationToken.None); }
+                finally
+                {
+                    if (reserved is not null) await files.CancelUploadAsync(actor, reserved, CancellationToken.None);
+                }
             }
         }
     }

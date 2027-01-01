@@ -164,6 +164,17 @@ after that deadline. The hard limit including delivery is 60 minutes.
 The hub records expiry before removing the pod so a later callback cannot
 start the task and another hub can finish the cleanup.
 
+A confirmation only covers the current launch. When the pod disappears
+before the first conversation entry, a replacement prepares the same files
+and first prompt again. The runtime retries a read twice at five-second
+intervals. A paused start keeps its original deadline. A transfer keeps
+the manifest and the new owner controls it. Copying, conversion and provider
+changes must wait. Auto-delete still applies. Messages between agents stay
+in the inbox, and chat replies must be sent again when the task has started.
+
+Finish updating all hub replicas before starting or resuming tasks with
+attachments, because an older replica can resume a task without its files.
+
 ### Alternatives considered
 
 Sending the prompt after a normal start leaves a window where the agent can
