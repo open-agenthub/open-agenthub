@@ -18,7 +18,7 @@ namespace AgentHub.Api.Controllers;
 [ApiController]
 [AllowAnonymous]
 [Route("api/remote")]
-public sealed class RemoteController : ControllerBase
+public sealed class RemoteController : AgentResponseController
 {
     private readonly Func<string, CancellationToken, Task<RemoteCaller?>> _findCaller;
     private readonly ISessionService _svc;
