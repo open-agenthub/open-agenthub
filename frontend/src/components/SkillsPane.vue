@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, nextTick, onMounted, watch } from 'vue'
+import { ref, computed, inject, nextTick, onMounted, watch } from 'vue'
 import { api } from '../api.js'
 import { isLicenseError } from '../lib/license.js'
 import LibraryShareControls from './LibraryShareControls.vue'
@@ -91,7 +91,12 @@ async function loadPublishing() {
   }
 }
 
-onMounted(async () => { await Promise.all([load(), loadProjects()]); await loadPublishing() })
+const skillToEdit = inject('skillToEdit', null)
+onMounted(async () => {
+  const id = skillToEdit?.value
+  if (id) { skillToEdit.value = null; void openEdit({ id }).then(() => { if (editingId.value === id) return focusOn(contentField) }) }
+  await Promise.all([load(), loadProjects()]); await loadPublishing()
+})
 
 async function togglePublish(item, e) {
   const on = e.target.checked
