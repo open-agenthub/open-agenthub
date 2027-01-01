@@ -29,6 +29,10 @@ try {
   const portal = createServer((req, res) => {
     if (req.url === '/') {
       res.setHeader('content-type', 'text/html')
+      res.write(`<a download="invoice.pdf" href="data:application/pdf,%25PDF-1.6%0AData%0A%25%25EOF">Data</a>
+        <a download="invoice.pdf" id="object">Blob</a>
+        <script>document.getElementById('object').href=URL.createObjectURL(
+          new Blob(['%PDF-1.6\\nBlob\\n%%EOF'],{type:'application/pdf'}))</script>`)
       res.end('<a target="_blank" href="/first">Invoice</a><form method="post" action="/slow"><button>Build</button></form><a href="/export">Large</a><a href="/short">Short</a><form method="post" action="/cut"><button>Cut</button></form>')
     } else if (req.url === '/first' || req.url === '/slow') {
       setTimeout(() => {
@@ -70,7 +74,7 @@ try {
     return value
   }
   const paths = new Set()
-  for (const [label, method] of [['Invoice','GET'], ['Build','POST']]) {
+  for (const [label, method] of [['Invoice','GET'], ['Build','POST'], ['Blob','Blob'], ['Data','Data']]) {
     await call('browser_navigate', {url:'http://127.0.0.1:' + portal.address().port})
     const { ref } = (await call('browser_snapshot')).elements.find(item => item.name === label)
     const start = Date.now()
@@ -108,8 +112,8 @@ try {
   assert.equal(failed.limitBytes, 1024)
   assert.ok(!failed.fileId)
   console.log('The configured 1024-byte limit refused 1025 bytes')
-  assert.equal(paths.size, 2)
-  assert.equal((await call('browser_download_status')).downloads.length, 5)
+  assert.equal(paths.size, 4)
+  assert.equal((await call('browser_download_status')).downloads.length, 7)
 } finally {
   for (const fn of cleanup.reverse()) await fn()
 }

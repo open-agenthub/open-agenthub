@@ -36,7 +36,8 @@ This runs the browser MCP server over stdio, Chromium, the supervisor,
 Kestrel with the production controllers and Files service, and PostgreSQL.
 Local stand-ins replace the cluster, identity checks and object storage.
 An inline PDF in a separate tab and a form POST delayed by 11 seconds both
-use chunked responses. The proof checks the bytes at both returned paths,
+use chunked responses. Two more PDFs come from page-generated blob and data
+links. The proof checks the bytes at all four returned paths,
 including distinct directories for identical names. It removes its temporary
 schema and files on exit.
 

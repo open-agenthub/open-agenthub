@@ -17,8 +17,11 @@ The supervisor marks the original file response as an attachment before
 the PDF viewer can open it.
 Chromium stages the bytes and reports completion. A regular HTML navigation
 is left alone. This preserves POST bodies, cookies and
-responses from a service worker. Page-generated blob and data downloads
-get their own result code until the next increment.
+responses from a service worker. For exports built by the page with `blob:` or
+`data:`, Chromium supplies the completed file. The supervisor uses the
+clicking frame's origin and the same staging location and size limits.
+Reading these URLs in the hub would require moving page-local data out
+of its browser context. Neither URL is stored in transfer history.
 
 The browser allows 60 seconds for the start and two minutes from the first
 byte. It stages the first file on a 64 MiB memory volume and counts bytes

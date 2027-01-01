@@ -94,6 +94,9 @@ test('one click captures only a file response', {
         <button onclick="document.body.appendChild(document.createElement('iframe')).src='/one'">Frame</button>
         <a href=/html>Page</a><a href=/worker>Worker</a>
         <a download="file.csv" href="data:text/csv,content">Data</a>
+        <a download="large.csv" href="data:text/csv,${'x'.repeat(129)}">LargeData</a>
+        <a download="large.csv" id="largeblob">LargeBlob</a>
+        <script>document.getElementById('largeblob').href=URL.createObjectURL(new Blob(['x'.repeat(129)]))</script>
         <a download="report correct:horse?9.csv" id="blob">Blob</a>
         <button onclick="window.open('/one')">Popup</button>
         <button onclick="setTimeout(()=>location.href='/one',500)">Slow</button>
@@ -174,7 +177,7 @@ test('one click captures only a file response', {
     ['Menu', 'GET end'], ['Embedded', 'GET end'], ['Oversize', 'too_large'], ['Cancel', 'cancelled'], ['Pending', 'download_not_started'],
     ['Named', 'named'], ['Header', 'header'],
     ['Receipt', 'GET end'], ['Frame', 'GET end'], ['Short', 'interrupted'], ['Cut', 'interrupted'], ['Slow', 'GET end'], ['One', 'GET end'], ['Two', 'GET end'], ['Large', 'too_large'],
-    ['Blob', 'page_generated_file'], ['Data', 'page_generated_file'], ['Page', 'download_not_started']]) {
+    ['LargeBlob', 'too_large'], ['LargeData', 'too_large'], ['Blob', 'hello'], ['Data', 'content'], ['Page', 'download_not_started']]) {
     await t.test(label, async () => {
       const file = await click(label, ['Page', 'Pending'].includes(label) ? 500 : 3000);
       assert.equal(file.error ?? file.text, expected);
@@ -340,8 +343,9 @@ test('the viewer and the agent share one slot and stream through the lease callb
   });
   await call({ action: 'armDownload', transferId: generated });
   await page.getByText('Generated').click();
-  await wait('/state/downloads/' + generated + '/fail/page_generated_file');
+  assert.equal((await wait('/state/downloads/' + generated)).content, 'export');
   for (let i = 0; i < 100 && supervisor.downloads.active; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  await mkdtemp(join(directory, 'click-'));
   const nextId = 'f'.repeat(32);
   await call({ action: 'armDownload', transferId: nextId });
   assert.deepEqual(await readdir(directory), [basename(supervisor.downloads.active.capture.folder)]);
@@ -364,8 +368,14 @@ test('a viewer chooses an export in a portal hosted on a different site', {
       res.setHeader('content-type', 'application/pdf');
       return res.end('%PDF-1.6\n%%EOF');
     }
+    if (req.url === '/background') {
+      return res.end('<a download="other.csv" href="data:text/csv,other">Other</a><script>document.querySelector("a").click()</script>');
+    }
     if (req.url === '/portal')
-      return res.end('<button>Menu</button><a href="/export">Export</a><a href="/invoice">Invoice</a>');
+      return res.end(`<button>Menu</button><a href="/export">Export</a><a href="/invoice">Invoice</a>
+        <a download="script.csv" href="data:text/csv,generated">Data</a>
+        <a download="file.pdf" id="pdf">Blob</a>
+        <script>document.getElementById('pdf').href = URL.createObjectURL(new Blob(['%PDF-1.6'], {type:'application/pdf'}))</script>`);
     res.end(`<iframe src="http://localhost:${server.address().port}/portal"></iframe>`);
   });
   server.listen(0, '127.0.0.1');
@@ -376,13 +386,14 @@ test('a viewer chooses an export in a portal hosted on a different site', {
   clean.push(() => browser.close());
   const page = browser.contexts()[0].pages()[0];
   await page.goto('http://127.0.0.1:' + server.address().port);
-  const portal = page.frameLocator('iframe');
+  const portal = page.frameLocator('iframe').first();
   const other = await page.context().newPage();
   await other.goto(page.url());
   const targets = await (await fetch(endpoint + '/json/list')).json();
   assert.ok(targets.some(tab => tab.type === 'iframe'));
   for (const [label, name, text] of [
-    ['Export', 'orders.csv', '1,2,3'], ['Invoice', 'invoice.pdf', '%PDF-1.6\n%%EOF']
+    ['Export', 'orders.csv', '1,2,3'], ['Invoice', 'invoice.pdf', '%PDF-1.6\n%%EOF'],
+    ['Data', 'script.csv', 'generated'], ['Blob', 'file.pdf', '%PDF-1.6']
   ]) {
     const download = new Download({ directory: tmpdir(), startMs: 3000 });
     download.viewer = true;
@@ -397,6 +408,23 @@ test('a viewer chooses an export in a portal hosted on a different site', {
       await page.bringToFront();
       assert.ok(!download.clicked);
       await portal.getByText('Menu').click();
+      if (label === 'Data') {
+        const outside = once(download.policy, 'Browser.downloadWillBegin', { signal: AbortSignal.timeout(3000) });
+        await other.frameLocator('iframe').getByText('Blob').click({ noWaitAfter: true });
+        assert.equal((await outside)[0].suggestedFilename, 'file.pdf');
+        assert.ok(!download.claimed);
+        await page.bringToFront();
+      }
+      if (label === 'Export') {
+        const started = once(download.policy, 'Browser.downloadWillBegin', { signal: AbortSignal.timeout(3000) });
+        await page.evaluate(port => {
+          const frame = document.createElement('iframe');
+          frame.src = 'http://localhost:' + port + '/background';
+          document.body.append(frame);
+        }, server.address().port);
+        assert.equal((await started)[0].suggestedFilename, 'other.csv');
+        assert.ok(!download.claimed);
+      }
       await portal.getByText(label).click({ noWaitAfter: true });
       const result = await done.promise;
       assert.equal(result.error, undefined, label);

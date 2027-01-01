@@ -35,6 +35,7 @@ export class Download {
   targets = new Map();
   downloadPopups = new Set();
   frames = new Map();
+  children = new Set();
   portals = new Map();
   discarded = 0;
   ready = Promise.withResolvers();
@@ -135,7 +136,7 @@ export class Download {
     await this.send('Runtime.addBinding', { name: this.binding, executionContextId }, sessionId);
     const { exceptionDetails } = await this.send('Runtime.evaluate', {
       contextId: executionContextId,
-      expression: `addEventListener('click', event => { if (event.isTrusted) ${this.binding}(''); }, { capture: true, signal: AbortSignal.timeout(60000) })`
+      expression: `addEventListener('click', event => { if (event.isTrusted) ${this.binding}(location.origin); }, { capture: true, signal: AbortSignal.timeout(60000) })`
     }, sessionId);
     if (exceptionDetails) throw new Error('interrupted');
   }
@@ -147,15 +148,23 @@ export class Download {
       if (error) p.reject(new Error('browser_download_failed'));
       else p.resolve(result);
     } else if (this.closed || this.finished) return;
-    else if (method === 'Runtime.bindingCalled' && params.name === this.binding &&
-        [...this.frames.values()].some(frame => frame.sessionId === sessionId &&
-          frame.executionContextId === params.executionContextId)) {
-      if (this.clicked && !this.viewer && !this.claimed) return this.abort('download_not_started');
-      this.clicked = true;
+    else if (method === 'Runtime.bindingCalled' && params.name === this.binding) {
+      const match = [...this.frames].find(([, frame]) => frame.sessionId === sessionId &&
+        frame.executionContextId === params.executionContextId);
+      if (!match || this.claimed) return;
+      if (this.clicked && !this.viewer) return this.abort('download_not_started');
+      this.clicked = match[0];
+      this.clickSite = /^https?:/.test(params.payload) ? new URL(params.payload).origin : this.site;
+      this.children.clear();
+    } else if (method === 'Page.frameAttached' && this.clicked && params.parentFrameId === this.clicked) {
+      // Some portals send the attachment as the initial document of a hidden frame.
+      this.children.add(params.frameId);
     } else if (method === 'Page.frameNavigated' && (params.frame.parentId || this.portals.has(sessionId)) && this.binding) {
+      if (params.frame.url !== 'about:blank') this.children.delete(params.frame.id);
       // An unrelated frame may already be gone by the time its event arrives.
       await this.observeFrame(sessionId, params.frame.id).catch(() => {});
     } else if (method === 'Page.frameDetached') {
+      this.children.delete(params.frameId);
       if (this.frames.get(params.frameId)?.sessionId === sessionId) this.frames.delete(params.frameId);
     } else if (method === 'Target.detachedFromTarget' && this.portals.delete(params.sessionId)) {
       this.targets.delete(params.sessionId);
@@ -173,11 +182,15 @@ export class Download {
             .then(() => this.observePortal(child)).catch(() => {});
           this.portals.set(child, ready);
           await ready;
-        } else if (source || (this.clicked && waitingForDebugger && targetInfo.openerId === this.source)) {
+        } else if (source || (this.clicked && waitingForDebugger && targetInfo.openerId === this.source &&
+            (targetInfo.openerFrameId ?? this.source) === this.clicked)) {
           this.targets.set(child, targetInfo.targetId);
           const patterns = [{ resourceType: 'Document', requestStage: 'Response' }];
           // A popup can still be waiting for its first response when the user cancels.
-          if (!source) patterns.push({ resourceType: 'Document', requestStage: 'Request' });
+          if (!source) {
+            this.children.add(targetInfo.targetId);
+            patterns.push({ resourceType: 'Document', requestStage: 'Request' });
+          }
           await this.send('Fetch.enable', { patterns }, child);
           if (source) {
             this.binding = 'click_' + randomUUID().replaceAll('-', '');
@@ -191,7 +204,11 @@ export class Download {
       }
     } else if (method === 'Fetch.requestPaused') {
       const { requestId, frameId } = params;
-      const file = this.clicked && this.targets.has(sessionId) && documentFile(params, this.mask);
+      const allowed = !!this.clicked && this.clicked === frameId || this.children.has(frameId);
+      const file = allowed && this.targets.has(sessionId) && documentFile(params, this.mask);
+      if (!file && params.responseStatusCode >= 200 && params.responseStatusCode < 300 &&
+          (this.portals.has(sessionId) || frameId !== this.targets.get(sessionId)))
+        this.children.delete(frameId);
       if (!this.portals.has(sessionId) && frameId !== this.source && frameId === this.targets.get(sessionId) && /^https?:/.test(params.request.url)) {
         if (file || !params.responseStatusCode) this.downloadPopups.add(frameId);
         else this.downloadPopups.delete(frameId);
@@ -209,17 +226,16 @@ export class Download {
       await this.send('Fetch.continueResponse', { requestId, responseCode: params.responseStatusCode, responseHeaders }, sessionId);
     } else if (method === 'Browser.downloadWillBegin') {
       const { frameId, guid, suggestedFilename, url } = params;
-      const site = /^https?:/.test(url) ? new URL(url).origin : this.site;
+      const site = /^https?:/.test(url) ? new URL(url).origin : this.clickSite;
       const expected = this.expected;
       const file = expected?.file ?? { name: filename(suggestedFilename, 'download', text => this.mask(text, site)), site };
       if (!this.clicked || !/^[a-f0-9-]{36}$/i.test(guid) || (expected
         ? expected.frameId !== frameId || expected.url !== url || this.guid
-        : (!this.frames.has(frameId) && ![...this.targets.values()].includes(frameId)) || !this.claim(file))) {
+        : (this.clicked !== frameId && !this.children.has(frameId)) || !this.claim(file))) {
         if (expected && this.guid) this.discarded++;
         return this.send('Browser.cancelDownload', { guid });
       }
       this.guid = guid;
-      if (/^(blob|data):/.test(url)) return this.abort('page_generated_file');
       this.file = file;
     } else if (method === 'Browser.downloadProgress' && params.guid === this.guid && this.guid) {
       if (params.totalBytes > this.limit || params.receivedBytes > this.limit) return this.abort('too_large');
@@ -355,7 +371,11 @@ export class BrowserDownloads {
     const capture = new Download({ directory: this.directory });
     capture.viewer = !click;
     capture.policy = this.policy;
-    capture.mask = (text, site) => this.host.pageText.filename(capture.site, this.host.pageText.filename(site, text));
+    capture.mask = (text, site) => {
+      for (const origin of new Set([site, capture.clickSite, capture.site]))
+        text = this.host.pageText.filename(origin, text);
+      return text;
+    };
     const controller = new AbortController();
     const active = this.active = { capture, id, viewer: !click };
     const cleanup = async () => {
