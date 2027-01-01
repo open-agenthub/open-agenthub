@@ -184,7 +184,10 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
       let answer;
       try {
         answer = decision(await request('/permission/' + id), ['allow', 'allowAlways', 'deny', 'pending', 'expired']);
-      } catch {
+      } catch (error) {
+        // The request is filed, so a person can still answer it once the hub is back. A refusal or an
+        // answer that is none stays that way, and asking on would only hold the turn for the whole window.
+        if (!error.passing) return false;
         continue;
       }
       if (answer === 'pending') continue;
