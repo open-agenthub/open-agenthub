@@ -35,6 +35,7 @@ const CASES = {
   wrong: { go: async p => { await add(p); await p.locator('[data-setup-token]').fill('sk-ant-' + 'api03-made-up') }, look: '.token-form' },
   replace: { go: p => p.locator('[data-provider-account="a4"] [data-token-replace]').click(), look: '.token-form' },
   replaced: { go: async p => { await p.locator('[data-provider-account="a4"] [data-token-replace]').click(); await p.locator('[data-setup-token]').fill(TOKEN); await p.locator('[data-setup-store]').click(); await p.locator('[data-setup-note]').waitFor() }, look: '[data-setup-note]' },
+  stale: { go: async p => { await add(p); await p.locator('[data-setup-token]').fill(TOKEN); await p.route('**/api/credentials/accounts', r => r.abort()); await p.locator('[data-setup-store]').click(); await p.locator('[data-accounts-stale]').waitFor(); await p.locator('[data-add-setup-token]').click(); await p.locator('[data-setup-label]').fill('next') }, look: '[data-accounts-stale]', root: '[data-provider-accounts]' },
   menu: { phone: true, go: p => p.locator('[data-provider-account="a2"] .row-menu button').first().click(), look: '[data-provider-account="a2"]' },
   remove: { go: async (p, phone) => { if (!phone) return p.locator('[data-provider-account="a2"] [data-account-remove]').click(); await p.locator('[data-provider-account="a2"] .row-menu button').first().click(); await p.locator('[data-provider-account="a2"] [data-menu-remove]').click() }, look: '[data-provider-account="a2"]' },
   refused: { path: '/s/s1', notices: ['setup-token-refused'], go: p => p.locator('[data-setup-token-refused]').waitFor(), root: '[data-setup-token-refused]' },
@@ -62,5 +63,5 @@ for (const [key, one] of Object.entries(CASES)) { if (only && only !== key) cont
       say(!seen.wide, name + ': scrolls sideways'); say(!errors.length, name + ': ' + errors.join(' | '))
     } catch (e) { await p.screenshot({ path: path.join(out, 'error-' + name + '.png') }).catch(() => {}); say(false, name + ': ' + String(e.message).split('\n')[0]) }
     await p.close() } }
-say(sent.length > 0 === (!only || /stored|replaced/.test(only)) && sent.every(x => x.endsWith('true')), 'sent: ' + sent.join(', '))
+say(sent.length > 0 === (!only || /stored|replaced|stale/.test(only)) && sent.every(x => x.endsWith('true')), 'sent: ' + sent.join(', '))
 await browser.close(); vite.kill(); hub.close(); hub.closeAllConnections(); console.log(failed ? failed + ' failed' : 'ALL PASS'); process.exit(failed ? 1 : 0)

@@ -23,6 +23,8 @@ const statusKey = { Claude: 'claudeSubscription', Codex: 'codexSubscription', Cu
 
 const accounts = ref({})
 const listed = ref(false)
+// The last refresh failed: what is shown is the list from before it.
+const stale = ref(false)
 const error = ref('')
 // Which row is mid-action, so only that row shows progress.
 const busy = ref('')
@@ -38,11 +40,17 @@ async function load() {
     if (mine !== loads) return
     accounts.value = found
     listed.value = true
+    stale.value = false
   } catch {
-    if (mine !== loads) return
-    accounts.value = {}
-    listed.value = false
+    // Without the list an open form would go too, with what is typed in it. Only a page that never had one uses `status`.
+    if (mine === loads) stale.value = listed.value
   }
+}
+async function retry() {
+  await load()
+  await nextTick()
+  // The button is gone then. Somebody who went on elsewhere stays there.
+  if (!stale.value && document.activeElement === document.body) await focus('[data-add-setup-token]')
 }
 onMounted(load)
 
@@ -168,6 +176,8 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
     <div class="head">
       <small>Sign-in happens inside an Interactive session; every login is kept as an account you can pick per session.</small>
     </div>
+    <p v-if="stale" class="stale" role="status" data-accounts-stale>The list could not be refreshed and may be out of date.
+      <button type="button" data-accounts-retry @click="retry">Try again</button></p>
     <section v-for="agent in providers" :key="agent" class="provider" :data-provider-accounts-for="agent">
       <div class="provider-name">{{ agent }}</div>
       <template v-if="accountsFor(accounts, agent).length">
@@ -260,6 +270,8 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
 .badge.kind { color: var(--accent); border-color: var(--accent); }
 .until { flex-basis: 100%; color: var(--muted); font-size: 12px; }
 .until.warn { color: var(--warn); }
+.stale { margin: 0 0 10px; color: var(--warn); font-size: 13px; }
+.stale button { margin-left: 6px; min-height: 32px; }
 .note { margin: 10px 0 0; font-size: 13px; }
 .add { margin-top: 10px; min-height: 36px; }
 .ask, .replace-form { flex-basis: 100%; }
@@ -292,7 +304,7 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
   .row-menu :deep(.menu-btn) { width: 44px; height: 44px; }
 }
 @media (pointer: coarse), (max-width: 760px) {
-  .add, .ask button { min-height: 44px; }
+  .add, .ask button, .stale button { min-height: 44px; }
   .row .chip { min-height: 44px; min-width: 44px; padding-inline: 12px; font-size: 12px; }
 }
 </style>
