@@ -51,15 +51,24 @@ public class StartProblemTests
         Assert.Contains("repository", notice.Body);
         Assert.DoesNotContain("attempt", notice.Body);
         Assert.Empty(await new StartProblemStore(db.Config).QueueAsync(default));
-        await db.Sessions.SetFailureReasonAsync("child", null, false);
-        await db.Sessions.UpdateStatusAsync("child", "Pending");
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            await db.Sessions.SetFailureReasonAsync("child", null, false);
+            await db.Sessions.UpdateStatusAsync("child", "Pending");
+            await db.Sessions.SetFailureReasonAsync("child", "clone: failed again", true);
+            Assert.Equal(since, (await db.Sessions.GetByIdAsync("child"))!.StartProblemAt);
+            Assert.Empty(await new StartProblemStore(db.Config).QueueAsync(default));
+        }
+        await db.Sessions.UpdateStatusAsync("child", "Running");
         Assert.Null((await db.Sessions.GetByIdAsync("child"))!.StartProblemAt);
         await db.Sessions.SetFailureReasonAsync("child", SessionInterruptionRecoveryService.AbandonedStart, true);
         Assert.Contains("Resume later", Assert.Single(await new StartProblemStore(db.Config).QueueAsync(default)).Body);
     }
 
-    [PostgreSqlFact]
-    public async Task CapacityWaitAndFailureShareOneInboxItem()
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailureReplacesOnlyAnUnreadWait(bool read)
     {
         await using var db = await PostgresPurgeDatabase.CreateAsync();
         var inbox = new PostgresSessionMessageStore(db.Config);
@@ -67,15 +76,22 @@ public class StartProblemTests
         await db.Sessions.UpsertAsync(Child("parent", null));
         await db.Sessions.UpsertAsync(Child("child"));
         var monitor = new StartProblemStore(db.Config);
+        await db.Sessions.SetFailureReasonAsync("child", SessionStartupFailure.SlowStart, false);
+        await db.ExecAsync("UPDATE sessions SET start_problem_at = now() - interval '10 minutes' WHERE id = 'child'");
+        Assert.Empty(await monitor.QueueAsync(default));
+        Assert.StartsWith("Wait", StartProblem.Describe("Pending", SessionStartupFailure.SlowStart, null)!.Action);
+        await db.Sessions.UpdateStatusAsync("child", "Running");
+        await db.Sessions.UpdateStatusAsync("child", "Pending");
         await db.Sessions.SetFailureReasonAsync("child", "No node for the session yet: canary", false);
         Assert.Empty(await monitor.QueueAsync(default));
         await db.ExecAsync("UPDATE sessions SET start_problem_at = now() - interval '3 minutes' WHERE id = 'child'");
         Assert.Empty(await monitor.QueueAsync(default, new HashSet<string>()));
         var waiting = Assert.Single(await monitor.QueueAsync(default));
         Assert.Contains("Wait for room", waiting.Body);
+        if (read) Assert.Single(await inbox.TakeUndeliveredAsync("parent", 10, "inbox"));
         await db.Sessions.SetFailureReasonAsync("child", "Ran out of memory.", true);
         var updated = Assert.Single(await monitor.QueueAsync(default));
-        Assert.Equal(waiting.Id, updated.Id);
+        Assert.Equal(!read, waiting.Id == updated.Id);
         Assert.Contains("memory", Assert.Single(await inbox.TakeUndeliveredAsync("parent", 10, "inbox")).Body);
     }
 }

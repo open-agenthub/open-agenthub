@@ -26,7 +26,7 @@ public sealed record StartProblem(string Code, string Message, DateTime? Since, 
         if (reason == StartFiles.TimeoutReason)
             return new("files", "The start files did not arrive in time.", since, false, "Ask the owner to start a new task.");
         if (reason == SessionStartupFailure.SlowStart)
-            return new("slow", "The session is taking longer than usual to start.", since, false, "Ask the administrator to check the session before retrying.");
+            return new("slow", "The session is taking longer than usual to start.", since, false, "Wait for the start to finish. If the delay continues, ask the administrator to check the session.");
         if (reason == SessionInterruptionRecoveryService.AbandonedStart)
             return new("timeout", "The start took too long and no pod was found.", since, true, "Resume later.");
         if (Starts("This runtime image is too old"))

@@ -156,7 +156,7 @@ query per entry. Asking the cluster for events for every entry would slow down l
 The recovery pass checks suspect pods even when the owner has no session page open.
 A failure qualifies immediately. A capacity wait must still be visible after two minutes
 to avoid reporting normal scheduling delays. One database statement claims the notice
-and writes the inbox entry, checking the parent and owner again. A failure during the
-same wait updates that entry. A parent that already read the wait gets no second alert.
-A healthy start clears the incident. A process-local flag would lose that distinction
+and writes the inbox entry, checking the parent and owner again. A failure replaces an unread wait. If the parent already received
+the wait, the failure gets a separate message. Pending retries keep the same incident
+until the runtime reports Running, the session pauses or the task succeeds. A process-local flag would lose that distinction
 after a restart and could send duplicates from two replicas.

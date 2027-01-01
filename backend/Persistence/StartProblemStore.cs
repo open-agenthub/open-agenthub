@@ -18,10 +18,17 @@ public sealed class StartProblemStore(IConfiguration configuration)
             -- Do not announce historical failures on upgrade. The first new observation starts the clock.
             CREATE OR REPLACE FUNCTION track_start_problem() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
+              -- Running comes from the runtime after its server starts. Pending includes automatic retries.
+              IF NEW.status = 'Running' AND TG_OP = 'UPDATE' AND OLD.status <> 'Running'
+                  AND NEW.failure_reason IS NOT DISTINCT FROM OLD.failure_reason THEN
+                NEW.failure_reason := NULL;
+              END IF;
               IF NEW.mode = 'Scheduled' OR NEW.status IN ('Paused','Succeeded')
-                  OR (NEW.status <> 'Failed' AND NEW.failure_reason IS NULL) THEN
+                  OR (NEW.status = 'Running' AND NEW.failure_reason IS NULL) THEN
                 NEW.start_problem_at := NULL;
                 NEW.start_notice := NULL;
+              ELSIF NEW.status <> 'Failed' AND NEW.failure_reason IS NULL THEN
+                RETURN NEW;
               ELSIF TG_OP = 'INSERT' OR OLD.owner IS DISTINCT FROM NEW.owner
                   OR OLD.parent_session_id IS DISTINCT FROM NEW.parent_session_id
                   OR OLD.start_problem_at IS NULL AND (OLD.status IS DISTINCT FROM NEW.status
@@ -64,7 +71,7 @@ public sealed class StartProblemStore(IConfiguration configuration)
             var id = $"start-{item.Id}-{item.Since.Ticks}";
             var body = $"Session {item.Id} · {problem.Message} {problem.Action}";
             // Lock both ends in the same statement. Only the replica advancing the notice can enqueue.
-            // A wait that turns into a failure updates the same inbox item, even if it was already read.
+            // Lock the wait against inbox delivery before choosing whether a failure needs a fresh entry.
             await using var send = _db.CreateCommand("""
                 WITH claimed AS (
                     UPDATE sessions c SET start_notice = $1
@@ -73,12 +80,17 @@ public sealed class StartProblemStore(IConfiguration configuration)
                       AND (c.start_notice IS NULL OR ($1 = 'failed' AND c.start_notice = 'waiting'))
                       AND EXISTS (SELECT 1 FROM sessions p WHERE p.id = $3 AND p.owner = $4 FOR SHARE)
                     RETURNING c.project_id
+                ), prior AS (
+                    SELECT delivered_at FROM session_messages
+                    WHERE id = $8 AND owner = $4 AND to_session_id = $3 AND EXISTS (SELECT FROM claimed)
+                    FOR UPDATE
                 )
                 INSERT INTO session_messages (id, project_id, from_session_id, to_session_id, owner, body, from_title)
-                SELECT $8, project_id, $2, $3, $4, $9, 'Session status' FROM claimed
+                SELECT CASE WHEN EXISTS (SELECT FROM prior WHERE delivered_at IS NOT NULL)
+                            THEN $8 || '-failed' ELSE $8 END, project_id, $2, $3, $4, $9, 'Session status' FROM claimed
                 ON CONFLICT (id) DO UPDATE SET body = EXCLUDED.body
-                    WHERE session_messages.owner = $4 AND session_messages.to_session_id = $3
-                RETURNING delivered_at IS NULL
+                    WHERE session_messages.delivered_at IS NULL AND session_messages.owner = $4 AND session_messages.to_session_id = $3
+                RETURNING id
                 """);
             send.Parameters.AddWithValue(notice);
             send.Parameters.AddWithValue(item.Id);
@@ -89,8 +101,8 @@ public sealed class StartProblemStore(IConfiguration configuration)
             send.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)item.Reason ?? DBNull.Value);
             send.Parameters.AddWithValue(id);
             send.Parameters.AddWithValue(body);
-            if (await send.ExecuteScalarAsync(ct) is true)
-                queued.Add(new() { Id = id, FromSessionId = item.Id, FromTitle = "Session status",
+            if (await send.ExecuteScalarAsync(ct) is string messageId)
+                queued.Add(new() { Id = messageId, FromSessionId = item.Id, FromTitle = "Session status",
                     ToSessionId = item.Parent, Owner = item.Owner, Body = body });
         }
         return queued;

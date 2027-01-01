@@ -42,6 +42,52 @@ public class SessionStartWithoutPodTests
         public async ValueTask DisposeAsync() { await Rig.DisposeAsync(); await Database.DisposeAsync(); }
     }
 
+    private sealed class InboxDelivery : ISessionMessageDelivery
+    {
+        public int Attempts { get; private set; }
+
+        public Task<MessageDelivery> TryInjectAsync(SessionInfo target, SessionMessageRecord message, string? fromTitle, CancellationToken ct)
+        {
+            Assert.Equal("parent", target.Id);
+            Attempts++;
+            return Task.FromResult(MessageDelivery.Inbox);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task RecoveryNoticesCapacityWithoutAPageRead()
+    {
+        await using var scene = await Scene.StartAsync("Pending");
+        var config = scene.Database.Configuration;
+        var inbox = new PostgresSessionMessageStore(config);
+        await inbox.InitializeAsync();
+        await scene.Database.Sessions.UpsertAsync(new SessionRecord
+        {
+            Id = "parent", Owner = "owner", Mode = SessionMode.Interactive, CallbackToken = "parent-token", Status = "Paused"
+        });
+        await scene.SqlAsync("UPDATE sessions SET parent_session_id = 'parent' WHERE id = 'sid'");
+        var delivery = new InboxDelivery();
+        var monitor = new StartProblemMonitor(new StartProblemStore(config), scene.Service, scene.Database.Sessions,
+            scene.Locks, delivery, NullLogger<StartProblemMonitor>.Instance);
+        var recovery = new SessionInterruptionRecoveryService(new PostgresSessionInterruptionStore(config),
+            scene.Database.Sessions, scene.Service, scene.Locks, new(), NullLogger<SessionInterruptionRecoveryService>.Instance,
+            problems: monitor);
+        scene.Rig.LivePod = true;
+        scene.Rig.AgentPod = new V1Pod
+        {
+            Metadata = new() { Name = "session-sid", Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid" } },
+            Status = new() { Phase = "Pending", Conditions = [new() { Type = "PodScheduled", Status = "False", Reason = "Unschedulable" }] }
+        };
+        await recovery.RunOnceAsync(default);
+        Assert.NotNull((await scene.RowAsync()).StartProblemAt);
+        Assert.Equal(0, delivery.Attempts);
+        await scene.SqlAsync("UPDATE sessions SET start_problem_at = now() - interval '3 minutes' WHERE id = 'sid'");
+        await recovery.RunOnceAsync(default);
+        await recovery.RunOnceAsync(default);
+        Assert.Equal(1, delivery.Attempts);
+        Assert.Contains("Wait for room", Assert.Single(await inbox.TakeUndeliveredAsync("parent", 10, "inbox")).Body);
+    }
+
     [PostgreSqlFact]
     public async Task DirectoryOfTwoHundredUsesTheSameStartAdviceAsDetail()
     {
