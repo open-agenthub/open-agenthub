@@ -306,7 +306,7 @@ function fmtDateTime(d) {
               <div v-for="u in data.users" :key="u.owner" class="urow">
                 <div class="uinfo">
                   <span class="uname">{{ u.displayName || u.owner }}</span>
-                  <span class="umeta">{{ u.email || u.owner }}{{ u.email && u.emailVerified === false ? ' (not confirmed)' : '' }} · seen {{ fmtDate(u.updatedAt) }}</span>
+                  <span class="umeta">{{ u.email && u.emailVerified === false ? 'not confirmed: ' : '' }}{{ u.email || u.owner }} · seen {{ fmtDate(u.updatedAt) }}</span>
                 </div>
                 <label v-if="lic.valid" class="seat">
                   <input type="checkbox" :checked="u.licensed" @change="toggleSeat(u)" />

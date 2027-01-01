@@ -50,8 +50,8 @@ describe('addresses', () => {
     await flushPromises()
     expect(wrapper.get('[data-addresses-unconfirmed]').text()).toContain('1 account with')
     expect(wrapper.get('[data-addresses-unknown]').text()).toContain('2 accounts where')
-    expect(wrapper.text()).toContain('a@example.com (not confirmed)')
-    expect(wrapper.text()).not.toContain('b@example.com (not confirmed)')
+    expect(wrapper.text()).toContain('not confirmed: a@example.com')
+    expect(wrapper.text()).not.toContain('not confirmed: b@example.com')
     wrapper.unmount()
   })
   it('says nothing when every address is confirmed or there is none', async () => {
