@@ -733,7 +733,8 @@ public sealed class PostgresSessionStore : ISessionStore
                 prompt = EXCLUDED.prompt, system_prompt = EXCLUDED.system_prompt,
                 allowed_tools = EXCLUDED.allowed_tools, auto_approve = EXCLUDED.auto_approve, scheduled_browser = EXCLUDED.scheduled_browser,
                 routine_upload_sites = CASE WHEN @sitesEdited THEN EXCLUDED.routine_upload_sites ELSE sessions.routine_upload_sites END,
-                converted_from = EXCLUDED.converted_from, updated_at = now();
+                converted_from = EXCLUDED.converted_from, updated_at = now()
+            WHERE sessions.owner = EXCLUDED.owner;
             """;
         await using var connection = await _db.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
@@ -761,7 +762,15 @@ public sealed class PostgresSessionStore : ISessionStore
         }
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
         Bind(cmd, r);
-        if (await cmd.ExecuteNonQueryAsync(ct) == 0) throw new ProjectDeletingException();
+        if (await cmd.ExecuteNonQueryAsync(ct) == 0)
+        {
+            // Both the project guard and the conflict predicate can leave the row untouched.
+            await using var check = new NpgsqlCommand("SELECT owner FROM sessions WHERE id = @id", connection, transaction);
+            check.Parameters.AddWithValue("id", r.Id);
+            if (await check.ExecuteScalarAsync(ct) is string owner && owner != r.Owner)
+                throw new Services.SessionOwnerChangedException();
+            throw new ProjectDeletingException();
+        }
         if (sourcesPending is { } pending)
         {
             await using var sources = new NpgsqlCommand("UPDATE sessions SET api_sources_pending = @pending WHERE id = @id", connection, transaction);
