@@ -346,6 +346,35 @@ test('the viewer and the agent share one slot and stream through the lease callb
   await wait('/state/downloads/missed');
   const { clientId } = await call({ action: 'open' });
   const ref = (await call({ clientId, action: 'snapshot' })).value.elements[0].ref;
+  for (const shutdown of [true, false]) {
+    // A shutdown ends its manager. Cancellation must leave the same one reusable.
+    const downloads = shutdown ? new BrowserDownloads(supervisor, directory) : supervisor.downloads;
+    const transferId = (shutdown ? '1' : '2').repeat(32);
+    await mkdtemp(join(directory, 'click-'));
+    const held = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const remove = downloads.removeFolder.bind(downloads);
+    const paused = t.mock.method(downloads, 'removeFolder', async folder => {
+      held.resolve();
+      await resume.promise;
+      await remove(folder);
+    });
+    const starting = downloads.start(page, transferId);
+    await held.promise;
+    const capture = downloads.active.capture;
+    try {
+      if (shutdown) await downloads.shutdown();
+      else assert.deepEqual(await downloads.viewer({ action: 'cancelDownload', transferId }), { value: { cancelled: true } });
+      assert.equal(downloads.active, undefined);
+    } finally {
+      resume.resolve();
+      paused.mock.restore();
+    }
+    await assert.rejects(starting, /interrupted/);
+    await wait('/state/downloads/' + transferId + '/fail/' + (shutdown ? 'interrupted' : 'cancelled'));
+    assert.equal(capture.folder, undefined);
+    assert.deepEqual(await readdir(directory), []);
+  }
   const seeded = await mkdtemp(join(directory, 'click-'));
   const transferId = 'a'.repeat(32);
   assert.equal((await call({ action: 'armDownload', transferId })).value?.transferId, transferId);

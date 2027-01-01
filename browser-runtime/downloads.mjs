@@ -54,7 +54,8 @@ export class Download {
     });
   }
 
-  async arm(endpoint, page, save, fail) {
+  async arm(endpoint, page, save, fail = this.fail) {
+    if (this.closed) throw new Error('interrupted');
     this.save = save;
     this.fail = fail;
     const cdp = await page.context().newCDPSession(page);
@@ -517,7 +518,8 @@ export class BrowserDownloads {
       // The final callback is authoritative if this progress notification was lost.
       announced = this.post(id + '/started', { ...metadata, size: 0, discarded: 0 }).catch(() => {});
     };
-    const failed = error => {
+    // A viewer can cancel while the previous folder is still being removed.
+    capture.fail = error => {
       controller.abort();
       void announced.then(() => this.post(id + '/fail/' + error.message)).catch(() => {});
       void cleanup().catch(() => {});
@@ -531,7 +533,8 @@ export class BrowserDownloads {
     try {
       // Chromium may finish cancelling a previous download after the slot was released.
       await this.clearStage();
-      await capture.arm(this.host.cdpUrl, page, save, failed);
+      if (capture.closed) throw new Error('interrupted');
+      await capture.arm(this.host.cdpUrl, page, save);
       if (click) await click();
       return { transferId: id };
     } catch (error) {
