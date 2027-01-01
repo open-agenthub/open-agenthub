@@ -4,7 +4,8 @@
 
 All three relays open a session's thread (Slack) or binding (Telegram, Signal) on exactly one
 occasion: a `"question"` event. `"finished"` and `"failed"` are posted *into* an existing
-thread and dropped when there is none; a reply from chat is routed by thread, so without one
+thread and dropped when there is none, and so is an account that needs a person
+(`docs/account-limits.md`, "What a chat says"); a reply from chat is routed by thread, so without one
 it finds no session. The backend is provider-neutral about this — `InternalController.Notify`
 fans the event out for any session that authenticates with its callback token.
 

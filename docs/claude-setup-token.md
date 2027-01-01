@@ -31,8 +31,8 @@ the same words. Nobody is moved to another account because of it: which plan pay
 
 The expiry date is what the person entered. The token itself does not contain it, so without a date there is no warning. With
 one, a message goes out once, seven days before the end, through a session that runs on the token. The pass that renews sign-ins looks
-for it (`AgentHub:ClaudeLoginRefresh`); switched off, there is no message. Like the other account events it reaches the webhook;
-the chat relays post only questions and ends of sessions.
+for it (`AgentHub:ClaudeLoginRefresh`); switched off, there is no message. It reaches the webhook
+and the person's chats (`docs/account-limits.md`, "What a chat says").
 
 ## Without the extension
 

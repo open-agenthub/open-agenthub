@@ -196,6 +196,7 @@ public static partial class ProviderAccountSecret
     {
         var account = set.Find(id);
         if (account is null) return false;
+        if (!IsExhausted(account, DateTime.UtcNow)) account.LimitTold = false;
         account.ExhaustedUntil = until;
         account.ExhaustedReason = reason;
         set.Dirty = true;
@@ -209,6 +210,7 @@ public static partial class ProviderAccountSecret
         if (account.ExhaustedUntil is null && account.ExhaustedReason is null) return true;
         account.ExhaustedUntil = null;
         account.ExhaustedReason = null;
+        account.LimitTold = false;
         set.Dirty = true;
         return true;
     }

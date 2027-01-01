@@ -130,6 +130,14 @@ public sealed class AccountFailoverTests
         Assert.Empty(notifier.Events);
     }
 
+    [Fact]
+    public async Task AResetOnAnotherDay_SaysWhichDay()
+    {
+        var notifier = new FakeNotifier();
+        await Failover(Sessions(Work), notifier).HandleAsync(Session(), new AccountExhaustedReport("mod", "seven_day", 100, Now.AddDays(3)), CancellationToken.None);
+        Assert.Contains($"resets {Now.AddDays(3).ToString("MMM d, HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC", Assert.Single(notifier.Events).Message);
+    }
+
     // ------------------------------------------------------------------ switching
 
     [Fact]

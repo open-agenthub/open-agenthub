@@ -55,6 +55,7 @@ public sealed class InternalController : AgentResponseController
     private readonly ICompletionObserver[] _observers;
     private readonly DecisionRequestService? _decisions;
     private readonly RunReports? _runs;
+    private readonly AccountNotices? _accountNotices;
 
     public InternalController(ISessionStore store, IEnumerable<INotifier> notifiers, ISessionService svc,
         PermissionStore permissions, IEnumerable<IPermissionNotifier> permNotifiers,
@@ -67,8 +68,10 @@ public sealed class InternalController : AgentResponseController
         ISessionContextClear? contextClear = null, ISessionAccessService? access = null, ISessionSharingService? sharing = null,
         ISessionModelCatalogs? modelCatalogs = null, ISessionExecutionStore? executions = null, IProviderSwitchStore? providerSwitches = null,
         ISessionInterruptionStore? interruptions = null,
-        DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null)
+        DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null,
+        AccountNotices? accountNotices = null)
     {
+        _accountNotices = accountNotices;
         _runs = runs;
         _interruptions = interruptions;
         _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedTelegramRelay).ToArray();
@@ -624,8 +627,10 @@ public sealed class InternalController : AgentResponseController
     {
         if (await AuthAsync(id, ct) is not { } rec) return Unauthorized();
         if (body.Fingerprint is not { Length: 64 }) return BadRequest();
-        if (await _svc.MarkSetupTokenRefusedAsync(rec, body.Fingerprint, ct) is { } label)
-            await NotifyAllAsync(rec, "account-refused", $"Claude no longer accepts the setup token \"{label}\". Replace it in the settings, or switch the session to another account.", ct);
+        if (await _svc.MarkSetupTokenRefusedAsync(rec, body.Fingerprint, ct) is { } label && _accountNotices is not null)
+            await _accountNotices.TellRefusedAsync(KubernetesSessionService.ProviderSecretName(rec.Owner, AgentKind.Claude),
+                (rec.CredentialId ?? rec.ResolvedCredentialId)!,
+                $"Claude no longer accepts the setup token \"{label}\". Replace it in the settings, or switch the session to another account.", ct, rec);
         return NoContent();
     }
 

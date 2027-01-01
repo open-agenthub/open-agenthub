@@ -12,7 +12,7 @@ namespace AgentHub.Api.Chat.Signal;
 /// no license required. SECURITY: phone numbers are PII — logs carry owner/session
 /// ids only, never the number.
 /// </summary>
-public sealed class SignalNotifier : INotifier
+public sealed class SignalNotifier : IAccountChat
 {
     private readonly SignalOptions _opts;
     private readonly SignalClient _signal;
@@ -31,6 +31,17 @@ public sealed class SignalNotifier : INotifier
         _opts = opts; _signal = signal; _bindings = bindings; _users = users; _indicator = indicator;
         _frontendOrigin = (cfg["FrontendOrigin"] ?? "").TrimEnd('/');
         _log = log;
+    }
+
+    public async Task<bool> HasConversationAsync(SessionRecord s, CancellationToken ct)
+    {
+        if (!_opts.CanRun) return false;
+        try
+        {
+            return await _bindings.GetAsync("signal", s.Id, ct) is { } binding && binding.Owner == s.Owner
+                && await IsTargetCurrentAsync(binding.Owner, binding.ChatId, ct);
+        }
+        catch (Exception ex) { _log.LogWarning(ex, "Signal lookup failed for session {Id}", s.Id); return false; }
     }
 
     public async Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default)
@@ -75,6 +86,14 @@ public sealed class SignalNotifier : INotifier
                 else if (await _bindings.GetDeletedAsync("signal", s.Id, ct) is { } gone
                          && await IsTargetCurrentAsync(gone.Owner, gone.ChatId, ct))
                     await _signal.SendAsync(gone.ChatId, $"🏁 {eventType} — {message}", ct);
+                return;
+            }
+            if (AccountEvents.NeedPerson(eventType))
+            {
+                if (binding is null) return; // never a reason to open a conversation
+                var sent = await _signal.SendAsync(binding.ChatId,
+                    ChatFormatting.SessionMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), $"⚠️ {message}")[0], ct);
+                if (sent is not null) await _bindings.RecordMessageAsync("signal", binding.ChatId, sent, s.Id, ct);
                 return;
             }
             if (eventType != "question") return;
