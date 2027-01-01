@@ -789,11 +789,11 @@ public class OwnerHandoverPostgresTests
         await db.ExecuteAsync($"INSERT INTO sessions (id, owner, title, mode, agent_session_id, callback_token) SELECT 'many-' || i, 'admin', 'many ' || i, 'Interactive', 'a', 'many-' || i FROM generate_series(1, {count}) AS i");
         long held = 0;
         var service = db.Service(new FakeRuntime(), new MemoryStorage(), beforeStep: async (_, _) =>
-            held = Math.Max(held, await db.ScalarAsync("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")));
+            held = Math.Max(held, await db.ScalarAsync("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")));
         var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
         await service.ApplyAsync("root", token, default);
         Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM sessions WHERE owner = 'admin'"));
-        // Other tests on the same server hold some as well.
+        // Counted in this test's own database: other tests on the same server hold some as well.
         Assert.True(held < 200, $"{held} advisory locks at once");
     }
 
