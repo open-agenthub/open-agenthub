@@ -1,10 +1,11 @@
 'use strict';
 
+const HOME = require('./own-home');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createChatHarness, tick } = require('./common-server-harness');
 
-const env = { AGENTHUB_CALLBACK_URL: 'https://example.com/session', AGENTHUB_CALLBACK_TOKEN: 'fixture',
+const env = { HOME, AGENTHUB_CALLBACK_URL: 'https://example.com/session', AGENTHUB_CALLBACK_TOKEN: 'fixture',
   AGENTHUB_MODEL_LAUNCH: 'launch', AGENTHUB_PROMPT: 'Explain these files' };
 
 test('no attachments starts synchronously without a file request', () => {
