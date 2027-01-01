@@ -33,7 +33,8 @@ Claude's idle notice comes after the "done" notice as it does in a pod, and run 
 
 `busytool` and `busyanswer` type a message into an ordinary turn that is still running (#1121). With
 `FORWARD` the message comes from Telegram as well, and `PERSON_MS` is how long its answer takes.
-`CHAT=first` sends the running prompt from Telegram instead and types the waiting one, `CHAT=both` sends both.
+`VIA=slack` uses the Slack thread, and `PASTE=1 PERSON_TEXT=image|photo|pdf|images` a message with files, pasted
+as the session agent does it. `CHAT=first` sends the running prompt from Telegram instead and types the waiting one, `CHAT=both` sends both.
 `busytwo`, `busyagent` and `busytask` put a second message, one of another agent or the end of a background
 command in its place, and `PERSON_TEXT=lines|long` changes the message. The `queue` lines show what Claude's
 transcript says about waiting prompts at each Stop.

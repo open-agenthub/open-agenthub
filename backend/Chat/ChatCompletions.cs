@@ -77,18 +77,22 @@ public sealed class ChatCompletions(IConfiguration cfg)
             find.Parameters.AddWithValue(id);
             token = await find.ExecuteScalarAsync(ct) as string;
         }
-        // The prompts nobody has answered yet stay beside the new one, the ten latest.
+        // The prompts nobody has answered yet stay beside the new one, the ten latest. An answer that waits to be sent
+        // is the answer to an earlier prompt, and goes out: a person who writes again has not seen it yet.
         await using var cmd = _db.CreateCommand("""
             INSERT INTO chat_completions AS c (session_id, platform, owner, prompt, open) VALUES ($1,$2,$3,gen_random_uuid(),ARRAY[$4])
-            ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, prompt=excluded.prompt, answered=false, due=NULL, notice=NULL, turn=NULL, reported=NULL,
-                open=(CASE WHEN c.answered OR c.notice IS NOT NULL OR c.owner<>$3 THEN '{}' ELSE COALESCE(c.open, '{}') END || excluded.open)
-                    [GREATEST(1, CASE WHEN c.answered OR c.notice IS NOT NULL OR c.owner<>$3 THEN 0 ELSE cardinality(COALESCE(c.open, '{}')) END - 8):]
+            ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, prompt=excluded.prompt, answered=false,
+                due=CASE WHEN c.owner=$3 THEN c.due END, notice=CASE WHEN c.owner=$3 THEN c.notice END,
+                turn=CASE WHEN c.owner=$3 AND c.notice IS NOT NULL THEN c.turn END,
+                reported=CASE WHEN c.owner=$3 AND c.notice IS NOT NULL THEN c.reported END,
+                open=(CASE WHEN c.answered OR c.owner<>$3 THEN '{}' ELSE COALESCE(c.open, '{}') END || excluded.open)
+                    [GREATEST(1, CASE WHEN c.answered OR c.owner<>$3 THEN 0 ELSE cardinality(COALESCE(c.open, '{}')) END - 8):]
             """);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(platform);
         cmd.Parameters.AddWithValue(owner);
         // Never among the waiting ones: then the next report answers it, as without a text.
-        cmd.Parameters.AddWithValue(string.IsNullOrEmpty(token) ? "" : ChatPromptKey.For(text!, token));
+        cmd.Parameters.AddWithValue(string.IsNullOrEmpty(token) ? "" : ChatPromptKey.Stored(text!, token));
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -100,9 +104,10 @@ public sealed class ChatCompletions(IConfiguration cfg)
 
     internal static async Task ResetAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, string id, bool newRun, CancellationToken ct)
     {
-        // A forwarded prompt arrives after BeginAsync. Preserve its unanswered channels.
+        // A forwarded prompt arrives after BeginAsync. Preserve its unanswered channels, also while the answer to
+        // an earlier message waits to be sent: a message with a file is reported as a prompt only when it starts.
         await using var cmd = new NpgsqlCommand("""
-            DELETE FROM chat_completions WHERE session_id=$1 AND ($2 OR answered OR due IS NOT NULL)
+            DELETE FROM chat_completions WHERE session_id=$1 AND ($2 OR (answered OR due IS NOT NULL) AND cardinality(COALESCE(open, '{}'))=0)
             """, conn, tx);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(newRun);
@@ -151,7 +156,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
     }
 
     /// <summary>Which turn a notice reports, and whether it comes on top of what that turn already reported (#1105).</summary>
-    public readonly record struct Report(string? Turn, bool Added, string[]? Waiting = null);
+    public readonly record struct Report(string? Turn, bool Added, string[]? Waiting = null, string[]? Started = null);
 
     /// <param name="report">While a notice waits, every notice that names its turn joins it, so that neither the end of one
     /// turn nor the answer of the next is lost; the row then names the later turn. After it was sent, only an addition of
@@ -165,10 +170,17 @@ public sealed class ChatCompletions(IConfiguration cfg)
         await QueueAsync(conn, null, session, platform, notice, ct, report);
     }
 
-    // The open prompts that wait according to the report. Two can have the same text, so they are counted.
+    // The open prompts that have not started according to the report. Two can have the same text, so they are counted.
+    // A marked one (ChatPromptKey.Stored) can be behind a waiting prompt without a text, unless it is known to have started.
     private const string StillOpen = """
-        ARRAY(SELECT key FROM (SELECT key, row_number() OVER (PARTITION BY key) AS number FROM unnest(c.open) AS key) AS known
-            WHERE number <= (SELECT count(*) FROM unnest($8) AS waiting WHERE waiting=key))
+        ARRAY(SELECT key FROM (SELECT key, place, row_number() OVER (PARTITION BY key) AS same,
+                row_number() OVER (PARTITION BY key LIKE '/%' AND NOT substr(key, 2)=ANY($9) ORDER BY place) AS hidden
+                FROM unnest(c.open) WITH ORDINALITY AS known(key, place)) AS known
+            WHERE same <= (SELECT count(*) FROM unnest($8) AS waiting WHERE waiting=ltrim(key, '/'))
+                OR key LIKE '/%' AND NOT substr(key, 2)=ANY($9)
+                    AND (SELECT count(*) FROM unnest(c.open) AS other(key) WHERE key LIKE '/%' AND NOT substr(key, 2)=ANY($9)) - hidden
+                        < (SELECT count(*) FROM unnest($8) AS waiting WHERE waiting='/')
+            ORDER BY place)
         """;
 
     internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct, Report report = default)
@@ -192,6 +204,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
         cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)report.Turn ?? DBNull.Value);
         cmd.Parameters.AddWithValue(report.Added);
         cmd.Parameters.AddWithValue(report.Waiting ?? []);
+        cmd.Parameters.AddWithValue(report.Started ?? []);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

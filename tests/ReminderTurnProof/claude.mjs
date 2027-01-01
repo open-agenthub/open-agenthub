@@ -49,7 +49,7 @@ const hub = http.createServer(async (request, response) => {
     events.push(data)
     // What a Stop hook could read at this moment about a prompt that still waits.
     if (data.hook_event_name === 'Stop' && data.transcript_path) log('queue', fs.readFileSync(data.transcript_path, 'utf8').split('\n').filter(Boolean)
-      .map(line => JSON.parse(line)).filter(row => row.type === 'queue-operation').map(row => row.operation + (row.content === undefined ? '' : row.content === personText ? ' (the message as written)' : ' ' + JSON.stringify(row.content.slice(0, 60)) + ' ' + row.content.length)).join(', ') || 'empty')
+      .map(line => JSON.parse(line)).filter(row => row.type === 'queue-operation').map(row => row.operation + (row.content === undefined ? '' : row.content === personText ? ' (the message as written)' : ' ' + JSON.stringify(row.content.slice(0, 120)) + ' ' + row.content.length)).join(', ') || 'empty')
     log('hook ', data.hook_event_name, JSON.stringify({ stop_hook_active: data.stop_hook_active, type: data.notification_type,
       last: data.last_assistant_message, prompt: data.prompt, error: data.error, prompt_id: data.prompt_id, tasks: data.background_tasks?.length }))
     return response.end('{}')
@@ -145,6 +145,10 @@ const tmp = path.join(home, 'tmp')
 fs.mkdirSync(work); fs.mkdirSync(tmp)
 fs.mkdirSync(path.join(home, 'skills', 'proof-skill'), { recursive: true })
 fs.writeFileSync(path.join(home, 'skills', 'proof-skill', 'SKILL.md'), '---\nname: proof-skill\ndescription: Proof\n---\nSKILL TEXT\n')
+// A 1x1 picture, as a file sent from chat arrives in the workspace.
+const picture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+for (const name of ['PERSON-photo.png', 'second one.png']) fs.writeFileSync(path.join(work, name), picture)
+fs.writeFileSync(path.join(work, 'report.pdf'), '%PDF-1.4\n%%EOF\n')
 const key = 'sk-ant-api03-' + 'x'.repeat(80)
 fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark',
   // The CLI's own setting; a minute by default.
@@ -186,14 +190,21 @@ let screen = ''
 cli.stdout.on('data', data => { screen += data })
 // With FORWARD a message comes from Telegram, and the hub notes it before it is typed. CHAT=first: the prompt
 // of the running turn, and what waits was typed in the web. CHAT=both: both. Otherwise the one that waits.
+// VIA=slack: the Slack thread instead. Files are in the workspace already, so the hub only notes that message.
 const fromChat = async text => {
   if (!process.env.FORWARD) return
-  await fetch(process.env.FORWARD + '/__tg/update', { method: 'POST', body: JSON.stringify({ message: { chat: { id: 5 }, message_id: 100, message_thread_id: 11, text } }) })
+  const post = (route, sent) => fetch(process.env.FORWARD + route, { method: 'POST', body: sent })
+  const slack = process.env.VIA === 'slack'
+  if (text.startsWith('/')) await post(`/__begin/s-claude/${slack ? 'slack' : 'telegram'}`, text)
+  else if (slack) await post('/__slack/envelope', JSON.stringify({ event: { type: 'message', user: 'U_ALICE', channel: 'C0PROOF', ts: '1700000001.000001', thread_ts: '1700000000.000100', text } }))
+  else await post('/__tg/update', JSON.stringify({ message: { chat: { id: 5 }, message_id: 100, message_thread_id: 11, text } }))
   await wait(2500)
 }
 // PERSON_TEXT=lines|long: whether the waiting row holds the message as it was written.
-const personText = { lines: 'PERSON has a question\nwith a second line\n\nand ünïcode 😀', long: 'PERSON ' + 'word '.repeat(500).trim() }[process.env.PERSON_TEXT] || 'PERSON has a question'
-const type = async text => { cli.stdin.write(text); await wait(400); cli.stdin.write('\r') }
+const personText = { lines: 'PERSON has a question\nwith a second line\n\nand ünïcode 😀', long: 'PERSON ' + 'word '.repeat(500).trim(),
+  image: path.join(work, 'PERSON-photo.png') + ' PERSON what is this?', photo: path.join(work, 'PERSON-photo.png'), pdf: path.join(work, 'report.pdf') + ' PERSON please read',
+  images: path.join(work, 'PERSON-photo.png') + ' ' + path.join(work, 'second one.png').replaceAll(' ', '\\ ') + ' PERSON compare' }[process.env.PERSON_TEXT] || 'PERSON has a question'
+const type = async text => { cli.stdin.write(process.env.PASTE ? '\x1b[200~' + text + '\x1b[201~' : text); await wait(400); cli.stdin.write('\r') }
 
 try {
   if (scenario === 'unattended') await new Promise(resolve => cli.on('exit', resolve))
@@ -209,6 +220,8 @@ try {
     if (scenario === 'busyagent') inbox.push({ id: 'm-1', from: 'child-1', fromTitle: 'Worker', body: 'FLEET please report', priority: process.env.PRIORITY === '1', interrupt: false })
     else if (scenario === 'busymixed') { await wait(4000); log('person types'); await type(personText) }
     else if (scenario !== 'busytask') { log('person types'); await type(personText) }
+    // TWICE=1: the same message once more.
+    if (process.env.TWICE) { await wait(600); await type(personText) }
     if (scenario === 'busytwo') { await wait(500); await type('PERSON asks again') }
     if (scenario === 'busytask' || scenario === 'busyagent') await wait(4000)
     await wait(1500)

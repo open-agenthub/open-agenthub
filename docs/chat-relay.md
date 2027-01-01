@@ -123,6 +123,14 @@ keeps the same key of what it typed (`ChatPromptKey`) in the row of the message,
 has answered. An end of a turn with only waiting messages open changes nothing. With an earlier message open
 too, it answers that one, and the others stay open.
 
+Claude queues a prompt that starts with a slash without its text, and every message with a file starts with
+the path of the file. The hub marks such a message. The hook reports that a prompt without a text waits, and
+which of them have started, so that a `/compact` typed in the web does not hold back the answer to a picture.
+
+An answer that waits to be sent goes out although the person writes again. Before, the new message dropped
+it. A prompt from the web still drops it: the person is in the session and sees the answer there, and a row
+that stayed would keep the web turn's own message from the chat.
+
 - *Rejected: a mark that some prompt waits.* When a message from chat is running and somebody types a prompt in
   the web behind it, the mark holds back the right answer.
 - *Rejected: counting the rows of the queue.* A `dequeue` names no prompt, and Claude takes a person's prompt

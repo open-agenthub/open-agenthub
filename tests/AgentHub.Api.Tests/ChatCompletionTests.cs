@@ -326,6 +326,30 @@ public class ChatCompletionTests
         await End("both are ready", "t9");
         Assert.Equal("both are ready", await SentAsync());
 
+        // A third message arrives before the answer to the first was sent. Nothing of the three is lost.
+        foreach (var hurry in new[] { false, true })
+        {
+            await Write("A");
+            await Write("B");
+            await End("answer to A", "t20", "B");
+            await Write("C");
+            if (!hurry) Assert.Equal("answer to A", await SentAsync());
+            await End("answer to B", "t21", "C");
+            if (!hurry) Assert.Equal("answer to B", await SentAsync());
+            await End("answer to C", "t22");
+            Assert.Equal(hurry ? "answer to A\n\nanswer to B\n\nanswer to C" : "answer to C", await SentAsync());
+            await End("web answer", "t23");
+            Assert.Null(await SentAsync());
+        }
+
+        // An answer that was not sent yet when the person writes again.
+        await Write("A");
+        await End("answer to A", "t24");
+        await Write("B");
+        Assert.Equal("answer to A", await SentAsync());
+        await End("answer to B", "t25");
+        Assert.Equal("answer to B", await SentAsync());
+
         // Many messages, and one whose text the hub did not note.
         for (var i = 0; i < 25; i++) await Write("message " + i);
         await End("web answer", "t10", Enumerable.Range(16, 9).Select(i => "message " + i).ToArray());
@@ -336,4 +360,77 @@ public class ChatCompletionTests
         await End("an answer", "t12", "something else");
         Assert.Equal("an answer", await SentAsync());
     }
+
+    // A message with a file starts with its path, and Claude does not say the text of such a prompt while it waits.
+    [PostgreSqlFact]
+    public async Task AMessageWithAFileStaysOpenUntilItHasStarted()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("alice", "s1");
+        var store = new ChatCompletions(db.Configuration);
+        await store.InitializeAsync();
+        var session = (await db.Sessions.GetByIdAsync("s1"))!;
+        session.Mode = SessionMode.Interactive;
+        const string hidden = ChatPromptKey.Hidden, photo = "/workspace/.agenthub/files/a/photo.png What is this?", report = "/workspace/.agenthub/files/b/report.pdf";
+        string Key(string text) => ChatPromptKey.For(text, session.CallbackToken);
+        Task Write(string text) => store.BeginAsync("s1", "alice", "slack", default, text);
+        Task End(string answer, string turn, string[] waiting, params string[] started) =>
+            store.QueueAsync(session, "slack", answer, default, new(turn, false, waiting, started.Select(Key).ToArray()));
+        async Task<string?> SentAsync()
+        {
+            await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
+            return (await store.ClaimAsync(default))?.Text;
+        }
+        // Behind a turn from the web.
+        await Write(photo);
+        await End("web answer", "t1", [hidden], "/workspace/.agenthub/files/old/old.png");
+        Assert.Null(await SentAsync());
+        await End("a cat", "t2", []);
+        Assert.Equal("a cat", await SentAsync());
+
+        // Running, while somebody typed /compact in the web.
+        await Write(photo);
+        await End("a cat", "t3", [hidden], photo);
+        Assert.Equal("a cat", await SentAsync());
+
+        // A message without a file is never taken for a hidden one.
+        await Write("And the tests?");
+        await End("the tests pass", "t4", [hidden]);
+        Assert.Equal("the tests pass", await SentAsync());
+
+        // Two with files: the first is running. The second is reported as a prompt when it starts, before the answer to
+        // the first was sent, and that takes neither away.
+        await Write(photo);
+        await Write(report);
+        await End("a cat", "t5", [hidden], photo);
+        await store.ResetAsync("s1", false, default);
+        Assert.Equal("a cat", await SentAsync());
+        await End("the report says", "t6", []);
+        Assert.Equal("the report says", await SentAsync());
+
+        // An agent that does not say which has started: the later one is the one that waits.
+        await Write(photo);
+        await Write(report);
+        await End("a cat", "t7", [hidden]);
+        Assert.Equal("a cat", await SentAsync());
+        await End("the report says", "t8", []);
+        Assert.Equal("the report says", await SentAsync());
+
+        // Both wait, and a text besides.
+        await Write(photo);
+        await Write("And the tests?");
+        await Write(report);
+        await End("web answer", "t9", [hidden, Key("And the tests?"), hidden]);
+        Assert.Null(await SentAsync());
+        await End("all three", "t10", []);
+        Assert.Equal("all three", await SentAsync());
+
+        // An ordinary prompt from the web still ends the tracking.
+        await store.ResetAsync("s1", false, default);
+        Assert.False(await store.TrackedAsync("s1", default));
+    }
+
+    [Fact]
+    public void AReportKeepsOnlyEntriesOfTheRightShape() =>
+        Assert.Equal(["/", new string('a', 32)], ChatPromptKey.Clean(["/", "", "x", new string('a', 32), new string('b', 33), null!]));
 }

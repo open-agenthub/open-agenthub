@@ -19,6 +19,17 @@ public static partial class ChatPromptKey
 
     public static string Text(string prompt) => Space().Replace(Wrapper().Replace(prompt, " "), " ").Trim(' ');
 
+    /// <summary>Stands for a waiting prompt whose text the agent does not show, and marks the messages that can be one:
+    /// Claude queues what starts with a slash without its text, and every message with a file starts with its path.</summary>
+    public const string Hidden = "/";
+
+    /// <summary>What the row of a message keeps: its key, marked when the agent may not show its text.</summary>
+    public static string Stored(string prompt, string callbackToken) =>
+        (Text(prompt).StartsWith('/') ? Hidden : "") + For(prompt, callbackToken);
+
+    /// <summary>The entries of a report that have the right shape, at most ten.</summary>
+    public static string[] Clean(string[]? reported) => reported?.Where(key => key is Hidden or { Length: 32 }).Take(10).ToArray() ?? [];
+
     public static string For(string prompt, string callbackToken) =>
         Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(callbackToken), Encoding.UTF8.GetBytes(Text(prompt))))[..32];
 }
