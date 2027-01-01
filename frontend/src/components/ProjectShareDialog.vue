@@ -8,6 +8,7 @@ import { initials } from '../lib/text.js'
 import { isLicenseError } from '../lib/license.js'
 import LicenseGate from './LicenseGate.vue'
 import RecipientPicker from './RecipientPicker.vue'
+import { foundByText } from '../lib/recipients.js'
 import { groupLabel, groupName, groupSource } from '../lib/groups.js'
 
 const props = defineProps({ project: { type: Object, required: true } })
@@ -25,7 +26,7 @@ const groups = ref([])
 const searched = ref(false)
 const chosen = ref(null)
 const suggestions = computed(() => kind.value === 'user'
-  ? users.value.map(person => ({ value: person.username, label: person.displayName || person.username, detail: `Username: ${person.username}` }))
+  ? users.value.map(person => ({ value: person.username, label: person.displayName || person.username, detail: `Username: ${person.username}`, foundBy: person.foundBy }))
   : groups.value.map(group => ({ value: group, label: groupLabel(group) })))
 // A selection belongs to the kind it was made under; a user picked and then switched to Group
 // would otherwise be sent as a group name.
@@ -110,7 +111,8 @@ onUnmounted(() => { ++generation; clearTimeout(timer) })
           <select v-model="role" class="fit" data-project-share-role><option>Viewer</option><option>Collaborator</option></select>
           <button data-project-share-add @click="add">Add</button>
         </div>
-        <p v-if="chosen" class="sub" role="status" data-recipient-chosen>Selected {{ chosen.label }}{{ kind === 'user' ? ` (Username: ${chosen.value})` : ' (group)' }}. Choose a role and press Add.</p>
+        <p v-if="chosen" class="sub" role="status" data-recipient-chosen>Selected {{ chosen.label }}{{ kind === 'user' ? ` (Username: ${chosen.value})` : ' (group)' }}. Choose a role and press Add.
+          <span v-if="chosen.foundBy" data-recipient-found-by>{{ foundByText(chosen.foundBy) }}</span></p>
         <p v-else-if="kind === 'user' && searched && !users.length" class="sub" role="status">No matching user. The person must have signed in here before.</p>
         <p v-else-if="kind === 'group' && loaded && !groups.length" class="sub" role="status">You can share with the groups you belong to; none match.</p>
 

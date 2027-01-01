@@ -112,18 +112,35 @@ public class SlackThreadSenderPostgresTests
         Assert.Equal(SlackSenderGate.RefusedNotice, Assert.Single(rig.Slack.Ephemerals).Text);
     }
 
-    [PostgreSqlFact]
-    public async Task CollaboratorReplyAndClickAreAccepted()
+    [PostgreSqlTheory]
+    [InlineData("allow", "Bash")]
+    [InlineData("allowAlways", "Bash")]
+    [InlineData("deny", "Bash")]
+    [InlineData("allow", "NetworkPort(egress 5432/TCP)")]
+    public async Task CollaboratorCanReplyButThePermissionWaitsForTheOwner(string decision, string tool)
     {
         await using var rig = await Rig.CreateAsync();
         await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "bob", ShareRole.Collaborator);
+        await rig.Permissions.DeleteAsync("req1");
+        await rig.Permissions.CreateAsync(new PermissionRequest { Id = "req1", SessionId = "s1", Owner = "alice", Tool = tool });
+        await rig.Permissions.SetPromptMessageAsync("req1", "slack", Channel, "1700000000.000300");
         await rig.TextAsync("U_BOB", Secret);
-        await rig.ClickAsync("U_BOB", "deny");
-
         Assert.Equal(["s1"], rig.Pods.Confirmed);
+
+        await rig.ClickAsync("U_BOB", decision);
+        Assert.Null(await rig.DecisionAsync());
+        Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", tool));
+        Assert.DoesNotContain(rig.Slack.Posts, p => p.Method == "chat.update");
+        var notice = Assert.Single(rig.Slack.Ephemerals);
+        Assert.Equal("U_BOB", notice.User);
+        Assert.Contains("owner", notice.Text);
+
+        await rig.ClickAsync("U_ALICE", "deny");
         Assert.Equal("deny", await rig.DecisionAsync());
-        Assert.Contains(rig.Slack.Posts, p => p.Method == "chat.update" && p.Body.Contains("Denied"));
-        Assert.Empty(rig.Slack.Ephemerals);
+        rig.Slack.Clear();
+        await rig.ClickAsync("U_BOB", "allow");
+        Assert.DoesNotContain(rig.Slack.Posts, p => p.Method == "chat.update");
+        Assert.Equal("U_BOB", Assert.Single(rig.Slack.Ephemerals).User);
     }
 
     [PostgreSqlFact]
@@ -145,6 +162,8 @@ public class SlackThreadSenderPostgresTests
         await rig.TextAsync("U_BOB", "first");
         await rig.Db.Shares.DeleteDirectAsync("alice", "s1", "bob");
         await rig.TextAsync("U_BOB", Secret);
+        await rig.ClickAsync("U_BOB", "allow");
+        Assert.Null(await rig.DecisionAsync());
         Assert.Equal(["s1"], rig.Pods.Confirmed);
     }
 
@@ -307,6 +326,43 @@ public class SlackThreadSenderPostgresTests
         Assert.Contains("*Deploy [secret:TOKEN]*", rig.Slack.Posts[0].Text);
         Assert.Equal(thread.ThreadTs, rig.Slack.Posts[1].Thread);
         Assert.All(rig.Slack.Posts, p => Assert.Contains("\"channel\":\"CNEW\"", p.Body));
+    }
+
+    // #1120
+    [PostgreSqlFact]
+    public async Task AnAccountMessageStaysInTheOwnersThread()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var opts = new SlackOptions { Enabled = true, BotToken = "xoxb-test", Channel = Channel };
+        var client = new SlackClient(new Factory(rig.Slack), opts, NullLogger<SlackClient>.Instance);
+        var notifier = new SlackNotifier(opts, new FakeEnterpriseLicense(true), client, rig.Threads, new SlackTargetResolver(rig.Users, client, opts),
+            new WorkingIndicator(), rig.Db.Configuration, NullLogger<SlackNotifier>.Instance, new ChatTitles(() => new SecretRequestFlowTests.Sessions()), users: rig.Users);
+        var session = (await rig.Db.Sessions.GetByIdAsync("s1"))!;
+        await rig.Users.SetSlackPrefsAsync("alice", true, Channel);
+
+        Assert.True(await notifier.HasConversationAsync(session, default));
+        await notifier.NotifyAsync(session, "account-switched", "moved");
+        await notifier.NotifyAsync(session, "account-refused", "the sign-in \"<!channel>\"");
+        var post = Assert.Single(rig.Slack.Posts, p => p.Method == "chat.postMessage");
+        Assert.Equal(ThreadTs, post.Thread);
+        Assert.Contains("&lt;!channel&gt;", JsonDocument.Parse(post.Body).RootElement.GetProperty("text").GetString());
+
+        // Another conversation since then: there is no thread in it, and this does not open one.
+        await rig.Users.SetSlackPrefsAsync("alice", true, "C0OTHER");
+        Assert.False(await notifier.HasConversationAsync(session, default));
+        await notifier.NotifyAsync(session, "account-refused", "again");
+        // Turned off, and the channel that everybody without one shares.
+        await rig.Users.SetSlackPrefsAsync("alice", false, Channel);
+        Assert.False(await notifier.HasConversationAsync(session, default));
+        await using (var db = new Npgsql.NpgsqlConnection(rig.Db.Configuration["ConnectionStrings:Postgres"]))
+        {
+            await db.OpenAsync();
+            await using var noChannel = new Npgsql.NpgsqlCommand("UPDATE app_users SET slack_enabled = TRUE, slack_channel = NULL, email = NULL WHERE owner = 'alice'", db);
+            await noChannel.ExecuteNonQueryAsync();
+        }
+        Assert.Equal(Channel, await new SlackTargetResolver(rig.Users, client, opts).ResolveAsync("alice"));
+        Assert.False(await notifier.HasConversationAsync(session, default));
+        Assert.Single(rig.Slack.Posts, p => p.Method == "chat.postMessage");
     }
 
     private sealed class Rig : IAsyncDisposable

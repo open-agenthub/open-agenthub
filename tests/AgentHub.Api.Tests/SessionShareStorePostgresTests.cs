@@ -619,6 +619,22 @@ internal sealed class PostgresSharingDatabase : IAsyncDisposable
         await DropSchemaAsync(_baseConnectionString, _schema);
     }
 
+    public async Task<long> TerminateLockHolderAsync(string id, long seed)
+    {
+        await using var connection = new NpgsqlConnection(Configuration.GetConnectionString("Postgres"));
+        await connection.OpenAsync();
+        // pg_locks spans the server. Another database can hold the same key independently.
+        await using var command = new NpgsqlCommand("""
+            SELECT count(pg_terminate_backend(pid)) FROM pg_locks
+            WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND locktype = 'advisory' AND granted AND objsubid = 1
+              AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(@id, @seed)
+            """, connection);
+        command.Parameters.AddWithValue("id", id);
+        command.Parameters.AddWithValue("seed", seed);
+        return (long)(await command.ExecuteScalarAsync())!;
+    }
+
     private static async Task DropSchemaAsync(string connectionString, string schema)
     {
         await using var connection = new NpgsqlConnection(connectionString);

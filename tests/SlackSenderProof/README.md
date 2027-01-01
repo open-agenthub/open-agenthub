@@ -19,11 +19,10 @@ Seed data: alice owns `s-channel` (thread in channel `C0PROOF`) and `s-dm` (thre
 `s-channel` is shared with bob as Collaborator and vic as Viewer; mallory is a linked user
 with no share. Two permission requests are pending on `s-channel`.
 
-The run sends thread replies, `!status` and every permission button (allow, allowAlways, deny)
-from each of them, then checks: only alice's and bob's replies reach the pod; no refused text
-appears in any Slack call; each refused sender gets one ephemeral notice; refused clicks leave
-the request pending, add no always-allow rule and do not rewrite the prompt; alice's allow and
-bob's deny are recorded.
+The run sends replies, `!status` and permission clicks over the socket. Only the owner
+and Collaborator can type. A Collaborator who clicks **Always** or **Deny** receives a
+private explanation. The request stays pending, no rule is saved and only the owner
+changes the prompt. The proof also checks the notices for other senders.
 
 ```bash
 AGENTHUB_TEST_POSTGRES_CONNECTION_STRING="Host=127.0.0.1;Port=54329;Username=postgres;Database=postgres" \
