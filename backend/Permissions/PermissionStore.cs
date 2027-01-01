@@ -85,7 +85,8 @@ public sealed class PermissionStore
             CREATE INDEX IF NOT EXISTS idx_permreq_created ON permission_requests(created_at);
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS platform TEXT;
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS mcp_server TEXT;
-            -- Who decided: a person, the chat it came from, or "session" for an answer in the agent's own screen.
+            -- Who decided: a person, the chat it came from, "session" for an answer in the agent's own
+            -- screen, or "interrupted" when the call was gone before anybody answered.
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS decided_by TEXT;
             -- A decision that came too late for its call and may answer the same call once more (#1089).
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS input_hash TEXT;
