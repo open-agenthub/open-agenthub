@@ -401,6 +401,9 @@ public sealed record SharedSessionInfo
     public string? Schedule { get; init; }
     public string? TimeZone { get; init; }
     public DateTimeOffset? NextRunAt { get; init; }
+    /// <summary>As in SessionInfo. Named recipients only.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ScheduleState { get; init; }
     public bool QuestionPending { get; init; }
     public bool QuestionOpen { get; init; }
     public string? QuestionTitle { get; init; }
@@ -446,6 +449,9 @@ public static class SharedSessionSanitizer
             AutoDeleteFrom = session.AutoDeleteFrom,
             ExpiresAt = expiresAt
         };
+
+    public static SharedSessionInfo WithSchedule(this SharedSessionInfo shared, Services.ScheduleCheck? check) => check is null ? shared
+        : shared with { ScheduleState = check.State, NextRunAt = check.State == Services.ScheduleCheck.Missing ? null : shared.NextRunAt };
 
     public static SharedSessionInfo Sanitize(SessionAccessResult access, BrowserSummary? browser = null)
     {

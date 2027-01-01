@@ -59,16 +59,13 @@ test('runtime wiring owns the network server for Claude, Codex, and Cursor', () 
   }
 });
 
-test('builtinToml renders agenthub_network with the callback env vars', () => {
+test('builtinToml renders agenthub_network', () => {
   const { builtinToml } = require('../../codex/mcp-config');
 
   assert.doesNotMatch(builtinToml({}, '/usr/local/bin/node'), /agenthub_network/);
   const rendered = builtinToml({ AGENTHUB_NETWORK_MCP_ENABLED: '1' }, '/usr/local/bin/node');
   assert.match(rendered, /\[mcp_servers\.agenthub_network\]/);
-  assert.match(rendered, /command = "\/usr\/local\/bin\/node"/);
-  assert.match(rendered, /args = \["\/opt\/session-agent\/network\/server\.mjs"\]/);
-  assert.match(rendered,
-    /env_vars = \["PATH", "RUNTIME", "AGENTHUB_CALLBACK_URL", "AGENTHUB_CALLBACK_TOKEN"\]/);
+  assert.match(rendered, /args = \[.*"\/opt\/session-agent\/common\/builtin-server\.mjs", "network"\]/);
 });
 
 test('Codex and Cursor conversion omit the runtime-reserved network server', () => {

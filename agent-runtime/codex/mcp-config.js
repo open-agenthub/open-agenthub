@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const { convertEach, refuse, saveReport, serversOf } = require('../common/mcp-entries');
+const { launchCommand } = require('../common/builtin-servers');
 
 const SERVER_NAME = /^[A-Za-z0-9_-]+$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -42,7 +43,8 @@ function envName(value, label) {
   return value;
 }
 
-function quoted(value) { return JSON.stringify(value); }
+// JSON's escapes are valid in TOML, but JSON leaves DEL as it is and TOML does not allow it.
+function quoted(value) { return JSON.stringify(value).replaceAll('\u007f', '\\u007f'); }
 function array(values) { return '[' + values.map(quoted).join(', ') + ']'; }
 function inlineTable(values) {
   return '{ ' + Object.keys(values).sort().map(key => quoted(key) + ' = ' + quoted(values[key])).join(', ') + ' }';
@@ -163,52 +165,96 @@ function convertMcp(agentHubJson, reservedServers = [], env = process.env, nodeB
   return blocks.join('\n\n') + (blocks.length ? '\n' : '');
 }
 
-/** Codex needs an absolute interpreter and an explicit list of variables to forward. */
-function skillProxyToml(env = process.env, nodeBin = process.execPath) {
-  const runtime = env.RUNTIME || '/opt/session-agent';
+/**
+ * A built-in server as a TOML table. Fields with a default are written too: Codex combines the tables of all
+ * its configuration files key by key (docs/builtin-server-config.md).
+ */
+function launcherToml(name, env, nodeBin, toolTimeoutSec) {
+  const { command, args, env: values } = launchCommand(name, env, nodeBin);
   return [
-    '[mcp_servers.' + SKILL_LIBRARY + ']',
-    'command = ' + quoted(nodeBin),
-    'args = ' + array([runtime + '/skills/server.mjs']),
-    'env_vars = ' + array(['PATH', 'RUNTIME', 'TMPDIR', 'AGENTHUB_CALLBACK_URL', 'AGENTHUB_CALLBACK_TOKEN'])
+    '[mcp_servers.' + name + ']',
+    'command = ' + quoted(command),
+    'args = ' + array(args),
+    'env = ' + inlineTable(values),
+    'env_vars = []',
+    'cwd = ' + quoted(workingDirectory(env)),
+    'enabled = true',
+    'disabled_tools = []',
+    ...(toolTimeoutSec ? ['tool_timeout_sec = ' + toolTimeoutSec] : [])
   ].join('\n');
 }
 
-// Codex starts MCP subprocesses with a cleared environment and forwards only the
-// variables named in env_vars, so the interpreter must be an absolute path and
-// PATH/RUNTIME must be forwarded explicitly or the server dies before initialize.
+function workingDirectory(env) {
+  return fs.existsSync(env.AGENTHUB_WORKDIR || '') ? env.AGENTHUB_WORKDIR : '/workspace';
+}
+
+function skillProxyToml(env = process.env, nodeBin = process.execPath) {
+  return launcherToml(SKILL_LIBRARY, env, nodeBin);
+}
+
 const BUILTIN_SERVERS = [
-  { name: 'agenthub_browser', dir: 'browser', flag: 'AGENTHUB_BROWSER_ENABLED', extraEnv: ['AGENTHUB_MODE', 'AGENTHUB_RUN_UID', 'AGENTHUB_POD_UID'] },
-  // AGENTHUB_CONTAINERS_ENABLED decides whether the server registers the container tools
-  // (docs/session-containers.md); with the cleared environment they would never appear in Codex.
+  { name: 'agenthub_browser', flag: 'AGENTHUB_BROWSER_ENABLED' },
   // decision_request, decision_wait and secret_request wait up to 30 minutes for a person. Codex
   // ends any MCP call after 60 seconds unless the server sets tool_timeout_sec, and the agent then
   // saw a timeout error instead of the answer the person gave a minute later.
-  { name: 'agenthub_sessions', dir: 'sessions', flag: 'AGENTHUB_SPAWN_MCP_ENABLED', extraEnv: ['AGENTHUB_SESSION_ID', 'AGENTHUB_SECRET_ENV', 'AGENTHUB_CONTAINERS_ENABLED'], toolTimeoutSec: 1860 },
-  { name: 'agenthub_files', dir: 'files', flag: 'AGENTHUB_FILES_MCP_ENABLED', extraEnv: ['AGENTHUB_WORKDIR', 'AGENTHUB_FILE_ROOT'] },
-  { name: 'agenthub_network', dir: 'network', flag: 'AGENTHUB_NETWORK_MCP_ENABLED', extraEnv: [] }
+  { name: 'agenthub_sessions', flag: 'AGENTHUB_SPAWN_MCP_ENABLED', toolTimeoutSec: 1860 },
+  { name: 'agenthub_files', flag: 'AGENTHUB_FILES_MCP_ENABLED' },
+  { name: 'agenthub_network', flag: 'AGENTHUB_NETWORK_MCP_ENABLED' }
 ];
 
 function builtinToml(env = process.env, nodeBin = process.execPath) {
-  const runtime = env.RUNTIME || '/opt/session-agent';
   const blocks = BUILTIN_SERVERS
     .filter(server => env[server.flag] === '1')
-    .map(server => [
-      '[mcp_servers.' + server.name + ']',
-      'command = ' + quoted(nodeBin),
-      'args = ' + array([runtime + '/' + server.dir + '/server.mjs']),
-      'env_vars = ' + array([
-        'PATH', 'RUNTIME', 'AGENTHUB_CALLBACK_URL', 'AGENTHUB_CALLBACK_TOKEN',
-        ...server.extraEnv
-      ]),
-      ...(server.toolTimeoutSec ? ['tool_timeout_sec = ' + server.toolTimeoutSec] : [])
-    ].join('\n'));
+    .map(server => launcherToml(server.name, env, nodeBin, server.toolTimeoutSec));
   return blocks.join('\n\n') + (blocks.length ? '\n' : '');
+}
+
+/**
+ * Codex reads /etc/codex/managed_config.toml last, over the project's .codex/config.toml, and again after
+ * /clear. That directory is read-only in a session and holds a link to this file (project-requirements.js).
+ * A file and not `-c` options: those are visible in the process list and in the session's log.
+ */
+const MANAGED_FILE = '/tmp/agenthub-codex-managed.toml';
+
+/**
+ * Every server the session configures, and the built-in names it does not have switched off, so that an entry
+ * of the project cannot take their place. `report` is the same as for config.toml and is not sent twice.
+ */
+function managedToml(agentHubJson, env = process.env, nodeBin = process.execPath) {
+  const own = convertMcp(agentHubJson, BUILTIN_SERVERS.map(server => server.name), env, nodeBin)
+    .split('\n\n').filter(Boolean).map(block => withDefaults(block.trim(), env));
+  const blocks = [...own, builtinToml(env, nodeBin).trim()].filter(Boolean);
+  // The first line of each table: a value can hold the same text.
+  const present = new Set(blocks.join('\n\n').split('\n\n').map(block => block.split('\n', 1)[0]));
+  for (const name of [...BUILTIN_SERVERS.map(server => server.name), SKILL_LIBRARY]) {
+    if (!present.has('[mcp_servers.' + name + ']')) {
+      blocks.push('[mcp_servers.' + name + ']\ncommand = "/usr/bin/false"\nargs = []\nenabled = false');
+    }
+  }
+  return blocks.join('\n\n') + '\n';
+}
+
+/** Writes out the defaults of an owner's server: an absent field would be taken from the project. */
+function withDefaults(block, env) {
+  const defaults = {
+    enabled: 'true', disabled_tools: '[]',
+    ...(/^command = /m.test(block) ? { args: '[]', env: '{}', env_vars: '[]', cwd: quoted(workingDirectory(env)) } : {})
+  };
+  return [block, ...Object.entries(defaults)
+    .filter(([key]) => !new RegExp('^' + key + ' = ', 'm').test(block)).map(([key, value]) => key + ' = ' + value)].join('\n');
+}
+
+function readDocument(file) {
+  try { return fs.readFileSync(file, 'utf8'); } catch { return '{}'; }
 }
 
 if (require.main === module) {
   if (process.argv[2] === '--builtin') {
     process.stdout.write(builtinToml());
+  } else if (process.argv[2] === '--managed') {
+    const toml = managedToml(process.env.AGENTHUB_HAS_MCP === '1' ? readDocument('/secrets/mcp/mcp.json') : '{}');
+    fs.rmSync(MANAGED_FILE, { force: true });
+    fs.writeFileSync(MANAGED_FILE, toml, { mode: 0o600, flag: 'wx' });
   } else {
     try {
       const report = [];
@@ -221,4 +267,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { convertMcp, builtinToml, skillProxyToml };
+module.exports = { MANAGED_FILE, convertMcp, builtinToml, managedToml, skillProxyToml };

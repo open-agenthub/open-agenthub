@@ -181,6 +181,7 @@ export const api = {
   createSession: (data, { key, sending } = {}) => req('POST', '/sessions', data, undefined, { sending, extra: key && { 'Idempotency-Key': key } }),
   createdSession: key => req('GET', `/sessions/created/${key}`),
   completeCreatedSession: key => req('POST', `/sessions/created/${key}`),
+  createScheduleAgain: id => req('POST', `/sessions/${encodeURIComponent(id)}/schedule`),
   updateSession: (id, data) => req('PATCH', `/sessions/${id}`, data),
   duplicateSession: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/duplicate`, data),
   listSessionOrder: signal => req('GET', '/session-organization/order', undefined, signal),
