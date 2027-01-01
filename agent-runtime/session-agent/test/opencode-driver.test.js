@@ -1,5 +1,6 @@
 'use strict';
 
+const HOME = require('./own-home');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
@@ -9,7 +10,7 @@ const { validateDriver } = require('../../common/driver-contract');
 
 function environment(overrides = {}) {
   return {
-    AGENTHUB_MODE: 'interactive', AGENTHUB_PROMPT: '', AGENTHUB_RESUME: '0',
+    HOME, AGENTHUB_MODE: 'interactive', AGENTHUB_PROMPT: '', AGENTHUB_RESUME: '0',
     AGENTHUB_STATE_RESTORED: '0', ...overrides
   };
 }

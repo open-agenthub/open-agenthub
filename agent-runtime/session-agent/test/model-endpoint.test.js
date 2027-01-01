@@ -1,5 +1,6 @@
 'use strict';
 
+const HOME = require('./own-home');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -19,7 +20,7 @@ const URL = 'https://llm.example.com/v1';
 
 function endpointEnv(extra = {}) {
   return {
-    AGENTHUB_AUTH_MODE: 'customendpoint',
+    HOME, AGENTHUB_AUTH_MODE: 'customendpoint',
     AGENTHUB_MODEL_ENDPOINT_URL: URL + '/',
     AGENTHUB_MODEL_NAME: 'qwen3-coder-30b',
     AGENTHUB_MODEL_API_KEY: 'sk-synthetic-not-real',
