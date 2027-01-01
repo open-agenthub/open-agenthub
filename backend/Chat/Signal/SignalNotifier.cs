@@ -41,7 +41,7 @@ public sealed class SignalNotifier : IAccountChat
             return await _bindings.GetAsync("signal", s.Id, ct) is { } binding && binding.Owner == s.Owner
                 && await IsTargetCurrentAsync(binding.Owner, binding.ChatId, ct);
         }
-        catch (Exception ex) { _log.LogWarning(ex, "Signal lookup failed for session {Id}", s.Id); return false; }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "Signal lookup failed for session {Id}", s.Id); return false; }
     }
 
     public async Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default)

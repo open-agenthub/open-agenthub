@@ -102,7 +102,7 @@ public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier,
             return await _threads.GetBySessionAsync(s.Id, ct) is { } thread && thread.Owner == s.Owner
                 && await _resolver.ForThreadAsync(s.Owner, thread, ct) == thread.Channel;
         }
-        catch (Exception ex) { _log.LogWarning(ex, "Slack lookup failed for session {Id}", s.Id); return false; }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "Slack lookup failed for session {Id}", s.Id); return false; }
     }
 
     public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default)

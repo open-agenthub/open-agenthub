@@ -51,8 +51,8 @@ public sealed class AccountNotices(IProviderLoginRepository logins, ISessionStor
     {
         var found = new List<SessionRecord>();
         if (first is not null) found.Add(first);
-        foreach (var running in await logins.ListRunningSessionsAsync(secret, agent, accountId, ct))
-            if (running.SessionId != first?.Id && await sessions.GetByIdAsync(running.SessionId, ct) is { } session) found.Add(session);
+        foreach (var running in (await logins.ListRunningSessionsAsync(secret, agent, accountId, ct)).Where(r => r.SessionId != first?.Id))
+            if (await sessions.GetByIdAsync(running.SessionId, ct) is { } session) found.Add(session);
         return found;
     }
 

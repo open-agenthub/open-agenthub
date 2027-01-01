@@ -338,7 +338,8 @@ public class SlackThreadSenderPostgresTests
         await using (var db = new Npgsql.NpgsqlConnection(rig.Db.Configuration["ConnectionStrings:Postgres"]))
         {
             await db.OpenAsync();
-            await new Npgsql.NpgsqlCommand("UPDATE app_users SET slack_enabled = TRUE, slack_channel = NULL, email = NULL WHERE owner = 'alice'", db).ExecuteNonQueryAsync();
+            await using var noChannel = new Npgsql.NpgsqlCommand("UPDATE app_users SET slack_enabled = TRUE, slack_channel = NULL, email = NULL WHERE owner = 'alice'", db);
+            await noChannel.ExecuteNonQueryAsync();
         }
         Assert.Equal(Channel, await new SlackTargetResolver(rig.Users, client, opts).ResolveAsync("alice"));
         Assert.False(await notifier.HasConversationAsync(session, default));

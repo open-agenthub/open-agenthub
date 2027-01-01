@@ -69,7 +69,7 @@ public sealed class TelegramNotifier : ICompletionObserver, IAccountChat
             return await _bindings.GetAsync(Platform, s.Id, ct) is { } binding && binding.Owner == s.Owner
                 && await _users.IsTelegramTargetAsync(s.Owner, binding.ChatId, ct);
         }
-        catch (Exception ex) { _log.LogWarning(ex, "Telegram lookup failed for session {Id}", s.Id); return false; }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "Telegram lookup failed for session {Id}", s.Id); return false; }
     }
 
     public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) =>

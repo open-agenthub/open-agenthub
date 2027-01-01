@@ -32,12 +32,8 @@ public static class AccountEvents
         {
             if (notifier is not IAccountChat chat) { await notifier.NotifyAsync(sessions[0], eventType, message, ct); return; }
             if (!chats) return;
-            foreach (var session in sessions)
-            {
-                if (!await chat.HasConversationAsync(session, ct)) continue;
-                await chat.NotifyAsync(session, eventType, message, ct);
-                return;
-            }
+            var session = await sessions.ToAsyncEnumerable().FirstOrDefaultAsync(async (s, token) => await chat.HasConversationAsync(s, token), ct);
+            if (session is not null) await chat.NotifyAsync(session, eventType, message, ct);
         }));
     }
 }
