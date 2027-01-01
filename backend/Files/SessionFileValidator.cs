@@ -202,7 +202,7 @@ public static class SessionFileValidator
         catch (XmlException) { return null; }
     }
 
-    private static bool IsSafeFileName(string? name)
+    internal static bool IsSafeFileName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.Length > 255 ||
             !string.Equals(name, Path.GetFileName(name), StringComparison.Ordinal))

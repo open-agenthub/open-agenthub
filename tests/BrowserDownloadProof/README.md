@@ -55,3 +55,23 @@ a click opens a page instead of starting a download.
 The separate-tab PDF cases in `browser-runtime/test/downloads.test.mjs`
 need a browser with the built-in PDF viewer. Run them with a headed
 Chromium and a display. The headless shell skips those cases.
+
+The same flow checks browser_upload against a local portal. It selects a
+downloaded Files document and a workspace file together via a visible button.
+A test-only identity header switches between the session owner and another
+account on the loopback host. Check the masked names, one decision per
+selection, no files after decline or a same-size edit, and exact bytes after
+approval. The fixture uses no external chat or web service.
+
+Use --upload with screens.mjs to check the owner decision card at both widths and themes.
+
+Pass `--slow-owner` to flow.mjs to time out a waiting client, approve
+after 62 seconds and verify that the field stays empty until the next
+status call. Repeating the status must return the same outcome.
+
+For the local path handoff, run
+`taskset -c 0 node --test browser-runtime/test/upload.test.mjs` with
+`AGENTHUB_TEST_BROWSER_EXECUTABLE` set. Pick an allowed CPU if CPU 0 is
+unavailable. On a headed build start a display first. The test measures
+50 MiB including staging, checks both selections from the page after a
+delay, and checks that document replacement frees their storage.

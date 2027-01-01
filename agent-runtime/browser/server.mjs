@@ -57,17 +57,17 @@ const server = new McpServer({ name: 'agenthub_browser', version: '1.0.0' }, { i
 // Rejecters of the calls in flight, so an error nobody awaited can fail them instead of leaving
 // them waiting on a connection that is being dropped.
 const inFlight = new Set();
-const register = (name, config, handler) => server.registerTool(name, config, async input => {
+const register = (name, config, handler) => server.registerTool(name, config, async (input, extra) => {
   let fault;
   const faulted = new Promise((_, reject) => { fault = reject; });
   inFlight.add(fault);
   const lifecycle = ['browser_status', 'browser_download_status', 'browser_start', 'browser_stop', 'browser_dialog'].includes(name);
   const run = async () => {
-    const value = await handler(input ?? {});
+    const value = await handler(input ?? {}, extra.signal);
     if (value?.content) return value;
     return text(value);
   };
-  try { return await Promise.race([lifecycle ? run() : pageAction(run), faulted]); }
+  try { return await Promise.race([lifecycle || name.startsWith('browser_upload') ? run() : pageAction(run), faulted]); }
   catch (error) {
     const code = await browser.recover() ? 'browser_connection_lost' : safeError(error);
     return { ...text({ error: code, message: START_ERRORS[code] ?? ACTION_ERRORS[code],
@@ -126,6 +126,37 @@ register('browser_download_status', {
     await new Promise(resolve => setTimeout(resolve, 400));
   }
 });
+register('browser_upload', {
+  description: 'Ask the session owner to send one selection to a file input, button or label in the latest snapshot. '
+    + 'Use a Files ID or an absolute workspace path for each file. Up to 10 files and 50 MiB total, or lower Files limits. '
+    + 'HTTPS only except loopback. The page can forward the files immediately. Returns an id. Call browser_upload_status with it to wait and send. Never repeat an uncertain upload.',
+  inputSchema: z.object({
+    ref: z.string().regex(/^e\d+-\d+$/).max(64),
+    files: z.array(z.object({ fileId: z.string().min(1).max(128).optional(),
+      path: z.string().min(1).max(4096).optional() })).min(1).max(10)
+  })
+}, async ({ ref, files }, signal) => {
+  const { uploadSelection } = await import('./upload-source.mjs');
+  return uploadSelection(backend, browser.clientId, ref, files, signal);
+});
+
+register('browser_upload_status', {
+  description: 'Wait for owner approval and send the selection once. Use the same id after a timeout. '
+    + 'waitMinutes defaults to 10, maximum 30. For short client deadlines use 0.25 or 0 to check once. '
+    + 'Pending means call this tool again. Never repeat browser_upload to check an outcome.',
+  inputSchema: z.object({ id: z.string().regex(/^[a-f0-9]{32}$/), waitMinutes: z.number().min(0).max(30).optional() })
+}, async ({ id, waitMinutes }, signal) => {
+  const { waitUpload } = await import('./upload-source.mjs');
+  return waitUpload(backend, id, waitMinutes, signal);
+});
+register('browser_upload_cancel', {
+  description: 'Withdraw an upload request before delivery. A selection already sent cannot be recalled.',
+  inputSchema: z.object({ id: z.string().regex(/^[a-f0-9]{32}$/) })
+}, async ({ id }) => {
+  const { cancelUpload } = await import('./upload-source.mjs');
+  return cancelUpload(backend, id);
+});
+
 register('browser_type', {
   description: 'Replace text in an element from the latest snapshot. Give either text, or secret: the name of a '
     + 'browser secret of this session, which AgentHub then types itself, only on websites its owner allows. '

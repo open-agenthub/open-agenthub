@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:http'
-import { mkdtemp, cp, symlink, rm, readFile } from 'node:fs/promises'
+import { mkdtemp, cp, symlink, rm, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { BrowserSupervisor } from '../../browser-runtime/supervisor.mjs'
@@ -29,7 +29,8 @@ try {
   const portal = createServer((req, res) => {
     if (req.url === '/') {
       res.setHeader('content-type', 'text/html')
-      res.write(`<a download="invoice.pdf" href="data:application/pdf,%25PDF-1.6%0AData%0A%25%25EOF">Data</a>
+      res.write(`<button onclick="picker.click()">Choose</button><input id="picker" hidden multiple type="file">
+        <a download="invoice.pdf" href="data:application/pdf,%25PDF-1.6%0AData%0A%25%25EOF">Data</a>
         <a download="invoice.pdf" id="object">Blob</a>
         <script>document.getElementById('object').href=URL.createObjectURL(
           new Blob(['%PDF-1.6\\nBlob\\n%%EOF'],{type:'application/pdf'}))</script>`)
@@ -65,7 +66,7 @@ try {
   cleanup.push(() => client.close())
   await client.connect(new StdioClientTransport({command: process.execPath, args:[join(root, 'browser/server.mjs')],
     env: { AGENTHUB_CALLBACK_URL: api + '/internal/sessions/demo', AGENTHUB_CALLBACK_TOKEN:'fixture-agent',
-      AGENTHUB_FILE_ROOT: join(root,'files-root'), AGENTHUB_SESSION_ID: 'demo' }
+      AGENTHUB_WORKDIR: root, AGENTHUB_FILE_ROOT: join(root,'files-root'), AGENTHUB_SESSION_ID: 'demo' }
   }))
   const call = async (name, args = {}) => {
     const reply = await client.callTool({ name, arguments: args })
@@ -73,6 +74,7 @@ try {
     assert.ok(!reply.isError, name + ' ' + value.error)
     return value
   }
+  let invoice
   const paths = new Set()
   for (const [label, method] of [['Invoice','GET'], ['Build','POST'], ['Blob','Blob'], ['Data','Data']]) {
     await call('browser_navigate', {url:'http://127.0.0.1:' + portal.address().port})
@@ -87,6 +89,7 @@ try {
     assert.equal(result.state, 'complete', JSON.stringify(result))
     assert.equal(result.name, 'invoice.pdf')
     assert.equal(await readFile(result.localPath, 'utf8'), '%PDF-1.6\n' + method + '\n%%EOF')
+    invoice = result.fileId
     paths.add(result.localPath)
     console.log(method, 'saved in', Date.now() - start, 'ms')
   }
@@ -114,6 +117,60 @@ try {
   console.log('The configured 1024-byte limit refused 1025 bytes')
   assert.equal(paths.size, 4)
   assert.equal((await call('browser_download_status')).downloads.length, 7)
+  const workspace = join(root, 'sample-private.csv')
+  const headers = { 'X-Fixture-User': 'alice', 'Content-Type': 'application/json' }
+  const cards = api + '/api/browser-uploads'
+  const portalPage = supervisor.context.pages().find(tab => tab.url().startsWith('http://127.0.0.1:'))
+  for (const expected of ['declined', 'changed', 'missing', 'cancelled', 'uploaded', 'page_changed', 'removed']) {
+    await writeFile(workspace, expected === 'missing' ? '' : 'one,two')
+    const choose = (await call('browser_snapshot')).elements.find(item => item.name === 'Choose')
+    const result = await call('browser_upload', { ref: choose.ref, files: [{ fileId: invoice }, { path: workspace }] })
+    assert.equal(result.state, 'pending')
+    let card
+    for (let attempt = 0; attempt < 50 && !card; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const list = await (await fetch(cards + '?sessionId=demo', { headers })).json()
+      card = list.find(row => row.state === 'pending')
+    }
+    assert.equal(result.id, card.id)
+    if (expected === 'cancelled') {
+      assert.equal((await call('browser_upload_cancel', { id: card.id })).state, 'cancelled')
+      continue
+    }
+    assert.equal(card.label, 'Choose')
+    const competing = await call('browser_upload', { ref: choose.ref, files: [{ fileId: invoice }] })
+    assert.equal(competing.state, 'busy')
+    assert.deepEqual(card.items.map(item => item.name), ['invoice.pdf', '[masked].csv'])
+    const decide = who => fetch(cards + '/' + card.id, { method: 'POST',
+      headers: { ...headers, 'X-Fixture-User': who }, body: JSON.stringify({ allow: expected !== 'declined' }) })
+    assert.equal((await decide('bob')).status, 409)
+    if (expected === 'changed') await writeFile(workspace, 'two,one')
+    if (expected === 'missing') await rm(workspace)
+    if (expected === 'page_changed') await portalPage.reload()
+    if (expected === 'removed') await fetch(api + '/fixture/files', { method: 'DELETE' })
+    if (expected === 'uploaded' && process.argv.includes('--slow-owner')) {
+      const waiting = await call('browser_upload_status', { id: card.id, waitMinutes: 0.01 })
+      assert.equal(waiting.state, 'pending')
+      await assert.rejects(client.callTool({ name: 'browser_upload_status', arguments: { id: card.id } },
+        undefined, { timeout: 1000 }), /timed out/i)
+      await new Promise(resolve => setTimeout(resolve, 62000))
+    }
+    assert.equal((await decide('alice')).status, 204)
+    assert.equal((await decide('alice')).status, 409)
+    if (expected === 'uploaded' && process.argv.includes('--slow-owner'))
+      await new Promise(resolve => setTimeout(resolve, 2500))
+    assert.equal(await portalPage.locator('#picker').evaluate(field => field.files.length), 0)
+    const status = () => call('browser_upload_status', { id: card.id, waitMinutes: 0.1 })
+    const final = ['missing','removed'].includes(expected) ? 'changed' : expected
+    assert.equal((await status()).state, final)
+    assert.equal((await status()).state, final)
+    const received = await portalPage.locator('#picker').evaluate(field =>
+      Promise.all(Array.from(field.files, file => file.text())))
+    assert.deepEqual(received, expected === 'uploaded' ? ['%PDF-1.6\nData\n%%EOF', 'one,two'] : [])
+    if (expected === 'uploaded') assert.deepEqual(await portalPage.locator('#picker').evaluate(field =>
+      Array.from(field.files, file => file.type)), ['application/pdf', 'text/csv'])
+    console.log(expected, received.length, 'files selected')
+  }
 } finally {
   for (const fn of cleanup.reverse()) await fn()
 }

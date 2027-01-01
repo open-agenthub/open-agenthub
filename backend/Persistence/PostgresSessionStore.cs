@@ -436,6 +436,25 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS scheduled_browser BOOLEAN NOT NULL DEFAULT FALSE;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
+        await SchemaScript.ApplyAsync(_db, "BrowserUploads", """
+            CREATE TABLE IF NOT EXISTS browser_uploads (
+                id text PRIMARY KEY, session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                owner text NOT NULL, lease_id text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+                state text NOT NULL, site text NOT NULL, label text NOT NULL, items jsonb NOT NULL,
+                client_id text, ticket text, manifest jsonb
+            );
+            ALTER TABLE browser_uploads ADD COLUMN IF NOT EXISTS sending_at timestamptz;
+            CREATE UNIQUE INDEX IF NOT EXISTS browser_upload_active ON browser_uploads(session_id)
+                WHERE state IN ('pending','approved','sending');
+            CREATE INDEX IF NOT EXISTS browser_upload_owner ON browser_uploads(owner,created_at DESC);
+            CREATE OR REPLACE FUNCTION clear_browser_uploads() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                DELETE FROM browser_uploads WHERE session_id=OLD.id;
+                RETURN NEW;
+            END $$;
+            CREATE OR REPLACE TRIGGER clear_browser_uploads AFTER UPDATE OF owner ON sessions
+                FOR EACH ROW WHEN (OLD.owner IS DISTINCT FROM NEW.owner) EXECUTE FUNCTION clear_browser_uploads();
+            """, ct);
         await SchemaScript.ApplyAsync(_db, "BrowserDownloads", """
             CREATE TABLE IF NOT EXISTS browser_downloads (
                 id text PRIMARY KEY, session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,

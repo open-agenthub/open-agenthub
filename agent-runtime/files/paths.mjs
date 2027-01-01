@@ -11,7 +11,7 @@ const SECRET_NAMES = new Set([
   '.git-credentials', 'hosts.yml', 'config.yml'
 ]);
 
-function sensitiveWorkspacePath(workspace, candidate) {
+export function sensitiveWorkspacePath(workspace, candidate) {
   const relative = path.relative(workspace, candidate);
   const parts = relative.split(path.sep);
   const name = parts.at(-1)?.toLowerCase() ?? '';

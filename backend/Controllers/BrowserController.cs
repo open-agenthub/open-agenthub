@@ -61,6 +61,45 @@ public sealed class BrowserController(
     public Task<IActionResult> Status(string id, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
         Ok(caller.Run is null ? await browsers.GetSummaryAsync(id, ct) : await browsers.GetSummaryAsync(lease, ct)), ct);
 
+    [HttpPost("uploads")]
+    [RequestSizeLimit(32768)]
+    public Task<IActionResult> AskUpload(string id, [FromBody] UploadRequest request,
+        [FromServices] BrowserUploads uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
+    {
+        if (caller.Run is not null) return Ok(new { state = "routine" });
+        if (await TargetAsync(caller, lease, ct) is not { } target) return Ok(new { state = "page_changed" });
+        return Ok(await uploads.AskAsync(caller.Session, target.Item1, target.Item2, request, ct));
+    }, ct);
+
+    [HttpGet("uploads/{uploadId}")]
+    public Task<IActionResult> UploadStatus(string id, string uploadId,
+        [FromServices] BrowserUploadStore uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, _) =>
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (caller.Run is not null) return NotFound();
+        return Ok(new { state = await uploads.StatusAsync(caller.Session, uploadId, ct) ?? "page_changed" });
+    }, ct);
+
+    [HttpDelete("uploads/{uploadId}")]
+    public Task<IActionResult> CancelUpload(string id, string uploadId,
+        [FromServices] BrowserUploadStore uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, _) =>
+    {
+        if (caller.Run is not null) return NotFound();
+        await uploads.CancelAsync(caller.Session, uploadId, ct);
+        return Ok(new { state = await uploads.StatusAsync(caller.Session, uploadId, ct) ?? "page_changed" });
+    }, ct);
+
+    [HttpPost("uploads/{uploadId}")]
+    [RequestSizeLimit(BrowserUploads.Limit)]
+    public Task<IActionResult> DeliverUpload(string id, string uploadId, [FromQuery] bool changed,
+        [FromServices] BrowserUploads uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
+    {
+        if (caller.Run is not null || await TargetAsync(caller, lease, ct) is not { } target)
+            return Ok(new { state = "page_changed" });
+        return Ok(new { state = await uploads.DeliverAsync(caller.Session, target.Item1, target.Item2,
+            uploadId, Request.Body, changed ? null : Request.ContentLength, ct) });
+    }, ct);
+
     [HttpPost("downloads")]
     [RequestSizeLimit(1024)]
     public Task<IActionResult> Download(string id, [FromBody] DownloadClick click,

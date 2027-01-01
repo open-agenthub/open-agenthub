@@ -61,6 +61,79 @@ export class PageTools {
     this.clients.clear();
   }
 
+  async uploadSite(session, field) {
+    const frame = await field.ownerFrame();
+    if (!frame || frame !== session.page.mainFrame()) throw new Error('stale_browser_reference');
+    const url = new URL(frame.url());
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+      throw new Error('browser_upload_https');
+    return url.origin;
+  }
+
+  async accepts(field, count) {
+    if (!await field.evaluate((input, several) =>
+      input.isConnected && input.tagName === 'INPUT' && input.type === 'file' &&
+      !input.matches(':disabled') && !input.hasAttribute('webkitdirectory') &&
+      (!several || input.multiple), count > 1)) throw new Error('browser_upload_field');
+  }
+
+  // The label may open a hidden input. Intercept only this click and keep the
+  // exact field handle for the owner decision, never replay the click later.
+  async prepareUpload({ clientId, ref, count }) {
+    const client = this.clients.get(clientId);
+    if (!client || !Number.isInteger(count) || count < 1 || count > 10)
+      throw new Error('browser_upload_field');
+    const { session } = client;
+    const control = session.refs.resolve(ref);
+    const site = await this.uploadSite(session, control);
+    if (!await control.evaluate(el => el.matches('input[type=file],button,label,[role=button],input[type=button]')))
+      throw new Error('browser_upload_field');
+    const { direct, label } = await session.readPage(session.page, async mask => {
+      const details = await control.evaluate(element => ({
+        direct: element.tagName === 'INPUT' && element.type === 'file',
+        label: (element.getAttribute('aria-label') || element.innerText || element.labels?.[0]?.innerText ||
+          element.getAttribute('name') || '').trim()
+      }));
+      return { direct: details.direct, label: mask(details.label, false, 300).slice(0, 300) };
+    });
+    let field = control;
+    if (!direct) {
+      const page = session.page;
+      if (this.choosing || !await control.isVisible()) throw new Error('browser_upload_field');
+      this.choosing = true;
+      const chosen = Promise.withResolvers();
+      const receive = chooser => chosen.resolve(chooser.element());
+      page.on('filechooser', receive);
+      const timer = setTimeout(() => chosen.reject(new Error('browser_upload_field')), 5000);
+      try {
+        [field] = await Promise.all([chosen.promise, control.click({ timeout: 5000, noWaitAfter: true })]);
+      } finally {
+        clearTimeout(timer);
+        page.off('filechooser', receive);
+        this.choosing = false;
+      }
+    }
+    if (session.refs.resolve(ref) !== control || await this.uploadSite(session, field) !== site)
+      throw new Error('stale_browser_reference');
+    await this.accepts(field, count);
+    const ticket = randomUUID();
+    client.upload = { ticket, ref, field, site, count, expires: performance.now() + 30 * 60_000 };
+    return { ticket, site, label };
+  }
+
+  async takeUpload({ clientId, ticket, site }, count) {
+    const client = this.clients.get(clientId);
+    const upload = client?.upload;
+    if (!upload || ticket !== upload.ticket || site !== upload.site || count !== upload.count ||
+        performance.now() >= upload.expires) throw new Error('stale_browser_reference');
+    delete client.upload;
+    client.session.refs.resolve(upload.ref);
+    if (await this.uploadSite(client.session, upload.field) !== site) throw new Error('stale_browser_reference');
+    await this.accepts(upload.field, count);
+    return upload.field;
+  }
+
   async handle(body) {
     const { action, clientId } = body;
     let client = this.clients.get(clientId);
@@ -71,7 +144,8 @@ export class PageTools {
         this.clients.delete(id);
         oldest.session.drop();
       }
-      const session = new BrowserSession(this.backend, chromium);
+      const session = new BrowserSession(this.backend, chromium, (engine, endpoint) =>
+        engine.connectOverCDP(endpoint, { timeout: 30_000, noDefaults: true, isLocal: true }));
       client = { id: randomUUID(), session, pending: new Set(), failures: new Set() };
       session.onDialog = () => { for (const notify of client.pending) notify(); };
     }

@@ -1,3 +1,4 @@
+using AgentHub.Api.Browser;
 using System.Security.Claims;
 using AgentHub.Api.Permissions;
 using AgentHub.Api.Persistence;
@@ -17,13 +18,13 @@ namespace AgentHub.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/needs-you")]
-public sealed class NeedsYouController(DecisionRequestService decisions, PermissionStore permissions, ISessionStore sessions)
+public sealed class NeedsYouController(DecisionRequestService decisions, PermissionStore permissions, ISessionStore sessions, BrowserUploadStore? uploads = null)
     : ControllerBase
 {
     public sealed record ApprovalItem(string Id, string SessionId, string? SessionTitle, string Tool, string Descriptor,
         string? Summary, DateTime CreatedAt, bool CanAnswer);
 
-    public sealed record NeedsYou(IReadOnlyList<DecisionView> Decisions, IReadOnlyList<ApprovalItem> Approvals);
+    public sealed record NeedsYou(IReadOnlyList<DecisionView> Decisions, IReadOnlyList<ApprovalItem> Approvals, IReadOnlyList<UploadCard>? Uploads = null);
 
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken ct)
@@ -47,6 +48,7 @@ public sealed class NeedsYouController(DecisionRequestService decisions, Permiss
             approvals.Add(new ApprovalItem(request.Id, request.SessionId, title, request.Tool,
                 PermissionRequestDescriptor.ForTool(request.Tool), request.Summary, createdAt, true));
         }
-        return Ok(new NeedsYou(await decisions.ListPendingAsync(principal, ct), approvals));
+        return Ok(new NeedsYou(await decisions.ListPendingAsync(principal, ct), approvals,
+            uploads is null ? [] : await uploads.ListAsync(principal, null, ct)));
     }
 }
