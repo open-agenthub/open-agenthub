@@ -136,7 +136,7 @@ const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} ${
   cwd: work, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
   env: { ...inherited, HOME: home, CODEX_HOME: codexHome, TMPDIR: tmp, TERM: 'xterm-256color', CODEX_API_KEY: 'synthetic',
     AGENTHUB_MODE: unattended ? 'autonomous' : 'interactive', AGENTHUB_PORT: String(hubPort), AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof-token-codex',
-    ...(job ? { AGENTHUB_CALLBACK_URL: process.env.FORWARD + '/internal/sessions/job-codex', AGENTHUB_CALLBACK_TOKEN: 'job-token-codex' } : {}) } })
+    ...(job ? { AGENTHUB_CALLBACK_URL: process.env.FORWARD + '/internal/sessions/job-codex', AGENTHUB_CALLBACK_TOKEN: 'job-token-codex', CODEX_BIN: process.env.CODEX_BIN || 'codex' } : {}) } })
 let screen = ''
 cli.stdout.on('data', data => {
   screen += data

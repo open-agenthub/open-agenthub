@@ -22,9 +22,9 @@ interactive turn stopped") was written down in the Codex design spec and never b
 
 | Runtime | Hook | Moment | Message |
 |---|---|---|---|
-| Claude | `Notification` (`claude/hooks/notify-hook.sh`) | the CLI's own "waiting for input" notification, after idle | last assistant text from the transcript |
-| Codex | managed `Stop` (`codex/turn-notify-hook.js` → `common/turn-notify-hook.mjs`) | end of every turn | `last_assistant_message`, else the rollout's last assistant text |
-| Cursor | `hooks.json` `stop` (`common/turn-notify-hook.mjs`) | end of every turn | generic — the stop payload carries no text |
+| Claude | `Notification` (`claude/hooks/notify-hook.sh`) | the CLI's own "waiting for input" notification, after idle | last assistant text from the transcript; after the skill reminder the answer before it |
+| Codex | managed `Stop` (`codex/turn-notify-hook.js` → `common/turn-notify-hook.mjs`) | end of every turn but the skill reminder's | `last_assistant_message`, else the rollout's last assistant text |
+| Cursor | `hooks.json` `stop` (`common/turn-notify-hook.mjs`) | end of every turn but the skill reminder's | generic — the stop payload carries no text |
 | OpenClaw | none | — | **not relayed** |
 | OpenCode | `event` hook of the managed policy plugin (`opencode/turn-notify.mjs`) | `session.idle` of a top-level session | the turn's assistant text, read through the plugin's own client |
 
@@ -55,16 +55,48 @@ for the parent, not two; `autonomous` posts none. The TUI was later driven in a 
 `common/server.js` (#198): a completed turn posts its text, a turn stopped with Escape posts
 nothing, and a turn the model failed with HTTP 400 posts the generic question.
 
-### Why Stop, and why one turn early
+### Why Stop, and which turn belongs to the skill reminder
 
-Codex has no "idle" notification; the end of a turn is the only lifecycle moment a managed
-hook sees, so it is the moment the relay learns about. The skill reminder runs on the same
-Stop and may continue the turn once; that continuation ends with `stop_hook_active` (Codex)
-or `loop_count > 0` (Cursor) and is ignored. The chat therefore sees the substantive answer a
-few seconds *before* the agent is truly idle, instead of the reminder's one-line reply. The
-alternative — relay only the continuation's end — would deliver "No, nothing reusable." as
-the question. A reply from chat takes longer than the reminder turn, so the window is
-theoretical.
+Codex has no "idle" notification. The end of a turn is the only lifecycle moment a managed hook sees,
+so it is the moment the relay learns about. The skill reminder runs on the same Stop and may continue
+the turn once. The agent's last text is then its reply to the reminder, and a person who waits for an
+answer has no use for "nothing new" (#1090).
+
+The reminder hook therefore leaves a note when it asks (`common/reminder-turn.js`): the conversation,
+the turn, the length of the transcript and the answer given until then. A later end of that turn is the
+reminder's only if the transcript holds no other input since and already contains the text that is
+judged. Then
+
+- Codex and Cursor send nothing more, because their first Stop already sent the answer;
+- Claude's idle notice, a minute later, carries the answer instead of the last text;
+- an unattended run that succeeded reports the answer as `summary` with its final status, and the
+  "done" notice uses it instead of the last transcript entry.
+
+When something else was asked or answered in the same turn, that is sent. Claude has only its idle notice
+for both texts, so it sends the earlier answer beside the new one (`earlier`) and the hub joins them. The
+joined text fits one message of every chat. Only the earlier answer is shortened, because the later one
+is what the person has not seen. The hub shortens it, after masking: half a secret no longer matches.
+
+A question mark at the end of the reply, or the CLI's report of a failed model call, also sends it. This
+only ever adds a message. Codex runs no Stop hook after a failed call, so there is nothing to send from.
+
+What we rejected:
+
+- *`stop_hook_active` or `loop_count` alone.* They are set for every continued turn. Skipping on them kept
+  answers to a person who wrote meanwhile, and to another agent, out of the chats.
+- *The wording of the reply.* It differs by model and language, and a wrong match loses an answer.
+- *A note written by every hook that continues a turn.* The hooks of one Stop run side by side, so one
+  cannot rely on what another writes at the same moment. Claude also takes a prompt or a priority message
+  into a running turn without a hook that says so at that point. The transcript has all of them.
+- *No reminder in unattended runs.* Nobody is there to ask the agent afterwards.
+
+Every doubt ends in "send": no note, another turn or conversation, a transcript that is missing, shorter
+than before or behind, a row nobody knows. The note holds the answer unmasked. It is written with mode
+0600 beside its final name and renamed, no link is followed, and it is removed when it was used and at the
+next prompt. It lies in `TMPDIR`, outside the state directory a pause saves.
+
+An older runtime sends neither field and behaves as before. An older hub ignores both: it gets the answer
+in `message` for a plain reminder turn, and only the later text when something else was answered.
 
 ### Interactive only
 
@@ -109,7 +141,10 @@ runtime image, driven against a fake `/v1/responses` endpoint the way
   stops delivering Stop to managed hooks, or stops passing the environment through fails the
   nightly job rather than going quiet in production.
 
-Not verified: Cursor's stop hook end to end. Its CLI is unpinned and needs a login; the hook's
+The turn the skill reminder adds was measured with Claude Code 2.1.358 and the Codex 0.180.0 TUI through the
+real backend to stand-ins of Telegram and Slack (`tests/ReminderTurnProof`).
+
+Not verified: Cursor's stop hook end to end, not run with a real account. Its CLI is unpinned and needs a login; the hook's
 Cursor branch is covered by the payload shape in Cursor's hook documentation
 (`conversation_id`, `generation_id`, `status`, `loop_count`, nullable `transcript_path`) and
 by unit tests only.

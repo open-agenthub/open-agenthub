@@ -13,5 +13,23 @@ CODEX_BIN=<codex> node codex.mjs plain
 The scenarios are listed at the top of each script. `PROOF_TMP` chooses where the temporary homes
 and the recorded screens go, `RUNTIME_SOURCE` runs another checkout's `agent-runtime`.
 
+## To the chats
+
+`hub.mjs` runs the same scenarios and passes the hooks' calls to the real backend: the relay host of
+`tests/DecisionRequestProof`, with real controllers, stores, relays and completion worker on a real
+Postgres, and stand-ins for the services of Telegram and Slack. It compares what the owner's Telegram
+chat, the Slack thread and a Collaborator's private chat each got with the one list of messages they must
+get. `unattended` starts the CLI through the real session agent (`run.cjs`).
+
+```bash
+COMPLETION_PROOF=1 SHARED_PROOF=1 ConnectionStrings__Postgres=<empty database> \
+  dotnet run --project tests/DecisionRequestProof/RelayHost &
+FORWARD=http://127.0.0.1:8613 IDLE_MS=3000 CODEX_BIN=<codex> NODE_PATH=<node_modules with node-pty> node hub.mjs
+```
+
+`RUNTIME_SOURCE=<checkout>/agent-runtime` runs the hooks of another version against this backend. For a
+new runtime with an older backend, build the relay host in a checkout of that version.
+
 Differences from a session pod: Codex reads the hooks from its user configuration instead of
-`/etc/codex`, and the approval hooks are left out. Cursor is not covered, its CLI needs a login.
+`/etc/codex`, and the approval hooks are left out. `IDLE_MS` shortens Claude's
+minute through the CLI's own setting. Cursor is not covered, its CLI needs a login.

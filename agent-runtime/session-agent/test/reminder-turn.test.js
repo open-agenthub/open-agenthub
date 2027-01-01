@@ -140,6 +140,15 @@ test('claude: an interrupted reminder leaves the answer', () => {
   assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: R });
 });
 
+test('a long answer keeps its last line for the notice of a run and is cut for a chat', () => {
+  const long = 'x'.repeat(11_999) + '😀' + 'y'.repeat(20_000) + '\nAll 12 services are up.';
+  const w = world(claude, { answer: long });
+  w.ask();
+  w.write(claude.reminder, claude.answer(N));
+  assert.equal(reminderTurn.runSummary(w.env), long);
+  assert.equal(reminderTurn.idleMessage(w.payload, w.env).message, 'x'.repeat(11_999));
+});
+
 test('codex: the reminder and a message from another agent arrive in one item', () => {
   const w = world(codex);
   w.ask();

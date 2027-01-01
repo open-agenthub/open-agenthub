@@ -155,7 +155,9 @@ const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} --
   env: { ...inherited, HOME: home, CLAUDE_CONFIG_DIR: home, TMPDIR: tmp, TERM: 'xterm-256color', ANTHROPIC_API_KEY: key,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, AGENTHUB_MODE: scenario === 'unattended' ? 'autonomous' : 'interactive', AGENTHUB_MOD_TOKEN: 'mod', AGENTHUB_PORT: String(hubPort),
     AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof-token-claude',
-    ...(job ? { AGENTHUB_CALLBACK_URL: process.env.FORWARD + '/internal/sessions/job-claude', AGENTHUB_CALLBACK_TOKEN: 'job-token-claude', AGENTHUB_CLAUDE_SESSION_ID: sessionId } : {}) } })
+    ...(job ? { AGENTHUB_CALLBACK_URL: process.env.FORWARD + '/internal/sessions/job-claude', AGENTHUB_CALLBACK_TOKEN: 'job-token-claude', AGENTHUB_CLAUDE_SESSION_ID: sessionId,
+      // The session agent looks for the transcript where a pod has it, in $HOME/.claude.
+      CLAUDE_CONFIG_DIR: undefined, CLAUDE_BIN: process.env.CLAUDE_BIN || 'claude' } : {}) } })
 let screen = ''
 cli.stdout.on('data', data => { screen += data })
 const type = async text => { cli.stdin.write(text); await wait(400); cli.stdin.write('\r') }

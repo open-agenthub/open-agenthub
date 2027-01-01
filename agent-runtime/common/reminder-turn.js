@@ -25,7 +25,7 @@ const REMINDER =
 const PREFIX = '.agenthub-reminder-turn-';
 // What one notification may carry; the relays split the text further.
 const MAX_ANSWER_CHARS = 12_000;
-const MAX_NOTE_BYTES = 256 * 1024;
+const MAX_NOTE_BYTES = 1024 * 1024;
 const MAX_TAIL_BYTES = 8 * 1024 * 1024;
 
 /** TMPDIR is private to the pod's user and outside what a pause saves. */
@@ -127,7 +127,8 @@ function remember(payload, answer, env = process.env, fsImpl = fs) {
   let offset = null;
   try { if (transcript) offset = fsImpl.statSync(transcript).size; } catch { /* then nothing can be compared later */ }
   const note = { conversation, turn: turnOf(payload), transcript, offset,
-    answer: typeof answer === 'string' ? clip(answer.trim()) : '' };
+    // Whole: the notice of a run shows the last line, and a cut here could leave half a secret in it.
+    answer: typeof answer === 'string' ? answer.trim() : '' };
   const file = noteFile(conversation, env);
   const part = file + '.' + crypto.randomBytes(6).toString('hex');
   try {
@@ -260,8 +261,8 @@ function idleMessage(payload, env = process.env, fsImpl = fs) {
   if (!note || !note.answer) return null;
   const turn = since(note, env, fsImpl);
   if (!turn) return null;
-  if (!turn.text || (turn.only && !turn.error && !asks(turn.text))) return { message: note.answer };
-  return { message: clip(turn.text), earlier: note.answer };
+  if (!turn.text || (turn.only && !turn.error && !asks(turn.text))) return { message: clip(note.answer) };
+  return { message: clip(turn.text), earlier: clip(note.answer) };
 }
 
 /** The answer of an unattended run whose last turn was the reminder's, or null. */
