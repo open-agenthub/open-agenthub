@@ -189,11 +189,12 @@ public static class ChatFormatting
 
     /// <summary>
     /// Derives a session title from a /new prompt: its first line, trimmed to ~48 chars
-    /// at a word boundary. Falls back to a generic title for an all-whitespace prompt.
+    /// at a word boundary. Falls back to a generic title for an all-whitespace prompt. Takes the prepared
+    /// prompt, as a chat may show it.
     /// </summary>
-    public static string TitleFromPrompt(string prompt)
+    public static string TitleFromPrompt(ChatTitle prompt)
     {
-        var line = prompt.Trim().Split('\n')[0].Trim();
+        var line = (prompt.Text ?? "").Trim().Split('\n')[0].Trim();
         if (line.Length == 0) return "Chat session";
         if (line.Length <= 48) return line;
         var cut = line.LastIndexOf(' ', 47);

@@ -151,7 +151,7 @@ internal sealed class InMemoryMcpServerStore : IMcpServerStore
     public Task<McpServerRecord> CreateAsync(string owner, SaveMcpServerRequest request, CancellationToken ct = default)
     {
         var kind = LibraryValidation.ValidateKind(request.Kind);
-        var name = LibraryValidation.ValidateMcpServerName(request.Name);
+        var name = LibraryValidation.ValidateNewMcpServerName(request.Name);
         EnsureUniqueName(owner, name);
         var record = new McpServerRecord
         {
@@ -173,6 +173,7 @@ internal sealed class InMemoryMcpServerStore : IMcpServerStore
             throw new KeyNotFoundException();
         var kind = LibraryValidation.ValidateKind(request.Kind);
         var name = LibraryValidation.ValidateMcpServerName(request.Name);
+        if (name != record.Name) LibraryValidation.ValidateNewMcpServerName(name);
         EnsureUniqueName(owner, name, exceptId: id);
         record.Name = name;
         record.Description = LibraryValidation.ValidateDescription(request.Description);

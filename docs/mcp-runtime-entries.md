@@ -1,6 +1,6 @@
 # Partial MCP configuration at startup
 
-Codex, Cursor and OpenClaw translate the same stored MCP document into
+Codex, Cursor, OpenClaw and OpenCode translate the same stored MCP document into
 different native formats. Each converter validates one server at a time.
 An unsupported entry no longer prevents an unrelated tool from loading.
 Malformed JSON, a malformed server map or unsupported top-level settings
@@ -28,6 +28,8 @@ The callback uses the same launch or scheduled run identity as the model
 report. Starting a new launch clears the previous notices. An older image
 sends no report. A report describes conversion at startup and says nothing
 about later network failures or tool availability.
+
+Names are a step of their own before all converters: docs/mcp-server-names.md.
 
 ## Alternatives considered
 

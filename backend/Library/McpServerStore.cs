@@ -57,7 +57,7 @@ public sealed class McpServerStore : IMcpServerStore
         {
             Id = Guid.NewGuid().ToString("n")[..12],
             Owner = owner,
-            Name = LibraryValidation.ValidateMcpServerName(request.Name),
+            Name = LibraryValidation.ValidateNewMcpServerName(request.Name),
             Description = LibraryValidation.ValidateDescription(request.Description),
             Kind = kind,
             ConfigJson = LibraryValidation.ValidateMcpServerConfig(request.ConfigJson, kind),
@@ -111,6 +111,14 @@ public sealed class McpServerStore : IMcpServerStore
         var clearSecret = request.SecretJson is not null && request.SecretJson.Length == 0;
         var setSecret = request.SecretJson is not null && request.SecretJson.Length > 0;
         var protectedSecret = setSecret ? _secrets.Protect(request.SecretJson) : null;
+
+        await using (var saved = _db.CreateCommand("SELECT name FROM mcp_servers WHERE id = @id AND owner = @owner"))
+        {
+            saved.Parameters.AddWithValue("id", id);
+            saved.Parameters.AddWithValue("owner", owner);
+            if (await saved.ExecuteScalarAsync(ct) is not string current) throw new KeyNotFoundException();
+            if (!string.Equals(current, name, StringComparison.Ordinal)) LibraryValidation.ValidateNewMcpServerName(name);
+        }
 
         const string sql = """
             UPDATE mcp_servers

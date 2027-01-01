@@ -1561,12 +1561,14 @@ function createCommonServer(options = {}) {
    */
   function reportLimit(report) {
     if (!callback || !token) return Promise.resolve();
+    if (report.detail) secretMask.refresh();
     const body = {
       source: report.source,
       kind: report.kind || null,
       percentUsed: typeof report.percentUsed === 'number' ? report.percentUsed : null,
       resetsAt: report.resetsAt || null,
-      detail: report.detail || null
+      // The hub shortens it.
+      detail: report.detail ? reminderTurn.whole(secretMask.mask(report.detail)) : null
     };
     console.log('[agent] Usage limit reported to the hub (' + report.source +
       (report.kind ? ', ' + report.kind : '') + (report.resetsAt ? ', resets ' + report.resetsAt : '') + ')');
@@ -2572,7 +2574,8 @@ function createCommonServer(options = {}) {
     // Not a turn event: the call behind an approval request that waits at the hub, while its
     // PreToolUse hook polls and the turn keeps working.
     if (event === 'approval') {
-      const approval = normalizeApproval(body.approval);
+      secretMask.refresh();
+      const approval = normalizeApproval(body.approval, text => secretMask.mask(text));
       if (!approval?.id) return fileError(response, 400, 'invalid_event');
       pendingApprovals = [...pendingApprovals.filter(entry => entry.id !== approval.id), approval].slice(-MAX_PENDING_APPROVALS);
       publishActivity();
@@ -2620,7 +2623,8 @@ function createCommonServer(options = {}) {
     const asked = event === 'question' ? wholeQuestions(body.questions) : [];
     if (asked.length) secretMask.refresh();
     activityQuestions = normalizeQuestions(maskQuestions(asked, text => secretMask.mask(text)));
-    activityApproval = event === 'permission' ? normalizeApproval(body.approval) : null;
+    if (event === 'permission') secretMask.refresh();
+    activityApproval = event === 'permission' ? normalizeApproval(body.approval, text => secretMask.mask(text)) : null;
     if (['prompt', 'stop', 'idle'].includes(event)) pendingApprovals = [];
     if (event === 'question') { questionNumber += 1; openHubQuestion(asked); }
     else if (event !== 'prompt') closeHubQuestion();

@@ -440,7 +440,7 @@ test('a call is relayed with every value, or without the word that it is complet
   assert.ok(approvalOf({ tool_name: 'T', tool_input: { description: 'd'.repeat(1500) } }).more[0].value.length === 1500);
 
   for (const input of [{ command: 'x'.repeat(20_001) }, { command: 'ls', body: 'x'.repeat(20_000) }, Object.fromEntries(Array.from({ length: 70 }, (_, i) => ['k' + i, i]))]) {
-    const approval = approvalOf({ tool_name: 'T', tool_input: input });
+    const approval = normalizeApproval(approvalOf({ tool_name: 'T', tool_input: input }));
     assert.equal(approval.truncated, true);
     assert.equal(approval.complete, undefined);
     assert.ok(JSON.stringify(approval).length < 25_000);
@@ -456,6 +456,36 @@ test('a call is relayed with every value, or without the word that it is complet
 
 // Review of #837: the conversation cuts the raw input at 2,000 characters, so even short fields can
 // lie beyond what a viewer reads there.
+test('long approvals are shortened by the session agent, not by the hook', () => {
+  const { approvalOf, normalizeApproval } = require('../../common/agent-approvals');
+  const value = 'sekrit-value-1234';
+  const mask = text => text.split(value).join('[secret:RIG_TOKEN]');
+  const around = (limit, at) => 'x'.repeat(at) + value + 'y'.repeat(limit);
+  for (let back = 0; back <= value.length; back++) {
+    for (const input of [{ command: around(20_000, 20_000 - back) }, { command: 'ls', description: around(1000, 1000 - back) },
+      { command: 'ls', body: around(20_000, 20_000 - 2 - 4 - back) }, { command: 'ls', [around(200, 200 - back)]: 'v' }]) {
+      const shown = JSON.stringify(normalizeApproval(approvalOf({ tool_name: 'Bash', tool_input: input }), mask));
+      assert.doesNotMatch(shown, /sek/);
+      assert.ok(shown.length < 25_000);
+      // A description that is too long is also listed with the other values, whole.
+      assert.equal(/"complete":true/.test(shown), 'description' in input);
+    }
+  }
+  // More than one report may hold: the person still sees that there is a call, and that something is left out.
+  const huge = approvalOf({ tool_name: 'Write', tool_input: { file_path: '/a', content: 'x'.repeat(300_000) } });
+  assert.ok(JSON.stringify(huge).length < 200 * 1024);
+  assert.equal(huge.detail, '/a');
+  assert.match(huge.more[0].value, /too long/);
+  assert.deepEqual([huge.truncated, huge.complete], [true, undefined]);
+  const fields = Object.fromEntries(Array.from({ length: 64 }, (_, i) => ['字'.repeat(990) + i, '字'.repeat(1000)]));
+  for (const [input, detail] of [[fields, /too long/], [{ command: 'ls', ...fields }, /^ls$/]]) {
+    const many = approvalOf({ tool_name: 'T', tool_input: input });
+    assert.ok(Buffer.byteLength(JSON.stringify(many)) < 200 * 1024);
+    assert.deepEqual([many.tool, many.truncated, many.more, many.complete], ['T', true, undefined, undefined]);
+    assert.match(many.detail, detail);
+  }
+});
+
 test('a read-only viewer gets no approval details, whenever they join (#835)', async () => {
   const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
   const join = options => { const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/');
