@@ -1195,7 +1195,6 @@ public sealed class InternalController : AgentResponseController
         return Ok(all.Where(s => s.ParentSessionId == id).Select(s => indices ? s with { QuestionTitle = null } : s).ToList());
     }
 
-    /// <summary>Reads owned fleet status or sanitized status granted by named sharing.</summary>
     [HttpPost("peer/{childId}/control/{operation}")]
     public async Task<IActionResult> Control(string id, string childId, string operation, ControlRequest request,
         [FromServices] AgentControls controls, CancellationToken ct)
@@ -1206,6 +1205,7 @@ public sealed class InternalController : AgentResponseController
             operation == "resume", request, ct));
     }
 
+    /// <summary>Reads owned fleet status or sanitized status granted by named sharing.</summary>
     [HttpGet("peer/{childId}")]
     public async Task<IActionResult> GetPeer(string id, string childId, CancellationToken ct)
     {

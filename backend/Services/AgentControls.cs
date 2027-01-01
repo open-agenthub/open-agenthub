@@ -50,7 +50,7 @@ public sealed partial class KubernetesSessionService
 public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore store, ISessionExpiryLock locks,
     ISessionService sessions, DecisionRequestService decisions)
 {
-    private static ControlReply Refuse(string message) => new("refused", message);
+    private static ControlReply Refuse(string message) => new("refused", message + " Use a new request ID for a new attempt.");
     internal static string Label(string text, int limit) =>
         string.Concat(text.EnumerateRunes().Where(r => System.Text.Rune.GetUnicodeCategory(r) is not
             (System.Globalization.UnicodeCategory.Control or System.Globalization.UnicodeCategory.Format
@@ -70,6 +70,17 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
         try
         {
             var target = await policy.TargetAsync(owner, source?.Id, id, ct);
+            var operation = resume ? "resume" : "pause";
+            async Task<ControlReply?> Previous() =>
+                await store.OutcomeAsync(request.RequestId, owner, source?.Id, id, operation, ct) switch
+                {
+                    "pending" => new("pending", "This attempt is still pending. Check again with the same request ID."),
+                    "paused" => new("paused", "The session was saved and paused."),
+                    "resumed" => new("resumed", "Resume requested. Check session_get for progress."),
+                    "failed" => new("failed", "This attempt was unsuccessful or unconfirmed. Check session_get. Use a new request ID for a new attempt."),
+                    _ => null
+                };
+            if (await Previous() is { } recorded) return recorded;
             var expected = await store.ReadAsync(owner, id, ct);
             var origin = source is null ? null : await store.ReadAsync(owner, source.Id, ct);
             var texts = await sessions.MaskSessionTextsAsync(id, [caller.Actor, request.Reason, target.Title], ct);
@@ -89,18 +100,20 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
             {
                 await using (var held = await locks.TryAcquireAsync(id, ct))
                 {
+                    if (!reserved && await Previous() is { } prior) return prior;
                     if (held is null) return Refuse("Session maintenance is in progress. Try again later.");
                     await Check(ct);
-                    if (target.ProviderSwitchPending || target.MaintenanceUntil > DateTime.UtcNow ||
-                        target.StartFiles is { Released: null })
+                    if (target.ProviderSwitchPending || target.MaintenanceUntil > DateTime.UtcNow)
                         return Refuse("The session has another operation in progress. Check it in AgentHub.");
+                    if (target.StartFiles is { Released: null })
+                        return Refuse("The starting files were never released. Ask the owner to check the files in AgentHub.");
                     if (resume && target.Status is not (SessionStatus.Paused or SessionStatus.Failed))
                         return Refuse("Only a paused or failed session can resume. Check its current state.");
                     if (!resume && target.Status != SessionStatus.Running)
                         return Refuse("Only a running session can pause. Check its current state.");
                     var saved = resume && await runtime.HasAgentArchiveAsync(target, ct);
                     if (resume && !saved && !await runtime.CanRetryFirstAsync(target, expected, ct))
-                        return Refuse("There is no verified saved conversation. Ask the owner to resume in AgentHub.");
+                        return Refuse("There is no verified saved conversation and the first task may already have run. Ask the owner to check before resuming in AgentHub.");
                     if (resume && target.Status == SessionStatus.Paused && !expected.AgentPaused && request.DecisionId is null)
                     {
                         if (source is null) return Refuse("Ask the owner to resume this session in AgentHub.");
@@ -145,6 +158,8 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
             }
         }
         catch (KeyNotFoundException) { return Refuse("Session unavailable. Check ownership and project membership."); }
+        catch (DecisionRefusedException e) when (e.Code == "too_many_open_decisions")
+        { return Refuse("Too many decisions are open. Wait for the owner to answer one."); }
         catch (ControlRefusedException e) { return Refuse(e.Message); }
         catch (Exception e) when (e is not OutOfMemoryException && !ct.IsCancellationRequested)
         { return Refuse("The operation could not be confirmed. Check the session and project settings in AgentHub."); }

@@ -52,3 +52,13 @@ never run the agent can establish that the task never started. A timeout,
 a missing pod or a missing transcript alone cannot. Once there is a saved
 conversation the runtime must restore it. Falling back to the original task
 could repeat work.
+
+## Retries and limits
+
+A caller that lost its reply can repeat the request ID to read its recorded
+outcome. Changing the interruption flag does not turn a retry into a second
+action. Use a new ID for a new attempt. The idle probe leaves the previous
+save status alone. A pause ends the pod, including any background processes
+a CLI left running after its turn. A conversation archive cannot restart them.
+
+Cursor: not tested with a real conversation.

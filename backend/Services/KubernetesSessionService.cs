@@ -2245,13 +2245,17 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         ct.ThrowIfCancellationRequested();
         var limit = TimeSpan.FromSeconds(480 + _opts.PauseGracePeriodSeconds);
         using var operation = new CancellationTokenSource(limit);
-        await _store.SetSaveStatusAsync(record.Id, null, null, DateTime.UtcNow.Add(limit), operation.Token);
+        // A busy agent may decline the drain repeatedly. Keep its existing warning and
+        // leave the page alone until the runtime has accepted the idle pause.
+        var probing = automatic && beforeStop is not null;
+        if (!probing) await _store.SetSaveStatusAsync(record.Id, null, null, DateTime.UtcNow.Add(limit), operation.Token);
         try
         {
             var result = await SaveAndPauseCoreAsync(record, pod, update, automatic, operation.Token, accepted, beforeStop);
             await _store.SetSaveStatusAsync(record.Id, result.SaveWarning, result.WarningSaveTime, null, operation.Token);
             return result with { MaintenanceInProgress = false };
         }
+        catch (RuntimeUpdateConfirmationRequiredException) when (probing) { throw; }
         catch (Exception error)
         {
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));

@@ -76,6 +76,21 @@ public sealed class AgentControlStore(IConfiguration configuration)
             !r.IsDBNull(3) && r.GetBoolean(3), r.IsDBNull(4) ? null : r.GetString(4), r.GetBoolean(5));
     }
 
+    public async Task<string?> OutcomeAsync(Guid id, string owner, string? source, string target,
+        string operation, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("""
+            SELECT outcome FROM session_controls WHERE id = $1 AND owner = $2
+                AND session_id = $3 AND operation = $4 AND source_id IS NOT DISTINCT FROM $5
+            """);
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(owner);
+        cmd.Parameters.AddWithValue(target);
+        cmd.Parameters.AddWithValue(operation);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)source ?? DBNull.Value);
+        return await cmd.ExecuteScalarAsync(ct) as string;
+    }
+
     public async Task<IReadOnlyList<ControlAttempt>> HistoryAsync(string owner, string id, CancellationToken ct)
     {
         await using var cmd = _db.CreateCommand("""

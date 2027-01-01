@@ -48,10 +48,13 @@ public class ManualRuntimeUpdateTests
         rig.HoldSave = true;
         rig.Stale = scenario == "stale";
         rig.ReplacedOnceSaved = scenario == "changed";
-        var task = controls.ActAsync(new("owner", "via API token desk"), "session", false,
-            new("Save the report", Guid.NewGuid(), scenario == "interrupt"), default);
+        var request = new ControlRequest("Save the report", Guid.NewGuid(), scenario == "interrupt");
+        Task<ControlReply> Pause(ControlRequest attempt) =>
+            controls.ActAsync(new("owner", "via API token desk"), "session", false, attempt, default);
+        var task = Pause(request);
         await Task.WhenAny(task, rig.Saving.Task).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(rig.Saving.Task.IsCompleted);
+        Assert.Equal("pending", (await Pause(request)).Status);
         Assert.Equal(scenario != "interrupt", rig.IdleRequested);
         Assert.False(rig.Deleting);
         if (scenario == "disabled")
@@ -60,6 +63,17 @@ public class ManualRuntimeUpdateTests
         var result = await task;
         var paused = scenario is "idle" or "interrupt";
         Assert.Equal(paused ? "paused" : "refused", result.Status);
+        if (scenario == "idle") Assert.Equal(result, await Pause(request));
+        if (scenario == "stale")
+        {
+            var again = await Pause(request with { Interrupt = true });
+            Assert.Equal("failed", again.Status);
+            Assert.Contains("new request ID", again.Message);
+            rig.Stale = false;
+            var retry = await Pause(request with { Interrupt = true, RequestId = Guid.NewGuid() });
+            Assert.Equal("paused", retry.Status);
+            paused = true;
+        }
         Assert.Equal(paused, rig.Deleting);
         Assert.Equal(paused, (await store.ReadAsync("owner", "session", default)).AgentPaused);
         Assert.Equal(paused ? "Paused" : "Running", (await db.Sessions.GetByIdAsync("session"))!.Status);

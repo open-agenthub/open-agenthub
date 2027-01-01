@@ -2922,10 +2922,10 @@ function createCommonServer(options = {}) {
       stopped: providerNativeStopped, markerSeen: Boolean(providerTargetRequest && prompt && raw.includes(JSON.stringify(prompt).slice(1, -1))) };
   }
 
-  async function canQuiesceTerminal() {
+  function terminalAvailable() {
     return !(runtimeDraining || modelSwitching || providerShells.size || !agentReady || exited || restartReason !== null || persisting || activityWaitingFor ||
             hubQuestionOpen || contextClear?.pending || takingForMod || modQueue.length || deferredMessages.length ||
-            !nextTurn || !await nextTurn.canQuiesce(term, () => scrollback, lastSize));
+            !nextTurn);
   }
 
   async function handleProviderSwitchRequest(request, response) {
@@ -2978,7 +2978,7 @@ function createCommonServer(options = {}) {
       if ((providerTargetRequest && !providerTargetReleased) || (providerSourceRequest && providerSourceRequest !== body.requestId))
         return fileError(response, 409, 'switch_already_pending');
       if (!providerSourceRequest) {
-        if (!await canQuiesceTerminal()) {
+        if (!terminalAvailable() || !await nextTurn.canQuiesce(term, () => scrollback, lastSize) || !terminalAvailable()) {
           // Record guard state, never draft text or native screen contents, for held operations.
           console.log('[agent] Provider source safe point held: ' + JSON.stringify({
             draining: runtimeDraining, modelSwitching, shells: providerShells.size, ready: agentReady,
@@ -3042,7 +3042,9 @@ function createCommonServer(options = {}) {
       // draft, open-dialog and pending-input checks as a provider change after a Stop hook.
       const confirmed = request.headers['x-agent-confirmed-pause'] === '1';
       const terminalIdle = !confirmed && !chatMode && request.headers['x-agent-idle-pause'] === '1' &&
-        completedHookTurn && await canQuiesceTerminal() && completedHookTurn && !pendingApprovals.length && !promptDraft;
+        completedHookTurn && terminalAvailable() && await nextTurn.canQuiesce(term, () => scrollback, lastSize) &&
+        // A fleet message can arrive while the terminal checks its prompt. No await before reservation.
+        terminalAvailable() && completedHookTurn && !pendingApprovals.length && !promptDraft;
       if (exited || restartReason !== null || runtimeDraining || modelSwitching || providerSourceRequest ||
           (!confirmed && !terminalIdle && (!chatMode || !chat || outstandingRuntimeTurns || pendingChatDeliveries ||
             takingForMod || modQueue.length || deferredMessages.length || persisting)))

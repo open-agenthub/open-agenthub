@@ -224,12 +224,12 @@ public sealed class AgentHubMcpTools(
     }
 
     [McpServerTool(Name = "session_pause")]
-    [Description("Save and pause an owned running session. Wait for idle unless the owner explicitly requested interruption. Reuse the same request ID on a retry.")]
+    [Description("Save and pause an owned running session. Pausing stops background processes. Wait for idle unless the owner explicitly requested interruption. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.")]
     public Task<ControlReply> PauseSession(string id, string reason, Guid requestId, bool interrupt = false, CancellationToken ct = default)
         => ControlAsync(id, false, new(reason, requestId, interrupt), ct);
 
     [McpServerTool(Name = "session_resume")]
-    [Description("Resume an owned paused or failed session with its saved conversation. A person’s pause requires the owner to resume in AgentHub. Reuse the same request ID on a retry.")]
+    [Description("Resume an owned paused or failed session with its saved conversation. A person’s pause requires the owner to resume in AgentHub. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.")]
     public Task<ControlReply> ResumeSession(string id, string reason, Guid requestId, CancellationToken ct = default)
         => ControlAsync(id, true, new(reason, requestId), ct);
 

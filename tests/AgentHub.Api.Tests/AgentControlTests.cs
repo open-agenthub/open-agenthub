@@ -1,3 +1,12 @@
+using System.Net;
+using System.Net.Http.Json;
+using AgentHub.Api.Auth;
+using AgentHub.Api.Controllers;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
@@ -7,6 +16,49 @@ namespace AgentHub.Api.Tests;
 
 public class AgentControlTests
 {
+    [PostgreSqlFact]
+    public async Task OnlyTheSignedInProjectPageCanChangeTheSetting()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var projects = new PostgresProjectStore(db.Configuration);
+        await projects.InitializeAsync();
+        var project = await projects.CreateAsync("owner", new("Reports", null));
+        await db.AddSessionAsync("owner", "source");
+        var session = await db.Sessions.GetByIdAsync("source");
+        var tokens = new ApiTokenStore(db.Configuration);
+        await tokens.InitializeAsync();
+        var personal = Guid.NewGuid().ToString("N");
+        await tokens.CreateAsync("owner", "desk", personal);
+        var signIn = Guid.NewGuid().ToString("N");
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddControllers().AddApplicationPart(typeof(ProjectsController).Assembly);
+        builder.Services.AddSingleton<IProjectStore>(projects);
+        builder.Services.AddSingleton(HubAuthOptions.ForApiKey(signIn, "owner"));
+        builder.Services.AddSingleton(new ApiKeyFailureLimiter());
+        builder.Services.AddAuthentication(ApiKeyAuthHandler.SchemeName)
+            .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthHandler>(ApiKeyAuthHandler.SchemeName, _ => { });
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        foreach (var key in new[] { personal, session!.CallbackToken, signIn })
+        {
+            client.DefaultRequestHeaders.Authorization = new("Bearer", key);
+            using var result = await client.PatchAsJsonAsync("/api/projects/" + project.Id, new { agentControls = false });
+            Assert.Equal(key == signIn ? HttpStatusCode.OK : HttpStatusCode.Unauthorized, result.StatusCode);
+            Assert.Equal(key != signIn, (await projects.GetAsync("owner", project.Id))!.AgentControls);
+        }
+        var methods = typeof(ProjectsController).Assembly.GetTypes().SelectMany(t => t.GetMethods())
+            .Where(m => m.CustomAttributes.Any(a => a.AttributeType.Name == "McpServerToolAttribute"));
+        Assert.DoesNotContain(methods, m => m.GetParameters().Any(p => p.ParameterType == typeof(UpdateProjectRequest)
+            || p.Name == "agentControls") || m.Name == "UpdateProject");
+    }
+
     [PostgreSqlFact]
     public async Task ControlsFollowBothProjectSettingsAndCurrentOwnership()
     {
