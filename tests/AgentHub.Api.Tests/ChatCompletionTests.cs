@@ -116,7 +116,7 @@ public class ChatCompletionTests
     }
 
     [PostgreSqlFact]
-    public async Task AWaitingAnswerBelongsToItsTurn()
+    public async Task WhileANoticeWaits_EveryTurnJoinsIt()
     {
         await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
         await db.AddSessionAsync("alice", "s1");
@@ -131,18 +131,52 @@ public class ChatCompletionTests
             await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
             return (await store.ClaimAsync(default))?.Text;
         }
-        // The next turn comes from the web and its start was not reported.
+        // The next turn comes from the web and its start was not reported. The answer to the person stays.
         foreach (var plainFirst in new[] { false, true })
         {
             await store.BeginAsync("s1", "alice", "telegram", default);
             await Answer("answer", "t1");
             if (plainFirst) await Answer("web answer", "t2");
             await Add("web addition", "t2");
-            await Add("question", "t1");
-            Assert.Equal("answer\n\nquestion", await SentAsync());
-            await Answer("web answer", "t2");
+            // Repeats of both turns.
+            await Answer("answer", "t1");
             await Add("web addition", "t2");
+            Assert.Equal(plainFirst ? "answer\n\nweb answer\n\nweb addition" : "answer\n\nweb addition", await SentAsync());
+            // The row names the later turn now.
+            await Answer("answer", "t1");
+            await Answer("another web answer", "t2");
+            await Add("late for t1", "t1");
             Assert.Null(await SentAsync());
+            await Add("question", "t2");
+            Assert.Equal("question", await SentAsync());
+        }
+
+        // A person writes while a turn from the web is running: its end comes first, then their answer.
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await Answer("end of the web turn", "t1");
+        await Answer("answer to the person", "t2");
+        Assert.Equal("end of the web turn\n\nanswer to the person", await SentAsync());
+
+        // Two turns can say the same.
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await Answer("Done.", "t1");
+        await Answer("Done.", "t2");
+        await Answer("Done.", "t1");
+        Assert.Equal("Done.\n\nDone.", await SentAsync());
+
+        // An addition that arrives before the answer it belongs to.
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await Add("question", "t1");
+        await Answer("answer", "t1");
+        Assert.Equal("question\n\nanswer", await SentAsync());
+
+        // One side names no turn: a plain notice replaces, as it always did.
+        foreach (var (first, second) in new[] { (null, "t1"), ("t1", null), ((string?)null, (string?)null) })
+        {
+            await store.BeginAsync("s1", "alice", "telegram", default);
+            await Answer("first stop", first);
+            await Answer("second stop", second);
+            Assert.Equal("second stop", await SentAsync());
         }
 
         // The answer itself reported twice, before and after an addition and after it left.
