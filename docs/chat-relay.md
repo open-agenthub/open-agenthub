@@ -91,7 +91,8 @@ What we rejected:
 - *No reminder in unattended runs.* Nobody is there to ask the agent afterwards.
 
 Every doubt ends in "send": no note, another turn or conversation, a transcript that is missing, shorter
-than before or behind, a row nobody knows. The note holds the answer unmasked. It is written with mode
+than before or behind. The kinds of rows that carry no input are listed by name, as real transcripts have
+them, and every other kind counts as input. The note holds the answer unmasked. It is written with mode
 0600 beside its final name and renamed, no link is followed, and it is removed when it was used and at the
 next prompt. It lies in `TMPDIR`, outside the state directory a pause saves.
 

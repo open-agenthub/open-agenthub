@@ -165,8 +165,25 @@ function onlyNote(env = process.env, fsImpl = fs) {
   return files.length === 1 ? load(files[0], fsImpl) : null;
 }
 
-// Items a Codex turn consists of besides messages: the model's own calls and their results.
-const CODEX_OWN_ITEM = /^(reasoning|ghost_snapshot|.*_call|.*_call_output|.*_search_output)$/;
+// The kinds of rows that carry no input, as real transcripts of Claude Code 2.1.358 and Codex 0.180.0
+// have them (tests/ReminderTurnProof). Every kind that is not here counts as input: a later CLI can put a
+// person's message into a new one, and the answer to it must not go missing without anyone noticing.
+// What is missing here costs a message too many, and then belongs into the list.
+const CLAUDE_ROWS = new Set(['ai-title', 'api-request', 'api-request-blob', 'api-request-route', 'api-request-shape',
+  'atis-latch', 'call-started', 'cost-state', 'file-history-snapshot', 'last-prompt', 'mode', 'permission-mode', 'pr-link',
+  // A prompt that waits. Once the turn takes it in, a queued_command attachment says so.
+  'queue-operation', 'session-owner', 'tools-used']);
+const CLAUDE_SYSTEM = new Set(['stop_hook_summary', 'turn_duration']);
+const CLAUDE_ATTACHMENTS = new Set(['agent_listing_delta', 'auto_mode', 'command_permissions', 'credential_org',
+  'critical_system_reminder', 'date', 'deferred_tools_delta', 'deferred_tools_record', 'environment',
+  // Its text has a user row of its own, which readRow judges.
+  'hook_blocking_error', 'hook_success', 'instructions', 'mcp_instructions_delta', 'model', 'prompt_snapshot',
+  'remote_session_change', 'session_context', 'silent_turn_reminder', 'skill_listing']);
+// event_msg repeats for the screen what the response items hold.
+const CODEX_ROWS = new Set(['event_msg', 'session_meta', 'token_usage_record', 'turn_context', 'world_state']);
+// The model's own calls and their results.
+const CODEX_ITEMS = new Set(['custom_tool_call', 'custom_tool_call_output', 'function_call', 'function_call_output',
+  'ghost_snapshot', 'image_generation_call', 'local_shell_call', 'reasoning', 'tool_search_call', 'tool_search_output', 'web_search_call']);
 
 function textOf(content, type) {
   if (typeof content === 'string') return content.trim();
@@ -180,24 +197,25 @@ function readRow(row) {
   if (row.type === 'response_item') {
     const item = row.payload;
     if (!item || typeof item !== 'object') return { kind: 'input' };
-    if (item.type !== 'message') return CODEX_OWN_ITEM.test(item.type) ? null : { kind: 'input' };
+    if (item.type !== 'message') return CODEX_ITEMS.has(item.type) ? null : { kind: 'input' };
     if (item.role === 'assistant') return { kind: 'answer', text: textOf(item.content, /^(output_)?text$/) };
-    if (item.role !== 'user') return null;
+    if (item.role === 'developer') return null;
+    if (item.role !== 'user') return { kind: 'input' };
     // The reasons of all Stop hooks arrive in one message, each in its own element.
     const text = textOf(item.content, /^(input_)?text$/);
     const reasons = [...text.matchAll(/<hook_prompt\b[^>]*>([\s\S]*?)<\/hook_prompt>/g)];
     const rest = text.replace(/<hook_prompt\b[^>]*>[\s\S]*?<\/hook_prompt>/g, '').trim();
     return { kind: reasons.length > 0 && !rest && reasons.every(reason => reason[1].trim() === REMINDER) ? 'reminder' : 'input' };
   }
-  if (row.type === 'compacted') return { kind: 'input' };
   // A subagent's rows are steps inside the turn.
   if (row.isSidechain === true) return null;
   if (row.type === 'assistant') {
     return { kind: 'answer', text: textOf(row.message?.content, /^text$/), error: row.isApiErrorMessage === true };
   }
   if (row.type === 'attachment') {
-    // A prompt taken into the running turn, and a message the fleet mod appended to it.
-    return ['queued_command', 'plugin_note'].includes(row.attachment?.type) ? { kind: 'input' } : null;
+    // Not in the list on purpose: queued_command, a prompt taken into the running turn, and plugin_note, a
+    // message the fleet mod appended to it.
+    return CLAUDE_ATTACHMENTS.has(row.attachment?.type) ? null : { kind: 'input' };
   }
   if (row.type === 'user') {
     const content = row.message?.content;
@@ -206,7 +224,8 @@ function readRow(row) {
     if (row.isMeta === true && typeof row.sourceToolUseID === 'string') return null;
     return { kind: row.isMeta === true && textOf(content, /^text$/) === 'Stop hook feedback:\n' + REMINDER ? 'reminder' : 'input' };
   }
-  return null;
+  if (row.type === 'system') return CLAUDE_SYSTEM.has(row.subtype) ? null : { kind: 'input' };
+  return CLAUDE_ROWS.has(row.type) || CODEX_ROWS.has(row.type) ? null : { kind: 'input' };
 }
 
 /**

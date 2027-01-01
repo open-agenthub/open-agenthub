@@ -20,13 +20,20 @@ const claude = {
   reminder: { type: 'user', isMeta: true, message: { role: 'user', content: 'Stop hook feedback:\n' + REMINDER } },
   tool: [
     { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } },
-    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } }
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } },
+    // An opened skill, and the rows the CLI writes for itself.
+    { type: 'user', isMeta: true, sourceToolUseID: 't', message: { role: 'user', content: [{ type: 'text', text: 'Base directory for this skill' }] } },
+    { type: 'attachment', attachment: { type: 'command_permissions', allowedTools: [] } },
+    { type: 'system', subtype: 'stop_hook_summary' }, { type: 'last-prompt' }, { type: 'queue-operation', operation: 'enqueue' }
   ],
   inputs: {
     'a prompt taken into the turn': { type: 'attachment', attachment: { type: 'queued_command', prompt: 'And the tests?' } },
     'a priority message of another agent': { type: 'attachment', attachment: { type: 'plugin_note', content: ['FLEET'] } },
     'another hook that continued the turn': { type: 'user', isMeta: true, message: { role: 'user', content: 'Stop hook feedback:\nFLEET' } },
-    'a prompt row': { type: 'user', message: { role: 'user', content: 'And the tests?' } }
+    'a prompt row': { type: 'user', message: { role: 'user', content: 'And the tests?' } },
+    'an attachment nobody knows': { type: 'attachment', attachment: { type: 'brand_new_input' } },
+    'a system row nobody knows': { type: 'system', subtype: 'brand_new_input' },
+    'a row nobody knows': { type: 'brand-new-input' }
   }
 };
 const message = (role, ...texts) => ({ type: 'response_item', payload: { type: 'message', role,
@@ -37,12 +44,15 @@ const codex = {
   reminder: message('user', `<hook_prompt hook_run_id="stop:8:/x">${REMINDER}</hook_prompt>`),
   tool: [
     { type: 'response_item', payload: { type: 'function_call', name: 'exec_command', arguments: '{}' } },
-    { type: 'response_item', payload: { type: 'function_call_output', output: 'ok' } }
+    { type: 'response_item', payload: { type: 'function_call_output', output: 'ok' } },
+    { type: 'event_msg', payload: { type: 'item_completed' } }, { type: 'turn_context' }, message('developer', 'context')
   ],
   inputs: {
     'a steered prompt': message('user', 'And the tests?'),
     'another hook that continued the turn': message('user', '<hook_prompt hook_run_id="stop:9:/x">FLEET</hook_prompt>'),
-    'an item nobody knows': { type: 'response_item', payload: { type: 'brand_new_input' } }
+    'an item nobody knows': { type: 'response_item', payload: { type: 'brand_new_input' } },
+    'a role nobody knows': message('brand_new_role', 'And the tests?'),
+    'a row nobody knows': { type: 'brand_new_input' }
   }
 };
 
