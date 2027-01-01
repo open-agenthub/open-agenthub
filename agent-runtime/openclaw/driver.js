@@ -64,8 +64,14 @@ function savedChat(env) {
     const dir = path.join(env.OPENCLAW_STATE_DIR || path.join(env.HOME, '.openclaw'),
       'agents', agentId(env), 'sessions');
     const file = path.join(dir, 'sessions.json');
-    if (!fs.lstatSync(file, { throwIfNoEntry: false })) return null;
-    const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+    let raw;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+    const index = JSON.parse(raw);
     if (!index || typeof index !== 'object' || Array.isArray(index)) throw new Error();
     let found = false;
     const prefix = 'agent:' + agentId(env) + ':';
