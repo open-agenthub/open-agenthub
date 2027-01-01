@@ -13,6 +13,7 @@ using Xunit;
 namespace AgentHub.Api.Tests;
 
 /// <summary>Auto-delete and an agent at work (#916): the real sweep, lock and stores.</summary>
+[Collection("Session s on Postgres")] // They lock the same session id, for the whole database.
 public sealed class SessionExpiryWorkingPostgresTests
 {
     [PostgreSqlFact]

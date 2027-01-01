@@ -11,6 +11,7 @@ const { switchModel, renderLines, ModelSwitchError, RENDER_BYTES: MODEL_SWITCH_R
 const { slimRecord } = require('./transcript-records');
 
 const { loadDriver, validateDriver } = require('./driver-contract');
+const { assertTaskIsText } = require('./prompt-argument');
 const { LocalFileStore, LocalFileError } = require('../files/local-store');
 const { AttachmentMaterializer } = require('../files/materialize');
 const credentials = require('./credential-install');
@@ -1783,6 +1784,7 @@ function createCommonServer(options = {}) {
     activityApproval = null;
     pendingApprovals = [];
     closeHubQuestion();
+    assertTaskIsText(driver, env, allowResume);
     const command = driver.buildCommand(env, allowResume);
     attemptedResume = driver.isResumeCommand(command);
     attemptOutput = '';
