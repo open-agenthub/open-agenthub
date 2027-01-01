@@ -177,7 +177,8 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
 
     /// <summary>
     /// Upsert the identity seen at login. Keeps existing Slack prefs. With <paramref name="nameIsUsername"/>
-    /// the name is only a stand-in: it fills an empty field and never replaces the name from the identity provider.
+    /// the name is only a stand-in: it is stored only where the name is NULL,
+    /// and never replaces one from the identity provider.
     /// </summary>
     public async Task RecordLoginAsync(string owner, string? email, string? displayName, bool nameIsUsername = false,
         CancellationToken ct = default)

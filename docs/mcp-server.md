@@ -224,7 +224,7 @@ copy pod tokens or browser logins to a workstation.
 ### The name of a person
 
 The access token of the MCP sign-in carries the username as the name, because the hub issues it and keeps no
-full name for it. So an MCP request only fills an empty name; it never replaces the one the identity provider
+full name for it. So an MCP request only sets a name where none is stored; it never replaces the one the identity provider
 sent with a web sign-in. Otherwise "Jane Doe" becomes "jdoe" in the share picker and in chat messages.
 
 The hub tells the two apart by the authentication scheme that accepted the request. Comparing the name with the
