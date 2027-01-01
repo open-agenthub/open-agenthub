@@ -176,3 +176,36 @@ their value directly.
 
 Setting `value` and sending the events ourselves was rejected: frameworks that watch the value
 setter drop such an event, and undo in the field is lost.
+
+### Where page actions run
+
+The browser supervisor runs page tools against the same visible window as the viewer.
+Each tool process keeps its selected tab and references in a separate connection there.
+The supervisor retains up to eight connections in order of last use so an abandoned
+process does not keep resources forever. A replaced browser or evicted connection
+requires a fresh snapshot. The hub chooses the running lease for each request,
+including the run identity for a scheduled session.
+
+Returning page data over the existing browser control channel gives one place to
+prepare page results. A separate implementation for older images would let snapshot
+and typing behaviour drift, so both images build from the same page code.
+During an update each call can reach a different hub. Only a missing route
+permits direct access for that call. A refusal or a timeout could follow an action
+that already ran. Retrying could click twice. References stay on the connection
+that issued them. If a click cannot reach that connection, take a fresh snapshot.
+
+The supervisor tracks the tool connection across asynchronous calls. A late
+exception closes that connection and fails its pending calls without ending the
+browser or the other connections. Only the event category goes to the log.
+
+The supervisor connects to Chromium locally on 9223. Updated page tools reach the
+supervisor through the hub on the browser control port. Session access to the
+forwarded debugging port 9222 is still used by older session images and the direct
+fallback when either the hub or the browser lacks the page route. The standalone
+image smoke test also uses the forwarded port from its host. Removing the forward
+would require retiring that compatibility path and adapting the smoke test.
+
+A navigation waits up to 30 seconds. The hub gives the supervisor 50 seconds and
+the tool gives the hub 55 seconds. Page responses are limited to 32 MiB to allow
+for base64 screenshots and large snapshots, while other calls retain the 64 KiB
+limit. A timeout ends the call without repeating the action.
