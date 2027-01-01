@@ -116,8 +116,10 @@ test('any sequence of prompts and turns reads as what waits and what has started
 test('what is not clear counts as nothing waiting', () => {
   assert.deepEqual(waiting(queue('enqueue', 'a'), queue('brand-new')), []);
   assert.deepEqual(waiting(queue('enqueue', 'a'), '{"type":"queue-operation","oper'), ['a']);
-  const env = { HOME: os.tmpdir(), AGENTHUB_CALLBACK_TOKEN: 'callback-token' };
-  assert.deepEqual(promptReport({ transcript_path: path.join(os.tmpdir(), 'missing.jsonl') }, env), {});
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-'));
+  const env = { HOME: empty, AGENTHUB_CALLBACK_TOKEN: 'callback-token' };
+  assert.deepEqual(promptReport({ transcript_path: path.join(empty, 'missing.jsonl') }, env), {});
+  fs.rmSync(empty, { recursive: true });
   assert.deepEqual(promptReport({}, env), {});
 });
 
