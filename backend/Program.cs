@@ -373,6 +373,8 @@ builder.Services.AddHostedService<SessionExpirySweepService>();
 builder.Services.AddSingleton<AgentHub.Api.Persistence.ISessionInterruptionStore, AgentHub.Api.Persistence.PostgresSessionInterruptionStore>();
 builder.Services.AddSingleton(sp => SessionInterruptionOptions.From(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<ISessionRecoveryRuntime>(sp => (KubernetesSessionService)sp.GetRequiredService<ISessionService>());
+builder.Services.AddSingleton<AgentHub.Api.Persistence.StartProblemStore>();
+builder.Services.AddSingleton<StartProblemMonitor>();
 builder.Services.AddHostedService<SessionInterruptionRecoveryService>();
 builder.Services.AddSingleton<TranscriptHistoryTrim>();
 builder.Services.AddHostedService<TranscriptHistoryTrimService>();

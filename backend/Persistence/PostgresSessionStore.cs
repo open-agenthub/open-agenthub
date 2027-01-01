@@ -83,6 +83,7 @@ public sealed class SessionRecord
     public string? ClaudeSessionId { get; init; }
     /// <summary>Pending | Running | Succeeded | Failed | Scheduled.</summary>
     public string Status { get; set; } = "Pending";
+    public DateTime? StartProblemAt { get; set; }
     public string? FailureReason { get; set; }
     public string? SaveWarning { get; set; }
     public DateTime? WarningSaveTime { get; set; }
@@ -576,6 +577,7 @@ public sealed class PostgresSessionStore : ISessionStore
         await SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), PostgresProjectStore.Ddl, ct);
         await SchemaScript.ApplyAsync(_db, nameof(SessionCreation), SessionCreation.Ddl, ct);
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStartMarker), PostgresSessionStartMarker.Ddl, ct);
+        await StartProblemStore.InitializeAsync(_db, ct);
         await StoredFailureReasons.RewriteSessionsAsync(_db, ct);
     }
 
@@ -767,6 +769,8 @@ public sealed class PostgresSessionStore : ISessionStore
     private static readonly Dictionary<string, string> FieldAssignments = new()
     {
         [nameof(SessionRecord.Status)] = "status = @status",
+        // Only a requested resume clears the previous incident when going back to Pending.
+        [nameof(SessionRecord.StartProblemAt)] = "start_problem_at = NULL, start_notice = NULL",
         [nameof(SessionRecord.FailureReason)] = "failure_reason = @failureReason",
         [nameof(SessionRecord.QuestionPending)] = "question_pending = @qp",
         [nameof(SessionRecord.GitPatIdsJson)] = "git_pat_ids = @gitPatIds",
@@ -1230,7 +1234,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at, runtime_mcp_problems, repository_settings, repository_settings_report, routine_upload_sites, start_files FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at, runtime_mcp_problems, repository_settings, repository_settings_report, routine_upload_sites, start_files, start_problem_at FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -1335,6 +1339,7 @@ public sealed class PostgresSessionStore : ISessionStore
         AllowedToolsJson = r.IsDBNull(25) ? null : r.GetString(25),
         UiMode = r.GetString(26),
         McpServerIdsJson = r.IsDBNull(27) ? null : r.GetString(27),
+        StartProblemAt = r.IsDBNull(71) ? null : r.GetDateTime(71),
         StartFiles = r.IsDBNull(70) ? null : JsonSerializer.Deserialize<StartFiles>(r.GetString(70)),
         RoutineUploadSites = JsonSerializer.Deserialize<Dictionary<string, string>>(r.GetString(69))!,
         AutoApprove = r.GetBoolean(28), ScheduledBrowser = r.GetBoolean(63),
