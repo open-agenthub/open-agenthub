@@ -25,7 +25,7 @@ const asked = [];
 const server = http.createServer((req, res) => {
   const url = decodeURIComponent(req.url);
   req.resume();
-  asked.push(url);
+  asked.push(url.replace(/[\r\n]/g, ' ')); // ends up in the build log
   if (url === '/sdk.tgz') return res.end(fs.readFileSync(path.join(home, 'sdk.tgz')));
   const found = url === '/' + SDK;
   res.writeHead(found ? 200 : 404, { 'content-type': 'application/json' });
