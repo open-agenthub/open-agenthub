@@ -252,6 +252,27 @@ internal sealed class InMemorySkillStore : ISkillStore
         return Task.FromResult(record);
     }
 
+    public Task<SessionSave> SaveFromSessionAsync(string owner, string id, SaveSkillRequest request,
+        int? baseVersion, bool import, CancellationToken ct)
+    {
+        lock (_items)
+        {
+            if (!_items.TryGetValue(id, out var current) || current.Owner != owner)
+                throw SkillConflict.Missing(request.Name);
+            SkillConflict.Check(current, request, null);
+            if (import)
+            {
+                for (var v = current.Version; v > 0; v--)
+                    if (_contents[(id, v)] == request.Content &&
+                        _files[(id, v)].OrderBy(f => f.Path, StringComparer.Ordinal)
+                            .SequenceEqual((request.Files ?? []).OrderBy(f => f.Path, StringComparer.Ordinal)))
+                        return Task.FromResult(new SessionSave(current, v));
+            }
+            SkillConflict.Check(current, request, baseVersion);
+            return Task.FromResult(new SessionSave(UpdateAsync(owner, id, request, ct).Result));
+        }
+    }
+
     public Task<SkillRecord> UpdateAsync(string owner, string id, SaveSkillRequest request, CancellationToken ct = default)
     {
         if (!_items.TryGetValue(id, out var record) || record.Owner != owner)

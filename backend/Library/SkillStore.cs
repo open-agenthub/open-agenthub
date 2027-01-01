@@ -4,11 +4,29 @@ using Npgsql;
 
 namespace AgentHub.Api.Library;
 
+public sealed record SessionSave(SkillRecord Record, int? MatchedVersion = null);
+
+public sealed class SkillConflict(string message) : ArgumentException(message)
+{
+    public static SkillConflict Missing(string name) =>
+        new($"Skill '{name}' is no longer in this library, so keep your edit and upload it under a new name.");
+
+    public static void Check(SkillRecord current, SaveSkillRequest request, int? baseVersion)
+    {
+        if (current.Name != request.Name || current.ProjectId != request.ProjectId)
+            throw Missing(request.Name);
+        if (baseVersion != null && current.Version != baseVersion)
+            throw new SkillConflict($"Skill '{current.Name}' is now v{current.Version}, so use get_skill in another directory to compare before uploading.");
+    }
+}
+
 public interface ISkillStore
 {
     Task InitializeAsync(CancellationToken ct = default);
     Task<SkillRecord> CreateAsync(string owner, SaveSkillRequest request, CancellationToken ct = default);
     Task<SkillRecord> UpdateAsync(string owner, string id, SaveSkillRequest request, CancellationToken ct = default);
+    Task<SessionSave> SaveFromSessionAsync(string owner, string id, SaveSkillRequest request,
+        int? baseVersion, bool import, CancellationToken ct);
     Task DeleteAsync(string owner, string id, CancellationToken ct = default);
     Task<IReadOnlyList<SkillRecord>> ListByOwnerAsync(string owner, CancellationToken ct = default);
     /// <summary>Fetches records by id regardless of owner — access is the caller's concern.</summary>
@@ -167,6 +185,14 @@ public sealed class SkillStore : ISkillStore
 
     public async Task<SkillRecord> UpdateAsync(
         string owner, string id, SaveSkillRequest request, CancellationToken ct = default)
+        => (await SaveFromSessionAsync(owner, id, request, null, false, ct, fromSession: false)).Record;
+
+    public Task<SessionSave> SaveFromSessionAsync(string owner, string id, SaveSkillRequest request,
+        int? baseVersion, bool import, CancellationToken ct) =>
+        SaveFromSessionAsync(owner, id, request, baseVersion, import, ct, fromSession: true);
+
+    private async Task<SessionSave> SaveFromSessionAsync(string owner, string id, SaveSkillRequest request,
+        int? baseVersion, bool import, CancellationToken ct, bool fromSession)
     {
         var name = LibraryValidation.ValidateSkillName(request.Name);
         var description = LibraryValidation.ValidateDescription(request.Description);
@@ -174,7 +200,7 @@ public sealed class SkillStore : ISkillStore
         var comment = LibraryValidation.ValidateComment(request.Comment);
         var files = LibraryValidation.ValidateSkillFiles(request.Files);
         return await SaveNewVersionAsync(owner, id, name, description, content,
-            request.SavedBy ?? owner, comment, files, ct);
+            request.SavedBy ?? owner, comment, files, ct, fromSession ? request : null, baseVersion, import);
     }
 
     public async Task<SkillRecord> RestoreVersionAsync(
@@ -186,26 +212,51 @@ public sealed class SkillStore : ISkillStore
         var content = await GetVersionContentAsync(id, version, ct)
             ?? throw new KeyNotFoundException();
         var files = await GetFilesAsync(id, version, ct);
-        return await SaveNewVersionAsync(owner, id, target.Name, target.Description, content,
-            savedBy ?? owner, $"Restored version {version}.", files, ct);
+        return (await SaveNewVersionAsync(owner, id, target.Name, target.Description, content,
+            savedBy ?? owner, $"Restored version {version}.", files, ct)).Record;
     }
 
     /// <summary>Bumps the head to a fresh version and archives it in skill_versions.
     /// The head's version counter is the single source of the next number.
     /// files null = the new version keeps the current head's files.</summary>
-    private async Task<SkillRecord> SaveNewVersionAsync(
+    private async Task<SessionSave> SaveNewVersionAsync(
         string owner, string id, string name, string description, string content,
-        string savedBy, string comment, IReadOnlyList<SkillFile>? files, CancellationToken ct)
+        string savedBy, string comment, IReadOnlyList<SkillFile>? files, CancellationToken ct,
+        SaveSkillRequest? session = null, int? baseVersion = null, bool import = false)
     {
-        var current = (await GetManyAsync([id], ct)).FirstOrDefault(r => r.Owner == owner)
-            ?? throw new KeyNotFoundException();
+        // Lock before choosing artifact keys too. A losing writer could otherwise overwrite
+        // the winner's files before the optimistic SQL check, even on a different replica.
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using var head = new NpgsqlCommand($"{SelectBase} WHERE id = @id AND owner = @owner FOR UPDATE", connection);
+        head.Parameters.AddWithValue("id", id);
+        head.Parameters.AddWithValue("owner", owner);
+        var current = (await QueryAsync(head, ct)).SingleOrDefault();
+        if (current is null)
+        {
+            if (session != null) throw SkillConflict.Missing(name);
+            throw new KeyNotFoundException();
+        }
         var next = current.Version + 1;
-        files ??= await GetFilesAsync(id, current.Version, ct);
+        files ??= await ReadFilesAsync(id, current.Version, ct, connection);
+        if (session != null)
+        {
+            SkillConflict.Check(current, session, null);
+            if (import)
+            {
+                for (var v = current.Version; v > 0; v--)
+                {
+                    if (await ReadContentAsync(id, v, ct, connection) != content) continue;
+                    var stored = await ReadFilesAsync(id, v, ct, connection);
+                    if (stored.OrderBy(f => f.Path, StringComparer.Ordinal).SequenceEqual(files.OrderBy(f => f.Path, StringComparer.Ordinal)))
+                        return new SessionSave(current, v);
+                }
+            }
+            SkillConflict.Check(current, session, baseVersion);
+        }
         var inS3 = await PutContentAsync(id, next, content, ct);
         var filesInS3 = await PutFilesAsync(id, next, files, ct);
 
-        // One command = one implicit transaction; the version + file rows are only
-        // written when the optimistic head update actually matched (owner + version).
         const string sql = """
             UPDATE skills
             SET name = @name, description = @description, content = @content,
@@ -220,7 +271,7 @@ public sealed class SkillStore : ISkillStore
             FROM unnest(@filePaths, @fileContents, @fileInS3) AS u(path, content, in_s3)
             WHERE EXISTS (SELECT 1 FROM skills WHERE id = @id AND owner = @owner AND version = @version)
             """;
-        await using var cmd = _db.CreateCommand(sql);
+        await using var cmd = new NpgsqlCommand(sql, connection);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("name", name);
@@ -236,19 +287,16 @@ public sealed class SkillStore : ISkillStore
         try
         {
             await using var reader = await cmd.ExecuteReaderAsync(ct);
-            if (!await reader.ReadAsync(ct))
-            {
-                // Row gone or the version moved under us (concurrent save).
-                if ((await GetManyAsync([id], ct)).All(r => r.Owner != owner))
-                    throw new KeyNotFoundException();
-                throw new ArgumentException("The skill changed concurrently — retry the save.");
-            }
-            return new SkillRecord
+            if (!await reader.ReadAsync(ct)) throw new KeyNotFoundException();
+            var saved = new SkillRecord
             {
                 Id = id, Owner = owner, Name = name, Description = description, ContentInS3 = inS3,
                 ProjectId = reader.IsDBNull(0) ? null : reader.GetString(0),
                 Version = next, CreatedAt = reader.GetDateTime(1), UpdatedAt = reader.GetDateTime(2)
             };
+            await reader.DisposeAsync();
+            await transaction.CommitAsync(ct);
+            return new SessionSave(saved);
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
         {
@@ -313,14 +361,18 @@ public sealed class SkillStore : ISkillStore
         return value is string s ? s : null;
     }
 
-    public async Task<IReadOnlyList<SkillFile>> GetFilesAsync(
+    public Task<IReadOnlyList<SkillFile>> GetFilesAsync(
         string id, int version, CancellationToken ct = default)
+        => ReadFilesAsync(id, version, ct, null);
+
+    private async Task<IReadOnlyList<SkillFile>> ReadFilesAsync(
+        string id, int version, CancellationToken ct, NpgsqlConnection? connection)
     {
         const string sql = """
             SELECT path, content, content_in_s3 FROM skill_files
             WHERE skill_id = @id AND version = @version ORDER BY path
             """;
-        await using var cmd = _db.CreateCommand(sql);
+        await using var cmd = connection == null ? _db.CreateCommand(sql) : new NpgsqlCommand(sql, connection);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("version", version);
         var rows = new List<(string Path, string? Content, bool InS3)>();
@@ -369,11 +421,15 @@ public sealed class SkillStore : ISkillStore
         return list;
     }
 
-    public async Task<string?> GetVersionContentAsync(
+    public Task<string?> GetVersionContentAsync(
         string id, int version, CancellationToken ct = default)
+        => ReadContentAsync(id, version, ct, null);
+
+    private async Task<string?> ReadContentAsync(
+        string id, int version, CancellationToken ct, NpgsqlConnection? connection)
     {
         const string sql = "SELECT content, content_in_s3 FROM skill_versions WHERE skill_id = @id AND version = @version";
-        await using var cmd = _db.CreateCommand(sql);
+        await using var cmd = connection == null ? _db.CreateCommand(sql) : new NpgsqlCommand(sql, connection);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("version", version);
         await using var reader = await cmd.ExecuteReaderAsync(ct);

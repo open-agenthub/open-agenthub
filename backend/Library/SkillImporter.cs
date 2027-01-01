@@ -4,7 +4,10 @@ namespace AgentHub.Api.Library;
 
 /// <summary>One skill as reported by an agent pod's local ~/.claude/skills scan.</summary>
 public sealed record ImportedSkill(
-    string Name, string? Description, string Content, IReadOnlyList<SkillFile>? Files);
+    string Name, string? Description, string Content, IReadOnlyList<SkillFile>? Files,
+    int? BaseVersion = null, string? BaseId = null);
+
+public sealed record SkillBase(string Name, string Id, int Version);
 
 public sealed record ImportSkillsRequest(IReadOnlyList<ImportedSkill>? Skills);
 
@@ -12,7 +15,11 @@ public sealed record ImportSkillsResult(
     IReadOnlyList<string> Created,
     IReadOnlyList<string> Updated,
     IReadOnlyList<string> Unchanged,
-    IReadOnlyList<string> Skipped);
+    IReadOnlyList<string> Skipped)
+{
+    public List<SkillBase> Bases { get; } = [];
+    public List<string> Conflicts { get; } = [];
+}
 
 /// <summary>
 /// Imports skills an agent created locally in its session (unmanaged directories
@@ -37,6 +44,7 @@ public sealed class SkillImporter
         SessionRecord session, IReadOnlyList<ImportedSkill> skills, CancellationToken ct)
     {
         List<string> created = [], updated = [], unchanged = [], skipped = [];
+        var result = new ImportSkillsResult(created, updated, unchanged, skipped);
         var own = await _skills.ListByOwnerAsync(session.Owner, ct);
 
         foreach (var skill in skills)
@@ -56,17 +64,28 @@ public sealed class SkillImporter
 
                 var existing = own.FirstOrDefault(r =>
                     r.Name == name && r.ProjectId == session.ProjectId);
-                if (existing is not null && await IsUnchangedAsync(existing, request, ct))
+                if ((skill.BaseId != null && skill.BaseId != existing?.Id)
+                    || (skill.BaseVersion != null && existing == null))
+                    throw SkillConflict.Missing(name);
+
+                var save = existing == null
+                    ? new SessionSave(await _skills.CreateAsync(session.Owner, request, ct))
+                    : await _skills.SaveFromSessionAsync(session.Owner, existing.Id, request,
+                        skill.BaseVersion, import: true, ct);
+                var record = save.Record;
+                result.Bases.Add(new(name, record.Id, save.MatchedVersion ?? record.Version));
+                if (save.MatchedVersion != null)
                 {
                     unchanged.Add(name);
                     continue;
                 }
-
-                var record = existing is null
-                    ? await _skills.CreateAsync(session.Owner, request, ct)
-                    : await _skills.UpdateAsync(session.Owner, existing.Id, request, ct);
                 (existing is null ? created : updated).Add(name);
                 await _search.IndexAsync(record, request.Content, ct);
+            }
+            catch (SkillConflict conflict)
+            {
+                result.Conflicts.Add(conflict.Message);
+                skipped.Add(skill.Name);
             }
             catch (ArgumentException e)
             {
@@ -75,17 +94,6 @@ public sealed class SkillImporter
                 skipped.Add(skill.Name);
             }
         }
-        return new ImportSkillsResult(created, updated, unchanged, skipped);
-    }
-
-    private async Task<bool> IsUnchangedAsync(
-        SkillRecord existing, SaveSkillRequest request, CancellationToken ct)
-    {
-        if (await _skills.GetContentAsync(existing, ct) != request.Content) return false;
-        var currentFiles = await _skills.GetFilesAsync(existing.Id, existing.Version, ct);
-        var incoming = request.Files ?? [];
-        if (currentFiles.Count != incoming.Count) return false;
-        var byPath = currentFiles.ToDictionary(f => f.Path, f => f.Content, StringComparer.Ordinal);
-        return incoming.All(f => byPath.TryGetValue(f.Path, out var content) && content == f.Content);
+        return result;
     }
 }
