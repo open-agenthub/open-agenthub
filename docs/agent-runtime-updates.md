@@ -405,6 +405,20 @@ there. npm in the workspace has a different prefix and still audits. It is also 
 configuration with the lowest priority, so registries and tokens of the person or the repository
 still count. So does `audit=true` in a repository, and with that a start can still run out of memory.
 
+The same file limits how long the start waits for a registry that does not answer. npm's own
+values suit a build, not somebody waiting for a prompt:
+
+| Until the first model request | npm's values | with the limits |
+|---|---|---|
+| connection refused | 71 s | 2 s |
+| packets dropped | more than 90 s | 32 s |
+| packets dropped, `.opencode` with its own `package.json` | more than 90 s | 63 s |
+
+The 15 seconds count silence, not the whole download: a download of 25 seconds and a registry that
+takes 10 seconds for every answer both still work. The price is a registry that needs longer for
+one answer. After two tries its plugin is missing in that session, and only OpenCode's log says so.
+Whoever needs more sets `fetch-timeout` in their own `.npmrc`.
+
 The image build runs `opencode/installer-check.mjs`. It points that one file at a registry of its
 own for a moment and fails when the installer does not ask there, or still sends the audit.
 
