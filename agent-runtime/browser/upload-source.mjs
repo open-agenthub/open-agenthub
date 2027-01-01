@@ -100,7 +100,7 @@ export async function uploadSelection(backend, clientId, ref, files) {
     // Reopen only after consent. The supervisor checks the digest before the
     // website sees anything. A missing source also consumes the approval.
     let bytes;
-    try { bytes = await selection(files, true); } catch { bytes = Buffer.alloc(0); }
+    try { bytes = await selection(files, true); } catch { bytes = null; }
     try { return outcome((await backend.deliverUpload(id, bytes)).state); }
     catch { return outcome('unconfirmed'); }
   }

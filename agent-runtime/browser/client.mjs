@@ -68,7 +68,11 @@ export class BrowserBackendClient {
 
   requestUpload(metadata) { return this.#request('POST', metadata, '/uploads'); }
   uploadStatus(id) { return this.#request('GET', undefined, '/uploads/' + encodeURIComponent(id)); }
-  deliverUpload(id, bytes) { return this.#request('POST', bytes, '/uploads/' + encodeURIComponent(id)); }
+  deliverUpload(id, bytes) {
+    // A missing file and a readable zero-byte file must have different outcomes.
+    return this.#request('POST', bytes ?? Buffer.alloc(0), '/uploads/' + encodeURIComponent(id) +
+      (bytes === null ? '?changed=true' : ''));
+  }
 
   async #request(method, payload, path = '') {
     const binary = Buffer.isBuffer(payload);

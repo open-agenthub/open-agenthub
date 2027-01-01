@@ -82,13 +82,13 @@ public sealed class BrowserController(
 
     [HttpPost("uploads/{uploadId}")]
     [RequestSizeLimit(BrowserDownloads.Limit)]
-    public Task<IActionResult> DeliverUpload(string id, string uploadId,
+    public Task<IActionResult> DeliverUpload(string id, string uploadId, [FromQuery] bool changed,
         [FromServices] BrowserUploads uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
     {
         if (caller.Run is not null || await TargetAsync(caller, lease, ct) is not { } target)
             return Ok(new { state = "page_changed" });
         return Ok(new { state = await uploads.DeliverAsync(caller.Session, target.Item1, target.Item2,
-            uploadId, Request.Body, Request.ContentLength, ct) });
+            uploadId, Request.Body, changed ? null : Request.ContentLength, ct) });
     }, ct);
 
     [HttpPost("downloads")]
