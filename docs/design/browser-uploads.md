@@ -11,13 +11,44 @@ check its contents.” A chat notification links to AgentHub. Approval is
 only available there, only to the current owner. A Collaborator can direct
 the agent. Viewers and share links cannot request or approve uploads.
 
-The first delivery supports approval for this selection only. The next
-file needs a new decision. A later change adds “This website for this
-session”, never preselected. It covers future eligible requests including
-those initiated by Collaborators. Owners can revoke it in browser settings.
-It survives pause and resume, ends on owner change or deletion and does
-not transfer to another session. Unattended routines need that explicit
-grant. General auto-approval never grants permission to send files.
+## B1. Permission for this launch
+
+The owner can choose “Only this time”, “This website for this session” or
+“Decline”. One selection comes first in keyboard order. The broader choice
+is never preselected. Explain that the page can pass the files on immediately
+and that eligible later files go there without a question until the session
+restarts. This includes requests initiated by Collaborators. Only the owner
+can grant or remove permission, in AgentHub. General auto-approval and chat
+notifications never grant permission.
+
+Use the actual HTTPS origin from the browser, including its effective port.
+Paths on that origin share permission. A different scheme, host, subdomain
+or port does not. Loopback HTTP stays one-time only. Retain the original
+field, site, file checks and limits for every selection. Each delivery leaves
+a line with its website, masked names, sizes and outcome in the session.
+
+Store a new permission ID in PostgreSQL for each owner, session, mode,
+launch and origin. Show allowed websites by the browser with a Remove action.
+Recheck the same ID at the delivery claim. Revocation cancels unclaimed uses.
+A transfer already claimed can finish. Regranting cannot revive an old request.
+
+A hub restart or reopening the browser leaves the list visible. A new
+session launch clears it, including resume and a runtime update. Also clear
+it on mode or owner change and deletion. Copies start empty. Keeping grants
+across launches was rejected because a person could forget the earlier choice.
+
+## B2. Separate follow-up for routines
+
+The routine editor will offer its own initially empty owner-managed HTTPS
+list. Explain before saving that turning off browser access clears the list.
+Additions apply to the next run. Removal applies immediately to new claims.
+Verify the active run and lease. Refuse an unlisted website immediately,
+without an approval card. Only accept regular files in a fresh output folder
+for this run, with each directory pinned and no hidden paths, symlinks or
+multiply linked files. The agent can copy data it can read into that folder.
+Do not infer provenance from file timestamps or offer arbitrary workspace
+paths or Files IDs. Report each attempt with masked names, sizes, website
+and outcome. Selection does not prove that the site processed the file.
 
 ## What the browser checks
 
