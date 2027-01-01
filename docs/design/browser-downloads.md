@@ -86,3 +86,19 @@ not prevent a download from the other frames.
 Watching every frame in the browser would include unrelated tabs. Watching
 only the top document misses clicks in an embedded portal, and listening
 only for completed downloads misses inline PDFs opened by the viewer.
+
+## Frames and navigation
+
+The selected document's click covers document navigations that begin after
+it in that tab. A form may target an existing hidden frame, a sibling or
+the top page. Restricting capture to newly created frames would lose those
+exports. A navigation already underway when the person clicks is outside
+that window.
+
+An ordinary document commit in the clicked frame consumes the click. A new
+document in another frame removes that frame from the candidates. An
+attachment has no document commit. Chromium does not always distinguish a
+portal export from a simultaneous automatic navigation in the selected tab.
+An unrelated frame navigating directly to an attachment during that window
+can therefore supply the first file. The one-file limit and Files checks
+still apply. Check the name and site in the conversation.

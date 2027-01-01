@@ -156,11 +156,18 @@ export class Download {
       this.clicked = match[0];
       this.clickSite = /^https?:/.test(params.payload) ? new URL(params.payload).origin : this.site;
       this.children.clear();
-    } else if (method === 'Page.frameAttached' && this.clicked && params.parentFrameId === this.clicked) {
-      // Some portals send the attachment as the initial document of a hidden frame.
+    } else if (method === 'Page.frameStartedNavigating' && this.clicked && !this.claimed) {
+      // The target of a link or form can be an existing named frame or the top page.
       this.children.add(params.frameId);
     } else if (method === 'Page.frameNavigated' && (params.frame.parentId || this.portals.has(sessionId)) && this.binding) {
-      if (params.frame.url !== 'about:blank') this.children.delete(params.frame.id);
+      // A frame ID survives navigation. Only the document that received the
+      // click can pass it on to another frame. An attachment never commits.
+      if (this.clicked === params.frame.id && !this.claimed) {
+        this.clicked = undefined;
+        this.children.clear();
+      }
+      this.children.delete(params.frame.id);
+      this.frames.delete(params.frame.id);
       // An unrelated frame may already be gone by the time its event arrives.
       await this.observeFrame(sessionId, params.frame.id).catch(() => {});
     } else if (method === 'Page.frameDetached') {
@@ -238,6 +245,7 @@ export class Download {
       this.guid = guid;
       this.file = file;
     } else if (method === 'Browser.downloadProgress' && params.guid === this.guid && this.guid) {
+      if (params.state !== 'inProgress') this.ended = true;
       if (params.totalBytes > this.limit || params.receivedBytes > this.limit) return this.abort('too_large');
       if (params.receivedBytes && !this.started) {
         this.started = true;
@@ -306,10 +314,29 @@ export class Download {
     this.closed = true;
     clearTimeout(this.timer);
     const stop = setTimeout(() => this.ws?.close(), 1000);
-    if (this.guid && !this.finished) await this.send('Browser.cancelDownload', { guid: this.guid }).catch(() => {});
+    let cancelled;
+    if (this.guid && !this.ended) {
+      // Chromium can still be opening its staging directory when it reports the size.
+      const end = Promise.withResolvers();
+      const progress = event => {
+        if (event.guid === this.guid && event.state !== 'inProgress') end.resolve();
+      };
+      this.policy.on('Browser.downloadProgress', progress);
+      const timeout = setTimeout(end.resolve, 1000);
+      void this.policy.send('Browser.cancelDownload', { guid: this.guid }).catch(() => {});
+      cancelled = end.promise.then(() => {
+        clearTimeout(timeout);
+        this.policy.off('Browser.downloadProgress', progress);
+      });
+    }
     for (const [method, listener] of this.listeners ?? []) this.policy.off(method, listener);
     await this.policy?.send('Browser.setDownloadBehavior', { behavior: 'deny', eventsEnabled: true }).catch(() => {});
     await this.closeEmptyPopups();
+    if (cancelled) {
+      await cancelled;
+      // The file worker can still create an empty parent after cancellation.
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
     if (this.ownPolicy) await this.policy.detach().catch(() => {});
     clearTimeout(stop);
     this.ws?.close();
