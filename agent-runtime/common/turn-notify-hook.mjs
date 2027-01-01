@@ -30,6 +30,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import reminderTurn from './reminder-turn.js';
+import { promptReport } from './waiting-prompts.js';
 
 const DEFAULT_MESSAGE = 'The agent finished its turn and is waiting for your reply.';
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
@@ -172,7 +173,7 @@ export async function cli({ idle = false } = {}) {
     // Claude: only the early signal for input from chat. Its idle notice reports a continued turn
     // (notify-hook.sh) and still needs the reminder's note, so nothing is decided or removed here.
     const body = isHookContinuation(payload) || payload.agent_id != null ? null : decide(payload);
-    if (body) await send({ ...body, event: 'turn-ended', idle: true, ...turn });
+    if (body) await send({ ...body, event: 'turn-ended', idle: true, ...turn, ...promptReport(payload) });
     return;
   }
   const body = decide(payload);

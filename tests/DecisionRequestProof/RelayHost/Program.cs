@@ -193,6 +193,9 @@ if (completions is not null)
         foreach (var agent in new[] { "claude", "codex" })
             await shares.UpsertDirectAsync("alice", $"job-{agent}", "carol", ShareRole.Collaborator);
     }
+    // A message with a file as ChatFollowUps notes it once the file is in the workspace (tests/ReminderTurnProof).
+    app.MapPost("/__begin/{id}/{platform}", async (string id, string platform, HttpRequest request) =>
+        await completions.BeginAsync(id, "alice", platform, default, await new StreamReader(request.Body).ReadToEndAsync()));
     app.MapPost("/__enabled/{enabled:bool}", async (bool enabled) =>
     {
         await users.SetTelegramEnabledAsync("alice", enabled);
