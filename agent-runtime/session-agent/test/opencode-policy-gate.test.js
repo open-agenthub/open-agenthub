@@ -117,6 +117,25 @@ test('a pending request is polled until someone answers', async () => {
   assert.equal(polls, 2);
 });
 
+test('waiting for a person goes on while the hub is away, and ends at a refusal or a broken answer', async () => {
+  const { createGate } = await gateModule;
+  for (const [answer, polls, runs] of [[403, 1, false], [{ decision: 'maybe' }, 1, false], ['not json', 1, false], [503, 2, true]]) {
+    const calls = [];
+    const fetchImpl = async url => {
+      const pathname = new URL(url).pathname.replace('/internal/sessions/s1', '');
+      calls.push(pathname);
+      if (pathname === '/agent-policy') return { ok: true, text: async () => '{"decision":"ask"}' };
+      if (pathname === '/permission') return { ok: true, text: async () => '{"id":"r"}' };
+      if (calls.filter(c => c === '/permission/r').length > 1) return { ok: true, text: async () => '{"decision":"allow"}' };
+      if (typeof answer === 'number') return { ok: false, status: answer };
+      return { ok: true, text: async () => typeof answer === 'string' ? answer : JSON.stringify(answer) };
+    };
+    const run = createGate({ env: ENV, fetchImpl, sleep: async () => {}, servers: [] })('bash', { command: 'ls' });
+    if (runs) await run; else await assert.rejects(run, /not approved/);
+    assert.equal(calls.filter(c => c.startsWith('/permission/r')).length, polls, String(answer));
+  }
+});
+
 test('an unanswered request expires and the call is denied', async () => {
   const { h, run } = await gate({
     '/agent-policy': { decision: 'ask' },
