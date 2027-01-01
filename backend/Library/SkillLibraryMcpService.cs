@@ -399,7 +399,7 @@ public sealed class SkillLibraryMcpService
         text.AppendLine($"{record.Name} (id {record.Id}) — latest v{record.Version}, {versions.Count} version(s):");
         foreach (var version in versions)
         {
-            text.AppendLine($"  v{version.Version}  {version.CreatedAt:yyyy-MM-dd HH:mm}Z  {version.CreatedBy}" +
+            text.AppendLine($"  v{version.Version}  {version.CreatedAt:yyyy-MM-dd HH:mm}Z  {version.CreatedByFor(session.Owner, record.Owner)}" +
                             $"{(version.Comment.Length == 0 ? "" : $"  {version.Comment}")}");
         }
         text.Append(record.Owner == session.Owner
