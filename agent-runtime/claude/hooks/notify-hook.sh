@@ -26,6 +26,7 @@ body="$(printf '%s' "$payload" | "$NODE_BIN" -e '
     // Older CLIs sent no notification_type; their permission prompt is the one fixed phrase.
     if (!kind && /^Claude needs your permission\b/.test(p.message || "")) return;
     let msg = p.message || "The agent is waiting for your reply.";
+    let read = null;
     // The CLI writes a failed model call into the transcript as a text of the agent, with a mark.
     let failed = false;
     try {
@@ -48,26 +49,33 @@ body="$(printf '%s' "$payload" | "$NODE_BIN" -e '
         let e; try { e = JSON.parse(lines[i]); } catch { continue; }
         if (e.type === "assistant" && e.message && Array.isArray(e.message.content)) {
           const t = e.message.content.filter(x => x.type === "text").map(x => x.text).join("\n").trim();
-          if (t) { msg = t; failed = e.isApiErrorMessage === true; break; }
+          if (t) { msg = read = t; failed = e.isApiErrorMessage === true; break; }
         }
       }
     } catch {}
     // After the skill reminder the last text is the reply to the reminder. The person gets the
     // answer before it, and with it what else was asked or answered since (#1090).
     let earlier = {};
+    // Ties what is added to an answer to the turn it was made in (#1105).
+    let turn;
     let reminderTurn = null;
     try { reminderTurn = require(process.argv[1]); } catch {}
     if (kind === "idle_prompt") {
       try {
-        const notice = reminderTurn.idleMessage(p);
-        if (notice) { msg = notice.message; failed = notice.failed === true; if (notice.earlier) earlier = { earlier: notice.earlier, continued: true }; }
+        const notice = reminderTurn.idleMessage(p, read);
+        if (notice) {
+          msg = notice.message;
+          if (notice.earlier) earlier = { earlier: notice.earlier, continued: true };
+          else failed = false;
+        }
+        turn = reminderTurn.turnKey(p);
         reminderTurn.forget();
       } catch {}
     }
     // idle_prompt: Claude sits at its prompt a minute after answering. The relays still need the
     // event to open their thread; the hub must not take it for an open question (#343).
     const idle = kind === "idle_prompt" ? { idle: true } : {};
-    process.stdout.write(JSON.stringify({ message: reminderTurn ? reminderTurn.whole(msg) : msg, event: "question", ...idle, ...earlier, ...(failed ? { failed } : {}) }));
+    process.stdout.write(JSON.stringify({ message: reminderTurn ? reminderTurn.whole(msg) : msg, event: "question", ...idle, ...earlier, ...(failed ? { failed } : {}), ...(turn ? { turn } : {}) }));
   });
 ' "$SCRIPT_DIR/../../common/reminder-turn.js")"
 

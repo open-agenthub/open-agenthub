@@ -107,7 +107,14 @@ test('only the reminder\'s own continuation is left out; one that answered someo
     // The next continuation of the same turn answers another agent.
     say(rolloutLine('user', '<hook_prompt hook_run_id="stop:2">A peer asks</hook_prompt>', 'input_text'), rolloutLine('assistant', 'For the peer.'));
     await runHook(codexWrapper, { ...stop, stop_hook_active: true, last_assistant_message: 'For the peer.' }, env);
-    assert.deepEqual(server.requests.map(request => request.body), [{ event: 'question', message: 'For the peer.', idle: true, continued: true }]);
+    assert.deepEqual(server.requests.map(({ body: { turn, ...body } }) => body), [{ event: 'question', message: 'For the peer.', idle: true, continued: true }]);
+    // Every report of a turn names it alike, and no id of the CLI leaves the pod.
+    await runHook(codexWrapper, stop, env);
+    await runHook(codexWrapper, { ...stop, turn_id: 'another' }, env);
+    const [added, first, later] = server.requests.map(request => request.body.turn);
+    assert.match(added, /^[0-9a-f]{32}$/);
+    assert.equal(first, added);
+    assert.notEqual(later, added);
   } finally {
     await server.close();
   }
@@ -241,7 +248,9 @@ test('run as a command in interactive mode it POSTs the question to /notify', as
     assert.equal(server.requests[0].path, '/internal/sessions/s1/notify');
     assert.equal(server.requests[0].token, 'tok');
     // Run directly, as Cursor runs it: Cursor has no structured question, so its turn end counts.
-    assert.deepEqual(server.requests[0].body, { event: 'question', message: 'Which branch should I use?' });
+    const { turn, ...body } = server.requests[0].body;
+    assert.deepEqual(body, { event: 'question', message: 'Which branch should I use?' });
+    assert.equal(typeof turn, 'string');
   } finally {
     await server.close();
   }

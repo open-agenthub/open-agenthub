@@ -78,7 +78,7 @@ for (const [name, cli] of Object.entries({ claude, codex })) {
     assert.equal(reminderTurn.isReminderTurn(w.end(N), w.env), true);
     w.write(...cli.tool, cli.answer('Saved it as release-runbook.'));
     assert.equal(reminderTurn.isReminderTurn(w.end('Saved it as release-runbook.'), w.env), true);
-    assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: R });
+    assert.deepEqual(reminderTurn.idleMessage(w.payload, null, w.env), { message: R });
     assert.equal(reminderTurn.runSummary(w.env), R);
   });
 
@@ -89,7 +89,7 @@ for (const [name, cli] of Object.entries({ claude, codex })) {
         w.ask();
         w.write(...rows, cli.answer('The tests pass.'));
         assert.equal(reminderTurn.isReminderTurn(w.end('The tests pass.'), w.env), false);
-        assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: 'The tests pass.', earlier: R });
+        assert.deepEqual(reminderTurn.idleMessage(w.payload, null, w.env), { message: 'The tests pass.', earlier: R });
         assert.equal(reminderTurn.runSummary(w.env), null);
       }
     });
@@ -101,7 +101,7 @@ for (const [name, cli] of Object.entries({ claude, codex })) {
       w.ask();
       w.write(cli.reminder, cli.answer(text));
       assert.equal(reminderTurn.isReminderTurn(w.end(text), w.env), false, text);
-      assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: text, earlier: R });
+      assert.deepEqual(reminderTurn.idleMessage(w.payload, null, w.env), { message: text, earlier: R });
     }
   });
 
@@ -126,7 +126,7 @@ for (const [name, cli] of Object.entries({ claude, codex })) {
     w.write(cli.reminder, cli.answer(N));
     const key = 'prompt_id' in cli.stop ? 'prompt_id' : 'turn_id';
     for (const later of [{ [key]: 'later' }, { session_id: 'cleared' }]) {
-      assert.equal(reminderTurn.idleMessage({ ...w.payload, ...later }, w.env), null);
+      assert.equal(reminderTurn.idleMessage({ ...w.payload, ...later }, null, w.env), null);
     }
     reminderTurn.promptSubmitted(w.payload, w.env);
     assert.equal(w.notes().length, 1, 'a prompt typed into the running turn keeps it');
@@ -139,7 +139,7 @@ test('claude: a failed model call in the reminder\'s turn is reported with the a
   const w = world(claude);
   w.ask();
   w.write(claude.reminder, claude.answer('API Error: 400', { isApiErrorMessage: true }));
-  assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: 'API Error: 400', earlier: R, failed: true });
+  assert.deepEqual(reminderTurn.idleMessage(w.payload, null, w.env), { message: 'API Error: 400', earlier: R });
   assert.equal(reminderTurn.runSummary(w.env), null);
 });
 
@@ -147,7 +147,7 @@ test('claude: an interrupted reminder leaves the answer', () => {
   const w = world(claude);
   w.ask();
   w.write(claude.reminder, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
-  assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: R });
+  assert.deepEqual(reminderTurn.idleMessage(w.payload, null, w.env), { message: R });
 });
 
 test('long answers leave the pod whole, and one no chat could carry as a sentence', () => {
@@ -157,7 +157,7 @@ test('long answers leave the pod whole, and one no chat could carry as a sentenc
     w.ask();
     w.write(claude.reminder, claude.answer(N));
     assert.equal(reminderTurn.runSummary(w.env), sent);
-    assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: sent });
+    assert.deepEqual(reminderTurn.idleMessage(w.payload, null, w.env), { message: sent });
   }
 });
 
@@ -166,12 +166,18 @@ for (const [name, cli] of Object.entries({ claude, codex })) test(`${name}: an a
   w.ask();
   const prompt = Object.values(cli.inputs).at(0);
   w.write(prompt, cli.answer('All tests passed.'));
-  assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: 'All tests passed.', earlier: R });
+  assert.deepEqual(reminderTurn.idleMessage(w.payload, null, w.env), { message: 'All tests passed.', earlier: R });
   assert.equal(reminderTurn.isReminderTurn(w.end('All tests passed.'), w.env), false);
   const unknown = world(cli);
   unknown.ask();
   unknown.write(cli.answer('A text nobody asked for in this transcript.'));
-  assert.equal(reminderTurn.idleMessage(unknown.payload, unknown.env), null, 'then the notice says what it always did');
+  assert.deepEqual(reminderTurn.idleMessage(unknown.payload, 'A text nobody asked for in this transcript.', unknown.env),
+    { message: 'A text nobody asked for in this transcript.', earlier: R }, 'beside it, not instead');
+  fs.rmSync(unknown.transcript);
+  assert.deepEqual(reminderTurn.idleMessage(unknown.payload, 'What the hook could read.', unknown.env), { message: 'What the hook could read.', earlier: R });
+  assert.deepEqual(reminderTurn.idleMessage(unknown.payload, R, unknown.env), { message: R });
+  assert.deepEqual(reminderTurn.idleMessage(unknown.payload, null, unknown.env), { message: R });
+  assert.equal(reminderTurn.runSummary(unknown.env), null);
 });
 
 test('codex: the reminder and a message from another agent arrive in one item', () => {

@@ -45,6 +45,15 @@ function turnOf(payload) {
   return typeof id === 'string' && id ? id : null;
 }
 
+/** The turn as it may leave the pod: the same for every hook of one turn, and no id of the CLI's. */
+function turnKey(payload) {
+  // Cursor numbers its answers; whether a continuation keeps the number is not verified. With a new one
+  // it counts as another turn and adds nothing.
+  const conversation = conversationOf(payload), turn = turnOf(payload) ?? payload.generation_id;
+  return conversation && turn
+    ? crypto.createHash('sha256').update(JSON.stringify([conversation, turn])).digest('hex').slice(0, 32) : undefined;
+}
+
 function noteFile(conversation, env) {
   return path.join(directory(env), PREFIX + crypto.createHash('sha256').update(conversation).digest('hex').slice(0, 16));
 }
@@ -273,17 +282,19 @@ function isReminderTurn(payload, env = process.env, fsImpl = fs) {
 }
 
 /**
- * What to say once the agent waits at its prompt (Claude's idle notice): the answer given before the
- * reminder, or, when something else was answered after it, that with the earlier answer beside it.
- * Null without a note for this turn; the caller then says what it always did.
+ * What to say once the agent waits at its prompt (Claude's idle notice), or null for what the caller
+ * says anyway: `read`, the last text it found in the transcript, if any. The answer before the reminder
+ * takes the place of that text only when the reminder is the only thing seen after it. In every other
+ * case, also when this turn cannot be made sense of, it goes beside the text.
  */
-function idleMessage(payload, env = process.env, fsImpl = fs) {
+function idleMessage(payload, read = null, env = process.env, fsImpl = fs) {
   const note = noteFor(payload, env, fsImpl);
   if (!note || !note.answer) return null;
   const turn = since(note, env, fsImpl);
-  if (!turn) return null;
-  if (!turn.text || turn.text === note.answer || (turn.only && !turn.error && !asks(turn.text))) return { message: whole(note.answer) };
-  return { message: whole(turn.text), earlier: whole(note.answer), ...(turn.error ? { failed: true } : {}) };
+  if (turn && turn.only && !turn.error && !asks(turn.text)) return { message: whole(note.answer) };
+  const text = turn?.text || read;
+  if (!text || text === note.answer) return { message: whole(note.answer) };
+  return { message: whole(text), earlier: whole(note.answer) };
 }
 
 /** The answer of an unattended run whose last turn was the reminder's, or null. */
@@ -293,4 +304,4 @@ function runSummary(env = process.env, fsImpl = fs) {
   return turn && turn.only && !turn.error && turn.text && !asks(turn.text) ? whole(note.answer) : null;
 }
 
-module.exports = { REMINDER, asks, forget, idleMessage, isReminderTurn, promptSubmitted, remember, runSummary, transcriptInHome, whole };
+module.exports = { REMINDER, asks, forget, idleMessage, isReminderTurn, promptSubmitted, remember, runSummary, transcriptInHome, turnKey, whole };

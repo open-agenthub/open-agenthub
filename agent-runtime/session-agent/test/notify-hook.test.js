@@ -226,10 +226,10 @@ test('the idle notice after the skill reminder carries the answer before it', as
   const env = { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_CALLBACK_TOKEN: 'tok', HOME: dir, TMPDIR: dir };
   const payload = { session_id: 's', prompt_id: 'p', transcript_path: transcript, message: 'Claude is waiting for your input', notification_type: 'idle_prompt' };
   try {
-    for (const meanwhile of [false, true]) {
+    for (const meanwhile of [false, true, 'reworded']) {
       answer('The real answer.');
       remember(payload, 'The real answer.', env);
-      row({ type: 'user', isMeta: true, message: { role: 'user', content: 'Stop hook feedback:\n' + REMINDER } });
+      row({ type: 'user', isMeta: true, message: { role: 'user', content: (meanwhile === 'reworded' ? 'A hook says: ' : 'Stop hook feedback:\n') + REMINDER } });
       if (meanwhile) row({ type: 'attachment', attachment: { type: 'queued_command', prompt: 'And the tests?' } });
       answer(meanwhile ? 'The tests pass.' : 'Nothing new.');
       await runHook(payload, env);
@@ -237,8 +237,9 @@ test('the idle notice after the skill reminder carries the answer before it', as
     }
     // Without a note, as with a turn that had no reminder: the last text, as ever.
     await runHook(payload, env);
-    assert.deepEqual(server.requests.map(request => request.body), [
+    assert.deepEqual(server.requests.map(({ body: { turn, ...body } }) => { assert.match(turn, /^[0-9a-f]{32}$/); return body; }), [
       { message: 'The real answer.', event: 'question', idle: true },
+      { message: 'The tests pass.', event: 'question', idle: true, earlier: 'The real answer.', continued: true },
       { message: 'The tests pass.', event: 'question', idle: true, earlier: 'The real answer.', continued: true },
       { message: 'The tests pass.', event: 'question', idle: true }
     ]);

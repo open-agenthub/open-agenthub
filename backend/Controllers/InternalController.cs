@@ -131,11 +131,11 @@ public sealed class InternalController : AgentResponseController
         { return StatusCode(StatusCodes.Status502BadGateway, "context_clear_unavailable"); }
     }
 
-    private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct, bool added = false)
+    private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct, ChatCompletions.Report report = default)
     {
         if (_completions is null) return;
         foreach (var (platform, text) in await CompletionNoticesAsync(session, outcome, summary, reason, ct))
-            await _completions.QueueAsync(session, platform, text, ct, added);
+            await _completions.QueueAsync(session, platform, text, ct, report);
     }
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> CompletionNoticesAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
@@ -173,9 +173,10 @@ public sealed class InternalController : AgentResponseController
     /// <c>idle_prompt</c>, the Codex and OpenCode turn ends), so it does not mark the session pending.</param>
     /// <param name="Earlier">The answer the same turn gave before <paramref name="Message"/>, not yet relayed (#1090).</param>
     /// <param name="Continued">The turn already reported an answer, and <paramref name="Message"/> comes on top of it (#1105).</param>
+    /// <param name="Turn">Names the turn, the same in every report of it. Runtimes without it have no additions.</param>
     /// <param name="Failed"><paramref name="Message"/> is the CLI's report of a failed model call.</param>
     public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null, string? Earlier = null,
-        bool Continued = false, bool Failed = false);
+        bool Continued = false, bool Failed = false, string? Turn = null);
 
     [HttpGet("commit-trailer"), ResponseCache(NoStore = true)]
     public async Task<IActionResult> CommitTrailer(string id, [FromServices] SessionDefaultsStore defaults, CancellationToken ct)
@@ -328,7 +329,7 @@ public sealed class InternalController : AgentResponseController
             && await _completions.TrackedAsync(id, ct);
         if (completion)
             await CompleteAsync(rec, body.Failed ? "stopped with an error" : body.Message.TrimEnd() is [.., '?' or '？'] ? "waiting for you" : "done",
-                body.Message, null, ct, body.Continued);
+                body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued));
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();

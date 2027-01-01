@@ -94,7 +94,8 @@ What we rejected:
   into a running turn without a hook that says so at that point. The transcript has all of them.
 - *No reminder in unattended runs.* Nobody is there to ask the agent afterwards.
 
-Every doubt ends in "send": no note, another turn or conversation, a transcript that is missing, shorter
+The earlier answer takes the place of a text only when the reminder itself was found in the transcript.
+Otherwise it goes beside it. Every doubt ends in "send": no note, another turn or conversation, a transcript that is missing, shorter
 than before or behind. The kinds of rows that carry no input are listed by name, as real transcripts have
 them, and every other kind counts as input. The note holds the answer unmasked. It is written with mode
 0600 beside its final name and renamed, no link is followed, and it is removed when it was used and at the
@@ -102,7 +103,8 @@ next prompt. It lies in `TMPDIR`, outside the state directory a pause saves.
 
 A message that came from chat gets its answer as a short "done" notice and counts as answered from then
 on, so that a late idle notice cannot post a second time. A text given later in the same turn is no such
-repeat (#1105). The hooks mark it `continued`, and the hub adds it: it joins the notice while that still
+repeat (#1105). An addition belongs to the turn it was made in: the hooks mark it `continued` and name the
+turn by a hash, and the hub adds it only to the notice of that turn, once. It joins the notice while that still
 waits for its three seconds, and is a notice of its own afterwards. Treating it like any other notice
 dropped a question after "done", and before it replaced the answer. We did not reopen the message for
 every idle notice, because the plain ones repeat what was sent.

@@ -39,9 +39,9 @@ public class ChatCompletionTests
         Assert.False(await other.TrackedAsync("s1", default));
     }
 
-    // #1105: what the agent says after the answer it already reported for the same message.
+    // #1105: what the agent says after the answer its turn already reported.
     [PostgreSqlFact]
-    public async Task AnAddedNoticeJoinsAWaitingOne_AndIsSentOnceAfterASentOne_OnlyWhereAskedFor()
+    public async Task AnAdditionBelongsToTheTurnItWasMadeIn()
     {
         await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
         await db.AddSessionAsync("alice", "s1");
@@ -49,38 +49,69 @@ public class ChatCompletionTests
         await store.InitializeAsync();
         var session = (await db.Sessions.GetByIdAsync("s1"))!;
         session.Mode = SessionMode.Interactive;
-        async Task<string?> DueAsync()
+        Task Answer(string text, string? turn) => store.QueueAsync(session, "telegram", text, default, new(turn, false));
+        Task Add(string text, string? turn) => store.QueueAsync(session, "telegram", text, default, new(turn, true));
+        async Task<string?> SentAsync()
         {
             await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
             return (await store.ClaimAsync(default))?.Text;
         }
-        await store.QueueAsync(session, "telegram", "nobody asked", default, added: true);
-        Assert.Null(await DueAsync());
+        await Add("nobody asked from chat", "t1");
+        Assert.Null(await SentAsync());
 
+        // Repeated while the notice waits, and after it left.
         await store.BeginAsync("s1", "alice", "telegram", default);
-        await store.QueueAsync(session, "telegram", "answer", default);
-        await store.QueueAsync(session, "telegram", "question", default, added: true);
-        await store.QueueAsync(session, "slack", "question", default, added: true);
-        // A hook that reports twice, before the notice left and after it.
-        await store.QueueAsync(session, "telegram", "question", default, added: true);
-        Assert.Equal("answer\n\nquestion", await DueAsync());
-        await store.QueueAsync(session, "telegram", "question", default, added: true);
-        Assert.Null(await DueAsync());
+        await Answer("answer", "t1");
+        await Add("question", "t1");
+        await Add("question", "t1");
+        Assert.Equal("answer\n\nquestion", await SentAsync());
+        await Add("question", "t1");
+        Assert.Null(await SentAsync());
 
-        await store.QueueAsync(session, "telegram", "late plain idle", default);
-        Assert.Null(await DueAsync());
-        await store.QueueAsync(session, "telegram", "error", default, added: true);
-        Assert.Equal("error", await DueAsync());
-        Assert.Null(await DueAsync());
+        // A second addition, and again the first one.
+        await Add("error", "t1");
+        await Add("question", "t1");
+        Assert.Equal("error", await SentAsync());
+        await Add("error", "t1");
+        await Answer("plain end", "t1");
+        Assert.Null(await SentAsync());
 
-        // The next turn comes from the web: its prompt ends the tracking, and nothing revives the old message.
-        await store.ResetAsync("s1", false, default);
-        await store.QueueAsync(session, "telegram", "web answer", default, added: true);
-        Assert.Null(await DueAsync());
-        Assert.False(await store.TrackedAsync("s1", default));
-        // The same text is a new one for the next message.
+        // A turn from the web whose start was not reported: the row is still there, and belongs to another turn.
+        Assert.True(await store.TrackedAsync("s1", default));
+        await Add("web answer", "t2");
+        await Add("no turn named", null);
+        Assert.Null(await SentAsync());
+
+        // Cursor reports no prompt at all: every later turn finds the row of the old message.
+        foreach (var turn in new[] { "t3", "t4", "t5" })
+        {
+            await Answer("answer of " + turn, turn);
+            await Add("continuation of " + turn, turn);
+            Assert.Null(await SentAsync());
+        }
+
+        // One side names no turn: nothing is added to a sent notice, and a waiting one is not replaced.
+        foreach (var (first, second) in new[] { (null, "t1"), ("t1", null), ((string?)null, (string?)null) })
+        {
+            await store.BeginAsync("s1", "alice", "telegram", default);
+            await Answer("old answer", first);
+            await Add("quick question", second);
+            await Add("quick question", second);
+            Assert.Equal("old answer\n\nquick question", await SentAsync());
+            await Add("late question", null);
+            await Add("late question", "t9");
+            Assert.Null(await SentAsync());
+        }
         await store.BeginAsync("s1", "alice", "telegram", default);
-        await store.QueueAsync(session, "telegram", "error", default, added: true);
-        Assert.Equal("error", await DueAsync());
+        await Answer("old answer", null);
+        Assert.Equal("old answer", await SentAsync());
+        await Add("question", "t1");
+        await Add("question", null);
+        Assert.Null(await SentAsync());
+
+        // A person wrote from chat into the running turn: the first text after that is the answer.
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await Add("question", "t1");
+        Assert.Equal("question", await SentAsync());
     }
 }

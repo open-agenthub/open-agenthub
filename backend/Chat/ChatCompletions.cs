@@ -35,7 +35,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 notice text,
                 PRIMARY KEY(session_id, platform)
             );
-            ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS last_notice text;
+            ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS turn text, ADD COLUMN IF NOT EXISTS reported text[];
             CREATE INDEX IF NOT EXISTS chat_completions_due ON chat_completions(due) WHERE due IS NOT NULL;
             """, ct);
     }
@@ -66,7 +66,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
     {
         await using var cmd = _db.CreateCommand("""
             INSERT INTO chat_completions(session_id, platform, owner) VALUES ($1,$2,$3)
-            ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, answered=false, due=NULL, notice=NULL, last_notice=NULL
+            ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, answered=false, due=NULL, notice=NULL, turn=NULL, reported=NULL
             """);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(platform);
@@ -113,32 +113,37 @@ public sealed class ChatCompletions(IConfiguration cfg)
         return (bool)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
-    /// <param name="added">The notice comes on top of one for the same message (#1105): it is sent although that one
-    /// was, and joins it while it still waits. Without it a later notice replaces a waiting one and is dropped after it.
-    /// The same text as the last one is a repeated report and adds nothing.</param>
-    public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct, bool added = false)
+    /// <summary>Which turn a notice reports, and whether it comes on top of what that turn already reported (#1105).</summary>
+    public readonly record struct Report(string? Turn, bool Added);
+
+    /// <param name="report">An addition belongs to the turn it was made in. It is sent although that turn was already
+    /// reported, and joins that notice while it still waits. The same text again changes nothing. When one side names no
+    /// turn it can only join a waiting notice. Every other notice replaces a waiting one and is dropped after it.</param>
+    public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct, Report report = default)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
-        await QueueAsync(conn, null, session, platform, notice, ct, added);
+        await QueueAsync(conn, null, session, platform, notice, ct, report);
     }
 
-    internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct, bool added = false)
+    internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct, Report report = default)
     {
         await using var cmd = new NpgsqlCommand("""
-            INSERT INTO chat_completions(session_id,platform,owner,notice,due,last_notice)
-            SELECT $1,$2,$3,$4,now()+interval '3 seconds',md5($4)
+            INSERT INTO chat_completions AS c (session_id,platform,owner,notice,due,turn,reported)
+            SELECT $1,$2,$3,$4,now()+interval '3 seconds',$6,ARRAY[md5($4)]
             WHERE $5 OR EXISTS(SELECT FROM chat_completions WHERE session_id=$1 AND platform=$2 AND owner=$3)
-            ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false, last_notice=excluded.last_notice,
-                notice=CASE WHEN $6 THEN COALESCE(chat_completions.notice || E'\n\n', '') ELSE '' END || $4
-            WHERE (CASE WHEN $6 THEN chat_completions.last_notice IS DISTINCT FROM excluded.last_notice
-                ELSE NOT chat_completions.answered END) AND chat_completions.owner=$3
+            ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false, turn=COALESCE(excluded.turn, CASE WHEN $7 THEN c.turn END),
+                notice=CASE WHEN $7 AND COALESCE(c.turn=$6, true) THEN COALESCE(c.notice || E'\n\n', '') ELSE '' END || $4,
+                reported=CASE WHEN $7 AND COALESCE(c.turn=$6, true) THEN COALESCE(c.reported, '{}') ELSE '{}' END || excluded.reported
+            WHERE c.owner=$3 AND (NOT c.answered OR $7 AND COALESCE(c.turn=$6, false))
+                AND NOT ($7 AND COALESCE(c.turn=$6, true) AND md5($4)=ANY(COALESCE(c.reported, '{}')))
             """, conn, tx);
         cmd.Parameters.AddWithValue(session.Id);
         cmd.Parameters.AddWithValue(platform);
         cmd.Parameters.AddWithValue(session.Owner);
         cmd.Parameters.AddWithValue(notice);
         cmd.Parameters.AddWithValue(session.Mode != SessionMode.Interactive);
-        cmd.Parameters.AddWithValue(added);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)report.Turn ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(report.Added);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
