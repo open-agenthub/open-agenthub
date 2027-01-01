@@ -106,6 +106,8 @@ export async function startSession(api, request, { key, routine = false, sending
       catch (e) {
         if (e?.status === 410) throw settle(Object.assign(e, { settled: true }))
         if (e?.status === 401) break
+        // More than the lost answer said: the routine is stored, and why it has no schedule yet.
+        if (e?.code === 'creation_unsettled') failure = e
       }
     }
     throw Object.assign(failure, { unanswered: true })

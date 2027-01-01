@@ -4,6 +4,8 @@
 // open-core. Source-available under the Open AgentHub Enterprise License
 // (see ee/LICENSE); a valid subscription is required for production use.
 // -----------------------------------------------------------------------------
+using AgentHub.Api.Models;
+using AgentHub.Api.Services;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -31,11 +33,14 @@ public sealed class SharingController(ISessionSharingService sharing) : Controll
     /// <c>SessionsController</c> because the data and the licence gate are Enterprise.
     /// </summary>
     [HttpGet("/api/sessions/shared"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-    public async Task<IActionResult> ListSharedWithMe(CancellationToken ct)
+    public async Task<IActionResult> ListSharedWithMe(CancellationToken ct, [FromServices] ISessionService? sessions = null)
     {
         try
         {
-            return Ok(await sharing.ListSharedWithAsync(Owner, ct));
+            var shared = await sharing.ListSharedWithAsync(Owner, ct);
+            if (sessions is null) return Ok(shared);
+            var schedules = await sessions.CheckSchedulesAsync(shared.Where(s => s.Mode == SessionMode.Scheduled).Select(s => s.Id).ToList(), ct);
+            return Ok(shared.Select(s => s.WithSchedule(schedules.GetValueOrDefault(s.Id))).ToList());
         }
         catch (LicenseRequiredException exception)
         {

@@ -943,6 +943,12 @@ public record SessionInfo
     /// schedule stays suspended, so no run starts with half of each project, until the move is
     /// retried (docs/session-organization.md).</summary>
     public bool ScheduleMoveUnfinished { get; init; }
+    /// <summary>"missing": the cluster has no schedule for this routine, so it never runs. "unknown": it did not
+    /// answer. Null when all is well (docs/missing-schedules.md).</summary>
+    public string? ScheduleState { get; init; }
+    /// <summary>With a missing schedule: "lost" when the API sources that came with the routine were never stored, so
+    /// that it has to be created anew; "unknown" when the hub cannot tell.</summary>
+    public string? ScheduleSources { get; init; }
     /// <summary>This scheduled session's next run would start with other secret variables than
     /// its variable copy holds: an update of its template failed and is retried at the next sync
     /// or through apply-resources (#301).</summary>

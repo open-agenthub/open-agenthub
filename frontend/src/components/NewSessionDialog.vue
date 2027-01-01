@@ -340,7 +340,7 @@ const startNote = computed(() => answerLost.value ? `The connection was lost. Ch
 // Only a definite answer uses the key up; then the next press is a new start.
 async function failedStart(e) {
   const button = needsSchedule.value ? 'Save routine' : 'Start task'
-  if (e.unanswered) return `${e.message} It is not known whether this was started. Press ${button} again: the same start never counts twice.`
+  if (e.unanswered) return `${e.message} ${e.code === 'creation_unsettled' ? '' : 'It is not known whether this was started. '}Press ${button} again: the same start never counts twice.`
   if (!e.settled) return String(e.message || e)
   const key = startKey
   startKey = null
