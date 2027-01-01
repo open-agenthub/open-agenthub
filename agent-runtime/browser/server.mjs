@@ -15,6 +15,7 @@ const image = (data, mimeType) => ({ content: [{ type: 'image', data, mimeType }
 
 const ACTION_ERRORS = {
   ...SECRET_ERRORS,
+  browser_download_update: 'Check Files before repeating the action. Downloads need an updated hub and browser. Restart the browser after the update.',
   download_busy: 'A download is pending. Check browser_download_status before clicking again.',
   browser_files_unavailable: 'This browser cannot save to Files. A routine needs object storage.',
   invalid_browser_text: 'Give either text or secret, not both.',

@@ -39,8 +39,13 @@ public class BrowserDownloadTests
         async Task<BrowserDownload> Status(string id) =>
             Assert.Single(await second.RecentAsync(session, null, id, default));
 
+        await Task.WhenAll(first.BeginAsync(session, "lease", "alice", true, default, missed: true),
+            second.BeginAsync(session, "lease", "alice", true, default, missed: true));
+        Assert.Single(await first.RecentAsync(session, null, null, default), item => item.State == "missed");
+
         var large = await Arm("alice");
         await first.StartedAsync(session, "lease", large, new("photo.png", 0, "https://example.com", 0), default);
+        await second.FailAsync(session, "lease", large, "not_armed", default);
         Assert.Equal("receiving", (await Status(large)).State);
         await second.FailAsync(session, "lease", large, "too_large", default);
         var rejected = await Status(large);
@@ -52,6 +57,7 @@ public class BrowserDownloadTests
         Assert.Equal("armed", (await Status(one)).State);
         Assert.False(await Send(second, one, "old"));
         Assert.Single(await Task.WhenAll(Send(first, one), Send(second, one)), saved => saved);
+        await first.FailAsync(session, "lease", one, "not_armed", default);
         var stored = await Status(one);
         Assert.Equal("complete", stored.State);
         Assert.Equal(1, stored.Discarded);

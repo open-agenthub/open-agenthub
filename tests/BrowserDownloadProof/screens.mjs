@@ -13,7 +13,7 @@ try {
     const errors = []
     page.on("pageerror", error => errors.push(error.message))
     for (const theme of ['light', 'dark']) {
-      for (const panel of ['viewer', 'grant', 'request', ...(stage === 'after' ? ['errors'] : [])]) {
+      for (const panel of process.argv.includes('--return') ? ['return'] : ['viewer', 'grant', 'request', ...(stage === 'after' ? ['errors'] : [])]) {
         await page.goto('http://127.0.0.1:5173/?theme=' + theme + '&' + panel)
         await page.locator(panel === 'grant' ? '[data-browser-sites]' : panel === 'request' ? '[data-secret-request-site]' : '[data-browser-canvas] a').waitFor()
         await page.evaluate(() => document.fonts.ready)
@@ -37,6 +37,19 @@ try {
           await page.screenshot({path:join(out, ['954',stage,'armed',width,theme].join('-') + '.png')})
           await page.keyboard.press('Space')
           await page.getByRole('button', { name: 'Save next download' }).waitFor()
+        }
+        if (panel === 'return') {
+          // Pop out is offered on wide windows. The return bar survives resizing.
+          if (width === 390) await page.setViewportSize({ width: 1440, height: 900 })
+          await page.locator('.pop-out').click()
+          if (width === 390) await page.setViewportSize({ width, height: 844 })
+          const button = page.locator('.browser-return [data-save-download]')
+          await button.focus()
+          await page.keyboard.press('Enter')
+          if (stage === 'after') await page.locator('.browser-return').getByText('Another download is in progress.').waitFor()
+          const { height, width: target, y } = await button.boundingBox()
+          const min = width === 390 ? 44 : 24
+          assert.ok(height >= min && target >= min && y + height <= inner(page))
         }
         if (panel === 'errors') await page.locator('.downloads summary').click()
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))

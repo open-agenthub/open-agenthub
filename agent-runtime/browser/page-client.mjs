@@ -64,6 +64,7 @@ export class PageClient {
     if (this.clientId === undefined) await this.start();
     else if (!this.clientId) await this.connectPage();
     const fallback = async () => {
+      if (body.action === 'downloadClick') throw new Error('browser_download_update');
       if (this.protectedPages) throw new Error('browser_text_unavailable');
       this.mixed = true;
       if (body.ref) throw new Error('stale_browser_reference');
@@ -88,6 +89,8 @@ export class PageClient {
       return {};
     }
     if (reply.error === 'browser_connection_lost') this.drop();
+    if (body.action === 'downloadClick' && reply.error === 'browser_operation_failed')
+      throw new Error('browser_download_update');
     if (reply.error) throw new Error(reply.error);
     return reply.value;
   }

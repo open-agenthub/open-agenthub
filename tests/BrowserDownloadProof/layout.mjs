@@ -38,6 +38,7 @@ window.fetch = async (url, opts = {}) => {
     name:'portal', delivery:'browser', site:'https://example.com', status:'pending', canAnswer:true }])
   if (String(url).includes('/downloads')) {
     if (opts.method === 'POST') {
+      if (params.has('return')) return Response.json({ error: 'download_busy' })
       rows.unshift({ state:'armed', transferId:'next', viewer:true })
       return Response.json({ value:{transferId:'next'} })
     }

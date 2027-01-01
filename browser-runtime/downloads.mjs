@@ -1,19 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdtemp, open, rm } from 'node:fs/promises';
+import { mkdtemp, open, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const LIMIT = 50 * 1024 * 1024;
 const header = (headers, name) => headers?.find(h => h.name.toLowerCase() === name)?.value || '';
 
-function filename(value, fallback) {
-  let name = value || fallback;
-  try { name = decodeURIComponent(name); } catch { /* use the literal name */ }
+export function filename(value, fallback, mask = text => text) {
+  let name = mask(value || fallback);
+  try { name = mask(decodeURIComponent(name)); } catch { /* use the literal name */ }
   return Array.from(name.split(/[\\/]/).pop().normalize('NFC')
     .replace(/[\p{Cc}\p{Cf}<>:"|?*]/gu, '_').replace(/^\.+|[. ]+$/g, '').trim()).slice(-120).join('') || 'download';
 }
 
-function documentFile({ request, responseHeaders, responseStatusCode }) {
+function documentFile({ request, responseHeaders, responseStatusCode }, mask) {
   if (responseStatusCode !== 200 || !/^https?:/.test(request.url)) return null;
   const url = new URL(request.url);
   const disposition = header(responseHeaders, 'content-disposition');
@@ -22,7 +22,7 @@ function documentFile({ request, responseHeaders, responseStatusCode }) {
       !['application/pdf', 'application/octet-stream', 'application/zip', 'text/csv'].includes(mime)) return null;
   const encoded = /;\s*filename\*=utf-8''([^;]+)/i.exec(disposition);
   const plain = /;\s*filename=(?:"([^"]+)"|([^;]+))/i.exec(disposition);
-  let name = filename(encoded?.[1] || plain?.[1] || plain?.[2], url.pathname);
+  let name = filename(encoded?.[1] || plain?.[1] || plain?.[2], url.pathname, text => mask(text, url.origin));
   if (mime === 'application/pdf' && !name.toLowerCase().endsWith('.pdf')) name += '.pdf';
   return { name, site: url.origin, size: Number(header(responseHeaders, 'content-length')) };
 }
@@ -38,6 +38,14 @@ export class Download {
 
   constructor({ directory = '/downloads', limit = LIMIT, startMs = 60000, transferMs = 120000 } = {}) {
     Object.assign(this, { directory, limit, startMs, transferMs });
+  }
+
+  mask = text => text;
+
+  allow() {
+    return this.policy.send('Browser.setDownloadBehavior', {
+      behavior: 'allowAndName', downloadPath: this.folder, eventsEnabled: true
+    });
   }
 
   async arm(endpoint, page, save, fail) {
@@ -70,7 +78,16 @@ export class Download {
       this.abort('interrupted');
     };
     this.deadline(5000, 'interrupted');
-    await this.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: this.folder, eventsEnabled: true });
+    if (!this.policy) {
+      this.policy = await page.context().browser().newBrowserCDPSession();
+      this.ownPolicy = true;
+    }
+    this.listeners = ['Browser.downloadWillBegin', 'Browser.downloadProgress'].map(method => {
+      const listener = params => this.event({ method, params }).catch(() => this.abort('interrupted'));
+      this.policy.on(method, listener);
+      return [method, listener];
+    });
+    await this.allow();
     await this.send('Target.setAutoAttach', { autoAttach: true, flatten: true,
       waitForDebuggerOnStart: true, filter: [{ type: 'page' }] });
     await this.ready.promise;
@@ -102,7 +119,10 @@ export class Download {
     } else if (this.closed || this.finished) return;
     else if (method === 'Runtime.bindingCalled' && params.name === this.binding &&
         this.targets.get(sessionId) === this.source && params.executionContextId === this.world) {
+      if (this.clicked && !this.claimed) return this.abort('download_not_started');
       this.clicked = true;
+    } else if (method === 'Page.frameNavigated' && params.frame.id === this.source && !this.claimed) {
+      this.abort('download_not_started');
     } else if (method === 'Target.attachedToTarget') {
       const { targetInfo, sessionId: child, waitingForDebugger } = params;
       const source = targetInfo.targetId === this.source;
@@ -111,6 +131,7 @@ export class Download {
           this.targets.set(child, targetInfo.targetId);
           await this.send('Fetch.enable', { patterns: [{ resourceType: 'Document', requestStage: 'Response' }] }, child);
           if (source) {
+            await this.send('Page.enable', {}, child);
             // Merely arming the viewer must not let a background navigation start a transfer.
             const { executionContextId } = await this.send('Page.createIsolatedWorld',
               { frameId: this.source, worldName: 'agenthub-download' }, child);
@@ -119,7 +140,7 @@ export class Download {
             await this.send('Runtime.addBinding', { name: this.binding, executionContextId }, child);
             const { exceptionDetails } = await this.send('Runtime.evaluate', {
               contextId: executionContextId,
-              expression: `addEventListener('click', event => { if (event.isTrusted) ${this.binding}(''); }, { capture: true, once: true })`
+              expression: `addEventListener('click', event => { if (event.isTrusted) ${this.binding}(''); }, { capture: true, signal: AbortSignal.timeout(60000) })`
             }, child);
             if (exceptionDetails) throw new Error('interrupted');
             this.ready.resolve();
@@ -130,47 +151,27 @@ export class Download {
       }
     } else if (method === 'Fetch.requestPaused') {
       const { requestId, frameId } = params;
-      const file = this.clicked && frameId === this.targets.get(sessionId) && documentFile(params);
+      const file = this.clicked && this.targets.has(sessionId) && documentFile(params, this.mask);
       if (!file) return this.send('Fetch.continueRequest', { requestId }, sessionId);
-      let released = false;
-      const release = async () => {
-        if (released) return;
-        released = true;
-        await this.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }, sessionId);
-        // A popup whose first document never commits can block later clients
-        // waiting for its initial DOM. Leave any tab that has navigated alone.
-        if (frameId !== this.source) {
-          const info = await this.send('Target.getTargetInfo', { targetId: frameId }).catch(() => null);
-          if (info && !info.targetInfo.url)
-            await this.send('Target.closeTarget', { targetId: frameId }).catch(() => {});
-        }
-      };
-      try {
-        if (!this.claim(file)) return;
-        // The original response preserves the signed-in request and POST body.
-        const { stream } = await this.send('Fetch.takeResponseBodyAsStream', { requestId }, sessionId);
-        const handle = await open(join(this.folder, randomUUID()), 'wx+', 0o600);
-        try {
-          let size = 0;
-          for (;;) {
-            const { data, base64Encoded, eof } = await this.send('IO.read', { handle: stream, size: 65536 }, sessionId);
-            if (data) {
-              const chunk = Buffer.from(data, base64Encoded ? 'base64' : 'utf8');
-              if (!size) this.deadline(this.transferMs, 'download_timeout');
-              size += chunk.length;
-              if (size > this.limit) return this.abort('too_large');
-              await handle.writeFile(chunk);
-            }
-            if (eof) break;
-          }
-          await release();
-          await this.finish(file, handle, size);
-        } finally { await handle.close(); }
-      } finally { await release(); }
+      if (!this.claim(file) || this.closed)
+        return this.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }, sessionId);
+      this.expected = { frameId, url: params.request.url, file,
+        length: header(params.responseHeaders, 'content-encoding') ? null : header(params.responseHeaders, 'content-length') };
+      // Chromium validates the end of the original response, including chunk framing.
+      // An attachment also bypasses the inline PDF viewer without replaying a POST.
+      await this.allow();
+      const responseHeaders = params.responseHeaders.filter(h => h.name.toLowerCase() !== 'content-disposition');
+      responseHeaders.push({ name: 'Content-Disposition', value: 'attachment' });
+      await this.send('Fetch.continueResponse', { requestId, responseCode: params.responseStatusCode, responseHeaders }, sessionId);
     } else if (method === 'Browser.downloadWillBegin') {
       const { frameId, guid, suggestedFilename, url } = params;
-      const file = { name: filename(suggestedFilename, 'download'), site: /^https?:/.test(url) ? new URL(url).origin : this.site };
-      if (!this.clicked || ![...this.targets.values()].includes(frameId) || !/^[a-f0-9-]{36}$/i.test(guid) || !this.claim(file)) {
+      const site = /^https?:/.test(url) ? new URL(url).origin : this.site;
+      const expected = this.expected;
+      const file = expected?.file ?? { name: filename(suggestedFilename, 'download', text => this.mask(text, site)), site };
+      if (!this.clicked || !/^[a-f0-9-]{36}$/i.test(guid) || (expected
+        ? expected.frameId !== frameId || expected.url !== url || this.guid
+        : ![...this.targets.values()].includes(frameId) || !this.claim(file))) {
+        if (expected && this.guid) this.discarded++;
         return this.send('Browser.cancelDownload', { guid });
       }
       this.guid = guid;
@@ -186,6 +187,8 @@ export class Download {
       if (params.state !== 'completed') return;
       // A compatibility client may have changed the download folder. Only the
       // browser-generated ID inside this click's private folder is eligible.
+      if (this.expected?.length && Number(this.expected.length) !== params.receivedBytes)
+        return this.abort('interrupted');
       const path = join(this.folder, this.guid);
       if (params.filePath && params.filePath !== path) return this.abort('destination_changed');
       const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -232,7 +235,9 @@ export class Download {
     clearTimeout(this.timer);
     const stop = setTimeout(() => this.ws?.close(), 1000);
     if (this.guid && !this.finished) await this.send('Browser.cancelDownload', { guid: this.guid }).catch(() => {});
-    await this.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => {});
+    for (const [method, listener] of this.listeners ?? []) this.policy.off(method, listener);
+    await this.policy?.send('Browser.setDownloadBehavior', { behavior: 'deny', eventsEnabled: true }).catch(() => {});
+    if (this.ownPolicy) await this.policy.detach().catch(() => {});
     clearTimeout(stop);
     this.ws?.close();
     if (this.folder) await rm(this.folder, { recursive: true, force: true, maxRetries: 3 });
@@ -243,11 +248,20 @@ export class Download {
 export class BrowserDownloads {
   constructor(supervisor, directory) {
     this.host = supervisor;
-    this.directory = directory;
+    this.directory = directory ?? '/downloads';
   }
 
   async watch(browser) {
-    const client = await browser.newBrowserCDPSession();
+    // The staging volume can outlive a supervisor process in the same pod.
+    const entries = await readdir(this.directory, { withFileTypes: true }).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      if (entry.isDirectory() && /^click-[a-zA-Z0-9]{6}$/.test(entry.name))
+        await rm(join(this.directory, entry.name), { recursive: true, force: true });
+    }
+    const client = this.policy = await browser.newBrowserCDPSession();
     client.on('Browser.downloadWillBegin', () => {
       if (this.active || Date.now() < this.nextNotice) return;
       this.nextNotice = Date.now() + 3000;
@@ -278,6 +292,8 @@ export class BrowserDownloads {
       throw new Error('browser_operation_failed');
     if (this.active) throw new Error('download_busy');
     const capture = new Download({ directory: this.directory });
+    capture.policy = this.policy;
+    capture.mask = (text, site) => this.host.pageText.forOrigin(capture.site)(this.host.pageText.forOrigin(site)(text));
     const controller = new AbortController();
     const active = this.active = { capture, id, viewer: !click };
     const cleanup = async () => {
@@ -288,7 +304,7 @@ export class BrowserDownloads {
     let metadata;
     capture.onClaim = file => {
       const mask = this.host.pageText.forOrigin(file.site);
-      const name = this.host.pageText.forOrigin(capture.site)(mask(file.name));
+      const name = file.name;
       metadata = { name, site: mask(file.site, true) };
       // The final callback is authoritative if this progress notification was lost.
       announced = this.post(id + '/started', { ...metadata, size: 0, discarded: 0 }).catch(() => {});

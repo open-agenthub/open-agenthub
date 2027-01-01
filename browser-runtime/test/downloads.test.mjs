@@ -9,7 +9,15 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
 import { launchBrowser } from './launch-browser.mjs';
-import { Download } from '../downloads.mjs';
+import { Download, filename } from '../downloads.mjs';
+
+test('download labels are prepared before shortening', () => {
+  for (const value of ['correct:horse?9', 'correct/horse-9', 'x'.repeat(130)]) {
+    for (const label of [value, encodeURIComponent(value)]) {
+      assert.equal(filename('report ' + label + '.csv', '', text => text.replaceAll(value, '[label]')), 'report [label].csv');
+    }
+  }
+});
 
 test('a click opens an inline invoice in a new tab', {
   timeout: 30000, skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE
@@ -67,6 +75,8 @@ test('one click captures only a file response', {
     } else if (req.url === '/' || req.url === '/html') {
       res.setHeader('content-type', 'text/html');
       res.end(`<form action=/report method=post><button>Post</button></form>
+        <a href=/short>Short</a><form action=/cut method=post><button>Cut</button></form>
+        <button onclick="document.body.appendChild(document.createElement('iframe')).src='/one'">Frame</button>
         <a href=/html>Page</a><a href=/worker>Worker</a>
         <a download="file.csv" href="data:text/csv,content">Data</a>
         <a download="file.csv" id="blob">Blob</a>
@@ -78,6 +88,11 @@ test('one click captures only a file response', {
     } else {
       res.setHeader('content-disposition', 'attachment; filename="../invoice.csv"');
       res.setHeader('content-type', 'text/csv');
+      if (['/short', '/cut'].includes(req.url)) {
+        if (req.url === '/short') res.setHeader('content-length', 80);
+        res.write('start');
+        return setTimeout(() => res.destroy(), 150);
+      }
       res.write(req.method);
       if (req.url === '/partial') return;
       res.end(req.url === '/large' ? '0123456789'.repeat(100) : ' end');
@@ -108,11 +123,15 @@ test('one click captures only a file response', {
       }, error => done.resolve({ error: error.message }));
       await armed(download);
       await page.getByText(label, { exact: true }).click({ noWaitAfter: true });
+      if (label === 'Page' || label === 'Slow') {
+        if (label === 'Page') await page.waitForURL('**/html');
+        if (label === 'Page' || startMs === 2500) await page.getByText('One', { exact: true }).click({ noWaitAfter: true });
+      }
       return await done.promise;
     } finally { await download.close(); }
   }
   for (const [label, expected] of [['Post', 'POST end'], ['Worker', 'generated'], ['Popup', 'GET end'],
-    ['Slow', 'GET end'], ['One', 'GET end'], ['Two', 'GET end'], ['Large', 'too_large'],
+    ['Frame', 'GET end'], ['Short', 'interrupted'], ['Cut', 'interrupted'], ['Slow', 'GET end'], ['One', 'GET end'], ['Two', 'GET end'], ['Large', 'too_large'],
     ['Blob', 'page_generated_file'], ['Data', 'page_generated_file'], ['Page', 'download_not_started']]) {
     await t.test(label, async () => {
       const file = await click(label, label === 'Page' ? 350 : 3000);
@@ -122,6 +141,9 @@ test('one click captures only a file response', {
     });
   }
 
+  await t.test('a later click is separate', async () => {
+    assert.equal((await click('Slow', 2500)).error, 'download_not_started');
+  });
   await t.test('stopping in the middle removes the partial file', async () => {
     await page.goto(url);
     const transfer = new Download({ directory: tmpdir() });
@@ -189,10 +211,15 @@ test('the viewer and the agent share one slot and stream through the lease callb
   await once(server, 'listening');
   clean.push(() => { server.closeAllConnections(); server.close(); });
   const url = 'http://127.0.0.1:' + server.address().port;
-  const supervisor = new BrowserSupervisor({ cdpUrl: await launchBrowser(t, clean), token: 'fixture',
-    preparationUrl: url + '/state/values', leaseId: 'running', healthPort: 0, downloadDirectory: tmpdir() });
+  const home = await mkdtemp(join(tmpdir(), 'browser-home-'));
+  clean.push(() => rm(home, { recursive: true, force: true }));
+  const directory = await mkdtemp(join(home, 'staging-'));
+  const leftover = await mkdtemp(join(directory, 'click-'));
+  const supervisor = new BrowserSupervisor({ cdpUrl: await launchBrowser(t, clean, home), token: 'fixture',
+    preparationUrl: url + '/state/values', leaseId: 'running', healthPort: 0, downloadDirectory: directory });
   await supervisor.start();
   clean.push(() => supervisor.shutdown());
+  await assert.rejects(access(leftover), { code: 'ENOENT' });
   const page = supervisor.context.pages()[0];
   await page.goto(url);
   const call = async body => (await fetch('http://127.0.0.1:' + supervisor.healthServer.address().port + '/page', {
@@ -215,6 +242,26 @@ test('the viewer and the agent share one slot and stream through the lease callb
   assert.equal((await call({ action: 'downloadClick', clientId, ref, transferId })).error, 'download_busy');
   assert.ok((await call({ action: 'cancelDownload', transferId })).value?.cancelled);
   await wait('/state/downloads/' + transferId + '/fail/cancelled');
+  const checkIdle = async () => {
+    const events = [];
+    const record = progress => events.push(progress);
+    supervisor.downloads.policy.on('Browser.downloadProgress', record);
+    await page.locator('a').click({ noWaitAfter: true });
+    for (let i = 0; i < 100 && !events.some(e => e.state !== 'inProgress'); i++)
+      await new Promise(resolve => setTimeout(resolve, 25));
+    supervisor.downloads.policy.off('Browser.downloadProgress', record);
+    assert.equal(events.at(-1)?.state, 'canceled');
+    const files = await readdir(home, { recursive: true });
+    assert.deepEqual(files.filter(path => /\.(csv|crdownload)$/.test(path)), []);
+  };
+  await checkIdle();
+  const socketId = 'd'.repeat(32);
+  await call({ action: 'armDownload', transferId: socketId });
+  const capture = supervisor.downloads.active.capture;
+  capture.ws.close();
+  await wait('/state/downloads/' + socketId + '/fail/interrupted');
+  await capture.close();
+  await checkIdle();
   for (const viewer of [false, true]) {
     const id = (viewer ? 'b' : 'c').repeat(32);
     const reply = await call({ action: viewer ? 'armDownload' : 'downloadClick', clientId, ref, transferId: id });
@@ -226,5 +273,6 @@ test('the viewer and the agent share one slot and stream through the lease callb
       { name: 'orders.csv', size: 5, site: url, discarded: 0 });
     for (let i = 0; i < 100 && supervisor.downloads.active; i++) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(supervisor.downloads.active, undefined);
+    await checkIdle();
   }
 });

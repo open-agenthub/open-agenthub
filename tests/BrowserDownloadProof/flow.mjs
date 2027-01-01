@@ -29,7 +29,7 @@ try {
   const portal = createServer((req, res) => {
     if (req.url === '/') {
       res.setHeader('content-type', 'text/html')
-      res.end('<a target="_blank" href="/first">Invoice</a><form method="post" action="/slow"><button>Build</button></form><a href="/export">Large</a>')
+      res.end('<a target="_blank" href="/first">Invoice</a><form method="post" action="/slow"><button>Build</button></form><a href="/export">Large</a><a href="/short">Short</a><form method="post" action="/cut"><button>Cut</button></form>')
     } else if (req.url === '/first' || req.url === '/slow') {
       setTimeout(() => {
         res.setHeader('content-type', 'application/pdf')
@@ -37,6 +37,11 @@ try {
         res.write('%PDF-1.6\n')
         res.end(req.method + '\n%%EOF')
       }, req.url === '/slow' ? 11000 : 0)
+    } else if (['/short', '/cut'].includes(req.url)) {
+      res.setHeader('content-type', 'application/pdf')
+      if (req.url === '/short') res.setHeader('content-length', 80)
+      res.write('%PDF-1.6\n')
+      setTimeout(() => res.destroy(), 150)
     } else if (req.url === '/export') {
       res.setHeader('content-disposition', 'attachment; filename="invoice.zip"')
       res.end(Buffer.alloc(1025))
@@ -74,12 +79,25 @@ try {
     let result
     do {
       result = await call('browser_download_status', { transferId })
-    } while (['armed','saving'].includes(result.state) && Date.now() - start < 30000)
+    } while (['armed','receiving','saving'].includes(result.state) && Date.now() - start < 30000)
     assert.equal(result.state, 'complete', JSON.stringify(result))
     assert.equal(result.name, 'invoice.pdf')
     assert.equal(await readFile(result.localPath, 'utf8'), '%PDF-1.6\n' + method + '\n%%EOF')
     paths.add(result.localPath)
     console.log(method, 'saved in', Date.now() - start, 'ms')
+  }
+  for (const label of ['Short', 'Cut']) {
+    const { ref } = (await call('browser_snapshot')).elements.find(item => item.name === label)
+    const { transferId } = await call('browser_click', { ref, download:true })
+    assert.ok(transferId)
+    let result
+    const start = Date.now()
+    do {
+      result = await call('browser_download_status', { transferId })
+    } while (['armed','receiving','saving'].includes(result.state) && Date.now() - start < 10000)
+    assert.equal(result.state, 'failed', JSON.stringify(result))
+    assert.ok(!result.fileId && !result.localPath)
+    console.log(label, 'ended without a file')
   }
   const { ref } = (await call('browser_snapshot')).elements.find(item => item.name === 'Large')
   const { transferId } = await call('browser_click', { ref, download:true })
@@ -91,7 +109,7 @@ try {
   assert.ok(!failed.fileId)
   console.log('The configured 1024-byte limit refused 1025 bytes')
   assert.equal(paths.size, 2)
-  assert.equal((await call('browser_download_status')).downloads.length, 3)
+  assert.equal((await call('browser_download_status')).downloads.length, 5)
 } finally {
   for (const fn of cleanup.reverse()) await fn()
 }

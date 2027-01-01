@@ -231,7 +231,7 @@ function onPaneKey(event) {
   event.preventDefault()
   show('chat')
 }
-provideDownloads(props, id => {
+const downloadError = provideDownloads(props, id => {
   selectedId.value = id
   browserCovers.value = false
   void openFiles()
@@ -311,7 +311,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="workspace-shell">
-    <div v-if="browserPoppedOut" class="browser-return" role="status">Browser in separate window · <button type="button" @click="browserPane?.bringBack()">Bring back</button> <DownloadButton v-if="canWrite && !sharedToken" /></div>
+    <div v-if="browserPoppedOut" class="browser-return" role="status">
+      Browser in separate window · <button type="button" @click="browserPane?.bringBack()">Bring back</button>
+      <DownloadButton v-if="canWrite && !sharedToken" />
+      <div v-if="downloadError">{{ downloadError }}</div>
+    </div>
     <div ref="split" data-session-split class="session-split" :data-pane="view" :class="{ covered: browserCovers }" :style="{ '--browser-width': `${splitPercent}%` }">
       <section v-show="view !== 'chat'" class="companion-side" tabindex="-1" :aria-label="PANE_NAMES[view]" data-session-pane @keydown="onPaneKey">
         <div class="companion-body">

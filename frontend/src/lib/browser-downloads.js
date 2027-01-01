@@ -26,22 +26,22 @@ export function provideDownloads(props, open) {
 
   async function toggle() {
     if (pending.value || !props.canWrite || props.sharedToken) return
-    revision++
+    const current = ++revision
     clearTimeout(timer)
     const id = props.session.id
     error.value = ''
     pending.value = true
     try {
       const result = await api.armBrowserDownload(id, active.value?.transferId)
-      if (id !== props.session.id) return
+      if (current !== revision) return
       if (result?.error === 'download_busy') error.value = 'Another download is in progress.'
       else if (!result?.value) error.value = 'Check the active browser tab and try again.'
       else if (result.value.cancelled) items.value = items.value.filter(item => item !== active.value)
       else items.value = [{ transferId: result.value.transferId, viewer: true, state: 'armed' }, ...items.value]
     } catch {
-      if (id === props.session.id) error.value = 'Could not change download settings. Try again.'
+      if (current === revision) error.value = 'Could not change download settings. Try again.'
     } finally {
-      if (id === props.session.id) { pending.value = false; void refresh() }
+      if (current === revision) { pending.value = false; void refresh() }
     }
   }
 
@@ -50,7 +50,8 @@ export function provideDownloads(props, open) {
     error.value = ''
     pending.value = false
     void refresh()
-  }, { immediate: true })
+  }, { immediate: true, flush: 'sync' })
   onBeforeUnmount(() => { revision++; clearTimeout(timer) })
   provide(key, { items, active, pending, error, toggle, open })
+  return error
 }

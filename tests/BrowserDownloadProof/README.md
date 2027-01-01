@@ -42,3 +42,8 @@ schema and files on exit.
 
 The proof sets a 1 KiB document limit. A 1,025-byte export must produce
 `file_too_large` with that exact configured limit and no Files ID.
+
+For the separate-window check, add `--return` after the output directory in
+the screenshot command. At 390 px the script opens the window at desktop
+width first, then resizes it because Pop out is hidden on phones. The test
+uses Enter to request another download while the slot is busy.

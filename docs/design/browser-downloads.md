@@ -10,15 +10,18 @@ records the session, owner, lease and principal before asking the supervisor
 to arm. The browser has one slot across all clients.
 
 A trusted click in the selected document starts the watch for a response.
-A directly opened tab belongs to that click too. The supervisor reads the
-original document response before the PDF viewer can replace it. A regular
-HTML navigation is left alone. This preserves POST bodies, cookies and
+A frame in that tab and a directly opened tab belong to the click too.
+A new click or a new main document ends the wait. The supervisor marks the
+original file response as an attachment before the PDF viewer can open it.
+Chromium stages the bytes and reports completion. A regular HTML navigation
+is left alone. This preserves POST bodies, cookies and
 responses from a service worker. Page-generated blob and data downloads
 get their own result code until the next increment.
 
 The browser allows 60 seconds for the start and two minutes from the first
 byte. It stages the first file on a 64 MiB memory volume and counts bytes
-even without a response length. It counts additional files seen during
+even without a response length. Staged bytes count towards the browser
+container memory limit (2 GiB by default). It counts additional files seen during
 capture, including a short settling interval of 300 ms. A later independent
 download cannot be attributed to that click. The transfer limit is 50 MiB.
 Files can impose a smaller limit. A native download must have the expected
@@ -37,7 +40,7 @@ unfinished transfers. The user can retry with a new click. The local copy
 can be retried separately with `browser_download_status` and the transfer ID.
 
 Recent status is kept separately from the conversation. The viewer and
-tools can see up to 25 recent transfers. Removing the session or changing
+tools can see up to 25 recent transfers, including only the latest reminder. Removing the session or changing
 the owner clears transfer history. This does not change Files retention.
 
 A site can put sensitive data into file bytes, including text entered by
@@ -49,6 +52,8 @@ its previews. HTML stays opaque and SVG follows the Files image rules.
 ## Alternatives considered
 
 - A shared directory would couple pod lifetimes and bypass Files quotas.
+- Reading to the end of a response stream gives no separate completion
+  result. Chromium's download manager also checks HTTP framing.
 - Watching a folder cannot establish which click produced a file or that the
   browser has finished writing it.
 - Repeating the request from the hub loses browser state and could repeat a

@@ -26,7 +26,7 @@ const downloads = useDownloads()
 const canSave = computed(() => downloads && props.canWrite && !props.sharedToken && !poppedOut.value
   && phase.value === 'Running' && connectionState.value === 'connected')
 watch(() => downloads?.error.value, message => { if (message) showClipboardNotice(message) })
-watch(() => downloads?.items.value[0]?.transferId, () => {
+watch(() => downloads?.items.value[0]?.createdAt, () => {
   const row = downloads?.items.value[0]
   if (row?.state === 'missed' && Date.now() - Date.parse(row.createdAt) < 10000 && props.canWrite)
     showClipboardNotice('This download was not saved. Press Save next download first.')

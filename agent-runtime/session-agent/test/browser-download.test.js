@@ -29,6 +29,8 @@ test('browser tools fetch a completed transfer into Files once, without another 
     if (req.url.endsWith('/downloads') && req.method === 'POST') {
       assert.equal(input.clientId, 'one');
       assert.equal(input.ref, 'e1-1');
+      if (clicks === 1) { clicks++; return json({ error: 'browser_operation_failed' }); }
+      if (clicks === 2) { res.statusCode = 404; return res.end(); }
       clicks++;
       return json({ value: { transferId } });
     }
@@ -63,4 +65,8 @@ test('browser tools fetch a completed transfer into Files once, without another 
   assert.deepEqual(await status(), ready);
   assert.equal(clicks, 1);
   assert.equal(reads, 1);
+  for (const version of ['old browser', 'old hub']) {
+    const reply = await call('browser_click', { ref: 'e1-1', download: true });
+    assert.equal(reply.error, 'browser_download_update', version);
+  }
 });

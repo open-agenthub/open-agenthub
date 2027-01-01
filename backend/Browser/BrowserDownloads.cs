@@ -22,7 +22,8 @@ public sealed class BrowserDownloads(IConfiguration configuration, ISessionAcces
         CancellationToken ct, bool missed = false)
     {
         if (session.Mode == Models.SessionMode.Scheduled && !artifacts.IsConfigured) return null;
-        var id = Guid.NewGuid().ToString("N");
+        // A reminder has no transfer ticket. Reuse its row even across replicas.
+        var id = missed ? "missed-" + session.Id : Guid.NewGuid().ToString("N");
         await using var cmd = _db.CreateCommand("""
             WITH prune AS (
               DELETE FROM browser_downloads WHERE session_id=@session AND id IN (
@@ -33,6 +34,9 @@ public sealed class BrowserDownloads(IConfiguration configuration, ISessionAcces
             SELECT @id,s.id,s.owner,b.lease_id,@principal,@viewer,@state
               FROM sessions s JOIN browser_leases b ON b.session_id=s.id
               WHERE s.id=@session AND s.owner=@owner AND b.lease_id=@lease AND b.phase='Running'
+            ON CONFLICT(id) DO UPDATE SET created_at=excluded.created_at, lease_id=excluded.lease_id,
+                principal=excluded.principal WHERE browser_downloads.state='missed'
+                AND excluded.state='missed' AND browser_downloads.created_at<=excluded.created_at
             """);
         Bind(cmd, session, lease, id);
         cmd.Parameters.AddWithValue("principal", principal);
@@ -58,18 +62,18 @@ public sealed class BrowserDownloads(IConfiguration configuration, ISessionAcces
         var request = JsonSerializer.SerializeToElement(new {
             action = viewer ? "armDownload" : "downloadClick", transferId = id, clientId, @ref = reference
         });
-        var accepted = false;
+        var rejected = false;
         try
         {
             var reply = await runtime.PageAsync(target, lease, request, ct);
             using var json = JsonDocument.Parse(reply);
-            accepted = json.RootElement.TryGetProperty("value", out var value) &&
-                value.TryGetProperty("transferId", out var ticket) && ticket.GetString() == id;
+            // An absent reply can race the callback that delivers the file.
+            rejected = json.RootElement.TryGetProperty("error", out _);
             return reply;
         }
         finally
         {
-            if (!accepted) await FailAsync(session, lease, id, "not_armed", CancellationToken.None);
+            if (rejected) await FailAsync(session, lease, id, "not_armed", CancellationToken.None);
         }
     }
 
@@ -94,6 +98,7 @@ public sealed class BrowserDownloads(IConfiguration configuration, ISessionAcces
         await using var cmd = _db.CreateCommand("""
             UPDATE browser_downloads SET state='failed', reason=@reason WHERE id=@id AND session_id=@session
               AND owner=@owner AND lease_id=@lease AND state IN ('armed','receiving','saving')
+              AND (@reason <> 'not_armed' OR state='armed')
             """);
         Bind(cmd, session, lease, id);
         cmd.Parameters.AddWithValue("reason", reason);
@@ -114,7 +119,7 @@ public sealed class BrowserDownloads(IConfiguration configuration, ISessionAcces
             FROM browser_downloads d LEFT JOIN browser_leases b ON b.lease_id=d.lease_id AND b.phase='Running'
               LEFT JOIN session_files f ON f.id=d.file_id AND f.owner=d.owner AND f.session_id=d.session_id
             WHERE d.session_id=@session AND d.owner=@owner AND (@lease='' OR d.lease_id=@lease)
-              AND (@id='' OR d.id=@id) AND d.reason IS DISTINCT FROM 'not_armed'
+              AND (@id='' OR d.id=@id) AND (f.state='Ready' OR d.reason IS DISTINCT FROM 'not_armed')
             ORDER BY d.created_at DESC LIMIT 25
             """);
         Bind(cmd, session, lease ?? "", id ?? "");
