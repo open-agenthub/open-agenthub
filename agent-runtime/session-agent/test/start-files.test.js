@@ -1,0 +1,72 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createChatHarness, tick } = require('./common-server-harness');
+
+const env = { AGENTHUB_CALLBACK_URL: 'https://example.com/session', AGENTHUB_CALLBACK_TOKEN: 'fixture',
+  AGENTHUB_MODEL_LAUNCH: 'launch', AGENTHUB_PROMPT: 'Explain these files' };
+
+test('no attachments starts synchronously without a file request', () => {
+  const agent = createChatHarness(env);
+  assert.equal(agent.children.length, 1);
+  assert.ok(!agent.requests.some(call => call.url.endsWith('/start-files')));
+});
+
+test('first turn waits for local bytes and hub confirmation, also after a lost reply', async () => {
+  const file = { id: 'a'.repeat(32), name: 'chart.png', size: 12, mimeType: 'image/png' };
+  const again = [];
+  let reads = 0;
+  const replies = [];
+  const agent = createChatHarness({ ...env, AGENTHUB_WAIT_FOR_FILES: '1' }, {}, {
+    setTimeout(fn, ms) { if (ms === 2000) again.push(fn); else fn(); },
+    fetchResponse(url, options) {
+      if (!url.endsWith('/start-files')) return;
+      assert.equal(options.headers['X-Agent-Launch'], 'launch');
+      if (options.method === 'GET') return ++reads === 1 ? { status: 204 } :
+        { status: 200, json: async () => ({ revision: 'r', files: [file, { name: 'notes.txt' }] }) };
+      replies.push(JSON.parse(options.body));
+      return { status: replies.length === 2 ? 503 : 204 };
+    }
+  });
+  await tick();
+  assert.equal(agent.children.length, 0);
+  await again.shift()();
+  assert.deepEqual(replies, [{ revision: 'r', failed: true }]);
+  agent.materializer.materializeResult = [{ ...file, localPath: '/files/chart.png' }];
+  await again.shift()();
+  assert.equal(agent.children.length, 0);
+  await again.shift()();
+  assert.equal(agent.children.length, 1);
+  const first = JSON.parse(agent.children[0].stdinWrites[0]).message.content[0].text;
+  assert.match(first, /local path "\/files\/chart.png"/);
+  assert.match(first, /Files missing at start.*notes.txt/);
+  assert.ok(first.endsWith(env.AGENTHUB_PROMPT));
+});
+
+test('both storage paths have readable bytes before the first turn', async t => {
+  const fs = require('node:fs/promises');
+  const { join } = require('node:path');
+  const { Readable } = require('node:stream');
+  const { LocalFileStore } = require('../../files/local-store');
+  const { AttachmentMaterializer } = require('../../files/materialize');
+  const { waitForStartFiles } = require('../../common/start-files');
+  const root = await fs.mkdtemp(join(require('node:os').tmpdir(), 'start-files-'));
+  t.after(() => fs.rm(root, { force: true, recursive: true }));
+  const store = new LocalFileStore({ root });
+  const files = ['Pod', 'S3'].map((storageKind, i) => {
+    const id = String(i).repeat(32);
+    const name = i + '.txt';
+    return { id, name, size: 3, locator: id + '/' + name, storageKind, sessionId: 's', state: 'Ready', mimeType: 'text/plain' };
+  });
+  await store.put(files[0].id, files[0].name, Readable.from([Buffer.from('one')]), 3);
+  const materializer = new AttachmentMaterializer({ store, env: { ...env, AGENTHUB_SESSION_ID: 's' },
+    fetch: async url => url.endsWith('/materialize') ? Response.json(files) :
+      new Response('two', { headers: { 'Content-Length': '3' } }) });
+  let first;
+  await waitForStartFiles({ materializer, stopped: () => false, later: assert.fail,
+    fetch: async (_, request) => request.method === 'GET' ? Response.json({ revision: 'r', files }) : new Response(null, { status: 204 }),
+    format: records => records.map(file => require('node:fs').readFileSync(file.localPath, 'utf8')),
+    launch: values => { first = values; } });
+  assert.deepEqual(first, ['one', 'two']);
+});

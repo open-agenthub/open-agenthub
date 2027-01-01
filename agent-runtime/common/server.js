@@ -1746,7 +1746,9 @@ function createCommonServer(options = {}) {
     }
   }
 
+  let waitingForFiles = env.AGENTHUB_WAIT_FOR_FILES === '1';
   function startAgent(allowResume) {
+    if (waitingForFiles) return;
     if (modNextTurn) {
       // A replacement CLI must establish its own liveness before we promise a next turn.
       lastModHeartbeat = Number.NEGATIVE_INFINITY;
@@ -3303,7 +3305,28 @@ function createCommonServer(options = {}) {
   // connect would start empty and the conversation so far would look lost. Seed it from
   // the copy the hub kept before starting the agent, so the history is there for the
   // first client and stays part of what we persist from here on.
-  restoreScrollback(() => catchUpTranscript(() => startAgent(true)));
+  restoreScrollback(() => catchUpTranscript(() => {
+    if (!waitingForFiles) return startAgent(true);
+    void require('./start-files').waitForStartFiles({
+      url: callback + '/start-files', headers: { ...hubHeaders, 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH },
+      fetch: fetchImpl, materializer: attachmentMaterializer, later: setTimeoutImpl,
+      stopped: () => shuttingDown || runtimeDraining,
+      format(records, missing) {
+        const text = [
+          missing.length ? '[Files missing at start] ' + JSON.stringify(missing) : '',
+          env.AGENTHUB_PROMPT
+        ].filter(Boolean).join('\n');
+        return records.length ? attachmentPrompt(text, records.map(file => ({
+          ...file, visualDelivery: attachmentDelivery()
+        }))) : text;
+      },
+      launch(prompt) {
+        env.AGENTHUB_PROMPT = prompt;
+        waitingForFiles = false;
+        startAgent(false);
+      }
+    });
+  }));
 
   // An idle agent's waiting messages, once the screen has been still long enough to tell.
   if (nextTurn) setIntervalImpl(deliverNextTurnIfIdle, 1_000);
