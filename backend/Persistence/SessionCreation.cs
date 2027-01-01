@@ -10,7 +10,8 @@ namespace AgentHub.Api.Persistence;
 /// </summary>
 /// <param name="Key">Chosen by the sender, a UUID. Only meaningful together with the owner.</param>
 /// <param name="Content">Hash of what was asked for, to tell a repetition from another task with the same key.</param>
-public sealed record SessionCreation(Guid Key, string Content)
+/// <param name="Sources">API sources came with it. They are stored after the session, so a hub can end in between.</param>
+public sealed record SessionCreation(Guid Key, string Content, bool Sources = false)
 {
     public const string Ddl = """
         CREATE TABLE IF NOT EXISTS session_creations (
@@ -23,10 +24,12 @@ public sealed record SessionCreation(Guid Key, string Content)
         );
         -- A row from before this column, or from a hub that does not know it, counts as confirmed: its session is never taken back.
         ALTER TABLE session_creations ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'confirmed';
+        -- On the session: a key is forgotten after a week, and a routine can lose its schedule much later.
+        ALTER TABLE sessions ADD COLUMN IF NOT EXISTS api_sources_pending BOOLEAN;
         """;
 
     public static SessionCreation For(Guid key, CreateSessionRequest request) =>
-        new(key, Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request))));
+        new(key, Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request))), request.EphemeralApiSources.Count > 0);
 }
 
 public sealed record StoredCreation(string Content, string SessionId, string State)

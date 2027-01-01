@@ -549,6 +549,24 @@ describe('Cancel while a task starts (#946)', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('says why a stored routine has no schedule yet, instead of that nothing is known', async () => {
+    vi.useFakeTimers()
+    try {
+      const open = Object.assign(new Error('The routine has no schedule yet: ApiKey credential is not stored.'), { status: 503, code: 'creation_unsettled' })
+      mocks.api.createSession = vi.fn().mockRejectedValue(lost())
+      mocks.api.createdSession = mocks.api.completeCreatedSession = vi.fn().mockRejectedValue(open)
+      const wrapper = await page({ initialMode: 'Scheduled' })
+      await wrapper.get('[data-routine-time]').setValue('07:30')
+      await wrapper.get('[data-new-task]').setValue('Write the report')
+      await submit(wrapper)
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(wrapper.get('[data-new-error]').text()).toBe('The routine has no schedule yet: ApiKey credential is not stored. Press Save routine again: the same start never counts twice.')
+      await submit(wrapper)
+      expect(keys()[1]).toBe(keys()[0])
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
   it('keeps the key when the next press fails before the request', async () => {
     vi.useFakeTimers()
     try {

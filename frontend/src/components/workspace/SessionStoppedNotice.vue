@@ -1,6 +1,7 @@
 <script setup>
 import { formatNextRun } from '../../lib/schedule.js'
 import SessionTask from '../SessionTask.vue'
+import MissingSchedule from '../MissingSchedule.vue'
 import { computed } from 'vue'
 import { sessionCapabilities } from '../../lib/access.js'
 import { interruptionText, isSessionStopped } from '../../lib/status.js'
@@ -31,11 +32,12 @@ const canRaise = computed(() => outOfMemory.value && asksForMore.value && canMan
   <section v-if="stopped" class="stopped-notice" role="status" data-session-stopped>
     <span class="stopped-icon" aria-hidden="true">■</span>
     <div class="stopped-text">
-      <strong>{{ title }}</strong>
+      <strong v-if="session.scheduleState !== 'missing'">{{ title }}</strong>
       <span v-if="interruption" data-session-interruption>{{ interruption }}</span>
       <span v-if="session.failureReason && !session.interruption" class="failure-summary" :class="{ whole: outOfMemory }">{{ session.failureReason.split('\n')[0] }}</span>
       <button v-if="session.failureReason && !session.interruption" type="button" class="link" data-stopped-failure-details @click="$emit('failure-details')">View failure details</button>
       <span v-if="session.mode === 'Scheduled' && session.nextRunAt" data-scheduled-next-run>Next planned run · {{ formatNextRun(session.nextRunAt, session.timeZone) }}. A previous job may delay it.</span>
+      <MissingSchedule :session="session" :readonly="!!sharedToken" />
       <!-- Before the first run there is no conversation that would show it (#724). Only the owner's
            session record carries the task; a share does not, so recipients see no more than before. -->
       <SessionTask v-if="session.mode === 'Scheduled' && session.prompt" :text="session.prompt" class="stopped-task" />
