@@ -224,6 +224,23 @@ describe('recipient picker', () => {
   const options = wrapper => wrapper.findAll('[aria-label="Matching recipients"] [role=option]')
   const listbox = wrapper => wrapper.get('[role=listbox]')
 
+  it('says before sharing how a typed address found the person', async () => {
+    const { wrapper } = await typed('bob')
+    apiMocks.api.findShareRecipients.mockResolvedValue([
+      { username: 'bob', displayName: 'Bob Example', foundBy: 'address' }, { username: 'bobby', displayName: 'bob@example.com', foundBy: 'name' }])
+    await wrapper.get('[aria-label="Recipient username, email or group"]').setValue('bob@example.com')
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    await options(wrapper)[0].trigger('click')
+    expect(wrapper.get('[data-recipient-chosen] [data-recipient-found-by]').text()).toBe('Found by email address. Check the name.')
+    await wrapper.get('[aria-label="Recipient username, email or group"]').setValue('bob@example.co')
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    await options(wrapper)[1].trigger('click')
+    expect(wrapper.get('[data-recipient-found-by]').text()).toContain('not by this email address')
+    wrapper.unmount()
+  })
+
   // #470: the owner typed the full username, so writing it into the input changed nothing.
   it('selects a clicked suggestion visibly, closes the list and shares only on Add', async () => {
     const { wrapper, input } = await typed('bob')
