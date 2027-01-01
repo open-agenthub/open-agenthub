@@ -102,3 +102,11 @@ portal export from a simultaneous automatic navigation in the selected tab.
 An unrelated frame navigating directly to an attachment during that window
 can therefore supply the first file. The one-file limit and Files checks
 still apply. Check the name and site in the conversation.
+
+Removing a dialog frame ends its click. The parent can start a navigation
+within 250 ms of removal because a single export handler often closes the
+dialog and starts the file in either order. The interval applies only to
+starting a navigation. A response to an eligible request can arrive later,
+within the usual time limits. Replacing the document in place has no grace
+period. Waiting for the parent to render or load a new document would give
+unrelated frames too much time to claim an export.
