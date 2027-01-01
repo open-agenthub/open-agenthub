@@ -26,12 +26,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import reminderTurn from './reminder-turn.js';
+import { lastAssistantMessage } from './turn-notify-hook.mjs';
 
-const REMINDER =
-  'Before you finish: is there a reusable procedure, a non-obvious solution, or a helper '
-  + 'script in what you just did that belongs in the skill library? If yes, save it with '
-  + 'upload_skill (or update the existing skill — pass a local path, the files do not have to '
-  + 'go through your context) and mention it in one line. If not, say so in one line and stop.';
+const { REMINDER } = reminderTurn;
 
 /** Marker directory: TMPDIR is the one place a session pod owns (read-only root filesystem). */
 function markerDir(env) {
@@ -82,6 +80,9 @@ export function decide(payload, env = process.env, fsImpl = fs) {
   // An aborted or errored turn is not a finished piece of work to save.
   if (payload.status !== undefined && payload.status !== 'completed') return null;
 
+  // Cursor reports no prompt, so a note its last turn left behind goes here.
+  if (isCursor(payload)) reminderTurn.forget(env, fsImpl);
+
   const work = markerPath(payload, env, 'work');
   const uploaded = markerPath(payload, env, 'uploaded');
   const didWork = fsImpl.existsSync(work);
@@ -92,6 +93,10 @@ export function decide(payload, env = process.env, fsImpl = fs) {
   }
   if (!didWork || didUpload) return null;
 
+  // What the turn answered, kept for whoever reports its end: after the reminder the agent's last
+  // text is its reply to the reminder (reminder-turn.js).
+  const own = typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message.trim() : '';
+  reminderTurn.remember(payload, own || lastAssistantMessage(payload.transcript_path, fsImpl, env), env, fsImpl);
   return isCursor(payload)
     ? { followup_message: REMINDER }
     : { decision: 'block', reason: REMINDER };
