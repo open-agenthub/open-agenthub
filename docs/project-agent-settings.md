@@ -110,6 +110,7 @@ one. A custom image stays, and only the runtime that is copied into it changes.
 
 ## Limits
 
+- What the repository allows for Cursor never counts, also when its settings are used: [cursor-permissions.md](cursor-permissions.md).
 - It is not isolation. The agent reads and runs the repository's code and can undo this with one command.
 - A settings file that the agent or a person writes into the folder during the session is used like any other. At the next start the
   note to the agent names it.

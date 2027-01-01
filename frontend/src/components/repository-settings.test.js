@@ -10,6 +10,7 @@ import { toasts } from '../lib/toasts.js'
 // The hub's tests read the same file.
 import keys from '../lib/fixtures/repository-keys.json'
 import RepositorySettings from './RepositorySettings.vue'
+import RepositoryCommandsNote from './RepositoryCommandsNote.vue'
 import RepositorySettingsNote from './RepositorySettingsNote.vue'
 import { couldNotLeaveOut, fileList, repositoryKey, repositorySettingsState, usedByDefault, useRepositoryChoices } from '../lib/repository-settings.js'
 
@@ -75,6 +76,17 @@ it('is one box with one sentence', async () => {
   await wrapper.setProps({ several: true, note: 'Applies from the next run.' })
   expect(text(wrapper)).toContain('are always read. Applies from the next run.')
   expect(text(wrapper)).toContain('Use the repositories’ agent settings — Their own')
+})
+
+it('lists for Cursor what the repository allows and the session does not', () => {
+  const shown = (mode, notAllowed = ['Shell(git push)', '<b>x</b>']) => mount(RepositoryCommandsNote, { props: { session: session({ mode, repositorySettings: true, repositorySettingsReport: { ...report(), notAllowed } }) } })
+  expect(text(shown('Autonomous'))).toBe('Allowed by the repository, not by this session Shell(git push) <b>x</b>For Cursor, only this session’s own list counts. To allow one of these, add it under Edit session, “Built-in tools and patterns”.')
+  expect(text(shown('Interactive'))).toContain('Cursor asks for the others in its terminal.')
+  expect(text(shown('Scheduled'))).toContain('when you create a routine')
+  const renamed = mount(RepositoryCommandsNote, { props: { session: session({ mode: 'Autonomous', repositorySettingsReport: { ...report(), setAside: ['mv -i -- .claude/settings.json.agenthub-set-aside .claude/settings.json'] } }) } })
+  expect(text(renamed)).toContain('To undo this for another agent: mv -i -- .claude/settings.json.agenthub-set-aside .claude/settings.json')
+  // Nothing to say, and a runtime that does not report it.
+  for (const none of [[], undefined, null]) expect(mount(RepositoryCommandsNote, { props: { session: session({ repositorySettingsReport: { ...report(), notAllowed: none } }) } }).find('div').exists()).toBe(false)
 })
 
 describe('the note on the session page', () => {
