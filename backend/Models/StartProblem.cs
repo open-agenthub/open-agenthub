@@ -44,6 +44,7 @@ public sealed record StartProblem(string Code, string Message, DateTime? Since, 
     // Older clients display failureReason directly, including on the external session list.
     internal static SessionInfo ForAgent(SessionInfo session)
     {
+        if (session.AccessRole is not (null or "Owner")) return session;
         var problem = session.StartProblem ?? Describe(session.Phase, session.FailureReason, null);
         return session with { StartProblem = problem, FailureReason = problem?.Message,
             Interruption = session.Interruption is { } interruption ? interruption with { Reason = null } : null };

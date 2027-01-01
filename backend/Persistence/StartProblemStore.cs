@@ -12,6 +12,7 @@ public sealed class StartProblemStore(IConfiguration configuration)
     internal static Task InitializeAsync(NpgsqlDataSource db, CancellationToken ct) =>
         SchemaScript.ApplyAsync(db, "StartProblems", """
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS start_problem_at timestamptz;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS capacity_wait_at timestamptz;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS start_notice text;
             CREATE INDEX IF NOT EXISTS idx_start_problem_parent ON sessions(start_problem_at)
                 WHERE parent_session_id IS NOT NULL AND start_problem_at IS NOT NULL;
@@ -22,6 +23,15 @@ public sealed class StartProblemStore(IConfiguration configuration)
               IF NEW.status = 'Running' AND TG_OP = 'UPDATE' AND OLD.status <> 'Running'
                   AND NEW.failure_reason IS NOT DISTINCT FROM OLD.failure_reason THEN
                 NEW.failure_reason := NULL;
+              END IF;
+              -- Time spent pulling an image does not count towards the capacity grace period.
+              IF NEW.failure_reason LIKE 'No node for the session yet:%' THEN
+                IF TG_OP = 'INSERT' OR OLD.capacity_wait_at IS NULL OR OLD.owner IS DISTINCT FROM NEW.owner
+                    OR OLD.parent_session_id IS DISTINCT FROM NEW.parent_session_id THEN
+                  NEW.capacity_wait_at := clock_timestamp();
+                END IF;
+              ELSE
+                NEW.capacity_wait_at := NULL;
               END IF;
               IF NEW.mode = 'Scheduled' OR NEW.status IN ('Paused','Succeeded')
                   OR (NEW.status = 'Running' AND NEW.failure_reason IS NULL) THEN
@@ -54,7 +64,7 @@ public sealed class StartProblemStore(IConfiguration configuration)
               AND ((status = 'Failed' AND start_notice IS DISTINCT FROM 'failed')
                 OR (status = 'Paused' AND start_notice = 'gave_up')
                 OR (start_notice IS NULL AND failure_reason LIKE 'No node for the session yet:%'
-                  AND start_problem_at <= now() - interval '2 minutes'))
+                  AND capacity_wait_at <= now() - interval '2 minutes'))
             """))
         await using (var r = await query.ExecuteReaderAsync(ct))
             while (await r.ReadAsync(ct))
@@ -79,6 +89,7 @@ public sealed class StartProblemStore(IConfiguration configuration)
                     UPDATE sessions c SET start_notice = $1
                     WHERE c.id = $2 AND c.parent_session_id = $3 AND c.owner = $4 AND c.id <> $3
                       AND c.start_problem_at = $5 AND c.status = $6 AND c.failure_reason IS NOT DISTINCT FROM $7
+                      AND ($1 <> 'waiting' OR c.capacity_wait_at <= now() - interval '2 minutes')
                       AND (c.start_notice IS NULL OR ($1 = 'failed' AND c.start_notice IN ('waiting','gave_up')))
                       AND EXISTS (SELECT 1 FROM sessions p WHERE p.id = $3 AND p.owner = $4 FOR SHARE)
                     RETURNING c.project_id

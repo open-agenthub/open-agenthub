@@ -40,8 +40,8 @@ public sealed class AgentHubMcpTools(
         [Description("Original task text. Omit to allow unconditional replacement.")] string? expectedPrompt = null,
         CancellationToken ct = default)
     {
-        try { return await sessions.UpdateSessionAsync(Owner, sessionId, new UpdateSessionRequest
-            { Title = title, Description = description, Schedule = schedule, TimeZone = timeZone, Prompt = prompt, ExpectedPrompt = expectedPrompt }, ct); }
+        try { return StartProblem.ForAgent(await sessions.UpdateSessionAsync(Owner, sessionId, new UpdateSessionRequest
+            { Title = title, Description = description, Schedule = schedule, TimeZone = timeZone, Prompt = prompt, ExpectedPrompt = expectedPrompt }, ct)); }
         catch (KeyNotFoundException) { throw new McpException("session_not_found"); }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException)
         { throw new McpException(error.Message); }
@@ -167,7 +167,7 @@ public sealed class AgentHubMcpTools(
         logger.LogInformation("MCP client created session {SessionId} for {Owner}", created.Id, created.Owner);
         // The response carries `url`: the page a person opens to take this session over. It is null
         // on an instance with no FrontendOrigin configured — see SessionUrl.
-        return created;
+        return StartProblem.ForAgent(created);
     }
 
     [McpServerTool(Name = "credentials_list")]
@@ -214,7 +214,7 @@ public sealed class AgentHubMcpTools(
         {
             var switched = await sessions.SwitchSessionCredentialAsync(Owner, sessionId, credentialId?.Trim() ?? "", ct);
             logger.LogInformation("MCP client switched session {SessionId} to account {Account}", sessionId, switched.CredentialId);
-            return switched;
+            return StartProblem.ForAgent(switched);
         }
         catch (KeyNotFoundException) { throw new McpException("session_not_found"); }
         catch (ArgumentException e) { throw new McpException("invalid_argument: " + e.Message); }
@@ -305,7 +305,7 @@ public sealed class AgentHubMcpTools(
         while (true)
         {
             var session = await sessions.GetSessionAsync(Owner, id, ct) ?? throw new McpException("session_not_found");
-            if (session.Phase is "Succeeded" or "Failed") return session;
+            if (session.Phase is "Succeeded" or "Failed") return StartProblem.ForAgent(session);
             if (DateTimeOffset.UtcNow >= deadline) throw new McpException("session_wait_timeout");
             await Task.Delay(interval, ct);
         }
@@ -350,7 +350,7 @@ public sealed class AgentHubMcpTools(
         {
             var converted = await sessions.ConvertSessionAsync(Owner, sessionId, request, ct);
             logger.LogInformation("MCP client converted session {SessionId} to interactive", sessionId);
-            return converted;
+            return StartProblem.ForAgent(converted);
         }
         catch (KeyNotFoundException) { throw new McpException("session_not_found"); }
         catch (InvalidOperationException e) { throw new McpException("session_not_convertible: " + e.Message); }

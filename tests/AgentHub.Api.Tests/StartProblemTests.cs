@@ -80,11 +80,12 @@ public class StartProblemTests
         await db.ExecAsync("UPDATE sessions SET start_problem_at = now() - interval '10 minutes' WHERE id = 'child'");
         Assert.Empty(await monitor.QueueAsync(default));
         Assert.StartsWith("Wait", StartProblem.Describe("Pending", SessionStartupFailure.SlowStart, null)!.Action);
-        await db.Sessions.UpdateStatusAsync("child", "Running");
-        await db.Sessions.UpdateStatusAsync("child", "Pending");
+        var since = (await db.Sessions.GetByIdAsync("child"))!.StartProblemAt;
+        await db.Sessions.SetFailureReasonAsync("child", null, false);
         await db.Sessions.SetFailureReasonAsync("child", "No node for the session yet: canary", false);
         Assert.Empty(await monitor.QueueAsync(default));
-        await db.ExecAsync("UPDATE sessions SET start_problem_at = now() - interval '3 minutes' WHERE id = 'child'");
+        Assert.Equal(since, (await db.Sessions.GetByIdAsync("child"))!.StartProblemAt);
+        await db.ExecAsync("UPDATE sessions SET capacity_wait_at = now() - interval '3 minutes' WHERE id = 'child'");
         Assert.Empty(await monitor.QueueAsync(default, new HashSet<string>()));
         var waiting = Assert.Single(await monitor.QueueAsync(default));
         Assert.Contains("Wait for room", waiting.Body);
