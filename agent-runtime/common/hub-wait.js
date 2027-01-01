@@ -23,19 +23,37 @@ function retryMs(env = process.env) {
   return Math.min(seconds, MAX_SECONDS) * 1000;
 }
 
-/** Tells the session agent, which writes the pod log. Nothing depends on it. */
-async function reportWait(waiting, seconds, env, fetchImpl) {
+/**
+ * Tells the session agent something about an approval; whether it heard it. Any answer counts as heard: an older
+ * session agent does not know every event, and asking again would not change that.
+ */
+async function tellAgent(body, env = process.env, fetchImpl = fetch) {
   const port = /^\d{1,5}$/.test(env.AGENTHUB_PORT || '') ? env.AGENTHUB_PORT : '7681';
   try {
     await fetchImpl(`http://127.0.0.1:${port}/agenthub/turn`, {
       method: 'POST',
       headers: { 'X-Agent-Token': env.AGENTHUB_CALLBACK_TOKEN || '', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ event: 'permission-retry', waiting, seconds }),
+      body: JSON.stringify(body),
       redirect: 'error',
       signal: AbortSignal.timeout(1000)
     });
-  } catch { /* an older session agent, or none */ }
+    return true;
+  } catch { return false; }
 }
+
+/**
+ * Says that this wait for request `id` ended by itself (#1095). Tried three times: if it is lost, the session agent sees
+ * an ended process and takes back a request that may have been handed on.
+ */
+async function endedByItself(id, env = process.env, fetchImpl = fetch, sleep = pauseFor) {
+  for (let i = 0; i < 3; i++) {
+    if (i) await sleep(300);
+    if (await tellAgent({ event: 'approval-request', id, done: true }, env, fetchImpl)) return;
+  }
+}
+
+/** For the pod log. */
+const reportWait = (waiting, seconds, env, fetchImpl) => tellAgent({ event: 'permission-retry', waiting, seconds }, env, fetchImpl);
 
 /**
  * Runs `call` until it answers, fails for good, or `retryMs` (and `until`, if given) has passed since
@@ -63,4 +81,4 @@ async function waitForHub(call, { env = process.env, fetchImpl = fetch, sleep = 
   }
 }
 
-module.exports = { hubError, isPassingStatus, waitForHub };
+module.exports = { endedByItself, hubError, isPassingStatus, tellAgent, waitForHub };

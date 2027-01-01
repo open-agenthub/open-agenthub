@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { hubError, isPassingStatus, waitForHub } = require('../../common/hub-wait');
+const { endedByItself, hubError, isPassingStatus, waitForHub } = require('../../common/hub-wait');
 
 function clock() {
   let time = 0;
@@ -37,4 +37,17 @@ test('an answer and a refusal end the wait, and a log that cannot be reached doe
   await assert.rejects(waitForHub(() => { calls += 1; throw hubError('refused', false); }, { env: {}, ...c }), /refused/);
   assert.equal(calls, 4);
   assert.deepEqual([200, 302, 400, 401, 403, 404, 408, 429, 500, 503].filter(isPassingStatus), [408, 429, 500, 503]);
+});
+
+test('the report that a wait ended by itself is tried three times, and any answer will do (#1095)', async () => {
+  for (const [replies, calls] of [[[{ ok: true }], 1], [[{ ok: false, status: 404 }], 1], [[null, { ok: true }], 2], [[null, null, null, null], 3]]) {
+    const bodies = [];
+    await endedByItself('req-1', {}, async (url, init) => {
+      bodies.push(JSON.parse(init.body));
+      const reply = replies[bodies.length - 1];
+      if (!reply) throw new Error('lost');
+      return reply;
+    }, async () => {});
+    assert.deepEqual(bodies, Array(calls).fill({ event: 'approval-request', id: 'req-1', done: true }));
+  }
 });
