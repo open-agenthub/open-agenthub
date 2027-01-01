@@ -345,8 +345,27 @@ permission request carries a nonce, so the hub files one whose answer was lost o
 Codex ends its hook after 1,860 seconds, and a hook that is ended gives no answer. A long outage therefore
 shortens the time for a person's answer. While a filed request waits for that answer, a hub that is away does not
 end the wait any more. Rejected: leaving it to the agent to try again. It reads "denied" and may look for
-another way. Known gap: OpenCode does not tell its plugin that a person interrupted the call. The call does
-not run, but its request can still appear at the hub until it expires.
+another way.
+
+**An interrupted call takes its approval request with it (#1095).** The card used to stay for 35 minutes, and
+answering it did nothing. Measured: Claude Code ends the hook that waits for the answer, Codex kills it without a
+signal it could act on, and OpenCode lets its plugin wait on, but reports `session.idle` for that session at once.
+So the hook tells the session agent its request and its process id, and the session agent takes the request back when
+that process is gone without having said that it ended by itself (`common/request-watch.js`). The start time of the
+process is kept as well, because a process id is used again. In OpenCode the plugin does it, and the process
+stands for the whole CLI. The row then says `interrupted` in `decided_by`. An answer that came first stays one.
+OpenCode ends the whole turn, so two calls side by side both go.
+
+Rejected: taking back all requests of the session when its turn ends. An agent in the background can still wait
+for its answer, and requests for network ports are in the same table. Not kept over a restart of the session
+agent: then the hub expires the request after 35 minutes, as before.
+
+Two gaps remain, and in both the card stays until it expires. The call can be interrupted while its request is being
+filed: if the hook ends before it has the answer, or in OpenCode that answer is lost, nobody knows the request's id.
+And the hook's first report to the session agent can fail; it gets one second and is not repeated, so that
+an approval hardly waits for it. The last report, that the hook ended by itself, is tried three times. Should all three be
+lost, a request that was handed on after an outage is taken back, and Claude Code's question stays with the person.
+A process that cannot be read for a moment counts as running, and the session agent looks again two seconds later.
 
 **An open question is settled once the hub answers (#1089).** After five minutes without the hub,
 Claude Code shows its own question, and the hook that had asked the hub has ended. The question stayed, although

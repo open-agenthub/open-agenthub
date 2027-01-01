@@ -238,6 +238,38 @@ public class PermissionFlowControllerTests
         }
     }
 
+    // #1095: the call is gone, so its request is taken back. An answer that came first stays one.
+    [PostgreSqlFact]
+    public async Task AnInterruptedCall_TakesBackItsPendingRequestOnly()
+    {
+        await using var database = await PostgresPermissionDatabase.CreateAsync();
+        var controller = Internal(database.Store);
+        async Task<string> Ask(string nonce) => Json(await controller.RequestPermission("session-1",
+            new InternalController.PermissionBody("Bash", "ls", Nonce: nonce), CancellationToken.None)).GetProperty("id").GetString()!;
+        async Task<string?> Interrupt(string id) => Json(await controller.ExpirePermission("session-1", id, CancellationToken.None, interrupted: true)).GetProperty("decision").GetString();
+
+        var (main, background, answered, always) = (await Ask("1"), await Ask("2"), await Ask("3"), await Ask("4"));
+        await database.Store.ResolveAsync(answered, "deny", "session-1", by: "owner");
+        Assert.Equal("expired", await Interrupt(main));
+        Assert.Equal("deny", await Interrupt(answered));
+        Assert.Equal([background, always], (await database.Store.GetPendingRequestsAsync("session-1")).Select(r => r.Id));
+        // Too late to answer, also with "always": no rule is left behind.
+        Assert.Equal("expired", await Interrupt(always));
+        Assert.Null(await database.Store.ResolveAsync(always, "allowAlways", "session-1", by: "owner"));
+        Assert.False(await database.Store.IsAlwaysAllowedAsync("session-1", "Bash"));
+        // The message in a chat changes at once. The page and the Inbox read the open requests every few seconds.
+        var chat = new RecordingPromptEditor();
+        var relayed = await Ask("5");
+        await database.Store.SetPromptMessageAsync(relayed, chat.Platform, "chat-1", "message-1");
+        await Internal(database.Store, editor: chat).ExpirePermission("session-1", relayed, CancellationToken.None, interrupted: true);
+        Assert.Equal([relayed], chat.Expired);
+        Assert.DoesNotContain(await database.Store.ListPendingForOwnerAsync("alice"), entry => entry.Request.Id == relayed);
+        // A request of another session is out of reach.
+        await database.Store.CreateAsync(new() { Id = "foreign", SessionId = "session-2", Owner = "somebody", Tool = "Bash" });
+        await Interrupt("foreign");
+        Assert.Null(await database.Store.GetDecisionAsync("foreign"));
+    }
+
     [PostgreSqlFact]
     public async Task RequestPermission_AllowAlwaysRuleShortCircuits()
     {
@@ -326,7 +358,8 @@ public class PermissionFlowControllerTests
         return JsonDocument.Parse(JsonSerializer.Serialize(ok.Value)).RootElement;
     }
 
-    private static InternalController Internal(PermissionStore store, SessionMode mode = SessionMode.Interactive, bool autoApprove = false)
+    private static InternalController Internal(PermissionStore store, SessionMode mode = SessionMode.Interactive, bool autoApprove = false,
+        IPermissionPromptEditor? editor = null)
     {
         var session = new SessionRecord
         {
@@ -334,7 +367,7 @@ public class PermissionFlowControllerTests
             Mode = mode, AutoApprove = autoApprove, Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey
         };
         var controller = new InternalController(
-            new SingleSessionStore(session), [], null!, store, [], [], new NoSharingPolicy(), null!)
+            new SingleSessionStore(session), [], null!, store, [], editor is null ? [] : [editor], new NoSharingPolicy(), null!)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -351,6 +384,18 @@ public class PermissionFlowControllerTests
         controller.HttpContext.User = new ClaimsPrincipal(
             new ClaimsIdentity([new Claim("preferred_username", "alice")], "test"));
         return controller;
+    }
+
+    private sealed class RecordingPromptEditor : IPermissionPromptEditor
+    {
+        public List<string> Expired { get; } = [];
+        public string Platform => "telegram";
+        public Task MarkExpiredAsync(PermissionRequest request, CancellationToken ct = default)
+        {
+            Expired.Add(request.Id);
+            return Task.CompletedTask;
+        }
+        public Task MarkDecidedAsync(PermissionRequest request, string decision, CancellationToken ct = default) => Task.CompletedTask;
     }
 
     private sealed class NoSharingPolicy : ISessionMcpPolicyReader

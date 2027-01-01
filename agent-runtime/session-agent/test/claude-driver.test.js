@@ -7,7 +7,12 @@ const path = require('node:path');
 const test = require('node:test');
 
 const runtimeDir = path.join(__dirname, '..', '..');
-const driver = require('../../claude/driver');
+const claude = require('../../claude/driver');
+// Every command starts with the settings file of claude-provider-address.test.js; its path is new each time.
+const driver = { ...claude, buildCommand: (...given) => {
+  const command = claude.buildCommand(...given), at = command.args.indexOf('--settings');
+  return { ...command, args: command.args.toSpliced(at, 2) };
+} };
 
 // A HOME without a saved session id. Without HOME the driver falls back to /home/agent, which in a
 // session pod is the pod's own home: its ~/.claude/agenthub-session-id then replaced the fixture's

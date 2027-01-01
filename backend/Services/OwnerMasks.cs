@@ -11,7 +11,7 @@ public sealed class OwnerMasks(TimeProvider? time = null)
     public static readonly TimeSpan Kept = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan Pause = TimeSpan.FromSeconds(30);
     public const int Most = 500;
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan Limit = TimeSpan.FromSeconds(2);
 
     private sealed class Entry
     {
@@ -96,11 +96,11 @@ public sealed class OwnerMasks(TimeProvider? time = null)
         }
     }
 
-    private static async Task<Func<string, string>> LimitedAsync(Func<CancellationToken, Task<Func<string, string>>> read)
+    private async Task<Func<string, string>> LimitedAsync(Func<CancellationToken, Task<Func<string, string>>> read)
     {
         // Out of the caller's lock.
         await Task.Yield();
-        using var limit = new CancellationTokenSource(Limit);
+        using var limit = new CancellationTokenSource(Limit, _time);
         return await read(limit.Token).WaitAsync(limit.Token);
     }
 }
