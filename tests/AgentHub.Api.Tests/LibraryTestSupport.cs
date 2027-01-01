@@ -335,9 +335,9 @@ internal sealed class InMemorySkillStore : ISkillStore
         Task.FromResult<IReadOnlyList<SkillVersionRecord>>(
             _versions.GetValueOrDefault(id, []).OrderByDescending(v => v.Version).ToList());
 
-    public Task<IReadOnlyList<SkillHeadSave>> ListHeadSavesAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<SkillHeadSave>>(ids.Select(id => (Id: id, Head: _versions[id][^1]))
-            .Select(h => new SkillHeadSave(h.Id, h.Head.CreatedBy, h.Head.Comment, _files[(h.Id, h.Head.Version)].Count)).ToList());
+    public Task<IReadOnlyList<SkillSaveInfo>> ListSaveInfosAsync(IReadOnlyCollection<SkillSave> versions, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<SkillSaveInfo>>(versions.Select(v => (v.SkillId, Save: _versions[v.SkillId].Single(s => s.Version == v.Version)))
+            .Select(v => new SkillSaveInfo(v.SkillId, v.Save.CreatedBy, v.Save.Comment, _files[(v.SkillId, v.Save.Version)].Count)).ToList());
 
     public Task<IReadOnlyList<SkillSave>> ListSavesAsync(string savedBy, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<SkillSave>>(_versions.SelectMany(v => v.Value.Where(s => s.CreatedBy == savedBy)

@@ -93,6 +93,8 @@ public sealed class SkillSearchService
 
         return scores
             .OrderByDescending(s => s.Value)
+            // Equal scores need an order of their own, or a skill is on two pages or on none.
+            .ThenBy(s => s.Key, StringComparer.Ordinal)
             .Take(limit)
             .Select(s =>
             {

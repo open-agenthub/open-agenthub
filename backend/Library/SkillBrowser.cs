@@ -92,9 +92,9 @@ public sealed class SkillBrowser(
             if (await sessionStore.GetByIdAsync(opened.Session.Id, ct) is not { } session) return null;
             var usable = (await access.ListSessionSkillsAsync(session.Owner, session.ProjectId, ct))
                 .Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
-            var saves = (await skills.ListSavesAsync(SessionPrefix + session.Id, ct)).ToLookup(s => s.SkillId, s => s.Version);
+            var saved = (await skills.ListSavesAsync(SessionPrefix + session.Id, ct)).ToLookup(s => s.SkillId, s => s.Version);
             // Of somebody else's skill only the version on the page counts.
-            bool SavedHere(SkillRecord r) => r.Owner == reader ? saves[r.Id].Any() : saves[r.Id].Contains(r.Version);
+            bool SavedHere(SkillRecord r) => r.Owner == reader ? saved[r.Id].Any() : saved[r.Id].Contains(r.Version);
             counts = new(session.Id, session.Title, records.Count(r => usable.Contains(r.Id)), records.Count(SavedHere));
             chosen = query.Saved ? records.Where(SavedHere) : records.Where(r => usable.Contains(r.Id));
         }
@@ -118,14 +118,14 @@ public sealed class SkillBrowser(
         }
 
         var page = ordered.Skip(query.Offset).Take(query.Limit).ToList();
-        var heads = (await skills.ListHeadSavesAsync(page.Select(r => r.Id).ToList(), ct)).ToDictionary(h => h.SkillId);
-        var savers = await SaversAsync(reader, page.Select(r => (r.Owner, heads.GetValueOrDefault(r.Id)?.SavedBy ?? r.Owner)), ct);
+        var saves = (await skills.ListSaveInfosAsync(page.Select(r => new SkillSave(r.Id, r.Version)).ToList(), ct)).ToDictionary(s => s.SkillId);
+        var savers = await SaversAsync(reader, page.Select(r => (r.Owner, saves.GetValueOrDefault(r.Id)?.SavedBy ?? r.Owner)), ct);
         var items = page.Select(r =>
         {
-            var head = heads.GetValueOrDefault(r.Id);
+            var save = saves.GetValueOrDefault(r.Id);
             return new SkillBrowseItem(r.Id, r.Name, r.Description, r.Owner, r.Owner == reader, r.ProjectId,
-                LibraryOf(r, reader, everyone), everyone.Contains(r.Id), r.Version, head?.FileCount ?? 0,
-                savers[(r.Owner, head?.SavedBy ?? r.Owner)], head?.Comment ?? "", r.CreatedAt, r.UpdatedAt);
+                LibraryOf(r, reader, everyone), everyone.Contains(r.Id), r.Version, save?.FileCount ?? 0,
+                savers[(r.Owner, save?.SavedBy ?? r.Owner)], save?.Comment ?? "", r.CreatedAt, r.UpdatedAt);
         }).ToList();
         var next = query.Offset + page.Count;
         return new(items, ordered.Count, next < ordered.Count ? next : null, counts);
