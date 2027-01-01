@@ -12,6 +12,10 @@ on:
     - cron: "0 4 * * *"
   workflow_dispatch:
 
+# A run started by hand next to the nightly one would open a second issue and push the same branch.
+concurrency:
+  group: update-agent-runtimes
+
 permissions:
   contents: write
   pull-requests: write
