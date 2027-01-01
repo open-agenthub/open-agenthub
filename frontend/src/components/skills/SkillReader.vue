@@ -1,11 +1,12 @@
 <script setup>
-import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../../api.js'
 import { readableError } from '../../lib/errors.js'
 import { renderMarkdown } from '../../lib/markdown.js'
 import { renderMermaidBlocks } from '../../lib/mermaid.js'
 import { ago, counted, guideText, savedByWords, skillTitle, versionChanges } from '../../lib/skills.js'
 
+// One skill for its whole life: the page makes a new reader for another one.
 const props = defineProps({ id: { type: String, required: true } })
 const emit = defineEmits(['back', 'changed'])
 const openSettings = inject('openSettings', () => {})
@@ -30,7 +31,7 @@ async function load() {
     await pick(full.version)
   } catch (e) { if (mine === asked) error.value = e.status === 404 ? GONE : readableError(e) }
 }
-watch(() => props.id, async () => { skill.value = null; tab.value = 'read'; path.value = 'SKILL.md'; await load(); await nextTick(); heading.value?.focus() }, { immediate: true })
+onMounted(async () => { await load(); await nextTick(); heading.value?.focus() })
 onBeforeUnmount(() => { asked++; picking++ })
 
 const files = computed(() => skill.value ? [{ path: 'SKILL.md', content: skill.value.content || '' }, ...(skill.value.files || [])] : [])

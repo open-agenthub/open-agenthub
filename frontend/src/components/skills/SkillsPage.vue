@@ -25,7 +25,8 @@ async function back() {
     <SkillsOverview ref="overview" :session="at.session" @open="go({ id: $event.id, session: at.session })" @leave-session="go({ id: null, session: null })" />
   </div>
   <div v-if="at.id" class="skills-page">
-    <SkillReader :id="at.id" @back="back" @changed="overview?.reload()" />
+    <!-- A new one for each skill: an answer that comes late then has nobody left to mislead. -->
+    <SkillReader :key="at.id" :id="at.id" @back="back" @changed="overview?.reload()" />
   </div>
 </template>
 <style scoped>

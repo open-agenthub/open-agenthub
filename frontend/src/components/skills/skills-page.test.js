@@ -101,6 +101,20 @@ describe('the list', () => {
     expect(page.find('[data-skills-more]').exists()).toBe(false)
   })
 
+  it('does not add a page of the old list while another library is loading', async () => {
+    let personal, old
+    api.browseSkills.mockImplementation(q => q.offset ? new Promise(ok => { old = ok })
+      : q.library === 'personal' ? new Promise(ok => { const more = personal; personal = value => { more?.(value); ok(value) } })
+        : Promise.resolve({ items: q.sort === 'name' ? [row('a')] : [], total: 2, nextOffset: 1 }))
+    const page = await open()
+    await page.get('[data-library="personal"]').trigger('click')
+    await page.get('[data-skills-more]').trigger('click')
+    expect(page.get('[data-skills-more]').attributes('disabled')).toBeDefined()
+    personal({ items: [row('p')], total: 1, nextOffset: null }); await flushPromises()
+    old?.({ items: [row('from-all')], total: 2, nextOffset: null }); await flushPromises()
+    expect(page.findAll('[data-skills-all] [data-skill]').map(r => r.attributes('data-skill'))).toEqual(['p'])
+  })
+
   it('tells an empty library from one that could not be loaded, and tries again', async () => {
     api.browseSkills.mockResolvedValue({ items: [], total: 0, nextOffset: null })
     const page = await open()
@@ -176,6 +190,20 @@ describe('an open skill', () => {
     expect(text()).toContain('# one'); expect(text()).not.toContain('# two')
     await page.get('[data-skill-version="1"]').trigger('click'); await flushPromises()
     expect(page.text()).toContain('There is no earlier version')
+  })
+
+  it('never compares with the text of the skill that was open before', async () => {
+    api.skill.mockImplementation(async id => full(3, `# ${id} newest`, { id, name: id }))
+    let late
+    api.skillVersion.mockImplementation((id, version) => id === 'a' ? new Promise(ok => { late = ok }) : Promise.resolve(full(version, `# ${id} earlier`)))
+    const page = await open('/skills/a')
+    await page.get('[data-skill-changes]').trigger('click'); await flushPromises()
+    history.pushState({}, '', '/skills/b'); window.dispatchEvent(new PopStateEvent('popstate')); await flushPromises()
+    late(full(2, '# a earlier')); await flushPromises()
+    expect(page.get('[data-skill-read]').attributes('aria-pressed')).toBe('true')
+    await page.get('[data-skill-changes]').trigger('click'); await flushPromises()
+    const text = page.get('[data-skill-change]').text()
+    expect(text).toContain('# b earlier'); expect(text).toContain('# b newest'); expect(text).not.toContain('# a')
   })
 
   it('draws a very large comparison in parts', async () => {

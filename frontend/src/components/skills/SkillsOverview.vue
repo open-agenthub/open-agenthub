@@ -55,7 +55,8 @@ async function load() {
   } finally { if (mine === asked) loading.value = false }
 }
 async function loadMore() {
-  if (more.value || list.value?.nextOffset == null) return
+  // While another list is loading, the button belongs to the one that is about to go.
+  if (loading.value || more.value || list.value?.nextOffset == null) return
   const mine = asked
   more.value = true; moreError.value = ''
   try {
@@ -133,7 +134,7 @@ defineExpose({ reload: load })
               <span>When an agent solves something worth keeping, it saves a skill and it appears here. You can also write down yourself how you want a task done.</span></div>
           </template>
           <p v-if="moreError" class="err" role="alert">{{ moreError }}</p>
-          <button v-if="list.nextOffset != null" type="button" class="more" :disabled="more" data-skills-more @click="loadMore">{{ more ? 'Loading…' : `Show more (${list.total - list.items.length} left)` }}</button>
+          <button v-if="list.nextOffset != null" type="button" class="more" :disabled="more || loading" data-skills-more @click="loadMore">{{ more ? 'Loading…' : `Show more (${list.total - list.items.length} left)` }}</button>
         </div>
       </div>
     </div>
