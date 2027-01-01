@@ -38,13 +38,14 @@ Cursor and the allow list of Claude Code match inside the CLI; there the rule is
 start, in both spellings (`mcp__server__tool` and `server:tool`), for servers the session has. A rule that
 says a name we gave to another server is left out: it was written for a server that is not there.
 
-The names travel in the environment variable `AGENTHUB_MCP_NAMES`, not in a file: the hooks read it on
-every call, and the agent could change a file in between.
+The names travel in the environment variable `AGENTHUB_MCP_NAMES`, the same way as the other values of the hooks,
+so a repository's settings cannot change them.
 
 ## New names
 
 Settings accepts letters, digits, ".", "-" and "_" for a new name, and warns when another server has
-the same name in a session. It does not refuse that, because the two may never meet in one session.
+the same name in a session. It does not refuse that, because the two may never meet in one session. It does not warn about "x-y" beside
+"x_y", which only Codex takes for one name; such a session says so at its start.
 **A saved name is not checked again** unless it is changed. Names with a slash or other letters exist,
 and editing a description must not fail because of a rule that came later.
 
