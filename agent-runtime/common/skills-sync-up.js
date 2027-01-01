@@ -12,19 +12,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { MANIFEST, NAME_RE, MAX_CONTENT, MAX_FILES, safeFilePath } = require('./skills');
+const { readManifest, recordBase, writeManifest, withSkillLock, hashPayload, pullSkills, NAME_RE, MAX_CONTENT, MAX_FILES, safeFilePath } = require('./skills');
 
 const MAX_SKILLS = 50;
 const MAX_SCAN_DEPTH = 3;
-
-function readManagedNames(skillsDir, fsImpl) {
-  try {
-    const parsed = JSON.parse(fsImpl.readFileSync(path.join(skillsDir, MANIFEST), 'utf8'));
-    return Array.isArray(parsed.skills) ? parsed.skills.filter((n) => typeof n === 'string') : [];
-  } catch {
-    return [];
-  }
-}
 
 function readTextFile(file, fsImpl) {
   // A swap after the size check must not redirect the read or block sync on a pipe.
@@ -82,7 +73,8 @@ function extractDescription(skillMd) {
 function collectLocalSkills(skillsDir, deps = {}) {
   const fsImpl = deps.fs || fs;
   if (!fsImpl.existsSync(skillsDir)) return [];
-  const managed = new Set(readManagedNames(skillsDir, fsImpl));
+  const manifest = readManifest(skillsDir, fsImpl);
+  const managed = new Set(manifest.skills);
   const skills = [];
   for (const entry of fsImpl.readdirSync(skillsDir, { withFileTypes: true })) {
     if (skills.length >= MAX_SKILLS) break;
@@ -91,7 +83,12 @@ function collectLocalSkills(skillsDir, deps = {}) {
     const dir = path.join(skillsDir, entry.name);
     const content = readTextFile(path.join(dir, 'SKILL.md'), fsImpl);
     if (!content) continue;
+    const base = manifest.bases[entry.name];
     skills.push({
+      // Zero means an untracked folder, distinct from legacy clients that
+      // omit the field and have no way to report provenance.
+      baseVersion: base?.version ?? 0,
+      baseId: base?.id,
       name: entry.name,
       description: extractDescription(content),
       content,
@@ -108,7 +105,9 @@ async function syncUp(env = process.env, deps = {}) {
   const token = env.AGENTHUB_CALLBACK_TOKEN;
   if (!home || !callback || !token) return { sent: 0 };
 
-  const skills = collectLocalSkills(path.join(home, '.claude', 'skills'), deps);
+  const dir = path.join(home, '.claude', 'skills');
+  const fsImpl = deps.fs || fs;
+  const skills = collectLocalSkills(dir, deps);
   if (!skills.length) return { sent: 0 };
 
   const response = await fetchImpl(`${callback}/skills/import`, {
@@ -119,6 +118,27 @@ async function syncUp(env = process.env, deps = {}) {
   });
   if (!response.ok) throw new Error(`import failed with ${response.status}`);
   const result = await response.json().catch(() => ({}));
+  let refresh = false;
+  if (result.bases || result.conflicts) {
+    await withSkillLock(dir, fsImpl, () => {
+      for (const base of result.bases || []) {
+        const sent = skills.find(s => s.name === base.name);
+        if (!sent || readManifest(dir, fsImpl).skills.includes(base.name)) continue;
+        const recovered = sent.baseVersion === 0 && result.unchanged.includes(base.name);
+        recordBase(dir, base, hashPayload(sent), recovered, fsImpl);
+        refresh ||= recovered;
+      }
+      for (const [name, notice] of Object.entries(result.conflicts || {})) {
+        const skill = skills.find(s => s.name === name);
+        if (!skill) continue;
+        const manifest = readManifest(dir, fsImpl);
+        manifest.bases[skill.name] = { ...manifest.bases[skill.name], notice };
+        delete manifest.exists;
+        writeManifest(dir, manifest, fsImpl);
+      }
+    });
+  }
+  if (refresh) await pullSkills(env, deps);
   return { sent: skills.length, result };
 }
 
@@ -130,6 +150,7 @@ if (require.main === module) {
       console.log('[skills] No local skills to report.');
       return;
     }
+    for (const notice of Object.values(result?.conflicts || {})) console.warn(notice);
     const summary = result
       ? ` (created: ${(result.created || []).length}, updated: ${(result.updated || []).length}, ` +
         `unchanged: ${(result.unchanged || []).length}, skipped: ${(result.skipped || []).length})`

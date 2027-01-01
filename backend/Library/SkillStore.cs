@@ -11,12 +11,15 @@ public sealed class SkillConflict(string message) : ArgumentException(message)
     public static SkillConflict Missing(string name) =>
         new($"Skill '{name}' is no longer in this library, so keep your edit and upload it under a new name.");
 
+    public static SkillConflict Newer(SkillRecord current) =>
+        new($"Skill '{current.Name}' is now v{current.Version}, so use get_skill in another directory to compare before uploading.");
+
     public static void Check(SkillRecord current, SaveSkillRequest request, int? baseVersion)
     {
         if (current.Name != request.Name || current.ProjectId != request.ProjectId)
             throw Missing(request.Name);
         if (baseVersion != null && current.Version != baseVersion)
-            throw new SkillConflict($"Skill '{current.Name}' is now v{current.Version}, so use get_skill in another directory to compare before uploading.");
+            throw Newer(current);
     }
 }
 
@@ -239,13 +242,8 @@ public sealed class SkillStore : ISkillStore
             SkillConflict.Check(current, session, null);
             if (import)
             {
-                for (var v = current.Version; v > 0; v--)
-                {
-                    if (await GetVersionContentAsync(id, v, ct) != content) continue;
-                    var stored = await GetFilesAsync(id, v, ct);
-                    if (stored.OrderBy(f => f.Path, StringComparer.Ordinal).SequenceEqual(files.OrderBy(f => f.Path, StringComparer.Ordinal)))
-                        return new SessionSave(current, v);
-                }
+                var match = await SkillImporter.MatchAsync(this, current, content, files, ct);
+                if (match != null) return new SessionSave(current, match);
             }
             SkillConflict.Check(current, session, baseVersion);
         }
@@ -305,27 +303,25 @@ public sealed class SkillStore : ISkillStore
         AddFileParameters(cmd, files, filesInS3);
         try
         {
-            await using var reader = await cmd.ExecuteReaderAsync(ct);
-            if (!await reader.ReadAsync(ct))
+            await using (var reader = await cmd.ExecuteReaderAsync(ct))
             {
-                await reader.DisposeAsync();
-                await DiscardAsync();
-                var latest = (await GetManyAsync([id], ct)).SingleOrDefault(r => r.Owner == owner);
-                if (session != null)
-                {
-                    if (latest == null) throw SkillConflict.Missing(name);
-                    SkillConflict.Check(latest, session, current.Version);
-                }
-                if (latest == null) throw new KeyNotFoundException();
-                throw new ArgumentException("The skill changed concurrently — retry the save.");
+                if (await reader.ReadAsync(ct))
+                    return new SessionSave(new SkillRecord
+                    {
+                        Id = id, Owner = owner, Name = name, Description = description, ContentInS3 = inS3,
+                        ProjectId = reader.IsDBNull(0) ? null : reader.GetString(0),
+                        Version = next, CreatedAt = reader.GetDateTime(1), UpdatedAt = reader.GetDateTime(2)
+                    });
             }
-            var saved = new SkillRecord
+            await DiscardAsync();
+            var latest = (await GetManyAsync([id], ct)).SingleOrDefault(r => r.Owner == owner);
+            if (session != null)
             {
-                Id = id, Owner = owner, Name = name, Description = description, ContentInS3 = inS3,
-                ProjectId = reader.IsDBNull(0) ? null : reader.GetString(0),
-                Version = next, CreatedAt = reader.GetDateTime(1), UpdatedAt = reader.GetDateTime(2)
-            };
-            return new SessionSave(saved);
+                if (latest == null) throw SkillConflict.Missing(name);
+                SkillConflict.Check(latest, session, current.Version);
+            }
+            if (latest == null) throw new KeyNotFoundException();
+            throw new ArgumentException("The skill changed concurrently — retry the save.");
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
         {
@@ -473,12 +469,14 @@ public sealed class SkillStore : ISkillStore
         await using var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("version", version);
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct)) return null;
-        if (!reader.GetBoolean(1))
-            return reader.IsDBNull(0) ? null : reader.GetString(0);
-        var prefix = reader.GetString(2);
-        await reader.DisposeAsync();
+        string prefix;
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct)) return null;
+            if (!reader.GetBoolean(1))
+                return reader.IsDBNull(0) ? null : reader.GetString(0);
+            prefix = reader.GetString(2);
+        }
         return await _artifacts.GetTextAsync(IArtifactStore.SkillVersionKey(prefix, version), ct);
     }
 

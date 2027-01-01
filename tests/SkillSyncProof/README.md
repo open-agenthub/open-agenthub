@@ -9,3 +9,9 @@ identities, no licence and database content storage. Each runtime has a private 
 Set RUNTIME_A to the agent-runtime directory from the base revision to exercise
 an older client. To reproduce the original failure, copy this proof directory to
 the base revision and run both commands there.
+
+Run `node tests/SkillSyncProof/race.mjs` to race two imports from v1 and
+check both the winning body and helper. For real storage use a disposable
+local bucket with S3__ServiceUrl, S3__Bucket, S3__Region, S3__AccessKey
+and S3__SecretKey set for the host. A rejected staged write should produce
+deletes for its own keys. Without these settings the backend uses PostgreSQL.

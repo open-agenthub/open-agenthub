@@ -18,7 +18,7 @@ assert.deepEqual((await save('s1', 'original')).created, [name]);
 const writers = ['s1', 's2'];
 const replies = await Promise.all(writers.map(id => save(id, id, 1)));
 assert.equal(replies.filter(r => r.updated.length).length, 1);
-assert.equal(replies.filter(r => r.conflicts[0]?.includes('v2')).length, 1);
+assert.equal(replies.filter(r => r.conflicts[name]?.includes('v2')).length, 1);
 const winner = writers[replies.findIndex(r => r.updated.length)];
 for (const file of [undefined, 'helper']) {
   const { result } = await request('s1', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call',

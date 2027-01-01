@@ -154,3 +154,29 @@ concurrent save substitute another file between the size check and the read.
 The reader probes one byte beyond the checked size and skips a growing file so
 an append cannot turn a small import into an unbounded read. The next sync can
 pick up the finished version.
+
+## Why session copies carry a version (#1050)
+
+A name alone identifies neither the library nor the revision that was edited.
+The manifest keeps the skill ID and version beside the hash. A download into
+the managed folder pins the bundle to that read. A pull that keeps an edit
+also keeps its original base. The proxy supplies that base on upload. Reading
+the current version in a comparison folder must leave the edited folder's
+base alone. An intentional replacement can bypass the version check, but
+cannot redirect an edit to a different skill after deletion or a scope change.
+
+A session-created directory stays eligible for automatic import. Zero means
+the folder has no recorded origin, for example after restoring old state.
+Only a new name can be created that way. A match in history rejoins managed
+sync and a different copy stays local for comparison. Missing version fields
+mean a legacy runtime, which still needs to save changes to its own folders.
+Comparing only the head let an untouched old copy publish itself again.
+Comparing just SKILL.md would discard legitimate file changes, including renames.
+
+History is immutable. The conditional head update validates the compared
+history and inserts the version and files in one statement across replicas.
+A process-local lock would miss other replicas. A row lock during object writes
+would make every writer wait for storage. Instead each candidate has a unique
+object prefix recorded on the version row. Existing versions keep their old
+keys. A refused write removes only its own objects. No second history table
+or mutable object pointer is needed.

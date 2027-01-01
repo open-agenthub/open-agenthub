@@ -47,13 +47,14 @@ function readManifest(skillsDir, fsImpl = fs) {
   try {
     parsed = JSON.parse(fsImpl.readFileSync(path.join(skillsDir, MANIFEST), 'utf8'));
   } catch {
-    return { skills: [], hashes: {}, generation: 0, exists: false };
+    return { skills: [], hashes: {}, bases: {}, generation: 0, exists: false };
   }
   const skills = Array.isArray(parsed.skills) ? parsed.skills.filter((n) => typeof n === 'string') : [];
   const hashes = parsed.hashes && typeof parsed.hashes === 'object' ? parsed.hashes : {};
   return {
     skills,
     hashes,
+    bases: parsed.bases || {},
     generation: Number.isSafeInteger(parsed.generation) ? parsed.generation : 0,
     exists: true
   };
@@ -108,7 +109,7 @@ function validSkills(payload, result) {
       if (!safePath || typeof file.content !== 'string' || file.content.length > MAX_CONTENT) continue;
       files.push({ path: safePath, content: file.content });
     }
-    if (!valid.has(name)) valid.set(name, { content, files });
+    if (!valid.has(name)) valid.set(name, { content, files, id: skill.id, version: skill.version });
   }
   return valid;
 }
@@ -161,6 +162,7 @@ function materializeSkills(payload, skillsDir, deps = {}) {
   const valid = validSkills(payload, result);
   const managed = [];
   const hashes = {};
+  const bases = { ...before.bases };
 
   // Locally edited means: we recorded what we wrote, and the directory no longer matches it.
   // A manifest from before hashes were recorded has none, and is treated as unedited.
@@ -177,12 +179,14 @@ function materializeSkills(payload, skillsDir, deps = {}) {
       continue;
     }
     fsImpl.rmSync(dir, { recursive: true, force: true });
+    delete bases[name];
     result.removed.push(name);
   }
 
   for (const [name, skill] of valid) {
     const dir = path.join(skillsDir, name);
     const wasManaged = before.skills.includes(name);
+    const base = before.bases[name];
     // Never clobber a skill directory the user created inside the session.
     if (!wasManaged && fsImpl.existsSync(dir)) {
       result.skipped.push(name);
@@ -191,12 +195,17 @@ function materializeSkills(payload, skillsDir, deps = {}) {
     const wanted = hashPayload(skill);
     const localHash = wasManaged ? hashDirectory(dir, fsImpl) : null;
     managed.push(name);
+    if (skill.id && skill.version) bases[name] = { id: skill.id, version: skill.version };
     if (localHash === wanted) {
       hashes[name] = wanted;
       result.unchanged.push(name);
       continue;
     }
     if (wasManaged && editedLocally(name, localHash)) {
+      // A newer pull is not the base of an edit already on disk.
+      bases[name] = { ...base };
+      if (skill.version && (base?.id !== skill.id || base.version !== skill.version))
+        bases[name].notice = conflictNotice(name, skill.version);
       hashes[name] = before.hashes[name];
       result.kept.push(name);
       continue;
@@ -210,11 +219,12 @@ function materializeSkills(payload, skillsDir, deps = {}) {
   const manifest = {
     skills: managed.sort(),
     hashes,
+    bases,
     // Bumped only when a directory changed, so a reader (OpenCode's refresher) can tell a pull
     // that found something from one that did not.
     generation: before.generation + (changed ? 1 : 0)
   };
-  const previous = { skills: before.skills, hashes: before.hashes, generation: before.generation };
+  const previous = { skills: before.skills, hashes: before.hashes, bases: before.bases, generation: before.generation };
   if (changed || !before.exists || JSON.stringify(manifest) !== JSON.stringify(previous)) {
     writeManifest(skillsDir, manifest, fsImpl);
   }
@@ -238,18 +248,7 @@ async function pullSkills(env = process.env, deps = {}) {
   const token = env.AGENTHUB_CALLBACK_TOKEN;
   if (!skillsDir || !callback || !token) return { skippedReason: 'not configured' };
 
-  const lock = path.join(path.dirname(skillsDir), LOCK);
-  fsImpl.mkdirSync(path.dirname(skillsDir), { recursive: true });
-  try {
-    fsImpl.mkdirSync(lock);
-  } catch {
-    let stale = false;
-    try { stale = Date.now() - fsImpl.statSync(lock).mtimeMs > LOCK_STALE_MS; } catch { stale = true; }
-    if (!stale) return { skippedReason: 'another pull is running' };
-    fsImpl.rmSync(lock, { recursive: true, force: true });
-    try { fsImpl.mkdirSync(lock); } catch { return { skippedReason: 'another pull is running' }; }
-  }
-  try {
+  return withSkillLock(skillsDir, fsImpl, async () => {
     // Whatever is in staging was left by a pull that died mid-write (pod killed, archived and
     // restored with the state); under the lock nothing else can be using it.
     fsImpl.rmSync(path.join(path.dirname(skillsDir), STAGING), { recursive: true, force: true });
@@ -270,9 +269,47 @@ async function pullSkills(env = process.env, deps = {}) {
     const result = materializeSkills(payload, skillsDir, { fs: fsImpl });
     result.etag = response.headers.get('etag') || null;
     return result;
+  });
+}
+
+// Pull, get_skill and import acknowledgements all update the same manifest.
+async function withSkillLock(skillsDir, fsImpl, action) {
+  const lock = path.join(path.dirname(skillsDir), LOCK);
+  fsImpl.mkdirSync(path.dirname(skillsDir), { recursive: true });
+  try {
+    fsImpl.mkdirSync(lock);
+  } catch {
+    let stale = false;
+    try { stale = Date.now() - fsImpl.statSync(lock).mtimeMs > LOCK_STALE_MS; } catch { stale = true; }
+    if (!stale) return { skippedReason: 'another pull is running' };
+    fsImpl.rmSync(lock, { recursive: true, force: true });
+    try { fsImpl.mkdirSync(lock); } catch { return { skippedReason: 'another pull is running' }; }
+  }
+  try {
+    return await action();
   } finally {
     fsImpl.rmSync(lock, { recursive: true, force: true });
   }
+}
+
+function conflictNotice(name, version) {
+  return `Skill '${name}' is now v${version}, so use get_skill in another directory to compare before uploading.`;
+}
+
+// Session-created folders stay eligible for upward sync. A recovered historical
+// copy instead joins the managed set so the next pull can safely refresh it.
+function recordBase(skillsDir, skill, hash, managed, fsImpl = fs) {
+  const manifest = readManifest(skillsDir, fsImpl);
+  const { name, id, version } = skill;
+  manifest.bases[name] = { id, version };
+  if (managed) {
+    if (!manifest.skills.includes(name)) manifest.skills.push(name);
+    manifest.hashes[name] = hash;
+    manifest.generation++;
+  }
+  delete manifest.exists;
+  writeManifest(skillsDir, manifest, fsImpl);
+
 }
 
 /**
@@ -311,7 +348,7 @@ function summary(result) {
 
 module.exports = {
   materializeSkills, pullSkills, linkAgentsSkills, summary, hashDirectory, readManifest,
-  MANIFEST, NAME_RE, MAX_CONTENT, MAX_FILES, safeFilePath
+  withSkillLock, recordBase, writeManifest, hashPayload, skillsDirFor, MANIFEST, NAME_RE, MAX_CONTENT, MAX_FILES, safeFilePath
 };
 
 if (require.main === module) {

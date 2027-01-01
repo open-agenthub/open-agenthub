@@ -164,7 +164,7 @@ public sealed class LibraryAccessService : ILibraryAccess
             if (!string.IsNullOrEmpty(content))
             {
                 var files = await _skills.GetFilesAsync(record.Id, record.Version, ct);
-                payloads.Add(new SkillPayload(record.Name, content, files));
+                payloads.Add(new SkillPayload(record.Name, content, files, record.Id, record.Version));
             }
         }
         return payloads.OrderBy(p => p.Name, StringComparer.Ordinal).ToList();

@@ -1,7 +1,10 @@
-// Two-session proof host: the REAL skill-library MCP route (SkillLibraryMcpController -> SkillLibraryMcpService
-// -> SkillStore on Postgres). Only the session lookup and the artifact store are stand-ins.
+// Fixed session identities let two independent runtimes exercise the production
+// controllers without needing a cluster or a signed-in user.
 using System.Reflection;
 using AgentHub.Api.Controllers;
+using AgentHub.Api.Services;
+using AgentHub.Api.Permissions;
+using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Library;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Storage;
@@ -17,6 +20,9 @@ builder.Services.AddSingleton<ISessionStore>(Stub<ISessionStore>.Make((m, a) => 
     "GetByIdAsync" => Task.FromResult<SessionRecord?>(session),
     _ => throw new NotSupportedException(m.Name)
 }));
+builder.Services.AddSingleton<PermissionStore>();
+builder.Services.AddSingleton(Stub<ISessionService>.Make((m, _) => throw new NotSupportedException(m.Name)));
+builder.Services.AddSingleton(Stub<ISessionMcpPolicyReader>.Make((m, _) => throw new NotSupportedException(m.Name)));
 // The backend's own fallback when S3 is not configured: skills stay in Postgres.
 if (builder.Configuration["S3:Bucket"] == null) builder.Services.AddSingleton<IArtifactStore, NullArtifactStore>();
 else builder.Services.AddSingleton<IArtifactStore, S3ArtifactStore>();
@@ -42,8 +48,6 @@ await app.Services.GetRequiredService<IMcpServerStore>().InitializeAsync();
 try { await app.Services.GetRequiredService<ISkillEmbeddingStore>().InitializeAsync(); }
 catch (Exception e) { Console.WriteLine("embeddings unavailable (no pgvector): " + e.Message); }
 app.MapControllers();
-app.MapGet("/internal/sessions/{id}/skills", async (ILibraryAccess library) =>
-    new { skills = await library.ListSkillPayloadsAsync(session.Owner, null) });
 Console.WriteLine("proof host ready");
 await app.RunAsync();
 

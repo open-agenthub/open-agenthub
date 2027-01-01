@@ -18,7 +18,7 @@ public sealed record ImportSkillsResult(
     IReadOnlyList<string> Skipped)
 {
     public List<SkillBase> Bases { get; } = [];
-    public List<string> Conflicts { get; } = [];
+    public Dictionary<string, string> Conflicts { get; } = [];
 }
 
 /// <summary>
@@ -33,8 +33,12 @@ public sealed class SkillImporter
     private readonly SkillSearchService _search;
     private readonly ILogger<SkillImporter> _log;
 
-    public SkillImporter(ISkillStore skills, SkillSearchService search, ILogger<SkillImporter> log)
+    private readonly ILibraryAccess? _library;
+
+    public SkillImporter(ISkillStore skills, SkillSearchService search, ILogger<SkillImporter> log,
+        ILibraryAccess? library = null)
     {
+        _library = library;
         _skills = skills;
         _search = search;
         _log = log;
@@ -47,6 +51,7 @@ public sealed class SkillImporter
         var result = new ImportSkillsResult(created, updated, unchanged, skipped);
         var own = await _skills.ListByOwnerAsync(session.Owner, ct);
 
+        IReadOnlyList<SkillRecord>? accessible = null;
         foreach (var skill in skills)
         {
             try
@@ -64,8 +69,23 @@ public sealed class SkillImporter
 
                 var existing = own.FirstOrDefault(r =>
                     r.Name == name && r.ProjectId == session.ProjectId);
+                // Zero is a restored or newly created folder with no provenance.
+                // A visible personal or shared copy must not be shadowed by a new project skill.
+                if (skill.BaseVersion == 0 && existing == null && _library != null)
+                {
+                    accessible ??= await _library.ListAccessibleSkillsAsync(session.Owner, session.ProjectId, ct);
+                    var visible = accessible.Where(r => r.Name == name).OrderBy(r => r.Owner != session.Owner).FirstOrDefault();
+                    if (visible != null)
+                    {
+                        var match = await MatchAsync(_skills, visible, request.Content, files, ct);
+                        if (match == null) throw SkillConflict.Newer(visible);
+                        result.Bases.Add(new(name, visible.Id, match.Value));
+                        unchanged.Add(name);
+                        continue;
+                    }
+                }
                 if ((skill.BaseId != null && skill.BaseId != existing?.Id)
-                    || (skill.BaseVersion != null && existing == null))
+                    || (skill.BaseVersion is not (null or 0) && existing == null))
                     throw SkillConflict.Missing(name);
 
                 var save = existing == null
@@ -84,7 +104,7 @@ public sealed class SkillImporter
             }
             catch (SkillConflict conflict)
             {
-                result.Conflicts.Add(conflict.Message);
+                result.Conflicts[skill.Name] = conflict.Message;
                 skipped.Add(skill.Name);
             }
             catch (ArgumentException e)
@@ -95,5 +115,19 @@ public sealed class SkillImporter
             }
         }
         return result;
+    }
+
+    internal static async Task<int?> MatchAsync(ISkillStore store, SkillRecord record,
+        string content, IReadOnlyList<SkillFile> files, CancellationToken ct)
+    {
+        var incoming = files.OrderBy(f => f.Path, StringComparer.Ordinal).ToArray();
+        for (var v = record.Version; v > 0; v--)
+        {
+            if (await store.GetVersionContentAsync(record.Id, v, ct) != content) continue;
+            var stored = await store.GetFilesAsync(record.Id, v, ct);
+            if (stored.OrderBy(f => f.Path, StringComparer.Ordinal).SequenceEqual(incoming))
+                return v;
+        }
+        return null;
     }
 }
