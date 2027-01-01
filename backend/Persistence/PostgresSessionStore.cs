@@ -577,6 +577,7 @@ public sealed class PostgresSessionStore : ISessionStore
         await SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), PostgresProjectStore.Ddl, ct);
         await SchemaScript.ApplyAsync(_db, nameof(SessionCreation), SessionCreation.Ddl, ct);
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStartMarker), PostgresSessionStartMarker.Ddl, ct);
+        await AgentControlStore.InitializeAsync(_db, ct);
         await StartProblemStore.InitializeAsync(_db, ct);
         await StoredFailureReasons.RewriteSessionsAsync(_db, ct);
     }

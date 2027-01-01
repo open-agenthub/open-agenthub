@@ -38,4 +38,62 @@ public class AgentControlTests
             await projects.UpdateAsync("owner", project.Id, new(null, null, null, AgentControls: true));
         }
     }
+
+    [PostgreSqlFact]
+    public async Task FailedAttemptsShareOneRollingLimitAcrossCallers()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await db.AddSessionAsync("owner", "target");
+        await db.Sessions.UpdateStatusAsync("target", "Failed");
+        var state = await new AgentControlStore(db.Configuration).ReadAsync("owner", "target", default);
+        async Task<bool> Try(int n)
+        {
+            var store = new AgentControlStore(db.Configuration);
+            var id = Guid.NewGuid();
+            try
+            {
+                await store.ReserveAsync(id, "owner", null, null, "target", state, "resume", $"client {n}", "test", null, default);
+                await store.FinishAsync(id, "failed", default);
+                return true;
+            }
+            catch (InvalidOperationException e) when (e.Message.StartsWith("Three resume")) { return false; }
+        }
+        var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(Try));
+        Assert.Equal(3, results.Count(ok => ok));
+    }
+
+    [PostgreSqlFact]
+    public async Task OnlyAnOwnerDecisionForThisPauseCanBeUsedOnce()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var decisions = new PostgresDecisionRequestStore(db.Configuration);
+        await decisions.InitializeAsync();
+        await db.AddSessionAsync("owner", "target");
+        await db.AddSessionAsync("owner", "source");
+        await db.Sessions.UpdateStatusAsync("target", "Paused");
+        var store = new AgentControlStore(db.Configuration);
+        var source = await store.ReadAsync("owner", "source", default);
+        var pause = await store.ReadAsync("owner", "target", default);
+        var binding = AgentControlStore.Binding("target", pause.Epoch, source.Epoch);
+        Task Reserve(string decision, ControlState current) => store.ReserveAsync(Guid.NewGuid(), "owner", "source", source.Epoch,
+            "target", current, "resume", "source", "test", decision, default);
+        foreach (var id in new[] { "ordinary", "allow", "later" })
+        {
+            await decisions.CreateAsync(new DecisionRequest
+            {
+                Id = id, SessionId = "source", Owner = "owner", Question = "Resume?", Options = ["No", "Yes"],
+                ResumeBinding = id == "ordinary" ? null : binding
+            });
+            if (id != "ordinary")
+                Assert.Null(await decisions.ResolveAsync(id, new("answered", "Yes", 1, "other", "web")));
+            Assert.NotNull(await decisions.ResolveAsync(id, new("answered", "Yes", 1, "owner", "web")));
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Reserve("ordinary", pause));
+        await Reserve("allow", pause);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Reserve("allow", pause));
+        await db.Sessions.UpdateStatusAsync("target", "Running");
+        await db.Sessions.UpdateStatusAsync("target", "Paused");
+        var later = await store.ReadAsync("owner", "target", default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Reserve("later", later));
+    }
 }
