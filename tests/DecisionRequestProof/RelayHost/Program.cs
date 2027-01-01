@@ -45,6 +45,15 @@ if (completionProof)
     builder.Services.AddSingleton<INotifier, SlackNotifier>();
     builder.Services.AddHostedService<ChatCompletionWorker>();
 }
+// The copies for Collaborators (tests/ReminderTurnProof): carol's own private chat is 7.
+var copies = Environment.GetEnvironmentVariable("SHARED_PROOF") == "1";
+if (copies)
+{
+    builder.Services.AddSingleton<SharedChatStore>();
+    builder.Services.AddSingleton<Func<DecisionRequestService>>(sp => sp.GetRequiredService<DecisionRequestService>);
+    builder.Services.AddSingleton<SharedTelegramRelay>();
+    builder.Services.AddSingleton<INotifier>(sp => sp.GetRequiredService<SharedTelegramRelay>());
+}
 var service = DispatchProxy.Create<ISessionService, Unused>();
 builder.Services.AddSingleton(service);
 builder.Services.AddSingleton(new ChatTitles(() => service));
@@ -173,6 +182,13 @@ if (completions is not null)
             target = await completions.RecentCopyAsync("schedule", default),
             schedule = (await sessions.GetByIdAsync("schedule"))!.Schedule
         });
+    }
+    if (copies)
+    {
+        await users.SetTelegramLinkAsync("carol", "7", false);
+        await users.SetTelegramEnabledAsync("carol", true);
+        foreach (var agent in new[] { "claude", "codex" })
+            await shares.UpsertDirectAsync("alice", $"job-{agent}", "carol", ShareRole.Collaborator);
     }
     app.MapPost("/__enabled/{enabled:bool}", async (bool enabled) =>
     {
