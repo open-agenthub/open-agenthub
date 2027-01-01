@@ -59,7 +59,9 @@ try {
   await page.locator('[data-nav="usage"]').click(); await page.locator('[data-nav="skills"]').click(); await page.locator('[data-skills-recent]').waitFor()
   say(page.url().endsWith('/skills'), 'the sidebar always leads to the whole list')
   await page.locator('[data-skills-add]').click(); await page.locator('[data-skill-add]').waitFor()
-  say(page.url().endsWith('/settings/skills'), '“Add a skill” leads to the form')
+  say(page.url().endsWith('/settings/skills') && await page.locator('[data-skill-form]').count() === 0, '“Add a skill” leads to the settings')
+  await page.goto('http://127.0.0.1:5173/skills/' + checkout.id); await page.locator('[data-skill-settings]').click(); await page.locator('[data-skill-form]').waitFor()
+  say(await page.locator('[data-skill-name]').inputValue() === checkout.name, '“Edit in Settings” opens the form of this skill')
   say(!errors.length, 'no page errors ' + errors.join(' | '))
 } catch (e) { say(false, String(e.stack || e)) } finally { await browser?.close(); stopFrontend(); stop() }
 console.log(failed ? failed + ' failed' : 'ALL PASS'); process.exit(failed ? 1 : 0)

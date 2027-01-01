@@ -44,9 +44,12 @@ describe('the list', () => {
     expect(page.findAll('[data-library]').map(b => b.attributes('data-library'))).toEqual(['', 'project:p1', 'personal', 'everyone'])
   })
 
-  it('leaves older skills out of "Recently learned"', async () => {
-    api.browseSkills.mockResolvedValue({ items: [row('a', { updatedAt: '2020-01-01T00:00:00Z' })], total: 1, nextOffset: null })
+  it('takes from the hub how many are recent, not from the clock of the device', async () => {
+    api.skillLibraries.mockResolvedValue({ ...LIBRARIES, recent: 1 })
+    api.browseSkills.mockResolvedValue({ items: [row('a', { updatedAt: '2020-01-01T00:00:00Z' }), row('b')], total: 2, nextOffset: null })
     const page = await open()
+    expect(page.findAll('[data-skills-recent] [data-skill]').map(r => r.attributes('data-skill'))).toEqual(['a'])
+    await page.get('[data-library="everyone"]').trigger('click'); await flushPromises()
     expect(page.find('[data-skills-recent]').exists()).toBe(false)
     expect(page.find('[data-skills-all]').exists()).toBe(true)
   })
@@ -122,6 +125,11 @@ describe('the list', () => {
   it('leads to the form for a new skill', async () => {
     await (await open()).get('[data-skills-add]').trigger('click')
     expect(openSettings).toHaveBeenCalledWith('skills')
+  })
+
+  it('leads from an open skill to the form of that skill', async () => {
+    await (await open('/skills/a')).get('[data-skill-settings]').trigger('click')
+    expect(openSettings).toHaveBeenCalledWith('skills', 'a')
   })
 
   it('explains skills on a phone only the first time', async () => {

@@ -277,7 +277,10 @@ function openRoutine() { openPage('new', '', true) }
 function openEdit(id, field = '') { editId.value = id; editField.value = field; page.value = 'edit' }
 function openDuplicate(id) { editId.value = id; page.value = 'duplicate' }
 function openShare(id) { editId.value = id; page.value = 'share' }
-function openSettings(tab = SETTINGS_DEFAULT_TAB) { initialUi.value = null; settingsTab.value = tab; page.value = 'settings' }
+// The skill a page wants to edit; the Skills tab opens its form and clears this, so that it happens once.
+const skillToEdit = ref(null)
+provide('skillToEdit', skillToEdit)
+function openSettings(tab = SETTINGS_DEFAULT_TAB, skillId = null) { initialUi.value = null; skillToEdit.value = skillId; settingsTab.value = tab; page.value = 'settings' }
 function closePage() { page.value = null; editId.value = null; clearHandoff() }
 function clearHandoffFields() { newPrompt.value = ''; newMode.value = ''; newSchedule.value = ''; newTitle.value = ''; newScheduleHint.value = '' }
 function clearHandoff() {

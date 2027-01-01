@@ -46,5 +46,6 @@ Settings → Skills was a list with a form. It did not say what the system alrea
   not Markdown are shown as plain text.
 - **The comparison is made in the browser**, from two versions the person may read anyway. Past four million pairs of lines
   the middle counts as replaced, and 1000 rows are drawn at a time: the largest skill would be tens of thousands.
-- **Adding, editing, sharing and deleting stay in Settings → Skills** for now; the page leads there. Restoring a version is
+- **Adding, editing, sharing and deleting stay in Settings → Skills** for now; the page leads there, and for
+  an open skill right to its form. Restoring a version is
   here, because here one sees what it would change.

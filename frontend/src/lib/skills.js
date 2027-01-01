@@ -1,5 +1,6 @@
 import { compareTexts } from './text-diff.js'
 import { diffCount } from './diff-lines.js'
+import { hubNow } from './clock.js'
 
 // A skill's name is a folder name for the agent. A person reads words; the name itself is shown beside them.
 export function skillTitle(name) {
@@ -9,7 +10,7 @@ export function skillTitle(name) {
 
 export const counted = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-export function ago(iso, now = Date.now()) {
+export function ago(iso, now = hubNow()) {
   const minutes = Math.max(0, Math.round((now - Date.parse(iso)) / 6e4))
   if (minutes < 60) return minutes < 2 ? 'just now' : `${minutes} minutes ago`
   const hours = Math.round(minutes / 60)

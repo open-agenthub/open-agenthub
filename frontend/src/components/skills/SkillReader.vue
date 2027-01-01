@@ -103,7 +103,7 @@ async function restore() {
           <button type="button" :class="{ on: tab === 'read' }" :aria-pressed="tab === 'read'" data-skill-read @click="show('read')">Read</button>
           <button type="button" :class="{ on: tab === 'changes' }" :aria-pressed="tab === 'changes'" data-skill-changes @click="show('changes')">What changed <small>{{ counted(versions.length, 'version') }}</small></button>
         </div>
-        <button v-if="skill.mine" type="button" class="ghost edit" data-skill-settings @click="openSettings('skills')">Edit<span> in Settings</span></button>
+        <button v-if="skill.mine" type="button" class="ghost edit" data-skill-settings @click="openSettings('skills', skill.id)">Edit<span> in Settings</span></button>
       </div>
       <div v-if="tab === 'read'" class="split" :class="{ alone: files.length === 1 }">
         <nav v-if="files.length > 1" class="rail" aria-label="Files of this skill">

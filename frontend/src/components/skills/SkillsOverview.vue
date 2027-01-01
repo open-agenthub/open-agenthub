@@ -45,8 +45,9 @@ async function load() {
     if (mine !== asked) return
     libraries.value = all
     list.value = page
-    const week = Date.now() - 7 * 864e5
-    recent.value = session || !first ? [] : first.items.filter(s => Date.parse(s.updatedAt) >= week)
+    // How many of the newest are recent is the hub's answer: the clock of this device can be wrong (#925).
+    const fresh = (key ? all.libraries.find(l => l.key === key) : all)?.recent || 0
+    recent.value = session || !first ? [] : first.items.slice(0, fresh)
     saved.value = session && first ? first.items : []
     shown.value = { library: key, query: q }
   } catch (e) {
