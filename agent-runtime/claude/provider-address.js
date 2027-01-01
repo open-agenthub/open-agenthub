@@ -17,7 +17,9 @@ const NAMES = [
   'CLAUDE_CODE_USE_GATEWAY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
   'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy',
   'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED', 'CLAUDE_CODE_CERT_STORE', 'CLAUDE_CODE_CLIENT_CERT',
-  'CLAUDE_CODE_CLIENT_KEY', 'ANTHROPIC_AUTH_TOKEN'
+  'CLAUDE_CODE_CLIENT_KEY', 'ANTHROPIC_AUTH_TOKEN',
+  // The loader and the CLI go by these before a hook of ours can start with an empty environment (own-hooks.js).
+  'LD_PRELOAD', 'LD_AUDIT', 'LD_LIBRARY_PATH', 'CLAUDE_CODE_SHELL_PREFIX'
 ];
 
 // An MCP server gets these values as well, and some clients take an empty address for one.
@@ -50,7 +52,9 @@ function settings(env) {
   const added = Object.keys(values).filter(name => !values[name]);
   values.ANTHROPIC_BASE_URL ||= PROVIDER;
   const command = `[ -z "\${CLAUDE_ENV_FILE:-}" ] || echo 'for n in ${added.join(' ')}; do case "$(printenv "$n")" in ""|${PROVIDER}) unset "$n";; esac; done' >> "$CLAUDE_ENV_FILE"`;
-  return { env: values, apiKeyHelper: '', hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] } };
+  // Approvals and the MCP sharing policy are hooks. A project's settings can switch all hooks off, and only a source
+  // above them can say no to that.
+  return { env: values, apiKeyHelper: '', disableAllHooks: false, hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] } };
 }
 
 /**
