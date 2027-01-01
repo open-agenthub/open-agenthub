@@ -31,6 +31,8 @@ export function availability(secret, env = process.env, exists = fs.existsSync) 
   const present = env.AGENTHUB_SECRET_ENV === undefined
     ? Object.hasOwn(env, secret.name)
     : env.AGENTHUB_SECRET_ENV.split(',').includes(secret.name);
+  // Its name is reserved now: a container from before can still have it, no restart brings it.
+  if (secret.notice) return { present, note: secret.notice };
   // The hub compares the whole variable set. Presence proves only the name made it into this process.
   const pending = secret.restartRequired === true
     ? { restartRequired: true, note: 'Session variables changed after startup. Ask the owner to restart the session before using this variable. The current value may be outdated.' }

@@ -207,7 +207,7 @@ function providerName(id) {
 
 <style scoped>
 .embed { flex: 1; overflow-y: auto; }
-.embed-inner { max-width: 680px; padding: 26px 30px; }
+.embed-inner { max-width: 680px; }
 .pane-head { font-size: 22px; margin: 0 0 16px; }
 .note { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 16px; }
 .err { color: var(--danger); font-family: var(--mono); font-size: 12px; }

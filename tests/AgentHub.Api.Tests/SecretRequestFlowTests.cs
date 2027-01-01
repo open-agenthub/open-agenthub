@@ -131,6 +131,24 @@ public class SecretRequestFlowTests
     }
 
     [Fact]
+    public async Task ASecretWhoseNameIsReservedNow_AnswersNoRequest()
+    {
+        var world = new World();
+        world.Sessions.Stored.Add(new("sec1", "NODE_SAMPLE", "env", null, DateTime.UtcNow, Notice: "Rename it."));
+        world.Sessions.Held.Add("sec1");
+
+        // The agent still sees it, without the promise that a restart brings it.
+        var listed = Assert.Single(Body(await world.Agent().Secrets("s1", CancellationToken.None)).GetProperty("secrets").EnumerateArray());
+        Assert.Equal("Rename it.", listed.GetProperty("notice").GetString());
+        Assert.False(listed.GetProperty("restartRequired").GetBoolean());
+
+        // As a file the name is allowed, so the owner is asked.
+        var answer = Body(await world.Agent().CreateSecretRequest("s1", new SecretRequestBody("node_sample", "file", null), CancellationToken.None));
+        Assert.Equal("pending", answer.GetProperty("status").GetString());
+        Assert.Single(world.Notifier.Events);
+    }
+
+    [Fact]
     public async Task AskingAgain_WaitsOnTheOpenRequest_AndTheNumberOfOpenOnesIsBounded()
     {
         var world = new World();

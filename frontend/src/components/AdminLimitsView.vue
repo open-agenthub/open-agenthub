@@ -312,7 +312,7 @@ async function saveAllowedAgents() {
   </div>
 </template>
 <style scoped>
-.pane { max-width: 640px; padding: 26px 30px; display: flex; flex-direction: column; gap: 14px; }
+.pane { max-width: 640px; display: flex; flex-direction: column; gap: 14px; }
 .pane h3 { font-size: 22px; margin: 0; }
 .lead { font-size: 13px; color: var(--muted-2); margin: 0 0 4px; }
 .block { padding: 15px 17px; display: flex; flex-direction: column; gap: 10px; }

@@ -94,6 +94,7 @@ function makeDirect(id) {
           <small v-if="hasNamesake(options, secret)" class="id" :data-secret-id="secret.id">{{ secret.id }}</small>
           <span class="kind">{{ deliveryLabel(secret.delivery) }}</span>
           <small v-if="provenanceOf(secret.id)" class="provenance" :data-secret-provenance="secret.id">{{ provenanceOf(secret.id) }}</small>
+          <small v-if="secret.notice" class="notice" data-secret-notice>{{ secret.notice }}</small>
         </span>
         <SecretLevels :levels="GRANT_LEVELS" :model-value="levelOf(secret.id)" :labelledby="`grant-${secret.id}`"
           :disabled="disabled" :data-secret-grant="secret.id" @update:model-value="choose(secret.id, $event)" />
@@ -129,7 +130,7 @@ code { font-family: var(--mono); font-size: 12px; }
   button, input { min-height: 44px; }
 }
 .direct { width: auto; font-size: 12px; }
-.follow-note { color: var(--warn); }
+.follow-note, .notice { color: var(--warn); }
 /* The control takes its own full-width line under the name, so its three targets are not squeezed. */
 @media (pointer: coarse), (max-width: 640px) { .row > .segmented { flex: 1 1 100%; } }
 </style>

@@ -107,7 +107,7 @@ register('session_create', {
     + 'its last use or work (autoDeleteFrom "lastActivity", the default) or since its start, even while it works. '
     + 'credentialId picks the stored provider login and gitPatIds (comma-separated, one per host, "none" for no '
     + 'token) the git tokens the child gets. secretIds (comma-separated ids from secrets_list, "none" for none) '
-    + 'narrows the secrets it gets; omitted, it gets the project selection this session holds and grants marked inheritToChildren. Non-inheritable grants cannot be requested. accountFailover "off" keeps the child on its account '
+    + 'narrows the secrets selected for it; omitted, it inherits the project selection this session holds and grants marked inheritToChildren. Its own secrets_list shows which of them arrive. Non-inheritable grants cannot be requested. accountFailover "off" keeps the child on its account '
     + 'when that hits a usage limit; the default "auto" moves it to another available one. '
     + 'A repository this session does not have starts without its own agent settings (MCP servers, hooks, plugins, skills) '
     + 'unless the owner allowed them for it; repositorySettingsReason in the result then says so, and only the owner can change it. '
