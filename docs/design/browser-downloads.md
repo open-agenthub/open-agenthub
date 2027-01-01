@@ -33,6 +33,18 @@ Files can impose a smaller limit. A native download must have the expected
 browser-generated ID in that click's temporary directory. No path reported
 by a page or another client is used as a source.
 
+## Temporary files
+
+Chromium can finish file work after a transfer ends. The supervisor clears
+old staging directories at startup and before a transfer. After each transfer
+it checks once a second for ten seconds and retries failed removals until
+they succeed. Each removal skips the current transfer, including while its
+file is being read. Only one sweep runs at a time.
+
+A longer wait before the next click would delay every download and still
+leave files behind if there is no next click. A permanent timer would also
+wake idle browsers.
+
 ## Completion
 
 The lease callback streams the bytes to the hub. One conditional database

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { mkdtemp, open, readdir, rm } from 'node:fs/promises';
+import { constants, mkdtempSync } from 'node:fs';
+import { open, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const LIMIT = 50 * 1024 * 1024;
@@ -54,7 +54,8 @@ export class Download {
     });
   }
 
-  async arm(endpoint, page, save, fail) {
+  async arm(endpoint, page, save, fail = this.fail) {
+    if (this.closed) throw new Error('interrupted');
     this.save = save;
     this.fail = fail;
     const cdp = await page.context().newCDPSession(page);
@@ -64,11 +65,8 @@ export class Download {
       if (!/^https?:/.test(this.site)) throw new Error('invalid_browser_url');
     } finally { await cdp.detach(); }
     if (this.closed) throw new Error('interrupted');
-    this.folder = await mkdtemp(join(this.directory, 'click-'));
-    if (this.closed) {
-      await rm(this.folder, { recursive: true, force: true });
-      throw new Error('interrupted');
-    }
+    // Publish the folder in the same turn that creates it, before cleanup can see it.
+    this.folder = mkdtempSync(join(this.directory, 'click-'));
     const version = await (await fetch(endpoint + '/json/version', { signal: AbortSignal.timeout(3000) })).json();
     if (this.closed) throw new Error('interrupted');
     const ws = this.ws = new WebSocket(version.webSocketDebuggerUrl);
@@ -394,7 +392,10 @@ export class Download {
     if (this.ownPolicy) await this.policy.detach().catch(() => {});
     clearTimeout(stop);
     this.ws?.close();
-    if (this.folder) await rm(this.folder, { recursive: true, force: true, maxRetries: 3 });
+    if (this.folder) await rm(this.folder, { recursive: true, force: true }).catch(error => {
+      if (!this.onCleanupError) throw error;
+      this.onCleanupError(error);
+    });
   }
 }
 
@@ -405,16 +406,56 @@ export class BrowserDownloads {
     this.directory = directory ?? '/downloads';
   }
 
-  async clearStage() {
+  async stageEntries() {
     // The staging volume can outlive a supervisor process in the same pod.
-    const entries = await readdir(this.directory, { withFileTypes: true }).catch(error => {
+    return readdir(this.directory, { withFileTypes: true }).catch(error => {
       if (error.code === 'ENOENT') return [];
       throw error;
     });
-    for (const entry of entries) {
-      if (entry.isDirectory() && /^click-[a-zA-Z0-9]{6}$/.test(entry.name))
-        await rm(join(this.directory, entry.name), { recursive: true, force: true });
+  }
+
+  scheduleCleanup() {
+    if (this.timer || this.stopped) return;
+    if (this.sweeping) {
+      this.pendingCleanup = true;
+      return;
     }
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.clearStage();
+    }, 1000).unref();
+  }
+
+  retryCleanup(error) {
+    if (!this.warned) console.warn('Download cleanup will retry', error.code);
+    this.warned = true;
+    this.scheduleCleanup();
+  }
+
+  async clearStage() {
+    // An arm must not queue behind a busy filesystem or a previous sweep.
+    if (this.sweeping) return;
+    this.sweeping = true;
+    try {
+      for (const entry of await this.stageEntries()) {
+        if (!entry.isDirectory() || !/^click-[a-zA-Z0-9]{6}$/.test(entry.name)) continue;
+        const folder = join(this.directory, entry.name);
+        // The active transfer may have changed during listing or the last removal.
+        if (folder === this.active?.capture.folder) continue;
+        await this.removeFolder(folder).catch(error => this.retryCleanup(error));
+      }
+    } catch (error) {
+      this.retryCleanup(error);
+    } finally {
+      this.sweeping = false;
+      if (this.pendingCleanup || Date.now() < this.cleanupUntil) this.scheduleCleanup();
+      this.pendingCleanup = false;
+      if (!this.timer) this.warned = false;
+    }
+  }
+
+  removeFolder(folder) {
+    return rm(folder, { recursive: true, force: true });
   }
 
   async watch(browser) {
@@ -450,6 +491,7 @@ export class BrowserDownloads {
       throw new Error('browser_operation_failed');
     if (this.active) throw new Error('download_busy');
     const capture = new Download({ directory: this.directory });
+    capture.onCleanupError = error => this.retryCleanup(error);
     capture.viewer = !click;
     capture.policy = this.policy;
     capture.mask = (text, site) => {
@@ -461,7 +503,11 @@ export class BrowserDownloads {
     const active = this.active = { capture, id, viewer: !click };
     const cleanup = async () => {
       await capture.close();
-      if (active === this.active) this.active = undefined;
+      if (active !== this.active) return;
+      this.active = undefined;
+      // Chromium's file worker can recreate a cancelled file after close.
+      this.cleanupUntil = Date.now() + 10000;
+      this.scheduleCleanup();
     };
     let announced = Promise.resolve();
     let metadata;
@@ -472,7 +518,8 @@ export class BrowserDownloads {
       // The final callback is authoritative if this progress notification was lost.
       announced = this.post(id + '/started', { ...metadata, size: 0, discarded: 0 }).catch(() => {});
     };
-    const failed = error => {
+    // A viewer can cancel while the previous folder is still being removed.
+    capture.fail = error => {
       controller.abort();
       void announced.then(() => this.post(id + '/fail/' + error.message)).catch(() => {});
       void cleanup().catch(() => {});
@@ -486,7 +533,8 @@ export class BrowserDownloads {
     try {
       // Chromium may finish cancelling a previous download after the slot was released.
       await this.clearStage();
-      await capture.arm(this.host.cdpUrl, page, save, failed);
+      if (capture.closed) throw new Error('interrupted');
+      await capture.arm(this.host.cdpUrl, page, save);
       if (click) await click();
       return { transferId: id };
     } catch (error) {
@@ -507,6 +555,12 @@ export class BrowserDownloads {
       if (pages.length !== 1 || !pages[0]) return { error: 'browser_context_unavailable' };
       return { value: await this.start(pages[0], transferId) };
     } catch { return { error: this.active ? 'download_busy' : 'browser_operation_failed' }; }
+  }
+
+  async shutdown() {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    await this.stop();
   }
 
   async stop(reason = 'interrupted') {
