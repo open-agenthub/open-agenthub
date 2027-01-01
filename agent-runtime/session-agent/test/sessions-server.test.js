@@ -70,3 +70,30 @@ test('sessions credentials helper turns the text parameters into the spawn body 
     { title: 'x', credentialId: 'acct', gitPatIds: ['p1', 'p2'] });
   assert.deepEqual(withCredentialSelection({ title: 'x', credentialId: '', gitPatIds: '' }), { title: 'x' });
 });
+
+test('session_create sends "without the repository\'s settings" to the hub and returns its reason', async t => {
+  const http = require('node:http'), os = require('node:os');
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
+  // As in the image: the tool server next to the session agent's packages.
+  const image = fs.mkdtempSync(path.join(os.tmpdir(), 'sessions-tool-'));
+  t.after(() => fs.rmSync(image, { recursive: true, force: true }));
+  fs.cpSync(path.join(__dirname, '../../sessions'), path.join(image, 'sessions'), { recursive: true });
+  const sdk = require.resolve('@modelcontextprotocol/sdk/client/index.js');
+  fs.symlinkSync(sdk.slice(0, sdk.lastIndexOf('node_modules') + 'node_modules'.length), path.join(image, 'node_modules'));
+  const requests = [], answer = { id: 's', repositorySettings: false, repositorySettingsReason: 'not allowed' };
+  const hub = http.createServer((req, res) => {
+    let body = ''; req.on('data', part => { body += part; });
+    req.on('end', () => { requests.push([req.url, JSON.parse(body).repositorySettings]); res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(answer)); });
+  });
+  await new Promise(resolve => hub.listen(0, '127.0.0.1', resolve));
+  t.after(() => hub.close());
+  const client = new Client({ name: 'create-proof', version: '1.0.0' });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(image, 'sessions/server.mjs')], stderr: 'pipe',
+    env: { PATH: process.env.PATH, AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hub.address().port}/api/internal/parent`, AGENTHUB_CALLBACK_TOKEN: 'token', AGENTHUB_SESSION_ID: 'parent' } }));
+  const result = await client.callTool({ name: 'session_create', arguments: { title: 'x', repositorySettings: false } });
+  assert.deepEqual(JSON.parse(result.content[0].text), answer);
+  await client.callTool({ name: 'session_create', arguments: { title: 'x' } });
+  assert.deepEqual(requests, [['/api/internal/parent/spawn', false], ['/api/internal/parent/spawn', undefined]]);
+});

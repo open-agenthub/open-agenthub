@@ -934,6 +934,9 @@ public record SessionInfo
     /// <summary>Whether the repository's own agent settings start with the session
     /// (docs/project-agent-settings.md): false leaves them out, null is "as before", which uses them.</summary>
     public bool? RepositorySettings { get; init; }
+    /// <summary>Only in the answer to a creation: why a child session leaves them out although it did not ask for that, so
+    /// that the agent that started it can tell its owner.</summary>
+    public string? RepositorySettingsReason { get; init; }
     public bool RunAsRoot { get; init; }
     /// <summary>Runs of this scheduled session may use the integrated browser.</summary>
     public bool ScheduledBrowser { get; init; }

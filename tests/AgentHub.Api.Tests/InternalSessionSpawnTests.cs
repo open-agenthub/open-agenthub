@@ -41,19 +41,22 @@ public class InternalSessionSpawnTests
     }
 
     [Theory]
-    [InlineData(null, null, null)]
-    [InlineData(null, false, false)]
-    [InlineData(null, true, null)]
-    [InlineData(true, false, false)]
-    [InlineData(false, null, false)]
-    [InlineData(false, true, false)]
-    public async Task Spawn_CanLeaveRepositorySettingsOut_ButNotBringThemIn(bool? parentValue, bool? asked, bool? expected)
+    [InlineData(null, null, null, false)]
+    [InlineData(null, false, false, false)]
+    [InlineData(null, true, true, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, null, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, false, false, true)]
+    public async Task Spawn_CanLeaveRepositorySettingsOut_ButNotBringThemIn_AndSaysWhy(bool? parentValue, bool? asked, bool? expected, bool explained)
     {
         var svc = new RecordingSessionService();
         var parent = Parent();
         parent.RepositorySettings = parentValue;
         await Controller(parent, svc).Spawn(ParentId, new CreateSessionRequest { Title = "child", Prompt = "p", RepositorySettings = asked }, CancellationToken.None);
-        Assert.Equal(expected, svc.CreateRequest!.RepositorySettings);
+        // What the service makes of the request: the two steps together decide, and a reason lost in the first is never told.
+        var (value, reason) = ChildRepositorySettings.Decide(parent.RepositorySettings, [], svc.CreateRequest!.Repos, svc.CreateRequest.RepositorySettings, new Dictionary<string, bool>());
+        Assert.Equal((expected, explained), (value, reason is not null));
     }
 
     [Fact]

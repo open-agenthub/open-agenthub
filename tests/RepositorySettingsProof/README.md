@@ -15,10 +15,11 @@ It does not run a hub or a session. What the runtime does is in `tests/ProjectSe
 ## Against the real hub
 
 ```sh
-KUBECTL=kubectl ADMIN_KUBECONFIG=… OUT=/tmp/shots CHROMIUM=… PLAYWRIGHT=… node tests/RepositorySettingsProof/hub.mjs
+KUBECTL=kubectl ADMIN_KUBECONFIG=… OUT=/tmp/shots CHROMIUM=… PLAYWRIGHT=… MODULES=<session agent>/node_modules node tests/RepositorySettingsProof/hub.mjs
 ```
 
 Needs steps 1 to 3 of `tests/SessionResourcesProof/README.md` (kube-apiserver with the chart's rights, PostgreSQL, object storage, the real
 backend) and the frontend on port 5173, but not its `kubelet.mjs`: this script stands in for the node and for the runtime's answer.
 Checks the value in the pod, both answers to the warning about the save, the restart from Edit, a session that could not
-start, and a start without an answer.
+start, and a start without an answer. Then a session starts others with the agent's own `session_create`, on its own repository and on
+another one. `MODULES` has the packages of that tool server.

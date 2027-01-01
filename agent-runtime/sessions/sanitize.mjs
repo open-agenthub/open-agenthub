@@ -14,7 +14,10 @@ const SAFE_KEYS = [
   // read back that its child was created the way it asked.
   'credentialId', 'gitPatIds',
   // The account the last start mounted and the failover setting (docs/account-limits.md).
-  'resolvedCredentialId', 'accountFailover'
+  'resolvedCredentialId', 'accountFailover',
+  // Whether the repository's own agent settings start with it, and why not when nobody asked for that, so that the
+  // agent can tell its owner (docs/project-agent-settings.md).
+  'repositorySettings', 'repositorySettingsReason'
 ];
 
 /**
