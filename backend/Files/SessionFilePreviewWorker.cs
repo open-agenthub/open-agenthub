@@ -15,9 +15,17 @@ public sealed class SessionFilePreviewWorker(
         if (!options.OfficePreview.Enabled) return;
         while (!stoppingToken.IsCancellationRequested)
         {
-            var processed = await ProcessNextAsync(stoppingToken);
-            if (!processed)
-                await Task.Delay(Math.Max(250, options.OfficePreview.PollMilliseconds), stoppingToken);
+            var wait = TimeSpan.FromMilliseconds(Math.Max(250, options.OfficePreview.PollMilliseconds));
+            try
+            {
+                if (await ProcessNextAsync(stoppingToken)) continue;
+            }
+            catch (Exception error) when (Services.BackgroundPass.GoesOn(error, stoppingToken))
+            {
+                log.LogWarning(error, "Looking for the next office preview failed; trying again");
+                wait = TimeSpan.FromSeconds(5);
+            }
+            await Task.Delay(wait, stoppingToken);
         }
     }
 

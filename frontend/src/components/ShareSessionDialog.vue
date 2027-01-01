@@ -6,6 +6,7 @@ import { isLicenseError } from '../lib/license.js'
 import { gitPatHosts, gitPatName, gitPatSelectionFor } from '../lib/agent.js'
 import LicenseGate from './LicenseGate.vue'
 import RecipientPicker from './RecipientPicker.vue'
+import { foundByText } from '../lib/recipients.js'
 import { groupLabel, groupName, groupSource } from '../lib/groups.js'
 
 // Which git identity the session pushes with (issue #132). Shared work usually belongs under a
@@ -64,7 +65,7 @@ const recipientChoice = ref(null)
 const matchingGroups = ref([])
 const recipientSuggestions = computed(() => [
   ...recipientOptions.value.map(person =>
-    ({ value: person.username, label: person.displayName || person.username, detail: `Username: ${person.username}`, kind: 'user', key: `user:${person.username}` })),
+    ({ value: person.username, label: person.displayName || person.username, detail: `Username: ${person.username}`, foundBy: person.foundBy, kind: 'user', key: `user:${person.username}` })),
   ...matchingGroups.value.map(group => ({ value: group, label: groupLabel(group), detail: 'Group', kind: 'group', key: `group:${group}` }))
 ])
 const recipientBusy = ref(false)
@@ -239,7 +240,8 @@ onUnmounted(() => { ++recipientGeneration; ++groupGeneration; clearTimeout(recip
       </div>
       <p v-if="recipientBusy" class="sub" role="status">Checking recipient…</p>
       <p v-if="recipientChoice?.kind === 'group'" class="sub" role="status" data-recipient-chosen>Selected group {{ recipientChoice.label }}. Everyone in it gets this role, and loses it on leaving the group. Choose a role and press Add.</p>
-      <p v-else-if="recipientChoice" class="sub" role="status" data-recipient-chosen>Selected {{ recipientChoice.label }} (Username: {{ recipientChoice.value }}). Choose a role and press Add.</p>
+      <p v-else-if="recipientChoice" class="sub" role="status" data-recipient-chosen>Selected {{ recipientChoice.label }} (Username: {{ recipientChoice.value }}). Choose a role and press Add.
+        <span v-if="recipientChoice.foundBy" data-recipient-found-by>{{ foundByText(recipientChoice.foundBy) }}</span></p>
       <p v-else-if="recipientChecked && !recipientOptions.length && !matchingGroups.length" class="sub" role="status">No matching user. Try the exact sign-in username or email; the person must have signed in here before.</p>
       <div v-if="projectShares.length" class="project-shares" data-share-project-shares>
         <p class="sub">Also open to everyone the session's project is shared with. A role here can add to theirs, never take it away; change it in the project's settings.</p>

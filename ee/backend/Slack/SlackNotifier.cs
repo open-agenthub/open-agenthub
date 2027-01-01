@@ -18,7 +18,7 @@ namespace AgentHub.Api.Ee.Slack;
 /// whole conversation accumulates in one thread. Replies are handled by
 /// <see cref="SlackSocketModeService"/>. Requires a valid enterprise license.
 /// </summary>
-public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier
+public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier, IAccountChat
 {
     public bool Enabled => _opts.CanPost && _license.Enabled;
     public string Platform => "slack";
@@ -91,6 +91,20 @@ public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier
             => notifier.NotifyAsync(session, eventType, message, ct, thread, useSnapshot: true);
     }
 
+    public async Task<bool> HasConversationAsync(SessionRecord s, CancellationToken ct)
+    {
+        if (!_opts.CanPost || !_license.Enabled || _users is null) return false;
+        try
+        {
+            // The common fallback channel has readers who must not learn about a person's accounts.
+            if (await _users.GetAsync(s.Owner, ct) is not { SlackEnabled: true } user
+                || string.IsNullOrWhiteSpace(user.SlackChannelOverride) && string.IsNullOrWhiteSpace(user.Email)) return false;
+            return await _threads.GetBySessionAsync(s.Id, ct) is { } thread && thread.Owner == s.Owner
+                && await _resolver.ForThreadAsync(s.Owner, thread, ct) == thread.Channel;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "Slack lookup failed for session {Id}", s.Id); return false; }
+    }
+
     public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default)
         => NotifyAsync(s, eventType, message, ct, null, useSnapshot: false);
 
@@ -134,6 +148,12 @@ public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier
                     if (moved && ts is not null && !useSnapshot)
                         await _threads.UpsertAsync(new SlackThread(s.Id, s.Owner, channel, ts), ct);
                 }
+                return;
+            }
+            if (AccountEvents.NeedPerson(eventType))
+            {
+                // Without a thread in the owner's current conversation nothing is posted: this never opens one.
+                if (thread is not null) await _slack.PostMessageAsync(channel, $":warning: {Escape(message)}", thread.ThreadTs, ct);
                 return;
             }
             if (eventType != "question") return;

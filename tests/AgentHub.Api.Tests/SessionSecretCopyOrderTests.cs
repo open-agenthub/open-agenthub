@@ -323,7 +323,7 @@ public class SessionSecretCopyOrderTests
 
         await HeldAsync(rig, delivery, () => first.GrantSessionSecretAsync("owner", "sid", id), async () =>
         {
-            Assert.Equal(1L, await SessionSecretCopyLockTests.TerminateHolderAsync(database, "sid"));
+            Assert.Equal(1L, await database.TerminateLockHolderAsync("sid", 4));
             // Not blocked any more; it finishes while the first write is still on its way.
             await second.UpdateSessionAsync("owner", "sid", new UpdateSessionRequest { SecretGrants = [] });
         }, wait: 5000);
@@ -625,7 +625,7 @@ public class SessionSecretCopyLockTests
         await using var database = await PostgresSharingDatabase.CreateAsync();
         var id = Guid.NewGuid().ToString("n");
         await using var held = await Lock(database).AcquireAsync(id);
-        Assert.Equal(1L, await TerminateHolderAsync(database, id));
+        Assert.Equal(1L, await database.TerminateLockHolderAsync(id, 4));
         await Assert.ThrowsAsync<SessionSecretCopyLockLostException>(held.EnsureHeldAsync);
     }
 
@@ -655,18 +655,6 @@ public class SessionSecretCopyLockTests
             await using var held = await copies.AcquireAsync(ids[0]);
             await store.GetByIdAsync("none");
         })).WaitAsync(TimeSpan.FromSeconds(10));
-    }
-
-    internal static async Task<long> TerminateHolderAsync(PostgresSharingDatabase database, string id)
-    {
-        await using var connection = new NpgsqlConnection(database.Configuration.GetConnectionString("Postgres"));
-        await connection.OpenAsync();
-        await using var command = new NpgsqlCommand("""
-            SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1
-              AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(@id, 4)
-            """, connection);
-        command.Parameters.AddWithValue("id", id);
-        return (long)(await command.ExecuteScalarAsync())!;
     }
 
     [PostgreSqlFact]

@@ -2205,34 +2205,35 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var pods = await _k8s.CoreV1.ListNamespacedPodAsync(_opts.Namespace,
             labelSelector: $"{ComponentLabel}=agent", cancellationToken: ct);
         var ids = pods.Items.Select(p => (p.Metadata?.Labels is { } labels && labels.TryGetValue(SessionLabel, out var sid) ? sid : null))
-            .Where(id => id is not null).Distinct();
+            .OfType<string>().Distinct();
         var cronJobs = await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
             labelSelector: $"{ComponentLabel}=cronjob", cancellationToken: ct);
         ids = ids.Concat(cronJobs.Items.Select(p => (p.Metadata?.Labels is { } labels && labels.TryGetValue(SessionLabel, out var sid) ? sid : null)))
-            .Where(id => id is not null).Distinct();
-        foreach (var id in ids)
+            .OfType<string>().Distinct();
+        var failed = new System.Collections.Concurrent.ConcurrentDictionary<string, TimeSpan>();
+        // Last those that failed in the pass before, the slowest at the very end: a runtime that does not answer takes
+        // its place for minutes, every time.
+        await SessionMaintenance.ForEachAsync(ids.OrderBy(id => _failedRuntimeUpdates.GetValueOrDefault(id)), async id =>
         {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                var record = await _store.GetByIdAsync(id!, ct);
-                if (record is null || !(record.AutoUpdateRuntimeImages ?? _opts.AutoUpdateRuntimeImages)) continue;
+                var record = await _store.GetByIdAsync(id, ct);
+                if (record is null || !(record.AutoUpdateRuntimeImages ?? _opts.AutoUpdateRuntimeImages)) return;
                 await UpdateRuntimeImageAsync(record.Owner, record.Id, ct);
             }
-            catch (InvalidOperationException exception) { _log.LogDebug(exception, "Runtime update deferred for {SessionId}", id); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (HttpRequestException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (k8s.Autorest.HttpOperationException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (Npgsql.NpgsqlException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (Amazon.Runtime.AmazonServiceException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (KeyNotFoundException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (ArgumentException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (OperationCanceledException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (AgentNotAllowedException exception) { LogRuntimeUpdateFailure(exception, id); }
-        }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                failed[id] = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                _log.Log(exception is InvalidOperationException ? LogLevel.Debug : LogLevel.Warning, exception, "Runtime update deferred for {SessionId}", id);
+            }
+        }, ct);
+        _failedRuntimeUpdates = failed;
     }
 
-    private void LogRuntimeUpdateFailure(Exception exception, string? id) =>
-        _log.LogWarning(exception, "Runtime update deferred for {SessionId}", id);
+    /// <summary>The automatic updates that failed in the last pass, and how long each took. Only for the order of the next.</summary>
+    private IReadOnlyDictionary<string, TimeSpan> _failedRuntimeUpdates = new Dictionary<string, TimeSpan>();
 
     public async Task<SessionInfo> UpdateRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
     {

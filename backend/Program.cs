@@ -397,7 +397,7 @@ builder.Services.AddSingleton(claudeLoginRefresh);
 builder.Services.AddSingleton<IProviderLoginRepository>(sp => (KubernetesSessionService)sp.GetRequiredService<ISessionService>());
 builder.Services.AddSingleton<IProviderLoginLock, PostgresProviderLoginLock>();
 builder.Services.AddHttpClient<IClaudeTokenEndpoint, ClaudeTokenEndpoint>().RemoveAllLoggers();
-builder.Services.AddSingleton<ClaudeSetupTokenExpiry>();
+builder.Services.AddSingleton<AccountNotices>();
 builder.Services.AddSingleton<ClaudeLoginRefresher>();
 builder.Services.AddSingleton<IClaudeLoginSync>(sp => sp.GetRequiredService<ClaudeLoginRefresher>());
 builder.Services.AddHostedService<ClaudeLoginRefreshService>();
@@ -817,12 +817,12 @@ app.UseRateLimiter();
             if (owner is not null && (!seen.TryGetValue((owner, mcp), out var last) || now - last >= refreshEvery))
             {
                 seen[(owner, mcp)] = now; // benign race: a concurrent request only repeats the upsert
-                var email = ctx.User.FindFirstValue(ClaimTypes.Email) ?? ctx.User.FindFirstValue("email");
+                var (email, emailVerified) = AgentHub.Api.Auth.EmailClaims.Read(ctx.User);
                 var name = ctx.User.FindFirstValue("name") ?? ctx.User.FindFirstValue(ClaimTypes.Name);
                 try
                 {
                     await ctx.RequestServices.GetRequiredService<AgentHub.Api.Persistence.UserDirectory>()
-                        .RecordLoginAsync(owner, email, name, nameIsUsername: mcp, ctx.RequestAborted);
+                        .RecordLoginAsync(owner, email, name, emailVerified, nameIsUsername: mcp, ctx.RequestAborted);
                 }
                 catch { seen.TryRemove((owner, mcp), out _); } // retry on the next request
             }

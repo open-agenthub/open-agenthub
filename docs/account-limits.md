@@ -59,7 +59,29 @@ Both paths end at one endpoint, `POST /internal/sessions/{id}/account-exhausted
 session's callback token like every other pod callback. The hub marks the session's account —
 `credential_id` when pinned, else `resolved_credential_id` — exhausted until `resetsAt`, or for
 `AgentHub:AccountExhaustedDefaultSeconds` (an hour) when the report carries no reset time, and
-raises the notifier event `account-exhausted` so Slack, Telegram and n8n see it.
+then moves the session if it can. If the session stays on the account, the webhook gets
+`account-exhausted`, for every report.
+
+### What a chat says
+
+Telegram, Slack and Signal post what needs a person: a limit at which the session stays on its
+account, a Claude sign-in or setup token that is refused, a setup token that ends within seven days
+(`AccountEvents`).
+
+- **One message per event**, not per session. Every session on an account reports the same limit,
+  and again after a restart. The account remembers that its limit was told (`limitTold`) until the
+  limit has ended.
+- **Only in a conversation that exists.** The session that reported it comes first, then the others
+  on the account. Without any, nothing is posted, and it is not made up for later; the web app shows
+  the state.
+- **Only to the owner of the account.** A person who was given access to a session gets nothing, and
+  Slack's common fallback channel is left out because others read it. A Slack channel that the owner
+  chose for their messages is used.
+- **Not for a switch that worked**: nobody has to do anything. The webhook gets `account-switched`.
+
+Posting in the conversation of every session was rejected: ten sessions on one plan would give ten
+messages about one limit. Sending it like a question was rejected too: that opens conversations and
+takes over the chat's plain replies.
 
 ### Claude: the mod reports what the CLI knows
 

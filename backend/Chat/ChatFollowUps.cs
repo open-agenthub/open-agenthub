@@ -142,7 +142,7 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
                     if (text.Length > AgentMessaging.MaxBodyChars) return "Files uploaded. Please shorten the caption.";
                     if (!await allowed(ct)) return "Delivery refused. Check your account and write access.";
                 }
-                await completions.BeginAsync(id, source.Owner, platform, ct);
+                await completions.BeginAsync(id, source.Owner, platform, ct, text);
                 using var request = new HttpRequestMessage(HttpMethod.Post,
                     new UriBuilder("http", ip, cfg.GetValue("AgentHub:AgentPort", 7681), "agenthub/messages").Uri);
                 request.Headers.Add("X-Agent-Token", current.CallbackToken);

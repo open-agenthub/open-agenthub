@@ -4,7 +4,8 @@
 
 All three relays open a session's thread (Slack) or binding (Telegram, Signal) on exactly one
 occasion: a `"question"` event. `"finished"` and `"failed"` are posted *into* an existing
-thread and dropped when there is none; a reply from chat is routed by thread, so without one
+thread and dropped when there is none, and so is an account that needs a person
+(`docs/account-limits.md`, "What a chat says"); a reply from chat is routed by thread, so without one
 it finds no session. The backend is provider-neutral about this — `InternalController.Notify`
 fans the event out for any session that authenticates with its callback token.
 
@@ -110,6 +111,36 @@ turn joins it too: either can be the answer a person waits for. Treating it like
 dropped a question after "done", and before it replaced the answer. We did not reopen the message for
 every idle notice, because the plain ones repeat what was sent.
 
+### A message that waits while a turn is running (#1121)
+
+Codex takes a message that arrives during a turn into that turn. Claude Code runs it as the next one when
+the last answer is already being written. The end of the first turn then counted as the answer to the
+message, and the real answer was missing in the chat.
+
+No hook says that a waiting prompt starts, and the prompt hook names the turn that is running. The transcript
+has the queue, so the `Stop` hook reads it and reports the prompts that still wait
+(`common/waiting-prompts.js`), at most ten, each as a hash keyed with the session's callback token. The hub
+keeps the same key of what it typed (`ChatPromptKey`) in the row of the message, and only as long as nobody
+has answered. An end of a turn with only waiting messages open changes nothing. With an earlier message open
+too, it answers that one, and the others stay open.
+
+Claude queues a prompt that starts with a slash without its text, and every message with a file starts with
+the path of the file. The hub marks such a message. The hook reports that a prompt without a text waits, and
+which of them started in this turn, so that a `/compact` typed in the web does not hold back the answer to a picture.
+
+An answer that waits to be sent goes out although the person writes again. Before, the new message dropped
+it. A prompt from the web still drops it: the person is in the session and sees the answer there, and a row
+that stayed would keep the web turn's own message from the chat.
+
+- *Rejected: a mark that some prompt waits.* When a message from chat is running and somebody types a prompt in
+  the web behind it, the mark holds back the right answer.
+- *Rejected: counting the rows of the queue.* A `dequeue` names no prompt, and Claude takes a person's prompt
+  before the end of a background command that came earlier. A prompt has started when its text follows.
+
+A text the CLI changed, an unreadable transcript or an older runtime means "nothing waits", as before. Only
+Claude Code reports this. OpenCode 1.18.35 needs no report: it answers a waiting message before it is idle,
+so the one end it reports carries that answer. Cursor is not measured.
+
 An older runtime sends neither field and behaves as before. An older hub ignores both: it gets the answer
 in `message` for a plain reminder turn, and only the later text when something else was answered.
 
@@ -208,7 +239,7 @@ three seconds. Tied to the hook's request, the delivery ended with it and the ch
 answer. The hub now answers the hook at once and delivers from a queue in memory
 (`backend/Chat/ChatDeliveries.cs`), one message at a time for each session and chat, in the order they
 were reported. At most 20 wait for one session and chat and 500 in all; more are dropped with a line in the
-log. Before every part after the first the relay asks again whether the chat is still linked and the session
+log. Messages about a provider account take the same queue (`AccountEvents`). Before every part after the first the relay asks again whether the chat is still linked and the session
 still exists.
 
 What a report means is fixed when the hub accepts it, because its delivery can meet a newer prompt. Every

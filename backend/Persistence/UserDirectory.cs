@@ -7,12 +7,13 @@ public sealed record AppUser(
     string Owner, string? Email, string? DisplayName,
     bool SlackEnabled, string? SlackChannelOverride,
     string? TelegramChatId = null, bool TelegramForum = false, bool TelegramEnabled = true,
-    string? SignalNumber = null, bool SignalVerified = false, bool SignalEnabled = true);
+    string? SignalNumber = null, bool SignalVerified = false, bool SignalEnabled = true,
+    bool? EmailVerified = null);
 
 /// <summary>A user row for the admin seat/user overview.</summary>
 public sealed record AdminUser(
     string Owner, string? Email, string? DisplayName,
-    bool Licensed, DateTime FirstSeen, DateTime UpdatedAt);
+    bool Licensed, DateTime FirstSeen, DateTime UpdatedAt, bool? EmailVerified = null);
 
 /// <summary>
 /// Directory of users who have signed in (owner = preferred_username), with their
@@ -56,9 +57,19 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
             CREATE UNIQUE INDEX IF NOT EXISTS app_users_signal_number_key ON app_users (signal_number) WHERE signal_number IS NOT NULL;
             -- Self-set monthly API budget in USD (community feature); NULL = no limit.
             ALTER TABLE app_users ADD COLUMN IF NOT EXISTS usage_limit_usd DOUBLE PRECISION;
+            -- What the sign-in provider says about the address; NULL = it says nothing.
+            ALTER TABLE app_users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN;
+            -- The address, in lower case, that email_verified is about. See VerifiedSql.
+            ALTER TABLE app_users ADD COLUMN IF NOT EXISTS email_verified_for TEXT;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(UserDirectory), ddl, ct);
     }
+
+    /// <summary>
+    /// The state of the address in the row; never read email_verified alone. During a rolling update an
+    /// older hub changes email without touching the state, which would then count for the new address.
+    /// </summary>
+    private const string VerifiedSql = "(CASE WHEN email_verified_for = lower(email) THEN email_verified END)";
 
     public async Task<IReadOnlyList<AppUser>> FindShareRecipientsAsync(string caller, string query,
         bool suggestions, CancellationToken ct = default)
@@ -67,7 +78,9 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
         await using var cmd = _db.CreateCommand($"""
             SELECT {AppUserColumns} FROM app_users
             WHERE owner <> @caller AND (
-                owner = @query OR lower(email) = lower(@query)
+                owner = @query OR (lower(email) = lower(@query) AND {VerifiedSql} IS NOT FALSE
+                    AND ({VerifiedSql} OR NOT EXISTS (SELECT 1 FROM app_users
+                        WHERE lower(email) = lower(@query) AND {VerifiedSql})))
                 OR (@suggestions AND (lower(left(owner, length(@query))) = lower(@query)
                     OR lower(left(display_name, length(@query))) = lower(@query))))
             ORDER BY CASE WHEN owner = @query THEN 0 ELSE 1 END, owner
@@ -92,8 +105,8 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     /// </summary>
     public async Task<IReadOnlyList<AdminUser>> SearchAsync(string query, int limit, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("""
-            SELECT owner, email, display_name, licensed, first_seen, updated_at FROM app_users
+        await using var cmd = _db.CreateCommand($"""
+            SELECT owner, email, display_name, licensed, first_seen, updated_at, {VerifiedSql} FROM app_users
             WHERE @q = '' OR strpos(lower(owner), @q) > 0
                OR strpos(lower(coalesce(display_name, '')), @q) > 0
                OR strpos(lower(coalesce(email, '')), @q) > 0
@@ -108,7 +121,7 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
         while (await r.ReadAsync(ct))
             list.Add(new AdminUser(
                 r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
-                r.GetBoolean(3), r.GetDateTime(4), r.GetDateTime(5)));
+                r.GetBoolean(3), r.GetDateTime(4), r.GetDateTime(5), r.IsDBNull(6) ? null : r.GetBoolean(6)));
         return list;
     }
 
@@ -116,13 +129,13 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     public async Task<IReadOnlyList<AdminUser>> ListAsync(CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            "SELECT owner, email, display_name, licensed, first_seen, updated_at FROM app_users ORDER BY updated_at DESC");
+            $"SELECT owner, email, display_name, licensed, first_seen, updated_at, {VerifiedSql} FROM app_users ORDER BY updated_at DESC");
         await using var r = await cmd.ExecuteReaderAsync(ct);
         var list = new List<AdminUser>();
         while (await r.ReadAsync(ct))
             list.Add(new AdminUser(
                 r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
-                r.GetBoolean(3), r.GetDateTime(4), r.GetDateTime(5)));
+                r.GetBoolean(3), r.GetDateTime(4), r.GetDateTime(5), r.IsDBNull(6) ? null : r.GetBoolean(6)));
         return list;
     }
 
@@ -176,18 +189,28 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     }
 
     /// <summary>
-    /// Upsert the identity seen at login. Keeps existing Slack prefs. With <paramref name="nameIsUsername"/>
-    /// the name is only a stand-in: it is stored only where the name is NULL,
-    /// and never replaces one from the identity provider.
+    /// Upsert the identity seen at login. Keeps existing Slack prefs.
+    /// <paramref name="emailVerified"/> belongs to the address: a new address starts with what its own
+    /// token says. The same address without a statement keeps the last one, because a token of another
+    /// client at the same provider may lack the claim and must not turn a "false" into "unknown". A
+    /// token without an address changes neither: those of the MCP sign-in never carry one.
+    /// With <paramref name="nameIsUsername"/> the name is only a stand-in: it is stored only where the name
+    /// is NULL, and never replaces one from the identity provider.
     /// </summary>
-    public async Task RecordLoginAsync(string owner, string? email, string? displayName, bool nameIsUsername = false,
-        CancellationToken ct = default)
+    public async Task RecordLoginAsync(string owner, string? email, string? displayName,
+        bool? emailVerified = null, bool nameIsUsername = false, CancellationToken ct = default)
     {
         const string sql = """
-            INSERT INTO app_users (owner, email, display_name)
-            VALUES (@o, @e, @d)
+            INSERT INTO app_users (owner, email, display_name, email_verified, email_verified_for)
+            VALUES (@o, @e, @d, @v, lower(@e::text))
             ON CONFLICT (owner) DO UPDATE SET
                 email = COALESCE(EXCLUDED.email, app_users.email),
+                email_verified = CASE
+                    WHEN EXCLUDED.email IS NULL THEN app_users.email_verified
+                    WHEN EXCLUDED.email_verified IS NULL AND EXCLUDED.email_verified_for = app_users.email_verified_for
+                        THEN app_users.email_verified
+                    ELSE EXCLUDED.email_verified END,
+                email_verified_for = COALESCE(EXCLUDED.email_verified_for, app_users.email_verified_for),
                 display_name = CASE WHEN @u THEN COALESCE(app_users.display_name, EXCLUDED.display_name)
                                     ELSE COALESCE(EXCLUDED.display_name, app_users.display_name) END,
                 updated_at = now();
@@ -197,19 +220,23 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
         cmd.Parameters.AddWithValue("e", (object?)email ?? DBNull.Value);
         cmd.Parameters.AddWithValue("d", (object?)displayName ?? DBNull.Value);
         cmd.Parameters.AddWithValue("u", nameIsUsername);
+        // Typed: an untyped NULL reaches the CASE as text and the statement fails.
+        cmd.Parameters.Add(new NpgsqlParameter("v", NpgsqlTypes.NpgsqlDbType.Boolean)
+            { Value = (object?)(email is null ? null : emailVerified) ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
     // Shared column list + row mapping for all single-user lookups.
     private const string AppUserColumns =
         "owner, email, display_name, slack_enabled, slack_channel, " +
-        "telegram_chat_id, telegram_forum, telegram_enabled, signal_number, signal_verified, signal_enabled";
+        "telegram_chat_id, telegram_forum, telegram_enabled, signal_number, signal_verified, signal_enabled, " + VerifiedSql;
 
     private static AppUser ReadAppUser(NpgsqlDataReader r) => new(
         r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
         r.GetBoolean(3), r.IsDBNull(4) ? null : r.GetString(4),
         r.IsDBNull(5) ? null : r.GetString(5), r.GetBoolean(6), r.GetBoolean(7),
-        r.IsDBNull(8) ? null : r.GetString(8), r.GetBoolean(9), r.GetBoolean(10));
+        r.IsDBNull(8) ? null : r.GetString(8), r.GetBoolean(9), r.GetBoolean(10),
+        r.IsDBNull(11) ? null : r.GetBoolean(11));
 
     private async Task<AppUser?> GetOneAsync(string where, string paramName, string paramValue, CancellationToken ct)
     {
@@ -235,17 +262,33 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     /// The user with this email (case-insensitive) — ONLY when it is unambiguous.
     /// Emails carry no unique constraint, and callers use this to map an external
     /// identity (e.g. a Slack account) to an owner: a duplicate email must yield
-    /// nobody rather than an arbitrary account.
+    /// nobody rather than an arbitrary account. An address the sign-in provider reports as not
+    /// confirmed is no address here. A confirmed one wins over accounts where the provider says nothing:
+    /// an account nobody uses any more, left by a renamed username, would otherwise keep it ambiguous.
     /// </summary>
     public async Task<AppUser?> GetUniqueByEmailAsync(string email, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            $"SELECT {AppUserColumns} FROM app_users WHERE lower(email) = lower(@e) LIMIT 2");
+            $"SELECT {AppUserColumns} FROM app_users WHERE lower(email) = lower(@e) AND {VerifiedSql} IS NOT FALSE " +
+            $"ORDER BY ({VerifiedSql} IS TRUE) DESC LIMIT 2");
         cmd.Parameters.AddWithValue("e", email);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) return null;
         var user = ReadAppUser(r);
-        return await r.ReadAsync(ct) ? null : user; // ambiguous — refuse to guess
+        if (!await r.ReadAsync(ct)) return user;
+        // Sorted, so the second is confirmed only if both are.
+        return user.EmailVerified == true && ReadAppUser(r).EmailVerified != true ? user : null; // ambiguous — refuse to guess
+    }
+
+    /// <summary>
+    /// Why a Slack user with this address is not recognised as this user: <c>unconfirmed</c>, or
+    /// <c>shared</c> with another account. Null when they are, or when there is no address.
+    /// </summary>
+    public async Task<string?> GetEmailProblemAsync(AppUser user, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(user.Email)) return null;
+        if (user.EmailVerified == false) return "unconfirmed";
+        return (await GetUniqueByEmailAsync(user.Email, ct))?.Owner == user.Owner ? null : "shared";
     }
 
     public async Task SetSlackPrefsAsync(string owner, bool enabled, string? channelOverride, CancellationToken ct = default)
