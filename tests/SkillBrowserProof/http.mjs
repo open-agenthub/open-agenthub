@@ -6,8 +6,11 @@ import path from 'node:path'
 const [dll, database, work] = process.argv.slice(2), psql = process.env.PSQL
 if (!dll || !database || !work || !psql) { console.error('usage: PSQL=<psql with its connection options> node http.mjs <AgentHub.Api.dll> <Npgsql connection string, EMPTY database> <work folder>'); process.exit(2) }
 // The backend refuses to start without this file; nothing answers at the address.
-const kube = path.join(os.homedir(), '.kube/config'), madeKube = !fs.existsSync(kube)
-if (madeKube) { fs.mkdirSync(path.dirname(kube), { recursive: true }); fs.writeFileSync(kube, 'apiVersion: v1\nkind: Config\nclusters: [{name: x, cluster: {server: "https://127.0.0.1:1"}}]\nusers: [{name: x, user: {token: x}}]\ncontexts: [{name: x, context: {cluster: x, user: x}}]\ncurrent-context: x\n') }
+const kube = path.join(os.homedir(), '.kube/config')
+let madeKube = true
+fs.mkdirSync(path.dirname(kube), { recursive: true })
+// "wx" never touches a file that is there already, and only our own is removed again.
+try { fs.writeFileSync(kube, 'apiVersion: v1\nkind: Config\nclusters: [{name: x, cluster: {server: "https://127.0.0.1:1"}}]\nusers: [{name: x, user: {token: x}}]\ncontexts: [{name: x, context: {cluster: x, user: x}}]\ncurrent-context: x\n', { flag: 'wx' }) } catch (e) { if (e.code !== 'EEXIST') throw e; madeKube = false }
 fs.mkdirSync(work, { recursive: true })
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=proof', '-keyout', work + '/key.pem', '-out', work + '/cert.pem'], { stdio: 'ignore' })
 const log = fs.openSync(work + '/backend.log', 'w')

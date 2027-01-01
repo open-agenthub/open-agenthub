@@ -7,7 +7,7 @@ import { compare } from './diff.js'
 import { ago, plural, title, who } from './words.js'
 const props = defineProps({ skill: { type: Object, required: true }, changes: { type: Boolean, default: false } })
 const emit = defineEmits(['back', 'update:changes'])
-const versions = versionsOf(props.skill)
+const versions = versionsOf()
 const newest = versions[0].version
 const head = contentOf(props.skill, newest)
 // The block between the dashes is for the agent; its description already stands above.
