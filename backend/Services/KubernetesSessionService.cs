@@ -1657,6 +1657,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (req.Mode is SessionMode.Autonomous or SessionMode.Scheduled && string.IsNullOrWhiteSpace(req.Prompt))
             throw new ArgumentException("A prompt is required for Autonomous/Scheduled sessions.");
         if (req.ScheduledBrowser) SessionUpdateValidator.ValidateBrowser(req.Mode);
+        var uploadSites = RoutineUploadPolicy.Edit([], req.RoutineUploadSites, req.OwnerSetsUploads, req.Mode, req.ScheduledBrowser);
         var schedule = SessionSchedule.Normalize(req.Mode, req.Schedule);
         var timeZone = SessionSchedule.ValidateZone(req.Mode, req.TimeZone);
         if (allowMigratedClaudeAuto)
@@ -1733,7 +1734,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             AutoUpdateRuntimeImages = req.AutoUpdateRuntimeImages,
             Image = image, CommitTrailer = req.CommitTrailer, RepositorySettings = repositorySettings, RunAsRoot = req.RunAsRoot,
             AutoApprove = req.AutoApprove ?? (_defaults is null || (await _defaults.ReadAsync(ct)).AutoApprove),
-            ScheduledBrowser = req.ScheduledBrowser,
+            ScheduledBrowser = req.ScheduledBrowser, RoutineUploadSites = uploadSites,
             Cpu = req.Cpu, Memory = req.Memory, CpuLimit = cpuLimit, MemoryLimit = memoryLimit,
             AgentSessionId = Guid.NewGuid().ToString(),
             CallbackToken = RandomToken(),
@@ -3025,12 +3026,23 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (prompt is not null) operations.Add(new { op = "add", path = ScheduledTemplatePrompt.ValuePath(spec), value = prompt });
             if (repositorySettings is { } use) operations.Add(AgentPodSpecFactory.RepositorySettingsOperation(spec, use));
             if (browser is { } on) operations.AddRange(ScheduledTemplateBrowser.Operations(spec, on));
+            if (record.UploadSitesEdited)
+            {
+                const string path = "/spec/jobTemplate/spec/template/metadata/annotations";
+                if (cron.Spec.JobTemplate.Spec.Template.Metadata is null)
+                    operations.Add(new { op = "add", path = "/spec/jobTemplate/spec/template/metadata", value = new { } });
+                if (cron.Spec.JobTemplate.Spec.Template.Metadata?.Annotations is null)
+                    operations.Add(new { op = "add", path, value = new Dictionary<string, string>() });
+                operations.Add(new { op = "add", path = path + "/" + RoutineUploadPolicy.Annotation,
+                    value = string.Join(",", record.RoutineUploadSites.Values) });
+            }
             // An older runtime does not name its run, so the hub would refuse it the browser (BrowserRequestAuthorizer).
             // It also does not know how to leave a repository's settings out, and would start with them.
             var runtime = AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages);
             if (string.IsNullOrWhiteSpace(record.Image))
             {
-                if (browser == true || repositorySettings == false) operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, runtime));
+                if (browser == true || repositorySettings == false || (record.UploadSitesEdited && record.RoutineUploadSites.Count > 0))
+                    operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, runtime));
             }
             // An image of its own stays. The runtime that the pod copies into it is the hub's.
             else if (repositorySettings == false) operations.AddRange(ScheduledTemplateUpdate.CopiedRuntimeOperations(spec, runtime));
@@ -3084,6 +3096,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 throw new InvalidOperationException("Pause the session before moving it to another project. Resume afterwards to apply the new project secrets and settings.");
         }
         SessionUpdateValidator.Validate(rec, req);
+        // Turning off always withdraws permission. An edited list must be based on the
+        // current one so a stale tab cannot silently put a removed website back.
+        var editedSites = req.ScheduledBrowser == false ? null : req.RoutineUploadSites;
+        if (editedSites is not null && req.OwnerMoves &&
+            (req.ExpectedRoutineUploadSites is not { } opened || !rec.RoutineUploadSites.Keys.ToHashSet().SetEquals(opened)))
+            throw new UploadSitesChangedException(rec.RoutineUploadSites.Keys.Order().ToArray());
+        var uploadSites = RoutineUploadPolicy.Edit(rec.RoutineUploadSites, editedSites,
+            req.OwnerMoves, rec.Mode, req.ScheduledBrowser ?? rec.ScheduledBrowser);
         if (req.AutoUpdateRuntimeImagesSpecified) rec.AutoUpdateRuntimeImages = req.AutoUpdateRuntimeImages;
         if (req.Agent is { } requestedAgent)
             await EnsureAgentAllowedAsync(requestedAgent, ct);
@@ -3265,10 +3285,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // while nothing has changed yet.
         var newTask = req.Prompt is not null && req.Prompt != rec.Prompt ? req.Prompt : null;
         var newBrowser = req.ScheduledBrowser is { } wanted && wanted != rec.ScheduledBrowser ? req.ScheduledBrowser : null;
+        rec.UploadSitesEdited = editedSites is not null || newBrowser == false;
+        rec.RoutineUploadSites = uploadSites;
         // Only a routine has a template; any other session reads the record at its next start.
         var newSettings = req.RepositorySettings is { } use && use != rec.RepositorySettings ? req.RepositorySettings : null;
         var templateSettings = rec.Mode == SessionMode.Scheduled ? newSettings : null;
-        if (newTask is not null || newBrowser is not null || templateSettings is not null)
+        if (newTask is not null || newBrowser is not null || templateSettings is not null || rec.UploadSitesEdited)
         {
             await PatchScheduledTemplateAsync(rec, newTask, newBrowser, templateSettings, ct);
             rec.Prompt = newTask ?? rec.Prompt;
@@ -3480,6 +3502,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     }
                 }
             };
+            if (rec.RoutineUploadSites.Count > 0)
+                (schedule.Spec.JobTemplate.Spec.Template.Metadata.Annotations ??= new Dictionary<string, string>())
+                    [RoutineUploadPolicy.Annotation] = string.Join(",", rec.RoutineUploadSites.Values);
             var start = Guid.NewGuid().ToString("n");
             (schedule.Metadata.Annotations ??= new Dictionary<string, string>())[StartAnnotation] = start;
             await CreateMarkedAsync(owner, rec.Id, token => _k8s.BatchV1.CreateNamespacedCronJobAsync(schedule, _opts.Namespace, cancellationToken: token),
@@ -4453,6 +4478,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         CanConvertToInteractive = SessionStatus.CanConvertToInteractive(r.Mode, phase),
         ConvertedFrom = r.ConvertedFrom,
         Image = r.Image, CommitTrailer = r.CommitTrailer, RepositorySettings = r.RepositorySettings, RunAsRoot = r.RunAsRoot, AutoApprove = r.AutoApprove, ScheduledBrowser = r.ScheduledBrowser, Cpu = r.Cpu, Memory = r.Memory,
+        RoutineUploadSites = r.ScheduledBrowser ? r.RoutineUploadSites.Keys.Order().ToArray() : null,
         CpuLimit = r.CpuLimit, MemoryLimit = r.MemoryLimit,
         Resources = EffectiveResources(r.Cpu, r.CpuLimit, r.Memory, r.MemoryLimit),
         Browser = browser ?? BrowserSummary.Stopped,

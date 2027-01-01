@@ -80,3 +80,23 @@ The end of the flow intercepts local fixture pages for two HTTPS origins.
 It exercises the owner decision, transfer on another path of the same
 site, the visible receipt, a page redirect, a different port and removal
 before delivery. The browser never needs a portal account.
+
+The last stage changes the local fixture to a routine with one website.
+The fixture supplies the Job and pod identity. The real tool writes from
+its own fresh output directory and the page reads the selected bytes.
+A Files ID, workspace path and another port must all be refused immediately.
+The PostgreSQL run report tests cover the separate completion step.
+
+Use `--routine` with the layout and screenshot instructions above to check
+the routine editor. Compare the parent branch with this branch. The proof
+checks the Save button at both widths and tabs to the new field.
+
+The routine stage also uses a single-file field with two files, navigates
+away from a snapshot, opens an intercepted local HTTP example and holds
+another claim in flight. Check each refusal through both registration and
+the status call. Taking another snapshot without navigating can preserve
+the same reference and is not a test of a changed document.
+
+The routine layout fixture supplies a conflict on Save so that the edited
+and saved websites can be compared on both screen sizes. The separate
+PostgreSQL task race test checks the actual update and Job template.

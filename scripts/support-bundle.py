@@ -33,6 +33,7 @@ SCHEMA_NAMES = frozenset((
     'BrowserDownloads',
     'BrowserUploads',
     'BrowserUploadSites',
+    'RoutineUploadSites',
     'ChatBindingStore',
     'ChatCompletions',
     'ChatLinkCodeStore',

@@ -58,3 +58,47 @@ test('upload registration and status recover lost replies without a second deliv
   assert.equal((await waitUpload(backend, id, 0)).state, 'uploaded');
   assert.equal(deliveries, 1);
 });
+
+test('routine selections stay in fresh output at registration and delivery', async t => {
+  const { uploadSelection } = await import('../../browser/upload-source.mjs');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'routine-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const output = await fs.mkdtemp(root + '/output-');
+  const file = output + '/result.csv';
+  await fs.writeFile(file, 'report');
+  await fs.writeFile(root + '/other', 'outside');
+  await fs.link(root + '/other', output + '/linked');
+  await fs.symlink(root, output + '/alias');
+  await fs.writeFile(output + '/.hidden', 'hidden');
+  let sources, delivered, beforeDelivery;
+  const backend = {
+    async requestUpload(request) {
+      assert.equal(request.runOutput, true);
+      sources = request.files;
+      return { state: sources.length ? 'approved' : 'routine' };
+    },
+    async uploadStatus() { await beforeDelivery?.(); return { state: 'approved' }; },
+    async deliverUpload(id, bytes) { delivered = bytes; return { state: bytes ? 'uploaded' : 'changed' }; }
+  };
+  const send = source => uploadSelection(backend, 'client', 'e1-1', [source], undefined, output);
+  for (const source of [{ fileId: 'old' }, ...[root + '/other', output + '/linked',
+    output + '/alias/other', output + '/.hidden'].map(path => ({ path }))]) {
+    assert.equal((await send(source)).state, 'routine');
+    assert.deepEqual(sources, []);
+    assert.equal(delivered, undefined);
+  }
+  await fs.writeFile(output + '/large', '');
+  await fs.truncate(output + '/large', 50 * 1024 * 1024 + 1);
+  assert.equal((await send({ path: output + '/large' })).state, 'invalid');
+  const previous = await fs.mkdtemp(root + '/output-');
+  await fs.writeFile(previous + '/result.csv', 'old');
+  const stale = await send({ path: previous + '/result.csv' });
+  assert.equal(stale.state, 'routine');
+  assert.ok(stale.message.includes(output + '/'));
+  assert.ok(!stale.message.includes(previous));
+  assert.equal((await send({ path: file })).state, 'uploaded');
+  assert.equal(delivered.toString(), 'report');
+  beforeDelivery = () => fs.link(file, root + '/later');
+  assert.equal((await send({ path: file })).state, 'changed');
+  assert.equal(delivered, null);
+});

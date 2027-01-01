@@ -7,7 +7,7 @@ const [stage, out] = process.argv.slice(2)
 await mkdir(out, { recursive: true })
 const browser = await chromium.launch({ executablePath: process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, headless: false })
 try {
-  const panelFilter = ['return', 'navigation', 'errors', 'upload'].find(name => process.argv.includes('--' + name))
+  const panelFilter = ['return', 'navigation', 'errors', 'upload', 'routine'].find(name => process.argv.includes('--' + name))
   for (const width of [390, 1440]) {
     const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 }, hasTouch: width === 390 })
     page.setDefaultTimeout(10000)
@@ -16,6 +16,39 @@ try {
     for (const theme of ['light', 'dark']) {
       for (const panel of panelFilter ? [panelFilter] : ['viewer', 'grant', 'request', ...(stage === 'after' ? ['errors'] : [])]) {
         await page.goto('http://127.0.0.1:5173/?theme=' + theme + '&' + panel)
+        if (panel === 'routine') {
+          const field = page.locator('[data-routine-browser-switch]')
+          await field.waitFor()
+          await page.evaluate(() => document.fonts.ready)
+          await field.evaluate(el => el.scrollIntoView({block:'center'}))
+          await field.focus()
+          if (stage === 'after') {
+            await page.keyboard.press('Tab')
+            const sites = page.locator('[data-routine-upload-sites]')
+            assert.ok(await sites.evaluate(el => el === document.activeElement))
+            assert.equal(await sites.inputValue(), 'https://example.com')
+          }
+          const save = await page.locator('[data-submit]').boundingBox()
+          assert.ok(save.y >= 0 && save.y + save.height <= inner(page))
+          assert.ok(save.height >= (width === 390 ? 44 : 24))
+          assert.ok(await field.evaluate(el => el.closest('label').getBoundingClientRect().height >= (innerWidth <= 390 ? 44 : 24)))
+          await page.screenshot({path:join(out, '1060-' + stage + '-' + width + '-' + theme + '.png')})
+          if (stage === 'after') {
+            await page.locator('[data-routine-upload-sites]').fill('https://example.com\nhttps://portal.example.com')
+            await page.locator('[data-submit]').click()
+            const conflict = page.locator('[data-sites-conflict]')
+            await conflict.waitFor()
+            assert.ok(await conflict.evaluate(el => el === document.activeElement))
+            for (const action of ['take','keep']) {
+              const box = await page.locator('[data-sites-' + action + ']').boundingBox()
+              assert.ok(box.height >= (width === 390 ? 44 : 24) && box.y + box.height <= save.y)
+            }
+            await page.screenshot({path:join(out, '1060-conflict-' + width + '-' + theme + '.png')})
+            await page.locator('[data-sites-keep]').click()
+            assert.ok(await page.locator('[data-submit]').isEnabled())
+          }
+          continue
+        }
         await page.locator(panel === 'grant' ? '[data-browser-sites]' : panel === 'request' ? '[data-secret-request-site]' : '[data-browser-canvas] a').waitFor()
         await page.evaluate(() => document.fonts.ready)
         if (stage === 'after' && panel === 'viewer') {

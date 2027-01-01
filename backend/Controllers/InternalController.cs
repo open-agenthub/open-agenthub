@@ -906,7 +906,7 @@ public sealed class InternalController : ControllerBase
 
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        if (req.ScheduledBrowser) return BadRequest(CreateSessionRequest.BrowserIsForTheOwner);
+        if (req.ScheduledBrowser || req.RoutineUploadSites is not null) return BadRequest(CreateSessionRequest.BrowserIsForTheOwner);
 
         // A child joins its parent's project and MCP servers unless the request names its own. The
         // agent does not know its project id, so without this every spawned session landed outside

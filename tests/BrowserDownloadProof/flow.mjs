@@ -220,6 +220,54 @@ try {
   assert.equal(await portalPage.locator('#picker').evaluate(field => field.files.length), 0)
   assert.deepEqual((await list()).sites, [])
   console.log('Exact website, automatic upload, receipt, redirect and removal passed')
+  assert.ok((await fetch(api + '/fixture/routine', { method:'POST' })).ok)
+  const routine = new Client({ name:'routine-proof', version:'1' })
+  cleanup.push(() => routine.close())
+  await routine.connect(new StdioClientTransport({command:process.execPath, args:[join(root, 'browser/server.mjs')],
+    env:{ AGENTHUB_CALLBACK_URL:api + '/internal/sessions/demo', AGENTHUB_CALLBACK_TOKEN:'fixture-agent',
+      AGENTHUB_RUN_UID:'job', AGENTHUB_POD_UID:'pod', AGENTHUB_WORKDIR:root, AGENTHUB_SESSION_ID:'demo' }
+  }))
+  const tool = (await routine.listTools()).tools.find(t => t.name === 'browser_upload')
+  const output = tool.description.match(/\/tmp\/agenthub-output-[a-zA-Z0-9]+/)[0]
+  cleanup.push(() => rm(output, { recursive:true, force:true }))
+  const file = join(output, 'weekly.csv')
+  await writeFile(file, 'a,b')
+  const run = async (name, args = {}) => {
+    const reply = await routine.callTool({ name, arguments:args })
+    assert.ok(!reply.isError, reply.content[0].text)
+    return JSON.parse(reply.content[0].text)
+  }
+  const select = async source => {
+    const { ref } = (await run('browser_snapshot')).elements[0]
+    return (await run('browser_upload', { ref, files:[source] })).state
+  }
+  await portalPage.goto(site)
+  assert.equal(await select({fileId:invoice}), 'routine')
+  assert.equal(await select({path:workspace}), 'routine')
+  assert.equal(await select({path:file}), 'uploaded')
+  assert.equal(await portalPage.locator('#picker').evaluate(field => field.files[0].text()), 'a,b')
+  await portalPage.goto(site + ':8443')
+  assert.equal(await select({path:file}), 'routine')
+  assert.equal(await portalPage.locator('#picker').evaluate(field => field.files.length), 0)
+  assert.equal((await list()).uploads.filter(row => row.state === 'routine').length, 3)
+  const refusal = async (state, text, count = 1, stale = false) => {
+    const { ref } = (await run('browser_snapshot')).elements[0]
+    if (stale) await portalPage.goto(site + '/another-page')
+    const result = await run('browser_upload', { ref, files:Array.from({length:count}, () => ({ path:file })) })
+    assert.equal(result.state, state)
+    assert.match(result.message, text)
+    assert.equal((await run('browser_upload_status', { id:result.id, waitMinutes:0 })).state, state)
+  }
+  await portalPage.goto(site)
+  await refusal('field', /multiple files/, 2)
+  await refusal('page_changed', /page changed/, 1, true)
+  await portalPage.goto('http://portal.example.com/')
+  await refusal('https', /require HTTPS/)
+  await portalPage.goto(site)
+  assert.equal(await (await fetch(api + '/fixture/in-flight', { method:'POST' })).json(), true)
+  await refusal('busy', /in progress/)
+  assert.equal((await list()).uploads.filter(row => row.state === 'routine').length, 7)
+  console.log('Fresh routine output, approved origin, Files ID, workspace, other port and four distinct refusals passed')
 } finally {
   for (const fn of cleanup.reverse()) await fn()
 }

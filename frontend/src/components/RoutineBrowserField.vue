@@ -5,7 +5,9 @@ import { computed, useId } from 'vue'
 import { config } from '../auth.js'
 const on = defineModel({ type: Boolean, required: true })
 // updatesRuntime: saving this switch brings an outdated runtime up to date. ownImage: the hub does not do that.
-const props = defineProps({ autoApprove: Boolean, updatesRuntime: Boolean, ownImage: Boolean })
+const props = defineProps({ autoApprove: Boolean, updatesRuntime: Boolean, ownImage: Boolean, hasSites: Boolean })
+const sites = defineModel('sites', { type: String, default: '' })
+const saved = computed(() => props.hasSites)
 const allowed = computed(() => !!config.scheduledBrowserEnabled)
 const hint = useId()
 const text = computed(() => !allowed.value
@@ -20,6 +22,14 @@ const text = computed(() => !allowed.value
     <small v-if="allowed && on && props.updatesRuntime" class="hint" role="status" data-routine-browser-update>Saving also updates this routine's runtime, from the next run on. The older one cannot use the browser in a routine.</small>
     <small v-if="allowed && on && props.ownImage" class="hint" role="status" data-routine-browser-image>This routine has a container image of its own, which is not updated for you. If it is built on an older runtime, the routine gets no browser.</small>
     <small v-if="allowed && on && !props.autoApprove" class="hint" role="status" data-routine-browser-approve>Auto approve is off, so the browser tools must be on the list of allowed tools. Otherwise they are denied.</small>
+    <template v-if="on && allowed">
+      <label :for="hint + '-sites'">Allow uploads without asking (optional)</label>
+      <small class="hint">The agent can copy anything it can read to the run’s output folder. Listed sites can receive those files without asking you and pass them on immediately.</small>
+      <textarea :id="hint + '-sites'" v-model="sites" :aria-describedby="hint + '-help'" data-routine-upload-sites
+        rows="2" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://example.com"></textarea>
+      <small :id="hint + '-help'" class="hint">One HTTPS website per line, up to 10. Only that host and port. Additions apply next run. Removing a website stops future uploads immediately.</small>
+    </template>
+    <small v-if="!on && saved" class="hint" role="status">Saving with the browser off clears all allowed upload websites.</small>
   </div>
 </template>
 <style scoped>

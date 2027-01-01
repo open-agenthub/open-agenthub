@@ -66,27 +66,26 @@ public sealed class BrowserController(
     public Task<IActionResult> AskUpload(string id, [FromBody] UploadRequest request,
         [FromServices] BrowserUploads uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
     {
-        if (caller.Run is not null) return Ok(new { state = "routine" });
         if (await TargetAsync(caller, lease, ct) is not { } target) return Ok(new { state = "page_changed" });
-        return Ok(await uploads.AskAsync(caller.Session, target.Item1, target.Item2, request, ct));
+        return Ok(await uploads.AskAsync(caller.Session, target.Item1, target.Item2, request, ct, caller.Run));
     }, ct);
 
     [HttpGet("uploads/{uploadId}")]
     public Task<IActionResult> UploadStatus(string id, string uploadId,
-        [FromServices] BrowserUploadStore uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, _) =>
+        [FromServices] BrowserUploadStore uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
     {
         Response.Headers.CacheControl = "no-store";
-        if (caller.Run is not null) return NotFound();
-        return Ok(new { state = await uploads.StatusAsync(caller.Session, uploadId, ct) ?? "page_changed" });
+        if (caller.Run is not null && lease is null) return NotFound();
+        return Ok(new { state = await uploads.StatusAsync(caller.Session, uploadId, ct, caller.Run) ?? "page_changed" });
     }, ct);
 
     [HttpDelete("uploads/{uploadId}")]
     public Task<IActionResult> CancelUpload(string id, string uploadId,
-        [FromServices] BrowserUploadStore uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, _) =>
+        [FromServices] BrowserUploadStore uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
     {
-        if (caller.Run is not null) return NotFound();
-        await uploads.CancelAsync(caller.Session, uploadId, ct);
-        return Ok(new { state = await uploads.StatusAsync(caller.Session, uploadId, ct) ?? "page_changed" });
+        if (caller.Run is not null && lease is null) return NotFound();
+        await uploads.CancelAsync(caller.Session, uploadId, ct, caller.Run);
+        return Ok(new { state = await uploads.StatusAsync(caller.Session, uploadId, ct, caller.Run) ?? "page_changed" });
     }, ct);
 
     [HttpPost("uploads/{uploadId}")]
@@ -94,10 +93,10 @@ public sealed class BrowserController(
     public Task<IActionResult> DeliverUpload(string id, string uploadId, [FromQuery] bool changed,
         [FromServices] BrowserUploads uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
     {
-        if (caller.Run is not null || await TargetAsync(caller, lease, ct) is not { } target)
+        if (await TargetAsync(caller, lease, ct) is not { } target)
             return Ok(new { state = "page_changed" });
         return Ok(new { state = await uploads.DeliverAsync(caller.Session, target.Item1, target.Item2,
-            uploadId, Request.Body, changed ? null : Request.ContentLength, ct) });
+            uploadId, Request.Body, changed ? null : Request.ContentLength, ct, caller.Run) });
     }, ct);
 
     [HttpPost("downloads")]

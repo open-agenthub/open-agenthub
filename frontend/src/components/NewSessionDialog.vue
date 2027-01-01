@@ -95,6 +95,7 @@ const form = ref({
   commitTrailer: null,
   runAsRoot: false,
   autoApprove: false,
+  uploadSites: '',
   scheduledBrowser: false
 })
 const newProjectName = ref('')
@@ -440,6 +441,8 @@ async function submit() {
       runAsRoot: form.value.runAsRoot,
       autoApprove: form.value.autoApprove,
       scheduledBrowser: needsSchedule.value && form.value.scheduledBrowser,
+      ...(needsSchedule.value && form.value.scheduledBrowser && form.value.uploadSites.trim()
+        ? { routineUploadSites: form.value.uploadSites.split('\n').filter(line => line.trim()) } : {}),
       ...resourcePayload(resources.value),
       ...autoDeletePayload(autoDelete.value)
     }))
@@ -555,7 +558,7 @@ async function submit() {
             <RoutineFields v-if="needsSchedule" v-model:schedule="form.schedule" v-model:time-zone="form.timeZone" class="routine-fields">
               <small v-if="initialScheduleHint && form.schedule === initialSchedule && form.timeZone === browserZone()" class="hint" data-new-schedule-local>{{ initialScheduleHint }}</small>
             </RoutineFields>
-            <RoutineBrowserField v-if="needsSchedule" v-model="form.scheduledBrowser" :auto-approve="form.autoApprove" :own-image="!!form.image.trim()" />
+            <RoutineBrowserField v-if="needsSchedule" v-model="form.scheduledBrowser" v-model:sites="form.uploadSites" :auto-approve="form.autoApprove" :own-image="!!form.image.trim()" />
           </fieldset>
         <p v-if="unattendedBlocked" class="warn unattended" data-new-unattended-login>{{ needsSchedule ? 'This routine' : 'A task on its own' }} cannot start with the billing chosen here.<template v-if="readyAlternative"> Your saved {{ sourceName(readyAlternative) }} would work: choose it under the agent’s billing.</template>
           <button type="button" class="to-billing" data-open-billing @click="toBilling">Choose agent and billing</button></p>
