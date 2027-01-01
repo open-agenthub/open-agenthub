@@ -671,21 +671,35 @@ public class SecretRequestDeliveryTests
         await database.Sessions.UpsertAsync(Session("s"));
         var project = await database.Projects.CreateAsync("owner", new("before", null, ["kept"]));
         TaskCompletionSource removing = new(TaskCreationOptions.RunContinuationsAsynchronously), go = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        var removal = requests.RemoveSecretAsync("gone", "one", async () => { removing.SetResult(); await go.Task; return true; });
-        await removing.Task.WaitAsync(Soon);
+        using var stop = new CancellationTokenSource();
+        var removal = requests.RemoveSecretAsync("gone", "one", async () => { removing.SetResult(); await go.Task; return true; }, stop.Token);
+        Task[] saves;
+        try
+        {
+            if (await Task.WhenAny(removing.Task, removal, Task.Delay(Soon)) != removing.Task)
+            {
+                stop.Cancel();
+                Assert.Fail($"Removal did not enter its callback within {Soon}. Check the lock for 'gone'.");
+            }
 
-        Task[] saves = [
-            database.Projects.CreateAsync("owner", new("new", null, ["kept", "gone"])),
-            database.Projects.UpdateAsync("owner", project.Id, new(null, null, null, ["gone", "kept"])),
-            database.Sessions.UpsertSelectingAsync(Session("created"), ["gone"]),
-            database.Sessions.TryUpdateSecretGrantsAsync("owner", "s", new(null, null), new(SessionSecretGrants.Serialize([new("gone", false, "granted")]), null))];
-        // What does not select it goes on meanwhile.
-        await database.Projects.UpdateAsync("owner", project.Id, new("renamed", null, null, ["kept"])).WaitAsync(Soon);
-        await database.Sessions.UpsertSelectingAsync(Session("s"), ["kept"]).WaitAsync(Soon);
-        await Task.Delay(300);
-        Assert.DoesNotContain(saves, s => s.IsCompleted);
-        go.SetResult();
-        await removal.WaitAsync(Soon);
+            saves = [
+                database.Projects.CreateAsync("owner", new("new", null, ["kept", "gone"])),
+                database.Projects.UpdateAsync("owner", project.Id, new(null, null, null, ["gone", "kept"])),
+                database.Sessions.UpsertSelectingAsync(Session("created"), ["gone"]),
+                database.Sessions.TryUpdateSecretGrantsAsync("owner", "s", new(null, null), new(SessionSecretGrants.Serialize([new("gone", false, "granted")]), null))];
+            // What does not select it goes on meanwhile.
+            await database.Projects.UpdateAsync("owner", project.Id, new("renamed", null, null, ["kept"])).WaitAsync(Soon);
+            await database.Sessions.UpsertSelectingAsync(Session("s"), ["kept"]).WaitAsync(Soon);
+            await Task.Delay(300);
+            Assert.DoesNotContain(saves, s => s.IsCompleted);
+        }
+        finally
+        {
+            // Otherwise a failed assertion leaves the transaction holding up schema cleanup.
+            go.TrySetResult();
+            try { await removal.WaitAsync(Soon); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
 
         foreach (var save in saves) await Assert.ThrowsAsync<ArgumentException>(() => save.WaitAsync(Soon));
         var left = Assert.Single(await database.Projects.ListAsync("owner"));
