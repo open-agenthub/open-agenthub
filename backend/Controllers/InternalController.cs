@@ -24,7 +24,7 @@ namespace AgentHub.Api.Controllers;
 [ApiController]
 [AllowAnonymous]
 [Route("internal/sessions/{id}")]
-public sealed class InternalController : ControllerBase
+public sealed class InternalController : AgentResponseController
 {
     private readonly IProviderSwitchStore? _providerSwitches;
     private readonly ISessionExecutionStore? _executions;
@@ -1344,7 +1344,7 @@ public sealed class InternalController : ControllerBase
 
         var scope = await OwnedFleetAsync(rec, ct);
         var result = scope.Select(s => new ProjectAgentInfo(s.Id, s.Title, s.Description, s.Phase, s.Mode,
-            s.Agent, s.QuestionPending, s.CreatedAt, Self: s.Id == rec.Id, Owner: rec.Owner)).ToList();
+            s.Agent, s.QuestionPending, s.CreatedAt, Self: s.Id == rec.Id, Owner: rec.Owner, StartProblem: s.StartProblem)).ToList();
         if (_sharing is not null && _access is not null)
         {
             IReadOnlyList<SharedSessionInfo> candidates;

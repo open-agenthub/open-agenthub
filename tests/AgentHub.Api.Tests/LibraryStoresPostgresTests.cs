@@ -526,6 +526,14 @@ internal sealed class PostgresLibraryDatabase : IAsyncDisposable
     public Task EnsureUserAsync(string owner)
         => Users.RecordLoginAsync(owner, $"{owner}@example.test", owner);
 
+    /// <summary>A connection of the test's own, to hold a transaction open.</summary>
+    public async Task<NpgsqlConnection> OpenAsync()
+    {
+        var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        return connection;
+    }
+
     public async Task<T?> ScalarAsync<T>(string sql, params NpgsqlParameter[] parameters)
     {
         await using var connection = new NpgsqlConnection(_connectionString);

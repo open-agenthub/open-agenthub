@@ -84,10 +84,13 @@ public sealed class SkillsController : ControllerBase
     [HttpGet("{id}/versions")]
     public async Task<IActionResult> Versions(string id, CancellationToken ct)
     {
-        var record = await _access.GetSkillAsync(Owner, id, ct);
+        var owner = Owner;
+        var record = await _access.GetSkillAsync(owner, id, ct);
         if (record is null) return NotFound();
+        var oldest = await _access.OldestReadableVersionAsync(owner, record, ct);
         var versions = await _store.ListVersionsAsync(id, ct);
         return Ok(versions
+            .Where(v => v.Version >= oldest)
             .Select(v => new SkillVersionInfo(
                 v.Version, v.Name, v.Description, v.CreatedBy, v.Comment, v.CreatedAt))
             .ToList());
@@ -98,7 +101,7 @@ public sealed class SkillsController : ControllerBase
     {
         var owner = Owner;
         var record = await _access.GetSkillAsync(owner, id, ct);
-        if (record is null) return NotFound();
+        if (record is null || version < await _access.OldestReadableVersionAsync(owner, record, ct)) return NotFound();
         var content = await _store.GetVersionContentAsync(id, version, ct);
         if (content is null) return NotFound();
         var files = await _store.GetFilesAsync(id, version, ct);

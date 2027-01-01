@@ -16,7 +16,8 @@ public sealed record ProjectAgentInfo(
     DateTime CreatedAt,
     bool Self,
     string? Owner = null,
-    string? AccessRole = null);
+    string? AccessRole = null,
+    StartProblem? StartProblem = null);
 
 /// <summary>
 /// A delivered inbox message. <c>From</c> is null for messages sent from outside a session.
