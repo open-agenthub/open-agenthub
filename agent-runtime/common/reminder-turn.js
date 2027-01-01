@@ -273,17 +273,19 @@ function isReminderTurn(payload, env = process.env, fsImpl = fs) {
 }
 
 /**
- * What to say once the agent waits at its prompt (Claude's idle notice): the answer given before the
- * reminder, or, when something else was answered after it, that with the earlier answer beside it.
- * Null without a note for this turn; the caller then says what it always did.
+ * What to say once the agent waits at its prompt (Claude's idle notice), or null for what the caller
+ * says anyway: `read`, the last text it found in the transcript, if any. The answer before the reminder
+ * takes the place of that text only when the reminder is the only thing seen after it. In every other
+ * case, also when this turn cannot be made sense of, it goes beside the text.
  */
-function idleMessage(payload, env = process.env, fsImpl = fs) {
+function idleMessage(payload, read = null, env = process.env, fsImpl = fs) {
   const note = noteFor(payload, env, fsImpl);
   if (!note || !note.answer) return null;
   const turn = since(note, env, fsImpl);
-  if (!turn) return null;
-  if (!turn.text || turn.text === note.answer || (turn.only && !turn.error && !asks(turn.text))) return { message: whole(note.answer) };
-  return { message: whole(turn.text), earlier: whole(note.answer) };
+  if (turn && turn.only && !turn.error && !asks(turn.text)) return { message: whole(note.answer) };
+  const text = turn?.text || read;
+  if (!text || text === note.answer) return { message: whole(note.answer) };
+  return { message: whole(text), earlier: whole(note.answer) };
 }
 
 /** The answer of an unattended run whose last turn was the reminder's, or null. */

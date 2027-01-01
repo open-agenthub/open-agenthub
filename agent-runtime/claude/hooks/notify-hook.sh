@@ -26,6 +26,7 @@ body="$(printf '%s' "$payload" | "$NODE_BIN" -e '
     // Older CLIs sent no notification_type; their permission prompt is the one fixed phrase.
     if (!kind && /^Claude needs your permission\b/.test(p.message || "")) return;
     let msg = p.message || "The agent is waiting for your reply.";
+    let read = null;
     try {
       const fs = require("fs");
       const path = require("path");
@@ -46,7 +47,7 @@ body="$(printf '%s' "$payload" | "$NODE_BIN" -e '
         let e; try { e = JSON.parse(lines[i]); } catch { continue; }
         if (e.type === "assistant" && e.message && Array.isArray(e.message.content)) {
           const t = e.message.content.filter(x => x.type === "text").map(x => x.text).join("\n").trim();
-          if (t) { msg = t; break; }
+          if (t) { msg = read = t; break; }
         }
       }
     } catch {}
@@ -57,7 +58,7 @@ body="$(printf '%s' "$payload" | "$NODE_BIN" -e '
     try { reminderTurn = require(process.argv[1]); } catch {}
     if (kind === "idle_prompt") {
       try {
-        const notice = reminderTurn.idleMessage(p);
+        const notice = reminderTurn.idleMessage(p, read);
         if (notice) { msg = notice.message; if (notice.earlier) earlier = { earlier: notice.earlier }; }
         reminderTurn.forget();
       } catch {}
