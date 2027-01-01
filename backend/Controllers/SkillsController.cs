@@ -89,7 +89,8 @@ public sealed class SkillsController : ControllerBase
         var owner = Owner;
         var record = await _access.GetSkillAsync(owner, id, ct);
         if (record is null) return NotFound();
-        var versions = await _store.ListVersionsAsync(id, ct);
+        var oldest = await _access.OldestReadableVersionAsync(owner, record, ct);
+        var versions = (await _store.ListVersionsAsync(id, ct)).Where(v => v.Version >= oldest).ToList();
         var savers = _browser is null ? null
             : await _browser.SaversAsync(owner, versions.Select(v => (record.Owner, v.CreatedBy)), ct);
         return Ok(versions
@@ -103,7 +104,7 @@ public sealed class SkillsController : ControllerBase
     {
         var owner = Owner;
         var record = await _access.GetSkillAsync(owner, id, ct);
-        if (record is null) return NotFound();
+        if (record is null || version < await _access.OldestReadableVersionAsync(owner, record, ct)) return NotFound();
         var content = await _store.GetVersionContentAsync(id, version, ct);
         if (content is null) return NotFound();
         var files = await _store.GetFilesAsync(id, version, ct);

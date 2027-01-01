@@ -82,12 +82,19 @@ kubectl -n agenthub rollout status deployment/agenthub-backend --timeout=180s
 kubectl -n agenthub port-forward service/agenthub-backend 18880:80 >/tmp/provider-switch-forward.log 2>&1 &
 forward_pid=$!
 cleanup() {
+  if [ -n "${ui_pid:-}" ]; then kill "$ui_pid" 2>/dev/null || true; fi
+  rm -rf "$proof_context"
   kill "$forward_pid" 2>/dev/null || true
   kubectl -n agenthub delete deployment/provider-switch-model service/provider-switch-model --ignore-not-found --wait=false
   kubectl -n agenthub-sessions delete networkpolicy/provider-switch-model-egress --ignore-not-found
 }
 trap cleanup EXIT
 npm install --prefix /tmp/provider-switch-tools ws@8.22.0 @xterm/headless@6.0.0 >/tmp/provider-switch-tools.log 2>&1
+if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ "${PROOF_RECOVERY:-0}" = 0 ] && [ "${PROOF_REPOSITORY:-0}" = 0 ]; then
+  kubectl -n agenthub port-forward service/agenthub-frontend 18881:80 >/tmp/provider-ui-forward.log 2>&1 &
+  ui_pid=$!
+  npm install --prefix /tmp/provider-switch-tools playwright-core@1.66.1
+fi
 if [ "${PROOF_RECOVERY:-0}" = 1 ]; then
   # A Service VIP survives backend-pod deaths; port-forward pins a single pod instead.
   proof_service_ip=$(kubectl -n agenthub get service agenthub-backend -o jsonpath='{.spec.clusterIP}')

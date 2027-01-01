@@ -336,6 +336,18 @@ another hook that says "ask". A project's own check is a decision of that projec
 lets "ask" win over our "allow", and the card says that a hook asks. It cannot say whose settings
 file the hook is in, because the CLI labels them all alike.
 
+**Codex and OpenCode wait for the hub as well (#1089).** They have no question of their own to fall back
+to, so without an answer the call is refused. Codex gave up after about 12 seconds and OpenCode after one try of at
+most 5, so every update of the hub cost the calls made meanwhile. Both now repeat each request for up to five
+minutes, with the same pauses, the same limit variable and the same lines in the pod log
+(`common/hub-wait.js`). A refusal is not repeated, and no answer is still a refusal in the end. A
+permission request carries a nonce, so the hub files one whose answer was lost only once.
+Codex ends its hook after 1,860 seconds, and a hook that is ended gives no answer. A long outage therefore
+shortens the time for a person's answer. While a filed request waits for that answer, a hub that is away does not
+end the wait any more. Rejected: leaving it to the agent to try again. It reads "denied" and may look for
+another way. Known gap: OpenCode does not tell its plugin that a person interrupted the call. The call does
+not run, but its request can still appear at the hub until it expires.
+
 Verified with the pinned CLI in Chromium (`tests/PermissionPromptProof`): with a hub that failed twice,
 the base asked the person after one request, and the branch asked nobody.
 

@@ -280,6 +280,8 @@ public sealed class SkillLibraryMcpService
             "curl command from a plain get_skill call instead.");
         var record = await ResolveAsync(RequireString(args, "name"), session, ct);
         var version = OptionalInt(args, "version") ?? record.Version;
+        if (!await CanReadVersionAsync(session, record, version, ct))
+            throw new ArgumentException($"Skill '{record.Name}' has no version {version}.");
         var files = await _skills.GetFilesAsync(record.Id, version, ct);
 
         if (OptionalString(args, "file") is { Length: > 0 } filePath)
@@ -391,7 +393,8 @@ public sealed class SkillLibraryMcpService
         JsonElement args, SessionRecord session, CancellationToken ct)
     {
         var record = await ResolveAsync(RequireString(args, "name"), session, ct);
-        var versions = await _skills.ListVersionsAsync(record.Id, ct);
+        var oldest = await _library.OldestReadableVersionAsync(session.Owner, record, ct);
+        var versions = (await _skills.ListVersionsAsync(record.Id, ct)).Where(v => v.Version >= oldest).ToList();
         var text = new StringBuilder();
         text.AppendLine($"{record.Name} (id {record.Id}) — latest v{record.Version}, {versions.Count} version(s):");
         foreach (var version in versions)
@@ -399,7 +402,9 @@ public sealed class SkillLibraryMcpService
             text.AppendLine($"  v{version.Version}  {version.CreatedAt:yyyy-MM-dd HH:mm}Z  {version.CreatedByFor(session.Owner, record.Owner)}" +
                             $"{(version.Comment.Length == 0 ? "" : $"  {version.Comment}")}");
         }
-        text.Append("Restore one with restore_skill_version(name, version).");
+        text.Append(record.Owner == session.Owner
+            ? "Restore one with restore_skill_version(name, version)."
+            : "Read one with get_skill(name, version).");
         return ToolText(text.ToString());
     }
 
@@ -425,6 +430,11 @@ public sealed class SkillLibraryMcpService
             throw new ArgumentException($"Skill '{record.Name}' has no version {version}.");
         }
     }
+
+    /// <summary>Whether the session may read this version of a skill it has access to. The newest one always.</summary>
+    public async Task<bool> CanReadVersionAsync(
+        SessionRecord session, SkillRecord skill, int version, CancellationToken ct) =>
+        version == skill.Version || version >= await _library.OldestReadableVersionAsync(session.Owner, skill, ct);
 
     /// <summary>Resolves a tool's name argument to an accessible skill —
     /// by exact name (project beats personal beats shared) or by id.</summary>
