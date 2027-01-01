@@ -21,6 +21,28 @@ vi.mock('../api.js', () => ({
 }))
 
 describe('FilesPane', () => {
+  it('leads to the skills of the session in one line, but not from a share link', async () => {
+    mocks.api.browseSkills = vi.fn().mockResolvedValue({ items: [], session: { id: 's1', title: 't', usable: 12, saved: 1 } })
+    const openSkills = vi.fn()
+    const pane = props => mount(FilesPane, { props: { sessionId: 's1', files: [], ...props }, global: { provide: { openSkills }, stubs: { FilePreview: true } } })
+    const wrapper = pane()
+    await flushPromises()
+    expect(wrapper.get('[data-session-skills]').text()).toContain('12 skills, 1 saved here')
+    await wrapper.get('[data-session-skills]').trigger('click')
+    expect(openSkills).toHaveBeenCalledWith('s1')
+
+    mocks.api.browseSkills.mockClear()
+    const shared = pane({ sharedToken: 'token' })
+    await flushPromises()
+    expect(mocks.api.browseSkills).not.toHaveBeenCalled()
+    expect(shared.find('[data-session-skills]').exists()).toBe(false)
+
+    mocks.api.browseSkills.mockRejectedValue(new Error('older hub'))
+    const old = pane()
+    await flushPromises()
+    expect(old.find('[data-session-skills]').exists()).toBe(false)
+  })
+
   it('selects files and offers the shared dismiss', async () => {
     const wrapper = mount(FilesPane, { props: {
       sessionId: 's1',

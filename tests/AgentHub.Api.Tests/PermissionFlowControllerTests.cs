@@ -123,6 +123,121 @@ public class PermissionFlowControllerTests
             new InternalController.PermissionBody("ReadMcpResourceTool", "ls", Server: server, Nonce: "run-1"), CancellationToken.None)).GetProperty("id").GetString()!;
     }
 
+    // #1089: the question was open in the agent's screen while the hub was away. The hook closes it, and the same
+    // call is made again; the person who allowed it must not be asked twice.
+    [PostgreSqlFact]
+    public async Task ALateAllow_AnswersTheSameCallOnce()
+    {
+        await using var database = await PostgresPermissionDatabase.CreateAsync();
+        var hash = new string('a', 64);
+        async Task<JsonElement> Ask(string nonce, string? input = null, string launch = "start-1", string tool = "Bash", SessionMode mode = SessionMode.Interactive)
+        {
+            var controller = Internal(database.Store, mode);
+            controller.Request.Headers["X-Agent-Launch"] = launch;
+            return Json(await controller.RequestPermission("session-1",
+                new InternalController.PermissionBody(tool, "ls", Nonce: nonce, InputHash: input ?? hash), CancellationToken.None));
+        }
+        async Task<bool> Offer(string id, string launch = "start-1")
+        {
+            var controller = Internal(database.Store);
+            controller.Request.Headers["X-Agent-Launch"] = launch;
+            return Json(await controller.OfferRepeat("session-1", id, CancellationToken.None)).GetProperty("repeat").GetBoolean();
+        }
+        async Task<string> Allowed(string nonce)
+        {
+            var id = (await Ask(nonce)).GetProperty("id").GetString()!;
+            Assert.False(await Offer(id));
+            Assert.Equal("allow", (await database.Store.ResolveAsync(id, "allow", "session-1", by: "owner"))!.Decision);
+            return id;
+        }
+        static bool IsAllowed(JsonElement answer) => answer.TryGetProperty("decision", out var d) && d.GetString() == "allow";
+
+        var first = await Allowed("run-1");
+        // Not before the hook has closed the question, and not from another start of the pod.
+        Assert.False(IsAllowed(await Ask("run-2")));
+        Assert.False(await Offer(first, "start-2"));
+        Assert.True(await Offer(first));
+        Assert.False(await Offer(first));
+        // No other input, tool, start or mode.
+        Assert.False(IsAllowed(await Ask("run-3", input: new string('b', 64))));
+        Assert.False(IsAllowed(await Ask("run-4", tool: "Write")));
+        Assert.False(IsAllowed(await Ask("run-5", launch: "start-2")));
+        Assert.False(IsAllowed(await Ask("run-6", mode: SessionMode.Autonomous)));
+        // Once. The call that used it may repeat its request, whose answer can be lost.
+        Assert.True(IsAllowed(await Ask("run-7")));
+        Assert.True(IsAllowed(await Ask("run-7")));
+        Assert.False(IsAllowed(await Ask("run-8")));
+    }
+
+    [PostgreSqlFact]
+    public async Task ALateAllow_IsUsedByOneOfManyCalls_AndALaterNoTakesItBack()
+    {
+        await using var database = await PostgresPermissionDatabase.CreateAsync();
+        var session = new SessionRecord { Id = "session-1", Owner = "owner", CallbackToken = "t", Mode = SessionMode.Interactive };
+        PermissionRequest Call(string id) => new() { Id = id, SessionId = "session-1", Owner = "owner", Tool = "Bash", InputHash = "h", Launch = "start-1" };
+        async Task Offered(string id)
+        {
+            await database.Store.CreateAsync(Call(id));
+            await database.Store.ResolveAsync(id, "allow", "session-1", by: "owner");
+            Assert.True(await database.Store.OfferRepeatAsync(id, session, "start-1"));
+        }
+
+        await Offered("one");
+        var taken = await Task.WhenAll(Enumerable.Range(0, 30).Select(i => database.Store.TakeRepeatAsync(Call($"call-{i}"), SessionMode.Interactive)));
+        Assert.Single(taken, used => used);
+
+        await Offered("two");
+        await database.Store.CreateAsync(Call("other"));
+        await database.Store.ResolveAsync("other", "deny", "session-1", by: "owner");
+        Assert.False(await database.Store.TakeRepeatAsync(Call("after-no"), SessionMode.Interactive));
+
+        // Also a "no" between the "yes" and the offer, and switching auto-approve off.
+        foreach (var takeBack in new Func<Task>[]
+        {
+            async () => { await database.Store.CreateAsync(Call("no")); await database.Store.ResolveAsync("no", "deny", "session-1", by: "owner"); },
+            async () => await Sessions(database.Store).Update("session-1", new UpdateSessionRequest { AutoApprove = false }, CancellationToken.None)
+        })
+        {
+            var id = Guid.NewGuid().ToString("N");
+            await database.Store.CreateAsync(Call(id));
+            await database.Store.ResolveAsync(id, "allow", "session-1", by: "owner");
+            await takeBack();
+            Assert.False(await database.Store.OfferRepeatAsync(id, session, "start-1"));
+        }
+        await Offered("switched-off");
+        await Sessions(database.Store).Update("session-1", new UpdateSessionRequest { AutoApprove = false }, CancellationToken.None);
+        Assert.False(await database.Store.TakeRepeatAsync(Call("after-off"), SessionMode.Interactive));
+
+        // The hook that offered it has to end, because the person refused the call in the session.
+        await Offered("taken-back");
+        await Offered("kept");
+        Assert.Equal("allow", Json(await Internal(database.Store).ExpirePermission("session-1", "taken-back", CancellationToken.None, true)).GetProperty("decision").GetString());
+        Assert.True(await database.Store.TakeRepeatAsync(Call("uses-kept"), SessionMode.Interactive));
+        Assert.False(await database.Store.TakeRepeatAsync(Call("finds-none"), SessionMode.Interactive));
+
+        // An old "yes" cannot be made new: the ten minutes count from the decision.
+        await database.Store.CreateAsync(Call("old"));
+        await database.Store.ResolveAsync("old", "allow", "session-1", by: "owner");
+        await database.ExecuteSqlAsync("UPDATE permission_requests SET decided_at = now() - interval '11 minutes' WHERE id='old'");
+        Assert.False(await database.Store.OfferRepeatAsync("old", session, "start-1"));
+        await Offered("nine");
+        await database.ExecuteSqlAsync("UPDATE permission_requests SET repeat_until = now() - interval '1 second' WHERE id='nine'");
+        Assert.False(await database.Store.TakeRepeatAsync(Call("too-late"), SessionMode.Interactive));
+
+        // After a handover the session has another owner.
+        await Offered("three");
+        Assert.False(await database.Store.TakeRepeatAsync(new() { Id = "x", SessionId = "session-1", Owner = "somebody-else", Tool = "Bash", InputHash = "h", Launch = "start-1" }, SessionMode.Interactive));
+        Assert.True(await database.Store.TakeRepeatAsync(Call("same-owner"), SessionMode.Interactive));
+
+        // Neither a refused nor an expired request can be offered.
+        foreach (var decision in new[] { "deny", "expired" })
+        {
+            await database.Store.CreateAsync(Call(decision));
+            await database.Store.ResolveAsync(decision, decision, "session-1");
+            Assert.False(await database.Store.OfferRepeatAsync(decision, session, "start-1"));
+        }
+    }
+
     [PostgreSqlFact]
     public async Task RequestPermission_AllowAlwaysRuleShortCircuits()
     {
@@ -276,7 +391,7 @@ public class PermissionFlowControllerTests
         public Task<SessionInfo> DuplicateSessionAsync(string o, string id, DuplicateSessionRequest request, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<SessionInfo> ResumeSessionAsync(string o, string id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<SessionInfo> PauseSessionAsync(string o, string id, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<SessionInfo> UpdateSessionAsync(string o, string id, UpdateSessionRequest req, CancellationToken ct = default) => throw new NotSupportedException();
+        public async Task<SessionInfo> UpdateSessionAsync(string o, string id, UpdateSessionRequest req, CancellationToken ct = default) => (await GetSessionAsync(o, id, ct))!;
         public Task<IReadOnlyList<SessionInfo>> ListSessionsAsync(string o, CancellationToken ct = default) => throw new NotSupportedException();
         public Task ClearQuestionAsync(string o, string id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<string?> GetTranscriptAsync(string o, string id, CancellationToken ct = default) => throw new NotSupportedException();

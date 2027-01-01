@@ -52,7 +52,10 @@ export function approvalRequest(payload, env = process.env) {
   // An MCP resource tool names its server in an argument; the hub applies the sharing policy to it.
   const named = payload?.tool_input?.server;
   const server = /^(ListMcpResources|ReadMcpResource)/.test(tool) && typeof named === 'string' ? { server: named } : {};
-  if (!sendsAccountEmail(payload?.tool_name, payload?.tool_input, email)) return { tool, input: input.slice(0, 800), nonce, ...server };
+  // Of the whole input: a decision for this call may answer exactly this call once more (#1089). Not for the
+  // account email, which a person decides every time.
+  const inputHash = crypto.createHash('sha256').update(input).digest('hex');
+  if (!sendsAccountEmail(payload?.tool_name, payload?.tool_input, email)) return { tool, input: input.slice(0, 800), nonce, inputHash, ...server };
   return { tool, input: redactAccountEmail(input, email).slice(0, 800), kind: 'account-email', nonce, ...server };
 }
 

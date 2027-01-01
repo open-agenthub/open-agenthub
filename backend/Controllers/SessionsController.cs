@@ -157,6 +157,8 @@ public sealed class SessionsController : ControllerBase
             // switch was flipped would keep the agent waiting until they expire, so clear
             // them out here — whoever turned it on has already said yes to all of them.
             if (req.AutoApprove == true) await AllowPendingAsync(id, ct);
+            // Switching it off takes back what was allowed but not used yet.
+            else if (req.AutoApprove == false) await _permissions.VoidRepeatsAsync(id, ct);
             return Ok(info);
         }
         catch (KeyNotFoundException) { return NotFound(); }
@@ -175,7 +177,7 @@ public sealed class SessionsController : ControllerBase
     {
         foreach (var pending in await _permissions.GetPendingRequestsAsync(id, ct))
         {
-            if (await _permissions.ResolveAsync(pending.Id, "allow", id, ct) is not { } resolved) continue;
+            if (await _permissions.ResolveAsync(pending.Id, "allow", id, ct, by: Owner) is not { } resolved) continue;
             if (resolved.Platform is { } platform)
                 foreach (var e in _promptEditors.Where(e => e.Platform == platform))
                     await e.MarkDecidedAsync(resolved, resolved.Decision!, ct);
@@ -536,7 +538,7 @@ public sealed class SessionsController : ControllerBase
         if (await _svc.GetSessionAsync(Owner, id, ct) is null) return NotFound();
         if (body.Decision is not ("allow" or "allowAlways" or "deny")) return BadRequest("invalid decision");
 
-        var resolved = await _permissions.ResolveAsync(reqId, body.Decision, id, ct);
+        var resolved = await _permissions.ResolveAsync(reqId, body.Decision, id, ct, by: Owner);
         if (resolved is null)
         {
             var existing = await _permissions.GetAsync(reqId, id, ct);

@@ -14,15 +14,22 @@ emit() {
   local answer="$1"
   case "$answer" in allow|allowAlways|deny) ;; *) policy_allows || answer=unconfirmed ;; esac
   case "$answer" in
-    allow|allowAlways) pd=allow ;;
+    allow|allowAlways) pd=allow
+      # It was made again after its question had been closed, and not in vain.
+      compgen -G "${TMPDIR:-/tmp}/agenthub-late-approvals/*.closed" >/dev/null && late_approval --done ;;
     deny) pd=deny ;;
     unconfirmed) pd=deny
       why='Open AgentHub could not confirm that this tool may be used. Nothing was run. Try again in a moment.' ;;
     *) pd=ask; why="${2:-Open AgentHub asks you to confirm this.}"
+      # The question stays open after this hook; its PermissionRequest hook goes on asking the hub (#1089).
+      [ -n "${unreachable:-}" ] && [ -z "${account_email:-}" ] && [ "${AGENTHUB_MODE:-interactive}" = interactive ] && late_approval --note
       [ -n "${account_email:-}" ] && why="$why It would send the signed-in account's email address." ;;
   esac
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' "$pd" "$why"
   exit 0
+}
+late_approval() {
+  printf '%s' "$payload" | AGENTHUB_LATE_REQUEST="${req:-}" node "$(dirname -- "$email_module")/late-approval.mjs" "$1" >/dev/null 2>&1
 }
 field() { # extract a top-level string field from JSON on stdin
   node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{let p={};try{p=JSON.parse(d)}catch{};process.stdout.write((p["'"$1"'"]||"")+"")})'
@@ -33,7 +40,7 @@ field() { # extract a top-level string field from JSON on stdin
 hub() { # hub <max seconds> <curl arguments…>
   local out max="$1"; shift
   curl_exit=0
-  out="$(curl -sS --connect-timeout 2 --max-time "$max" -w '\n%{http_code}' -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" "$@" 2>/dev/null)" || { curl_exit=$?; status=000; resp=; return; }
+  out="$(curl -sS --connect-timeout 2 --max-time "$max" -w '\n%{http_code}' -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" -H "X-Agent-Launch: ${AGENTHUB_MODEL_LAUNCH:-}" "$@" 2>/dev/null)" || { curl_exit=$?; status=000; resp=; return; }
   status="${out##*$'\n'}"
   case "$status" in 2??) resp="${out%$'\n'*}" ;; *) resp= ;; esac
 }
@@ -122,6 +129,7 @@ while :; do
         ((limit > 5)) && limit=5
         ((limit > 0)) && continue
       fi
+      unreachable=1
       why='Open AgentHub could not be reached, so auto-approve and its other approval settings could not answer. Please decide here.' ;;
     *) why="Open AgentHub refused this approval request (HTTP $status). Please decide here." ;;
   esac
@@ -159,6 +167,7 @@ done
 # decision — if a click won the race against this expire, honor it ("expired" → ask).
 hub 5 -X POST "$AGENTHUB_CALLBACK_URL/permission/$id/expire"
 dec="$(printf '%s' "$resp" | field decision)"
+case "$status" in ''|000|408|429|5??) unreachable=1 ;; esac
 expired='Open AgentHub got no answer to this request in time. Please decide here.'
 [ -n "$dec" ] && emit "$dec" "$expired"
 emit ask "$expired"

@@ -6,6 +6,50 @@ const headers = { 'X-Agent-Token': 'activity-token', 'Content-Type': 'applicatio
 const subscribe = socket => socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', details: true }));
 const frames = socket => socket.sent.map(data => { try { return JSON.parse(data); } catch { return null; } }).filter(f => f?.subtype === 'activity');
 const turn = (h, event) => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event }), '127.0.0.1');
+test('hooks beside open questions learn what is on the screen, and the page that the hub is still asked', async () => {
+  let time = 1000;
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' },
+    { turnHooks: true, terminalApprovals: require('../../claude/driver').terminalApprovals }, { now: () => time });
+  const viewer = new FakeSocket();
+  h.runtime.webSocketServer.connect(viewer, '/');
+  await turn(h, 'prompt');
+  subscribe(viewer);
+  const watch = async body => JSON.parse((await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'approval-watch', ...body }), '127.0.0.1')).body);
+  const check = h.intervals.find(i => i.ms === 300).callback;
+  const draw = async rows => { h.terminals[0].emitData('\x1b[2J\x1b[H' + rows); await new Promise(resolve => setTimeout(resolve, 20)); check(); };
+  const away = () => frames(viewer).at(-1).hubAway;
+  const dialog = 'Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel';
+
+  // Parallel calls: their hooks start together, and their questions come one after another.
+  const [first, second] = [await watch({ waiting: true }), await watch({ waiting: true })];
+  assert.equal(first.screen, true);
+  assert.notEqual(first.watch, second.watch);
+  await turn(h, 'permission');
+  await draw(dialog);
+  for (const { watch: number } of [first, second]) {
+    const { current, open } = await watch({ watch: number });
+    assert.deepEqual({ current, open }, { current: true, open: true });
+  }
+  assert.equal(away(), true);
+  await watch({ watch: first.watch, waiting: false });
+  assert.equal(away(), true, 'the other one still asks');
+  await watch({ watch: second.watch, waiting: false });
+  assert.equal(away(), undefined);
+  await draw('working');
+  assert.equal((await watch({ watch: first.watch })).open, false);
+
+  // A hook that was killed says nothing more. What it said last does not hold for ever.
+  const killed = await watch({ waiting: true });
+  await draw(dialog);
+  assert.equal(away(), true);
+  time += 151_000;
+  await watch({ watch: first.watch, waiting: false });
+  assert.equal(away(), undefined);
+
+  await turn(h, 'stop');
+  assert.equal((await watch({ watch: killed.watch })).current, false);
+});
+
 test('terminal approvals follow the screen across parallel calls, redraws and hidden dialogs', async () => {
   const calls = [];
   let online = false;

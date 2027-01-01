@@ -12,6 +12,7 @@ import AccountMenu from './components/AccountMenu.vue'
 import AppVersion from './components/AppVersion.vue'
 import BrandMark from './components/BrandMark.vue'
 import NavIcon from './components/NavIcon.vue'
+import SkillsPage from './components/skills/SkillsPage.vue'
 import UsageView from './components/UsageView.vue'
 import NewSessionDialog from './components/NewSessionDialog.vue'
 import EditSessionDialog from './components/EditSessionDialog.vue'
@@ -32,6 +33,7 @@ import ToastHost from './components/ToastHost.vue'
 import { clearToast, notify } from './lib/toasts.js'
 import { readableError } from './lib/errors.js'
 import { recoverStarts } from './lib/session-start.js'
+import { skillsPath } from './lib/skills.js'
 import { inOrder, limited, loadProblem, pollDelay } from './lib/poll.js'
 import { watchResume } from './lib/reconnect.js'
 import { SETTINGS_DEFAULT_TAB, pageFromPath, pagePath, settingsPath, settingsTabFromPath, sharedTokenFromPath } from './lib/routes.js'
@@ -65,7 +67,7 @@ const query = ref('')
 const mobileNavigationOpen = ref(false)
 const NAV = [
   { key: 'inbox', label: 'Inbox' }, { key: 'sessions', label: 'All sessions' },
-  { key: 'routines', label: 'Routines' }, { key: 'usage', label: 'Usage & cost' },
+  { key: 'routines', label: 'Routines' }, { key: 'skills', label: 'Skills' }, { key: 'usage', label: 'Usage & cost' },
   // Last, because it is read once; a first visit opens it by itself (#857).
   { key: 'guide', label: 'Getting started' }
 ]
@@ -94,7 +96,7 @@ watch(mobileNavigationOpen, async open => {
   await nextTick()
   if (phone.value && document.activeElement === document.body) document.querySelector('[data-navigation-toggle]')?.focus()
 }, { flush: 'post' })
-function navigate(key) { sessionsFilter.value = 'All'; if (key === 'inbox') goHome(); else if (key === 'guide') openGuide(); else openPage(key); mobileNavigationOpen.value = false }
+function navigate(key) { sessionsFilter.value = 'All'; if (key === 'inbox') goHome(); else if (key === 'guide') openGuide(); else if (key === 'skills') openSkills(); else openPage(key); mobileNavigationOpen.value = false }
 const searchBox = ref(null)
 const sharedToken = sharedTokenFromPath(location.pathname)
 const activeSession = computed(() => sessions.value.find(session => session.id === activeId.value) || null)
@@ -261,12 +263,24 @@ function projectUpdated(project) {
 }
 const sessionsFilter = ref('All')
 function openSessions(filter = 'All') { openPage('sessions'); sessionsFilter.value = filter }
+// Always the list, also from an open skill; with a session, its skills.
+const skillsKey = ref(0)
+function openSkills(session = null) {
+  const target = skillsPath({ session })
+  if (location.pathname + location.search !== target) history.pushState({}, '', target)
+  skillsKey.value++
+  openPage('skills')
+}
+provide('openSkills', openSkills)
 // "New routine" is New task with the schedule already chosen.
 function openRoutine() { openPage('new', '', true) }
 function openEdit(id, field = '') { editId.value = id; editField.value = field; page.value = 'edit' }
 function openDuplicate(id) { editId.value = id; page.value = 'duplicate' }
 function openShare(id) { editId.value = id; page.value = 'share' }
-function openSettings(tab = SETTINGS_DEFAULT_TAB) { initialUi.value = null; settingsTab.value = tab; page.value = 'settings' }
+// The skill a page wants to edit; the Skills tab opens its form and clears this, so that it happens once.
+const skillToEdit = ref(null)
+provide('skillToEdit', skillToEdit)
+function openSettings(tab = SETTINGS_DEFAULT_TAB, skillId = null) { initialUi.value = null; skillToEdit.value = skillId; settingsTab.value = tab; page.value = 'settings' }
 function closePage() { page.value = null; editId.value = null; clearHandoff() }
 function clearHandoffFields() { newPrompt.value = ''; newMode.value = ''; newSchedule.value = ''; newTitle.value = ''; newScheduleHint.value = '' }
 function clearHandoff() {
@@ -493,7 +507,7 @@ function closeNavigation() {
 }
 const LIST_PAGES = ['sessions', 'routines']
 const onListPage = computed(() => LIST_PAGES.includes(page.value) || !page.value && !activeId.value)
-const pageLabel = computed(() => page.value === 'settings' ? 'Settings' : page.value === 'usage' ? 'Usage & cost' : page.value === 'sessions' ? 'All sessions'
+const pageLabel = computed(() => page.value === 'settings' ? 'Settings' : page.value === 'usage' ? 'Usage & cost' : page.value === 'skills' ? 'Skills' : page.value === 'sessions' ? 'All sessions'
   : page.value === 'routines' ? 'Routines'
   : page.value === 'new' ? 'New task' : page.value === 'admin' ? 'Admin' : page.value === 'guide' ? 'Getting started' : page.value ? 'Open AgentHub'
   : activeSession.value?.waitingForFiles ? WAITING_FOR_FILES : 'Inbox')
@@ -503,6 +517,8 @@ const pageLabel = computed(() => page.value === 'settings' ? 'Settings' : page.v
 // second entry before the component that reads it has mounted.
 watch([page, settingsTab, activeId], ([current, tab, id]) => {
   const target = current === 'settings' ? settingsPath(tab) : pagePath(current) || (id ? `/s/${encodeURIComponent(id)}` : '/')
+  // A page with addresses below its own has set the right one already.
+  if (current === 'skills' && pageFromPath(location.pathname) === current) return
   if (location.pathname !== target) history.pushState({}, '', target)
 })
 
@@ -634,6 +650,7 @@ onBeforeUnmount(() => {
         <TerminalView @runtime-updated="refresh" @transferred="refresh" v-else-if="activeSession" :key="activeSession.id" :session="activeSession" :initial-ui="initialUi"
           :show-title="sidebarCollapsed" :navigation-open="mobileNavigationOpen" @navigation="openNavigation" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" />
         <SessionsView v-else-if="sessionsLoaded && (page === 'sessions' || page === 'routines')" :key="page" :routines="page === 'routines'" :initial-filter="sessionsFilter" :sessions="sessions" :projects="projects" :query="query" @select="selectSession" @new="page === 'routines' ? openRoutine() : openPage('new')" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" @clear-query="query = ''; searchOpen = false" />
+        <SkillsPage v-else-if="page === 'skills'" :key="skillsKey" />
         <UsageView v-else-if="page === 'usage'" />
         <p v-else-if="activeId && sessionsLoaded" role="status" class="page">This session is unavailable or is not shared with this account. Sign in with the invited account or ask the owner for access.</p>
         <div v-else-if="!sessionsLoaded" class="page" data-sessions-pending><p v-if="!problem">Loading your sessions…</p></div>
