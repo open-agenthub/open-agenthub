@@ -361,11 +361,17 @@ with another cause stays with the person. No answer never means "allowed".
   never does. The repeated call passes all of them. After two such closings without success the question stays.
 - **A person's "yes" counts for the repeated call, once.** This is an exception to the rule above that no later
   run finds an earlier one-time decision. It holds for the same session and owner, the same start of the
-  pod, the same mode, tool and whole input (by hash), for ten minutes, and the first call uses it up, also with two
-  hubs (`PermissionStore.TakeRepeatAsync`). A later "no" in the session or switching auto-approve off takes it back.
-- **The person in front of the session answers first:** Claude Code ignores what comes later. The session agent counts
-  the questions and watches the screen, so the hook notices, takes its request back, and leaves no unused "yes".
-  The row in the database then says `session` in `decided_by`.
+  pod, the same mode, tool and whole input (by hash), until ten minutes after the decision, and the first call uses
+  it up, also with two hubs (`PermissionStore.TakeRepeatAsync`). A later "no" in the session or switching auto-approve
+  off takes it back, whether the hook has already asked for it or not.
+- **The person in front of the session answers first:** Claude Code ignores what comes later. The hook notices by the
+  call's result in the transcript, or when the screen shows no question any more. It takes its request
+  back and leaves no unused "yes". The row in the database then says `session` in `decided_by`, but only when it
+  is certain that the person answered.
+- **Parallel calls:** Claude Code starts the hooks of calls such as Read together and shows their questions one after
+  another; for Bash it starts the next one only after the answer. Each hook settles its own question, also one that is
+  not on the screen yet. Rejected: numbering the questions and giving up when a newer one comes. Two of three
+  hooks then stopped asking although their questions were open.
 
 The hook has a time limit of a day. Claude Code ends a hook at its limit, keeps the question and does not start
 the hook again. Rejected: typing the answer into the terminal, because the next question can be on the screen by then.

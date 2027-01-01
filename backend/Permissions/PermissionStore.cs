@@ -227,9 +227,9 @@ public sealed class PermissionStore
     public async Task<bool> OfferRepeatAsync(string id, SessionRecord session, string? launch, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand("""
-            UPDATE permission_requests SET repeat_until=now() + @window, repeat_mode=@mode
+            UPDATE permission_requests SET repeat_until=decided_at + @window, repeat_mode=@mode
             WHERE id=@id AND session_id=@s AND owner=@o AND decision='allow' AND input_hash IS NOT NULL
-                AND launch=@launch AND repeat_until IS NULL
+                AND launch=@launch AND repeat_until IS NULL AND decided_at > now() - @window
             """);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("s", session.Id);
@@ -268,11 +268,15 @@ public sealed class PermissionStore
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
-    /// <summary>A later "no" counts more than an earlier "yes": nothing unused is left after it.</summary>
+    /// <summary>A later "no" counts more than an earlier "yes": none that is unused, offered or not, is left after it.</summary>
     public async Task VoidRepeatsAsync(string sessionId, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            "UPDATE permission_requests SET repeat_until=now() WHERE session_id=@s AND repeat_until > now() AND repeated_by IS NULL");
+            """
+            UPDATE permission_requests SET repeat_until=now()
+            WHERE session_id=@s AND decision='allow' AND repeated_by IS NULL AND decided_at > now() - @window
+            """);
+        cmd.Parameters.AddWithValue("window", RepeatWindow);
         cmd.Parameters.AddWithValue("s", sessionId);
         await cmd.ExecuteNonQueryAsync(ct);
     }

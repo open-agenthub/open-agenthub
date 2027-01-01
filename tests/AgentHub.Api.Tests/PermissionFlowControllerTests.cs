@@ -191,6 +191,32 @@ public class PermissionFlowControllerTests
         await database.Store.ResolveAsync("other", "deny", "session-1", by: "owner");
         Assert.False(await database.Store.TakeRepeatAsync(Call("after-no"), SessionMode.Interactive));
 
+        // Also a "no" between the "yes" and the offer, and switching auto-approve off.
+        foreach (var takeBack in new Func<Task>[]
+        {
+            async () => { await database.Store.CreateAsync(Call("no")); await database.Store.ResolveAsync("no", "deny", "session-1", by: "owner"); },
+            async () => await Sessions(database.Store).Update("session-1", new UpdateSessionRequest { AutoApprove = false }, CancellationToken.None)
+        })
+        {
+            var id = Guid.NewGuid().ToString("N");
+            await database.Store.CreateAsync(Call(id));
+            await database.Store.ResolveAsync(id, "allow", "session-1", by: "owner");
+            await takeBack();
+            Assert.False(await database.Store.OfferRepeatAsync(id, session, "start-1"));
+        }
+        await Offered("switched-off");
+        await Sessions(database.Store).Update("session-1", new UpdateSessionRequest { AutoApprove = false }, CancellationToken.None);
+        Assert.False(await database.Store.TakeRepeatAsync(Call("after-off"), SessionMode.Interactive));
+
+        // An old "yes" cannot be made new: the ten minutes count from the decision.
+        await database.Store.CreateAsync(Call("old"));
+        await database.Store.ResolveAsync("old", "allow", "session-1", by: "owner");
+        await database.ExecuteSqlAsync("UPDATE permission_requests SET decided_at = now() - interval '11 minutes' WHERE id='old'");
+        Assert.False(await database.Store.OfferRepeatAsync("old", session, "start-1"));
+        await Offered("nine");
+        await database.ExecuteSqlAsync("UPDATE permission_requests SET repeat_until = now() - interval '1 second' WHERE id='nine'");
+        Assert.False(await database.Store.TakeRepeatAsync(Call("too-late"), SessionMode.Interactive));
+
         // After a handover the session has another owner.
         await Offered("three");
         Assert.False(await database.Store.TakeRepeatAsync(new() { Id = "x", SessionId = "session-1", Owner = "somebody-else", Tool = "Bash", InputHash = "h", Launch = "start-1" }, SessionMode.Interactive));
@@ -358,7 +384,7 @@ public class PermissionFlowControllerTests
         public Task<SessionInfo> DuplicateSessionAsync(string o, string id, DuplicateSessionRequest request, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<SessionInfo> ResumeSessionAsync(string o, string id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<SessionInfo> PauseSessionAsync(string o, string id, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<SessionInfo> UpdateSessionAsync(string o, string id, UpdateSessionRequest req, CancellationToken ct = default) => throw new NotSupportedException();
+        public async Task<SessionInfo> UpdateSessionAsync(string o, string id, UpdateSessionRequest req, CancellationToken ct = default) => (await GetSessionAsync(o, id, ct))!;
         public Task<IReadOnlyList<SessionInfo>> ListSessionsAsync(string o, CancellationToken ct = default) => throw new NotSupportedException();
         public Task ClearQuestionAsync(string o, string id, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<string?> GetTranscriptAsync(string o, string id, CancellationToken ct = default) => throw new NotSupportedException();

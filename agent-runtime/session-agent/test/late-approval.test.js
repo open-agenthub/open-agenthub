@@ -10,11 +10,14 @@ const path = require('node:path');
 const test = require('node:test');
 
 const hooks = path.join(__dirname, '..', '..', 'claude', 'hooks');
-const payload = { tool_name: 'Bash', tool_input: { command: 'make release', description: 'Release' } };
+const payload = { tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: 'make release', description: 'Release' } };
 
 // `hub` answers the hub's requests in turn (a number is a status), `open` says what the session agent sees on the screen.
 async function rig(t, { hub = [], open = () => ({ current: true, open: true }), screen = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'late-approval-')), calls = [], watches = [];
+  let looks = 0;
+  // Whatever ended the hook, the page no longer hears that the hub is being asked.
+  t.after(() => { if (watches.length) assert.equal(watches.at(-1).waiting, false); });
   const server = createServer((request, response) => {
     let text = '';
     request.on('data', chunk => { text += chunk; }).on('end', () => {
@@ -23,7 +26,8 @@ async function rig(t, { hub = [], open = () => ({ current: true, open: true }), 
       if (request.url === '/agenthub/turn') {
         if (body.event !== 'approval-watch') return reply(200, {});
         watches.push(body);
-        return reply(200, body.watch === undefined ? { watch: 1, screen } : open(watches.length));
+        if (body.waiting !== undefined) return reply(200, { watch: 1, screen, current: true });
+        return reply(200, open(++looks));
       }
       calls.push({ path: request.url, body, launch: request.headers['x-agent-launch'] });
       const answer = request.url.includes('/expire') ? { decision: 'expired' } : hub.length > 1 ? hub.shift() : hub[0];
@@ -77,13 +81,34 @@ test('what a person allowed is kept for the repeated call, and without that the 
 });
 
 test('the person answers first: nothing is settled, nothing is kept, and the hub hears who it was', async t => {
-  for (const [name, gone] of [['answered', { current: true, open: false }], ['the next question is open', { current: false, open: false }]]) {
-    const r = await rig(t, { hub: [{ id: 'req-1' }, { decision: 'pending' }, { decision: 'allow' }], open: n => n < 4 ? { current: true, open: true } : gone });
+  const result = '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}}\n';
+  const seen = { current: true, open: true };
+  for (const [name, options, expire] of [
+    ['no question on the screen any more', { open: n => n < 3 ? seen : { current: true, open: false } }, '?answeredInSession=true'],
+    // The next question is on the screen, and looks the same.
+    ['the call has a result', { open: () => seen, result: true }, '?answeredInSession=true'],
+    // Nobody can say who ended this one.
+    ['the turn is over', { open: n => n < 3 ? seen : { current: false, open: true } }, '']
+  ]) {
+    const r = await rig(t, { hub: [{ id: 'req-1' }, { decision: 'pending' }], ...options });
+    const transcript = path.join(r.dir, 'transcript.jsonl');
+    fs.writeFileSync(transcript, '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1"}]}}\n' + result.replaceAll('toolu_1', 'toolu_0'));
     await r.note();
-    assert.equal(await r.settle(), null, name);
+    const done = r.settle({ ...payload, tool_use_id: undefined, transcript_path: transcript });
+    while (r.calls.length < 3) await new Promise(next => setTimeout(next, 5));
+    // Written in two parts, as a reader can find it.
+    if (options.result) { fs.appendFileSync(transcript, result.slice(0, 60)); await new Promise(next => setTimeout(next, 40)); fs.appendFileSync(transcript, result.slice(60)); }
+    assert.equal(await done, null, name);
     assert.ok(!r.calls.some(c => c.path.endsWith('/repeat')), name);
-    assert.equal(r.calls.at(-1).path, '/permission/req-1/expire?answeredInSession=true', name);
+    assert.equal(r.calls.at(-1).path, '/permission/req-1/expire' + expire, name);
   }
+});
+
+test('an allow that meets an answered question is not kept', async t => {
+  const r = await rig(t, { hub: [{ id: 'req-1' }, { decision: 'allow' }], open: n => ({ current: true, open: n < 3 }) });
+  await r.note();
+  assert.equal(await r.settle(), null);
+  assert.ok(!r.calls.some(c => c.path.endsWith('/repeat')));
 });
 
 test('a question hidden for a moment is still open', async t => {
@@ -98,8 +123,8 @@ test('a question with another cause is left alone', async t => {
   await r.note({ tool_name: 'Bash', tool_input: { command: 'something else' } });
   assert.equal(await r.settle(), null);
   assert.equal(r.calls.length, 0);
-  // It is counted all the same, which ends the watch of the question before it.
-  assert.deepEqual(r.watches, [{ event: 'approval-watch', waiting: false }, { event: 'approval-watch', waiting: false }]);
+  // The page is not told that anybody asks the hub.
+  assert.deepEqual(r.watches, []);
 });
 
 test('each note is taken once, and a refusing hub or a session without a screen ends it', async t => {
@@ -111,6 +136,10 @@ test('each note is taken once, and a refusing hub or a session without a screen 
   await chat.note();
   assert.equal(await chat.settle(), null);
   assert.equal(chat.calls.length, 0);
+  // An answer the hook does not know leaves the question alone, too.
+  const odd = await rig(t, { hub: [{ decision: 'later' }] });
+  await odd.note();
+  assert.equal(await odd.settle(), null);
 });
 
 test('a call is closed twice at most, unless it went through in between', async t => {

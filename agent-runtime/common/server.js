@@ -81,6 +81,8 @@ const MAX_MOD_ACK_BYTES = 16 * 1024;
 const MAX_TURN_REPORT_BYTES = 256 * 1024;
 // Approvals waiting at once: parallel subagents each hold one, and every frame carries them all.
 const MAX_PENDING_APPROVALS = 8;
+// A waiting hook looks at least once a minute and says so each time the hub is still away.
+const APPROVAL_WATCH_MS = 150_000;
 // How long a restarted TUI gets to draw its prompt box before a message held back during the
 // restart is typed into it. Text written earlier lands in a terminal nothing reads yet.
 const RESTART_INPUT_DELAY_MS = 3_000;
@@ -586,8 +588,11 @@ function createCommonServer(options = {}) {
   // of tool calls or keystrokes. Keep watching until the turn ends: the dialog can
   // appear late or come back after the person closes the transcript view.
   let watchingApproval = false, missingScreens = 0;
-  // The newest question, counted by the hook that waits beside it, and whether that one still waits for the hub (#1089).
-  let approvalWatch = 0, hubAway = false;
+  // The hooks that wait beside an open question for a hub that was away (#1089): the turn each belongs to,
+  // and until when its "still trying" counts. One that was killed cannot take it back, and it looks once a minute.
+  const approvalWatches = new Map();
+  let approvalWatch = 0, approvalTurn = 0;
+  const hubAway = () => [...approvalWatches.values()].some(entry => entry.turn === approvalTurn && entry.waitingUntil > now());
   function checkApprovalScreen() {
     if (!watchingApproval || !terminalScreen) return;
     if (driver.terminalApprovals(detectMenu(terminalRows()))) {
@@ -603,7 +608,6 @@ function createCommonServer(options = {}) {
       if (activityWaitingFor === 'approval') {
         activityWaitingFor = null;
         activityApproval = null;
-        hubAway = false;
         publishActivity();
       }
     }
@@ -875,7 +879,7 @@ function createCommonServer(options = {}) {
     const ready = agentReady && Boolean(term) && !exited && restartReason === null && !runtimeDraining;
     const stalled = stallWatch && stallBusy() ? stallWatch.stalled() : null;
     return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, guard: questionNumber, launch: env.AGENTHUB_MODEL_LAUNCH, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
-      ...(reason === 'approval' && hubAway ? { hubAway: true } : {}),
+      ...(reason === 'approval' && hubAway() ? { hubAway: true } : {}),
       ...(approval ? { approval } : {}), ...(approvals.length ? { approvals } : {}),
       ...(stalled ? { stalled } : {}) });
   }
@@ -2528,15 +2532,13 @@ function createCommonServer(options = {}) {
       return sendJson(response, 200, {});
     }
     if (event === 'approval-watch') {
-      if (body.watch === undefined) {
-        approvalWatch += 1;
-        hubAway = body.waiting === true;
-        publishActivity();
-        return sendJson(response, 200, { watch: approvalWatch, screen: Boolean(driver.terminalApprovals && terminalScreen) });
-      }
-      const current = body.watch === approvalWatch;
-      if (current && typeof body.waiting === 'boolean' && body.waiting !== hubAway) { hubAway = body.waiting; publishActivity(); }
-      return sendJson(response, 200, { current, open: current && Boolean(terminalScreen && driver.terminalApprovals?.(detectMenu(terminalRows()))) });
+      const watch = body.watch ?? ++approvalWatch;
+      if (body.watch === undefined) approvalWatches.set(watch, { turn: approvalTurn, waitingUntil: 0 });
+      const entry = approvalWatches.get(watch);
+      if (!entry) return sendJson(response, 200, { watch, current: false });
+      if (typeof body.waiting === 'boolean') { entry.waitingUntil = body.waiting ? now() + APPROVAL_WATCH_MS : 0; publishActivity(); }
+      return sendJson(response, 200, { watch, current: entry.turn === approvalTurn, screen: Boolean(driver.terminalApprovals && terminalScreen),
+        open: Boolean(terminalScreen && driver.terminalApprovals?.(detectMenu(terminalRows()))) });
     }
     if (!['prompt', 'permission', 'question', 'answered', 'stop', 'idle'].includes(event)) return fileError(response, 400, 'invalid_event');
     stallWatch?.progress();
@@ -2556,8 +2558,8 @@ function createCommonServer(options = {}) {
         await hubCall('/turn-started');
       }
     }
-    // Not for 'permission': it is reported for the same question as its watch, in any order.
-    if (event !== 'permission') { approvalWatch += 1; hubAway = false; }
+    // No question outlives its turn.
+    if (['prompt', 'stop', 'idle'].includes(event)) { approvalTurn += 1; approvalWatches.clear(); }
     if (event === 'permission' && driver.terminalApprovals) {
       watchingApproval = true;
       missingScreens = 0;

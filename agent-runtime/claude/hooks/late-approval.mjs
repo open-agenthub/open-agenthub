@@ -21,7 +21,7 @@ export const REPEAT = 'Open AgentHub can be reached again and allows this call. 
 const DENIED = 'Open AgentHub can be reached again and does not allow this call.';
 // A call that is closed again and again helps nobody: then the question stays on the screen.
 const MAX_CLOSINGS = 2;
-// An answer by the person is noticed after this many looks without the question. One is not enough: the
+// Without any question on the screen this often, the person has answered. Once is not enough: the
 // screen is redrawn, and the transcript view hides the question for a while.
 const MISSES = 3;
 
@@ -35,10 +35,10 @@ function closings(key) {
   try { return fs.readFileSync(counter(key), 'utf8').length; } catch { return 0; }
 }
 
-function leaveNote(key, request) {
+function leaveNote(key, note) {
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   const file = path.join(folder, `${key}.${crypto.randomUUID()}`);
-  fs.writeFileSync(file + '.new', request, { mode: 0o600 });
+  fs.writeFileSync(file + '.new', JSON.stringify(note), { mode: 0o600 });
   fs.renameSync(file + '.new', file + '.note');
 }
 
@@ -76,55 +76,88 @@ function close(message) {
   fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message } } }));
 }
 
-async function settle(payload) {
-  const key = keyOf(payload);
-  const request = env.AGENTHUB_CALLBACK_URL ? takeNote(key) : null;
-  // Every question is counted, also one that is none of ours: the next one tells that this one is gone.
-  const { watch, screen } = await agent({ waiting: Boolean(request) }) ?? {};
-  if (!request || !watch || !screen || closings(key) >= MAX_CLOSINGS) return;
-
-  const parent = process.ppid, unit = Number(env.AGENTHUB_LATE_APPROVAL_UNIT_MS) || 1000;
-  let id = '', pause = 5, misses = 0;
-  const answered = async () => { if (id) await hub(`/permission/${id}/expire?answeredInSession=true`, {}).catch(() => {}); };
-  // Claude Code ends the hook when the person refuses the call.
-  process.once('SIGTERM', () => { void answered().finally(() => process.exit(0)); });
-  const stillOpen = async () => {
-    const state = await agent({ watch });
-    if (process.ppid !== parent || state?.current === false) return false;
-    misses = state?.open ? 0 : misses + 1;
-    return misses < MISSES;
-  };
-
-  for (;;) {
-    await sleep(pause * unit);
-    if (!await stillOpen()) return answered();
-    let answer;
+// Whether the call has a result by now: it ran or was refused. Claude Code starts the hooks of parallel calls
+// together and shows their questions one after another, so the screen alone does not tell whose turn it is.
+function resultWatch(file, id) {
+  let position = 0, rest = '';
+  return () => {
+    if (!file || !id) return false;
     try {
-      answer = await hub(id ? `/permission/${id}` : '/permission', id ? undefined : request);
-    } catch (error) {
-      if (!error.passing) return;
-      pause = Math.min(pause * 2, 60);
-      await agent({ watch, waiting: true });
-      continue;
+      const fd = fs.openSync(file, 'r');
+      try {
+        const size = fs.fstatSync(fd).size, buffer = Buffer.alloc(Math.min(size - position, 4_000_000));
+        if (buffer.length <= 0) return false;
+        // A call waits at the end of the transcript, so the first look needs no more than that.
+        const from = position || Math.max(0, size - buffer.length);
+        position = from + fs.readSync(fd, buffer, 0, buffer.length, from);
+        const lines = (rest + buffer.toString('utf8')).split('\n');
+        rest = lines.pop();
+        return lines.some(line => line.includes(id) && line.includes('"tool_result"') && line.includes(`"tool_use_id":"${id}"`));
+      } finally { fs.closeSync(fd); }
+    } catch { return false; }
+  };
+}
+
+async function settle(payload) {
+  const key = keyOf(payload), note = env.AGENTHUB_CALLBACK_URL ? takeNote(key) : null;
+  if (!note?.request || closings(key) >= MAX_CLOSINGS) return;
+  const { watch, screen } = await agent({ waiting: true }) ?? {};
+  if (!watch) return;
+  // Whatever ends this, the page must not go on saying that the hub is being asked.
+  const stop = () => agent({ watch, waiting: false });
+  let id = '';
+  // `inSession` only when the person's answer is certain: the record names who decided.
+  const takeBack = async inSession => { if (id) await hub(`/permission/${id}/expire${inSession ? '?answeredInSession=true' : ''}`, {}).catch(() => {}); };
+  // Claude Code ends the hook when the person refuses the call.
+  process.once('SIGTERM', () => { void Promise.all([takeBack(true), stop()]).finally(() => process.exit(0)); });
+  try {
+    if (screen) await watchQuestion();
+  } finally { await stop(); }
+
+  async function watchQuestion() {
+    const parent = process.ppid, unit = Number(env.AGENTHUB_LATE_APPROVAL_UNIT_MS) || 1000;
+    const hasResult = resultWatch(payload.transcript_path, note.call);
+    let pause = 5, misses = 0;
+    // 'open', 'answered', or 'unknown' when the turn or the CLI is gone or the question cannot be seen right now.
+    const look = async () => {
+      if (hasResult()) return 'answered';
+      const state = await agent({ watch });
+      if (process.ppid !== parent || state?.current === false) return 'gone';
+      misses = state?.open ? 0 : misses + 1;
+      return !misses ? 'open' : misses < MISSES ? 'hidden' : 'answered';
+    };
+    for (;;) {
+      await sleep(pause * unit);
+      let seen = await look();
+      if (seen === 'answered' || seen === 'gone') return takeBack(seen === 'answered');
+      let answer;
+      try {
+        answer = await hub(id ? `/permission/${id}` : '/permission', id ? undefined : note.request);
+      } catch (error) {
+        if (!error.passing) return;
+        pause = Math.min(pause * 2, 60);
+        await agent({ watch, waiting: true });
+        continue;
+      }
+      if (!id && typeof answer?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(answer.id)) {
+        id = answer.id;
+        pause = 2;
+        // From here on it is an ordinary question that can be answered in two places.
+        await stop();
+        continue;
+      }
+      if (answer?.decision === 'pending') { pause = 5; continue; }
+      if (answer?.decision === 'deny') return close(DENIED);
+      if (answer?.decision !== 'allow' && answer?.decision !== 'allowAlways') return;
+      // The question can have been answered while the hub was asked, and then nothing may be left to use later.
+      while ((seen = await look()) === 'hidden') await sleep(unit);
+      if (seen !== 'open') return takeBack(seen === 'answered');
+      // A rule or auto-approve answers the repeated call as well. What a person allowed counts for it once.
+      if (id && answer.decision === 'allow' && (await hub(`/permission/${id}/repeat`, {}).catch(() => null))?.repeat !== true) return;
+      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+      fs.appendFileSync(counter(key), 'x', { mode: 0o600 });
+      return close(REPEAT);
     }
-    if (!id && typeof answer?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(answer.id)) {
-      id = answer.id;
-      pause = 2;
-      // From here on it is an ordinary question that can be answered in two places.
-      await agent({ watch, waiting: false });
-      continue;
-    }
-    if (answer?.decision === 'pending') { pause = 5; continue; }
-    if (answer?.decision === 'deny') return close(DENIED);
-    if (answer?.decision !== 'allow' && answer?.decision !== 'allowAlways') return;
-    // The question can have been answered while the hub was asked, and then nothing may be left to use later.
-    const state = await agent({ watch });
-    if (!state?.current || !state.open) { if (state?.current && ++misses < MISSES) { pause = 1; continue; } return answered(); }
-    // A rule or auto-approve answers the repeated call as well. What a person allowed counts for it once.
-    if (id && answer.decision === 'allow' && (await hub(`/permission/${id}/repeat`, {}).catch(() => null))?.repeat !== true) return;
-    fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-    fs.appendFileSync(counter(key), 'x', { mode: 0o600 });
-    return close(REPEAT);
   }
 }
 
@@ -132,7 +165,7 @@ async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   const payload = JSON.parse(raw);
-  if (process.argv[2] === '--note') leaveNote(keyOf(payload), env.AGENTHUB_LATE_REQUEST || '');
+  if (process.argv[2] === '--note') leaveNote(keyOf(payload), { call: payload.tool_use_id, request: JSON.parse(env.AGENTHUB_LATE_REQUEST || 'null') });
   else if (process.argv[2] === '--done') fs.rmSync(counter(keyOf(payload)), { force: true });
   else await settle(payload);
 }
