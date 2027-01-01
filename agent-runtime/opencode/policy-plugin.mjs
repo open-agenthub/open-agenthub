@@ -10,11 +10,12 @@ import { installSkillRefresher } from './skill-refresh.mjs';
 import { restoreSessionServers } from './session-servers.mjs';
 import { restorePermissionRules } from './permission-rules.mjs';
 import { restoreProviderList } from './provider-list.mjs';
+import { withoutRepositoryProviders } from './repository-config.mjs';
 
 // OpenCode treats every function this module exports as a plugin and calls it at startup, so
 // this file exports the plugin and nothing else; the logic lives in policy-gate.mjs,
 // turn-notify.mjs, next-turn.mjs, question-activity.mjs, native-transcript.mjs, limit-notice.mjs, skill-refresh.mjs,
-// session-servers.mjs, permission-rules.mjs and provider-list.mjs.
+// session-servers.mjs, repository-config.mjs, permission-rules.mjs and provider-list.mjs.
 export const AgentHubPolicy = async (input) => {
   const inputClient = input && input.client;
   const recordTranscript = createTranscriptRecorder({ client: inputClient });
@@ -26,10 +27,13 @@ export const AgentHubPolicy = async (input) => {
   const skills = installSkillRefresher({ client: input && input.client });
   return {
     config: async config => {
+      const place = { directory: input?.directory, worktree: input?.worktree };
       restoreSessionServers(config);
+      const leftOut = withoutRepositoryProviders(config, place);
       restorePermissionRules(config);
       // Last: a failure above leaves the session without a model instead of without this plugin.
-      restoreProviderList(config, { directory: input?.directory, worktree: input?.worktree });
+      restoreProviderList(config, place);
+      leftOut.fromList(config);
     },
     // The CLI creates its own session IDs; recording the submitted conversation prevents
     // --continue from selecting a shell-tab session when this pod resumes.
