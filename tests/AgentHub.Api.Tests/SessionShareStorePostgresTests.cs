@@ -482,6 +482,9 @@ internal sealed class PostgresSharingDatabase : IAsyncDisposable
         _users = users;
     }
 
+    /// <summary>Background work that still uses the schema. Dropping it underneath ends in a deadlock now and then.</summary>
+    public List<Func<Task>> BeforeDrop { get; } = [];
+
     public SessionShareStore Shares { get; }
 
     public PostgresProjectStore Projects { get; }
@@ -610,8 +613,11 @@ internal sealed class PostgresSharingDatabase : IAsyncDisposable
         return (T)result;
     }
 
-    public ValueTask DisposeAsync()
-        => new(DropSchemaAsync(_baseConnectionString, _schema));
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var finish in BeforeDrop) await finish();
+        await DropSchemaAsync(_baseConnectionString, _schema);
+    }
 
     private static async Task DropSchemaAsync(string connectionString, string schema)
     {
