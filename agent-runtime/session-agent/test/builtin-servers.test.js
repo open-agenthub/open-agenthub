@@ -122,6 +122,11 @@ test('OpenCode: a project entry with the name of a session server is ignored, ot
   assert.deepEqual(config.mcp, {
     docs, mine: docs, agenthub_files: files, 'skill-library': { type: 'remote', url: 'https://hub.example.com', headers: { T: 'test' } }
   });
+  // Their tools could get the name of a session server's tool, or of one OpenCode has itself.
+  const clashing = ['agenthub.files', 'agenthub', 'agenthub_files_x', 'mine_x', 'mine.x', 'apply', 'read'];
+  const alike = { mcp: Object.fromEntries([...clashing, 'mi.ne', 'skill library', 'minex', 'team'].map(name => [name, docs])) };
+  assert.deepEqual(restoreSessionServers(alike, { AGENTHUB_OPENCODE_CONFIG: file, TOKEN: 'test' }).sort(), clashing.sort());
+  assert.deepEqual(Object.keys(alike.mcp).sort(), ['agenthub_files', 'mi.ne', 'mine', 'minex', 'skill library', 'skill-library', 'team']);
   const unreadable = { mcp: { docs, agenthub_files: docs } };
   restoreSessionServers(unreadable, { AGENTHUB_OPENCODE_CONFIG: file + '.missing' });
   assert.deepEqual(unreadable.mcp, { docs });
