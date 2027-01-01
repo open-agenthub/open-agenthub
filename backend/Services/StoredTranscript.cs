@@ -10,7 +10,8 @@ namespace AgentHub.Api.Services;
 public sealed record WorkspaceExtra(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkspaceView? View = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WorkspaceExtraEntry>? Before = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WorkspaceExtraEntry>? After = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WorkspaceExtraEntry>? After = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CallId = null);
 
 public sealed record WorkspaceExtraEntry(WorkspaceView View, DateTime? At);
 
@@ -33,8 +34,8 @@ public static class StoredTranscript
             var before = rows.Count == 0 && waiting.Count > 0 ? waiting.ToArray() : null;
             if (rows.Count > 0) Close();
             waiting.Clear();
-            rows.Add(entry);
-            extras.Add(entry.View is null && before is null ? null : new(entry.View, before));
+            rows.Add(entry with { CallId = null });
+            extras.Add(entry.View is null && before is null && entry.CallId is null ? null : new(entry.View, before, CallId: entry.CallId));
         }
         if (rows.Count > 0) Close();
         return (rows, extras);
@@ -48,7 +49,7 @@ public static class StoredTranscript
     public static IEnumerable<TranscriptEntry> Join(TranscriptEntry row, WorkspaceExtra? extra)
     {
         foreach (var entry in extra?.Before ?? []) yield return Only(entry, row);
-        yield return extra?.View is null ? row : row with { View = extra.View };
+        yield return extra is null ? row : row with { View = extra.View ?? row.View, CallId = extra.CallId ?? row.CallId };
         foreach (var entry in extra?.After ?? []) yield return Only(entry, row);
     }
 
