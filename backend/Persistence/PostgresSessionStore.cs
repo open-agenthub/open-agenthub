@@ -434,6 +434,7 @@ public sealed class PostgresSessionStore : ISessionStore
                 state text NOT NULL, site text NOT NULL, label text NOT NULL, items jsonb NOT NULL,
                 client_id text, ticket text, manifest jsonb
             );
+            ALTER TABLE browser_uploads ADD COLUMN IF NOT EXISTS sending_at timestamptz;
             CREATE UNIQUE INDEX IF NOT EXISTS browser_upload_active ON browser_uploads(session_id)
                 WHERE state IN ('pending','approved','sending');
             CREATE INDEX IF NOT EXISTS browser_upload_owner ON browser_uploads(owner,created_at DESC);

@@ -257,7 +257,7 @@ it('shows the website and selection and asks again for a new upload', async () =
   await flushPromises()
   const card = wrapper.get('[data-upload-card]')
   expect(card.text()).toContain(request.site)
-  expect(card.text()).toContain('Field text from the page Choose')
+  expect(card.text()).toContain('Field text from the page: “Choose”')
   expect(card.findAll('li')).toHaveLength(2)
   await card.get('button.primary').trigger('click')
   await flushPromises()
@@ -265,5 +265,27 @@ it('shows the website and selection and asks again for a new upload', async () =
   await wrapper.get('[data-upload-card] button:not(.primary)').trigger('click')
   await flushPromises()
   expect(api.decideBrowserUpload).toHaveBeenCalledWith('next', false)
+  wrapper.unmount()
+})
+
+it('finishes arming a download when an upload decision refreshes the same view', async () => {
+  let finish
+  api.armBrowserDownload.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  api.browserUploads.mockResolvedValueOnce([{ id: 'one', state: 'pending', site: 'https://example.com',
+    items: [{ name: 'one.csv', size: 12 }] }])
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { id: 's1', browser: { phase: 'Running' } }, canWrite: true }
+  })
+  await flushPromises()
+  novnc.instances.at(-1).listeners.connect()
+  await flushPromises()
+  const button = wrapper.get('[data-save-download]')
+  await button.trigger('click')
+  await wrapper.get('[data-upload-card] button:not(.primary)').trigger('click')
+  await flushPromises()
+  finish({ value: { transferId: 'new' } })
+  await flushPromises()
+  expect(button.element.disabled).toBe(false)
+  expect(wrapper.find('[data-upload-card]').exists()).toBe(false)
   wrapper.unmount()
 })

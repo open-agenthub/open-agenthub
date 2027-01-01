@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { safeDisplayName, sensitiveWorkspacePath } from '../files/paths.mjs';
 
-const limit = 50 * 1024 * 1024;
+const limit = 49 * 1024 * 1024;
 const directory = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 
 // Pin each directory while opening its child. A path checked before an approval
@@ -58,6 +59,7 @@ const messages = {
   routine: 'This routine cannot request an upload.',
   changed: 'The file changed. Nothing was sent.',
   expired: 'The owner did not approve the request within 30 minutes.',
+  cancelled: 'The upload was cancelled.',
   declined: 'The owner declined the upload.',
   unconfirmed: 'The website may already have the files. Check the page and do not retry automatically.'
 };
@@ -85,24 +87,76 @@ async function selection(files, delivery) {
   return delivery ? Buffer.concat(buffers) : sources;
 }
 
-export async function uploadSelection(backend, clientId, ref, files) {
+// Paths stay with this tool process. No timer or background operation can
+// send files once a caller stops waiting.
+const requests = new Map();
+const pending = id => ({ id, state: 'pending', message: 'Continue with browser_upload_status using this id.' });
+
+function finish(id, state) {
+  if (state === 'sending') return { id, state };
+  requests.delete(id);
+  return { id, ...outcome(state) };
+}
+
+export async function uploadSelection(backend, clientId, ref, files, signal) {
   if (!clientId) return outcome('page_changed');
   let sources;
   try { sources = await selection(files, false); } catch { return outcome('invalid'); }
-  const { id, state } = await backend.requestUpload({ clientId, ref, files: sources });
-  if (!id || state !== 'pending') return outcome(state);
-  const deadline = Date.now() + 30 * 60_000;
-  while (Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    const reply = await backend.uploadStatus(id);
-    if (reply.state === 'pending') continue;
-    if (reply.state !== 'approved') return outcome(reply.state);
-    // Reopen only after consent. The supervisor checks the digest before the
-    // website sees anything. A missing source also consumes the approval.
-    let bytes;
-    try { bytes = await selection(files, true); } catch { bytes = null; }
-    try { return outcome((await backend.deliverUpload(id, bytes)).state); }
-    catch { return outcome('unconfirmed'); }
+  for (const [key, request] of requests) if (request.expires <= Date.now()) requests.delete(key);
+  const id = randomUUID().replaceAll('-', '');
+  const metadata = { id, clientId, ref, files: sources };
+  requests.set(id, { files, expires: Date.now() + 30 * 60_000 });
+  // Repeat only registration with the same ID. The hub can return the
+  // existing decision if its first response did not reach this process.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      const { state } = await backend.requestUpload(metadata, signal);
+      return ['pending', 'approved'].includes(state) ? pending(id) : finish(id, state);
+    } catch (error) {
+      if (signal?.aborted) {
+        await backend.cancelUpload(id).catch(() => {});
+        requests.delete(id);
+        throw error;
+      }
+    }
   }
-  return outcome('expired');
+  return pending(id);
+}
+
+export async function cancelUpload(backend, id) {
+  return finish(id, (await backend.cancelUpload(id)).state);
+}
+
+export async function waitUpload(backend, id, waitMinutes = 10, signal) {
+  const deadline = Date.now() + waitMinutes * 60_000;
+  do {
+    signal?.throwIfAborted();
+    let reply;
+    try { reply = await backend.uploadStatus(id, signal); }
+    catch { signal?.throwIfAborted(); }
+    if (reply?.state === 'approved') {
+      const request = requests.get(id);
+      if (!request) return cancelUpload(backend, id);
+      if (request.delivering) return { id, state: 'sending' };
+      request.delivering = true;
+      try {
+        let bytes;
+        try { bytes = await selection(request.files, true); } catch { bytes = null; }
+        signal?.throwIfAborted();
+        const result = await backend.deliverUpload(id, bytes, signal);
+        return finish(id, result.state);
+      } catch {
+        signal?.throwIfAborted();
+        // A lost response is not a reason to redeliver. The next status
+        // read will see the durable claim or its final outcome.
+        return pending(id);
+      } finally { request.delivering = false; }
+    }
+    if (reply && reply.state !== 'pending') return finish(id, reply.state);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(2000, remaining), undefined, { signal });
+  } while (Date.now() < deadline);
+  return pending(id);
 }

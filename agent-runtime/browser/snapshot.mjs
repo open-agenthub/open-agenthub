@@ -32,9 +32,19 @@ export async function accessibilitySnapshot(page, refs, mask = text => text) {
   const title = await page.title();
   const url = page.url();
   const candidates = page.locator('a,button,input,label[for],label:has(input[type=file]),textarea,select,[role],[contenteditable="true"]');
-  const count = Math.min(await candidates.count(), 100);
+  // Only labels opening a chooser are additional controls. Ordinary labels
+  // must not spend the snapshot's budget before the form's submit button.
+  const indexes = await candidates.evaluateAll(nodes => {
+    const result = [];
+    for (let i = 0; i < nodes.length && result.length < 100; i++) {
+      const node = nodes[i];
+      if (node.tagName !== 'LABEL' || node.control?.type === 'file' ||
+          node.matches('[role],[contenteditable="true"]')) result.push(i);
+    }
+    return result;
+  });
   const elements = [];
-  for (let index = 0; index < count; index += 1) {
+  for (const index of indexes) {
     const locator = candidates.nth(index);
     if (!await locator.isVisible().catch(() => false)) continue;
     const handle = await locator.elementHandle();

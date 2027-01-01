@@ -80,8 +80,17 @@ public sealed class BrowserController(
         return Ok(new { state = await uploads.StatusAsync(caller.Session, uploadId, ct) ?? "page_changed" });
     }, ct);
 
+    [HttpDelete("uploads/{uploadId}")]
+    public Task<IActionResult> CancelUpload(string id, string uploadId,
+        [FromServices] BrowserUploadStore uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, _) =>
+    {
+        if (caller.Run is not null) return NotFound();
+        await uploads.CancelAsync(caller.Session, uploadId, ct);
+        return Ok(new { state = await uploads.StatusAsync(caller.Session, uploadId, ct) ?? "page_changed" });
+    }, ct);
+
     [HttpPost("uploads/{uploadId}")]
-    [RequestSizeLimit(BrowserDownloads.Limit)]
+    [RequestSizeLimit(BrowserUploads.Limit)]
     public Task<IActionResult> DeliverUpload(string id, string uploadId, [FromQuery] bool changed,
         [FromServices] BrowserUploads uploads, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
     {

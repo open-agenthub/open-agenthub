@@ -5,7 +5,7 @@ import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
 import { emptyBrowserState, launchBrowser } from './launch-browser.mjs';
 
 test('a browser upload uses the selected input and website', {
-  timeout: 60000, skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE
+  timeout: 90000, skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE
 }, async t => {
   const clean = [];
   t.after(async () => { for (const step of clean.reverse()) await step(); });
@@ -64,4 +64,18 @@ test('a browser upload uses the selected input and website', {
   assert.equal((await prepare(plain)).error, 'browser_upload_https');
   const [local] = await snapshot('http://127.0.0.1:8123');
   assert.equal((await prepare(local)).site, 'http://127.0.0.1:8123');
+  const bytes = Buffer.alloc(49 * 1024 * 1024);
+  for (const count of [1, 2]) {
+    const [, , attach] = await snapshot(site);
+    const files = Array.from({ length: count }, (_, i) =>
+      entry(i + '.bin', bytes.subarray(0, bytes.length / count)));
+    assert.equal((await call({ ...await prepare(attach, count), files }, bytes)).uploaded, true);
+    assert.deepEqual(await tab.locator('#picker').evaluate(field => Array.from(field.files, f => f.size)),
+      files.map(f => f.size));
+  }
+  await tab.setContent(Array.from({ length: 70 }, (_, i) =>
+    `<label for="f${i}">Field ${i}</label><input id="f${i}">`).join('') + '<button>Save all</button>');
+  const form = (await page({ clientId, action: 'snapshot' })).value.elements;
+  assert.equal(form.length, 71);
+  assert.equal(form.at(-1).name, 'Save all');
 });

@@ -62,6 +62,7 @@ try
         await next();
     });
     app.UseAuthorization();
+    app.MapDelete("/fixture/files", (IArtifactStore objects) => ((Objects)objects).Clear());
     app.MapControllers();
     await app.StartAsync();
     Console.WriteLine(app.Urls.Single());
@@ -105,6 +106,7 @@ public class Local : DispatchProxy, IBrowserRequestAuthorizer, IAgentCallbackAut
 sealed class Objects : IArtifactStore
 {
     private readonly ConcurrentDictionary<string, (byte[] Content, string? Mime)> entries = new();
+    public void Clear() => entries.Clear();
     public string PresignPut(string key, TimeSpan ttl) => throw new NotSupportedException();
     public string PresignGet(string key, TimeSpan ttl) => "https://example.com/unused";
     public Task<string?> GetTextAsync(string key, CancellationToken ct = default) => throw new NotSupportedException();
@@ -117,7 +119,7 @@ sealed class Objects : IArtifactStore
         return true;
     }
     public Task<Stream?> OpenReadAsync(string key, CancellationToken ct = default) =>
-        Task.FromResult<Stream?>(new MemoryStream(entries[key].Content));
+        Task.FromResult<Stream?>(entries.TryGetValue(key, out var item) ? new MemoryStream(item.Content) : null);
     public Task<ArtifactObjectInfo?> HeadAsync(string key, CancellationToken ct = default) =>
-        Task.FromResult<ArtifactObjectInfo?>(new(entries[key].Content.Length, entries[key].Mime));
+        Task.FromResult<ArtifactObjectInfo?>(entries.TryGetValue(key, out var item) ? new(item.Content.Length, item.Mime) : null);
 }

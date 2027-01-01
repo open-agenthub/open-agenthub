@@ -1016,10 +1016,10 @@ async function readUpload(request, manifest) {
   const changed = () => new Error('browser_upload_changed');
   if (!Array.isArray(manifest) || !manifest.length || manifest.length > 10) throw changed();
   let total = 0;
-  const files = manifest.map(({ name, size }) => {
+  const files = manifest.map(({ name, size, mimeType = 'application/octet-stream' }) => {
     if (typeof name !== 'string' || !name.trim() || name.length > 255 || /[\\/\x00-\x1f]/.test(name) ||
-        !Number.isSafeInteger(size) || size < 0 || (total += size) > 50 * 1024 * 1024) throw changed();
-    return { name, buffer: Buffer.alloc(size), mimeType: 'application/octet-stream' };
+        !Number.isSafeInteger(size) || size < 0 || (total += size) > 49 * 1024 * 1024) throw changed();
+    return { name, buffer: Buffer.alloc(size), mimeType };
   });
   let index = 0;
   let offset = 0;

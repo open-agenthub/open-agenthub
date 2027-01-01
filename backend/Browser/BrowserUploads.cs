@@ -9,7 +9,7 @@ using AgentHub.Api.Storage;
 namespace AgentHub.Api.Browser;
 
 public sealed record UploadSource(string? FileId, string? Name, long Size, string? Sha256);
-public sealed record UploadRequest(string ClientId, string Ref, UploadSource[] Files);
+public sealed record UploadRequest(string Id, string ClientId, string Ref, UploadSource[] Files);
 public sealed record UploadReply(string? Ticket, string? Site, string? Label, string? Error, bool Uploaded);
 
 /// <summary>Bind the owner's choice to one field and the bytes of every file in order.</summary>
@@ -17,6 +17,8 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
     ISessionService sessions, SessionFileOptions options, IArtifactStore artifacts, IEnumerable<INotifier> notifiers,
     IBrowserSessionLock locks, IConfiguration configuration)
 {
+    public const long Limit = 49L * 1024 * 1024;
+
     private static SessionFileActor Actor(SessionRecord session) =>
         new(session.Id, session.Owner, session.Owner, false, false);
 
@@ -45,10 +47,10 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
     public async Task<object> AskAsync(SessionRecord session, BrowserTarget browser, string lease,
         UploadRequest request, CancellationToken ct)
     {
-        if (request.Files is not { Length: >= 1 and <= 10 } || request.ClientId is not { Length: > 0 and <= 64 }
+        if (!Guid.TryParseExact(request.Id, "N", out _) || request.Files is not { Length: >= 1 and <= 10 } || request.ClientId is not { Length: > 0 and <= 64 }
             || request.Ref is not { Length: > 0 and <= 64 }) return new { state = "invalid" };
         var parts = new List<UploadPart>();
-        long remaining = BrowserDownloads.Limit;
+        long remaining = Limit;
         foreach (var source in request.Files)
         {
             if (source is null || await DescribeAsync(session, source, remaining, ct) is not { } part)
@@ -61,7 +63,9 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
         // approval. Release the lock before notifying or waiting for the owner.
         await using (await locks.AcquireAsync("upload:" + session.Id, ct))
         {
-            if (await store.BusyAsync(session, ct)) return new { state = "busy" };
+            if (await store.StatusAsync(session, request.Id, ct) is { } existing)
+                return new { id = request.Id, state = existing };
+            if (await store.BusyAsync(session, request.ClientId, ct)) return new { state = "busy" };
             var field = await runtime.UploadAsync(browser, lease, new { request.ClientId, request.Ref, count = parts.Count }, null, ct);
             if (field.Error == "browser_upload_https") return new { state = "https" };
             if (field.Ticket is null || field.Site is null || field.Label is null) return new { state = "field" };
@@ -72,7 +76,7 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
             var items = parts.Select((p, i) => new UploadItem(masked[i+2], p.Size, p.FileId)).ToArray();
             // Keep only display names. Sending an unmasked name would also disclose it to the website.
             var manifest = parts.Select((p, i) => p with { Name = items[i].Name }).ToArray();
-            id = await store.BeginAsync(session, lease, new(request.ClientId, field.Ticket, field.Site, manifest), label, items, ct);
+            id = await store.BeginAsync(session, lease, new(request.ClientId, field.Ticket, field.Site, manifest), label, items, ct, request.Id);
             if (id is null) return new { state = "busy" };
         }
         var link = configuration["FrontendOrigin"]?.TrimEnd('/');
@@ -87,13 +91,20 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
         Stream workspace, long? size, CancellationToken ct)
     {
         var target = await store.ClaimAsync(session, id, lease, ct);
-        if (target is null) return "page_changed";
+        if (target is null) return await store.StatusAsync(session, id, ct) ?? "page_changed";
         var state = "unconfirmed";
         try
         {
             if (size != target.Files.Where(p => p.FileId is null).Sum(p => p.Size)) return state = "changed";
             using var content = new Selection(files, Actor(session), target.Files, workspace, ct);
-            var reply = await runtime.UploadAsync(browser, lease, target, content, ct);
+            var metadata = new
+            {
+                target.ClientId, target.Site, target.Ticket,
+                Files = target.Files.Select(p => new { p.Name, p.Size, p.Sha256, MimeType = UploadMime(p.Name) })
+            };
+            UploadReply reply;
+            try { reply = await runtime.UploadAsync(browser, lease, metadata, content, ct); }
+            catch (Exception) when (content.SourceFailed) { return state = "changed"; }
             return state = reply.Uploaded ? "uploaded" : reply.Error switch
             {
                 "browser_upload_changed" => "changed",
@@ -104,11 +115,23 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
         finally { await store.FinishAsync(session, id, state, CancellationToken.None); }
     }
 
+    // Forms often check File.type before they accept a selection. Use the
+    // displayed extension, never a content type supplied by the tool caller.
+    private static string UploadMime(string name) => Path.GetExtension(name).ToLowerInvariant() switch
+    {
+        ".csv" => "text/csv",
+        ".json" => "application/json",
+        ".zip" => "application/zip",
+        _ => SessionFileValidator.MimeForName(name)
+    };
+
     // Only the supervisor buffers a whole selection. It compares all digests
     // before setting the field, including for files reopened on another replica.
     private sealed class Selection(ISessionFileService files, SessionFileActor actor, UploadPart[] parts,
         Stream workspace, CancellationToken cancellation) : HttpContent
     {
+        public bool SourceFailed { get; private set; }
+
         protected override bool TryComputeLength(out long length)
         {
             length = parts.Sum(p => p.Size);
@@ -123,10 +146,18 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
                     await CopyPartAsync(workspace, part.Size, stream, null, cancellation);
                 else
                 {
-                    var current = await files.OpenContentAsync(actor, part.FileId, false, cancellation);
-                    await using var input = current.Content;
-                    if (input is null || current.Size != part.Size) throw new InvalidDataException();
-                    await CopyPartAsync(input, part.Size, stream, null, cancellation);
+                    try
+                    {
+                        var current = await files.OpenContentAsync(actor, part.FileId, false, cancellation);
+                        await using var input = current.Content;
+                        if (input is null || current.Size != part.Size) throw new InvalidDataException();
+                        await CopyPartAsync(input, part.Size, stream, null, cancellation);
+                    }
+                    catch (Exception error) when (error is SessionFileException or InvalidDataException or EndOfStreamException)
+                    {
+                        SourceFailed = true;
+                        throw;
+                    }
                 }
             }
         }

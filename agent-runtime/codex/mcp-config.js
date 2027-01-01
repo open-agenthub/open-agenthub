@@ -193,7 +193,7 @@ function skillProxyToml(env = process.env, nodeBin = process.execPath) {
 }
 
 const BUILTIN_SERVERS = [
-  { name: 'agenthub_browser', flag: 'AGENTHUB_BROWSER_ENABLED' },
+  { name: 'agenthub_browser', flag: 'AGENTHUB_BROWSER_ENABLED', toolTimeoutSec: 1860 },
   // decision_request, decision_wait and secret_request wait up to 30 minutes for a person. Codex
   // ends any MCP call after 60 seconds unless the server sets tool_timeout_sec, and the agent then
   // saw a timeout error instead of the answer the person gave a minute later.

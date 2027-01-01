@@ -121,17 +121,22 @@ try {
   const headers = { 'X-Fixture-User': 'alice', 'Content-Type': 'application/json' }
   const cards = api + '/api/browser-uploads'
   const portalPage = supervisor.context.pages().find(tab => tab.url().startsWith('http://127.0.0.1:'))
-  const choose = (await call('browser_snapshot')).elements.find(item => item.name === 'Choose')
-  for (const expected of ['declined', 'changed', 'missing', 'uploaded', 'page_changed']) {
+  for (const expected of ['declined', 'changed', 'missing', 'cancelled', 'uploaded', 'page_changed', 'removed']) {
     await writeFile(workspace, expected === 'missing' ? '' : 'one,two')
-    const result = call('browser_upload', { ref: choose.ref, files: [{ fileId: invoice }, { path: workspace }] })
+    const choose = (await call('browser_snapshot')).elements.find(item => item.name === 'Choose')
+    const result = await call('browser_upload', { ref: choose.ref, files: [{ fileId: invoice }, { path: workspace }] })
+    assert.equal(result.state, 'pending')
     let card
     for (let attempt = 0; attempt < 50 && !card; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 100))
       const list = await (await fetch(cards + '?sessionId=demo', { headers })).json()
       card = list.find(row => row.state === 'pending')
     }
-    assert.ok(card)
+    assert.equal(result.id, card.id)
+    if (expected === 'cancelled') {
+      assert.equal((await call('browser_upload_cancel', { id: card.id })).state, 'cancelled')
+      continue
+    }
     assert.equal(card.label, 'Choose')
     const competing = await call('browser_upload', { ref: choose.ref, files: [{ fileId: invoice }] })
     assert.equal(competing.state, 'busy')
@@ -142,12 +147,28 @@ try {
     if (expected === 'changed') await writeFile(workspace, 'two,one')
     if (expected === 'missing') await rm(workspace)
     if (expected === 'page_changed') await portalPage.reload()
+    if (expected === 'removed') await fetch(api + '/fixture/files', { method: 'DELETE' })
+    if (expected === 'uploaded' && process.argv.includes('--slow-owner')) {
+      const waiting = await call('browser_upload_status', { id: card.id, waitMinutes: 0.01 })
+      assert.equal(waiting.state, 'pending')
+      await assert.rejects(client.callTool({ name: 'browser_upload_status', arguments: { id: card.id } },
+        undefined, { timeout: 1000 }), /timed out/i)
+      await new Promise(resolve => setTimeout(resolve, 62000))
+    }
     assert.equal((await decide('alice')).status, 204)
     assert.equal((await decide('alice')).status, 409)
-    assert.equal((await result).state, expected === 'missing' ? 'changed' : expected)
+    if (expected === 'uploaded' && process.argv.includes('--slow-owner'))
+      await new Promise(resolve => setTimeout(resolve, 2500))
+    assert.equal(await portalPage.locator('#picker').evaluate(field => field.files.length), 0)
+    const status = () => call('browser_upload_status', { id: card.id, waitMinutes: 0.1 })
+    const final = ['missing','removed'].includes(expected) ? 'changed' : expected
+    assert.equal((await status()).state, final)
+    assert.equal((await status()).state, final)
     const received = await portalPage.locator('#picker').evaluate(field =>
       Promise.all(Array.from(field.files, file => file.text())))
     assert.deepEqual(received, expected === 'uploaded' ? ['%PDF-1.6\nData\n%%EOF', 'one,two'] : [])
+    if (expected === 'uploaded') assert.deepEqual(await portalPage.locator('#picker').evaluate(field =>
+      Array.from(field.files, file => file.type)), ['application/pdf', 'text/csv'])
     console.log(expected, received.length, 'files selected')
   }
 } finally {

@@ -14,9 +14,10 @@ export function provideDownloads(props, open) {
   let timer, revision = 0
 
   async function refresh() {
+    if (pending.value) return
     const current = ++revision
     clearTimeout(timer)
-    if (props.sharedToken || !props.session.browser || pending.value) return
+    if (props.sharedToken || !props.session.browser) return
     try {
       const id = props.session.id
       const [rows, selections] = await Promise.all([

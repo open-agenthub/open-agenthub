@@ -29,10 +29,10 @@ async function answer(allow) {
       </li>
     </ul>
     <div>Website <strong><bdi dir="ltr">{{ request.site }}</bdi></strong></div>
-    <div v-if="request.label">Field text from the page <bdi>{{ visibleText(request.label) }}</bdi></div>
-    <div>The website receives the file at once. AgentHub does not check its contents.</div>
+    <div v-if="request.label">Field text from the page: “<bdi>{{ visibleText(request.label) }}</bdi>”</div>
+    <div>The website receives the {{ request.items.length === 1 ? 'file' : 'files' }} at once. AgentHub does not check its contents.</div>
     <div class="actions">
-      <button type="button" class="primary" :disabled="busy" @click="answer(true)">{{ request.items.length === 1 ? 'Only this file' : 'Only these files' }}</button>
+      <button type="button" class="primary" :disabled="busy" @click="answer(true)">{{ request.items.length === 1 ? 'Send file' : 'Send files' }}</button>
       <button type="button" :disabled="busy" @click="answer(false)">Decline</button>
     </div>
     <div v-if="error" role="alert">{{ error }}</div>

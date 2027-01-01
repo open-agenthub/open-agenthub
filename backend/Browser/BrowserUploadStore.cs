@@ -28,25 +28,37 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
         await using var cmd = db.CreateCommand($"""
             UPDATE browser_uploads u SET state=CASE WHEN state='sending' THEN 'unconfirmed'
                 WHEN created_at<=now()-interval '30 minutes' THEN 'expired' ELSE 'page_changed' END, {Clear}
-            WHERE owner=@owner AND {Active} AND (created_at<=now()-interval '30 minutes' OR NOT {Live})
+            WHERE owner=@owner AND {Active} AND (NOT {Live} OR
+                CASE WHEN state='sending' THEN COALESCE(sending_at,created_at)<=now()-interval '3 minutes'
+                     ELSE created_at<=now()-interval '30 minutes' END)
             """);
         cmd.Parameters.AddWithValue("owner", owner);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task<bool> BusyAsync(SessionRecord session, CancellationToken ct)
+    public async Task<bool> BusyAsync(SessionRecord session, string client, CancellationToken ct)
     {
         await ExpireAsync(session.Owner, ct);
+        // A restarted tool has no paths for the former client. Never replace
+        // a selection the owner has already approved.
+        await using var retire = db.CreateCommand($"""
+            UPDATE browser_uploads SET state='cancelled', {Clear}
+            WHERE owner=@owner AND session_id=@session AND state='pending' AND client_id<>@client
+            """);
+        retire.Parameters.AddWithValue("owner", session.Owner);
+        retire.Parameters.AddWithValue("session", session.Id);
+        retire.Parameters.AddWithValue("client", client);
+        await retire.ExecuteNonQueryAsync(ct);
         await using var cmd = db.CreateCommand($"SELECT 1 FROM browser_uploads WHERE session_id=@session AND {Active}");
         cmd.Parameters.AddWithValue("session", session.Id);
         return await cmd.ExecuteScalarAsync(ct) is not null;
     }
 
     public async Task<string?> BeginAsync(SessionRecord session, string lease, UploadTarget target,
-        string label, UploadItem[] items, CancellationToken ct)
+        string label, UploadItem[] items, CancellationToken ct, string? requestId = null)
     {
         await ExpireAsync(session.Owner, ct);
-        var id = Guid.NewGuid().ToString("N");
+        var id = requestId ?? Guid.NewGuid().ToString("N");
         await using var cmd = db.CreateCommand("""
             INSERT INTO browser_uploads(id,session_id,owner,lease_id,state,site,label,items,client_id,ticket,manifest)
             SELECT @id,s.id,s.owner,b.lease_id,'pending',@site,@label,@items::jsonb,@client,@ticket,@manifest::jsonb
@@ -105,10 +117,20 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
         return await cmd.ExecuteScalarAsync(ct) as string;
     }
 
+    public async Task CancelAsync(SessionRecord session, string id, CancellationToken ct)
+    {
+        await using var cmd = db.CreateCommand($"""
+            UPDATE browser_uploads SET state='cancelled', {Clear}
+            WHERE session_id=@session AND owner=@owner AND id=@id AND state IN ('pending','approved')
+            """);
+        Bind(cmd, session, id);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task<UploadTarget?> ClaimAsync(SessionRecord session, string id, string lease, CancellationToken ct)
     {
         await using var cmd = db.CreateCommand($"""
-            UPDATE browser_uploads u SET state='sending'
+            UPDATE browser_uploads u SET state='sending', sending_at=now()
             WHERE owner=@owner AND session_id=@session AND id=@id AND lease_id=@lease AND state='approved'
                 AND created_at>now()-interval '30 minutes' AND {Live}
             RETURNING client_id,ticket,site,manifest

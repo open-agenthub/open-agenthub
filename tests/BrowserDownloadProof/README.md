@@ -64,3 +64,7 @@ selection, no files after decline or a same-size edit, and exact bytes after
 approval. The fixture uses no external chat or web service.
 
 Use --upload with screens.mjs to check the owner decision card at both widths and themes.
+
+Pass `--slow-owner` to flow.mjs to time out a waiting client, approve
+after 62 seconds and verify that the field stays empty until the next
+status call. Repeating the status must return the same outcome.

@@ -32,6 +32,8 @@ public class BrowserUploadTests
         Assert.Null(await first.ClaimAsync(session, id, "different", ct));
         var claims = await Task.WhenAll(first.ClaimAsync(session, id, "lease", ct), second.ClaimAsync(session, id, "lease", ct));
         Assert.Equal("ticket", Assert.Single(claims.OfType<UploadTarget>()).Ticket);
+        await db.ExecuteAsync("UPDATE browser_uploads SET created_at=now()-interval '31 minutes' WHERE state='sending'");
+        Assert.Equal("sending", await first.StatusAsync(session, id, ct));
         await second.FinishAsync(session, id, "uploaded", ct);
         Assert.Equal("uploaded", await first.StatusAsync(session, id, ct));
         Assert.Null(await second.ClaimAsync(session, id, "lease", ct));
@@ -43,6 +45,14 @@ public class BrowserUploadTests
         await db.ExecuteAsync("UPDATE browser_uploads SET created_at=now()-interval '31 minutes' WHERE state='pending'");
         Assert.False(await first.DecideAsync("alice", expired, true, ct));
         Assert.Equal("expired", await second.StatusAsync(session, expired, ct));
+        var abandoned = Assert.IsType<string>(await Begin());
+        Assert.False(await second.BusyAsync(session, "replacement", ct));
+        Assert.Equal("cancelled", await first.StatusAsync(session, abandoned, ct));
+        var interrupted = Assert.IsType<string>(await Begin());
+        Assert.True(await first.DecideAsync("alice", interrupted, true, ct));
+        Assert.NotNull(await second.ClaimAsync(session, interrupted, "lease", ct));
+        await db.ExecuteAsync("UPDATE browser_uploads SET sending_at=now()-interval '4 minutes' WHERE state='sending'");
+        Assert.Equal("unconfirmed", await first.StatusAsync(session, interrupted, ct));
         var last = Assert.IsType<string>(await Begin());
         await leases.DeleteAsync("lease");
         Assert.False(await first.DecideAsync("alice", last, true, ct));
