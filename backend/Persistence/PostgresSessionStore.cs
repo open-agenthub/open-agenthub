@@ -207,6 +207,7 @@ public interface ISessionStore
         => throw new NotSupportedException();
     Task ForgetBrowserUseAsync(string owner, string secret, CancellationToken ct) => Task.CompletedTask;
     Task SetQuestionPendingAsync(string id, bool pending, CancellationToken ct = default);
+    Task AskAsync(string id, Guid question, CancellationToken ct) => SetQuestionPendingAsync(id, true, ct);
     /// <summary>Records whether a question dialog is open, and its question (#361).</summary>
     Task SetQuestionDialogAsync(string id, bool open, string? title, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>
@@ -425,12 +426,15 @@ public sealed class PostgresSessionStore : ISessionStore
         await SchemaScript.ApplyAsync(_db, "ReportedModel", """
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS reported_model TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_launch TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS chat_question uuid;
+
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS runtime_mcp_problems TEXT;
             CREATE OR REPLACE FUNCTION reset_reported_model() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
                 NEW.reported_model := NULL;
                 NEW.runtime_mcp_problems := NULL;
                 NEW.model_launch := NULL;
+                NEW.chat_question := NULL;
                 RETURN NEW;
             END $$;
             CREATE OR REPLACE TRIGGER reset_reported_model BEFORE UPDATE OF callback_token, run_uid, agent, status, execution_generation ON sessions
@@ -736,6 +740,17 @@ public sealed class PostgresSessionStore : ISessionStore
         await using var cmd = _db.CreateCommand("DELETE FROM browser_uses WHERE owner=$1 AND secret_id=$2");
         cmd.Parameters.AddWithValue(owner);
         cmd.Parameters.AddWithValue(secret);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    // Stamp the hook's question in the same write as the pending flag. A delayed
+    // notification must not reopen it after a web answer or a newer hook.
+    public async Task AskAsync(string id, Guid question, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand(
+            "UPDATE sessions SET question_pending=true,chat_question=$2,updated_at=now() WHERE id=$1");
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(question);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

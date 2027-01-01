@@ -14,7 +14,7 @@ using Xunit;
 
 namespace AgentHub.Api.Tests;
 
-public class SharedTelegramTests
+public partial class SharedTelegramTests
 {
     private static readonly CancellationToken Ct = CancellationToken.None;
 
@@ -346,6 +346,7 @@ public class SharedTelegramTests
     {
         var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
         await db.AddSessionAsync("owner", "s");
+        await db.Sessions.BeginModelLaunchAsync("s", "callback-s", "launch-a");
         var users = new UserDirectory(db.Configuration);
         foreach (var (name, chat) in new[] { ("one", "21"), ("two", "22"), ("reader", "23") })
         {
@@ -367,7 +368,7 @@ public class SharedTelegramTests
         private readonly TelegramUpdateService _updates;
         public readonly ISessionService Cluster = DispatchProxy.Create<ISessionService, Sessions>();
 
-        public Replica(PostgresSharingDatabase db, HttpMessageHandler bot)
+        public Replica(PostgresSharingDatabase db, HttpMessageHandler bot, IAgentPodRequests? pods = null, int port = 7681)
         {
             _db = db;
             var options = new TelegramOptions { Enabled = true, BotToken = "stand-in" };
@@ -377,11 +378,21 @@ public class SharedTelegramTests
             Store = new(db.Configuration, access);
             var telegram = new TelegramClient(new Factory(bot), options, NullLogger<TelegramClient>.Instance);
             Relay = new(Store, options, telegram, Cluster,
-                Requests, license, NullLogger<SharedTelegramRelay>.Instance, () => Decisions!, new ChatTitles(() => Cluster));
+                Requests, license, NullLogger<SharedTelegramRelay>.Instance, () => Decisions!, new ChatTitles(() => Cluster), pods,
+                new Microsoft.Extensions.Configuration.ConfigurationManager { ["AgentHub:AgentPort"] = port.ToString(), ["FrontendOrigin"] = "https://example.com" });
             Decisions = new(Requests, db.Sessions, access, Cluster, [], [Relay]);
             _updates = new(options, telegram, null!, null!, new UserDirectory(db.Configuration), null!, Cluster,
                 null!, null!, null!, null!, db.Configuration, NullLogger<TelegramUpdateService>.Instance,
                 Decisions, Requests, shared: Relay);
+        }
+
+        public async Task AskQuestion(string message, string? ownerMessage = null)
+        {
+            var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid(), new("launch-a", 1));
+            await _db.Sessions.AskAsync("s", prompt.Id, Ct);
+            if (ownerMessage is not null) await prompt.RecordAsync("1", ownerMessage);
+            await Relay.AskAsync((await _db.Sessions.GetByIdAsync("s"))!, message, prompt);
+            await Relay.DrainAsync();
         }
 
         public async Task<DecisionRequest> Ask(bool allowText = true)
@@ -428,10 +439,12 @@ public class SharedTelegramTests
         {
             nameof(ISessionService.OwnerMaskAsync) => StoreOffline ? Task.FromException<Func<string, string>>(new HttpRequestException())
                 : Task.FromResult(OwnerMask((string)args![0]!)),
+            nameof(ISessionService.ListSessionSecretsAsync) => Task.FromResult<IReadOnlyList<SessionSecretInfo>>([]),
             nameof(ISessionService.MaskSessionTextsAsync) => Task.FromResult<IReadOnlyList<string>>(
                 ((IReadOnlyList<string>)args![1]!).Select(t => t.Replace("private-value", "***")).ToArray()),
             nameof(ISessionService.MaskSessionSecretsAsync) => Task.FromResult(((string)args![1]!).Replace("private-value", "***")),
-            nameof(ISessionService.GetSessionAsync) => Task.FromResult(new SessionInfo { Id = "s", Owner = "owner", Title = "Session", Phase = "Running", Mode = SessionMode.Interactive }),
+            nameof(ISessionService.TouchActivityAsync) or nameof(ISessionService.ClearQuestionAsync) => Task.CompletedTask,
+            nameof(ISessionService.GetSessionAsync) => Task.FromResult(new SessionInfo { Id = "s", Agent = AgentKind.Claude, PodIp = "127.0.0.1", Owner = "owner", Title = "Session", Phase = "Running", Mode = SessionMode.Interactive }),
             _ => throw new InvalidOperationException(method?.Name)
         };
     }

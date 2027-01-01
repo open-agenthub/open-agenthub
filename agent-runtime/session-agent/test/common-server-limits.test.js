@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { createHarness, createChatHarness, requestHttp } = require('./common-server-harness');
+const { createHarness, createChatHarness, requestHttp, until } = require('./common-server-harness');
 
 const patterns = [{ pattern: /You've hit your usage limit/, resetsAt: (match, text) => (/resets at (\S+)/.exec(text) || [])[1] || null }];
 const modHeaders = { Authorization: 'Bearer mod-secret', 'Content-Type': 'application/json' };
@@ -130,7 +130,7 @@ test('a priority message that arrives while the agent restarts is typed into the
 
   harness.terminals[0].emitExit({ exitCode: 0, signal: 0 });
   // The new terminal gets it, after the TUI has had time to draw its prompt.
-  await new Promise(resolve => setTimeout(resolve, 50));
+  await until(() => harness.terminals[1].writes.length >= 2, 'the message was not typed');
   assert.ok(delays.includes(3000));
   assert.deepEqual(harness.terminals[1].writes, ['[AgentHub message from outside the fleet]\n' + reason, '\r']);
 });
@@ -166,7 +166,8 @@ test('a push receipt outlives the hub claim and a provider restart inside this p
   assert.deepEqual(harness.terminals[1].writes, []);
 });
 
-test('a message acknowledged during restart waits out a dialog on the replacement terminal', async () => {
+test('a message acknowledged during restart waits out a dialog on the replacement terminal', async t => {
+  const log = t.mock.method(console, 'log');
   for (const turnHooks of [true, false]) {
     const pending = [];
     const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'correct-token' }, { turnHooks }, {
@@ -180,7 +181,8 @@ test('a message acknowledged during restart waits out a dialog on the replacemen
     const target = h.terminals[1];
     target.emitData('\x1b[2J\x1b[HChoose a theme\r\n❯ 1. Light\r\n  2. Dark\r\nEsc to cancel');
     await pending.shift()();
-    await new Promise(resolve => setTimeout(resolve, 50));
+    // Once the dialog is gone, a check that is still drawing the screen would rightly type the message.
+    await until(() => pending.length || log.mock.calls.some(call => /a dialog is open/.test(call.arguments[0])), 'the dialog was not noticed');
     assert.deepEqual(target.writes, []);
     target.emitData('\x1b[2J\x1b[H❯ ');
     if (turnHooks) {

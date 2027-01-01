@@ -61,6 +61,28 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
             CREATE INDEX IF NOT EXISTS shared_chat_decisions ON shared_chat_receipts(decision_id);
             CREATE INDEX IF NOT EXISTS shared_chat_recipient ON shared_chat_receipts(recipient_owner, session_id);
 
+            CREATE TABLE IF NOT EXISTS shared_questions (
+                id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                owner text NOT NULL,
+                generation bigint NOT NULL,
+                launch text,
+                run_id text,
+                current_question boolean NOT NULL DEFAULT true,
+                state text NOT NULL DEFAULT 'open',
+                actor text,
+                owner_messages text[] NOT NULL DEFAULT '{}'
+            );
+            ALTER TABLE shared_questions ADD COLUMN IF NOT EXISTS copied boolean NOT NULL DEFAULT false;
+            ALTER TABLE shared_questions ADD COLUMN IF NOT EXISTS dialog_number integer;
+            ALTER TABLE shared_questions ADD COLUMN IF NOT EXISTS claim uuid;
+            ALTER TABLE shared_questions ADD COLUMN IF NOT EXISTS deadline timestamptz;
+            CREATE UNIQUE INDEX IF NOT EXISTS shared_question_current
+                ON shared_questions(session_id) WHERE current_question;
+            ALTER TABLE shared_chat_receipts ADD COLUMN IF NOT EXISTS question_id uuid
+                REFERENCES shared_questions(id) ON DELETE CASCADE;
+            CREATE INDEX IF NOT EXISTS shared_question_copies ON shared_chat_receipts(question_id);
+
             CREATE TABLE IF NOT EXISTS session_share_links (
                 id            TEXT PRIMARY KEY,
                 session_id    TEXT NOT NULL,

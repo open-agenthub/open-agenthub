@@ -56,4 +56,49 @@ public class SharedChatTests
         Assert.False(await store.CurrentAsync(target, ct));
         Assert.False((await Target()).Introduced);
     }
+
+    [PostgreSqlFact]
+    public async Task OnlyOneReplicaTakesTheQuestionAndOldRepliesCannotTakeTheNext()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var ct = CancellationToken.None;
+        await db.AddSessionAsync("owner", "s");
+        await db.AddUserAsync("writer");
+        await db.Shares.UpsertDirectAsync("owner", "s", "writer", ShareRole.Collaborator);
+        await new UserDirectory(db.Configuration).SetTelegramLinkAsync("writer", "11", false);
+        var a = Store(db);
+        var b = Store(db);
+        var session = (await db.Sessions.GetByIdAsync("s"))!;
+        var target = Assert.Single(await a.CandidatesAsync("s", "owner", ct));
+        await db.Sessions.BeginModelLaunchAsync("s", "callback-s", "launch-a");
+        var key = Guid.NewGuid();
+        await db.Sessions.AskAsync("s", key, ct);
+        Assert.Null(await b.ForOwnerAsync("s", "owner", null, ct));
+        Assert.Null((await a.ReplaceAsync(session, key, ct, new("launch-a", 1))).Next);
+        key = Guid.NewGuid();
+        await db.Sessions.AskAsync("s", key, ct);
+        var first = (await a.ReplaceAsync(session, key, ct, new("launch-a", 1))).Next!.Value;
+        await a.RecordAsync(target, "1", null, ct, first);
+        await a.RecordOwnerAsync(first, "12", "2", ct);
+        var copy = Assert.Single(await b.ReceiptsAsync(null, "11", "1", ct));
+        Assert.Equal(first, await b.ForOwnerAsync("s", "owner", null, ct));
+        var claim = Guid.NewGuid();
+        var winners = await Task.WhenAll(a.ClaimAsync(first, "owner", null, claim, ct), b.ClaimAsync(first, "writer", copy, claim, ct));
+        Assert.Single(winners, won => won);
+        Assert.True(await a.BeginWriteAsync(first, claim, ct));
+        await a.FinishAsync(first, claim, true, ct);
+        Assert.Equal(winners[0] ? "owner" : "writer", (await b.QuestionAsync(first, ct))!.Actor);
+        key = Guid.NewGuid();
+        await db.Sessions.AskAsync("s", key, ct);
+        var (old, next) = await b.ReplaceAsync(session, key, ct, new("launch-a", 2));
+        Assert.Equal(first, old);
+        await b.RecordAsync(target, "3", null, ct, next);
+        Assert.Equal(first, await a.ForOwnerAsync("s", "owner", "12/2", ct));
+        Assert.Equal(next, await a.ForOwnerAsync("s", "owner", null, ct));
+        Assert.False(await a.ClaimAsync(first, "writer", copy, claim, ct));
+        Assert.False(await a.ClaimAsync(next!.Value, "writer", copy, claim, ct));
+        Assert.True(await a.OpenAsync(next.Value, ct));
+        await b.ReplaceAsync(session, null, ct);
+        Assert.False(await a.ClaimAsync(next.Value, "owner", null, claim, ct));
+    }
 }

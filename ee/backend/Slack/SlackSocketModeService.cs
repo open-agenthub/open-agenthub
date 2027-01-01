@@ -34,6 +34,7 @@ public sealed class SlackSocketModeService : BackgroundService
     private readonly ChatRepoService _repos;
     private readonly WorkingIndicator _indicator;
     private readonly IAgentPodRequests _pods;
+    private readonly AgentHub.Api.Ee.Sharing.SharedTelegramRelay? _shared;
     private readonly SlackSenderGate _senders;
     private readonly ISlackTargetResolver? _targets;
     private readonly int _agentPort;
@@ -51,13 +52,15 @@ public sealed class SlackSocketModeService : BackgroundService
         ISessionService sessions, UserDirectory users, ChatRepoService repos, WorkingIndicator indicator,
         IAgentPodRequests pods, SlackSenderGate senders, IConfiguration cfg, ILogger<SlackSocketModeService> log,
         DecisionRequestService? decisions = null, IDecisionRequestStore? decisionRequests = null, ChatCompletions? completions = null, ISlackTargetResolver? targets = null,
-        ChatFollowUps? followUps = null)
+        ChatFollowUps? followUps = null,
+        AgentHub.Api.Ee.Sharing.SharedTelegramRelay? sharedQuestions = null)
     {
         _targets = targets;
         _titles = new(() => sessions);
         _followUps = followUps;
         _completions = completions;
         _decisions = decisions; _decisionRequests = decisionRequests;
+        _shared = sharedQuestions;
         _pods = pods; _senders = senders;
         _opts = opts; _license = license; _slack = slack; _threads = threads; _permissions = permissions;
         _sessions = sessions; _users = users; _repos = repos; _indicator = indicator;
@@ -227,8 +230,19 @@ public sealed class SlackSocketModeService : BackgroundService
 
         try
         {
-            await AgentTerminal.SendInputAsync(_pods, thread.SessionId, podIp, _agentPort, info.Agent, textReply, ct,
-                _completions is null ? null : () => _completions.BeginAsync(thread.SessionId, thread.Owner, "slack", ct));
+            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(thread.SessionId, thread.Owner, "slack", ct);
+            var handled = _shared is null ? (bool?)null :
+                await _shared.OwnerAnswerAsync(info.Agent, thread.SessionId, thread.Owner, writer, podIp, textReply,
+                    null, begin, async message =>
+                    {
+                        if (sender is not null && await CurrentAsync(ct))
+                            await _slack.PostEphemeralAsync(thread.Channel, sender, message, threadTs, ct);
+                    }, ct, async () => _license.Enabled &&
+                        await _senders.CheckAsync(sender, thread.Owner, thread.SessionId, ct) is { Allowed: true } check &&
+                        check.Principal == writer);
+            if (handled == false) return;
+            if (handled is null)
+                await AgentTerminal.SendInputAsync(_pods, thread.SessionId, podIp, _agentPort, info.Agent, textReply, ct, begin);
         }
         catch (AgentPodNotConfirmedException)
         {

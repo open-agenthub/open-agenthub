@@ -20,8 +20,13 @@ args=(agenthub ./helm/open-agenthub -n agenthub --reuse-values --set "oidc.autho
 if helm upgrade "${args[@]}" --set backend.trustedCaConfigMap= --wait --timeout 90s >"$output/untrusted-upgrade.log" 2>&1; then
   echo 'Private issuer unexpectedly trusted without the bundle' >&2; exit 1
 fi
-kubectl logs -n agenthub -l app=agenthub-backend --all-containers --tail=50 --prefix >"$output/untrusted-pods.log" || true
-grep -q 'FATAL: OIDC startup validation failed' "$output/untrusted-pods.log"
+# The refused backend restarts again and again. Just after a restart its log is still empty (#1039).
+for i in $(seq 1 30); do
+  kubectl logs -n agenthub -l app=agenthub-backend --all-containers --tail=50 --prefix >"$output/untrusted-pods.log" || true
+  if grep -q 'FATAL: OIDC startup validation failed' "$output/untrusted-pods.log"; then break; fi
+  sleep 2
+done
+grep -q 'FATAL: OIDC startup validation failed' "$output/untrusted-pods.log" || { echo 'The backend did not report the refused certificate' >&2; cat "$output/untrusted-pods.log" >&2; exit 1; }
 grep -Ei 'certificate|SSL|TLS|UntrustedRoot' "$output/untrusted-pods.log"
 helm rollback agenthub "$previous" -n agenthub --wait --timeout 3m
 helm upgrade "${args[@]}" --set backend.trustedCaConfigMap=backend-proof-ca --wait --timeout 3m

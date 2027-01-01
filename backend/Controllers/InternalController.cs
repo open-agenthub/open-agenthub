@@ -97,16 +97,21 @@ public sealed class InternalController : ControllerBase
             ?? true;
     }
 
-    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false)
+    private SharedTelegramRelay? SharedQuestions => _notifiers.OfType<SharedTelegramRelay>().FirstOrDefault();
+
+    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null)
     {
+        var question = ordinary is { } id ? new SharedTelegramRelay.Prompt(id, dialog) : null;
         // Fan out in parallel: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing)
         // must not delay the others or the agent hook's POST. Every notifier catches
         // its own failures internally, so WhenAll never observes an exception.
         await Task.WhenAll(_notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver))
-            .Select(n => n.NotifyAsync(rec, ev, message, ct)));
-        if (!skipChat)
-            foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
-                await relay.NotifyAsync(rec, ev, message, ct);
+            .Select(n => question is not null && n is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram
+                ? telegram.NotifyAsync(rec, ev, message, ct, question.RecordAsync)
+                : n.NotifyAsync(rec, ev, message, ct)));
+        if (question is not null) await SharedQuestions!.AskAsync(rec, message, question);
+        if (!skipChat && SharedQuestions is { } relay)
+            await relay.NotifyAsync(rec, ev, message, ct);
     }
 
 
@@ -164,7 +169,7 @@ public sealed class InternalController : ControllerBase
     /// <param name="Event">The relay event, "question" for every hook today.</param>
     /// <param name="Idle">The turn ended without a question of its own (Claude Code's
     /// <c>idle_prompt</c>, the Codex and OpenCode turn ends), so it does not mark the session pending.</param>
-    public record NotifyBody(string Message, string? Event, bool? Idle = null);
+    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null);
 
     [HttpGet("commit-trailer"), ResponseCache(NoStore = true)]
     public async Task<IActionResult> CommitTrailer(string id, [FromServices] SessionDefaultsStore defaults, CancellationToken ct)
@@ -294,6 +299,7 @@ public sealed class InternalController : ControllerBase
         // A reply can start another turn without reattaching the terminal. The old question
         // would otherwise keep overriding live activity until the next socket connection. What
         // the agent still waits for, a secret or a decision, stays (SessionQuestionFlag).
+        if (SharedQuestions is { } relay) await relay.RetireAsync(rec, ct);
         await _svc.ClearQuestionAsync(rec.Owner, id, ct);
         return NoContent();
     }
@@ -321,17 +327,27 @@ public sealed class InternalController : ControllerBase
         // An idle notification still opens the chat thread (the relays create one only on a
         // "question"), but it asks nothing: pending, it put "waiting on you" on every idle Claude
         // session in agents_list, the sidebar and the Workspace until the next prompt (#343).
+        Guid? ordinary = null;
         if (body.Idle != true)
         {
-            if (rec.Mode != SessionMode.Scheduled || _runs is null) await _store.SetQuestionPendingAsync(id, true, ct);
-            else if (!await _runs.AskAsync(id, _run, ct)) return NoContent();
+            if (rec.Agent != AgentKind.Cursor && (body.Event ?? "question") == "question" && SharedQuestions?.Enabled == true)
+                ordinary = Guid.NewGuid();
+            if (rec.Mode == SessionMode.Scheduled && _runs is not null)
+            {
+                if (!await _runs.AskAsync(id, _run, ct, ordinary)) return NoContent();
+            }
+            else if (ordinary is { } key) await _store.AskAsync(id, key, ct);
+            else await _store.SetQuestionPendingAsync(id, true, ct);
         }
         // Codex's and Cursor's turn hooks send the agent's last message, which may quote a secret
         // the agent just read; the relays post it to a chat that outlives the session.
         await NotifyAllAsync(rec, body.Event ?? "question",
             string.IsNullOrWhiteSpace(body.Message)
                 ? "The agent is waiting for your reply."
-                : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion);
+                : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion,
+                ordinary: ordinary, dialog: rec.Agent == AgentKind.Claude && body.SingleReply &&
+                    body.QuestionNumber is > 0 && Request.Headers["X-Agent-Launch"].ToString() is { Length: > 0 and <= 128 } launch
+                    ? new(launch, body.QuestionNumber.Value) : null);
         // Cursor reports a turn end without the idle flag. Let the owner's hook finish
         // first, since it only waits three seconds for all of its notifications.
         if ((body.Idle == true || rec.Agent == AgentKind.Cursor) && rec.Mode == SessionMode.Interactive &&
@@ -470,6 +486,7 @@ public sealed class InternalController : ControllerBase
             }
         }
         await _store.SetQuestionDialogAsync(id, body.Open, title, ct);
+        if (!body.Open && SharedQuestions is { } relay) await relay.RetireAsync(rec, ct);
         return NoContent();
     }
 
