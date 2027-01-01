@@ -20,3 +20,33 @@ running browser stands in for a replaced pod: the first browser is stopped (SIGS
 sockets open, as a vanished pod does) or killed mid-click, and the stand-in backend then hands
 `browser_start` the second endpoint. A browser resumed after SIGSTOP stays degraded; start a
 fresh one before the next run.
+
+### Compare page tools with the same browser
+
+Install dependencies in browser-runtime and agent-runtime/session-agent. From the repository root,
+set AGENTHUB_TEST_BROWSER_EXECUTABLE to a Chromium executable on a display. Run
+`node tests/BrowserReliabilityProof/compare.mjs --direct` and then
+`node tests/BrowserReliabilityProof/compare.mjs`. Each starts a fresh browser, its supervisor,
+a local hub stand-in and the real tool process. The first emulates a hub without the page route.
+Compare the snapshot lines after removing the elapsed milliseconds (second column).
+The fixture origin varies by run and is normalized. Check that the clicks and following navigations
+succeed in both runs. These times include local transport, not a cluster round trip.
+
+### Page tools through the hub
+
+Use the same dependencies and display as above. From the repository root run
+`dotnet run --project tests/BrowserReliabilityProof/PageHub` and wait for port 5189.
+In another shell run `node tests/BrowserReliabilityProof/page-hub.mjs`, then stop
+the local hub. The supervisor uses port 6081. Use an isolated test environment.
+
+This runs two real tool processes, the hub controller, request authorizer and
+runtime client, the supervisor and Chromium. The session store, pod identity and
+lease lookup are fixtures. Both leases intentionally have the same address.
+The proof checks that the session and lease must both match. It times a large
+snapshot alongside an edit from the viewer's page, stalls one tab for the full
+navigation timeout, then restarts the browser during another navigation. It
+requires the interrupted call to fail and the next navigation to start a fresh connection automatically.
+
+Set `PROOF_ALTERNATE=1` for compare.mjs without --direct to alternate between
+a hub that has the page route and one that returns 404. Four consecutive
+snapshots must succeed after negotiation.

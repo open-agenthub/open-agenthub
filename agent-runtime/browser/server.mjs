@@ -3,7 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { chromium } from 'playwright-core';
 import { z } from 'zod';
 import { BrowserBackendClient, START_ERRORS } from './client.mjs';
-import { BrowserSession } from './session.mjs';
+import { PageClient } from './page-client.mjs';
 import browserTexts from '../common/browser-texts.js';
 
 const { instructions } = browserTexts;
@@ -19,7 +19,7 @@ const ACTION_ERRORS = {
 };
 
 const backend = new BrowserBackendClient();
-const browser = new BrowserSession(backend, chromium);
+const browser = new PageClient(backend, chromium);
 const actions = new Set();
 browser.onDialog = () => {
   for (const notify of actions) notify();
@@ -134,7 +134,7 @@ function safeError(error) {
     'browser_backend_not_configured', 'browser_backend_invalid_url',
     'browser_backend_response_too_large', 'browser_backend_invalid_json',
     'stale_browser_reference', 'invalid_browser_url', 'invalid_tab_index',
-    'browser_context_unavailable', 'invalid_dialog_answer'
+    'browser_connection_lost', 'browser_action_timeout', 'browser_context_unavailable', 'invalid_dialog_answer'
   ];
   if (error?.name === 'TimeoutError') return 'browser_action_timeout';
   return stable.find(code => message.includes(code)) ??

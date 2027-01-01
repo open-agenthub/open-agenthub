@@ -95,13 +95,13 @@ export class BrowserSession {
 
   // Concurrent tool calls share one connection attempt; two would leave the loser's connection
   // open and its page unwatched.
-  start() {
-    this.connecting ??= this.#start().finally(() => { this.connecting = null; });
+  start(connection) {
+    this.connecting ??= this.#start(connection).finally(() => { this.connecting = null; });
     return this.connecting;
   }
 
-  async #start() {
-    const connection = await this.backend.start();
+  async #start(connection) {
+    connection ??= await this.backend.start();
     // A replaced browser pod comes back on a new address. The old connection can still look
     // connected, so the endpoint decides, not isConnected().
     if (this.browser?.isConnected() && this.endpoint === connection.cdpEndpoint) return connection;

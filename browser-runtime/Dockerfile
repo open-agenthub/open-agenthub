@@ -31,13 +31,14 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/browser
-COPY package.json package-lock.json ./
+COPY browser-runtime/package.json browser-runtime/package-lock.json ./
 # npm is needed for this one step only. Left in, the image carries the findings of the libraries npm
 # bundles, which only an npm release can fix.
 RUN npm ci --omit=dev && npm cache clean --force \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
-COPY agenthub-browser.json /etc/chromium/policies/managed/agenthub-browser.json
-COPY supervisor.mjs viewer_auth.py entrypoint.sh ./
+COPY browser-runtime/agenthub-browser.json /etc/chromium/policies/managed/agenthub-browser.json
+COPY agent-runtime/browser/connection.mjs agent-runtime/browser/session.mjs agent-runtime/browser/snapshot.mjs /opt/agent-runtime/browser/
+COPY browser-runtime/supervisor.mjs browser-runtime/page-tools.mjs browser-runtime/viewer_auth.py browser-runtime/entrypoint.sh ./
 RUN chmod 0555 /opt/browser/entrypoint.sh \
     && mkdir -p /data/chromium /data/home \
     && chown -R 1000:1000 /data /opt/browser
