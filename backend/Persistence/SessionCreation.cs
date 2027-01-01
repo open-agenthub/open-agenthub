@@ -30,7 +30,8 @@ public sealed record SessionCreation(Guid Key, string Content)
 /// <summary>Another request with this key was stored first.</summary>
 public sealed class SessionCreationTakenException() : Exception("The session was already created by the same request.");
 
-/// <summary>A request that cannot be repeated: its content changed, or its session is gone.</summary>
+/// <summary>What the sender has to know about its key: the content changed, the session is gone or was taken back, or
+/// (503) nothing is certain yet and the key stays good.</summary>
 public sealed class SessionCreationRefusedException(int status, string code, string message) : Exception(message)
 {
     public int Status { get; } = status;

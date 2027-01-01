@@ -114,7 +114,7 @@ public sealed class SessionsController : ControllerBase
     public const string CreationKeyHeader = "Idempotency-Key";
 
     /// <summary>For a page that got no answer to its request: the session it created. 404 when there is none (yet),
-    /// 410 when it has been deleted.</summary>
+    /// 410 when it has been deleted, 503 while a routine's schedule is not confirmed. Asking completes such a routine.</summary>
     [HttpGet("created/{key:guid}"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<SessionInfo>> Created(Guid key, CancellationToken ct)
     {

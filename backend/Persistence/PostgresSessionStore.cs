@@ -166,7 +166,7 @@ public interface ISessionStore
     /// with nothing written, when that request has a session.</summary>
     Task AddCreatedAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, SessionCreation creation, CancellationToken ct = default) => throw new NotSupportedException();
     Task<(string Content, string SessionId)?> FindCreationAsync(string owner, Guid key, CancellationToken ct = default) => throw new NotSupportedException();
-    /// <summary>For a creation that failed after its row was written: the same request may try again.</summary>
+    /// <summary>For a creation whose session was taken back: the same request may try again. Never while the row is there.</summary>
     Task ForgetCreationAsync(string owner, Guid key, CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>Writes only the named fields of a session that is still its owner's, and gives the record the project the
     /// row has now. False, with nothing written, when the session is gone or belongs to somebody else.</summary>

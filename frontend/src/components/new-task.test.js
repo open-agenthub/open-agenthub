@@ -17,6 +17,7 @@ const sent = () => mocks.api.createSession.mock.calls.at(-1)[0]
 const submit = async wrapper => { await wrapper.get('[data-submit]').trigger('click'); await flushPromises() }
 beforeEach(() => {
   resetToasts()
+  sessionStorage.clear()
   mocks.config.browserEnabled = mocks.config.scheduledBrowserEnabled = true
   Object.assign(mocks.api, { sessionDefaults: vi.fn().mockResolvedValue({ autoApprove: false }), getCredentialStatus: vi.fn().mockResolvedValue({ claudeSubscription: true, anthropicApiKey: true }),
     listProviderAccounts: vi.fn().mockResolvedValue({}), getAllowedAgents: vi.fn().mockResolvedValue({ agents: ['Claude'] }), mcpServers: vi.fn().mockResolvedValue([]), listSecrets: vi.fn().mockResolvedValue([]),
@@ -277,7 +278,7 @@ describe('New task page (#783)', () => {
       ['MCP config is refused.', '[data-mcp-config]', [true, false, false]],
       ['The system prompt is too long.', '[data-system-prompt]', [true, false, true]]
     ]) {
-      mocks.api.createSession.mockRejectedValueOnce(new Error(message))
+      mocks.api.createSession.mockRejectedValueOnce(Object.assign(new Error(message), { status: 400 }))
       await submit(wrapper)
       expect(document.activeElement, message).toBe(wrapper.get(hook).element)
       expect(open(), message).toEqual(state)
@@ -303,7 +304,7 @@ describe('New task page (#783)', () => {
     wrapper.unmount()
   })
   it('leads to the repositories when the hub refuses one', async () => {
-    mocks.api.createSession.mockRejectedValue(new Error('400 Invalid repository URL.'))
+    mocks.api.createSession.mockRejectedValue(Object.assign(new Error('400 Invalid repository URL.'), { status: 400 }))
     const wrapper = await page()
     await submit(wrapper)
     await flushPromises()
@@ -311,7 +312,7 @@ describe('New task page (#783)', () => {
     wrapper.unmount()
   })
   it('opens the details when the hub refuses, so the reason is not about something hidden', async () => {
-    mocks.api.createSession.mockRejectedValue(new Error('That image is not allowed.'))
+    mocks.api.createSession.mockRejectedValue(Object.assign(new Error('That image is not allowed.'), { status: 400 }))
     const wrapper = await page()
     expect(wrapper.get('[data-new-more]').attributes('open')).toBeUndefined()
     await submit(wrapper)
@@ -441,7 +442,7 @@ describe('Cancel while a task starts (#946)', () => {
     const wrapper = await page()
     await submit(wrapper)
     await cancel(wrapper)
-    answer.reject(new Error('Session limit reached.'))
+    answer.reject(Object.assign(new Error('Session limit reached.'), { status: 409 }))
     await flushPromises()
     expect(wrapper.get('[data-new-error]').text()).toBe('Session limit reached.')
     expect(wrapper.get('[data-start-note]').text()).toBe('')
@@ -510,6 +511,60 @@ describe('Cancel while a task starts (#946)', () => {
       const [first, second, third] = keys()
       expect(second).toBe(first)
       expect(third).not.toBe(first)
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  // #1016: each of these used to drop the key while nobody knew whether there was a session.
+  it.each([
+    ['a cut-off 200', () => new SyntaxError('Unexpected end of JSON input'), () => Object.assign(new Error('no'), { status: 404 })],
+    ['a 500', () => Object.assign(new Error('no'), { status: 500 }), () => Object.assign(new Error('no'), { status: 404 })],
+    ['a 500 while asking', lost, () => Object.assign(new Error('no'), { status: 500 })],
+    ['half an answer while asking', lost, () => new SyntaxError('Unexpected end of JSON input')]
+  ])('keeps the key after %s, through a reload too', async (_, start, ask) => {
+    vi.useFakeTimers()
+    try {
+      mocks.api.createSession = vi.fn(async (request, { sending }) => { sending(); throw start() })
+      mocks.api.createdSession = vi.fn(async () => { throw ask() })
+      const wrapper = await page()
+      await wrapper.get('[data-new-task]').setValue('A private matter')
+      await submit(wrapper)
+      // Stored while it is still open, and nothing about the task with it.
+      const stored = JSON.stringify({ ...sessionStorage })
+      expect(stored).toContain(keys()[0])
+      expect(stored).not.toContain('private')
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(wrapper.get('[data-new-error]').text()).toMatch(/not known whether this was started\. Press Start task again/)
+      expect(wrapper.get('[data-new-error]').text()).not.toMatch(/JSON/)
+      await submit(wrapper)
+      await vi.advanceTimersByTimeAsync(20000)
+      wrapper.unmount()
+      const after = await page()
+      mocks.api.createSession = Object.assign(vi.fn().mockResolvedValue({ id: 'n1' }), { earlier: keys() })
+      await submit(after)
+      expect(new Set([...mocks.api.createSession.earlier, ...keys()]).size).toBe(1)
+      expect(after.emitted('created')[0][0]).toEqual({ id: 'n1' })
+      expect(JSON.stringify({ ...sessionStorage })).not.toContain(keys()[0])
+      after.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps the key when the next press fails before the request', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.api.createSession = vi.fn().mockRejectedValue(lost())
+      mocks.api.createdSession = vi.fn().mockRejectedValue(lost())
+      const wrapper = await page()
+      await submit(wrapper)
+      await vi.advanceTimersByTimeAsync(20000)
+      mocks.api.createProject = vi.fn().mockRejectedValue(Object.assign(new Error('Name taken.'), { status: 409 }))
+      await wrapper.get('select[aria-label="Project"]').setValue('__new__')
+      await wrapper.get('#new-project-name').setValue('Website')
+      await submit(wrapper)
+      expect(wrapper.get('[data-new-error]').text()).toBe('Name taken.')
+      await wrapper.get('select[aria-label="Project"]').setValue('')
+      await submit(wrapper)
+      expect(new Set(keys()).size).toBe(1)
       wrapper.unmount()
     } finally { vi.useRealTimers() }
   })

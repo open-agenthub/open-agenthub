@@ -1,4 +1,6 @@
 // One start of a session, however often it is sent (docs/session-creation.md).
+import { auth } from '../auth.js'
+import { UNREACHABLE } from './errors.js'
 
 // getRandomValues also works on local HTTP origins; randomUUID requires HTTPS.
 export function creationKey() {
@@ -9,27 +11,122 @@ export function creationKey() {
   return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-')
 }
 
-// No answer of the hub: the connection broke (fetch's TypeError), or a proxy answered in its place.
-const lost = e => e?.name === 'TypeError' || [502, 503, 504].includes(e?.status)
+// ---- Starts without a definite answer. Written before the request leaves: after a reload the page would
+// otherwise not know that there was one, and the same task would start twice. sessionStorage, because a start
+// belongs to its tab; per person, because the next one to sign in there must neither see nor use it. Only the
+// key, the time and the kind: the task itself can be private and is not needed to ask.
+
+const PENDING = 'agenthub.starts.'
+// As long as the hub remembers a key (PostgresSessionStore). An older one says nothing any more.
+export const KEPT_MS = 7 * 24 * 60 * 60 * 1000
+const place = () => PENDING + encodeURIComponent(auth.user ?? '')
+
+function pending() {
+  try {
+    const list = JSON.parse(sessionStorage.getItem(place()))
+    return Array.isArray(list) ? list.filter(s => /^[0-9a-f-]{36}$/.test(s?.key) && Date.now() - s.at < KEPT_MS) : []
+  } catch { return [] }
+}
+function keep(list) {
+  try {
+    if (list.length) sessionStorage.setItem(place(), JSON.stringify(list))
+    else sessionStorage.removeItem(place())
+  } catch { /* Without storage only a reload loses the key. */ }
+}
+const remember = (key, routine) => keep([...pending().filter(s => s.key !== key), { key, at: Date.now(), routine }])
+const forget = key => { keep(pending().filter(s => s.key !== key)); held.delete(key) }
+
+// Keys a form holds for its next press, and keys whose request is under way in this page.
+const held = new Set(), flying = new Set()
+const taken = key => held.has(key) || flying.has(key)
+
+/**
+ * The key for the next start: the one of an earlier start without an answer, if nobody holds it. Should that start
+ * have arrived after all, the hub then answers with its session or says that the task is another one.
+ */
+export function takeKey() {
+  const key = pending().filter(s => !taken(s.key)).at(-1)?.key ?? creationKey()
+  held.add(key)
+  return key
+}
+/** The form is gone. What is still open stays stored. */
+export const leaveKey = key => held.delete(key)
+
+// ---- Asking
+
+// Of the hub itself, about this request. Everything else leaves open whether there is a session: no answer, half
+// an answer, an error of the hub or of a proxy, a login that ended, a proxy's limit.
+const definite = e => e?.status >= 400 && e.status < 500 && ![401, 408, 429].includes(e.status)
+// A page of a proxy can be a 200 as well.
+function sessionOf(answer) {
+  if (typeof answer?.id !== 'string' || !answer.id) throw new Error('No session in the answer.')
+  return answer
+}
 // The hub stores the session before it starts the pod, so one that arrived is found soon.
 const PAUSES = [1000, 2000, 4000, 8000]
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
  * Creates the session, and when the answer is lost asks the hub for it. Asking rather than sending again: a hub
- * from before the key would start a second session. `unanswered` on the error means nobody knows, so the key has
- * to be kept for the next try.
+ * from before the key would start a second session. On the error, `settled` means that the key is used up;
+ * without it the key has to be kept for the next try. `unanswered`: nobody knows whether there is a session.
  */
-export async function startSession(api, request, { key, sending, onLost }) {
-  let failure
-  try { return await api.createSession(request, { key, sending }) }
-  catch (e) { if (!lost(e)) throw e; failure = e }
-  onLost?.()
-  for (const ms of PAUSES) {
-    await pause(ms)
-    try { return await api.createdSession(key) }
-    catch (e) { if (e?.status !== 404 && !lost(e)) throw e }
-  }
-  failure.unanswered = true
-  throw failure
+export async function startSession(api, request, { key, routine = false, sending, onLost }) {
+  let failure, left = false
+  const settle = result => { forget(key); return result }
+  flying.add(key)
+  try {
+    try {
+      return settle(sessionOf(await api.createSession(request, { key, sending: () => {
+        if (sending && !sending()) return false
+        remember(key, routine)
+        return left = true
+      } })))
+    } catch (e) {
+      if (e?.name === 'AbortError' && !left) throw e
+      if (definite(e)) throw settle(Object.assign(e, { settled: true }))
+      // Turned away before the hub looked at it, which asking would be too.
+      if (e?.status === 401 || e?.status === 429) throw e
+      failure = e?.status || e?.message === UNREACHABLE ? e : new Error('The server’s answer did not arrive completely.', { cause: e })
+    }
+    onLost?.()
+    for (const ms of PAUSES) {
+      await pause(ms)
+      try { return settle(sessionOf(await api.createdSession(key))) }
+      catch (e) {
+        if (e?.status === 410) throw settle(Object.assign(e, { settled: true }))
+        if (e?.status === 401) break
+      }
+    }
+    throw Object.assign(failure, { unanswered: true })
+  } finally { flying.delete(key) }
+}
+
+/**
+ * After a reload: asks what became of the starts that were still open, and calls `tell` once for each with
+ * { outcome: 'started', session } | 'nothing' | 'deleted' | 'unknown', and `routine`. A form that takes the key
+ * meanwhile finds out by itself.
+ */
+export function recoverStarts(api, tell) {
+  return Promise.all(pending().filter(s => !s.told).map(async ({ key, routine }) => {
+    let last
+    // Also once that form has got its answer, which removes the key.
+    const elsewhere = () => taken(key) || !pending().some(s => s.key === key)
+    for (const ms of [0, ...PAUSES]) {
+      if (ms) await pause(ms)
+      if (elsewhere()) return
+      try {
+        const session = sessionOf(await api.createdSession(key))
+        if (elsewhere()) return
+        forget(key)
+        return tell({ outcome: 'started', session, routine })
+      } catch (e) { last = e }
+      if (elsewhere() || last?.status === 401) return
+      if (last?.status === 410) { forget(key); return tell({ outcome: 'deleted', routine }) }
+    }
+    if (last?.status !== 404) return tell({ outcome: 'unknown', routine })
+    // The key stays for the next start, in case the request was only slow. It is not asked for again.
+    keep(pending().map(s => s.key === key ? { ...s, told: true } : s))
+    return tell({ outcome: 'nothing', routine })
+  }))
 }

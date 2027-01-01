@@ -35,7 +35,7 @@ import SessionResourceFields from './SessionResourceFields.vue'
 import { resourceForm, resourcePayload } from '../lib/resources.js'
 import { placeholdersIn } from '../lib/onboarding.js'
 import { notify } from '../lib/toasts.js'
-import { creationKey, startSession } from '../lib/session-start.js'
+import { leaveKey, startSession, takeKey } from '../lib/session-start.js'
 
 // started: a start that Cancel came too late for; the session exists, the page stays.
 const emit = defineEmits(['project-updated', 'close', 'created', 'started', 'touched'])
@@ -320,8 +320,9 @@ function selectPlaceholder() {
 const start = ref('')
 const started = computed(() => typeof start.value === 'object' ? start.value : null)
 let attempt = null
-// Kept while nobody knows whether a start arrived: pressed again, it is the same start and not a second one.
+// Kept until the hub has said what became of the start: pressed again, it is the same start and not a second one.
 let startKey = null
+onBeforeUnmount(() => { if (startKey) leaveKey(startKey) })
 const answerLost = ref(false)
 function cancel() {
   if (start.value === 'late') return
@@ -336,10 +337,11 @@ const startNote = computed(() => answerLost.value ? `The connection was lost. Ch
   : started.value ? needsSchedule.value ? `The routine “${started.value.session.title}” was saved. Open it to change or delete it.`
     : `“${started.value.session.title}” has started and the agent can already be working. Open it to stop or delete it.` : '')
 
-// Only a start nobody answered keeps its key; after any answer the next press is a new start.
+// Only a definite answer uses the key up; then the next press is a new start.
 async function failedStart(e) {
   const button = needsSchedule.value ? 'Save routine' : 'Start task'
   if (e.unanswered) return `${e.message} It is not known whether this was started. Press ${button} again: the same start never counts twice.`
+  if (!e.settled) return String(e.message || e)
   const key = startKey
   startKey = null
   if (e.code !== 'creation_changed') return String(e.message || e)
@@ -443,8 +445,8 @@ async function submit() {
       const next = agentChoices.value[0]
       throw new Error(`${label} is not available on this hub, so nothing was started.` + (next ? ` ${next.label} is selected now. Check the agent and the billing, then start again.` : ''))
     }
-    startKey ??= creationKey()
-    const session = await startSession(api, request, { key: startKey, onLost: () => { answerLost.value = true },
+    startKey ??= takeKey()
+    const session = await startSession(api, request, { key: startKey, routine: needsSchedule.value, onLost: () => { answerLost.value = true },
       sending: () => { if (!mine.cancelled) start.value = 'sent'; return !mine.cancelled } })
     startKey = null
     if (start.value === 'late') {

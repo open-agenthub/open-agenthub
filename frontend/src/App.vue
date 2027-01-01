@@ -29,6 +29,7 @@ import { provideProgressWarnings } from './lib/progress-warning.js'
 import ToastHost from './components/ToastHost.vue'
 import { clearToast, notify } from './lib/toasts.js'
 import { readableError } from './lib/errors.js'
+import { recoverStarts } from './lib/session-start.js'
 import { inOrder, limited, loadProblem, pollDelay } from './lib/poll.js'
 import { watchResume } from './lib/reconnect.js'
 import { SETTINGS_DEFAULT_TAB, pageFromPath, pagePath, settingsPath, settingsTabFromPath, sharedTokenFromPath } from './lib/routes.js'
@@ -384,6 +385,25 @@ async function newCreated(session, ui) {
   else await refresh()
 }
 
+// A start that was still open when the page was reloaded (docs/session-creation.md). Its session is opened,
+// unless the person has gone somewhere since; its task is not here any more, so nothing is started again.
+function recoverOpenStarts() {
+  const loaded = [page.value, activeId.value].join()
+  const still = () => [page.value, activeId.value].join() === loaded
+  const say = (kind, text) => notify({ kind, text, sticky: true })
+  void recoverStarts(api, async ({ outcome, session, routine }) => {
+    if (outcome === 'nothing') return say('warn', routine ? 'No routine was saved: your last one did not reach the server. Create it again if you still want it.'
+      : 'Nothing was started: your last task did not reach the server. Start it again if you still want it.')
+    if (outcome === 'deleted') return say('info', `Your last ${routine ? 'routine had been saved' : 'task had started'} and has been deleted since.`)
+    if (outcome === 'unknown') return say('warn', `It is not known yet whether your last ${routine ? 'routine was saved' : 'task was started'}. Look in the list before you start it again.`)
+    if (still()) await refresh()
+    const open = still()
+    if (open) selectSession(session.id)
+    else void refresh()
+    say('info', `“${session.title || 'Session'}” ${routine ? 'was saved' : 'had started'} before the page was reloaded.${open ? '' : ' It is in your list.'}`)
+  })
+}
+
 // Derives page + settings tab + session from the URL, on load and on every popstate.
 function restoreLocation() {
   initialUi.value = null
@@ -483,6 +503,7 @@ onMounted(async () => {
   if (phoneQuery) { followPhone(); phoneQuery.addEventListener?.('change', followPhone) }
   if (needsLogin || sharedToken) return
   if (!(await handleLicenseReturn())) restoreLocation()
+  recoverOpenStarts()
   window.addEventListener('popstate', restoreLocation)
   window.addEventListener('keydown', onKey)
   // Together: the Inbox shows until both are known, and on a first visit the guide should come first.
