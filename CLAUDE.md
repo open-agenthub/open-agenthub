@@ -92,6 +92,11 @@ prevents:
 // fetching its state fails the TLS handshake against a plain-HTTP port.
 ```
 
+In the backend, a `BackgroundService` catches each pass with
+`catch (Exception e) when (BackgroundPass.GoesOn(e, stoppingToken))`, not with a list of types and not
+with a bare `catch (OperationCanceledException)`: an exception that leaves `ExecuteAsync` stops the whole
+hub, and a timeout is not a shutdown (`docs/background-services.md`).
+
 Do not add a comment that restates the code. Do not leave commented-out code behind.
 
 ## Things that will bite you

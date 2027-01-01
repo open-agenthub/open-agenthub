@@ -137,7 +137,7 @@ public sealed class SlackSocketModeService : BackgroundService
     private async Task HandleEventAsync(JsonElement root, CancellationToken ct)
     {
         try { await HandleEventCoreAsync(root, ct); }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { _log.LogWarning(ex, "Handling a Slack event failed; continuing"); }
     }
 
@@ -392,7 +392,7 @@ public sealed class SlackSocketModeService : BackgroundService
     private async Task HandleInteractiveAsync(JsonElement root, CancellationToken ct)
     {
         try { await HandleInteractiveCoreAsync(root, ct); }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { _log.LogWarning(ex, "Handling a Slack interaction failed; continuing"); }
     }
 

@@ -116,7 +116,7 @@ public sealed class SignalReceiveService : BackgroundService
             if (envelope is not null)
             {
                 try { await DispatchAsync(envelope, ct); }
-                catch (OperationCanceledException) { throw; }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex) { _log.LogWarning(ex, "Handling a Signal message failed; continuing"); }
             }
         }

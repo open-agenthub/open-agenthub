@@ -1,5 +1,3 @@
-using Npgsql;
-
 namespace AgentHub.Api.Library;
 
 /// <summary>
@@ -22,7 +20,7 @@ public sealed class SkillSearchVectorWorker(ISkillStore skills, ILogger<SkillSea
                 return;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception e) when (e is NpgsqlException or TimeoutException)
+            catch (Exception e) when (Services.BackgroundPass.GoesOn(e, stoppingToken))
             {
                 // The kind only. Searching works meanwhile, only slower.
                 logger.LogWarning("Could not prepare all skills for faster searches ({Failure}); trying again in a minute", e.GetType().Name);
