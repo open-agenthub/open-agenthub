@@ -1750,7 +1750,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (_opts.WorkspaceVolumePersistent && _workspaceVolumes is not null && SessionWorkspaceVolumes.Supported(rec))
                 await _workspaceVolumes.CreateAsync(rec, _opts.WorkspaceVolumeSize, _opts.WorkspaceVolumeStorageClass, ct);
             await RegisterEphemeralSourcesAsync(owner, id, preparedEphemeral, ct);
-            if (once is { Sources: true }) await _store.SourcesStoredAsync(id, ct);
+            // Also without a key: whatever came with the routine is stored now.
+            if (rec.Mode == SessionMode.Scheduled && _startMarker is not null) await _store.SourcesStoredAsync(id, ct);
             await SpawnAsync(owner, rec, req, resume: false, ct);
         }
         // The session stays and can be resumed, so it keeps its sources.
@@ -3352,7 +3353,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             async (diagnostic, resourceCt) =>
             {
                 // For a routine that exists: failed, it could not be given its schedule any more.
-                if (refuseWithoutLogin) throw new InvalidOperationException(SessionStartupFailure.Redact(diagnostic));
+                if (refuseWithoutLogin) throw new InvalidOperationException(SessionStartupFailure.Redact(diagnostic.Replace("[agent] ", "")));
                 rec.Status = "Failed";
                 rec.FailureReason = SessionStartupFailure.Redact(diagnostic);
                 await StoreChangeAsync(rec, resourceCt, nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason));

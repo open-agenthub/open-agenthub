@@ -4,6 +4,7 @@
 // open-core. Source-available under the Open AgentHub Enterprise License
 // (see ee/LICENSE); a valid subscription is required for production use.
 // -----------------------------------------------------------------------------
+using AgentHub.Api.Models;
 using AgentHub.Api.Services;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;

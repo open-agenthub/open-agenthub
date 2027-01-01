@@ -217,7 +217,7 @@ public sealed class MissingScheduleTests
         var secret = await scene.Service.UpsertSessionSecretAsync("owner", new("SHOP_KEY", "env", "value", null));
         var routine = await scene.RoutineAsync(r => r with { SecretIds = [secret.Id] });
         scene.Rig.CreatedSchedules.Clear();
-        if (lost == "login") await scene.Service.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "" });
+        if (lost == "login") scene.Rig.DropSecret($"creds-{KubernetesSessionService.OwnerKey("owner")}");
         if (lost == "secret") await scene.Service.DeleteSessionSecretAsync("owner", secret.Id);
         if (lost == "project") await scene.SqlAsync($"UPDATE sessions SET project_id = 'gone' WHERE id = '{routine.Id}'");
         var error = await Record.ExceptionAsync(() => scene.Service.CreateScheduleAgainAsync("owner", routine.Id));

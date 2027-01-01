@@ -19,7 +19,7 @@ defineEmits(['select', 'remove', 'resume', 'pause', 'edit', 'duplicate', 'share'
 
 const now = useClock()
 const asking = inject('sessionsAsking', ref(new Set()))
-function hasProblem(s) { return Boolean(s.failureReason || s.secretsWithdrawn || s.scheduleSecretsOutdated || s.scheduleMoveUnfinished) }
+function hasProblem(s) { return Boolean(s.failureReason || s.secretsWithdrawn || s.scheduleSecretsOutdated || s.scheduleMoveUnfinished || s.scheduleState === 'missing') }
 const isShared = s => Boolean(s.accessRole) && s.accessRole !== 'Owner'
 function access(s) {
   if (!isShared(s)) return ''
@@ -49,6 +49,7 @@ watch(() => props.active, id => {
            A reason alone does not mean the session never started: running out of memory after hours leaves
            one too. And a pod that still tries to pull its image has one without having failed. -->
       <div v-if="s.failureReason" class="startup-failure" data-session-failure-marker>{{ s.phase === 'Failed' ? 'Failed' : 'Cannot start' }} · open for details</div>
+      <div v-if="s.scheduleState === 'missing'" class="startup-failure" data-schedule-missing>No schedule · does not run</div>
       <div v-if="s.secretsWithdrawn" class="startup-failure" data-secrets-withdrawn>Secrets withdrawn · open to retry</div>
       <div v-if="s.scheduleSecretsOutdated" class="startup-failure" data-schedule-secrets-outdated>Schedule secrets outdated · open to update</div>
       <div v-if="s.scheduleMoveUnfinished" class="startup-failure" data-schedule-move-unfinished>Move unfinished · schedule paused</div>
