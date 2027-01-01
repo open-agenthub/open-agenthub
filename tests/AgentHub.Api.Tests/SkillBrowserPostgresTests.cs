@@ -91,6 +91,15 @@ public class SkillBrowserPostgresTests
         Assert.Equal(new SkillSaver("person"), bob[0]);
         Assert.All(bob.Where(s => s.Kind == "session"), s => Assert.Equal(new SkillSaver("session"), s));
         Assert.All(bob.Where(s => s.Name is not null), s => Assert.Equal("alice", s.Name));
+
+        // The older field and the MCP tool must not give away what savedBy keeps.
+        Assert.Equal(["carol", "session:deleted", "session:s1", "alice"], await rig.CreatedByAsync("alice", id));
+        Assert.DoesNotContain(await rig.CreatedByAsync("bob", id), by => by is not ("another person" or "session" or "alice"));
+        Assert.Contains("session:s1", await rig.McpVersionsAsync("alice", id));
+        var told = await rig.McpVersionsAsync("bob", id);
+        Assert.Contains("another person", told);
+        Assert.DoesNotContain("session:", told);
+        Assert.DoesNotContain("carol", told);
     }
 
     [PostgreSqlFact]
@@ -238,10 +247,25 @@ public class SkillBrowserPostgresTests
             return controller;
         }
 
-        public async Task<IReadOnlyList<SkillSaver>> VersionSaversAsync(string user, string id)
+        public async Task<IReadOnlyList<SkillSaver>> VersionSaversAsync(string user, string id) =>
+            (await VersionsAsync(user, id)).Select(v => v.SavedBy!).ToList();
+
+        public async Task<IReadOnlyList<string>> CreatedByAsync(string user, string id) =>
+            (await VersionsAsync(user, id)).Select(v => v.CreatedBy).ToList();
+
+        public async Task<string> McpVersionsAsync(string user, string id)
+        {
+            var request = System.Text.Json.JsonSerializer.SerializeToElement(new
+            { jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = "list_skill_versions", arguments = new { name = id } } });
+            var session = new SessionRecord { Id = "x", Owner = user, Title = "t", AgentSessionId = "x", CallbackToken = "x" };
+            var answer = await new SkillLibraryMcpService(Access(true), Db.Skills, Search).HandleAsync(request, session, default);
+            return answer!["result"]!["content"]![0]!["text"]!.GetValue<string>();
+        }
+
+        private async Task<List<SkillVersionInfo>> VersionsAsync(string user, string id)
         {
             var api = As(new SkillsController(Db.Skills, Access(true), Db.Shares, Search, Projects, Browser()), user);
-            return Assert.IsType<List<SkillVersionInfo>>(Assert.IsType<OkObjectResult>(await api.Versions(id, default)).Value).Select(v => v.SavedBy!).ToList();
+            return Assert.IsType<List<SkillVersionInfo>>(Assert.IsType<OkObjectResult>(await api.Versions(id, default)).Value);
         }
 
         public ValueTask DisposeAsync() => Db.DisposeAsync();

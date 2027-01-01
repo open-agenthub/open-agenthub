@@ -16,7 +16,8 @@ Settings → Skills was a list with a form. It did not say what the system alrea
 - **Who saved a version is answered for the reader.** The stored value is a user name or `session:<id>`. A session's title
   can say what somebody is working on, so it is given only to those who may open that session; for everyone else, and for
   a session that is gone, it is "a session". A person is named when it is the reader or the owner of the skill, whom the
-  share names already.
+  share names already. The older field `createdBy` and the MCP tool `list_skill_versions` follow the same rule: the owner
+  gets the stored value, others "session" or "another person" in its place.
 - **A skill of one's own that is shared with everyone is in two libraries**, its own and the organisation's. *Rejected: only
   its own*: the organisation's library then looks empty to exactly the person who filled it. Totals count it once.
 - **A deleted project keeps an entry, without a name.** Deleting a project leaves its skills where they were, so nobody

@@ -93,7 +93,7 @@ public sealed class SkillsController : ControllerBase
         var savers = _browser is null ? null
             : await _browser.SaversAsync(owner, versions.Select(v => (record.Owner, v.CreatedBy)), ct);
         return Ok(versions
-            .Select(v => new SkillVersionInfo(v.Version, v.Name, v.Description, v.CreatedBy, v.Comment, v.CreatedAt,
+            .Select(v => new SkillVersionInfo(v.Version, v.Name, v.Description, v.CreatedByFor(owner, record.Owner), v.Comment, v.CreatedAt,
                 savers?[(record.Owner, v.CreatedBy)]))
             .ToList());
     }
