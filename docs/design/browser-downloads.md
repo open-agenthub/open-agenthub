@@ -17,8 +17,11 @@ The supervisor marks the original file response as an attachment before
 the PDF viewer can open it.
 Chromium stages the bytes and reports completion. A regular HTML navigation
 is left alone. This preserves POST bodies, cookies and
-responses from a service worker. Page-generated blob and data downloads
-get their own result code until the next increment.
+responses from a service worker. For exports built by the page with `blob:` or
+`data:`, Chromium supplies the completed file. The supervisor uses the
+clicking frame's origin and the same staging location and size limits.
+Reading these URLs in the hub would require moving page-local data out
+of its browser context. Neither URL is stored in transfer history.
 
 The browser allows 60 seconds for the start and two minutes from the first
 byte. It stages the first file on a 64 MiB memory volume and counts bytes
@@ -70,3 +73,41 @@ large body is still arriving. The hub records the smaller of the configured
 Files limit for that type and storage backend and the browser ceiling. A
 failure before storage can then explain the applicable limit. A lost
 progress message does not prevent the final stream from claiming the ticket.
+
+## Embedded portals
+
+A viewer can open a menu and choose an export inside an embedded portal.
+Chromium may run that page in another process. The supervisor follows the
+selected tab's frame tree and listens for clicks and document responses in
+each attached frame. A context number is local to its debugging session,
+so both identifiers must match. A frame that disappears during setup does
+not prevent a download from the other frames.
+
+Watching every frame in the browser would include unrelated tabs. Watching
+only the top document misses clicks in an embedded portal, and listening
+only for completed downloads misses inline PDFs opened by the viewer.
+
+## Frames and navigation
+
+The selected document's click covers document navigations that begin after
+it in that tab. A form may target an existing hidden frame, a sibling or
+the top page. Restricting capture to newly created frames would lose those
+exports. A navigation already underway when the person clicks is outside
+that window.
+
+An ordinary document commit in the clicked frame consumes the click. A new
+document in another frame removes that frame from the candidates. An
+attachment has no document commit. Chromium does not always distinguish a
+portal export from a simultaneous automatic navigation in the selected tab.
+An unrelated frame navigating directly to an attachment during that window
+can therefore supply the first file. The one-file limit and Files checks
+still apply. Check the name and site in the conversation.
+
+Removing a dialog frame ends its click. The parent can start a navigation
+within 250 ms of removal because a single export handler often closes the
+dialog and starts the file in either order. The interval applies only to
+starting a navigation. A response to an eligible request can arrive later,
+within the usual time limits. Redirects keep the original navigation. A
+new navigation in that target needs its own eligible start. Replacing the document in place has no grace
+period. Waiting for the parent to render or load a new document would give
+unrelated frames too much time to claim an export.
