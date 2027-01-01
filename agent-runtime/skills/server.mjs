@@ -139,7 +139,10 @@ export function createProxy(options = {}) {
 
   async function download(outDir, archive, skill) {
     const target = path.resolve(outDir);
-    const refuse = () => { throw new Error('Local edits kept, use get_skill in another directory to compare.'); };
+    const refuse = (managed = false) => {
+      const discard = managed ? ' To discard your edit, delete this skill folder and the next sync will restore the current library version.' : '';
+      throw new Error('Local edits kept, use get_skill in another directory to compare.' + discard);
+    };
     if (!skill || !root) {
       if (fs.existsSync(target) && (!fs.lstatSync(target).isDirectory() || fs.readdirSync(target).length)) refuse();
       return writeBundle(target, archive, deps);
@@ -161,7 +164,7 @@ export function createProxy(options = {}) {
             const copy = sync.copyBase(root, dir, skill.name);
             const expected = managed ? sync.readManifest(root).hashes[skill.name]
               : copy?.dir === fs.realpathSync(dir) && copy.hash;
-            if (!expected || sync.hashDirectory(dir, fs, true) !== expected) refuse();
+            if (!expected || sync.hashDirectory(dir, fs, true) !== expected) refuse(managed && sync.readManifest(root).skills.includes(skill.name));
           }
         }
         fs.mkdirSync(root, { recursive: true });

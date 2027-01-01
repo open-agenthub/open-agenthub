@@ -85,6 +85,11 @@ function checkCopy(mode) {
     assert.match(upload.content[0].text, /now v2.*compare/);
     assert.doesNotMatch(upload.content[0].text, /base_version/);
     assert.match(b.call('get_skill'), /new.js/);
+    assert.match(a.call('get_skill', { out_dir: a.dir }), /discard your edit.*next sync/);
+    fs.rmSync(a.dir, { recursive: true });
+    a.pull();
+    assert.equal(fs.readFileSync(path.join(a.dir, 'SKILL.md'), 'utf8'), '# two');
+    assert.deepEqual(fs.readdirSync(a.dir).sort(), ['SKILL.md', 'new.js']);
     console.log('Nested helper retained v1 after comparison with v2 in the same proxy');
   } else if (mode === 'local') {
     const file = path.join(a.dir, 'SKILL.md');
