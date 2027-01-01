@@ -60,6 +60,59 @@ test('a message with a file waits without its text, and is known by it once it h
   assert.deepEqual(read(user(file), queue('enqueue', '/compact')), { waiting: ['/'], started: [file] });
 });
 
+test('only what started in this turn is reported as started', () => {
+  const file = '/workspace/report.pdf', answer = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } };
+  // Typed again after its first turn.
+  assert.deepEqual(read(user(file), answer, user('web'), queue('enqueue')), { waiting: ['/'], started: [] });
+  // Twice in one turn, and a third one waits.
+  assert.deepEqual(read(user('web'), answer, user(file), user(file), queue('enqueue')), { waiting: ['/'], started: [file, file] });
+  // Taken into the turn after the agent had written something.
+  assert.deepEqual(read(user(file), answer, queue('enqueue'), queue('enqueue', 'ok'), queue('remove', 'ok'), { type: 'attachment', attachment: { type: 'queued_command', prompt: 'ok' } }), { waiting: ['/'], started: [file] });
+});
+
+test('any sequence of prompts and turns reads as what waits and what has started', () => {
+  const texts = ['ok', 'And the tests?', '/files/a.png what?', '/files/b.pdf', '/compact', task];
+  const hidden = text => text.startsWith('/');
+  for (let seed = 1; seed <= 3000; seed++) {
+    let state = seed;
+    const random = n => { state = (state * 48271) % 2147483647; return state % n; };
+    const rows = [], log = [];
+    let waiting = [], turn = [];
+    const begin = prompts => { for (const text of prompts) { rows.push(user(text)); turn.push(text); } };
+    for (let step = 0; step < 16; step++) {
+      const what = random(5);
+      if (what < 3) {
+        const text = texts[random(texts.length)];
+        log.push((turn.length ? 'waits: ' : 'starts: ') + text);
+        if (!turn.length) begin([text]);
+        else { rows.push(hidden(text) ? queue('enqueue') : queue('enqueue', text)); waiting.push(text); }
+      } else if (what === 3 && turn.length) {
+        // Claude takes some of what waits into the turn, a person's prompt before the end of a command. A prompt that
+        // the queue has no text for is not taken in (measured), it starts a turn of its own.
+        rows.push({ type: 'assistant', message: { role: 'assistant', content: [] } });
+        const joins = waiting.filter(text => !hidden(text) && text !== task);
+        log.push('taken in: ' + joins.length);
+        for (const text of joins) rows.push(queue('remove', text));
+        for (const text of joins) rows.push({ type: 'attachment', attachment: { type: 'queued_command', prompt: text } });
+        waiting = waiting.filter(text => !joins.includes(text));
+        turn.push(...joins);
+      } else if (what === 4 && turn.length) {
+        rows.push({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } });
+        log.push('end');
+        const expected = { waiting: waiting.filter(text => text !== task).map(text => hidden(text) ? '/' : text), started: turn.filter(hidden) };
+        const actual = read(...rows);
+        actual.waiting.sort(); expected.waiting.sort();
+        assert.deepEqual(actual, expected, 'seed ' + seed + '\n' + log.join('\n'));
+        // What waits runs as the next turn, the end of a command after the people's prompts.
+        const next = [...waiting.filter(text => text !== task), ...waiting.filter(text => text === task)];
+        for (const _ of next) rows.push(queue('dequeue'));
+        waiting = []; turn = [];
+        begin(next);
+      }
+    }
+  }
+});
+
 test('what is not clear counts as nothing waiting', () => {
   assert.deepEqual(waiting(queue('enqueue', 'a'), queue('brand-new')), []);
   assert.deepEqual(waiting(queue('enqueue', 'a'), '{"type":"queue-operation","oper'), ['a']);
@@ -78,7 +131,7 @@ test('the report names at most ten prompts, and only with the session\'s token',
     assert.equal(started, undefined);
     assert.deepEqual(promptReport({ transcript_path }, { HOME: home }), {});
     // A file waits, another one is running.
-    const rows = [queue('enqueue'), queue('dequeue'), user('/w/a.png what?'), queue('enqueue')];
+    const rows = [user('web'), queue('enqueue'), queue('dequeue'), user('/w/a.png what?'), queue('enqueue')];
     fs.writeFileSync(transcript_path, rows.map(row => JSON.stringify(row)).join('\n'));
     assert.deepEqual(promptReport({ transcript_path }, { HOME: home, AGENTHUB_CALLBACK_TOKEN: 'callback-token' }),
       { waiting: ['/'], started: [promptKey('/w/a.png what?', 'callback-token')] });

@@ -125,7 +125,7 @@ too, it answers that one, and the others stay open.
 
 Claude queues a prompt that starts with a slash without its text, and every message with a file starts with
 the path of the file. The hub marks such a message. The hook reports that a prompt without a text waits, and
-which of them have started, so that a `/compact` typed in the web does not hold back the answer to a picture.
+which of them started in this turn, so that a `/compact` typed in the web does not hold back the answer to a picture.
 
 An answer that waits to be sent goes out although the person writes again. Before, the new message dropped
 it. A prompt from the web still drops it: the person is in the session and sees the answer there, and a row

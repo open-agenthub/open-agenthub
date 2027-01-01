@@ -170,16 +170,19 @@ public sealed class ChatCompletions(IConfiguration cfg)
         await QueueAsync(conn, null, session, platform, notice, ct, report);
     }
 
-    // The open prompts that have not started according to the report. Two can have the same text, so they are counted.
-    // A marked one (ChatPromptKey.Stored) can be behind a waiting prompt without a text, unless it is known to have started.
+    // The open prompts that the end of this turn does not answer, by counting. $8 are the prompts that wait, '/' for one
+    // without a text, and $9 those without a text that started in this turn.
+    // - A prompt whose text the agent shows stays open as often as it waits.
+    // - Of the marked ones (ChatPromptKey.Stored), which wait without a text, those that started are answered. Of the
+    //   others the latest stay open, as many as wait.
     private const string StillOpen = """
-        ARRAY(SELECT key FROM (SELECT key, place, row_number() OVER (PARTITION BY key) AS same,
-                row_number() OVER (PARTITION BY key LIKE '/%' AND NOT substr(key, 2)=ANY($9) ORDER BY place) AS hidden
-                FROM unnest(c.open) WITH ORDINALITY AS known(key, place)) AS known
-            WHERE same <= (SELECT count(*) FROM unnest($8) AS waiting WHERE waiting=ltrim(key, '/'))
-                OR key LIKE '/%' AND NOT substr(key, 2)=ANY($9)
-                    AND (SELECT count(*) FROM unnest(c.open) AS other(key) WHERE key LIKE '/%' AND NOT substr(key, 2)=ANY($9)) - hidden
-                        < (SELECT count(*) FROM unnest($8) AS waiting WHERE waiting='/')
+        ARRAY(SELECT key FROM (
+                SELECT key, place, hidden, same, row_number() OVER (PARTITION BY hidden AND same > begun ORDER BY place DESC) AS latest, begun
+                FROM (SELECT key, place, key LIKE '/%' AS hidden, row_number() OVER (PARTITION BY key ORDER BY place) AS same,
+                        (SELECT count(*) FROM unnest($9) AS started WHERE '/' || started=key) AS begun
+                    FROM unnest(c.open) WITH ORDINALITY AS known(key, place)) AS counted) AS ranked
+            WHERE CASE WHEN hidden THEN same > begun AND latest <= (SELECT count(*) FROM unnest($8) AS waiting WHERE waiting='/')
+                ELSE same <= (SELECT count(*) FROM unnest($8) AS waiting WHERE waiting=key) END
             ORDER BY place)
         """;
 

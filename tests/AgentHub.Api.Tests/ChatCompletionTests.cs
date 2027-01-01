@@ -383,7 +383,7 @@ public class ChatCompletionTests
         }
         // Behind a turn from the web.
         await Write(photo);
-        await End("web answer", "t1", [hidden], "/workspace/.agenthub/files/old/old.png");
+        await End("web answer", "t1", [hidden]);
         Assert.Null(await SentAsync());
         await End("a cat", "t2", []);
         Assert.Equal("a cat", await SentAsync());
@@ -416,6 +416,23 @@ public class ChatCompletionTests
         await End("the report says", "t8", []);
         Assert.Equal("the report says", await SentAsync());
 
+        // The same path typed again: its earlier turn says nothing about this one.
+        await Write(report);
+        await End("first", "t30", []);
+        Assert.Equal("first", await SentAsync());
+        await Write(report);
+        await End("web answer", "t31", [hidden]);
+        Assert.Null(await SentAsync());
+        await End("second", "t32", []);
+        Assert.Equal("second", await SentAsync());
+        // Twice at once, one running and one waiting.
+        await Write(report);
+        await Write(report);
+        await End("first", "t33", [hidden], report);
+        Assert.Equal("first", await SentAsync());
+        await End("second", "t34", []);
+        Assert.Equal("second", await SentAsync());
+
         // Both wait, and a text besides.
         await Write(photo);
         await Write("And the tests?");
@@ -433,4 +450,64 @@ public class ChatCompletionTests
     [Fact]
     public void AReportKeepsOnlyEntriesOfTheRightShape() =>
         Assert.Equal(["/", new string('a', 32)], ChatPromptKey.Clean(["/", "", "x", new string('a', 32), new string('b', 33), null!]));
+
+    /// <summary>
+    /// A person in the chat and one in the web write at any moment, and the agent takes prompts as Claude does: into the
+    /// running turn, or all that wait as the next one. Whatever the sequence, a message from chat gets the end of the turn
+    /// that answered it, once, and the chat gets no other. The reports are what the runtime makes of that state
+    /// (waiting-prompts.test.js runs the same kind of sequence against the rows of the transcript).
+    /// </summary>
+    [PostgreSqlFact]
+    public async Task EveryMessageGetsTheEndOfTheTurnThatAnsweredIt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: true);
+        await db.AddSessionAsync("alice", "s1");
+        var store = new ChatCompletions(db.Configuration);
+        await store.InitializeAsync();
+        var session = (await db.Sessions.GetByIdAsync("s1"))!;
+        session.Mode = SessionMode.Interactive;
+        // Texts repeat. The ones of the two people differ: of two equal prompts nobody can say which one waits.
+        string[] chat = ["ok", "And the tests?", "/files/a/photo.png What is this?", "/files/b/report.pdf"], web = ["go on", "/compact", "/files/c/web.png"];
+        bool Hidden(string text) => text.StartsWith('/');
+        string Key(string text) => ChatPromptKey.For(text, session.CallbackToken);
+        for (var seed = 0; seed < 150; seed++)
+        {
+            var random = new Random(seed);
+            var steps = new List<string>();
+            List<(string Text, bool Chat)> queue = [], turn = [];
+            await store.ResetAsync("s1", true, default);
+            for (var step = 0; step < 14 || turn.Count > 0; step++)
+            {
+                // Towards the end only turns end, until nothing waits.
+                var what = step < 14 ? random.Next(5) : 4;
+                if (what < 3)
+                {
+                    var fromChat = what < 2;
+                    var text = fromChat ? chat[random.Next(chat.Length)] : web[random.Next(web.Length)];
+                    steps.Add($"{(fromChat ? "chat" : "web")}: {text}{(turn.Count == 0 ? " (starts)" : "")}");
+                    if (fromChat) await store.BeginAsync("s1", "alice", "telegram", default, text);
+                    (turn.Count == 0 ? turn : queue).Add((text, fromChat));
+                }
+                else if (what == 3)
+                {
+                    // The CLI takes what waits into the running turn.
+                    steps.Add("taken in: " + queue.Count);
+                    turn.AddRange(queue);
+                    queue.Clear();
+                }
+                else if (turn.Count > 0)
+                {
+                    steps.Add($"end {step}, waiting {queue.Count}");
+                    await store.QueueAsync(session, "telegram", $"end {step}", default, new($"t{step}", false,
+                        queue.Select(p => Hidden(p.Text) ? ChatPromptKey.Hidden : Key(p.Text)).ToArray(),
+                        queue.Any(p => Hidden(p.Text)) ? turn.Where(p => Hidden(p.Text)).Select(p => Key(p.Text)).ToArray() : []));
+                    await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
+                    var sent = (await store.ClaimAsync(default))?.Text;
+                    Assert.True(sent == (turn.Any(p => p.Chat) ? $"end {step}" : null), $"seed {seed}: sent {sent ?? "nothing"} after\n" + string.Join("\n", steps));
+                    turn = [.. queue];
+                    queue.Clear();
+                }
+            }
+        }
+    }
 }

@@ -30,11 +30,12 @@ const shown = text => { const plain = promptText(text); return plain.startsWith(
 
 /**
  * What the transcript says at the end of a turn: the texts of the prompts that `wait`, in the order they came,
- * HIDDEN for one without a text, and which of the hidden ones have `started`. Nothing when it is not clear.
+ * HIDDEN for one without a text, and which of the hidden ones `started` in this turn. Nothing when it is not clear.
  */
 function readPrompts(lines) {
   let waiting = [], count = 0;
-  const started = [], removed = [];
+  let started = [], answering = false;
+  const removed = [];
   let pictures = null;
   const take = text => {
     const at = waiting.indexOf(text);
@@ -42,7 +43,7 @@ function readPrompts(lines) {
   };
   for (const line of lines) {
     // Most rows are neither, and a transcript can be long.
-    if (!/"queue-operation"|"queued_command"|"type":"user"/.test(line)) continue;
+    if (!/"queue-operation"|"queued_command"|"type":"user"|"type":"assistant"/.test(line)) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (row.type === 'queue-operation') {
@@ -56,6 +57,8 @@ function readPrompts(lines) {
         if (typeof row.content === 'string') { take(shown(row.content)); removed.push(shown(row.content)); }
       } else return { waiting: [], started: [] };
       if (count === 0) waiting = [];
+    } else if (row.type === 'assistant') {
+      if (!row.isSidechain) answering = true;
     } else if (row.type === 'attachment' && row.attachment?.type === 'queued_command' && typeof row.attachment.prompt === 'string') {
       // A prompt that is taken into the running turn leaves two rows, a remove and this one.
       const at = removed.indexOf(shown(row.attachment.prompt));
@@ -71,7 +74,11 @@ function readPrompts(lines) {
         const files = [...text.matchAll(/\[Image: source: ([^\]\n]+)\]/g)].map(match => match[1]);
         if (pictures && files.length) { pictures.push(...files); started[started.length - 1] = promptText(pictures.join(' ')); }
       } else if (row.origin?.kind === 'plugin') take(HIDDEN);
-      else start(text);
+      else {
+        // The agent has written since the last prompt, so this one starts a turn. Several that waited start together.
+        if (answering) { started = []; answering = false; }
+        start(text);
+      }
     }
   }
   return { waiting, started };
@@ -87,7 +94,7 @@ function readPrompts(lines) {
 }
 
 /** For the report of a turn's end, at most ten of each: the keys of the prompts that `waiting`, HIDDEN as it is, and of
- * the hidden ones that `started`. Nothing at all when no prompt waits. */
+ * the hidden ones that `started` in this turn, each as often as it did. Nothing at all when no prompt waits. */
 function promptReport(payload, env = process.env) {
   const token = env.AGENTHUB_CALLBACK_TOKEN;
   const file = token && reminderTurn.transcriptInHome(payload.transcript_path, env);
