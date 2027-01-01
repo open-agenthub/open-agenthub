@@ -2,7 +2,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { hubError, isPassingStatus, waitForHub } = require('../common/hub-wait');
+const { endedByItself, hubError, isPassingStatus, tellAgent, waitForHub } = require('../common/hub-wait');
 
 const MAX_STDIN_BYTES = 256 * 1024;
 const MAX_REQUEST_BYTES = 64 * 1024;
@@ -173,6 +173,16 @@ async function handlePermissionRequest(tool, input, eventName = 'PermissionReque
     return;
   }
 
+  // Codex kills this hook when a person interrupts the agent; the session agent then takes the request back (#1095).
+  await tellAgent({ event: 'approval-request', id: initial.id, pid: process.pid });
+  try {
+    await waitForDecision(initial.id, tool, input, eventName);
+  } finally {
+    await endedByItself(initial.id);
+  }
+}
+
+async function waitForDecision(id, tool, input, eventName) {
   const interactive = (process.env.AGENTHUB_MODE || 'interactive').toLowerCase() === 'interactive';
   const seconds = interactive
     ? boundedInteger(process.env.AGENTHUB_CODEX_INTERACTIVE_APPROVAL_SECONDS, 1800, 1, 1800)
@@ -188,7 +198,7 @@ async function handlePermissionRequest(tool, input, eventName = 'PermissionReque
     await new Promise(resolve => setTimeout(resolve, Math.min(interval, deadline - Date.now())));
     let response;
     try {
-      response = await requestJsonOnce(`/permission/${encodeURIComponent(initial.id)}`);
+      response = await requestJsonOnce(`/permission/${encodeURIComponent(id)}`);
       unanswered = false;
     } catch (error) {
       // The request is filed, so the person can still answer it once the hub is back.
@@ -206,6 +216,10 @@ async function handlePermissionRequest(tool, input, eventName = 'PermissionReque
     else await emitApproved(tool, input, eventName);
     return;
   }
+  // Nobody can use an answer from now on. One that came in this moment still counts.
+  const last = await requestJsonOnce(`/permission/${encodeURIComponent(id)}/expire`, { method: 'POST', body: {} }).catch(() => null);
+  if (last?.decision === 'allow' || last?.decision === 'allowAlways') return emitApproved(tool, input, eventName);
+  if (last?.decision === 'deny') return emitDecision(eventName, 'deny');
   // A healthy approval service returning pending is different from an unavailable service.
   emitDecision(eventName, 'deny', unanswered ? APPROVAL_UNAVAILABLE : APPROVAL_TIMED_OUT);
 }

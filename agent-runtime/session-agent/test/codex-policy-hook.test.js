@@ -708,3 +708,20 @@ test('an approval request names the server of a resource tool, and of no other t
     } finally { await server.close(); }
   }
 });
+
+test('the session agent hears which request the hook waits for, and that it ended by itself (#1095)', async () => {
+  const agent = await startServer(Array(9).fill({ body: '{}' }));
+  const port = new URL(agent.url).port;
+  for (const [last, decision] of [['{"decision":"expired"}', 'deny'], ['{"decision":"allow"}', undefined]]) {
+    // At its limit it takes the request back itself. A decision of that moment still counts.
+    const server = await startServer([{ body: '{"decision":"ask"}' }, { body: '{"id":"request-1"}' }, { body: '{"decision":"pending"}' }, { body: last }, { body: '{"decision":"ask"}' }]);
+    agent.requests.length = 0;
+    const result = await runHook(preTool(), { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_PORT: port, AGENTHUB_APPROVAL_POLLS: '1', AGENTHUB_APPROVAL_INTERVAL_MS: '10' });
+    assert.equal(result.output?.hookSpecificOutput.permissionDecision, decision);
+    assert.equal(server.requests[3].path, '/permission/request-1/expire');
+    const told = agent.requests.map(r => JSON.parse(r.body));
+    assert.deepEqual(told.map(m => [m.event, m.id, typeof m.pid, m.done]), [['approval-request', 'request-1', 'number', undefined], ['approval-request', 'request-1', 'undefined', true]]);
+    await server.close();
+  }
+  await agent.close();
+});

@@ -20,19 +20,18 @@
 // stop payload carries neither, so its question is a generic line — the thread still opens
 // and the web terminal (linked in the header) has the text.
 //
-// Timing caveat, documented rather than solved: the skill reminder runs on the same Stop and
-// may continue the turn once. That continuation ends with stop_hook_active (Codex) or
-// loop_count > 0 (Cursor), which this hook ignores — so the chat sees the substantive
-// answer a few seconds before the agent is truly idle, instead of the reminder's one-line
-// reply. A reply from chat takes longer than that turn, so the window is theoretical.
+// The skill reminder runs on the same Stop and may continue the turn once. The end of that
+// continuation is left out when it only answered the reminder (reminder-turn.js): the chat sees the
+// substantive answer a few seconds before the agent is truly idle. A continuation that answered a
+// person or another agent is an answer like any other. stop_hook_active and loop_count alone do not
+// tell them apart, and skipping on them kept such answers from the chats.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import reminderTurn from './reminder-turn.js';
 
 const DEFAULT_MESSAGE = 'The agent finished its turn and is waiting for your reply.';
-// Same cap as the Claude notification hook; the relays split the text further.
-const MAX_MESSAGE_CHARS = 12_000;
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
 const CALLBACK_TIMEOUT_MS = 3000;
 
@@ -52,7 +51,7 @@ export function isInteractive(env = process.env) {
   return (env.AGENTHUB_MODE || 'interactive').toLowerCase() === 'interactive';
 }
 
-/** True when this stop is the continuation a Stop hook (the skill reminder) caused. */
+/** True when a Stop hook continued the turn that ends here: the reminder's, or one with messages. */
 function isHookContinuation(payload) {
   return payload.stop_hook_active === true || Number(payload.loop_count) > 0;
 }
@@ -82,27 +81,7 @@ function assistantText(entry) {
   return text.length > 0 ? text : null;
 }
 
-/**
- * The transcript's real path when it is a file under the agent's own home, else null.
- *
- * The path comes from the hook payload, and what is read from it is posted to the owner's chat.
- * Every transcript a CLI writes lives under $CODEX_HOME or $HOME; anything else (a path with
- * `..`, a symlink planted under the home pointing at /etc or a mounted secret) is not a
- * transcript, and reading it would relay a file nobody chose to share. Resolved before the check,
- * so a symlink is judged by where it leads.
- */
-export function transcriptInHome(transcriptPath, env = process.env, fsImpl = fs) {
-  if (typeof transcriptPath !== 'string' || !path.isAbsolute(transcriptPath)) return null;
-  let real;
-  try { real = fsImpl.realpathSync(transcriptPath); } catch { return null; }
-  for (const root of [env.CODEX_HOME, env.HOME]) {
-    if (typeof root !== 'string' || !path.isAbsolute(root)) continue;
-    let base;
-    try { base = fsImpl.realpathSync(root); } catch { continue; }
-    if (base !== path.parse(base).root && real.startsWith(base + path.sep)) return real;
-  }
-  return null;
-}
+export const { transcriptInHome } = reminderTurn;
 
 /** Last assistant message in a JSONL transcript, or null when there is none to find. */
 export function lastAssistantMessage(transcriptPath, fsImpl = fs, env = process.env) {
@@ -132,18 +111,13 @@ export function lastAssistantMessage(transcriptPath, fsImpl = fs, env = process.
   return null;
 }
 
-function clip(text) {
-  // Never end on a lone high surrogate; the relays re-encode the text as UTF-8.
-  return text.slice(0, MAX_MESSAGE_CHARS).replace(/[\uD800-\uDBFF]$/, '');
-}
-
 /**
  * The notification body for this stop, or null when nothing should be sent. Pure, so the
  * tests can drive every branch without a server.
  */
 export function decide(payload, env = process.env, fsImpl = fs) {
   if (!isInteractive(env)) return null;
-  if (isHookContinuation(payload)) return null;
+  if (isHookContinuation(payload) && reminderTurn.isReminderTurn(payload, env, fsImpl)) return null;
   if (isCodexHelperThread(payload)) return null;
   // Cursor reports why it stopped. An abort comes from the keyboard, so someone is already at
   // the terminal; an error still leaves the agent waiting, and the owner should hear of it.
@@ -153,7 +127,7 @@ export function decide(payload, env = process.env, fsImpl = fs) {
     ? payload.last_assistant_message.trim() : '';
   const message = own.length > 0 ? own
     : lastAssistantMessage(payload.transcript_path, fsImpl, env) ?? DEFAULT_MESSAGE;
-  return { event: 'question', message: clip(message) };
+  return { event: 'question', message: reminderTurn.whole(message) };
 }
 
 export async function send(body, env = process.env, fetchImpl = fetch) {
@@ -192,11 +166,17 @@ export async function cli({ idle = false } = {}) {
   try { payload = raw.trim() ? JSON.parse(raw) : {}; } catch { payload = {}; }
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) payload = {};
 
-  const body = decide(payload);
-  if (body && process.argv.includes('--completion')) {
-    if (payload.agent_id == null) await send({ ...body, event: 'turn-ended', idle: true });
+  if (process.argv.includes('--completion')) {
+    // Claude: only the early signal for input from chat. Its idle notice reports a continued turn
+    // (notify-hook.sh) and still needs the reminder's note, so nothing is decided or removed here.
+    const body = isHookContinuation(payload) || payload.agent_id != null ? null : decide(payload);
+    if (body) await send({ ...body, event: 'turn-ended', idle: true });
     return;
   }
+  const body = decide(payload);
+  // The note is used up, and the answer in it is not masked. At the first stop of a turn it is not:
+  // the reminder hook runs beside this one and may just have written it.
+  if (isHookContinuation(payload) && isInteractive()) reminderTurn.forget();
   if (body) await send(idle ? { ...body, idle: true } : body);
 }
 

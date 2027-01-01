@@ -18,6 +18,7 @@
 import { pathToFileURL } from 'node:url';
 import agentApprovals from './agent-approvals.js';
 import agentQuestions from './agent-questions.js';
+import reminderTurn from './reminder-turn.js';
 
 const CALL_TIMEOUT_MS = 8000;
 const EVENTS = { UserPromptSubmit: 'prompt', PermissionRequest: 'permission', Stop: 'stop', Interrupt: 'idle', StopFailure: 'idle' };
@@ -69,7 +70,7 @@ export function detailsOf(event, payload) {
     return approval ? { approval } : {};
   }
   if (event !== 'question') return {};
-  const questions = agentQuestions.normalizeQuestions(payload.tool_input);
+  const questions = agentQuestions.wholeQuestions(payload.tool_input);
   return questions.length ? { questions } : {};
 }
 
@@ -102,6 +103,8 @@ export async function run(payload, env = process.env, fetchImpl = fetch) {
   if (!isInteractive(env)) return null;
   const event = eventOf(payload);
   if (!event) return null;
+  // Here because this is the one hook that sees every prompt of the session's own thread.
+  if (event === 'prompt') reminderTurn.promptSubmitted(payload, env);
   const text = await report(event, env, fetchImpl, detailsOf(event, payload));
   if (event !== 'stop' || !text) return null;
   return { decision: 'block', reason: text };

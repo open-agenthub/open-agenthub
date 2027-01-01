@@ -26,8 +26,11 @@ const { createContextClear } = require('./context-clear');
 const { createLimitDetector, stripAnsi, toIso } = require('./limit-detector');
 const { signatureScript, archiveScript, uploadArgs, stateExcludes } = require('./state-archive');
 const { createSecretMask } = require('./secret-mask');
+const reminderTurn = require('./reminder-turn');
 const { normalizeApproval, maskApproval } = require('./agent-approvals');
-const { normalizeQuestions, maskQuestions } = require('./agent-questions');
+const { isPassingStatus } = require('./hub-wait');
+const { createRequestWatch } = require('./request-watch');
+const { normalizeQuestions, wholeQuestions, maskQuestions } = require('./agent-questions');
 const { createSignInPrivacy } = require('./sign-in-privacy');
 const gitIdentity = require('./git-identity');
 
@@ -49,8 +52,9 @@ function historyMaxBytes(value) {
 // How long a model switch waits for the safe point it was found at to be taken (#478).
 const MODEL_SWITCH_START_MS = 5_000;
 // The question an open dialog shows in the sidebar's tooltip (#361): one line, not the whole
-// question tool input, which the session list would carry on every poll.
-const DIALOG_TITLE_MAX = 200;
+// question tool input, which the session list would carry on every poll. The hub shortens it
+// further, to 200 characters.
+const DIALOG_TITLE_MAX = 4000;
 // How long a stopped agent gets to exit on its own before the restart forces it; long enough
 // for a CLI to flush its session file, short enough that a wedged one does not stall the swap.
 const RESTART_KILL_GRACE_MS = 8_000;
@@ -142,7 +146,7 @@ function scrubExitText(text) {
  * have read in the terminal: masked like the scrollback, control sequences removed, bounded.
  */
 function exitReason(name, code, signal, output, mask = text => text) {
-  const lines = scrubExitText(mask(stripAnsi(String(output || '').slice(-EXIT_TAIL_CHARS))))
+  const lines = scrubExitText(mask(stripAnsi(String(output || ''))).slice(-EXIT_TAIL_CHARS))
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '\n')
     .split('\n').map(line => line.trim()).filter(Boolean)
     // A line shaped like NAME=value is an environment dump, never the reason a CLI gives.
@@ -569,6 +573,12 @@ function createCommonServer(options = {}) {
 
   // Activity is opt-in so older terminal viewers keep receiving only PTY bytes. Control frames
   // are never remembered: replaying an old working state would leave a finished turn spinning.
+  const requestWatch = createRequestWatch({ now, setIntervalImpl, clearIntervalImpl, withdraw: async id => {
+    const response = await fetchImpl(`${callback}/permission/${id}/expire?interrupted=true`, { method: 'POST', redirect: 'error',
+      headers: { ...hubHeaders, 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000) });
+    // A refusal stays one; only a hub that is away is asked again.
+    return !isPassingStatus(response.status);
+  } });
   const activityClients = new Set();
   // Older hubs subscribe without a role. Only a positive grant includes command details.
   const detailClients = new WeakSet();
@@ -686,10 +696,10 @@ function createCommonServer(options = {}) {
     hubQuestionOpen = true;
     const text = questions.map(entry => [(entry.header ? entry.header + ': ' : '') + entry.question,
       ...entry.options.map((option, index) => `${index + 1}. ${option.label}${option.description ? ' — ' + option.description : ''}`)].join('\n')).join('\n\n');
-    const message = secretMask.mask(text || 'The agent is asking a question.').slice(0, 12000).replace(/[\uD800-\uDBFF]$/, '');
+    const message = secretMask.mask(text || 'The agent is asking a question.');
     // One Enter cannot finish a multi-select or advance through a whole questionnaire.
     const singleReply = questions.length === 1 && !questions[0].multiSelect;
-    void hubCall('/notify', { event: 'question', message, singleReply, questionNumber });
+    void hubCall('/notify', { event: 'question', message: reminderTurn.whole(message), singleReply, questionNumber });
   }
   function closeHubQuestion() {
     reportQuestionDialog(null);
@@ -1497,6 +1507,8 @@ function createCommonServer(options = {}) {
   // answers included: the pod waits for the last one before it exits. A repeated report has no second effect.
   // Once it reports its end, no "Running" may follow: neither a repeated one nor one the hub still works on.
   let ending = false;
+  // The answer of an unattended run whose transcript ends with the skill reminder's turn (#1090).
+  let runSummary = null;
   let runningReport = Promise.resolve();
   function postStatus(status, done, reason, deadline = now() + 60_000) {
     if (!callback) return done && done();
@@ -1517,7 +1529,7 @@ function createCommonServer(options = {}) {
       headers: { 'Content-Type': 'application/json', ...hubHeaders },
       // The stored transcript can still belong to yesterday's scheduled run.
       body: JSON.stringify({ status, reason, ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
-        ? { hasTranscript: false } : {}) }),
+        ? { hasTranscript: false } : {}), ...(status === 'Succeeded' && runSummary ? { summary: runSummary } : {}) }),
       ...(run ? { signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - now()))) } : {})
     }).catch(() => null).then(response => {
       const lost = !response || [502, 503, 504].includes(response.status);
@@ -1649,6 +1661,9 @@ function createCommonServer(options = {}) {
     beforeExit(() => {
       if (shuttingDown) return;
       let failureReason;
+      // Read once: a repeated report says the same, and the note goes away with the first.
+      if (exitCode === 0 && mode !== 'interactive') runSummary = reminderTurn.runSummary(env, fs);
+      reminderTurn.forget(env, fs);
       const report = () => postStatus(exitCode === 0 ? 'Succeeded' : 'Failed', () =>
         setTimeoutImpl(() => processLike.exit(exitCode || 0), mode === 'interactive' ? 1500 : 200), failureReason);
       if (exitCode === 0) return report();
@@ -2525,6 +2540,12 @@ function createCommonServer(options = {}) {
       console.log('[agent] Permission retry ' + (body.waiting ? 'started' : 'ended') + ' after ' + body.seconds + 's' + exit);
       return sendJson(response, 200, {});
     }
+    if (event === 'approval-request') {
+      if (typeof body.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.id)) return fileError(response, 400, 'invalid_event');
+      if (body.done === true) requestWatch.done(body.id);
+      else if (Number.isSafeInteger(body.pid) && body.pid > 1) requestWatch.add(body.id, body.pid);
+      return sendJson(response, 200, {});
+    }
     // Autonomous runs have approval hooks too, but no interactive turn queue.
     if (!nextTurn) return fileError(response, 404, 'not_found');
     // Not a turn event: the call behind an approval request that waits at the hub, while its
@@ -2574,10 +2595,12 @@ function createCommonServer(options = {}) {
     if (['prompt', 'stop', 'idle', 'question'].includes(event)) closeTerminalWaits();
     activityIdleOverride = event === 'idle';
     activityWaitingFor = event === 'permission' ? (driver.terminalApprovals && !terminalWaits.size ? null : 'approval') : event === 'question' ? 'answer' : null;
-    activityQuestions = event === 'question' ? normalizeQuestions(body.questions) : [];
+    const asked = event === 'question' ? wholeQuestions(body.questions) : [];
+    if (asked.length) secretMask.refresh();
+    activityQuestions = normalizeQuestions(maskQuestions(asked, text => secretMask.mask(text)));
     activityApproval = event === 'permission' ? normalizeApproval(body.approval) : null;
     if (['prompt', 'stop', 'idle'].includes(event)) pendingApprovals = [];
-    if (event === 'question') { questionNumber += 1; openHubQuestion(activityQuestions); }
+    if (event === 'question') { questionNumber += 1; openHubQuestion(asked); }
     else if (event !== 'prompt') closeHubQuestion();
     const text = event === 'idle' || (runtimeDraining && !providerTargetRequest && !providerSourceRequest) || restartReason !== null ? null : await nextTurn.turnEvent(event);
     publishActivity();
