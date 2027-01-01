@@ -586,6 +586,8 @@ function createCommonServer(options = {}) {
   // of tool calls or keystrokes. Keep watching until the turn ends: the dialog can
   // appear late or come back after the person closes the transcript view.
   let watchingApproval = false, missingScreens = 0;
+  // The newest question, counted by the hook that waits beside it, and whether that one still waits for the hub (#1089).
+  let approvalWatch = 0, hubAway = false;
   function checkApprovalScreen() {
     if (!watchingApproval || !terminalScreen) return;
     if (driver.terminalApprovals(detectMenu(terminalRows()))) {
@@ -601,6 +603,7 @@ function createCommonServer(options = {}) {
       if (activityWaitingFor === 'approval') {
         activityWaitingFor = null;
         activityApproval = null;
+        hubAway = false;
         publishActivity();
       }
     }
@@ -872,6 +875,7 @@ function createCommonServer(options = {}) {
     const ready = agentReady && Boolean(term) && !exited && restartReason === null && !runtimeDraining;
     const stalled = stallWatch && stallBusy() ? stallWatch.stalled() : null;
     return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, guard: questionNumber, launch: env.AGENTHUB_MODEL_LAUNCH, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
+      ...(reason === 'approval' && hubAway ? { hubAway: true } : {}),
       ...(approval ? { approval } : {}), ...(approvals.length ? { approvals } : {}),
       ...(stalled ? { stalled } : {}) });
   }
@@ -2523,6 +2527,17 @@ function createCommonServer(options = {}) {
       publishActivity();
       return sendJson(response, 200, {});
     }
+    if (event === 'approval-watch') {
+      if (body.watch === undefined) {
+        approvalWatch += 1;
+        hubAway = body.waiting === true;
+        publishActivity();
+        return sendJson(response, 200, { watch: approvalWatch, screen: Boolean(driver.terminalApprovals && terminalScreen) });
+      }
+      const current = body.watch === approvalWatch;
+      if (current && typeof body.waiting === 'boolean' && body.waiting !== hubAway) { hubAway = body.waiting; publishActivity(); }
+      return sendJson(response, 200, { current, open: current && Boolean(terminalScreen && driver.terminalApprovals?.(detectMenu(terminalRows()))) });
+    }
     if (!['prompt', 'permission', 'question', 'answered', 'stop', 'idle'].includes(event)) return fileError(response, 400, 'invalid_event');
     stallWatch?.progress();
     turnEvents++;
@@ -2541,6 +2556,8 @@ function createCommonServer(options = {}) {
         await hubCall('/turn-started');
       }
     }
+    // Not for 'permission': it is reported for the same question as its watch, in any order.
+    if (event !== 'permission') { approvalWatch += 1; hubAway = false; }
     if (event === 'permission' && driver.terminalApprovals) {
       watchingApproval = true;
       missingScreens = 0;

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
 using Npgsql;
 
@@ -16,6 +17,10 @@ public sealed class PermissionRequest
     /// <summary>The MCP server an MCP resource tool names; null for every other tool, whose name
     /// carries its server.</summary>
     public string? McpServer { get; init; }
+    /// <summary>SHA-256 of the call's whole input and the start of the pod it was made in. Only a request with
+    /// both can be answered by a repeated call (<see cref="PermissionStore.TakeRepeatAsync"/>).</summary>
+    public string? InputHash { get; init; }
+    public string? Launch { get; init; }
     /// <summary>null = pending; otherwise "allow" | "allowAlways" | "deny" | "expired".</summary>
     public string? Decision { get; set; }
     // Where the chat prompt was posted (platform + conversation + message ref),
@@ -80,6 +85,15 @@ public sealed class PermissionStore
             CREATE INDEX IF NOT EXISTS idx_permreq_created ON permission_requests(created_at);
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS platform TEXT;
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS mcp_server TEXT;
+            -- Who decided: a person, the chat it came from, or "session" for an answer in the agent's own screen.
+            ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS decided_by TEXT;
+            -- A decision that came too late for its call and may answer the same call once more (#1089).
+            ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS input_hash TEXT;
+            ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS launch TEXT;
+            ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS repeat_mode TEXT;
+            ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS repeat_until TIMESTAMPTZ;
+            ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS repeated_by TEXT;
+            CREATE INDEX IF NOT EXISTS idx_permreq_repeat ON permission_requests(session_id, input_hash) WHERE repeat_until IS NOT NULL;
             -- Prompt-message lookup for reaction/quote-based deciders (Signal).
             CREATE INDEX IF NOT EXISTS idx_permreq_prompt ON permission_requests(platform, channel, message_ts);
             -- "Allow (don't ask again)" rules: once a tool is always-allowed for a
@@ -98,13 +112,15 @@ public sealed class PermissionStore
     public async Task<bool> CreateAsync(PermissionRequest r, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            "INSERT INTO permission_requests (id, session_id, owner, tool, summary, mcp_server) VALUES (@id,@s,@o,@t,@sum,@server) ON CONFLICT (id) DO NOTHING");
+            "INSERT INTO permission_requests (id, session_id, owner, tool, summary, mcp_server, input_hash, launch) VALUES (@id,@s,@o,@t,@sum,@server,@hash,@launch) ON CONFLICT (id) DO NOTHING");
         cmd.Parameters.AddWithValue("id", r.Id);
         cmd.Parameters.AddWithValue("s", r.SessionId);
         cmd.Parameters.AddWithValue("o", r.Owner);
         cmd.Parameters.AddWithValue("t", r.Tool);
         cmd.Parameters.AddWithValue("sum", (object?)r.Summary ?? DBNull.Value);
         cmd.Parameters.AddWithValue("server", (object?)r.McpServer ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("hash", (object?)r.InputHash ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("launch", (object?)r.Launch ?? DBNull.Value);
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
@@ -168,7 +184,7 @@ public sealed class PermissionStore
     /// MCP sharing policy blocks is stored as "deny", so show the returned request's decision,
     /// not the one passed in.</summary>
     public async Task<PermissionRequest?> ResolveAsync(string id, string decision, string? sessionId = null, CancellationToken ct = default,
-        string? owner = null)
+        string? owner = null, string? by = null)
     {
         // Here and not at each surface: web app, chat buttons, reactions and switching auto-approve on
         // all decide through this method.
@@ -176,7 +192,7 @@ public sealed class PermissionStore
             && await GetAsync(id, sessionId, ct) is { } pending && await _sharing.BlocksAsync(pending, ct))
             decision = "deny";
         await using var cmd = _db.CreateCommand($"""
-            UPDATE permission_requests SET decision=@d, decided_at=now()
+            UPDATE permission_requests SET decision=@d, decided_at=now(), decided_by=@by
             WHERE id=@id AND decision IS NULL{SessionFilter(sessionId)} AND (@owner IS NULL OR owner=@owner)
             RETURNING {Columns}
             """);
@@ -184,6 +200,7 @@ public sealed class PermissionStore
         cmd.Parameters.AddWithValue("id", id);
         AddSessionParam(cmd, sessionId);
         cmd.Parameters.AddWithValue("owner", NpgsqlTypes.NpgsqlDbType.Text, (object?)owner ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("by", NpgsqlTypes.NpgsqlDbType.Text, (object?)by ?? DBNull.Value);
         PermissionRequest? resolved;
         await using (var r = await cmd.ExecuteReaderAsync(ct))
         {
@@ -192,10 +209,72 @@ public sealed class PermissionStore
         }
         // "Don't ask again" persists as a session-scoped rule, no matter which
         // surface (Slack, Telegram, Signal, web app) resolved the request.
+        if (decision == "deny") await VoidRepeatsAsync(resolved.SessionId, ct);
         if (decision == "allowAlways")
             await AddAlwaysAllowRuleAsync(resolved.SessionId, resolved.Tool, ct);
         if (decision != "expired") await SessionActivity.TryTouchAsync(_db, resolved.SessionId, ct);
         return resolved;
+    }
+
+    /// <summary>How long a repeated call may use a decision that came too late for the first one.</summary>
+    public static readonly TimeSpan RepeatWindow = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Lets a person's "allow" answer the same call once more (#1089, docs/agent-workspace.md). The question was
+    /// open in the agent's own screen because the hub had been away, and the hook closes it so that the call goes
+    /// through every check of the project again. Without this the person would be asked a second time.
+    /// </summary>
+    public async Task<bool> OfferRepeatAsync(string id, SessionRecord session, string? launch, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE permission_requests SET repeat_until=now() + @window, repeat_mode=@mode
+            WHERE id=@id AND session_id=@s AND owner=@o AND decision='allow' AND input_hash IS NOT NULL
+                AND launch=@launch AND repeat_until IS NULL
+            """);
+        cmd.Parameters.AddWithValue("id", id);
+        cmd.Parameters.AddWithValue("s", session.Id);
+        cmd.Parameters.AddWithValue("o", session.Owner);
+        cmd.Parameters.AddWithValue("mode", session.Mode.ToString());
+        cmd.Parameters.AddWithValue("launch", NpgsqlTypes.NpgsqlDbType.Text, (object?)launch ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("window", RepeatWindow);
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    /// <summary>
+    /// Uses up such a decision for <paramref name="call"/>; false when there is none. One statement, so that two
+    /// replicas cannot both use it. The same call may ask again under its own id, because its first answer can be lost.
+    /// Who decided and which call used it stay in the row.
+    /// </summary>
+    public async Task<bool> TakeRepeatAsync(PermissionRequest call, SessionMode mode, CancellationToken ct = default)
+    {
+        if (call.InputHash is null || call.Launch is null) return false;
+        await using var cmd = _db.CreateCommand("""
+            UPDATE permission_requests SET repeated_by=@call
+            WHERE id = (
+                SELECT id FROM permission_requests
+                WHERE session_id=@s AND owner=@o AND input_hash=@hash AND launch=@launch AND tool=@tool
+                    AND mcp_server IS NOT DISTINCT FROM @server AND repeat_mode=@mode AND decision='allow'
+                    AND repeat_until > now() AND (repeated_by IS NULL OR repeated_by=@call)
+                ORDER BY repeated_by NULLS LAST, decided_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+            """);
+        cmd.Parameters.AddWithValue("call", call.Id);
+        cmd.Parameters.AddWithValue("s", call.SessionId);
+        cmd.Parameters.AddWithValue("o", call.Owner);
+        cmd.Parameters.AddWithValue("hash", call.InputHash);
+        cmd.Parameters.AddWithValue("launch", call.Launch);
+        cmd.Parameters.AddWithValue("tool", call.Tool);
+        cmd.Parameters.AddWithValue("server", NpgsqlTypes.NpgsqlDbType.Text, (object?)call.McpServer ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("mode", mode.ToString());
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    /// <summary>A later "no" counts more than an earlier "yes": nothing unused is left after it.</summary>
+    public async Task VoidRepeatsAsync(string sessionId, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand(
+            "UPDATE permission_requests SET repeat_until=now() WHERE session_id=@s AND repeat_until > now() AND repeated_by IS NULL");
+        cmd.Parameters.AddWithValue("s", sessionId);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>Always-allow the tool for the rest of the session's lifetime.</summary>

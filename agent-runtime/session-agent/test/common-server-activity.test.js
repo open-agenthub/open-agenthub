@@ -6,6 +6,38 @@ const headers = { 'X-Agent-Token': 'activity-token', 'Content-Type': 'applicatio
 const subscribe = socket => socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', details: true }));
 const frames = socket => socket.sent.map(data => { try { return JSON.parse(data); } catch { return null; } }).filter(f => f?.subtype === 'activity');
 const turn = (h, event) => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event }), '127.0.0.1');
+test('the hook beside a question learns whether it is still that question, and the page that the hub is away', async () => {
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' },
+    { turnHooks: true, terminalApprovals: require('../../claude/driver').terminalApprovals });
+  const viewer = new FakeSocket();
+  h.runtime.webSocketServer.connect(viewer, '/');
+  await turn(h, 'prompt');
+  subscribe(viewer);
+  const watch = async body => JSON.parse((await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'approval-watch', ...body }), '127.0.0.1')).body);
+  const check = h.intervals.find(i => i.ms === 300).callback;
+  const draw = async rows => { h.terminals[0].emitData('\x1b[2J\x1b[H' + rows); await new Promise(resolve => setTimeout(resolve, 20)); check(); };
+  const away = () => frames(viewer).at(-1).hubAway;
+  const dialog = 'Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel';
+
+  const first = await watch({ waiting: true });
+  await turn(h, 'permission');
+  assert.equal(first.screen, true);
+  await draw(dialog);
+  assert.deepEqual(await watch({ watch: first.watch }), { current: true, open: true });
+  assert.equal(away(), true);
+  await watch({ watch: first.watch, waiting: false });
+  assert.equal(away(), undefined);
+  await draw('working');
+  assert.deepEqual(await watch({ watch: first.watch }), { current: true, open: false });
+  // The next question looks the same on the screen, but it is another one.
+  const second = await watch({ waiting: false });
+  await draw(dialog);
+  assert.deepEqual(await watch({ watch: first.watch }), { current: false, open: false });
+  assert.deepEqual(await watch({ watch: second.watch }), { current: true, open: true });
+  await turn(h, 'stop');
+  assert.equal((await watch({ watch: second.watch })).current, false);
+});
+
 test('terminal approvals follow the screen across parallel calls, redraws and hidden dialogs', async () => {
   const calls = [];
   let online = false;

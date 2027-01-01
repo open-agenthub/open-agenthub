@@ -33,6 +33,9 @@ render_settings() {
   # ReadMcpResourceTool): an exact-name exclusion let the alias through to the approval matcher,
   # and every resource read filed an approval request beside the policy's deny.
   #
+  # The second PermissionRequest hook waits beside an open question for a hub that was away. Claude Code ends a
+  # hook at its limit, does not start it again and keeps the question, so the limit is a day.
+  #
   # PermissionRequest and PostToolUse on AskUserQuestion open and close a question for the
   # Workspace (#343), which shows its text from the tool input rather than from the screen.
   cat <<JSON
@@ -42,7 +45,8 @@ render_settings() {
       { "hooks": [ { "type": "command", "command": "$FLEET_TURN", "timeout": 10 } ] }
     ],
     "PermissionRequest": [
-      { "hooks": [ { "type": "command", "command": "$FLEET_TURN", "timeout": 10 } ] }
+      { "hooks": [ { "type": "command", "command": "$FLEET_TURN", "timeout": 10 } ] },
+      { "matcher": "^(?!AskUserQuestion$)", "hooks": [ { "type": "command", "command": "'$NODE_BIN' '${AGENTHUB_RUNTIME:-/opt/session-agent/claude/hooks}/late-approval.mjs'", "timeout": 86400 } ] }
     ],
     "StopFailure": [
       { "hooks": [ { "type": "command", "command": "$FLEET_TURN", "timeout": 10 } ] }

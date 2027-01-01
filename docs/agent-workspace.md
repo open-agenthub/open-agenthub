@@ -348,6 +348,29 @@ end the wait any more. Rejected: leaving it to the agent to try again. It reads 
 another way. Known gap: OpenCode does not tell its plugin that a person interrupted the call. The call does
 not run, but its request can still appear at the hub until it expires.
 
+**An open question is settled once the hub answers (#1089).** After five minutes without the hub,
+Claude Code shows its own question, and the hook that had asked the hub has ended. The question stayed, although
+auto-approve, a rule or a person elsewhere could have answered a moment later. A second hook
+(`claude/hooks/late-approval.mjs`, on `PermissionRequest`) now waits beside the question and goes on asking, with
+pauses of up to a minute. It acts only on a note that the first hook leaves for this call, so a question
+with another cause stays with the person. No answer never means "allowed".
+
+- **A "no" closes the question directly.**
+- **A "yes" closes it with the request to make the same call again.** Measured with 2.1.358: "allow" from this
+  hook would also answer a question that a project's own hook or "ask" rule raises, which our "allow" in time
+  never does. The repeated call passes all of them. After two such closings without success the question stays.
+- **A person's "yes" counts for the repeated call, once.** This is an exception to the rule above that no later
+  run finds an earlier one-time decision. It holds for the same session and owner, the same start of the
+  pod, the same mode, tool and whole input (by hash), for ten minutes, and the first call uses it up, also with two
+  hubs (`PermissionStore.TakeRepeatAsync`). A later "no" in the session or switching auto-approve off takes it back.
+- **The person in front of the session answers first:** Claude Code ignores what comes later. The session agent counts
+  the questions and watches the screen, so the hook notices, takes its request back, and leaves no unused "yes".
+  The row in the database then says `session` in `decided_by`.
+
+The hook has a time limit of a day. Claude Code ends a hook at its limit, keeps the question and does not start
+the hook again. Rejected: typing the answer into the terminal, because the next question can be on the screen by then.
+Rejected: a first hook that waits without end, because then nobody could decide in the session.
+
 Verified with the pinned CLI in Chromium (`tests/PermissionPromptProof`): with a hub that failed twice,
 the base asked the person after one request, and the branch asked nobody.
 
