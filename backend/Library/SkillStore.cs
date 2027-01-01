@@ -83,9 +83,14 @@ public sealed class SkillStore : ISkillStore
     /// <summary>Head content is capped to this many chars for the FTS copy.</summary>
     public const int SearchTextChars = 8_000;
 
+    // The expression of idx_skills_fts. Building it takes up to a millisecond per skill, which a search
+    // over a large library spent on every hit (#1099).
+    private const string SearchDocument = "to_tsvector('simple', name || ' ' || description || ' ' || search_text)";
+
     private readonly NpgsqlDataSource _db;
     private readonly IArtifactStore _artifacts;
     private readonly ILogger<SkillStore> _log;
+    private volatile bool _searchVector;
 
     public SkillStore(IConfiguration cfg, IArtifactStore artifacts, ILogger<SkillStore> log)
     {
@@ -149,6 +154,64 @@ public sealed class SkillStore : ISkillStore
             );
             """;
         await SchemaScript.ApplyAsync(_db, nameof(SkillStore), ddl, ct);
+        await PrepareSearchVectorAsync(ct);
+    }
+
+    /// <summary>
+    /// The parsed text of a skill, kept next to it (docs/skill-search.md). A script of its own: it is
+    /// optional, and a database that refuses it must start and search as before. Not a generated
+    /// column, which rewrites the table under an exclusive lock.
+    /// </summary>
+    private async Task PrepareSearchVectorAsync(CancellationToken ct)
+    {
+        // A trigger and not the store writes the column, so a replica of an older version keeps it
+        // right too, during an update and after a rollback.
+        const string ddl = """
+            ALTER TABLE skills ADD COLUMN IF NOT EXISTS search_vector tsvector;
+            CREATE OR REPLACE FUNCTION skills_search_vector() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                NEW.search_vector := to_tsvector('simple', NEW.name || ' ' || NEW.description || ' ' || NEW.search_text);
+                RETURN NEW;
+            END $$;
+            DROP TRIGGER IF EXISTS skills_search_vector ON skills;
+            CREATE TRIGGER skills_search_vector BEFORE INSERT OR UPDATE OF name, description, search_text ON skills
+                FOR EACH ROW EXECUTE FUNCTION skills_search_vector();
+            """;
+        try
+        {
+            // Little patience with a locked table: the next start tries again.
+            await SchemaScript.ApplyAsync(_db, "SkillSearchVector", ddl, ct,
+                SchemaScriptOptions.Default with { Budget = TimeSpan.FromSeconds(10) });
+        }
+        catch (Exception e) when (e is PostgresException or TimeoutException)
+        {
+            _log.LogWarning("The database did not take the column for faster skill searches ({Reason}). Searching works as before",
+                (e as PostgresException)?.SqlState ?? "table locked");
+        }
+        // Asked for, not concluded: an administrator can have run the statements by hand, and without
+        // a working trigger the column would answer with old text.
+        await using var command = _db.CreateCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('skills') AND tgname = 'skills_search_vector' AND tgenabled IN ('O', 'A'))");
+        _searchVector = await command.ExecuteScalarAsync(ct) is true;
+    }
+
+    /// <summary>
+    /// Fills the column for up to <paramref name="batch"/> skills saved before it existed. False once none
+    /// is left. Rows another replica fills or somebody saves at this moment are skipped, not waited for.
+    /// </summary>
+    public async Task<bool> FillSearchVectorsAsync(int batch, CancellationToken ct = default)
+    {
+        if (!_searchVector) return false;
+        await using var fill = _db.CreateCommand($"""
+            UPDATE skills SET search_vector = {SearchDocument}
+            WHERE id IN (SELECT id FROM skills WHERE search_vector IS NULL LIMIT @batch FOR UPDATE SKIP LOCKED)
+            """);
+        fill.Parameters.AddWithValue("batch", batch);
+        if (await fill.ExecuteNonQueryAsync(ct) > 0) return true;
+        await using var left = _db.CreateCommand("SELECT EXISTS (SELECT 1 FROM skills WHERE search_vector IS NULL)");
+        if (await left.ExecuteScalarAsync(ct) is not true) return false;
+        await Task.Delay(TimeSpan.FromSeconds(1), ct);
+        return true;
     }
 
     public async Task<SkillRecord> CreateAsync(
@@ -598,14 +661,14 @@ public sealed class SkillStore : ISkillStore
         if (ids.Count == 0 || string.IsNullOrWhiteSpace(query)) return [];
         // FTS over name/description/search_text plus a substring fallback, so short
         // fragments ("kube") still match even without a full lexeme.
-        const string sql = """
+        // A skill that is not filled yet is parsed here, so the hits are complete from the first start.
+        var document = _searchVector ? $"COALESCE(search_vector, {SearchDocument})" : SearchDocument;
+        var sql = $"""
             SELECT id, owner, name, description, content_in_s3, project_id, version, created_at, updated_at,
-                   ts_rank(to_tsvector('simple', name || ' ' || description || ' ' || search_text),
-                           plainto_tsquery('simple', @q)) AS rank
+                   ts_rank({document}, plainto_tsquery('simple', @q)) AS rank
             FROM skills
             WHERE id = ANY(@ids)
-              AND (to_tsvector('simple', name || ' ' || description || ' ' || search_text)
-                       @@ plainto_tsquery('simple', @q)
+              AND ({document} @@ plainto_tsquery('simple', @q)
                    OR name ILIKE @like OR description ILIKE @like)
             ORDER BY rank DESC, updated_at DESC, id
             LIMIT @limit

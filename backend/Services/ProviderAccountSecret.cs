@@ -27,8 +27,12 @@ public sealed class ProviderAccountSet
         Accounts.FirstOrDefault(a => a.IsDefault) ?? Accounts.FirstOrDefault();
 
     /// <summary>The accounts not at a usage limit at <paramref name="now"/>, in index order.</summary>
+    /// <summary>A setup token the provider refuses. A refused sign-in is not meant: a sign-in in a session repairs it.</summary>
+    public bool IsRefusedToken(ProviderAccount account) =>
+        account.LoginRejectedAt is not null && Files.TryGetValue(account.Id, out var file) && ClaudeSetupToken.Is(file);
+
     public IEnumerable<ProviderAccount> Available(DateTime now) =>
-        Accounts.Where(a => !ProviderAccountSecret.IsExhausted(a, now));
+        Accounts.Where(a => !ProviderAccountSecret.IsExhausted(a, now) && !IsRefusedToken(a));
 }
 
 /// <summary>The provider secret changed between a read and the write that was based on it.</summary>
@@ -179,7 +183,7 @@ public static partial class ProviderAccountSecret
         if (set.Find(credentialId) is { } pinned) return pinned.Id;
         var fallback = set.Default;
         if (fallback is null) return null;
-        if (!IsExhausted(fallback, now)) return fallback.Id;
+        if (!IsExhausted(fallback, now) && !set.IsRefusedToken(fallback)) return fallback.Id;
         return set.Available(now).FirstOrDefault()?.Id ?? fallback.Id;
     }
 
@@ -232,7 +236,11 @@ public static partial class ProviderAccountSecret
     {
         var stamp = now ?? DateTime.UtcNow;
         identity = identity is { IsEmpty: true } ? null : identity;
+        // A setup token is never what an upload belongs to: whoever signs in during such a session gets an account of
+        // their own, and the token stays as the person stored it.
+        bool IsToken(ProviderAccount? account) => account is not null && ClaudeSetupToken.Is(set.Files.GetValueOrDefault(account.Id));
         var mounted = set.Find(mountedId);
+        if (IsToken(mounted)) mounted = null;
 
         if (mounted is not null)
         {
@@ -242,7 +250,7 @@ public static partial class ProviderAccountSecret
 
         if (identity?.Key is not null)
         {
-            var byIdentity = set.Accounts.FirstOrDefault(a => a.Identity?.Key == identity.Key);
+            var byIdentity = set.Accounts.FirstOrDefault(a => a.Identity?.Key == identity.Key && !IsToken(a));
             if (byIdentity is not null) return Update(set, byIdentity, file, identity, stamp, agent);
         }
 
@@ -267,6 +275,39 @@ public static partial class ProviderAccountSecret
         set.Files[id] = file;
         set.Dirty = true;
         return new ProviderAccountAttachment(id, Created: true);
+    }
+
+    /// <summary>Stores a setup token as a new account, or under <paramref name="id"/> in place of the one it replaces.</summary>
+    public static ProviderAccount StoreToken(ProviderAccountSet set, string? id, string? label, byte[] file, DateTime? now = null)
+    {
+        var token = ClaudeSetupToken.Read(file) ?? throw new ArgumentException("Not a setup token.", nameof(file));
+        if (set.Accounts.FirstOrDefault(a => a.Id != id && ClaudeSetupToken.Read(set.Files.GetValueOrDefault(a.Id))?.Fingerprint == token.Fingerprint) is { } same)
+            throw new ArgumentException($"This token is stored already, as “{same.Label}”.");
+        var account = id is null ? null : set.Find(id) ?? throw new KeyNotFoundException();
+        if (account is not null && !ClaudeSetupToken.Is(set.Files.GetValueOrDefault(account.Id)))
+            throw new ArgumentException("This account is a sign-in. Add the token as an account of its own.");
+        if (account is null)
+        {
+            var fresh = NewId();
+            while (set.Find(fresh) is not null) fresh = NewId();
+            account = new ProviderAccount { Id = fresh, CreatedAt = now ?? DateTime.UtcNow, Identity = ClaudeSetupToken.Identity(fresh), IsDefault = set.Accounts.Count == 0 };
+            set.Accounts.Add(account);
+        }
+        if (label is not null) account.Label = NormalizeLabel(label);
+        set.Files[account.Id] = file;
+        // A limit belongs to the person's plan and not to the token, so that mark stays.
+        account.LoginRejectedAt = null;
+        set.Dirty = true;
+        return account;
+    }
+
+    /// <summary>Marks a token as refused, if it is still the one the report is about. False when nothing was new.</summary>
+    public static bool MarkTokenRefused(ProviderAccountSet set, string id, string fingerprint, DateTime now)
+    {
+        if (set.Find(id) is not { LoginRejectedAt: null } account || ClaudeSetupToken.Read(set.Files.GetValueOrDefault(id))?.Fingerprint != fingerprint) return false;
+        account.LoginRejectedAt = now;
+        set.Dirty = true;
+        return true;
     }
 
     /// <summary>Removes one account. The default moves to the first remaining one.</summary>

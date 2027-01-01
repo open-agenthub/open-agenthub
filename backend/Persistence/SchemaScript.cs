@@ -79,6 +79,7 @@ public static class SchemaScript
         "SessionShareStore",
         "SingleUserOwnerStore",
         "SkillEmbeddingStore",
+        "SkillSearchVector",
         "SkillStore",
         "SlackThreadStore",
         "UsageLimitStore",

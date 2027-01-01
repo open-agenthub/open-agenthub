@@ -438,7 +438,7 @@ function entrypointDecision({ mounted = false, env = {} } = {}) {
       .replace('node "$RUNTIME/common/model-endpoint.js" probe messages', ':');
     const result = require('node:child_process').spawnSync('bash', ['-c',
       'set -euo pipefail\n' + section + '\necho "sign-in=${AGENTHUB_CLAUDE_SIGN_IN:-0}"'], {
-      env: { PATH: process.env.PATH, HOME: dir, ...env }, encoding: 'utf8'
+      env: { PATH: process.env.PATH, HOME: dir, RUNTIME: runtimeDir, ...env }, encoding: 'utf8'
     });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim().split('\n').at(-1);
