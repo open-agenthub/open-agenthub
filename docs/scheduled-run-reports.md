@@ -35,8 +35,8 @@ the Job template sets no labels of its own.
 before** (#1146). Which request is first does not matter: the session agent sends "Running" and the state of its
 question at once. If another one has recorded the same run while the cluster was asked, the request goes on as usual. The
 503 stays for a run that was really overtaken. A run that is never recorded, one started by hand or without an ID,
-still does this with its "Running". A message of the previous run that has not been sent after three seconds,
-when the next run begins, is dropped as before.
+still does this with its "Running". A message of the previous run that still waits to be
+sent when the next run begins is dropped, as before. Messages wait about three seconds.
 
 The pod repeats a report that got no answer or 502 to 504, with one deadline of 60 seconds for all
 attempts and at most 10 seconds each. Then it exits. Once it reports its end, it repeats no "Running" any
