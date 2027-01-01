@@ -60,6 +60,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private readonly Chat.IChatSessionCleanup? _chatCleanup;
     private readonly ISessionSecretCopyLock _secretCopyLock;
     private readonly ISessionStartMarker? _startMarker;
+    private readonly IHostApplicationLifetime? _lifetime;
     private readonly ILogger<KubernetesSessionService> _log;
     private readonly AgentHubOptions _opts;
     private readonly string _callbackBaseUrl;
@@ -97,8 +98,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         IDecisionRequestStore? decisionRequests = null,
         ISessionSecretCopyLock? secretCopyLock = null,
         ISessionStartMarker? startMarker = null,
-        SessionInterruptionOptions? interruptionOptions = null)
+        SessionInterruptionOptions? interruptionOptions = null,
+        IHostApplicationLifetime? lifetime = null)
     {
+        _lifetime = lifetime;
         _interruptionOptions = interruptionOptions ?? new();
         _startMarker = startMarker;
         _secretCopyLock = secretCopyLock ?? new LocalSessionSecretCopyLock();
@@ -1433,7 +1436,202 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public Task<SessionInfo> CreateSessionAsync(string owner, CreateSessionRequest req, CancellationToken ct = default)
         => CreateSessionCoreAsync(owner, req, allowMigratedClaudeAuto: false, ct);
 
-    private async Task<SessionInfo> CreateSessionCoreAsync(string owner, CreateSessionRequest req, bool allowMigratedClaudeAuto, CancellationToken ct)
+    public async Task<SessionInfo> CreateSessionOnceAsync(string owner, CreateSessionRequest req, Guid key, CancellationToken ct = default)
+    {
+        var creation = SessionCreation.For(key, req);
+        return (await AsTheKeySaysAsync(async () =>
+        {
+            if (await CreatedAsync(owner, creation, req, true, ct) is { } before) return before;
+            try { return await CreateSessionCoreAsync(owner, req, allowMigratedClaudeAuto: false, ct, creation); }
+            // The same request on another connection was faster. It may also have used up the limit this one ran into.
+            catch (Exception e) when (e is SessionCreationTakenException or SessionLimitExceededException)
+            {
+                if (await CreatedAsync(owner, creation, req, true, ct) is { } meanwhile) return meanwhile;
+                throw;
+            }
+        }))!;
+    }
+
+    /// <summary>Whoever finds the key changed under it begins again with reading it. Each time somebody else has got
+    /// further, so a few turns are enough; after that the sender asks again.</summary>
+    private static async Task<SessionInfo?> AsTheKeySaysAsync(Func<Task<SessionInfo?>> attempt)
+    {
+        for (var turn = 0; turn < 5; turn++)
+        {
+            try { return await attempt(); }
+            catch (SessionCreationMovedException)
+            {
+                // Nothing to undo: the next turn reads the key again and answers with what it says.
+            }
+        }
+        throw Unsettled();
+    }
+
+    public async Task<SessionInfo?> FindCreatedAsync(string owner, Guid key, CancellationToken ct = default) =>
+        await CreatedAsync(owner, new SessionCreation(key, ""), null, false, ct);
+
+    public async Task<SessionInfo?> CompleteCreatedAsync(string owner, Guid key, CancellationToken ct = default) =>
+        await AsTheKeySaysAsync(() => CreatedAsync(owner, new SessionCreation(key, ""), null, true, ct));
+
+    /// <param name="req">The repeated request; null when the sender has only its key.</param>
+    /// <param name="complete">Whether a routine without a schedule is given one.</param>
+    private async Task<SessionInfo?> CreatedAsync(string owner, SessionCreation creation, CreateSessionRequest? req, bool complete, CancellationToken ct)
+    {
+        if (await _store.FindCreationAsync(owner, creation.Key, ct) is not { } stored) return null;
+        if (stored.State == StoredCreation.Withdrawn)
+        {
+            if (!complete) throw Unsettled();
+            await FinishWithdrawalAsync(owner, stored.SessionId, creation.Key, ct);
+            return null;
+        }
+        if (creation.Content.Length > 0 && stored.Content != creation.Content)
+            throw new SessionCreationRefusedException(409, "creation_changed", "This request was already used for another task. Start the changed task as a new one.");
+        // Deleted, or handed over to somebody else.
+        var session = await GetSessionAsync(owner, stored.SessionId, ct)
+            ?? throw new SessionCreationRefusedException(410, "creation_deleted", "This session was created and has been deleted since.");
+        // Failed: its creation was answered with that, or it is being deleted.
+        if (stored.State == StoredCreation.Confirmed || session.Mode != SessionMode.Scheduled || session.Phase == SessionStatus.Failed) return session;
+        // Asking only reads. Even a schedule that is there is first confirmed by a request that may write.
+        if (!complete) throw Unsettled();
+        await EnsureScheduledAsync(owner, stored.SessionId, creation.Key, req, ct);
+        return await GetSessionAsync(owner, stored.SessionId, ct) ?? throw Unsettled();
+    }
+
+    private const string UnconfirmedSchedule = "The cluster did not confirm the schedule of this routine, so it may not run. If this does not go away, delete the routine and create it again.";
+
+    /// <summary>503: the sender keeps its key and asks or repeats, which goes on with the same session.</summary>
+    private static SessionCreationRefusedException Unsettled(Exception? error = null) =>
+        new(503, "creation_unsettled", "The cluster did not confirm the start yet" + (error is not null && ClusterFailed(error) ? ": " + ClusterReason(error) : "."));
+
+    private async Task<bool> HasScheduleAsync(string id, CancellationToken ct)
+    {
+        try { return await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{id}", _opts.Namespace, cancellationToken: ct) is not null; }
+        catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound) { return false; }
+    }
+
+    /// <summary>
+    /// For a routine whose start was never confirmed. Without its CronJob it never runs, and unlike a session without
+    /// a pod it cannot be resumed. So a creation that ended between the two can be finished for the same session: the
+    /// CronJob's name comes from the session, and the cluster keeps one of that name even when the first request is
+    /// carried out late. Nothing is ever taken back here: a schedule that is missing may have existed meanwhile.
+    /// </summary>
+    private async Task EnsureScheduledAsync(string owner, string id, Guid key, CreateSessionRequest? req, CancellationToken ct)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            if (await _store.GetAsync(owner, id, ct) is not { } rec) throw new SessionCreationMovedException();
+            if (rec.Status != "Scheduled") return;
+            if (await HasScheduleAsync(id, ct)) { await ConfirmAsync(owner, key, rec); return; }
+            // Held: the first request is still at work.
+            await using (var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct))
+                if (_runtimeUpdateLock is null || held is not null)
+                {
+                    // It may have finished, or given up, before the lock was free.
+                    if (await _store.GetAsync(owner, id, ct) is not { } current || await _store.FindCreationAsync(owner, key, ct) is not { } creation
+                        || creation.SessionId != id || creation.State == StoredCreation.Withdrawn) throw new SessionCreationMovedException();
+                    if (creation.State == StoredCreation.Confirmed || current.Status != "Scheduled") return;
+                    if (!await HasScheduleAsync(id, ct)) await ScheduleAgainAsync(owner, current, req, ct);
+                    await ConfirmAsync(owner, key, current);
+                    return;
+                }
+            // A sender without its request asks again by itself.
+            if (req is null || waited.Elapsed > SettleLimit) throw Unsettled();
+            await Task.Delay(250, ct);
+        }
+    }
+
+    /// <summary>Before anybody is told that the start worked: from then on a repetition changes nothing.</summary>
+    private async Task ConfirmAsync(string owner, Guid key, SessionRecord rec)
+    {
+        if (!await _store.ConfirmCreationAsync(owner, key, rec.Id, UnconfirmedSchedule, CancellationToken.None)) throw new SessionCreationMovedException();
+        if (rec.FailureReason == UnconfirmedSchedule) rec.FailureReason = null;
+    }
+
+    /// <summary>An earlier attempt to take the session back broke off. Afterwards the same request is a new start.</summary>
+    private async Task FinishWithdrawalAsync(string owner, string id, Guid key, CancellationToken ct)
+    {
+        await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
+        if (_runtimeUpdateLock is not null && held is null) throw Unsettled();
+        // Somebody else may have finished it before the lock was free, and the key may belong to a new session.
+        if (await _store.FindCreationAsync(owner, key, ct) is not { State: StoredCreation.Withdrawn } now || now.SessionId != id) throw new SessionCreationMovedException();
+        if (!await TakeBackAsync(owner, id, key)) throw Unsettled();
+    }
+
+    private async Task<bool> TakeBackAsync(string owner, string id, Guid key)
+    {
+        using var limit = new CancellationTokenSource(SettleLimit);
+        // What counts is the row: a step after it can fail as well.
+        try { if (await _store.GetAsync(owner, id, limit.Token) is not null) await DeleteSessionCoreAsync(owner, id, limit.Token); }
+        catch (Exception e) { _log.LogWarning("The session {Id} could not be taken back ({Failure})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), FailureKind(e)); }
+        if (await _store.GetByIdAsync(id, CancellationToken.None) is not null) return false;
+        if (!await _store.ForgetCreationAsync(owner, key, id, CancellationToken.None)) throw new SessionCreationMovedException();
+        return true;
+    }
+
+    private async Task ScheduleAgainAsync(string owner, SessionRecord rec, CreateSessionRequest? req, CancellationToken ct)
+    {
+        // Only the repeated request still has the API sources it brought. Once the cluster was asked they are stored.
+        if (req is null && (_startMarker is null || await _startMarker.OutcomeAsync(rec.Id, ct) == SessionStartOutcome.Known)) throw Unsettled();
+        using var unattended = new CancellationTokenSource(UnattendedStart);
+        await using var stopping = _lifetime?.ApplicationStopping.Register(() => unattended.CancelAfter(StoppingStart)) ?? default;
+        try
+        {
+            if (req is not null) await ReplaceEphemeralSourcesAsync(owner, rec.Id, PrepareEphemeralSources(req.EphemeralApiSources), unattended.Token);
+            await SpawnAsync(owner, rec, RequestFromRecord(rec), resume: false, unattended.Token);
+        }
+        catch (Exception e)
+        {
+            _log.LogWarning("The schedule of session {Id} could not be completed ({Failure})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(rec.Id), FailureKind(e));
+            using var limit = new CancellationTokenSource(SettleLimit);
+            try { if (await HasScheduleAsync(rec.Id, limit.Token)) return; }
+            catch (Exception again) when (ClusterFailed(again)) { _log.LogDebug("Could not look for a schedule ({Failure})", FailureKind(again)); }
+            await _store.SetFailureReasonAsync(rec.Id, UnconfirmedSchedule, false, CancellationToken.None);
+            throw Unsettled(e);
+        }
+    }
+
+    /// <summary>
+    /// After the first request of a creation broke off with its row stored, still under its lock: nobody was told of the
+    /// session yet. The key goes only together with the session: forgotten while the session stays, the next try made a
+    /// second one. And the session goes only when nothing asked for it can still arrive, or a schedule without a session
+    /// would start agents nobody sees. Returns when it was started after all.
+    /// </summary>
+    private async Task SettleUnfinishedCreationAsync(string owner, SessionRecord rec, Guid key, Exception error)
+    {
+        var id = AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(rec.Id);
+        _log.LogWarning("The creation of session {Id} broke off ({Failure})", id, FailureKind(error));
+        var gone = false;
+        try
+        {
+            using var limit = new CancellationTokenSource(SettleLimit);
+            if (rec.Mode == SessionMode.Scheduled && await HasScheduleAsync(rec.Id, limit.Token)) return;
+            var open = _startMarker is null ? ClusterFailed(error) : await _startMarker.OutcomeAsync(rec.Id, limit.Token) == SessionStartOutcome.Open;
+            if (!open)
+            {
+                // Another hub has seen it work, or has settled it in another way.
+                if (!await _store.WithdrawCreationAsync(owner, key, rec.Id, limit.Token)) throw new SessionCreationMovedException();
+                gone = await TakeBackAsync(owner, rec.Id, key);
+            }
+        }
+        catch (Exception e) when (e is not SessionCreationMovedException) { _log.LogWarning("The creation of session {Id} is not settled ({Failure})", id, FailureKind(e)); }
+        if (gone)
+        {
+            // A definite answer. The cluster's own status would read like one of the hub's, or like no answer at all.
+            if (ClusterFailed(error)) throw new SessionCreationRefusedException(422, "creation_failed",
+                (rec.Mode == SessionMode.Scheduled ? "The routine was not saved: " : "The session was not created: ") + ClusterReason(error));
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+        }
+        if (rec.Mode == SessionMode.Scheduled) await _store.SetFailureReasonAsync(rec.Id, UnconfirmedSchedule, false, CancellationToken.None);
+        throw Unsettled(error);
+    }
+
+    // What a sender without a connection still gets: the start it asked for, for as long as the hub gives a
+    // cluster call, and a little less when the hub itself stops.
+    private static readonly TimeSpan UnattendedStart = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan StoppingStart = TimeSpan.FromSeconds(20);
+
+    private async Task<SessionInfo> CreateSessionCoreAsync(string owner, CreateSessionRequest req, bool allowMigratedClaudeAuto, CancellationToken ct, SessionCreation? once = null)
     {
         if (req.Mode is SessionMode.Autonomous or SessionMode.Scheduled && string.IsNullOrWhiteSpace(req.Prompt))
             throw new ArgumentException("A prompt is required for Autonomous/Scheduled sessions.");
@@ -1527,12 +1725,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (_runtimeUpdateLock is not null && creation is null) throw new InvalidOperationException("Session maintenance is already in progress.");
         // Persist session row before registering ephemerals so a failed Upsert
         // cannot leave orphaned session-scoped API sources.
-        await _store.UpsertSelectingAsync(rec, [.. secretIds ?? [], .. secretGrants.Select(g => g.SecretId)], ct);
+        IReadOnlyCollection<string> selected = [.. secretIds ?? [], .. secretGrants.Select(g => g.SecretId)];
+        if (once is null) await _store.UpsertSelectingAsync(rec, selected, ct);
+        else await _store.AddCreatedAsync(rec, selected, once, ct);
+        // From here on there is a session. Its start does not end with the connection of the page that asked for it.
+        using var unattended = new CancellationTokenSource(UnattendedStart);
+        await using var stopping = _lifetime?.ApplicationStopping.Register(() => unattended.CancelAfter(StoppingStart)) ?? default;
+        if (once is not null) ct = unattended.Token;
         // Both were checked before the write, which may have waited for a handover that moved them.
         if ((rec.ProjectId is not null && await _projects.GetAsync(owner, rec.ProjectId, ct) is null)
             || (rec.ParentSessionId is not null && await _store.GetByIdAsync(rec.ParentSessionId, ct) is { } parent && parent.Owner != owner))
         {
-            await _store.DeleteAsync(rec, CancellationToken.None);
+            if (await _store.DeleteAsync(rec, CancellationToken.None) && once is not null)
+                await _store.ForgetCreationAsync(owner, once.Key, rec.Id, CancellationToken.None);
             throw new ArgumentException("The project or the parent session now belongs to another owner. The session was not created.");
         }
 
@@ -1545,12 +1750,16 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
         // The session stays and can be resumed, so it keeps its sources.
         catch (Exception e) when (rec.Mode != SessionMode.Scheduled && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
+        catch (Exception e) when (once is not null) { await SettleUnfinishedCreationAsync(owner, rec, once.Key, e); }
         catch
         {
             await _ephemeralApiMcps.DeleteBySessionAsync(id, ct);
             throw;
         }
-        return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: ct);
+        if (once is not null) await ConfirmAsync(owner, once.Key, rec);
+        // The start may have used up its time. What became of it is still to be told.
+        using var answer = new CancellationTokenSource(SettleLimit);
+        return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: once is null ? ct : answer.Token);
     }
 
     public async Task<SessionInfo> DuplicateSessionAsync(string owner, string id, DuplicateSessionRequest request, CancellationToken ct = default)
@@ -3209,8 +3418,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     }
                 }
             };
+            var start = Guid.NewGuid().ToString("n");
+            (schedule.Metadata.Annotations ??= new Dictionary<string, string>())[StartAnnotation] = start;
             await CreateMarkedAsync(owner, rec.Id, token => _k8s.BatchV1.CreateNamespacedCronJobAsync(schedule, _opts.Namespace, cancellationToken: token),
-                created => _k8s.BatchV1.DeleteNamespacedCronJobAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid), propagationPolicy: "Background"), ct);
+                created => _k8s.BatchV1.DeleteNamespacedCronJobAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid), propagationPolicy: "Background"), ct,
+                async token =>
+                {
+                    try
+                    {
+                        var there = await _k8s.BatchV1.ReadNamespacedCronJobAsync(schedule.Metadata.Name, _opts.Namespace, cancellationToken: token);
+                        return there.Metadata.Annotations?.TryGetValue(StartAnnotation, out var by) == true && by == start ? there : null;
+                    }
+                    catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound) { return null; }
+                });
         }
         else
         {
@@ -3303,17 +3523,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 created = there;
             }
         }
-        // Not expected while the marker holds. The object carries the previous owner's logins.
-        if (await _store.GetByIdAsync(sessionId, CancellationToken.None) is { } current && current.Owner != owner)
+        // Not expected while the marker and the lock hold. The object carries the previous owner's logins, and without
+        // a session it would start agents nobody sees.
+        var current = await _store.GetByIdAsync(sessionId, CancellationToken.None);
+        if (current is null || current.Owner != owner)
         {
             await remove(created);
             await ClearStartMarkerAsync(sessionId, marker);
-            throw new InvalidOperationException("This session now belongs to another owner.");
+            throw new InvalidOperationException(current is null ? "This session was deleted while it was starting." : "This session now belongs to another owner.");
         }
         await ClearStartMarkerAsync(sessionId, marker);
     }
 
-    /// <summary>On every session pod: the attempt that asked for it. Its name is the same for all of them.</summary>
+    /// <summary>On every session pod and CronJob: the attempt that asked for it. The name is the same for all of them.</summary>
     private const string StartAnnotation = "agenthub.dev/start";
 
     /// <summary>For finding out what became of a start. The caller may have gone, or its time be up.</summary>

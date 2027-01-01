@@ -106,7 +106,7 @@ describe('account choice when creating, editing and duplicating a session', () =
     await flushPromises()
     await wrapper.get('[data-account-select]').setValue('home0002')
     await wrapper.get('[data-submit]').trigger('click')
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({ credentialId: 'home0002' }))
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({ credentialId: 'home0002' }))
   })
 
   it('prefills the pinned account when editing and sends it only when changed', async () => {
