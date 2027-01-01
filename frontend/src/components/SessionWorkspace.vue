@@ -9,6 +9,7 @@ import {
   sharedSessionEventsUrl
 } from '../api.js'
 import { auth } from '../auth.js'
+import { newestFirst } from '../lib/files.js'
 import { openSessionEvents } from '../lib/live.js'
 import DownloadButton from './DownloadButton.vue'
 import BrowserUploadSites from './BrowserUploadSites.vue'
@@ -99,7 +100,7 @@ function presentationRequest() {
 async function refreshFiles(generation = loadGeneration) {
   try {
     const listed = await listRequest()
-    if (generation === loadGeneration) files.value = Array.isArray(listed) ? listed : []
+    if (generation === loadGeneration) files.value = Array.isArray(listed) ? newestFirst(listed) : []
   } catch {
     // Keep the last listing. Emptying it dropped the selected file, so the preview fell back
     // to "Select a file" and the next successful read handed the same file back as a new
