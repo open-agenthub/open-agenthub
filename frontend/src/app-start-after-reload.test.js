@@ -47,12 +47,18 @@ it('does not take the person away from a page they went to', async () => {
   expect(toasts[0].text).toMatch(/It is in your list\.$/)
 })
 
-it('says that nothing was started', async () => {
+it('claims nothing when the hub has no session yet, and asks again after the next reload', async () => {
   mocks.api.createdSession = vi.fn().mockRejectedValue(Object.assign(new Error('no'), { status: 404 }))
   await reload()
   expect(toasts).toHaveLength(0)
   await vi.advanceTimersByTimeAsync(16000)
-  expect(toasts.map(t => t.text)).toEqual(['Nothing was started: your last task did not reach the server. Start it again if you still want it.'])
+  expect(toasts.map(t => t.text)).toEqual(['It is not known yet whether your last task was started. Starting it again in this tab is safe: it does not count twice.'])
+  // It was only slow.
+  wrapper.unmount(); resetToasts()
+  mocks.api.createdSession = vi.fn().mockResolvedValue({ id: 'n1', title: 'Compare prices' })
+  wrapper = mount(App, { global: { stubs }, attachTo: document.body })
+  await flushPromises()
+  expect(wrapper.get('[data-terminal-stub]').text()).toBe('n1')
 })
 
 it('a new press before the answer is the same start', async () => {
@@ -67,4 +73,17 @@ it('a new press before the answer is the same start', async () => {
   expect(mocks.api.createSession.mock.calls[0][1].key).toBe(KEY)
   await vi.advanceTimersByTimeAsync(16000)
   expect(toasts).toHaveLength(0)
+})
+
+it('asks again when the page is looked at, and names the session without opening it', async () => {
+  mocks.api.createdSession = vi.fn().mockRejectedValue(Object.assign(new Error('no'), { status: 404 }))
+  await reload()
+  await vi.advanceTimersByTimeAsync(16000)
+  expect(toasts).toHaveLength(1)
+  mocks.api.createdSession = vi.fn().mockResolvedValue({ id: 'n1', title: 'Compare prices' })
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(mocks.api.createdSession).toHaveBeenCalledOnce()
+  expect(toasts.map(t => t.text)).toEqual(['“Compare prices” had started before the page was reloaded. It is in your list.'])
+  expect(wrapper.find('[data-terminal-stub]').exists()).toBe(false)
 })

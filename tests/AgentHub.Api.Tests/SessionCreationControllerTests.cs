@@ -23,10 +23,10 @@ public sealed class SessionCreationControllerTests
         var service = RuntimeProofProxy.Make<ISessionService>((method, args) =>
         {
             if (method.Name is not (nameof(ISessionService.CreateSessionAsync) or nameof(ISessionService.CreateSessionOnceAsync)
-                or nameof(ISessionService.FindCreatedAsync))) return null;
+                or nameof(ISessionService.FindCreatedAsync) or nameof(ISessionService.CompleteCreatedAsync))) return null;
             _calls.Add($"{method.Name} {args![0]} {args.OfType<Guid>().Select(g => g.ToString()).SingleOrDefault()}".TrimEnd());
             if (_refused is not null) throw _refused;
-            return method.Name == nameof(ISessionService.FindCreatedAsync) ? Task.FromResult(_found) : Task.FromResult(_found!);
+            return method.Name is nameof(ISessionService.FindCreatedAsync) or nameof(ISessionService.CompleteCreatedAsync) ? Task.FromResult(_found) : Task.FromResult(_found!);
         });
         return new SessionsController(service, null!, [])
         {
@@ -59,10 +59,11 @@ public sealed class SessionCreationControllerTests
     [Theory]
     [InlineData(409, "creation_changed")]
     [InlineData(410, "creation_deleted")]
+    [InlineData(503, "creation_unsettled")]
     public async Task ARefusedRepetition_SaysWhy(int status, string code)
     {
         _refused = new(status, code, "Why.");
-        foreach (var result in new[] { (await Controller().Create(new(), default, Key.ToString())).Result, (await Controller().Created(Key, default)).Result })
+        foreach (var result in new[] { (await Controller().Create(new(), default, Key.ToString())).Result, (await Controller().Created(Key, default)).Result, (await Controller().Complete(Key, default)).Result })
         {
             var answer = Assert.IsType<ObjectResult>(result);
             Assert.Equal(status, answer.StatusCode);
@@ -77,5 +78,7 @@ public sealed class SessionCreationControllerTests
         _found = null;
         Assert.IsType<NotFoundResult>((await Controller().Created(Key, default)).Result);
         Assert.All(_calls, call => Assert.Equal($"FindCreatedAsync alice {Key}", call));
+        Assert.IsType<NotFoundResult>((await Controller().Complete(Key, default)).Result);
+        Assert.Equal($"CompleteCreatedAsync alice {Key}", _calls[^1]);
     }
 }

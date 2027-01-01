@@ -153,15 +153,15 @@ public class SessionStartWithoutPodTests
         SessionRecord Of(string owner, int number = 1) => new() { Id = $"{owner}-{number}", Owner = owner, Title = owner, Mode = SessionMode.Interactive, AgentSessionId = owner, CallbackToken = owner };
         await store.AddCreatedAsync(Of("alice"), [], new SessionCreation(key, "a"));
         await store.AddCreatedAsync(Of("bob"), [], new SessionCreation(key, "b"));
-        Assert.Equal(("a", "alice-1"), await store.FindCreationAsync("alice", key));
-        Assert.Equal(("b", "bob-1"), await store.FindCreationAsync("bob", key));
+        Assert.Equal(new("a", "alice-1", "open"), await store.FindCreationAsync("alice", key));
+        Assert.Equal(new("b", "bob-1", "open"), await store.FindCreationAsync("bob", key));
 
         // Neither a second one nor a failed one of bob's touches alice's.
         await Assert.ThrowsAsync<SessionCreationTakenException>(() => store.AddCreatedAsync(Of("bob", 2), [], new SessionCreation(key, "c")));
         Assert.Null(await store.GetByIdAsync("bob-2"));
         await store.ForgetCreationAsync("bob", key);
         Assert.Null(await store.FindCreationAsync("bob", key));
-        Assert.Equal(("a", "alice-1"), await store.FindCreationAsync("alice", key));
+        Assert.Equal(new("a", "alice-1", "open"), await store.FindCreationAsync("alice", key));
     }
 
     [PostgreSqlFact]
@@ -261,17 +261,53 @@ public class SessionStartWithoutPodTests
     }
 
     [PostgreSqlFact]
-    public async Task AskingForAnUnconfirmedRoutine_CompletesIt()
+    public async Task AskingForAnUnconfirmedRoutine_ChangesNothing_AndItsKeyAloneCompletesIt()
     {
         await using var scene = await Scene.StartAsync();
         var key = Guid.NewGuid();
         scene.Rig.CreateStatus = 500;
         await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Routine(), key));
         scene.Rig.CreateStatus = null;
-        var found = await scene.Service.FindCreatedAsync("owner", key);
+        Assert.Equal(503, (await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.FindCreatedAsync("owner", key))).Status);
+        Assert.Empty(scene.Rig.CreatedSchedules);
+        Assert.Null(await scene.Service.CompleteCreatedAsync("stranger", key));
+        var found = await scene.Service.CompleteCreatedAsync("owner", key);
         Assert.Equal([$"session-{found!.Id}"], scene.Rig.CreatedSchedules.Keys);
         Assert.Null(found.FailureReason);
         Assert.Single(await scene.Rig.EphemeralMcps.ListBySessionAsync(found.Id));
+    }
+
+    /// <summary>The start worked once; what is missing now was removed later, and a repetition is no request to change that.</summary>
+    [PostgreSqlTheory]
+    [InlineData("at once"), InlineData("repeated"), InlineData("completed"), InlineData("found late")]
+    public async Task AConfirmedRoutine_IsNeitherTakenBackNorScheduledAgain(string confirmed)
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        if (confirmed != "at once")
+        {
+            (scene.Rig.CreateStatus, scene.Rig.LoseCreateAnswer, scene.Rig.ReadStatus) = confirmed == "found late" ? ((int?)null, true, (int?)503) : (500, false, null);
+            await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Routine(), key));
+            (scene.Rig.CreateStatus, scene.Rig.LoseCreateAnswer, scene.Rig.ReadStatus) = (null, false, null);
+        }
+        // The schedule is there, but asking writes nothing down, so it does not say so yet.
+        if (confirmed == "found late") Assert.Equal(503, (await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.FindCreatedAsync("owner", key))).Status);
+        var routine = confirmed switch
+        {
+            "completed" or "found late" => await scene.Service.CompleteCreatedAsync("owner", key),
+            _ => await scene.Service.CreateSessionOnceAsync("owner", Routine(), key)
+        };
+        await scene.SqlAsync("UPDATE sessions SET starting_since = starting_since - interval '6 minutes'");
+        scene.Rig.CreatedSchedules.Clear();
+        foreach (var refusal in new int?[] { 403, 500, null })
+        {
+            scene.Rig.CreateStatus = refusal;
+            Assert.Equal(routine!.Id, (await scene.Service.CreateSessionOnceAsync("owner", Routine(), key)).Id);
+            Assert.Equal(routine.Id, (await scene.Service.FindCreatedAsync("owner", key))!.Id);
+            Assert.Equal(routine.Id, (await scene.Service.CompleteCreatedAsync("owner", key))!.Id);
+        }
+        Assert.Null(Assert.Single(await RoutinesAsync(scene)).FailureReason);
+        Assert.Empty(scene.Rig.CreatedSchedules);
     }
 
     [PostgreSqlTheory]
@@ -306,7 +342,7 @@ public class SessionStartWithoutPodTests
         Assert.Empty(await RoutinesAsync(scene));
         Assert.Null(await scene.Service.FindCreatedAsync("owner", key));
 
-        // The session cannot be taken back: the key stays with it.
+        // The session cannot be taken back: the key stays with it, and the next try goes on taking it back.
         await scene.SqlAsync("""
             CREATE FUNCTION keep() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'kept'; END $$;
             CREATE TRIGGER keep BEFORE DELETE ON sessions FOR EACH ROW EXECUTE FUNCTION keep();
@@ -314,25 +350,96 @@ public class SessionStartWithoutPodTests
         await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Routine(), key));
         var kept = Assert.Single(await RoutinesAsync(scene));
         scene.Rig.CreateStatus = null;
-        Assert.Equal(kept.Id, (await scene.Service.CreateSessionOnceAsync("owner", Routine(), key)).Id);
+        Assert.Equal(503, (await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Routine(), key))).Status);
+        Assert.Equal(503, (await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.FindCreatedAsync("owner", key))).Status);
+        Assert.Equal(kept.Id, Assert.Single(await RoutinesAsync(scene)).Id);
+        await scene.SqlAsync("DROP TRIGGER keep ON sessions");
+        var routine = await scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
+        Assert.Equal(routine.Id, Assert.Single(await RoutinesAsync(scene)).Id);
+        Assert.Equal([$"session-{routine.Id}"], scene.Rig.CreatedSchedules.Keys);
+    }
+
+    /// <summary>Two hubs at once: what one has confirmed the other cannot take back, and the other way round.</summary>
+    [PostgreSqlFact]
+    public async Task ConfirmingAndTakingBack_ExcludeEachOther()
+    {
+        await using var scene = await Scene.StartAsync();
+        var store = scene.Database.Sessions;
+        var won = new HashSet<string>();
+        for (var i = 0; i < 40; i++)
+        {
+            var key = Guid.NewGuid();
+            await store.AddCreatedAsync(new() { Id = $"r{i}", Owner = "owner", Title = "r", Mode = SessionMode.Scheduled, AgentSessionId = "a", CallbackToken = "t", FailureReason = "doubt" }, [], new SessionCreation(key, "a"));
+            var confirm = Task.Run(() => store.ConfirmCreationAsync("owner", key, "doubt"));
+            var withdraw = Task.Run(() => store.WithdrawCreationAsync("owner", key));
+            Assert.True(await confirm ^ await withdraw);
+            // Final, and the session says the same.
+            Assert.Equal(await confirm, await store.ConfirmCreationAsync("owner", key, "doubt"));
+            Assert.Equal(await withdraw, await store.WithdrawCreationAsync("owner", key));
+            Assert.Equal(await confirm ? null : "doubt", (await scene.RowAsync($"r{i}")).FailureReason);
+            won.Add((await store.FindCreationAsync("owner", key))!.State);
+        }
+        Assert.Subset(new HashSet<string> { "confirmed", "withdrawn" }, won);
+    }
+
+    /// <summary>A key stored before there was a state, or by a hub that does not know it.</summary>
+    [PostgreSqlFact]
+    public async Task AKeyWithoutAState_CountsAsConfirmed()
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        var routine = await scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
+        await scene.SqlAsync("ALTER TABLE session_creations DROP COLUMN state; DELETE FROM schema_scripts WHERE name = 'SessionCreation';");
+        await scene.Database.Sessions.InitializeAsync();
+        scene.Rig.CreatedSchedules.Clear();
+        scene.Rig.CreateStatus = 403;
+        Assert.Equal(routine.Id, (await scene.Service.CreateSessionOnceAsync("owner", Routine(), key)).Id);
         Assert.Single(await RoutinesAsync(scene));
     }
 
-    /// <summary>The first request may still be carried out, so a refusal of the second one takes nothing back.</summary>
-    [PostgreSqlFact]
-    public async Task ARefusalAfterAnOpenRequest_TakesNothingBack()
+    /// <summary>The reviewer's two reproductions.</summary>
+    [PostgreSqlTheory]
+    [InlineData(true), InlineData(false)]
+    public async Task ConfirmedRoutineSurvivesRetry(bool lookup)
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        if (lookup)
+        {
+            scene.Rig.CreateStatus = 500;
+            await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Routine(), key));
+            scene.Rig.CreateStatus = null;
+        }
+        var routine = await scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
+        Assert.Single(scene.Rig.CreatedSchedules);
+        await scene.SqlAsync("UPDATE sessions SET starting_since = starting_since - interval '6 minutes' WHERE id <> 'sid'");
+        scene.Rig.CreatedSchedules.Clear();
+        scene.Rig.CreateStatus = 403;
+        try
+        {
+            if (lookup) await scene.Service.FindCreatedAsync("owner", key);
+            else await scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
+        }
+        catch (SessionCreationRefusedException) { }
+        Assert.Equal(routine.Id, Assert.Single(await RoutinesAsync(scene)).Id);
+    }
+
+    /// <summary>Whether the schedule existed meanwhile is not known, so a refused repetition takes nothing back, however late.</summary>
+    [PostgreSqlTheory]
+    [InlineData(false), InlineData(true)]
+    public async Task ARefusedRepetition_TakesNothingBack(bool late)
     {
         await using var scene = await Scene.StartAsync();
         var key = Guid.NewGuid();
         scene.Rig.CreateStatus = 500;
         await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Routine(), key));
+        if (late) await scene.SqlAsync("UPDATE sessions SET starting_since = starting_since - interval '6 minutes' WHERE id <> 'sid'");
         scene.Rig.CreateStatus = 403;
-        Assert.Equal(503, (await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Routine(), key))).Status);
-        Assert.Single(await RoutinesAsync(scene));
-        // Too old to arrive.
-        await scene.SqlAsync("UPDATE sessions SET starting_since = starting_since - interval '6 minutes' WHERE id <> 'sid'");
-        Assert.Equal(422, (await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Routine(), key))).Status);
-        Assert.Empty(await RoutinesAsync(scene));
+        foreach (var again in new Func<Task>[] { () => scene.Service.CreateSessionOnceAsync("owner", Routine(), key), () => scene.Service.CompleteCreatedAsync("owner", key), () => scene.Service.FindCreatedAsync("owner", key) })
+            Assert.Equal(503, (await Record.ExceptionAsync(again) as SessionCreationRefusedException)?.Status);
+        var kept = Assert.Single(await RoutinesAsync(scene));
+        scene.Rig.CreateStatus = null;
+        Assert.Equal(kept.Id, (await scene.Service.CreateSessionOnceAsync("owner", Routine(), key)).Id);
     }
 
     [PostgreSqlFact]

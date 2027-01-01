@@ -114,11 +114,19 @@ public sealed class SessionsController : ControllerBase
     public const string CreationKeyHeader = "Idempotency-Key";
 
     /// <summary>For a page that got no answer to its request: the session it created. 404 when there is none (yet),
-    /// 410 when it has been deleted, 503 while a routine's schedule is not confirmed. Asking completes such a routine.</summary>
+    /// 410 when it has been deleted, 503 while a routine's schedule is not confirmed.</summary>
     [HttpGet("created/{key:guid}"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<SessionInfo>> Created(Guid key, CancellationToken ct)
     {
         try { return await _svc.FindCreatedAsync(Owner, key, ct) is { } session ? Ok(session) : NotFound(); }
+        catch (SessionCreationRefusedException e) { return StatusCode(e.Status, new { code = e.Code, error = e.Message }); }
+    }
+
+    /// <summary>After that 503, for a page that has only its key left: completes the routine.</summary>
+    [HttpPost("created/{key:guid}")]
+    public async Task<ActionResult<SessionInfo>> Complete(Guid key, CancellationToken ct)
+    {
+        try { return await _svc.CompleteCreatedAsync(Owner, key, ct) is { } session ? Ok(session) : NotFound(); }
         catch (SessionCreationRefusedException e) { return StatusCode(e.Status, new { code = e.Code, error = e.Message }); }
     }
 

@@ -49,7 +49,7 @@ it.each([['a 408', status(408)], ['a 500', status(500)], ['an unconfirmed routin
 it('after a reload says what became of the start', async () => {
   for (const [answer, told, left] of [
     [async () => ({ id: 'n1' }), { outcome: 'started', session: { id: 'n1' }, routine: true }, 0],
-    [async () => { throw status(404) }, { outcome: 'nothing', routine: true }, 1],
+    [async () => { throw status(404) }, { outcome: 'unknown', routine: true }, 1],
     [async () => { throw status(410) }, { outcome: 'deleted', routine: true }, 0],
     [async () => { throw status(500) }, { outcome: 'unknown', routine: true }, 1]
   ]) {
@@ -63,12 +63,25 @@ it('after a reload says what became of the start', async () => {
     expect(stored()).toHaveLength(left)
     // Not open any more, yet the next start uses it: the request may only have been slow.
     if (left) expect(lib.takeKey()).toBe(key)
-    // Said once; only what is still unknown is asked again.
+    // Asked again for as long as nobody knows.
     const again = vi.fn(), next = (await load()).recoverStarts({ createdSession }, again)
     await vi.advanceTimersByTimeAsync(20000)
     await next
-    expect(again).toHaveBeenCalledTimes(told.outcome === 'unknown' ? 1 : 0)
+    expect(again).toHaveBeenCalledTimes(left)
   }
+})
+
+it('completes a routine the cluster had not confirmed, also after a reload', async () => {
+  const unsettled = vi.fn().mockRejectedValue(status(503, { code: 'creation_unsettled' }))
+  const complete = vi.fn().mockRejectedValueOnce(status(503, { code: 'creation_unsettled' })).mockResolvedValue({ id: 'r1' })
+  const key = await openStart(true), lib = await load(), tell = vi.fn()
+  const done = lib.recoverStarts({ createdSession: unsettled, completeCreatedSession: complete }, tell)
+  await vi.advanceTimersByTimeAsync(20000)
+  await done
+  expect(tell.mock.calls).toEqual([[{ outcome: 'started', session: { id: 'r1' }, routine: true }]])
+  expect(complete).toHaveBeenCalledTimes(2)
+  expect(complete).toHaveBeenCalledWith(key)
+  expect(stored()).toEqual([])
 })
 
 it('leaves a start to the form that takes its key', async () => {

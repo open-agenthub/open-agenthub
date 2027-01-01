@@ -235,10 +235,10 @@ try {
     await fill(page, 'Never stored ' + width + scheme); await page.locator('[data-submit]').click()
     while (!net.starts.length) await wait(50)
     await page.reload()
-    await toast(page, 'Nothing was started').waitFor({ timeout: 25000 })
-    await shot(page, `reload-nothing-${width}-${scheme}`)
+    await toast(page, 'It is not known yet whether your last task was started').waitFor({ timeout: 25000 })
+    await shot(page, `reload-unknown-${width}-${scheme}`)
     const close = await page.locator('[data-toast-close]').first().boundingBox()
-    check(`reload before the hub had it at ${width} ${scheme}: the page says that nothing was started`, !(await added(before)).length && close.width >= 24
+    check(`reload before the hub had it at ${width} ${scheme}: the page says so and claims nothing`, !(await added(before)).length && close.width >= 24
       && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     net.start = 'pass'
     await page.locator('button[data-new-task]:visible, [data-phone-new]:visible').first().click()

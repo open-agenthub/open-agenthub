@@ -38,6 +38,8 @@ const forget = key => { keep(pending().filter(s => s.key !== key)); held.delete(
 
 // Keys a form holds for its next press, and keys whose request is under way in this page.
 const held = new Set(), flying = new Set()
+// Keys that are being asked for: "visible" can come while the load still asks.
+const asking = new Set()
 const taken = key => held.has(key) || flying.has(key)
 
 /**
@@ -64,6 +66,14 @@ function sessionOf(answer) {
 }
 // The hub stores the session before it starts the pod, so one that arrived is found soon.
 const PAUSES = [1000, 2000, 4000, 8000]
+// A routine the cluster has not confirmed is there already; asking alone would leave it without its schedule.
+const ask = async (api, key) => {
+  try { return sessionOf(await api.createdSession(key)) }
+  catch (e) {
+    if (e?.code !== 'creation_unsettled') throw e
+    return sessionOf(await api.completeCreatedSession(key))
+  }
+}
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
@@ -92,7 +102,7 @@ export async function startSession(api, request, { key, routine = false, sending
     onLost?.()
     for (const ms of PAUSES) {
       await pause(ms)
-      try { return settle(sessionOf(await api.createdSession(key))) }
+      try { return settle(await ask(api, key)) }
       catch (e) {
         if (e?.status === 410) throw settle(Object.assign(e, { settled: true }))
         if (e?.status === 401) break
@@ -103,30 +113,33 @@ export async function startSession(api, request, { key, routine = false, sending
 }
 
 /**
- * After a reload: asks what became of the starts that were still open, and calls `tell` once for each with
- * { outcome: 'started', session } | 'nothing' | 'deleted' | 'unknown', and `routine`. A form that takes the key
- * meanwhile finds out by itself.
+ * After a reload, and when the page is looked at again: asks what became of the starts that were still open, and
+ * calls `tell` once for each with { outcome: 'started', session } | 'deleted' | 'unknown', and `routine`. There is no "nothing was started": a proxy can
+ * hold the request for longer than anybody asks. So an unknown start stays open and is asked for again. A form that
+ * takes the key meanwhile finds out by itself.
  */
 export function recoverStarts(api, tell) {
-  return Promise.all(pending().filter(s => !s.told).map(async ({ key, routine }) => {
-    let last
-    // Also once that form has got its answer, which removes the key.
-    const elsewhere = () => taken(key) || !pending().some(s => s.key === key)
-    for (const ms of [0, ...PAUSES]) {
-      if (ms) await pause(ms)
-      if (elsewhere()) return
-      try {
-        const session = sessionOf(await api.createdSession(key))
-        if (elsewhere()) return
-        forget(key)
-        return tell({ outcome: 'started', session, routine })
-      } catch (e) { last = e }
-      if (elsewhere() || last?.status === 401) return
-      if (last?.status === 410) { forget(key); return tell({ outcome: 'deleted', routine }) }
-    }
-    if (last?.status !== 404) return tell({ outcome: 'unknown', routine })
-    // The key stays for the next start, in case the request was only slow. It is not asked for again.
-    keep(pending().map(s => s.key === key ? { ...s, told: true } : s))
-    return tell({ outcome: 'nothing', routine })
+  return Promise.all(pending().filter(s => !asking.has(s.key) && !taken(s.key)).map(async ({ key, routine }) => {
+    asking.add(key)
+    try { await recover(api, tell, key, routine) } finally { asking.delete(key) }
   }))
+}
+
+async function recover(api, tell, key, routine) {
+  let last
+  // Also once that form has got its answer, which removes the key.
+  const elsewhere = () => taken(key) || !pending().some(s => s.key === key)
+  for (const ms of [0, ...PAUSES]) {
+    if (ms) await pause(ms)
+    if (elsewhere()) return
+    try {
+      const session = await ask(api, key)
+      if (elsewhere()) return
+      forget(key)
+      return tell({ outcome: 'started', session, routine })
+    } catch (e) { last = e }
+    if (elsewhere() || last?.status === 401) return
+    if (last?.status === 410) { forget(key); return tell({ outcome: 'deleted', routine }) }
+  }
+  return tell({ outcome: 'unknown', routine })
 }

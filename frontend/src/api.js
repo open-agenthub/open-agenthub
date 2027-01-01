@@ -176,6 +176,7 @@ export const api = {
   // `key` names this start, so that it can be asked for and repeated (lib/session-start.js).
   createSession: (data, { key, sending } = {}) => req('POST', '/sessions', data, undefined, { sending, extra: key && { 'Idempotency-Key': key } }),
   createdSession: key => req('GET', `/sessions/created/${key}`),
+  completeCreatedSession: key => req('POST', `/sessions/created/${key}`),
   updateSession: (id, data) => req('PATCH', `/sessions/${id}`, data),
   duplicateSession: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/duplicate`, data),
   listSessionOrder: signal => req('GET', '/session-organization/order', undefined, signal),

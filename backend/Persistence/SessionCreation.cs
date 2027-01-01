@@ -21,10 +21,23 @@ public sealed record SessionCreation(Guid Key, string Content)
             created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             PRIMARY KEY (owner, key)
         );
+        -- A row from before this column, or from a hub that does not know it, counts as confirmed: its session is never taken back.
+        ALTER TABLE session_creations ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'confirmed';
         """;
 
     public static SessionCreation For(Guid key, CreateSessionRequest request) =>
         new(key, Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request))));
+}
+
+public sealed record StoredCreation(string Content, string SessionId, string State)
+{
+    /// <summary>Nobody has seen yet whether the start worked.</summary>
+    public const string Open = "open";
+    /// <summary>It worked, once. Whatever is missing later was removed later: it is no reason to start anything again, and
+    /// none to take the session back. Final.</summary>
+    public const string Confirmed = "confirmed";
+    /// <summary>The session is being taken back. Final as well: of two hubs, one confirms or the other one withdraws.</summary>
+    public const string Withdrawn = "withdrawn";
 }
 
 /// <summary>Another request with this key was stored first.</summary>

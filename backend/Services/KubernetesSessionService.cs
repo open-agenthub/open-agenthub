@@ -1400,38 +1400,51 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public async Task<SessionInfo> CreateSessionOnceAsync(string owner, CreateSessionRequest req, Guid key, CancellationToken ct = default)
     {
         var creation = SessionCreation.For(key, req);
-        if (await CreatedAsync(owner, creation, req, ct) is { } before) return before;
+        if (await CreatedAsync(owner, creation, req, true, ct) is { } before) return before;
         try { return await CreateSessionCoreAsync(owner, req, allowMigratedClaudeAuto: false, ct, creation); }
         // The same request on another connection was faster. It may also have used up the limit this one ran into.
         catch (Exception e) when (e is SessionCreationTakenException or SessionLimitExceededException)
         {
-            if (await CreatedAsync(owner, creation, req, ct) is { } meanwhile) return meanwhile;
+            if (await CreatedAsync(owner, creation, req, true, ct) is { } meanwhile) return meanwhile;
             throw;
         }
     }
 
     public async Task<SessionInfo?> FindCreatedAsync(string owner, Guid key, CancellationToken ct = default) =>
-        await CreatedAsync(owner, new SessionCreation(key, ""), null, ct);
+        await CreatedAsync(owner, new SessionCreation(key, ""), null, false, ct);
 
-    /// <param name="req">The repeated request; null when somebody only asks what became of it.</param>
-    private async Task<SessionInfo?> CreatedAsync(string owner, SessionCreation creation, CreateSessionRequest? req, CancellationToken ct)
+    public async Task<SessionInfo?> CompleteCreatedAsync(string owner, Guid key, CancellationToken ct = default) =>
+        await CreatedAsync(owner, new SessionCreation(key, ""), null, true, ct);
+
+    /// <param name="req">The repeated request; null when the sender has only its key.</param>
+    /// <param name="complete">Whether a routine without a schedule is given one.</param>
+    private async Task<SessionInfo?> CreatedAsync(string owner, SessionCreation creation, CreateSessionRequest? req, bool complete, CancellationToken ct)
     {
         if (await _store.FindCreationAsync(owner, creation.Key, ct) is not { } stored) return null;
+        if (stored.State == StoredCreation.Withdrawn)
+        {
+            if (!complete) throw Unsettled();
+            await FinishWithdrawalAsync(owner, stored.SessionId, creation.Key, ct);
+            return null;
+        }
         if (creation.Content.Length > 0 && stored.Content != creation.Content)
             throw new SessionCreationRefusedException(409, "creation_changed", "This request was already used for another task. Start the changed task as a new one.");
         // Deleted, or handed over to somebody else.
         var session = await GetSessionAsync(owner, stored.SessionId, ct)
             ?? throw new SessionCreationRefusedException(410, "creation_deleted", "This session was created and has been deleted since.");
-        if (session.Mode != SessionMode.Scheduled) return session;
+        // Failed: its creation was answered with that, or it is being deleted.
+        if (stored.State == StoredCreation.Confirmed || session.Mode != SessionMode.Scheduled || session.Phase == SessionStatus.Failed) return session;
+        // Asking only reads. Even a schedule that is there is first confirmed by a request that may write.
+        if (!complete) throw Unsettled();
         await EnsureScheduledAsync(owner, stored.SessionId, creation.Key, req, ct);
         return await GetSessionAsync(owner, stored.SessionId, ct) ?? throw Unsettled();
     }
 
-    private const string UnconfirmedSchedule = "The cluster did not confirm the schedule of this routine, so it may not run. Save it again, or delete it.";
+    private const string UnconfirmedSchedule = "The cluster did not confirm the schedule of this routine, so it may not run. If this does not go away, delete the routine and create it again.";
 
     /// <summary>503: the sender keeps its key and asks or repeats, which goes on with the same session.</summary>
-    private static SessionCreationRefusedException Unsettled() =>
-        new(503, "creation_unsettled", "The cluster did not confirm the start yet.");
+    private static SessionCreationRefusedException Unsettled(Exception? error = null) =>
+        new(503, "creation_unsettled", "The cluster did not confirm the start yet" + (error is not null && ClusterFailed(error) ? ": " + ClusterReason(error) : "."));
 
     private async Task<bool> HasScheduleAsync(string id, CancellationToken ct)
     {
@@ -1440,9 +1453,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     /// <summary>
-    /// A routine without its CronJob never runs, and unlike a session without a pod it cannot be resumed. So a
-    /// creation that ended between the two is finished here, for the same session: the CronJob's name comes from
-    /// the session, and the cluster keeps one of that name even when the first request is carried out late.
+    /// For a routine whose start was never confirmed. Without its CronJob it never runs, and unlike a session without
+    /// a pod it cannot be resumed. So a creation that ended between the two can be finished for the same session: the
+    /// CronJob's name comes from the session, and the cluster keeps one of that name even when the first request is
+    /// carried out late. Nothing is ever taken back here: a schedule that is missing may have existed meanwhile.
     /// </summary>
     private async Task EnsureScheduledAsync(string owner, string id, Guid key, CreateSessionRequest? req, CancellationToken ct)
     {
@@ -1450,32 +1464,53 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         while (true)
         {
             if (await _store.GetAsync(owner, id, ct) is not { } rec) throw Unsettled();
-            // Failed: its creation was answered with that, or it is being deleted.
             if (rec.Status != "Scheduled") return;
-            if (await HasScheduleAsync(id, ct)) { await ConfirmedAsync(rec); return; }
+            if (await HasScheduleAsync(id, ct)) { await ConfirmAsync(owner, key, rec); return; }
             // Held: the first request is still at work.
             await using (var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct))
                 if (_runtimeUpdateLock is null || held is not null)
                 {
                     // It may have finished, or given up, before the lock was free.
-                    if (await _store.GetAsync(owner, id, ct) is not { } current) throw Unsettled();
-                    if (current.Status != "Scheduled") return;
-                    if (!await HasScheduleAsync(id, ct)) await ScheduleAgainAsync(owner, current, key, req, ct);
-                    await ConfirmedAsync(current);
+                    if (await _store.GetAsync(owner, id, ct) is not { } current || await _store.FindCreationAsync(owner, key, ct) is not { } creation) throw Unsettled();
+                    if (creation.State == StoredCreation.Withdrawn) throw Unsettled();
+                    if (creation.State == StoredCreation.Confirmed || current.Status != "Scheduled") return;
+                    if (!await HasScheduleAsync(id, ct)) await ScheduleAgainAsync(owner, current, req, ct);
+                    await ConfirmAsync(owner, key, current);
                     return;
                 }
-            // Whoever only asks will ask again.
+            // A sender without its request asks again by itself.
             if (req is null || waited.Elapsed > SettleLimit) throw Unsettled();
             await Task.Delay(250, ct);
         }
-
-        async Task ConfirmedAsync(SessionRecord rec)
-        {
-            if (rec.FailureReason == UnconfirmedSchedule) await _store.SetFailureReasonAsync(id, null, false, CancellationToken.None);
-        }
     }
 
-    private async Task ScheduleAgainAsync(string owner, SessionRecord rec, Guid key, CreateSessionRequest? req, CancellationToken ct)
+    /// <summary>Before anybody is told that the start worked: from then on a repetition changes nothing.</summary>
+    private async Task ConfirmAsync(string owner, Guid key, SessionRecord rec)
+    {
+        if (!await _store.ConfirmCreationAsync(owner, key, UnconfirmedSchedule, CancellationToken.None)) throw Unsettled();
+        if (rec.FailureReason == UnconfirmedSchedule) rec.FailureReason = null;
+    }
+
+    /// <summary>An earlier attempt to take the session back broke off. Afterwards the same request is a new start.</summary>
+    private async Task FinishWithdrawalAsync(string owner, string id, Guid key, CancellationToken ct)
+    {
+        await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
+        if (_runtimeUpdateLock is not null && held is null) throw Unsettled();
+        if (!await TakeBackAsync(owner, id, key)) throw Unsettled();
+    }
+
+    private async Task<bool> TakeBackAsync(string owner, string id, Guid key)
+    {
+        using var limit = new CancellationTokenSource(SettleLimit);
+        // What counts is the row: a step after it can fail as well.
+        try { if (await _store.GetAsync(owner, id, limit.Token) is not null) await DeleteSessionCoreAsync(owner, id, limit.Token); }
+        catch (Exception e) { _log.LogWarning("The session {Id} could not be taken back ({Failure})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), FailureKind(e)); }
+        if (await _store.GetByIdAsync(id, CancellationToken.None) is not null) return false;
+        await _store.ForgetCreationAsync(owner, key, CancellationToken.None);
+        return true;
+    }
+
+    private async Task ScheduleAgainAsync(string owner, SessionRecord rec, CreateSessionRequest? req, CancellationToken ct)
     {
         // Only the repeated request still has the API sources it brought. Once the cluster was asked they are stored.
         if (req is null && (_startMarker is null || await _startMarker.OutcomeAsync(rec.Id, ct) == SessionStartOutcome.Known)) throw Unsettled();
@@ -1486,13 +1521,22 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (req is not null) await ReplaceEphemeralSourcesAsync(owner, rec.Id, PrepareEphemeralSources(req.EphemeralApiSources), unattended.Token);
             await SpawnAsync(owner, rec, RequestFromRecord(rec), resume: false, unattended.Token);
         }
-        catch (Exception e) { await SettleUnfinishedCreationAsync(owner, rec, key, e); }
+        catch (Exception e)
+        {
+            _log.LogWarning("The schedule of session {Id} could not be completed ({Failure})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(rec.Id), FailureKind(e));
+            using var limit = new CancellationTokenSource(SettleLimit);
+            try { if (await HasScheduleAsync(rec.Id, limit.Token)) return; }
+            catch (Exception again) when (ClusterFailed(again)) { _log.LogDebug("Could not look for a schedule ({Failure})", FailureKind(again)); }
+            await _store.SetFailureReasonAsync(rec.Id, UnconfirmedSchedule, false, CancellationToken.None);
+            throw Unsettled(e);
+        }
     }
 
     /// <summary>
-    /// After a creation that broke off with its row stored. The key goes only together with the session: forgotten
-    /// while the session stays, the next try made a second one. And the session goes only when nothing asked for it can
-    /// still arrive, or a schedule without a session would start agents nobody sees. Returns when it was started after all.
+    /// After the first request of a creation broke off with its row stored, still under its lock: nobody was told of the
+    /// session yet. The key goes only together with the session: forgotten while the session stays, the next try made a
+    /// second one. And the session goes only when nothing asked for it can still arrive, or a schedule without a session
+    /// would start agents nobody sees. Returns when it was started after all.
     /// </summary>
     private async Task SettleUnfinishedCreationAsync(string owner, SessionRecord rec, Guid key, Exception error)
     {
@@ -1506,22 +1550,21 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var open = _startMarker is null ? ClusterFailed(error) : await _startMarker.OutcomeAsync(rec.Id, limit.Token) == SessionStartOutcome.Open;
             if (!open)
             {
-                try { await DeleteSessionCoreAsync(owner, rec.Id, limit.Token); }
-                // What counts is the row: a step after it can fail as well.
-                finally { gone = await _store.GetByIdAsync(rec.Id, CancellationToken.None) is null; }
+                // Another hub has seen it work.
+                if (!await _store.WithdrawCreationAsync(owner, key, limit.Token)) return;
+                gone = await TakeBackAsync(owner, rec.Id, key);
             }
         }
-        catch (Exception e) { _log.LogWarning("The session {Id} could not be taken back ({Failure})", id, FailureKind(e)); }
+        catch (Exception e) { _log.LogWarning("The creation of session {Id} is not settled ({Failure})", id, FailureKind(e)); }
         if (gone)
         {
-            await _store.ForgetCreationAsync(owner, key, CancellationToken.None);
             // A definite answer. The cluster's own status would read like one of the hub's, or like no answer at all.
             if (ClusterFailed(error)) throw new SessionCreationRefusedException(422, "creation_failed",
                 (rec.Mode == SessionMode.Scheduled ? "The routine was not saved: " : "The session was not created: ") + ClusterReason(error));
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
         }
         if (rec.Mode == SessionMode.Scheduled) await _store.SetFailureReasonAsync(rec.Id, UnconfirmedSchedule, false, CancellationToken.None);
-        throw Unsettled();
+        throw Unsettled(error);
     }
 
     // What a sender without a connection still gets: the start it asked for, for as long as the hub gives a
@@ -1654,6 +1697,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await _ephemeralApiMcps.DeleteBySessionAsync(id, ct);
             throw;
         }
+        if (once is not null) await ConfirmAsync(owner, once.Key, rec);
         // The start may have used up its time. What became of it is still to be told.
         using var answer = new CancellationTokenSource(SettleLimit);
         return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: once is null ? ct : answer.Token);

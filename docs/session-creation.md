@@ -11,7 +11,8 @@ pressing Start again would start a second one (#946).
   key or no trace of it. Adding never overwrites: of two requests at once, on two hubs as well, the second gets the
   session of the first.
 - `GET /api/sessions/created/{key}` answers with the session, 404 when there is none (yet), 503 `creation_unsettled` for a
-  routine whose schedule the cluster has not confirmed.
+  routine whose schedule the cluster has not confirmed. It only reads.
+- `POST /api/sessions/created/{key}` completes such a routine, for a page that has only its key left.
 
 | Repeated with the same key | Answer |
 |---|---|
@@ -46,19 +47,35 @@ A session without a pod stays, says why, and can be resumed. A routine cannot: w
 creation used to end with an error and forget the key while the session stayed, so the next try made a second routine.
 
 - **The answer was lost**: the hub looks for the CronJob. It carries the attempt that asked for it, like a pod.
-- **The cluster refused** (400, 403, 404, 409, 422, 429), or the creation broke off before the cluster was asked: nothing can
-  arrive any more. The session is deleted, and only once its row is gone the key. The answer is 422 `creation_failed`.
+- **The cluster refused the first request** (400, 403, 404, 409, 422, 429), or the creation broke off before the cluster was
+  asked: nothing can arrive any more. The session is deleted, and only once its row is gone the key. The answer is 422
+  `creation_failed`.
 - **Anything else is open.** The request may still be carried out. Session and key stay, the routine says that its schedule
-  is not confirmed, and the answer is 503 `creation_unsettled`. Repeating the request *or asking for the key* completes
-  that routine, except that a hub that ended before it asked the cluster needs the repeated request: the API sources that came
-  with the task may not be stored yet. The CronJob is named after the session, so the cluster keeps one even if the first request arrives late.
+  is not confirmed, and the answer is 503 `creation_unsettled`. Repeating the request completes that routine, and so does
+  the key alone. The CronJob is named after the session, so the cluster keeps one even if the first request arrives late.
   `starting_since` on the row says whether a request is open ([handover](apikey-handover.md)).
+- **Only the first request decides to take a session back.** It knows that nobody was told of the session yet. A refused
+  repetition does not know what existed meanwhile, so it answers 503 and removes nothing. It only finishes a withdrawal
+  that the first request began and could not end.
+- **Once confirmed, always confirmed.** `session_creations.state` goes from `open` to `confirmed` or to `withdrawn`, and both
+  are final. It is confirmed before anybody is told that the start worked, in one statement with taking the doubt off the
+  session. From then on the key only leads to the session. A CronJob that is missing later was removed later, and a
+  repeated start is no request to bring it back. Of two hubs, the row's lock lets only one of the two changes happen. A
+  row without a state counts as confirmed.
+
+Not covered: a hub that ends after storing a routine and before asking the cluster. Only the repeated request completes
+it, because the API sources that came with the task may not be stored yet. Until then the routine looks like any other in
+the list and can only be deleted there.
 
 Rejected:
 
+- **Deciding by `starting_since` alone whether a session may be taken back**: it tells whether a request is open, not whether
+  one ever succeeded. A repetition deleted a working routine whose CronJob somebody had removed.
 - **Deleting the session after an open request**: the CronJob could appear afterwards and start agents nobody sees.
 - **Answering with the session although its schedule is missing**: the page would open a routine that never runs.
 - **Completing it only when the request is repeated**: after a reload the page has the key but not the task any more.
+- **Completing or confirming on `GET`**: whoever only looks would change something. `GET` answers 503 until a request that
+  may write has confirmed the routine, also when its CronJob is there already.
 - **A background job that completes routines**: nobody would be told, and the person may have deleted it on purpose by then.
 
 ## Cancel in the web app
@@ -72,8 +89,10 @@ Rejected:
   form was changed meanwhile and the first start had arrived, the page says so and starts nothing else until the button is
   pressed again.
 - **After a reload** the page asks for the starts that were open. It opens the session, unless the person has gone to another
-  page meanwhile, or says that nothing was started, or that it is not known. The next start uses the same key, also after
-  "nothing was started": if the request was only slow, the hub then answers with its session or says that the task differs.
+  page meanwhile. Otherwise it says that it is not known yet, and asks again after the next reload and when the page is
+  looked at again. It never says that nothing was started: the hub sets no limit for how late a request may arrive.
+  The next start uses the same key. If the request was only slow, the hub then answers with its session or says that the
+  task differs, so nothing starts twice.
 
 The open keys are in `sessionStorage`, written right before the request leaves, under the name of the signed-in person. Only
 the key, the time and whether it is a routine are stored. Rejected: storing the task as well, which can be private and would
