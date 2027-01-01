@@ -116,9 +116,10 @@ public sealed class ChatCompletions(IConfiguration cfg)
     /// <summary>Which turn a notice reports, and whether it comes on top of what that turn already reported (#1105).</summary>
     public readonly record struct Report(string? Turn, bool Added);
 
-    /// <param name="report">An addition belongs to the turn it was made in. It is sent although that turn was already
-    /// reported, and joins that notice while it still waits. The same text again changes nothing. When one side names no
-    /// turn it can only join a waiting notice. Every other notice replaces a waiting one and is dropped after it.</param>
+    /// <param name="report">A waiting answer belongs to its turn: once the row names one, a notice of another turn changes
+    /// nothing. An addition is sent although its turn was already reported, and joins that notice while it still waits.
+    /// The same text of the same turn again changes nothing. When one side names no turn, an addition can only join a
+    /// waiting notice, and every other notice replaces a waiting one and is dropped after it.</param>
     public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct, Report report = default)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
@@ -132,10 +133,11 @@ public sealed class ChatCompletions(IConfiguration cfg)
             SELECT $1,$2,$3,$4,now()+interval '3 seconds',$6,ARRAY[md5($4)]
             WHERE $5 OR EXISTS(SELECT FROM chat_completions WHERE session_id=$1 AND platform=$2 AND owner=$3)
             ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false, turn=COALESCE(excluded.turn, CASE WHEN $7 THEN c.turn END),
-                notice=CASE WHEN $7 AND COALESCE(c.turn=$6, true) THEN COALESCE(c.notice || E'\n\n', '') ELSE '' END || $4,
-                reported=CASE WHEN $7 AND COALESCE(c.turn=$6, true) THEN COALESCE(c.reported, '{}') ELSE '{}' END || excluded.reported
-            WHERE c.owner=$3 AND (NOT c.answered OR $7 AND COALESCE(c.turn=$6, false))
-                AND NOT ($7 AND COALESCE(c.turn=$6, true) AND md5($4)=ANY(COALESCE(c.reported, '{}')))
+                notice=CASE WHEN $7 THEN COALESCE(c.notice || E'\n\n', '') ELSE '' END || $4,
+                reported=CASE WHEN $7 THEN COALESCE(c.reported, '{}') ELSE '{}' END || excluded.reported
+            WHERE c.owner=$3 AND COALESCE(c.turn=$6, true)
+                AND (NOT c.answered OR $7 AND COALESCE(c.turn=$6, false))
+                AND NOT (($7 OR COALESCE(c.turn=$6, false)) AND md5($4)=ANY(COALESCE(c.reported, '{}')))
             """, conn, tx);
         cmd.Parameters.AddWithValue(session.Id);
         cmd.Parameters.AddWithValue(platform);

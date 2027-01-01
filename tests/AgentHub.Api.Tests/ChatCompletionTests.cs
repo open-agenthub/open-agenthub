@@ -114,4 +114,52 @@ public class ChatCompletionTests
         await Add("question", "t1");
         Assert.Equal("question", await SentAsync());
     }
+
+    [PostgreSqlFact]
+    public async Task AWaitingAnswerBelongsToItsTurn()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("alice", "s1");
+        var store = new ChatCompletions(db.Configuration);
+        await store.InitializeAsync();
+        var session = (await db.Sessions.GetByIdAsync("s1"))!;
+        session.Mode = SessionMode.Interactive;
+        Task Answer(string text, string? turn) => store.QueueAsync(session, "telegram", text, default, new(turn, false));
+        Task Add(string text, string? turn) => store.QueueAsync(session, "telegram", text, default, new(turn, true));
+        async Task<string?> SentAsync()
+        {
+            await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
+            return (await store.ClaimAsync(default))?.Text;
+        }
+        // The next turn comes from the web and its start was not reported.
+        foreach (var plainFirst in new[] { false, true })
+        {
+            await store.BeginAsync("s1", "alice", "telegram", default);
+            await Answer("answer", "t1");
+            if (plainFirst) await Answer("web answer", "t2");
+            await Add("web addition", "t2");
+            await Add("question", "t1");
+            Assert.Equal("answer\n\nquestion", await SentAsync());
+            await Answer("web answer", "t2");
+            await Add("web addition", "t2");
+            Assert.Null(await SentAsync());
+        }
+
+        // The answer itself reported twice, before and after an addition and after it left.
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await Answer("answer", "t1");
+        await Answer("answer", "t1");
+        await Add("question", "t1");
+        await Answer("answer", "t1");
+        await Add("question", "t1");
+        Assert.Equal("answer\n\nquestion", await SentAsync());
+        await Answer("answer", "t1");
+        await Add("answer", "t1");
+        Assert.Null(await SentAsync());
+
+        // A new prompt from chat is open for every turn again.
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await Answer("web answer", "t2");
+        Assert.Equal("web answer", await SentAsync());
+    }
 }
