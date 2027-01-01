@@ -19,7 +19,7 @@ the new model **and** still carried the earlier turns.
 | Codex 0.167.0 | **Live** for ids in its list; **restart with resume** for a custom endpoint | `/model <slug>` → `Model changed to <slug> <effort> for this session only`. An id outside the CLI's own list is refused (`Model '<id>' is unavailable`), and for a custom endpoint that list is the bundled one (`model-discovery.md`), so an endpoint's own ids cannot be switched live | Yes |
 | OpenCode 1.18.35 | **Live** only | `/models` opens a picker; typing the model's display name filters it and Enter selects. Confirmed by the footer (`Build · <name>`) | Yes |
 | OpenClaw 2026.7.1-2 | **Live** | `/model <provider>/<model>` → `model set to <provider>/<model>`. The choice is stored with OpenClaw's session and survives a restart with resume | Yes |
-| Cursor (unpinned) | **Restart with resume** | Its `/model <filter>` only opens a picker (read from the CLI's bundle). The TUI does not start without a real login, so a live switch could not be verified; the start command already passes `--model` with `--resume` | Not verified |
+| Cursor | **Restart with resume** | Its `/model <filter>` only opens a picker (read from the CLI's bundle). The TUI does not start without a real login, so a live switch could not be verified; the start command already passes `--model` with `--resume` | Not verified |
 
 Three observations shaped the design more than the table rows:
 

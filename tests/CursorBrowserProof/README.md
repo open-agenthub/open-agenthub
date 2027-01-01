@@ -1,8 +1,8 @@
 # Cursor browser check
 
 Install the runtime dependencies in `agent-runtime/session-agent`. From the repository root,
-run with absolute paths to a local Chromium executable and the Cursor CLI installed by
-the runtime Dockerfile. Record the CLI version because the installer tracks latest.
+run with absolute paths to a local Chromium executable and the Cursor CLI of the
+version in the runtime Dockerfile.
 
 ```sh
 CHROMIUM=/path/to/chromium CURSOR_CLI=/path/to/agent node tests/CursorBrowserProof/check.cjs
