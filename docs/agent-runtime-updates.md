@@ -158,6 +158,14 @@ until `dependency-pins.json` is rechecked: scan the new tree (`npm install -g --
 openclaw@<version>`, then `trivy rootfs` on the package), drop pins the release already meets,
 and rerun `tests/OpenClawBuiltinMcpProof` and `openclaw backup create --verify`.
 
+### The first message stays text (every CLI)
+
+The first message of a session is an argument of the CLI, behind the `--` separator (OpenCode's screen: `--prompt=`).
+A version that reads arguments differently can take it for an option or a command, and still installs and prints
+its version. So run `tests/FirstMessageProof` in the new Claude Code, Codex and OpenCode images; all cases must pass.
+For Cursor, start one real session with the message `--version` and one with `mcp`: both must be answered as a
+task. *Rejected: relying on the unit tests.* They see the arguments AgentHub passes, not what the CLI makes of them.
+
 ### npm's own libraries (#899)
 
 npm brings its own copies of its libraries, and the `node` base image brings npm. Their findings, most of them in
