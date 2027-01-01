@@ -13,9 +13,10 @@ using AgentHub.Api.Services;
 namespace AgentHub.Api.Ee.Sharing;
 
 /// <summary>Copies have their own route. They never pin a chat or change the owner's binding.</summary>
-public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions options, TelegramClient telegram,
+public sealed partial class SharedTelegramRelay(SharedChatStore store, TelegramOptions options, TelegramClient telegram,
     ISessionService sessions, IDecisionRequestStore requests, IEnterpriseLicense license,
-    ILogger<SharedTelegramRelay> log, Func<DecisionRequestService> getDecisions, ChatTitles titles, IHostApplicationLifetime? lifetime = null) : ICompletionObserver, IDecisionObserver
+    ILogger<SharedTelegramRelay> log, Func<DecisionRequestService> getDecisions, ChatTitles titles, IAgentPodRequests? pods = null,
+    IConfiguration? configuration = null, IHostApplicationLifetime? lifetime = null) : ICompletionObserver, IDecisionObserver
 {
     public const string Prefix = "📨 Shared by ";
     public const string Action = "shared:";
@@ -84,7 +85,7 @@ public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions o
         return new { inline_keyboard = rows };
     }
 
-    private async Task DeliverAsync(SessionRecord session, string message, DecisionRequest? question, CancellationToken ct)
+    private async Task DeliverAsync(SessionRecord session, string message, DecisionRequest? question, CancellationToken ct, Guid? ordinary = null)
     {
         if (!Enabled) return;
         try
@@ -107,9 +108,15 @@ public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions o
                     if (i > 0) await Task.Delay(1100, token);
                     var opening = i == 0 && !target.Introduced ? intro : "";
                     var mid = await telegram.SendMessageAsync(target.Chat, header + opening + chunks[i], null,
-                        Keyboard(question), token, () => store.CurrentAsync(target, token));
+                        Keyboard(question), token, async () => await store.CurrentAsync(target, token) &&
+                            (ordinary is null || await store.OpenAsync(ordinary.Value, token, includeNotice: true)));
                     if (mid is null) break;
-                    await store.RecordAsync(target, mid, question?.Id, token);
+                    await store.RecordAsync(target, mid, question?.Id, token, ordinary);
+                    if (ordinary is { } key && !await store.OpenAsync(key, token, includeNotice: true))
+                    {
+                        await UpdateCopyAsync(new(target, mid, null, key), token);
+                        break;
+                    }
                     // The closing observer on a different replica may already have read the receipts.
                     if (question is not null && await requests.GetAsync(question.Id, token) is { } latest &&
                         latest.Status != DecisionRequest.Pending)
@@ -172,6 +179,8 @@ public sealed class SharedTelegramRelay(SharedChatStore store, TelegramOptions o
         if (update.CallbackData == Action + "off")
             return await store.SetAsync(target.Recipient, target.Session, false, ct, target)
                 ? "Messages turned off." : Invalid;
+        if (delivery.Question is { } question && update.SharedReply && !string.IsNullOrWhiteSpace(update.Text))
+            return await AnswerCopyAsync(delivery, question, update.Text, ct);
         if (delivery.Decision is not { } id) return "This message does not accept replies.";
         DecisionAnswerBody answer;
         if (update.Kind == TelegramUpdateKind.Callback)

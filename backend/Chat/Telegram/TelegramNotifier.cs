@@ -61,7 +61,11 @@ public sealed class TelegramNotifier : ICompletionObserver
             await _bindings.RecordMessageAsync(Platform, chat, mid, s.Id, ct);
     }
 
-    public async Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default)
+    public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) =>
+        NotifyAsync(s, eventType, message, ct, null);
+
+    internal async Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct,
+        Func<string, string, Task>? recordQuestion)
     {
         if (!_opts.CanRun) return;
         try
@@ -123,6 +127,7 @@ public sealed class TelegramNotifier : ICompletionObserver
                     break;
                 }
                 if (i == 0 && _completions is not null) await _completions.AnsweredAsync(s, Platform, ct);
+                if (recordQuestion is not null) await recordQuestion(binding.ChatId, mid);
                 await _bindings.RecordMessageAsync("telegram", binding.ChatId, mid, s.Id, ct);
             }
         }
