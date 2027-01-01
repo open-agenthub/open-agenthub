@@ -40,6 +40,23 @@ test('only the CLI gets the token, and no key beside it', t => {
   assert.equal(fs.existsSync(p.login), false);
 });
 
+test('the settings of a start leave the key out while the session is on a token', t => {
+  const p = pod(t, file(TOKEN), { AGENTHUB_AUTH_MODE: 'auto', ANTHROPIC_API_KEY: 'key', ANTHROPIC_AUTH_TOKEN: 'bearer' });
+  const given = () => {
+    const { args } = driver.buildCommand(p.env, true), text = fs.readFileSync(args[args.indexOf('--settings') + 1], 'utf8');
+    assert.equal(text.includes(TOKEN), false);
+    const { ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN } = JSON.parse(text).env;
+    return [ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN];
+  };
+  assert.deepEqual(given(), ['', '']);
+  // Signed in inside the session: still the person's plan, as in the environment of the start.
+  fs.writeFileSync(p.login, LOGIN);
+  assert.deepEqual(given(), ['', '']);
+  // Switched to a sign-in account: as in a session that began there.
+  driver.installCredential(p.env, LOGIN, p.login);
+  assert.deepEqual(given(), ['key', 'bearer']);
+});
+
 test('a sign-in, an API key and an own endpoint start as before', t => {
   const login = pod(t, LOGIN, { AGENTHUB_AUTH_MODE: 'auto', ANTHROPIC_API_KEY: 'key' });
   assert.equal(login.start().ANTHROPIC_API_KEY, 'key');

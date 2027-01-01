@@ -12,8 +12,8 @@ provider answers to such a token is not measured there.
   `{"claudeSetupToken":{"token":"…","expiresAt":"YYYY-MM-DD"}}`. Written as a login file it would look like a sign-in without a
   refresh token to the watcher, the archive and the hub's refresh.
 - In the session, only in the process of the session agent, which gives it to the CLI as `CLAUDE_CODE_OAUTH_TOKEN`. It is not
-  written under `$HOME`, so it is not in the saved state. An API key in the same pod is left out of the CLI's environment: the CLI
-  would prefer it, and it is billed.
+  written under `$HOME`, so it is not in the saved state. An API key in the same pod is left out of the CLI's environment and of
+  the settings file of each start (`claude/provider-address.js`): the CLI would prefer it, and it is billed.
 - Not for a session with its own endpoint. The token would go to that server.
 
 **A command in the session can read it**, like every other credential of the agent. The token is taken out of transcripts, uploads,
