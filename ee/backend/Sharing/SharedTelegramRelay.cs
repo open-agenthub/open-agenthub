@@ -73,7 +73,7 @@ public sealed partial class SharedTelegramRelay(SharedChatStore store, TelegramO
         Queue(token => DeliverAsync(session, $"An approval is waiting for {session.Owner}.", null, token));
 
     public Task OpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct = default) =>
-        Queue(token => DeliverAsync(session, TelegramDecisionRelay.Body(request), request, token));
+        request.ResumeBinding is not null ? Task.CompletedTask : Queue(token => DeliverAsync(session, TelegramDecisionRelay.Body(request), request, token));
 
     private static object Keyboard(DecisionRequest? question)
     {

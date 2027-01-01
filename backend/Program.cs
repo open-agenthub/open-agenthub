@@ -378,6 +378,9 @@ builder.Services.AddSingleton<AgentHub.Api.Persistence.ISessionInterruptionStore
 builder.Services.AddSingleton(sp => SessionInterruptionOptions.From(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<ISessionRecoveryRuntime>(sp => (KubernetesSessionService)sp.GetRequiredService<ISessionService>());
 builder.Services.AddSingleton<AgentHub.Api.Persistence.StartProblemStore>();
+builder.Services.AddSingleton<AgentHub.Api.Persistence.AgentControlStore>();
+builder.Services.AddSingleton<AgentControlPolicy>();
+builder.Services.AddSingleton<AgentControls>();
 builder.Services.AddSingleton<StartProblemMonitor>();
 builder.Services.AddHostedService<SessionInterruptionRecoveryService>();
 builder.Services.AddSingleton<TranscriptHistoryTrim>();

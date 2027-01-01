@@ -120,4 +120,4 @@ public sealed record ApiTokenScope
 }
 
 /// <summary>Who a personal API token resolves to, and what it may hand a session.</summary>
-public sealed record RemoteCaller(string Owner, ApiTokenScope? Scope);
+public sealed record RemoteCaller(string Owner, ApiTokenScope? Scope, string? TokenName = null);

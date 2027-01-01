@@ -350,3 +350,19 @@ test('token read routes preserve page cursors and encode identifiers', async () 
     assert.equal(JSON.parse(init.body).link, 'bearer-secret');
   }
 });
+
+test('agent controls use their own routes and carry no project or identity', async () => {
+  const { AgentHubClient } = await import('../client.mjs');
+  const calls = [];
+  await withFakeServer((req, body, res) => {
+    calls.push([req.method, req.url, JSON.parse(body)]);
+    json(res, 200, { status: 'refused' });
+  }, async baseUrl => {
+    const client = new AgentHubClient({ AGENTHUB_URL: baseUrl, AGENTHUB_TOKEN: TOKEN });
+    for (const op of ['pause', 'resume']) {
+      const request = { requestId: '00000000-0000-4000-8000-000000000001', reason: 'Maintenance' };
+      await client.control('target', op, request);
+      assert.deepEqual(calls.at(-1), ['POST', '/api/remote/sessions/target/control/' + op, request]);
+    }
+  });
+});
