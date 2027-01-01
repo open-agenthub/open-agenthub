@@ -14,7 +14,7 @@ export async function workspaceUpload(source, workspace = process.env.AGENTHUB_W
   const relative = path.relative(workspace, source);
   const parts = relative.split('/');
   if (!relative || parts[0] === '..' || sensitiveWorkspacePath(workspace, source) ||
-      parts.some(part => ['.secrets', '.git', '.ssh', '.gnupg'].includes(part.toLowerCase())))
+      parts.some(part => part.startsWith('.')))
     throw new Error('file_source_not_allowed');
   const name = safeDisplayName(parts.at(-1));
   const handles = [];

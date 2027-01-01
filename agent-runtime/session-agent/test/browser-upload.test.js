@@ -19,7 +19,7 @@ test('workspace uploads keep the selected bytes and respect Files exclusions', a
   await fs.symlink(file, workspace + '/alias');
   await fs.symlink(workspace + '/reports', workspace + '/folder');
   await fs.writeFile(root + '/outside', 'outside');
-  for (const name of ['.secrets/token', '.agenthub/files/data', '.env.local', 'reports/key.pem']) {
+  for (const name of ['.secrets/token', '.hidden/report.csv', 'reports/.private', '.agenthub/files/data', '.env.local', 'reports/key.pem']) {
     await fs.mkdir(path.dirname(workspace + '/' + name), { recursive: true });
     await fs.writeFile(workspace + '/' + name, 'private');
     await assert.rejects(read(name), /file_source_not_allowed/);
