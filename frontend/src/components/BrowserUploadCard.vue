@@ -8,11 +8,12 @@ const props = defineProps({ request: { type: Object, required: true } })
 const emit = defineEmits(['done'])
 const busy = ref(false)
 const error = ref('')
-async function answer(allow) {
+async function answer(allow, site = false) {
   if (busy.value) return
   busy.value = true
   try {
-    await api.decideBrowserUpload(props.request.id, allow)
+    if (site) await api.allowUploadSite(props.request.id)
+    else await api.decideBrowserUpload(props.request.id, allow)
     emit('done')
   } catch {
     error.value = 'Could not confirm your choice. Check whether the request is still open.'
@@ -30,9 +31,11 @@ async function answer(allow) {
     </ul>
     <div>Website <strong><bdi dir="ltr">{{ request.site }}</bdi></strong></div>
     <div v-if="request.label">Field text from the page: “<bdi>{{ visibleText(request.label) }}</bdi>”</div>
-    <div>The website receives the {{ request.items.length === 1 ? 'file' : 'files' }} at once. AgentHub does not check its contents.</div>
+    <div>The page can pass files on immediately. AgentHub does not check their contents.</div>
+    <div v-if="request.canAllowSite">If you allow this website, later files go there without asking until this session restarts. Collaborators can ask the agent to send files too.</div>
     <div class="actions">
-      <button type="button" class="primary" :disabled="busy" @click="answer(true)">{{ request.items.length === 1 ? 'Send file' : 'Send files' }}</button>
+      <button type="button" class="primary" :disabled="busy" @click="answer(true)">{{ request.canAllowSite ? 'Only this time' : request.items.length === 1 ? 'Send file' : 'Send files' }}</button>
+      <button v-if="request.canAllowSite" type="button" :disabled="busy" @click="answer(true, true)">This website for this session</button>
       <button type="button" :disabled="busy" @click="answer(false)">Decline</button>
     </div>
     <div v-if="error" role="alert">{{ error }}</div>

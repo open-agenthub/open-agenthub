@@ -16,6 +16,8 @@ vi.mock('../api.js', async importOriginal => {
       ...actual.api,
       browserDownloads: vi.fn().mockResolvedValue([]),
       browserUploads: vi.fn().mockResolvedValue([]),
+      allowUploadSite: vi.fn().mockResolvedValue(null),
+      removeUploadSite: vi.fn().mockResolvedValue(null),
       decideBrowserUpload: vi.fn().mockResolvedValue(null),
       armBrowserDownload: vi.fn(),
       sessionFileCapabilities: vi.fn().mockResolvedValue({ limits: { presentationPollMilliseconds: 60_000 } }),
@@ -287,5 +289,40 @@ it('finishes arming a download when an upload decision refreshes the same view',
   await flushPromises()
   expect(button.element.disabled).toBe(false)
   expect(wrapper.find('[data-upload-card]').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it('offers one selection first and lets the owner see and remove website permission', async () => {
+  const request = { id: 'one', state: 'pending', site: 'https://example.com:8443', canAllowSite: true,
+    items: [{ name: 'one.csv', size: 12 }] }
+  const line = { ...request, id: 'two', state: 'uploaded', byPermission: true }
+  api.browserUploads.mockResolvedValueOnce({ uploads: [request], sites: [] })
+    .mockResolvedValueOnce({ uploads: [line, { ...line, id: 'one' }], sites: [{ id: 'grant', site: request.site }] })
+    .mockResolvedValueOnce({ uploads: [line], sites: [] })
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { id: 's1', browser: { phase: 'Running' } }, canWrite: true },
+    slots: { default: DownloadLines }
+  })
+  await flushPromises()
+  const card = wrapper.get('[data-upload-card]')
+  expect(card.text()).toContain('without asking until this session restarts')
+  const buttons = card.findAll('button')
+  expect(buttons.map(b => b.text())).toEqual(['Only this time', 'This website for this session', 'Decline'])
+  expect(buttons[0].classes()).toContain('primary')
+  expect(buttons[1].classes()).not.toContain('primary')
+  await buttons[1].trigger('click')
+  await flushPromises()
+  expect(api.allowUploadSite).toHaveBeenCalledWith('one')
+  const latest = wrapper.get('[data-upload][role="status"]')
+  for (const text of ['Uploaded', request.site, 'one.csv', '12 B', 'Website permission'])
+    expect(latest.text()).toContain(text)
+  await wrapper.get('[data-upload-sites] button').trigger('click')
+  await flushPromises()
+  expect(api.removeUploadSite).toHaveBeenCalledWith('grant')
+  expect(wrapper.find('[data-upload-sites]').exists()).toBe(false)
+  expect(wrapper.get('[data-upload]').text()).toContain('one.csv')
+  await wrapper.setProps({ session: { id: 's1', sharedBy: 'alice', browser: { phase: 'Running' } } })
+  await flushPromises()
+  expect(wrapper.find('[data-upload]').exists()).toBe(false)
   wrapper.unmount()
 })

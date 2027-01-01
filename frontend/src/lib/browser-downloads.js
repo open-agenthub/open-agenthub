@@ -8,6 +8,7 @@ export const useDownloads = () => inject(key, null)
 export function provideDownloads(props, open) {
   const items = ref([])
   const uploads = ref([])
+  const sites = ref([])
   const pending = ref(false)
   const error = ref('')
   const active = computed(() => items.value.find(row => row.viewer && row.state === 'armed'))
@@ -22,9 +23,14 @@ export function provideDownloads(props, open) {
       const id = props.session.id
       const [rows, selections] = await Promise.all([
         api.browserDownloads(id),
-        props.canWrite && !props.session.sharedBy && api.browserUploads ? api.browserUploads(id).catch(() => []) : []
+        props.canWrite && !props.session.sharedBy && api.browserUploads ? api.browserUploads(id).catch(() => null) : []
       ])
-      if (current === revision) uploads.value = Array.isArray(selections) ? selections : []
+      if (current === revision && selections) {
+        // Older replicas return the array only. Keep the last known controls
+        // until a replica that supports permissions can refresh them.
+        uploads.value = Array.isArray(selections) ? selections : selections.uploads
+        if (Array.isArray(selections.sites)) sites.value = selections.sites
+      }
       if (current === revision) items.value = Array.isArray(rows) ? rows : []
     } catch { /* Older hubs have no transfer history. */ }
     if (current !== revision || props.session.browser?.phase !== 'Running') return
@@ -52,14 +58,15 @@ export function provideDownloads(props, open) {
     }
   }
 
-  watch([() => props.session.id, () => props.sharedToken, () => props.session.browser?.phase], () => {
+  watch([() => props.session.id, () => props.sharedToken, () => props.session.browser?.phase, () => props.canWrite, () => props.session.sharedBy], () => {
     items.value = []
     uploads.value = []
+    sites.value = []
     error.value = ''
     pending.value = false
     void refresh()
   }, { immediate: true, flush: 'sync' })
   onBeforeUnmount(() => { revision++; clearTimeout(timer) })
   provide(key, { items, uploads, active, pending, error, toggle, open })
-  return { error, uploads, refresh }
+  return { error, uploads, sites, refresh }
 }

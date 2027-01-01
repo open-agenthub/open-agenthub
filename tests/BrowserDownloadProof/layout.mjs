@@ -35,12 +35,20 @@ if (params.has('navigation')) rows.splice(0,1,
 if (params.has('errors')) rows.splice(0,1,
   { transferId:'large', state:'failed', reason:'too_large', name:'invoice.zip', limitBytes:52428800 },
   { transferId:'generated', state:'failed', reason:'page_generated_file' })
-let uploads = params.has('upload') ? [{id:'selection',state:'pending',site:'https://example.com',
+let sites = []
+let uploads = params.has('upload') ? [{id:'selection',canAllowSite:true,state:'pending',site:'https://example.com',
   label:'Attach documents',items:[{name:'invoice-127.pdf',fileId:'one',size:36864},{name:'totals.csv',size:640}]}] : []
 window.fetch = async (url, opts = {}) => {
   if (String(url).includes('/browser-uploads')) {
-    if (opts.method === 'POST') { uploads = []; return new Response(null,{status:204}) }
-    return Response.json(uploads)
+    if (opts.method === 'POST') {
+      if (String(url).endsWith('/site')) {
+        sites = [{id:'grant', site:uploads[0].site}]
+        uploads = [{...uploads[0], state:'uploaded', byPermission:true}]
+      } else uploads = []
+      return new Response(null,{status:204})
+    }
+    if (opts.method === 'DELETE') { sites = []; return new Response(null,{status:204}) }
+    return Response.json(String(url).includes('includeSites=true') ? { uploads, sites } : uploads)
   }
   if (String(url).includes('/secret-requests/history')) return Response.json([{ id:'order', sessionId:'demo',
     name:'portal', delivery:'browser', site:'https://example.com', status:'pending', canAnswer:true }])
