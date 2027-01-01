@@ -31,6 +31,9 @@ FORWARD=http://127.0.0.1:8613 IDLE_MS=3000 CODEX_BIN=<codex> NODE_PATH=<node_mod
 Claude's idle notice comes after the "done" notice as it does in a pod, and run Codex with and without
 `REMINDER_MS=5000`, because the "done" notice waits three seconds.
 
+`busytool` and `busyanswer` type a message into an ordinary turn that is still running (#1121). With
+`FORWARD` the message comes from Telegram as well, and `PERSON_MS` is how long its answer takes.
+
 `RUNTIME_SOURCE=<checkout>/agent-runtime` runs the hooks of another version against this backend. For a
 new runtime with an older backend, build the relay host in a checkout of that version.
 

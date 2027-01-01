@@ -12,6 +12,8 @@
 // fleetlate the message arrives during the reminder's turn and continues that one
 // personmid a person writes while the reminder's turn still has a tool call to make
 // failed    the model fails before it has answered at all (#1114)
+// busytool  a person writes into an ordinary turn that still has a tool call to make (#1121)
+// busyanswer the same while the turn's last answer is being written
 // skill     the agent opens a skill in the reminder's turn before it answers
 // unattended  an autonomous run (claude -p): which text is the last one of the run
 // priority  another agent's priority message is appended to the reminder's turn by the fleet mod
@@ -41,6 +43,9 @@ const hub = http.createServer(async (request, response) => {
   response.setHeader('content-type', 'application/json')
   if (request.url === '/record') {
     events.push(data)
+    // What a Stop hook could read at this moment about a prompt that still waits.
+    if (data.hook_event_name === 'Stop' && data.transcript_path) log('queue', fs.readFileSync(data.transcript_path, 'utf8').split('\n').filter(Boolean)
+      .map(line => JSON.parse(line)).filter(row => row.type === 'queue-operation').map(row => row.operation).join(', ') || 'empty')
     log('hook ', data.hook_event_name, JSON.stringify({ stop_hook_active: data.stop_hook_active, type: data.notification_type,
       last: data.last_assistant_message, prompt: data.prompt, error: data.error, prompt_id: data.prompt_id, tasks: data.background_tasks?.length }))
     return response.end('{}')
@@ -71,7 +76,7 @@ const hub = http.createServer(async (request, response) => {
 })
 const hubPort = await listen(hub)
 
-let releaseReminder
+let releaseReminder, releaseBusy, held = false
 let reminderRequested = false
 const model = http.createServer(async (request, response) => {
   const raw = await body(request)
@@ -92,8 +97,11 @@ const model = http.createServer(async (request, response) => {
   if (!side) {
     const person = asked.includes('PERSON'), fleet = asked.includes('FLEET')
     kind = [reminder && 'reminder', person && 'person', fleet && 'fleet', asked.includes('tool_result') && 'tool_result'].filter(Boolean).join('+') || 'prompt'
+    if (scenario === (asked.includes('tool_result') ? 'busyanswer' : 'busytool') && !held) { held = true; await new Promise(resolve => { releaseBusy = resolve }) }
     if (scenario === 'failed') { log('model', kind, '-> 400'); response.statusCode = 400; response.setHeader('content-type', 'application/json')
       return response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'MODEL FAILED' } })) }
+    // How long the answer to the person takes. The "done" notice of the turn before it waits three seconds.
+    if (person && scenario === 'busyanswer') await wait(Number(process.env.PERSON_MS || 0))
     if (person) blocks = [{ type: 'text', text: 'ANSWER TO THE PERSON' }]
     else if (fleet) blocks = [{ type: 'text', text: 'ANSWER TO THE AGENT' }]
     else if (reminder && asked.includes('tool_result')) blocks = [{ type: 'text', text: 'Nothing new for the library.' }]
@@ -165,7 +173,7 @@ const launcher = job ? `node ${path.join(import.meta.dirname, 'run.cjs')} claude
 const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} --settings ${settingsFile} --plugin-dir ${mod} --allowedTools Bash,Skill${scenario === 'unattended' ? " -p 'please do the work'" : ''}`, '/dev/null'], {
   cwd: work, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
   env: { ...inherited, HOME: home, CLAUDE_CONFIG_DIR: home, TMPDIR: tmp, TERM: 'xterm-256color', ANTHROPIC_API_KEY: key,
-    ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, AGENTHUB_MODE: scenario === 'unattended' ? 'autonomous' : 'interactive', AGENTHUB_MOD_TOKEN: 'mod', AGENTHUB_PORT: String(hubPort),
+    ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, ...(scenario.startsWith('busy') ? { AGENTHUB_SKILL_REMINDER: '0' } : {}), AGENTHUB_MODE: scenario === 'unattended' ? 'autonomous' : 'interactive', AGENTHUB_MOD_TOKEN: 'mod', AGENTHUB_PORT: String(hubPort),
     AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof-token-claude',
     ...(job ? { AGENTHUB_CALLBACK_URL: process.env.FORWARD + '/internal/sessions/job-claude', AGENTHUB_CALLBACK_TOKEN: 'job-token-claude', AGENTHUB_CLAUDE_SESSION_ID: sessionId,
       // The session agent looks for the transcript where a pod has it, in $HOME/.claude.
@@ -180,7 +188,15 @@ try {
   await until(() => /\? for shortcuts|❯/.test(screen), 40000)
   await wait(2500)
   await type('please do the work')
-  await until(() => reminderRequested || scenario === 'failed' || events.filter(event => event.hook_event_name === 'Stop').length >= 2, 40000)
+  await until(() => reminderRequested || held || scenario === 'failed' || events.filter(event => event.hook_event_name === 'Stop').length >= 2, 40000)
+  if (scenario.startsWith('busy')) {
+    await wait(300)
+    // The hub notes a message from chat before it types it.
+    if (process.env.FORWARD) {
+      await fetch(process.env.FORWARD + '/__tg/update', { method: 'POST', body: JSON.stringify({ message: { chat: { id: 5 }, message_id: 100, message_thread_id: 11, text: 'PERSON has a question' } }) })
+      await wait(2500)
+    }
+    log('person types'); await type('PERSON has a question'); await wait(1500); releaseBusy() }
   if (scenario === 'priority') {
     await wait(300)
     inbox.push({ id: 'm-1', from: 'child-1', fromTitle: 'Worker', body: 'FLEET please report', priority: true, interrupt: false })
