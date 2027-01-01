@@ -49,11 +49,18 @@ export class Download {
       this.site = new URL(page.url()).origin;
       if (!/^https?:/.test(this.site)) throw new Error('invalid_browser_url');
     } finally { await cdp.detach(); }
+    if (this.closed) throw new Error('interrupted');
     this.folder = await mkdtemp(join(this.directory, 'click-'));
+    if (this.closed) {
+      await rm(this.folder, { recursive: true, force: true });
+      throw new Error('interrupted');
+    }
     const version = await (await fetch(endpoint + '/json/version', { signal: AbortSignal.timeout(3000) })).json();
+    if (this.closed) throw new Error('interrupted');
     const ws = this.ws = new WebSocket(version.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
       ws.onopen = resolve;
+      ws.onclose = () => reject(new Error('interrupted'));
       ws.onerror = () => reject(new Error('interrupted'));
     });
     ws.onmessage = ({ data }) => this.event(JSON.parse(data)).catch(() => this.abort('interrupted'));
@@ -211,7 +218,7 @@ export class Download {
     if (this.closed || this.finished) return;
     this.ready.resolve();
     this.fail(new Error(reason));
-    void this.close();
+    void this.close().catch(() => {});
   }
 
   close() {
@@ -227,5 +234,95 @@ export class Download {
     clearTimeout(stop);
     this.ws?.close();
     if (this.folder) await rm(this.folder, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+// A browser has one download policy, shared by every tab and tool connection.
+export class BrowserDownloads {
+  constructor(supervisor, directory) {
+    this.host = supervisor;
+    this.directory = directory;
+  }
+
+  async watch(browser) {
+    const client = await browser.newBrowserCDPSession();
+    client.on('Browser.downloadWillBegin', () => {
+      if (this.active || Date.now() < this.nextNotice) return;
+      this.nextNotice = Date.now() + 3000;
+      void this.post('missed').catch(() => {});
+    });
+    await client.send('Browser.setDownloadBehavior', { behavior: 'deny', eventsEnabled: true });
+  }
+
+  async post(path, file, body, signal) {
+    const { preparationUrl, token } = this.host;
+    const url = new URL('downloads/' + path, preparationUrl);
+    const headers = { 'X-Browser-Token': token };
+    if (file) {
+      headers['Content-Length'] = String(file.size);
+      headers['Content-Type'] = 'application/octet-stream';
+      headers['X-Download-Info'] = Buffer.from(JSON.stringify(file)).toString('base64');
+    }
+    const response = await this.host.fetch(url.href, {
+      method: 'POST', headers, body, duplex: 'half', redirect: 'error',
+      signal: signal ?? AbortSignal.timeout(3000)
+    });
+    await response.body?.cancel();
+    if (!response.ok) throw new Error('download_failed');
+  }
+
+  async start(page, id, click) {
+    if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) || !this.host.token || !this.host.preparationUrl)
+      throw new Error('browser_operation_failed');
+    if (this.active) throw new Error('download_busy');
+    const capture = new Download({ directory: this.directory });
+    const controller = new AbortController();
+    const active = this.active = { capture, id, viewer: !click };
+    const cleanup = async () => {
+      await capture.close();
+      if (active === this.active) this.active = undefined;
+    };
+    const failed = error => {
+      controller.abort();
+      void this.post(id + '/fail/' + error.message).catch(() => {});
+      void cleanup().catch(() => {});
+    };
+    const save = async (file, stream) => {
+      const mask = this.host.pageText.forOrigin(file.site);
+      const name = this.host.pageText.forOrigin(capture.site)(mask(file.name));
+      const site = mask(file.site, true);
+      await this.post(id, { ...file, name, site }, stream, controller.signal);
+      // The response handler must release the file descriptor before cleanup.
+      setImmediate(() => void cleanup().catch(() => {}));
+    };
+    try {
+      await capture.arm(this.host.cdpUrl, page, save, failed);
+      if (click) await click();
+      return { transferId: id };
+    } catch (error) {
+      capture.abort('interrupted');
+      throw error;
+    }
+  }
+
+  async viewer({ action, transferId }) {
+    try {
+      if (action === 'cancelDownload') {
+        if (!this.active?.viewer || this.active.id !== transferId || this.active.capture.claimed)
+          return { error: 'download_not_armed' };
+        await this.stop('cancelled');
+        return { value: { cancelled: true } };
+      }
+      const pages = await this.host.frontPages();
+      if (pages.length !== 1 || !pages[0]) return { error: 'browser_context_unavailable' };
+      return { value: await this.start(pages[0], transferId) };
+    } catch { return { error: this.active ? 'download_busy' : 'browser_operation_failed' }; }
+  }
+
+  async stop(reason = 'interrupted') {
+    const capture = this.active?.capture;
+    if (!capture) return;
+    capture.abort(reason);
+    await capture.close();
   }
 }

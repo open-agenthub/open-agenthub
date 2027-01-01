@@ -1,3 +1,4 @@
+import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
 import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BrowserPort } from '../browser-process.mjs';
@@ -159,4 +160,71 @@ test('one click captures only a file response', {
       await rm(folder, { recursive: true, force: true });
     }
   });
+});
+
+test('the viewer and the agent share one slot and stream through the lease callback', {
+  timeout: 90000, skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE
+}, async t => {
+  const clean = [];
+  t.after(async () => { for (const fn of clean.reverse()) await fn(); });
+  const calls = [];
+  const server = createServer(async (req, res) => {
+    if (req.url === '/') {
+      res.setHeader('content-type', 'text/html');
+      res.end('<a href="/export">Export</a>');
+    } else if (req.url === '/export') {
+      res.setHeader('content-disposition', 'attachment; filename="orders.csv"');
+      res.end('1,2,3');
+    } else if (req.url === '/state/values') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ restricted: false, entries: [] }));
+    } else {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      calls.push({ path: req.url, headers: req.headers, content: Buffer.concat(chunks).toString() });
+      res.writeHead(204).end();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  clean.push(() => { server.closeAllConnections(); server.close(); });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const supervisor = new BrowserSupervisor({ cdpUrl: await launchBrowser(t, clean), token: 'fixture',
+    preparationUrl: url + '/state/values', leaseId: 'running', healthPort: 0, downloadDirectory: tmpdir() });
+  await supervisor.start();
+  clean.push(() => supervisor.shutdown());
+  const page = supervisor.context.pages()[0];
+  await page.goto(url);
+  const call = async body => (await fetch('http://127.0.0.1:' + supervisor.healthServer.address().port + '/page', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Browser-Viewer': viewerToken('fixture'),
+      'X-Browser-Lease': 'running' }, body: JSON.stringify(body)
+  })).json();
+  const wait = async path => {
+    for (let i = 0; i < 150 && !calls.some(c => c.path === path); i++) await new Promise(resolve => setTimeout(resolve, 30));
+    const sent = calls.find(c => c.path === path);
+    assert.ok(sent, 'expected callback ' + path);
+    assert.equal(sent.headers['x-browser-token'], 'fixture');
+    return sent;
+  };
+  await page.locator('a').click({ noWaitAfter: true });
+  await wait('/state/downloads/missed');
+  const { clientId } = await call({ action: 'open' });
+  const ref = (await call({ clientId, action: 'snapshot' })).value.elements[0].ref;
+  const transferId = 'a'.repeat(32);
+  assert.equal((await call({ action: 'armDownload', transferId })).value?.transferId, transferId);
+  assert.equal((await call({ action: 'downloadClick', clientId, ref, transferId })).error, 'download_busy');
+  assert.ok((await call({ action: 'cancelDownload', transferId })).value?.cancelled);
+  await wait('/state/downloads/' + transferId + '/fail/cancelled');
+  for (const viewer of [false, true]) {
+    const id = (viewer ? 'b' : 'c').repeat(32);
+    const reply = await call({ action: viewer ? 'armDownload' : 'downloadClick', clientId, ref, transferId: id });
+    assert.equal(reply.value?.transferId, id);
+    if (viewer) await page.locator('a').click({ noWaitAfter: true });
+    const file = await wait('/state/downloads/' + id);
+    assert.equal(file.content, '1,2,3');
+    assert.deepEqual(JSON.parse(Buffer.from(file.headers['x-download-info'], 'base64')),
+      { name: 'orders.csv', size: 5, site: url, discarded: 0 });
+    for (let i = 0; i < 100 && supervisor.downloads.active; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(supervisor.downloads.active, undefined);
+  }
 });

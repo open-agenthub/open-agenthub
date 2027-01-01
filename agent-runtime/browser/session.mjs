@@ -186,6 +186,12 @@ export class BrowserSession {
     return this.readPage(page, mask => accessibilitySnapshot(page, this.refs, mask));
   }
 
+  async downloadClick(ref, transferId) {
+    const locator = this.refs.resolve(ref);
+    const page = await this.#activePage();
+    return this.backend.downloads.start(page, transferId, () => locator.click({ timeout: 10_000, noWaitAfter: true }));
+  }
+
   async click(ref) {
     const locator = this.refs.resolve(ref);
     const page = await this.#activePage();
