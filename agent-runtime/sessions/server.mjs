@@ -281,7 +281,7 @@ register('agent_send', {
     + 'Shared sessions require collaborator access and accept normal priority only. '
     + 'Plain messages wait for agent_inbox or the next turn on supported runtimes. priority pushes into the '
     + 'peer\'s running prompt; interrupt also stops the peer\'s current work first (implies priority). '
-    + 'The result\'s deliveredVia says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).',
+    + 'The result\'s deliveredVia says where it went: inbox, injected, mod (queued for the running agent, which may not have read it yet) or next_turn (waiting for the next turn, still available to agent_inbox).',
   inputSchema: z.object({
     to: z.string().min(1).max(256),
     message: z.string().min(1).max(4000),
