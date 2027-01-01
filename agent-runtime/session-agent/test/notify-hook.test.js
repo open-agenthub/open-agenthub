@@ -191,6 +191,29 @@ test('long answers leave the hook whole, and one no chat could carry as a senten
   }
 });
 
+test('a failed model call is marked, and only when it is the last text', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-notify-failed-'));
+  const transcript = path.join(dir, 'session.jsonl');
+  const server = await startCallbackServer();
+  const row = (text, extra) => fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] }, ...extra }) + '\n');
+  try {
+    for (const write of [() => row('API Error: 400', { isApiErrorMessage: true }), () => row('Done.')]) {
+      write();
+      await runHook({ message: 'waiting', notification_type: 'idle_prompt', transcript_path: transcript },
+        { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_CALLBACK_TOKEN: 'tok', HOME: dir, TMPDIR: dir });
+    }
+    assert.deepEqual(server.requests.map(request => request.body), [
+      { message: 'API Error: 400', event: 'question', idle: true, failed: true },
+      { message: 'Done.', event: 'question', idle: true }
+    ]);
+  } finally {
+    await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the idle notice after the skill reminder carries the answer before it', async () => {
   const fs = require('node:fs');
   const os = require('node:os');
@@ -214,10 +237,10 @@ test('the idle notice after the skill reminder carries the answer before it', as
     }
     // Without a note, as with a turn that had no reminder: the last text, as ever.
     await runHook(payload, env);
-    assert.deepEqual(server.requests.map(request => request.body), [
+    assert.deepEqual(server.requests.map(({ body: { turn, ...body } }) => { assert.match(turn, /^[0-9a-f]{32}$/); return body; }), [
       { message: 'The real answer.', event: 'question', idle: true },
-      { message: 'The tests pass.', event: 'question', idle: true, earlier: 'The real answer.' },
-      { message: 'The tests pass.', event: 'question', idle: true, earlier: 'The real answer.' },
+      { message: 'The tests pass.', event: 'question', idle: true, earlier: 'The real answer.', continued: true },
+      { message: 'The tests pass.', event: 'question', idle: true, earlier: 'The real answer.', continued: true },
       { message: 'The tests pass.', event: 'question', idle: true }
     ]);
   } finally {
