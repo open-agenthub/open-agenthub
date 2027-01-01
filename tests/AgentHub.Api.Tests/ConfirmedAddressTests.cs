@@ -79,13 +79,38 @@ public class ConfirmedAddressTests
         Assert.Equal("unconfirmed", await users.GetEmailProblemAsync((await users.GetAsync("first"))!));
         Assert.Null(await users.GetEmailProblemAsync((await users.GetAsync("second"))!));
 
-        await users.RecordLoginAsync("third", Address, "Third", true);
+        // Two unknown ones leave it open.
+        await users.RecordLoginAsync("third", Address, "Third");
         Assert.Null(await users.GetUniqueByEmailAsync(Address));
         Assert.Equal("shared", await users.GetEmailProblemAsync((await users.GetAsync("second"))!));
+        Assert.Equal(2, (await users.FindShareRecipientsAsync("owner", Address, true)).Count);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("a-old", "b-current")]
+    [InlineData("b-old", "a-current")]
+    public async Task AConfirmedAddressWinsOverAnUnknownOne(string old, string current)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var users = new UserDirectory(database.Configuration);
+        await users.RecordLoginAsync(old, Address, null);
+        await users.RecordLoginAsync(current, Address, null, true);
+        await users.RecordLoginAsync("other-old", Address, null);
+
+        Assert.Equal(current, (await users.GetUniqueByEmailAsync(Address))!.Owner);
+        Assert.Equal(current, Assert.Single(await users.FindShareRecipientsAsync("owner", Address, true)).Owner);
+        Assert.Null(await users.GetEmailProblemAsync((await users.GetAsync(current))!));
+        Assert.Equal("shared", await users.GetEmailProblemAsync((await users.GetAsync(old))!));
+        Assert.Equal(old, Assert.Single(await users.FindShareRecipientsAsync("owner", old, true)).Owner);
+
+        // A second confirmed one leaves it open again.
+        await users.RecordLoginAsync(old, Address, null, true);
+        Assert.Null(await users.GetUniqueByEmailAsync(Address));
+        Assert.Equal("shared", await users.GetEmailProblemAsync((await users.GetAsync(current))!));
     }
 
     [PostgreSqlFact]
-    public async Task ADirectMessageNeedsAnAddressOfOneAccount()
+    public async Task OnlyAnUnconfirmedAddressStopsDirectMessages()
     {
         await using var database = await PostgresSharingDatabase.CreateAsync();
         var users = new UserDirectory(database.Configuration);
@@ -107,9 +132,9 @@ public class ConfirmedAddressTests
         await users.RecordLoginAsync("person", Address, null, true);
         Assert.Equal("D0DIRECT", await targets.ForThreadAsync("person", thread, default));
         await users.RecordLoginAsync("other", Address, null);
-        Assert.Null(await targets.ResolveAsync("person"));
-        Assert.Null(await targets.ResolveAsync("other"));
         Assert.Equal(lookups, slack.Requests);
+        Assert.Equal("D0DIRECT", await targets.ResolveAsync("person"));
+        Assert.Equal("D0DIRECT", await targets.ResolveAsync("other"));
 
         await users.SetSlackPrefsAsync("person", true, "COWN");
         Assert.Equal("COWN", await targets.ResolveAsync("person"));

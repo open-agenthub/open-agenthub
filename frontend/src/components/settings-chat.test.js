@@ -90,7 +90,7 @@ describe('chat settings sections', () => {
       const wrapper = mountDialog()
       await flushPromises()
       expect(wrapper.get('[data-slack-email-problem]').text()).toContain(text)
-      expect(wrapper.text()).not.toContain('no matching Slack user')
+      expect(wrapper.get('[data-slack-email-problem]').text().includes('no direct messages')).toBe(emailProblem === 'unconfirmed')
     })
 
   it('hides the telegram section when not configured', async () => {

@@ -70,7 +70,9 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
         await using var cmd = _db.CreateCommand($"""
             SELECT {AppUserColumns} FROM app_users
             WHERE owner <> @caller AND (
-                owner = @query OR (lower(email) = lower(@query) AND email_verified IS NOT FALSE)
+                owner = @query OR (lower(email) = lower(@query) AND email_verified IS NOT FALSE
+                    AND (email_verified OR NOT EXISTS (SELECT 1 FROM app_users c
+                        WHERE lower(c.email) = lower(@query) AND c.email_verified)))
                 OR (@suggestions AND (lower(left(owner, length(@query))) = lower(@query)
                     OR lower(left(display_name, length(@query))) = lower(@query))))
             ORDER BY CASE WHEN owner = @query THEN 0 ELSE 1 END, owner
@@ -248,22 +250,26 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     /// Emails carry no unique constraint, and callers use this to map an external
     /// identity (e.g. a Slack account) to an owner: a duplicate email must yield
     /// nobody rather than an arbitrary account. An address the sign-in provider reports as not
-    /// confirmed is no address here; it does not make the address of another account ambiguous either.
+    /// confirmed is no address here. A confirmed one wins over accounts where the provider says nothing:
+    /// an account nobody uses any more, left by a renamed username, would otherwise keep it ambiguous.
     /// </summary>
     public async Task<AppUser?> GetUniqueByEmailAsync(string email, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            $"SELECT {AppUserColumns} FROM app_users WHERE lower(email) = lower(@e) AND email_verified IS NOT FALSE LIMIT 2");
+            $"SELECT {AppUserColumns} FROM app_users WHERE lower(email) = lower(@e) AND email_verified IS NOT FALSE " +
+            "ORDER BY (email_verified IS TRUE) DESC LIMIT 2");
         cmd.Parameters.AddWithValue("e", email);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) return null;
         var user = ReadAppUser(r);
-        return await r.ReadAsync(ct) ? null : user; // ambiguous — refuse to guess
+        if (!await r.ReadAsync(ct)) return user;
+        // Sorted, so the second is confirmed only if both are.
+        return user.EmailVerified == true && ReadAppUser(r).EmailVerified != true ? user : null; // ambiguous — refuse to guess
     }
 
     /// <summary>
-    /// Why the user's address cannot stand for the user outside AgentHub: <c>unconfirmed</c> or
-    /// <c>shared</c> with another account. Null when it can, or when there is no address.
+    /// Why a Slack user with this address is not recognised as this user: <c>unconfirmed</c>, or
+    /// <c>shared</c> with another account. Null when they are, or when there is no address.
     /// </summary>
     public async Task<string?> GetEmailProblemAsync(AppUser user, CancellationToken ct = default)
     {

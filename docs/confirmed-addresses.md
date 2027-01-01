@@ -26,16 +26,23 @@ Boolean and string are both read, because providers send either.
 organisation manages the addresses itself. Slack replies and finding people by address would have stopped
 there with the update. The admin area names the number of such accounts instead.
 
+## Several accounts with one address
+
+If exactly one of them has it confirmed, the address is that account's. Accounts where the provider says
+nothing do not count beside it. Such an account can stay for ever, for example the old one after a username
+was changed. Two confirmed accounts, or several unknown ones, leave it open whose address it is.
+
 ## Where it applies
 
-- **Share dialogs.** A person whose address is not confirmed is found by name or username only. When the
-  typed text is an address and it is not confirmed for the person found, the dialog says how it found them:
-  "Found by email address. Check the name." or, because a display name can look like an address, "Found by
-  name, not by this email address. Check the username." Both are calm notes, not warnings: with a provider
-  that never sends the claim the first one shows every time. A username that is an
-  address needs no note: it is what the provider identifies the person by.
-- **Slack to AgentHub.** The address must belong to exactly one account. Accounts whose address is not
-  confirmed are not counted, so they cannot make somebody else's address ambiguous.
-- **AgentHub to Slack.** The same check. If it fails, there is no direct message. The instance's fallback
-  channel is not used either: the messages went to one person so far and would appear in front of everybody.
-  A channel the person chose themselves still works, and Settings names the reason.
+- **Share dialogs.** A person whose address is not confirmed is found by name or username only. A confirmed
+  account hides unknown ones with the same address. When the typed text is an address and it is not confirmed
+  for the person found, the dialog says how it found them: "Found by email address. Check the name." or "Found
+  by name, not by this email address. Check the username." Both are calm notes, not warnings: with a provider
+  that never sends the claim the first one shows every time. A username that is an address needs no note: it is
+  what the provider identifies the person by.
+- **Slack to AgentHub.** The address must belong to one account, by the rule above. Settings says so when
+  it does not.
+- **AgentHub to Slack.** Only "not confirmed" stops direct messages. The instance's fallback channel is not
+  used then: the messages went to one person so far and would appear in front of everybody. A channel the
+  person chose themselves still works. An address that two accounts have is not a reason: the messages are
+  about the person's own sessions, and where the provider never sends the claim they would stop without a word.
