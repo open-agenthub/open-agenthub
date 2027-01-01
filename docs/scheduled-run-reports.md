@@ -31,6 +31,13 @@ A Job counts as listed only while it is unfinished and belongs to the CronJob by
 Jobs are found by the session's label, which they get from the pod template. That works only as long as
 the Job template sets no labels of its own.
 
+**The first request of a run records it, and in the same transaction forgets what the chat still knows of the run
+before** (#1146). Which request is first does not matter: the session agent sends "Running" and the state of its
+question at once. If another one has recorded the same run while the cluster was asked, the request goes on as usual. The
+503 stays for a run that was really overtaken. A run that is never recorded, one started by hand or without an ID,
+still does this with its "Running". A message of the previous run that has not been sent after three seconds,
+when the next run begins, is dropped as before.
+
 The pod repeats a report that got no answer or 502 to 504, with one deadline of 60 seconds for all
 attempts and at most 10 seconds each. Then it exits. Once it reports its end, it repeats no "Running" any
 more, and one still under way is waited for: a run started by hand is not recorded, so the hub could not
@@ -71,6 +78,8 @@ Proven on a real API server with routines made by the 1.40.0 code (`tests/Schedu
 
 ## Rejected
 
+- **Leaving the chat to "Running" alone.** It got 503 when another first request was faster, and was repeated five seconds
+  later. A run that had ended by then met the sent message of the run before, and its own was dropped as a repeat.
 - **Checking first and writing afterwards.** The next run can begin in between, which is this bug.
 - **A lock held while a report is handled.** Losing its database connection would lose the guarantee
   halfway, and the next run's first report would wait for chat platforms.
