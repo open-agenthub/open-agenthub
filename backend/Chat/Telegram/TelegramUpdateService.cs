@@ -546,8 +546,17 @@ public sealed class TelegramUpdateService : BackgroundService
 
         try
         {
-            await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, info.Agent, text, ct,
-                _completions is null ? null : () => _completions.BeginAsync(binding.SessionId, binding.Owner, "telegram", ct));
+            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(binding.SessionId, binding.Owner, "telegram", ct);
+            var handled = _shared is null ? (bool?)null :
+                await _shared.OwnerAnswerAsync(info.Agent, binding.SessionId, binding.Owner, binding.Owner, podIp, text,
+                    u.ReplyToMessageId is { } mid ? u.ChatId + "/" + mid : null, begin, async message =>
+                    {
+                        if (await _users.IsTelegramTargetAsync(binding.Owner, u.ChatId, ct))
+                            await ReplySessionAsync(u, binding.SessionId, title, message, ct);
+                    }, ct, () => _users.IsTelegramTargetAsync(binding.Owner, u.ChatId, ct));
+            if (handled == false) return;
+            if (handled is null)
+                await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, info.Agent, text, ct, begin);
         }
         catch (AgentPodNotConfirmedException)
         {
