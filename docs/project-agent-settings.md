@@ -30,8 +30,12 @@ the index, so a lock that a killed pod left behind does not stop it. AgentHub do
 The check before a change of the provider refuses files that Git keeps out of the folder, because they can hide work. It accepts
 the ones left out here as long as they are really missing.
 
-A repository that already uses sparse-checkout keeps its selection, and gets its own settings back when the agent settings are
-allowed again. The state before is kept in `.git/agenthub-sparse-checkout.json`.
+A repository that already uses sparse-checkout keeps its selection, and gets its own settings back, the file as it was, when the
+agent settings are allowed again. An instruction file that a pull adds there is not in the folder until then.
+
+A settings file that somebody deleted without committing it stays deleted in `git status`, now and after allowing. Git would
+otherwise take the deletion for its own and bring the file back.
+ The state before is kept in `.git/agenthub-sparse-checkout.json`.
 
 The agent is told which files are missing. Otherwise it takes them for deleted, and `git add` refuses a file outside the
 selection with a message about "sparse-checkout".

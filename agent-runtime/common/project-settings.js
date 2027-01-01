@@ -28,6 +28,12 @@ function git(dir, args, input) {
   return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 }
 
+const list = text => text.split('\0').filter(Boolean);
+
+function raw(dir, name) {
+  try { return git(dir, ['config', '--get', name]).trim(); } catch { return null; }
+}
+
 function setting(dir, name) {
   try { return git(dir, ['config', '--type=bool', '--get', name]).trim() === 'true'; } catch { return false; }
 }
@@ -52,6 +58,12 @@ function exists(file) {
   return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
 }
 
+/** A pattern for one file. */
+function exactly(file) {
+  if (/[\r\n]/.test(file)) throw new Error('A file name has a line break: ' + file);
+  return '/' + file.replace(/[\\*?[\]]/g, '\\$&').replace(/ $/, '\\ ');
+}
+
 /** Files that differ from the index, also those with a merge conflict. */
 function changed(dir) {
   return new Set(git(dir, ['--no-optional-locks', 'diff', '--name-only', '-z', '--no-ext-diff', '--']).split('\0').filter(Boolean));
@@ -62,15 +74,21 @@ function leaveOut(workdir) {
   const dir = git(workdir, ['rev-parse', '--show-toplevel']).trim();
   const { saved, sparse } = files(dir);
   if (!fs.existsSync(saved)) {
-    // A repository that already uses sparse-checkout gets its own selection back later.
+    // A repository that already uses sparse-checkout gets its own selection back later. Until then only the
+    // instructions it had selected stay: a general pattern for them would add those of other folders.
     const on = setting(dir, 'core.sparseCheckout');
-    fs.writeFileSync(saved, JSON.stringify({ on, cone: on && setting(dir, 'core.sparseCheckoutCone'),
-      patterns: on ? fs.readFileSync(sparse, 'utf8') : '' }));
+    const selected = on ? new Set(list(git(dir, ['ls-files', '-t', '-z'])).filter(line => line.startsWith('H ')).map(line => line.slice(2))) : null;
+    fs.writeFileSync(saved, JSON.stringify({ on, cone: raw(dir, 'core.sparseCheckoutCone'), patterns: on ? fs.readFileSync(sparse, 'utf8') : '',
+      keep: on ? tracked(dir, KEEP).filter(file => selected.has(file)) : [] }));
   }
   const before = JSON.parse(fs.readFileSync(saved, 'utf8'));
-  // Later lines win, so ours come last.
-  const wanted = [before.on ? before.patterns.trimEnd() : '/*', ...HIDE.map(name => '!**/' + name), ...KEEP.map(name => '**/' + name)].join('\n') + '\n';
-  const all = covered(dir);
+  // A file somebody deleted without committing it keeps its place in the selection. Git would otherwise take
+  // the deletion for its own and bring the file back later.
+  const settings = covered(dir), deleted = new Set(list(git(dir, ['ls-files', '--deleted', '-z'])).filter(file => settings.includes(file)));
+  const all = settings.filter(file => !deleted.has(file));
+  // Later lines win, so ours come after the repository's own.
+  const wanted = [before.on ? before.patterns.trimEnd() : '/*', ...HIDE.map(name => '!**/' + name),
+    ...(before.on ? before.keep.map(exactly) : KEEP.map(name => '**/' + name)), ...[...deleted].sort().map(exactly)].join('\n') + '\n';
   const state = () => {
     const present = all.filter(file => exists(path.join(dir, file))), edited = present.length ? changed(dir) : new Set();
     return { leftOut: all.filter(file => !present.includes(file)), present: present.filter(file => edited.has(file)), wrong: present.filter(file => !edited.has(file)) };
@@ -97,18 +115,16 @@ function bringBack(workdir) {
   const { saved } = files(dir);
   if (!fs.existsSync(saved)) return false;
   const before = JSON.parse(fs.readFileSync(saved, 'utf8'));
-  if (before.on) git(dir, ['sparse-checkout', 'set', before.cone ? '--cone' : '--no-cone', '--stdin'],
-    before.cone ? coneDirectories(before.patterns) : before.patterns);
+  if (before.on) {
+    // The file itself and not a new `set`, which takes directories in cone mode and would have to guess them.
+    fs.writeFileSync(files(dir).sparse, before.patterns);
+    if (before.cone === null) git(dir, ['config', '--worktree', '--unset-all', 'core.sparseCheckoutCone']);
+    else git(dir, ['config', '--worktree', 'core.sparseCheckoutCone', before.cone]);
+    git(dir, ['sparse-checkout', 'reapply']);
+  }
   else git(dir, ['sparse-checkout', 'disable']);
   fs.rmSync(saved);
   return true;
-}
-
-/** Cone mode takes directories, but stores patterns: "/a/b/" is chosen, a second line that excludes its folders marks a mere parent. */
-function coneDirectories(text) {
-  const lines = text.split('\n').filter(Boolean);
-  const parents = new Set(lines.filter(line => line.startsWith('!/') && line.endsWith('/*/')).map(line => line.slice(1, -2)));
-  return lines.filter(line => line.startsWith('/') && line.endsWith('/') && !parents.has(line)).map(line => line.slice(1, -1)).join('\n') + '\n';
 }
 
 /**
@@ -216,4 +232,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { HIDE, KEEP, apply, projectSettingsText, repositoriesOf, bringBack, coneDirectories, covered, leaveOut, leftOutFiles };
+module.exports = { HIDE, KEEP, apply, projectSettingsText, repositoriesOf, bringBack, covered, leaveOut, leftOutFiles };

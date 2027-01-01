@@ -204,3 +204,73 @@ test('settings that are not from the repository stay, and the agent is told', t 
   assert.deepEqual(apply({ AGENTHUB_WORKDIR: empty, AGENTHUB_PROJECT_SETTINGS: '0' }, report), { leftOut: [], present: [], own: ['.mcp.json'] });
   assert.deepEqual(apply({ AGENTHUB_WORKDIR: path.join(clone, '../missing'), AGENTHUB_PROJECT_SETTINGS: '0' }, report).own, []);
 });
+
+test('a deletion that is not committed survives leaving out and allowing', t => {
+  for (const staged of [false, true]) {
+    const { clone } = repositories(t, ['AGENTS.md', '.codex/config.toml', '.codex/a[1]*b.toml', '.codex/other.toml']);
+    if (staged) { write(clone, '.codex/config.toml', 'b'); git(clone, 'add', '-A'); }
+    for (const name of ['.codex/config.toml', '.codex/a[1]*b.toml']) fs.rmSync(path.join(clone, name));
+    const status = git(clone, 'status', '--porcelain');
+    assert.match(status, staged ? /^MD /m : /^ D /m);
+    assert.deepEqual(leaveOut(clone), { leftOut: ['.codex/other.toml'], present: [] });
+    assert.equal(git(clone, 'status', '--porcelain'), status);
+    leaveOut(clone);
+    bringBack(clone);
+    assert.equal(git(clone, 'status', '--porcelain'), status);
+    assert.ok(!has(clone, '.codex/config.toml') && has(clone, '.codex/other.toml'));
+    // Restored by the person: it is a setting of the repository again.
+    leaveOut(clone); git(clone, 'checkout', 'HEAD', '--', '.codex/config.toml');
+    assert.ok(leaveOut(clone).leftOut.includes('.codex/config.toml') && !has(clone, '.codex/config.toml'));
+  }
+});
+
+test('leaving out does not widen a repository\'s own selection, and gives it back as it was', t => {
+  for (const mode of ['--cone', '--no-cone']) {
+    const { clone } = repositories(t, ['README.md', 'src/a', 'src/.claude/CLAUDE.md', 'src/.claude/settings.json', 'others/b', 'others/.claude/CLAUDE.md', 'abc[1]/c', 'abc1/d']);
+    git(clone, 'sparse-checkout', 'set', mode, '--skip-checks', ...(mode === '--cone' ? ['src', 'abc[1]'] : ['/src/', '/abc\\[1]/']));
+    const own = fs.readFileSync(path.join(clone, '.git/info/sparse-checkout'), 'utf8');
+    const seen = () => git(clone, 'ls-files', '-t', '-z').split('\0').filter(line => line.startsWith('H ')).map(line => line.slice(2));
+    const before = seen();
+    assert.ok(before.includes('abc[1]/c') && !before.includes('others/b'), mode);
+    leaveOut(clone); leaveOut(clone);
+    assert.deepEqual(seen(), before.filter(name => name !== 'src/.claude/settings.json'), mode);
+    bringBack(clone);
+    assert.deepEqual(seen(), before, mode);
+    assert.equal(fs.readFileSync(path.join(clone, '.git/info/sparse-checkout'), 'utf8'), own, mode);
+    for (const name of before) assert.ok(has(clone, name), name);
+    assert.equal(git(clone, 'status', '--short'), '');
+  }
+});
+
+const deletions = {
+  ' D': clone => fs.rmSync(path.join(clone, '.codex/config.toml')),
+  'MD': clone => { write(clone, '.codex/config.toml', 'b'); git(clone, 'add', '-A'); fs.rmSync(path.join(clone, '.codex/config.toml')); },
+  'D ': clone => git(clone, 'rm', '-q', '.codex/config.toml'),
+  'AD': clone => { write(clone, '.codex/new.toml'); git(clone, 'add', '-A'); fs.rmSync(path.join(clone, '.codex/new.toml')); }
+};
+for (const [state, remove] of Object.entries(deletions)) test(`git status stays the same with a deletion in state "${state}"`, t => {
+  const { clone } = repositories(t);
+  remove(clone);
+  const status = git(clone, 'status', '--porcelain');
+  assert.ok(status.startsWith(state + ' '), status);
+  for (const step of [leaveOut, leaveOut, bringBack, leaveOut]) { step(clone); assert.equal(git(clone, 'status', '--porcelain'), status, step.name); }
+  // Work that goes on in the session commits the deletion as the person meant it.
+  write(clone, 'sub/a.txt', 'edited'); git(clone, 'add', '-A'); git(clone, 'commit', '-qm', 'mine');
+  const files = git(clone, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n');
+  assert.equal(files.includes('.codex/config.toml'), state === 'AD'); assert.ok(!files.includes('.codex/new.toml'));
+  leaveOut(clone); bringBack(clone);
+  assert.equal(git(clone, 'status', '--porcelain'), ''); assert.equal(has(clone, '.codex/config.toml'), state === 'AD');
+});
+
+test('a stash with a change in a hidden file loses nothing', t => {
+  const { clone } = repositories(t);
+  write(clone, '.codex/config.toml', 'mine'); write(clone, 'sub/a.txt', 'mine too');
+  git(clone, 'stash', '-q');
+  leaveOut(clone); assert.ok(!has(clone, '.codex'));
+  git(clone, 'stash', 'pop', '-q');
+  assert.equal(fs.readFileSync(path.join(clone, 'sub/a.txt'), 'utf8'), 'mine too');
+  assert.equal(fs.readFileSync(path.join(clone, '.codex/config.toml'), 'utf8'), 'mine');
+  assert.deepEqual(leaveOut(clone), { leftOut: ['sub/.codex/config.toml'], present: ['.codex/config.toml'] });
+  bringBack(clone);
+  assert.match(git(clone, 'status', '--porcelain'), /^ M \.codex\/config\.toml$/m);
+});
