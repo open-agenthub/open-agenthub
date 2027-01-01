@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { api, auth } from '../api.js'
 import { licenseBadge, licenseBadgeLabel, seatOverbooked } from '../lib/license.js'
 import UserRolesCard from './UserRolesCard.vue'
@@ -18,6 +18,9 @@ const showBilling = computed(() => ['all', 'billing'].includes(props.section))
 
 const data = ref(null)
 const loading = ref(true)
+// An action can fail while the last overview is still usable.
+const overviewFailed = ref(false)
+const warning = ref(null)
 const error = ref('')
 
 const token = ref('')
@@ -36,9 +39,18 @@ const overBooked = computed(() => seatOverbooked(seats.value))
 
 async function load() {
   loading.value = true; error.value = ''
-  try { data.value = await api.adminOverview() }
-  catch (e) { error.value = String(e.message || e) }
-  finally { loading.value = false }
+  try {
+    const overview = await api.adminOverview()
+    if (overview) data.value = overview
+    overviewFailed.value = !overview
+  } catch {
+    overviewFailed.value = true
+  } finally { loading.value = false }
+  // The refresh control can be several screens below the warning on a phone.
+  if (overviewFailed.value && data.value) {
+    await nextTick()
+    warning.value?.scrollIntoView?.({ block: 'nearest' })
+  }
 }
 onMounted(load)
 
@@ -149,10 +161,14 @@ function fmtDateTime(d) {
         <h3 v-if="embedded && section === 'license'" class="pane-head">License</h3>
         <h3 v-else-if="embedded && section === 'seats'" class="pane-head">Users &amp; seats</h3>
         <h3 v-else-if="embedded && section === 'billing'" class="pane-head">Billing &amp; invoices</h3>
-        <p v-if="error" class="err">{{ error }}</p>
-        <p v-if="loading" class="muted">Loading…</p>
+        <p v-if="error" class="err" role="alert">{{ error }}</p>
+        <div v-if="overviewFailed" ref="warning" class="card">
+          <p role="alert">{{ data ? 'Could not refresh this page. The information shown may be out of date.' : 'Could not load this page.' }}</p>
+          <button type="button" data-overview-retry :disabled="loading" @click="load">{{ loading ? 'Trying again…' : 'Try again' }}</button>
+        </div>
+        <p v-else-if="loading" class="muted">Loading…</p>
 
-        <template v-else>
+        <template v-if="data">
           <!-- No active license: one clear path to get one (shown on every admin tab) -->
           <section v-if="!lic.valid" class="card cta">
             <div class="card-head">
@@ -315,6 +331,9 @@ function fmtDateTime(d) {
 .checkout-form { margin-top: 4px; }
 .cgrid { display: grid; grid-template-columns: 1.4fr 1.4fr 0.6fr; gap: 12px; }
 .seats-field input { font-family: var(--mono); }
+@media (pointer: coarse), (max-width: 760px) {
+  [data-overview-retry] { min-height: 44px; }
+}
 .row.start { justify-content: flex-start; }
 @media (max-width: 620px) { .cgrid { grid-template-columns: 1fr; } }
 .card { background: var(--panel); border: 1px solid var(--border-2); border-radius: var(--radius-lg); padding: 18px 20px; margin-bottom: 16px; }
