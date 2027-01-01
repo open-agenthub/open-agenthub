@@ -70,6 +70,13 @@ COPY sessions /opt/session-agent/sessions
 COPY network /opt/session-agent/network
 COPY skills /opt/session-agent/skills
 COPY opencode /opt/session-agent/opencode
+# OpenCode installs npm packages inside its own process, and looks for the global npm configuration
+# next to its own binary. npm in the workspace does not read this file. The check fails the build
+# when a version stops reading it; see docs/agent-runtime-updates.md.
+RUN etc=/usr/local/lib/node_modules/opencode-ai/etc \
+ && mkdir -p "$etc" \
+ && cp /opt/session-agent/opencode/installer.npmrc "$etc/npmrc" \
+ && node /opt/session-agent/opencode/installer-check.mjs /usr/local/lib/node_modules/opencode-ai/bin/opencode.exe "$etc/npmrc"
 COPY opencode/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh \
     /opt/session-agent/common/entrypoint-common.sh \
