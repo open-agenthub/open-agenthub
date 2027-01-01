@@ -4,7 +4,7 @@
 // that looks like an option or a subcommand is taken as one, so every driver puts the task behind
 // the CLI's own separator, or into the one option that carries it.
 
-const PROBE = 'agenthub-task-probe';
+const { randomUUID } = require('node:crypto');
 
 // Some CLIs look for a subcommand even behind the separator. A space after a single word keeps it
 // from matching one, and the model gets the same word. Behind and not in front, because the CLI
@@ -22,14 +22,16 @@ function ownArguments(args) {
   return separator < 0 ? args : args.slice(0, separator);
 }
 
-// Asks the driver for the same command with a known word as the task and refuses to start when
+// Asks the driver for the same command with a word of its own as the task and refuses to start when
 // that word stands anywhere else. Comparing the real text instead would refuse a harmless task
-// that happens to equal one of the driver's own options.
+// that happens to equal one of the driver's own options, and a fixed word one whose system prompt
+// or model name contains it.
 function assertTaskIsText(driver, env, allowResume) {
-  const { args } = driver.buildCommand({ ...env, AGENTHUB_PROMPT: PROBE }, allowResume);
+  const probe = randomUUID();
+  const { args } = driver.buildCommand({ ...env, AGENTHUB_PROMPT: probe }, allowResume);
   args.forEach((arg, index) => {
-    if (!String(arg).includes(PROBE) || arg === `--prompt=${PROBE}`) return;
-    const last = index === args.length - 1 && arg.trim() === PROBE;
+    if (!String(arg).includes(probe) || arg === `--prompt=${probe}`) return;
+    const last = index === args.length - 1 && arg.trim() === probe;
     if (!last || !['--', '--message'].includes(args[index - 1])) {
       throw new Error(`Agent driver ${driver.name} does not separate the task from its options`);
     }

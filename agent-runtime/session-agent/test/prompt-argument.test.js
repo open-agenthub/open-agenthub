@@ -68,6 +68,17 @@ test('a driver that does not separate the first message is refused', () => {
   }
 });
 
+test('the word the check uses is new every time, so no option of the person can contain it', () => {
+  const seen = [];
+  const driver = { name: 'sample', buildCommand: env => {
+    seen.push(env.AGENTHUB_PROMPT);
+    return { cmd: 'sample', args: ['--system', `about ${seen[0]}`, '--', env.AGENTHUB_PROMPT] };
+  } };
+  assert.throws(() => assertTaskIsText(driver, {}, false), /does not separate/);
+  assertTaskIsText(driver, {}, false);
+  assert.notEqual(seen[0], seen[1]);
+});
+
 test('only a single word gets a space, and a slash command none', () => {
   assert.equal(notASubcommand('mcp'), 'mcp ');
   for (const text of ['', 'fix it', '/review', ' mcp', 'mcp\n']) assert.equal(notASubcommand(text), text);
