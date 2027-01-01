@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import http from 'node:http'
-import { T, BIN, home, env, events, clear, setMode, LOGINFILE, dir, filesWith } from './lib.mjs'
+import { T, BIN, home, env, events, clear, setMode, LOGINFILE, dir, filesWith, oneLine } from './lib.mjs'
 const sleep = ms => new Promise(r => setTimeout(r, ms)), [which, port] = process.argv.slice(2), E = `events-${which}.jsonl`, P = +port
-const limits = [], seen = {}; const hub = http.createServer((q, s) => { let b = ''; q.on('data', x => b += x); q.on('end', () => { seen[q.url.split('/').pop()] = (seen[q.url.split('/').pop()] || 0) + 1; if (q.url.endsWith('/limit')) limits.push(b); s.setHeader('content-type', 'application/json'); s.end('{"messages":[]}') }) })
+const limits = [], seen = new Map(); const hub = http.createServer((q, s) => { let b = ''; q.on('data', x => b += x); q.on('end', () => { const last = q.url.split('/').pop(); seen.set(last, (seen.get(last) || 0) + 1); if (q.url.endsWith('/limit')) limits.push(b); s.setHeader('content-type', 'application/json'); s.end('{"messages":[]}') }) })
 if (which === 'limit') await new Promise(r => hub.listen(18999, '127.0.0.1', r))
 function start(d, more, args = []) {
   const p = spawn('script', ['-qfc', `stty rows 50 cols 160; exec ${BIN} ${args.join(' ')}`, '/dev/null'], { cwd: d + '/work', env: { ...env(d, more, P), SHELL: '/bin/sh' }, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
@@ -31,10 +31,11 @@ if (which === 'model') { const F = more => ({ claudeAiOauth: { accessToken: T.SE
     await setMode('policy=none', P); const t = start(home('mod-' + n.replace(/\W+/g, '') + (cmd || '').slice(1), f), m); await ready(t); clear(E)
     if (!cmd) { await turn(t, 'hello'); console.log('== ' + n + ' sends model ' + [...new Set(events(E).filter(e => e.path === '/v1/messages').map(e => e.model))]); await t.stop(); continue }
     t.raw = ''; await t.type(cmd); await sleep(3000); console.log('== ' + n + ' ' + cmd + '\n' + t.text().split('\n').map(x => x.trim()).filter(x => x && !/^[─╭╰│▔▁]+$/.test(x)).slice(-16).map(x => '   ' + x.slice(0, 170)).join('\n')); await t.stop() } }
-if (which === 'policy') for (const pol of ['empty', '404', '403', 'none']) { await new Promise(r => hub.listening ? r() : hub.listen(18999, '127.0.0.1', r)); for (const k in seen) delete seen[k]; limits.length = 0; await setMode('policy=' + pol, P); const t = start(home('pol-' + pol), { ...V, CLAUDE_CODE_PLUGIN_DIRS: dir + 'mod', AGENTHUB_MOD_TOKEN: 'x'.repeat(32) }); await ready(t); await turn(t, 'hello'); await setMode('SETUP=429&policy=' + pol, P); await turn(t, 'again'); await sleep(2500); console.log('setup token, policy answer ' + pol + ': mod requests ' + JSON.stringify(seen) + ' limit ' + limits.join()); await t.stop() }
+if (which === 'policy') for (const pol of ['empty', '404', '403', 'none']) { await new Promise(r => hub.listening ? r() : hub.listen(18999, '127.0.0.1', r)); seen.clear(); limits.length = 0; await setMode('policy=' + pol, P); const t = start(home('pol-' + pol), { ...V, CLAUDE_CODE_PLUGIN_DIRS: dir + 'mod', AGENTHUB_MOD_TOKEN: 'x'.repeat(32) }); await ready(t); await turn(t, 'hello'); await setMode('SETUP=429&policy=' + pol, P); await turn(t, 'again'); await sleep(2500); console.log(oneLine('setup token, policy answer ' + pol + ': mod requests ' + JSON.stringify([...seen]) + ' limit ' + limits.join())); await t.stop() }
 if (which === 'limit') for (const [n, f, m, who] of [['setup token', null, V, 'SETUP'], ['sign-in', LOGINFILE(), {}, 'LOGIN']]) {
   limits.length = 0; await setMode('', P); const t = start(home('lim-' + n.replace(' ', ''), f), { ...m, CLAUDE_CODE_PLUGIN_DIRS: dir + 'mod', AGENTHUB_MOD_TOKEN: 'x'.repeat(32) }); await ready(t); await turn(t, 'hello'); const before = limits.length; await setMode(who + '=429', P); await turn(t, 'again'); await sleep(2500)
-  console.log('== ' + n + ' at the limit\n shown: ' + (t.text().match(/You.ve hit[^\n]*/) || ['?'])[0] + '\n mod reported before: ' + before + ', after: ' + limits.join(' ; ') + ' requests: ' + JSON.stringify(seen)); await t.stop() }
+  console.log(oneLine('== ' + n + ' at the limit, shown: ' + (t.text().match(/You.ve hit[^\n]*/) || ['?'])[0]))
+  console.log(oneLine(' mod reported before: ' + before + ', after: ' + limits.join(' ; ') + ' requests: ' + JSON.stringify([...seen]))); await t.stop() }
 if (which === 'switch') {
   const d = home('sw', LOGINFILE()), c = d + '/.claude/.credentials.json', names = []
   let t = start(d, {}); await ready(t); names.push('sign-in: ' + await turn(t, 'remember the word apple')); 

@@ -10,6 +10,6 @@ for (const [name, [file, more, useFd]] of Object.entries(CASES)) {
   const r = await run(d, more, ['-p', 'say ok', '--output-format', 'stream-json', '--verbose'], useFd ? { stdio: ['ignore', 'pipe', 'pipe', fd('x')] } : {})
   const lines = r.out.trim().split('\n').map(l => { try { return JSON.parse(l) } catch { return {} } }), init = lines.find(l => l.subtype === 'init') || {}, result = lines.find(l => l.type === 'result') || {}
   const msgs = [...new Set(events().filter(e => e.path === '/v1/messages').map(e => e.who))]
-  console.log(`${name.padEnd(44)} used: ${(msgs.join(', ') || '-').padEnd(20)} source: ${String(init.apiKeySource).padEnd(20)} exit ${r.code} ${result.is_error ? 'ERROR ' + String(result.result).slice(0, 80) : ''} token in files: ${filesWith(d, T.SETUP).join(',') || 'none'}`)
+  console.log(`${name.padEnd(44)} used: ${(msgs.join(', ') || '-').padEnd(20)} API key in use: ${init.apiKeySource === 'none' ? 'no ' : 'yes'} exit ${r.code} ${result.is_error ? 'ERROR ' + String(result.result).slice(0, 80) : ''} token in files: ${filesWith(d, T.SETUP).join(',') || 'none'}`)
   if (['variable', 'login', 'token in the login file, no refresh token'].includes(name)) console.log('   other calls:', [...new Set(events().filter(e => e.path !== '/v1/messages').map(e => e.path + ' ' + e.who))].join(' | '))
 }

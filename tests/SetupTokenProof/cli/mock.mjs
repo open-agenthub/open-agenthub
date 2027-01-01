@@ -1,7 +1,7 @@
 // Stand-in for the provider: TLS-terminating proxy. Made-up tokens only. Records which credential each call carries.
 import http from 'node:http'; import https from 'node:https'; import fs from 'node:fs'
 const here = new URL('.', import.meta.url).pathname, dir = process.env.WORK + '/', PORT = +(process.env.PROXY_PORT || 18443)
-const LOGFILE = dir + (process.env.EVENTS || 'events2.jsonl'), log = e => fs.appendFileSync(LOGFILE, JSON.stringify(e) + '\n')
+const log = e => process.stdout.write(JSON.stringify(e) + '\n') // appended to $WORK/$EVENTS by the caller, see README.md
 const NAME = t => !t ? 'none' : /SETUPTWO/.test(t) ? 'SETUP2' : /SETUP/.test(t) ? 'SETUP' : /APIKEY/.test(t) ? 'APIKEY' : /at-/.test(t) ? 'LOGIN' : 'other'
 let mode = {} // per credential name: 'ok' | '401' | '429' | '403'
 const body = async req => { const c = []; for await (const x of req) c.push(x); return Buffer.concat(c).toString() }
@@ -41,4 +41,4 @@ async function handle(req, res) {
 const tls = https.createServer({ key: fs.readFileSync(dir + 'leaf.key'), cert: fs.readFileSync(dir + 'leaf.pem') }, handle)
 const proxy = http.createServer(handle)
 proxy.on('connect', (req, socket, head) => { socket.on('error', () => {}); socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'); if (head?.length) socket.unshift(head); tls.emit('connection', socket) })
-proxy.listen(PORT, '127.0.0.1', () => console.log('up'))
+proxy.listen(PORT, '127.0.0.1', () => console.error('up'))
