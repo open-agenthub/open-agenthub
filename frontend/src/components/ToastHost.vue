@@ -30,4 +30,10 @@ import { dismissToast, holdToast, releaseToast, toasts } from '../lib/toasts.js'
 .toast-text { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .toast-close { flex-shrink: 0; width: 24px; height: 24px; padding: 0; border: none; border-radius: 6px; background: none; color: var(--muted); font-size: 12px; }
 .toast-close:hover, .toast-close:focus-visible { background: var(--hover); color: var(--text); }
+/* Touch: 44 px to hit, with the same look. It grows by the message's padding and the gap to the text, no further, so it
+   covers neither the text nor the message above or below. */
+@media (pointer: coarse) {
+  .toast-close { position: relative; }
+  .toast-close::after { content: ''; position: absolute; inset: -10px; }
+}
 </style>
