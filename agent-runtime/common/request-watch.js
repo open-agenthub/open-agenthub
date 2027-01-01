@@ -12,15 +12,21 @@ const LOOK_MS = 2000;
 // The hub expires what is left after this time anyway.
 const GIVE_UP_MS = 35 * 60_000;
 
-/** When the process started, in clock ticks since boot, or null when it is gone or belongs to another user. */
+/**
+ * When the process started, in clock ticks since boot; null when it is gone or belongs to another user, and undefined
+ * when that cannot be said right now. Too many open files, for example, must not look like an ended process:
+ * the request of a call that still waits would be taken back.
+ */
 function startOf(pid, fsImpl = fs, uid = process.getuid?.()) {
+  let stat;
   try {
     if (uid !== undefined && fsImpl.statSync(`/proc/${pid}`).uid !== uid) return null;
-    const stat = fsImpl.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    // The name of the program is in parentheses and can contain anything, spaces and parentheses too.
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return ['Z', 'X'].includes(fields[0]) ? null : fields[19];
-  } catch { return null; }
+    stat = fsImpl.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch (error) { return ['ENOENT', 'ESRCH'].includes(error.code) ? null : undefined; }
+  // The name of the program is in parentheses and can contain anything, spaces and parentheses too.
+  const [, state, start] = /^\d+ \(.*\) ([A-Za-z]) (?:-?\d+ ){18}(\d+) /s.exec(stat) ?? [];
+  if (!state) return undefined;
+  return state === 'Z' || state === 'X' ? null : start;
 }
 
 /** `withdraw(id)` resolves to true once the hub has taken note. */
@@ -34,7 +40,11 @@ function createRequestWatch({ withdraw, now = Date.now, setIntervalImpl = setInt
       for (const [id, entry] of open) {
         if (entry.goneAt === null) {
           // A process id is used again; together with the start time it is not.
-          if (startOfImpl(entry.pid) === entry.start) continue;
+          const start = startOfImpl(entry.pid);
+          if (start === undefined) continue;
+          // It could not be read when the hook reported, and the hook was waiting then.
+          entry.start ??= start;
+          if (start !== null && start === entry.start) continue;
           entry.goneAt = now();
         }
         if (await withdraw(id).catch(() => false) || now() - entry.goneAt > GIVE_UP_MS) open.delete(id);

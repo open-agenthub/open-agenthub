@@ -362,8 +362,10 @@ agent: then the hub expires the request after 35 minutes, as before.
 
 Two gaps remain, and in both the card stays until it expires. The call can be interrupted while its request is being
 filed: if the hook ends before it has the answer, or in OpenCode that answer is lost, nobody knows the request's id.
-And the hook's report to the session agent can fail; the hook gives it one second and does not repeat it, so that
-an approval never waits for it.
+And the hook's first report to the session agent can fail; it gets one second and is not repeated, so that
+an approval hardly waits for it. The last report, that the hook ended by itself, is tried three times. Should all three be
+lost, a request that was handed on after an outage is taken back, and Claude Code's question stays with the person.
+A process that cannot be read for a moment counts as running, and the session agent looks again two seconds later.
 
 **An open question is settled once the hub answers (#1089).** After five minutes without the hub,
 Claude Code shows its own question, and the hook that had asked the hub has ended. The question stayed, although

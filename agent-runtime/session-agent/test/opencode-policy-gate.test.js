@@ -239,3 +239,33 @@ test('a call interrupted while the hub is away files no request later', async ()
   await assert.rejects(run('bash', { command: 'a' }, 'main'));
   assert.deepEqual(calls, ['/agent-policy', '/agent-policy']);
 });
+
+test('an interrupted call is refused, whichever answer is on its way at that moment (#1095)', async () => {
+  const { createGate } = await gateModule;
+  const filed = { '/agent-policy': ['ask', 'ask'], '/permission': [{ id: 'r' }], '/permission/r': ['allow'] };
+  // The request during which the person interrupts, counted from 1, and what may still follow it.
+  for (const [name, at, routes, after] of [
+    ['the first policy check', 1, { '/agent-policy': ['allow'] }, []],
+    ['the filing, answered by a rule', 2, { '/agent-policy': ['ask', 'ask'], '/permission': ['allow'] }, []],
+    ['the filing', 2, filed, ['/permission/r/expire']],
+    ['the look at the decision', 3, filed, []],
+    ['the last policy check', 4, filed, []],
+    ['the end of the window', 4, { ...filed, '/permission/r': ['pending'], '/permission/r/expire': ['allow'] }, []],
+    ['the report that the wait is over', 'done', filed, []]
+  ]) {
+    const calls = [], left = structuredClone(routes);
+    let run;
+    const fetchImpl = async (url, init) => {
+      const pathname = new URL(url).pathname.replace('/internal/sessions/s1', ''), body = init.body && JSON.parse(init.body);
+      const done = body?.event === 'approval-request' && body.done;
+      if (pathname !== '/agenthub/turn') calls.push(pathname);
+      if (at === 'done' ? done : calls.length === at && pathname !== '/agenthub/turn') run.turnEnded('main');
+      if (pathname === '/agenthub/turn') return { ok: true };
+      const answer = left[pathname]?.shift() ?? 'expired';
+      return { ok: true, text: async () => JSON.stringify(typeof answer === 'string' ? { decision: answer } : answer) };
+    };
+    run = createGate({ env: { ...ENV, AGENTHUB_APPROVAL_POLLS: '1' }, fetchImpl, servers: [], sleep: () => new Promise(next => setTimeout(next, 1)) });
+    await assert.rejects(run('bash', { command: 'ls' }, 'main'), /Blocked by the session policy/, name);
+    assert.deepEqual(calls.slice(at === 'done' ? 4 : at), after, name);
+  }
+});

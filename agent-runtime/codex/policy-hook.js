@@ -2,7 +2,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { hubError, isPassingStatus, tellAgent, waitForHub } = require('../common/hub-wait');
+const { endedByItself, hubError, isPassingStatus, tellAgent, waitForHub } = require('../common/hub-wait');
 
 const MAX_STDIN_BYTES = 256 * 1024;
 const MAX_REQUEST_BYTES = 64 * 1024;
@@ -178,7 +178,7 @@ async function handlePermissionRequest(tool, input, eventName = 'PermissionReque
   try {
     await waitForDecision(initial.id, tool, input, eventName);
   } finally {
-    await tellAgent({ event: 'approval-request', id: initial.id, done: true });
+    await endedByItself(initial.id);
   }
 }
 

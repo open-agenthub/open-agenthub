@@ -19,7 +19,7 @@ async function serve(answers) {
     let body = '';
     request.on('data', chunk => { body += chunk; }).on('end', () => {
       // The session agent's own port, where the hook says which request it waits for (#1095).
-      if (body.includes('"approval-request"')) { told.push(JSON.parse(body)); return response.writeHead(200).end('{}'); }
+      if (body.includes('"approval-request"')) { told.push(JSON.parse(body)); return told.length === told.lose ? request.socket.destroy() : response.writeHead(200).end('{}'); }
       requests.push({ method: request.method, path: request.url, body: body ? JSON.parse(body) : null });
       const [status, answer] = answers[Math.min(requests.length, answers.length) - 1];
       if (!status) return request.socket.destroy();
@@ -257,6 +257,16 @@ test('the session agent hears which request the hook waits for, and that it ende
   child.kill('SIGTERM');
   await new Promise(done => child.on('close', done));
   assert.equal(agent.told.length, 1);
+  await hub.close();
+  await agent.close();
+});
+
+test('a lost report that the hook ended by itself is repeated (#1095)', async () => {
+  const agent = await serve([[200, {}]]);
+  const hub = await serve([[200, { id: 'req-1' }], [200, { decision: 'allow' }]]);
+  agent.told.lose = 2;
+  await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PORT: String(agent.port) });
+  assert.deepEqual(agent.told.map(m => m.done), [undefined, true, true]);
   await hub.close();
   await agent.close();
 });

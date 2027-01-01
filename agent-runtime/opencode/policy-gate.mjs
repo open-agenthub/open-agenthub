@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import hubWait from '../common/hub-wait.js';
 
-const { hubError, isPassingStatus, tellAgent, waitForHub } = hubWait;
+const { endedByItself, hubError, isPassingStatus, tellAgent, waitForHub } = hubWait;
 
 /**
  * The decision logic behind policy-plugin.mjs, kept apart so it can be tested on its own.
@@ -159,14 +159,17 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
   }
 
   async function policy(name, input, turn) {
-    return decision(await patient('/agent-policy', { method: 'POST', body: { tool: name, input } }, turn),
+    const answer = decision(await patient('/agent-policy', { method: 'POST', body: { tool: name, input } }, turn),
       ['allow', 'deny', 'ask']);
+    // The person can interrupt the call while the hub answers. Then no answer lets it run any more.
+    if (turn.over) throw new Error('interrupted');
+    return answer;
   }
 
   // An approval only stands if the policy still does not deny the call: the MCP sharing policy can
   // change while someone is deciding, and it is a hard deny either way.
-  async function approved(name, input) {
-    return (await policy(name, input)) !== 'deny';
+  async function approved(name, input, turn) {
+    return (await policy(name, input, turn)) !== 'deny';
   }
 
   async function askPermission(name, input, turn) {
@@ -175,7 +178,7 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
     }, turn);
     if (typeof initial.decision === 'string') {
       const answer = decision(initial, ['allow', 'allowAlways', 'deny', 'ask']);
-      return (answer === 'allow' || answer === 'allowAlways') && await approved(name, input);
+      return (answer === 'allow' || answer === 'allowAlways') && await approved(name, input, turn);
     }
     if (typeof initial.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(initial.id)) return false;
 
@@ -184,7 +187,7 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
     try {
       return await waitForDecision(initial.id, name, input, turn);
     } finally {
-      await tellAgent({ event: 'approval-request', id: initial.id, done: true }, env, fetchImpl);
+      await endedByItself(initial.id, env, fetchImpl, sleep);
     }
   }
 
@@ -213,13 +216,13 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
         continue;
       }
       if (answer === 'pending') continue;
-      return (answer === 'allow' || answer === 'allowAlways') && await approved(name, input);
+      return (answer === 'allow' || answer === 'allowAlways') && await approved(name, input, turn);
     }
     // Gave up: expire the request so the chat prompt is defused. A click that won the race
     // against the expiry is still honoured.
     try {
       const last = await request('/permission/' + id + '/expire', { method: 'POST' });
-      return (last.decision === 'allow' || last.decision === 'allowAlways') && await approved(name, input);
+      return (last.decision === 'allow' || last.decision === 'allowAlways') && await approved(name, input, turn);
     } catch {
       return false;
     }
@@ -247,7 +250,8 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
     } catch {
       ok = false;
     }
-    if (!ok) throw new Error(DENY_REASON + ' The request was not approved.');
+    // Also for an interruption after the last policy check, while the session agent hears that this wait is over.
+    if (!ok || turn.over) throw new Error(DENY_REASON + ' The request was not approved.');
   }
 
   function turnOf(sessionID) {

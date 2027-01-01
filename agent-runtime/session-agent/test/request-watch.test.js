@@ -11,7 +11,7 @@ const { createRequestWatch, startOf } = require('../../common/request-watch');
 function rig({ hub = () => true } = {}) {
   const processes = { 10: 'a', 11: 'b' }, withdrawn = [];
   let time = 0, look = null;
-  const watch = createRequestWatch({ now: () => time, startOfImpl: pid => processes[pid] ?? null, setIntervalImpl: callback => { look = callback; return {}; }, clearIntervalImpl: () => { look = null; },
+  const watch = createRequestWatch({ now: () => time, startOfImpl: pid => pid in processes ? processes[pid] : null, setIntervalImpl: callback => { look = callback; return {}; }, clearIntervalImpl: () => { look = null; },
     withdraw: async id => { withdrawn.push(id); return hub(withdrawn.length); } });
   return { processes, withdrawn, watch, look: () => look?.(), watching: () => look !== null, pass: ms => { time += ms; } };
 }
@@ -82,4 +82,38 @@ test('the start of a real process, its end, and one of another user', async t =>
   child.kill('SIGKILL');
   await new Promise(done => child.once('exit', done));
   assert.equal(startOf(child.pid), null);
+});
+
+test('a process that cannot be read for a moment still runs', async () => {
+  const r = rig();
+  r.watch.add('one', 10);
+  r.processes[10] = undefined;
+  await r.look(); await r.look();
+  assert.deepEqual(r.withdrawn, []);
+  r.processes[10] = 'a';
+  await r.look();
+  assert.deepEqual(r.withdrawn, []);
+  delete r.processes[10];
+  await r.look();
+  assert.deepEqual(r.withdrawn, ['one']);
+  // Also when it could not be read at the hook's report: its start is learned later.
+  r.processes[11] = undefined;
+  assert.ok(r.watch.add('two', 11));
+  await r.look();
+  r.processes[11] = 'b';
+  await r.look();
+  r.processes[11] = 'later';
+  await r.look();
+  assert.deepEqual(r.withdrawn, ['one', 'two']);
+});
+
+test('only a missing or ended process is gone, not one that cannot be read', () => {
+  const line = `7 (node) S ${Array(18).fill(1).join(' ')} 4242 5 6\n`;
+  const read = text => startOf(7, { statSync: () => ({ uid: 5 }), readFileSync: () => { if (text instanceof Error) throw text; return text; } }, 5);
+  const failed = code => Object.assign(new Error(code), { code });
+  assert.equal(read(line), '4242');
+  assert.equal(read(line.replace(' S ', ' Z ')), null);
+  for (const code of ['ENOENT', 'ESRCH']) assert.equal(read(failed(code)), null, code);
+  for (const code of ['EMFILE', 'ENFILE', 'EACCES', 'EIO']) assert.equal(read(failed(code)), undefined, code);
+  for (const text of ['', '7 (no', '7 (node) S 1 2', line.slice(0, 48)]) assert.equal(read(text), undefined, text);
 });
