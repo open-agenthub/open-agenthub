@@ -89,7 +89,6 @@ test('the person answers first: nothing is settled, nothing is kept, and the hub
     // The next question is on the screen, and looks the same.
     ['the call has a result', { open: () => seen, result: true }, '?answeredInSession=true'],
     // Nobody can say who ended this one.
-    ['the session agent is silent', { open: n => n < 3 ? seen : null }, ''],
     ['the turn is over', { open: n => n < 3 ? seen : { current: false, open: true } }, '']
   ]) {
     const r = await rig(t, { hub: [{ id: 'req-1' }, { decision: 'pending' }], ...options });
@@ -155,14 +154,42 @@ test('a call is closed twice at most, unless it went through in between', async 
   assert.equal((await r.settle()).behavior, 'deny');
 });
 
-test('ended by the CLI, it takes its request back', async t => {
-  const r = await rig(t, { hub: [{ id: 'req-1' }, { decision: 'pending' }] });
+test('a silent session agent says nothing about the question, so the hook goes on', async t => {
+  const r = await rig(t, { hub: [{ id: 'req-1' }, ...Array(8).fill({ decision: 'pending' }), { decision: 'deny' }], open: n => n === 1 ? { current: true, open: true } : null });
   await r.note();
-  const { child, done } = r.start([]);
-  while (r.calls.length < 2) await new Promise(next => setTimeout(next, 5));
-  child.kill('SIGTERM');
-  assert.equal(await done, null);
-  assert.equal(r.calls.at(-1).path, '/permission/req-1/expire?answeredInSession=true');
+  assert.equal((await r.settle()).behavior, 'deny');
+  assert.ok(!r.calls.some(c => c.path.includes('/expire')));
+});
+
+test('ended from outside, it names the person only when the call has a result', async t => {
+  for (const refused of [true, false]) {
+    const r = await rig(t, { hub: [{ id: 'req-1' }, { decision: 'pending' }] });
+    const transcript = path.join(r.dir, 'transcript.jsonl');
+    fs.writeFileSync(transcript, '{}\n');
+    await r.note();
+    const { child, done } = r.start([], { ...payload, tool_use_id: undefined, transcript_path: transcript });
+    while (r.calls.length < 2) await new Promise(next => setTimeout(next, 5));
+    child.kill('SIGTERM');
+    // Claude Code writes the refusal after it has ended the hook.
+    if (refused) setTimeout(() => fs.appendFileSync(transcript, '{"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":true}]}}\n'), 150);
+    assert.equal(await done, null);
+    assert.equal(r.calls.at(-1).path, '/permission/req-1/expire' + (refused ? '?answeredInSession=true' : ''));
+  }
+});
+
+test('"still trying" ends with the first answer after an outage, also after a second one', async t => {
+  const r = await rig(t, { hub: [503, { id: 'req-1' }, 503, { decision: 'pending' }, { decision: 'pending' }, { decision: 'deny' }] });
+  await r.note();
+  await r.settle();
+  assert.deepEqual(r.watches.filter(w => w.waiting !== undefined).map(w => w.waiting), [true, true, false, true, false, false]);
+});
+
+test('identical calls made at once are separate calls', async t => {
+  const r = await rig(t, { hub: [{ decision: 'allow' }] });
+  await Promise.all([1, 2, 3].map(() => r.note()));
+  assert.deepEqual((await Promise.all([1, 2, 3].map(() => r.settle()))).map(d => d?.behavior), ['deny', 'deny', 'deny']);
+  await r.note();
+  assert.equal(await r.settle(), null);
 });
 
 test('the first hook leaves a note only when the hub did not answer', async t => {

@@ -358,7 +358,8 @@ with another cause stays with the person. No answer never means "allowed".
 - **A "no" closes the question directly.**
 - **A "yes" closes it with the request to make the same call again.** Measured with 2.1.358: "allow" from this
   hook would also answer a question that a project's own hook or "ask" rule raises, which our "allow" in time
-  never does. The repeated call passes all of them. After two such closings without success the question stays.
+  never does. The repeated call passes all of them. After two such closings of the same call,
+  one after another, the question stays. Identical calls made at once are separate calls, and each can be closed.
 - **A person's "yes" counts for the repeated call, once.** This is an exception to the rule above that no later
   run finds an earlier one-time decision. It holds for the same session and owner, the same start of the
   pod, the same mode, tool and whole input (by hash), until ten minutes after the decision, and the first call uses
@@ -366,8 +367,9 @@ with another cause stays with the person. No answer never means "allowed".
   off takes it back, whether the hook has already asked for it or not.
 - **The person in front of the session answers first:** Claude Code ignores what comes later. The hook notices by the
   call's result in the transcript, or when the screen shows no question any more. It takes its request
-  back and leaves no unused "yes". The row in the database then says `session` in `decided_by`, but only when it
-  is certain that the person answered.
+  back and leaves no unused "yes". The row in the database then says `session` in `decided_by`, but only when the
+  transcript or the screen shows that the person answered. A hook that is ended from outside cannot tell a
+  refusal from a pod that stops, and looks for the call's result first.
 - **Parallel calls:** Claude Code starts the hooks of calls such as Read together and shows their questions one after
   another; for Bash it starts the next one only after the answer. Each hook settles its own question, also one that is
   not on the screen yet. Rejected: numbering the questions and giving up when a newer one comes. Two of three

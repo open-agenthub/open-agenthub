@@ -19,7 +19,8 @@ const { hubError, isPassingStatus } = hubWait;
 const env = process.env;
 export const REPEAT = 'Open AgentHub can be reached again and allows this call. Nothing was run yet. Repeat exactly the same call, without any change.';
 const DENIED = 'Open AgentHub can be reached again and does not allow this call.';
-// A call that is closed again and again helps nobody: then the question stays on the screen.
+// A call that is closed again and again helps nobody: then the question stays on the screen. This counts one
+// closing after another. Identical calls made at once are separate calls, and each is closed once.
 const MAX_CLOSINGS = 2;
 // Without any question on the screen this often, the person has answered. Once is not enough: the
 // screen is redrawn, and the transcript view hides the question for a while.
@@ -108,24 +109,29 @@ async function settle(payload) {
   let id = '';
   // `inSession` only when the person's answer is certain: the record names who decided.
   const takeBack = async inSession => { if (id) await hub(`/permission/${id}/expire${inSession ? '?answeredInSession=true' : ''}`, {}).catch(() => {}); };
-  // Claude Code ends the hook when the person refuses the call.
-  process.once('SIGTERM', () => { void Promise.all([takeBack(true), stop()]).finally(() => process.exit(0)); });
+  const hasResult = resultWatch(payload.transcript_path, note.call);
+  // Claude Code ends the hook when the person refuses the call, but also at the hook's limit, and a pod that stops
+  // ends it too. Only the call's result tells them apart, and it is written a moment later.
+  process.once('SIGTERM', async () => {
+    let refused = false;
+    for (let i = 0; id && i < 10 && !(refused = hasResult()); i++) await sleep(100);
+    await Promise.all([takeBack(refused), stop()]);
+    process.exit(0);
+  });
   try {
     if (screen) await watchQuestion();
   } finally { await stop(); }
 
   async function watchQuestion() {
     const parent = process.ppid, unit = Number(env.AGENTHUB_LATE_APPROVAL_UNIT_MS) || 1000;
-    const hasResult = resultWatch(payload.transcript_path, note.call);
-    let pause = 5, misses = 0, silent = 0;
-    // 'open', 'answered', 'hidden' while it cannot be seen for a moment, and 'gone' when nobody can say what
-    // became of it: the turn or the CLI is over, or the session agent does not answer.
+    let pause = 5, misses = 0, away = true;
+    // 'open', 'answered', 'hidden' while it cannot be seen, and 'gone' when the turn or the CLI is over.
     const look = async () => {
       if (hasResult()) return 'answered';
       const state = await agent({ watch });
       if (process.ppid !== parent || state?.current === false) return 'gone';
-      silent = state ? 0 : silent + 1;
-      if (!state) return silent < MISSES ? 'hidden' : 'gone';
+      // Without an answer of the session agent nobody has looked at the screen.
+      if (!state) return 'hidden';
       misses = state.open ? 0 : misses + 1;
       return !misses ? 'open' : misses < MISSES ? 'hidden' : 'answered';
     };
@@ -139,14 +145,14 @@ async function settle(payload) {
       } catch (error) {
         if (!error.passing) return;
         pause = Math.min(pause * 2, 60);
+        away = true;
         await agent({ watch, waiting: true });
         continue;
       }
+      if (away) { away = false; await stop(); }
       if (!id && typeof answer?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(answer.id)) {
         id = answer.id;
         pause = 2;
-        // From here on it is an ordinary question that can be answered in two places.
-        await stop();
         continue;
       }
       if (answer?.decision === 'pending') { pause = 5; continue; }
