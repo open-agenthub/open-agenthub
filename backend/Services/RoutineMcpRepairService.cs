@@ -24,8 +24,7 @@ public sealed class RoutineMcpRepairService(ISessionService sessions, ILogger<Ro
                     logger.LogWarning("{Pending} routine(s) still have previous MCP servers", pending);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception e) when (e is k8s.Autorest.HttpOperationException or HttpRequestException or Npgsql.NpgsqlException
-                or TimeoutException or IOException or OperationCanceledException)
+            catch (Exception e) when (BackgroundPass.GoesOn(e, stoppingToken))
             {
                 logger.LogWarning("Could not check the MCP servers of the routines ({Failure})", e.GetType().Name);
             }

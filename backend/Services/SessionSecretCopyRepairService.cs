@@ -44,8 +44,7 @@ public sealed class SessionSecretCopyRepairService(ISessionService sessions, ICo
                     "Checked the secret copies of all sessions ({Unfinished} unfinished)", unfinished);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception e) when (e is k8s.Autorest.HttpOperationException or HttpRequestException or Npgsql.NpgsqlException
-                or TimeoutException or IOException or OperationCanceledException)
+            catch (Exception e) when (BackgroundPass.GoesOn(e, stoppingToken))
             {
                 // The kind only, as for every failed call around these copies.
                 logger.LogWarning("Could not check the secret copies of all sessions ({Failure})", e.GetType().Name);

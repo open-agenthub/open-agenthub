@@ -251,7 +251,7 @@ public sealed class ClaudeLoginRefreshService(ClaudeLoginRefresher refresher, Cl
             {
                 return;
             }
-            catch (Exception error) when (error is not OperationCanceledException)
+            catch (Exception error) when (BackgroundPass.GoesOn(error, stoppingToken))
             {
                 logger.LogWarning(error, "Renewing stored Claude logins failed; retrying next pass");
             }
