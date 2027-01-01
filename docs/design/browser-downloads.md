@@ -70,3 +70,16 @@ large body is still arriving. The hub records the smaller of the configured
 Files limit for that type and storage backend and the browser ceiling. A
 failure before storage can then explain the applicable limit. A lost
 progress message does not prevent the final stream from claiming the ticket.
+
+## Embedded portals
+
+A viewer can open a menu and choose an export inside an embedded portal.
+Chromium may run that page in another process. The supervisor follows the
+selected tab's frame tree and listens for clicks and document responses in
+each attached frame. A context number is local to its debugging session,
+so both identifiers must match. A frame that disappears during setup does
+not prevent a download from the other frames.
+
+Watching every frame in the browser would include unrelated tabs. Watching
+only the top document misses clicks in an embedded portal, and listening
+only for completed downloads misses inline PDFs opened by the viewer.

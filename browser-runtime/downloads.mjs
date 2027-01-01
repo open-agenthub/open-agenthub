@@ -35,6 +35,7 @@ export class Download {
   targets = new Map();
   downloadPopups = new Set();
   frames = new Map();
+  portals = new Map();
   discarded = 0;
   ready = Promise.withResolvers();
 
@@ -112,11 +113,25 @@ export class Download {
     return pending.promise;
   }
 
+  async observePortal(sessionId) {
+    await this.send('Page.enable', {}, sessionId);
+    // Chromium can put an embedded portal in a separate process. Attach only
+    // under the selected page, where the parent session establishes ownership.
+    await this.send('Target.setAutoAttach', { autoAttach: true, flatten: true,
+      waitForDebuggerOnStart: false, filter: [{ type: 'iframe' }] }, sessionId);
+    const { frameTree } = await this.send('Page.getFrameTree', {}, sessionId);
+    const observe = async tree => {
+      await Promise.all([this.observeFrame(sessionId, tree.frame.id),
+        ...(tree.childFrames ?? []).map(frame => observe(frame).catch(() => {}))]);
+    };
+    await observe(frameTree);
+  }
+
   async observeFrame(sessionId, frameId) {
     // Listen in the frame that receives the trusted click, including embedded portals.
     const { executionContextId } = await this.send('Page.createIsolatedWorld',
       { frameId, worldName: 'agenthub-download' }, sessionId);
-    this.frames.set(frameId, executionContextId);
+    this.frames.set(frameId, { sessionId, executionContextId });
     await this.send('Runtime.addBinding', { name: this.binding, executionContextId }, sessionId);
     const { exceptionDetails } = await this.send('Runtime.evaluate', {
       contextId: executionContextId,
@@ -133,35 +148,41 @@ export class Download {
       else p.resolve(result);
     } else if (this.closed || this.finished) return;
     else if (method === 'Runtime.bindingCalled' && params.name === this.binding &&
-        this.targets.get(sessionId) === this.source && [...this.frames.values()].includes(params.executionContextId)) {
+        [...this.frames.values()].some(frame => frame.sessionId === sessionId &&
+          frame.executionContextId === params.executionContextId)) {
       if (this.clicked && !this.viewer && !this.claimed) return this.abort('download_not_started');
       this.clicked = true;
-    } else if (method === 'Page.frameNavigated' && params.frame.parentId && this.binding) {
+    } else if (method === 'Page.frameNavigated' && (params.frame.parentId || this.portals.has(sessionId)) && this.binding) {
       // An unrelated frame may already be gone by the time its event arrives.
       await this.observeFrame(sessionId, params.frame.id).catch(() => {});
     } else if (method === 'Page.frameDetached') {
-      this.frames.delete(params.frameId);
+      if (this.frames.get(params.frameId)?.sessionId === sessionId) this.frames.delete(params.frameId);
+    } else if (method === 'Target.detachedFromTarget' && this.portals.delete(params.sessionId)) {
+      this.targets.delete(params.sessionId);
+      for (const [id, frame] of this.frames)
+        if (frame.sessionId === params.sessionId) this.frames.delete(id);
     } else if (method === 'Page.frameNavigated' && params.frame.id === this.source && !this.claimed) {
       this.abort('download_not_started');
     } else if (method === 'Target.attachedToTarget') {
       const { targetInfo, sessionId: child, waitingForDebugger } = params;
       const source = targetInfo.targetId === this.source;
       try {
-        if (source || (this.clicked && waitingForDebugger && targetInfo.openerId === this.source)) {
+        if (targetInfo.type === 'iframe' && this.targets.has(sessionId)) {
+          this.targets.set(child, targetInfo.targetId);
+          const ready = this.send('Fetch.enable', { patterns: [{ resourceType: 'Document', requestStage: 'Response' }] }, child)
+            .then(() => this.observePortal(child)).catch(() => {});
+          this.portals.set(child, ready);
+          await ready;
+        } else if (source || (this.clicked && waitingForDebugger && targetInfo.openerId === this.source)) {
           this.targets.set(child, targetInfo.targetId);
           const patterns = [{ resourceType: 'Document', requestStage: 'Response' }];
           // A popup can still be waiting for its first response when the user cancels.
           if (!source) patterns.push({ resourceType: 'Document', requestStage: 'Request' });
           await this.send('Fetch.enable', { patterns }, child);
           if (source) {
-            await this.send('Page.enable', {}, child);
             this.binding = 'click_' + randomUUID().replaceAll('-', '');
-            const { frameTree } = await this.send('Page.getFrameTree', {}, child);
-            const observe = async tree => {
-              await Promise.all([this.observeFrame(child, tree.frame.id),
-                ...(tree.childFrames ?? []).map(frame => observe(frame).catch(() => {}))]);
-            };
-            await observe(frameTree);
+            await this.observePortal(child);
+            await Promise.all(this.portals.values());
             this.ready.resolve();
           }
         }
@@ -171,7 +192,7 @@ export class Download {
     } else if (method === 'Fetch.requestPaused') {
       const { requestId, frameId } = params;
       const file = this.clicked && this.targets.has(sessionId) && documentFile(params, this.mask);
-      if (frameId !== this.source && frameId === this.targets.get(sessionId) && /^https?:/.test(params.request.url)) {
+      if (!this.portals.has(sessionId) && frameId !== this.source && frameId === this.targets.get(sessionId) && /^https?:/.test(params.request.url)) {
         if (file || !params.responseStatusCode) this.downloadPopups.add(frameId);
         else this.downloadPopups.delete(frameId);
       }

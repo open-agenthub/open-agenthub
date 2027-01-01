@@ -347,3 +347,62 @@ test('the viewer and the agent share one slot and stream through the lease callb
   assert.deepEqual(await readdir(directory), [basename(supervisor.downloads.active.capture.folder)]);
   await call({ action: 'cancelDownload', transferId: nextId });
 });
+
+test('a viewer chooses an export in a portal hosted on a different site', {
+  timeout: 30000, skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE
+}, async t => {
+  const clean = [];
+  t.after(async () => { for (const fn of clean.reverse()) await fn(); });
+  const server = createServer((req, res) => {
+    if (req.url === '/export') {
+      res.setHeader('content-type', 'text/csv');
+      res.setHeader('content-disposition', 'attachment; filename="orders.csv"');
+      return res.end('1,2,3');
+    }
+    res.setHeader('content-type', 'text/html');
+    if (req.url === '/invoice') {
+      res.setHeader('content-type', 'application/pdf');
+      return res.end('%PDF-1.6\n%%EOF');
+    }
+    if (req.url === '/portal')
+      return res.end('<button>Menu</button><a href="/export">Export</a><a href="/invoice">Invoice</a>');
+    res.end(`<iframe src="http://localhost:${server.address().port}/portal"></iframe>`);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  clean.push(() => { server.closeAllConnections(); server.close(); });
+  const endpoint = await launchBrowser(t, clean, undefined, ['--site-per-process']);
+  const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+  clean.push(() => browser.close());
+  const page = browser.contexts()[0].pages()[0];
+  await page.goto('http://127.0.0.1:' + server.address().port);
+  const portal = page.frameLocator('iframe');
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  const targets = await (await fetch(endpoint + '/json/list')).json();
+  assert.ok(targets.some(tab => tab.type === 'iframe'));
+  for (const [label, name, text] of [
+    ['Export', 'orders.csv', '1,2,3'], ['Invoice', 'invoice.pdf', '%PDF-1.6\n%%EOF']
+  ]) {
+    const download = new Download({ directory: tmpdir(), startMs: 3000 });
+    download.viewer = true;
+    const done = Promise.withResolvers();
+    try {
+      await download.arm(endpoint, page, async (file, stream) => {
+        const chunks = [];
+        for await (const chunk of stream) chunks.push(chunk);
+        done.resolve({ ...file, text: Buffer.concat(chunks).toString() });
+      }, error => done.resolve({ error: error.message }));
+      await other.frameLocator('iframe').getByText('Menu').click();
+      await page.bringToFront();
+      assert.ok(!download.clicked);
+      await portal.getByText('Menu').click();
+      await portal.getByText(label).click({ noWaitAfter: true });
+      const result = await done.promise;
+      assert.equal(result.error, undefined, label);
+      assert.equal(result.name, name);
+      assert.equal(result.text, text);
+      assert.equal(result.site, 'http://localhost:' + server.address().port);
+    } finally { await download.close(); }
+  }
+});
