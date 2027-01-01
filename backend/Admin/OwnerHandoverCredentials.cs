@@ -89,7 +89,10 @@ public static class OwnerHandoverCredentials
             {
                 Id = account.Id, Label = account.Label, Identity = account.Identity, CreatedAt = account.CreatedAt,
                 LastUsedAt = account.LastUsedAt, ExhaustedUntil = account.ExhaustedUntil,
-                ExhaustedReason = account.ExhaustedReason, IsDefault = account.IsDefault && !hadAny,
+                ExhaustedReason = account.ExhaustedReason, 
+                // Nothing renews a setup token, so nothing would find out again that it is refused.
+                LoginRejectedAt = theirs.IsRefusedToken(account) ? account.LoginRejectedAt : null,
+                IsDefault = account.IsDefault && !hadAny,
             });
             mine.Files[account.Id] = theirs.Files[account.Id];
         }

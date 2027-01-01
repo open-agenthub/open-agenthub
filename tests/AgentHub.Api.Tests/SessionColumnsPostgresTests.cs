@@ -25,6 +25,7 @@ public class SessionColumnsPostgresTests
         [nameof(SessionRecord.StartFiles)] = StartFiles.New([new("note.txt", "text/plain", 10)], DateTime.UtcNow),
         [nameof(SessionRecord.RoutineUploadSites)] = new Dictionary<string, string>(),
         [nameof(SessionRecord.RuntimeMcpProblems)] = new RuntimeMcpProblem[] { new("docs", "url") },
+        [nameof(SessionRecord.RuntimeNotices)] = new[] { "extension-missing" },
         [nameof(SessionRecord.RepositorySettingsReport)] = new RepositorySettingsReport([".mcp.json"], ["b"], ["c"]),
         [nameof(SessionRecord.MemorySample)] = new AgentMemory(42, 55, 30, 10),
         [nameof(SessionRecord.Mode)] = SessionMode.Autonomous,
@@ -102,7 +103,7 @@ public class SessionColumnsPostgresTests
 
         async Task SetAsync(string column, object value, bool json)
         {
-            if (value is AgentMemory or RuntimeMcpProblem[] or RepositorySettingsReport or StartFiles or Dictionary<string, string>) value = System.Text.Json.JsonSerializer.Serialize(value);
+            if (value is AgentMemory or RuntimeMcpProblem[] or string[] or RepositorySettingsReport or StartFiles or Dictionary<string, string>) value = System.Text.Json.JsonSerializer.Serialize(value);
             if (column == "terminal_approvals") (value, json) = (value is true ? "{\"wait\":\"2999-01-01\"}" : "{}", true);
             await using var update = new NpgsqlCommand($"UPDATE sessions SET \"{column}\" = @value{(json ? "::jsonb" : "")} WHERE id = 's'", connection);
             update.Parameters.AddWithValue("value", value);

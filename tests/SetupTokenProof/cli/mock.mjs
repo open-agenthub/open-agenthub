@@ -22,7 +22,7 @@ async function handle(req, res) {
   if (url.pathname.startsWith('/api/oauth/profile')) return name === 'SETUP' ? send(403, { type: 'error', error: { type: 'permission_error', message: 'OAuth token does not meet scope requirement user:profile' } }) : send(200, { account: { uuid: 'acc-1', email_address: 'someone@example.com' }, organization: { uuid: 'org-1', organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' } })
   if (url.pathname === '/v1/messages' && req.method === 'POST') {
     const what = mode[name] || 'ok', reset = Math.floor(Date.now() / 1000) + 7200
-    const limit = (used, status) => ({ 'anthropic-ratelimit-unified-status': status, 'anthropic-ratelimit-unified-reset': String(reset), 'anthropic-ratelimit-unified-representative-claim': 'five_hour',
+    const limit = (used, status) => ({ 'anthropic-ratelimit-unified-status': status, 'anthropic-ratelimit-unified-reset': String(reset), 'anthropic-ratelimit-unified-representative-claim': mode.claim || 'five_hour',
       'anthropic-ratelimit-unified-5h-utilization': String(used), 'anthropic-ratelimit-unified-5h-reset': String(reset), 'anthropic-ratelimit-unified-5h-status': status, 'anthropic-ratelimit-unified-7d-utilization': '0.2', 'anthropic-ratelimit-unified-7d-reset': String(reset + 9e4), 'anthropic-ratelimit-unified-7d-status': 'allowed' })
     if (what === '401') return send(401, { type: 'error', error: { type: 'authentication_error', message: 'Invalid bearer token' } })
     if (what === '403') return send(403, { type: 'error', error: { type: 'permission_error', message: 'OAuth token has been revoked.' } })
