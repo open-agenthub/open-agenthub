@@ -129,11 +129,12 @@ public sealed partial class KubernetesBrowserServiceTests
         var runs = new Runs(new("job-1", "pod-1"));
         var cluster = new DelayedBrowserCluster { Ready = true };
         // Another hub stops the previous browser, which can take longer than a database command may wait.
-        await using var stopping = await new PostgresBrowserSessionLock(db.Configuration).AcquireAsync("session-1");
-        var impatient = Settings(("ConnectionStrings:Postgres", db.Configuration["ConnectionStrings:Postgres"] + ";Command Timeout=1"));
-        var service = Service(db.Leases, cluster, new RecordingArtifacts(), new PostgresBrowserSessionLock(impatient), configuration: impatient, pods: runs);
+        var id = db.Ids[0];
+        await using var stopping = await new PostgresBrowserSessionLock(db.Configuration).AcquireAsync(id);
+        var impatient = new PostgresBrowserSessionLock(db.Configuration, waitLimit: TimeSpan.FromSeconds(1));
+        var service = Service(db.Leases, cluster, new RecordingArtifacts(), impatient, configuration: db.Configuration, pods: runs);
 
-        var refused = await Assert.ThrowsAsync<BrowserStartException>(() => service.EnsureAsync(new(Routine(), runs.Now), FirstRun));
+        var refused = await Assert.ThrowsAsync<BrowserStartException>(() => service.EnsureAsync(new(Routine(id), runs.Now), FirstRun));
 
         Assert.Equal(BrowserStartException.PreviousStopping, refused.Code);
         Assert.Equal(0, cluster.Creates);
@@ -150,7 +151,7 @@ public sealed partial class KubernetesBrowserServiceTests
 
         var starts = await Task.WhenAll(Enumerable.Range(0, 40).Select(async i =>
         {
-            try { await hubs[i % 2].EnsureAsync(new(Routine($"s-{i}"), new("job", "pod")), FirstRun); return null; }
+            try { await hubs[i % 2].EnsureAsync(new(Routine(db.Ids[i]), new("job", "pod")), FirstRun); return null; }
             catch (BrowserStartException e) { return e.Code; }
         }));
 
@@ -161,7 +162,7 @@ public sealed partial class KubernetesBrowserServiceTests
 
         // A browser counts until its pod is confirmed gone.
         var first = (await db.Leases.ListAsync()).First(l => l.RunUid is not null).SessionId;
-        var refused = Enumerable.Range(0, 40).Select(i => $"s-{i}").First(id => !cluster.Pods.ContainsKey(id));
+        var refused = db.Ids.First(id => !cluster.Pods.ContainsKey(id));
         cluster.Stuck = true;
         await hubs[0].StopAsync(first);
         await Assert.ThrowsAsync<BrowserStartException>(() => hubs[1].EnsureAsync(new(Routine(refused), new("job", "pod")), FirstRun));
@@ -320,14 +321,14 @@ public sealed partial class KubernetesBrowserServiceTests
         await service.StopAsync("session-1");
         await db.ExecAsync("DELETE FROM sessions WHERE id='session-1'");
 
-        var refused = await Assert.ThrowsAsync<BrowserStartException>(() => service.EnsureAsync(new(Routine("s-1"), run), FirstRun));
+        var refused = await Assert.ThrowsAsync<BrowserStartException>(() => service.EnsureAsync(new(Routine(db.Ids[0]), run), FirstRun));
         Assert.Equal(BrowserStartException.LimitReached, refused.Code);
 
         cluster.Stuck = false;
-        await new BrowserReconcileService(one, db.Leases, new FixedSessionStore(Routine("s-1")), cluster, service,
+        await new BrowserReconcileService(one, db.Leases, new FixedSessionStore(Routine(db.Ids[0])), cluster, service,
             new PostgresBrowserSessionLock(one), runs, NullLogger<BrowserReconcileService>.Instance).ReconcileRunsAsync(default);
         Assert.Empty(await db.Leases.ListAsync());
-        await service.EnsureAsync(new(Routine("s-1"), run), FirstRun);
+        await service.EnsureAsync(new(Routine(db.Ids[0]), run), FirstRun);
         // The database refused this one while the session had to exist for its lease, and still does.
         Assert.False(await db.Leases.TryCreateAsync(BrowserLease.Pending("session-1", "late", [1])));
     }

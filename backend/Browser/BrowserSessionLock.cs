@@ -14,9 +14,12 @@ public interface IBrowserSessionLock
 public sealed class PostgresBrowserSessionLock : IBrowserSessionLock
 {
     private readonly SharedAdvisoryLocks locks;
+    private readonly TimeSpan waitLimit;
 
-    public PostgresBrowserSessionLock(IConfiguration configuration, ILogger<PostgresBrowserSessionLock>? log = null)
+    public PostgresBrowserSessionLock(IConfiguration configuration, ILogger<PostgresBrowserSessionLock>? log = null,
+        TimeSpan? waitLimit = null)
     {
+        this.waitLimit = waitLimit ?? TimeSpan.FromSeconds(30);
         // Keep seed zero: older hubs and the file registry take the same key during a rolling update.
         locks = new SharedAdvisoryLocks(PostgresDataSources.SessionLockConnectionString(configuration, "open-agenthub-browser-locks"),
             0, null, new SharedLockTimes(), log ?? NullLogger<PostgresBrowserSessionLock>.Instance);
@@ -38,7 +41,7 @@ public sealed class PostgresBrowserSessionLock : IBrowserSessionLock
     private async Task<IAsyncDisposable> WaitAsync(string id, bool stopping, CancellationToken ct, bool reacquire = true)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromSeconds(30));
+        limit.CancelAfter(waitLimit);
         try
         {
             // A stop keeps its place while the current holder finishes. Other waiters give up

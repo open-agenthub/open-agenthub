@@ -16,17 +16,19 @@ public sealed partial class KubernetesBrowserServiceTests
         var cluster = new DelayedBrowserCluster { HoldCreate = true, Ready = true };
         var service = db.Service(cluster);
         var starts = Enumerable.Range(0, 10).Select(i =>
-            service.EnsureAsync(new(Session($"s-{i}")), IPAddress.Loopback)).ToArray();
+            service.EnsureAsync(new(Session(db.Ids[i])), IPAddress.Loopback)).ToArray();
         try
         {
             await UntilAsync(() => cluster.Creating == starts.Length);
             await using var pool1 = await AgentHub.Api.Persistence.PostgresDataSources.Locks(db.Configuration).OpenConnectionAsync();
             await using var pool2 = await AgentHub.Api.Persistence.PostgresDataSources.Locks(db.Configuration).OpenConnectionAsync();
             await using var count = new NpgsqlCommand("""
-                SELECT count(DISTINCT pid) FROM pg_locks WHERE locktype='advisory' AND granted
+                SELECT count(DISTINCT pid) FROM pg_locks JOIN pg_stat_activity USING (pid)
+                WHERE application_name = @app AND locktype='advisory' AND granted
                 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND objsubid=1
                 AND ((classid::bigint << 32) | objid::bigint) IN (SELECT hashtextextended(id,0) FROM sessions)
                 """, pool1);
+            count.Parameters.AddWithValue("app", db.ApplicationName);
             Assert.Equal(1L, await count.ExecuteScalarAsync());
         }
         finally { cluster.AllowCreate.TrySetResult(); await ObserveAsync(starts); }
@@ -45,16 +47,16 @@ public sealed partial class KubernetesBrowserServiceTests
         if (replace)
         {
             // The late CREATE gets a name conflict once the next lease has its own pod.
-            await b.StopAsync(Session().Id);
+            await b.StopAsync(db.Ids[0]);
             cluster.HoldCreate = false;
-            await b.EnsureAsync(new(Session()), IPAddress.Loopback);
+            await b.EnsureAsync(new(Session(db.Ids[0])), IPAddress.Loopback);
             cluster.AllowCreate.TrySetException(new InvalidOperationException("Pod already exists"));
             await Assert.ThrowsAsync<InvalidOperationException>(() => first);
             Assert.Single(cluster.Pods);
             Assert.Equal(1, cluster.Deletes);
             return;
         }
-        var second = b.EnsureAsync(new(Session()), IPAddress.Loopback);
+        var second = b.EnsureAsync(new(Session(db.Ids[0])), IPAddress.Loopback);
         try { await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
         finally { cluster.AllowCreate.TrySetResult(); }
         await Task.WhenAll(first, second);
@@ -72,7 +74,7 @@ public sealed partial class KubernetesBrowserServiceTests
         await using var db = await BrowserDatabase.CreateAsync();
         var cluster = new DelayedBrowserCluster { HoldReply = true, Ready = ready };
         var first = await StartAndDisconnectAsync(db, cluster);
-        var second = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback);
+        var second = db.Service(cluster).EnsureAsync(new(Session(db.Ids[0])), IPAddress.Loopback);
         await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (ready) await second;
         Exception error = cancel ? new OperationCanceledException() : new HttpRequestException("No reply");
@@ -94,7 +96,7 @@ public sealed partial class KubernetesBrowserServiceTests
                 { ApplicationName = app }.ConnectionString
         }).Build();
         var a = Service(db.Leases, cluster, new RecordingArtifacts(), new PostgresBrowserSessionLock(named), configuration: db.Configuration);
-        var first = a.EnsureAsync(new(Session()), IPAddress.Loopback);
+        var first = a.EnsureAsync(new(Session(db.Ids[0])), IPAddress.Loopback);
         await UntilAsync(() => cluster.Creating == 1 && (!cluster.HoldReply || !cluster.Pods.IsEmpty));
         await db.ExecAsync($"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND application_name='{app}'");
         return first;
@@ -140,7 +142,7 @@ public sealed partial class KubernetesBrowserServiceTests
         var cluster = new DelayedBrowserCluster();
         var services = Enumerable.Range(0, 3).Select(_ => db.Service(cluster)).ToArray();
         var starts = Enumerable.Range(0, 24).Select(i => services[i % 3].EnsureAsync(
-            new(Session($"s-{i}")), IPAddress.Loopback)).ToArray();
+            new(Session(db.Ids[i])), IPAddress.Loopback)).ToArray();
         try
         {
             await UntilAsync(() => cluster.Pods.Count == 24);
@@ -161,7 +163,7 @@ public sealed partial class KubernetesBrowserServiceTests
         await using var db = await BrowserDatabase.CreateAsync();
         var cluster = new DelayedBrowserCluster();
         var starts = Enumerable.Range(0, 6).Select(_ => db.Service(cluster).EnsureAsync(
-            new(Session()), IPAddress.Loopback)).ToArray();
+            new(Session(db.Ids[0])), IPAddress.Loopback)).ToArray();
         try
         {
             await UntilAsync(() => cluster.Reads >= 6);
@@ -178,11 +180,11 @@ public sealed partial class KubernetesBrowserServiceTests
     {
         await using var db = await BrowserDatabase.CreateAsync();
         var cluster = new DelayedBrowserCluster { HoldRead = true, HoldDelete = true };
-        var first = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback);
+        var first = db.Service(cluster).EnsureAsync(new(Session(db.Ids[0])), IPAddress.Loopback);
         await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var stop = db.Service(cluster).StopAsync(Session().Id);
+        var stop = db.Service(cluster).StopAsync(db.Ids[0]);
         await cluster.DeleteEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var replacement = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback);
+        var replacement = db.Service(cluster).EnsureAsync(new(Session(db.Ids[0])), IPAddress.Loopback);
         Assert.Equal(1, cluster.Creates);
         cluster.AllowDelete.TrySetResult();
         await stop.WaitAsync(TimeSpan.FromSeconds(5));
@@ -194,7 +196,7 @@ public sealed partial class KubernetesBrowserServiceTests
         await replacement;
         Assert.Single(cluster.Pods);
         Assert.Equal(1, cluster.Deletes);
-        Assert.Equal(BrowserPhase.Running, (await db.Leases.GetBySessionAsync(Session().Id))!.Phase);
+        Assert.Equal(BrowserPhase.Running, (await db.Leases.GetBySessionAsync(db.Ids[0]))!.Phase);
     }
 
     [PostgreSqlFact]
@@ -202,13 +204,13 @@ public sealed partial class KubernetesBrowserServiceTests
     {
         await using var db = await BrowserDatabase.CreateAsync();
         var cluster = new DelayedBrowserCluster();
-        var start = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback);
+        var start = db.Service(cluster).EnsureAsync(new(Session(db.Ids[0])), IPAddress.Loopback);
         await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await db.Service(cluster).StopAsync(Session().Id).WaitAsync(TimeSpan.FromSeconds(5));
+        await db.Service(cluster).StopAsync(db.Ids[0]).WaitAsync(TimeSpan.FromSeconds(5));
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => start);
         Assert.Contains("stopped or superseded", error.Message);
         Assert.Empty(cluster.Pods);
-        Assert.Null(await db.Leases.GetBySessionAsync(Session().Id));
+        Assert.Null(await db.Leases.GetBySessionAsync(db.Ids[0]));
     }
 
     [PostgreSqlFact]
@@ -217,10 +219,10 @@ public sealed partial class KubernetesBrowserServiceTests
         await using var db = await BrowserDatabase.CreateAsync();
         var cluster = new DelayedBrowserCluster { HoldRead = true };
         using var cancel = new CancellationTokenSource();
-        var first = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback, cancel.Token);
+        var first = db.Service(cluster).EnsureAsync(new(Session(db.Ids[0])), IPAddress.Loopback, cancel.Token);
         await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await db.Service(cluster).StopAsync(Session().Id);
-        var replacement = db.Service(cluster).EnsureAsync(new(Session()), IPAddress.Loopback);
+        await db.Service(cluster).StopAsync(db.Ids[0]);
+        var replacement = db.Service(cluster).EnsureAsync(new(Session(db.Ids[0])), IPAddress.Loopback);
         await UntilAsync(() => cluster.Creates == 2);
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
@@ -301,6 +303,8 @@ public sealed partial class KubernetesBrowserServiceTests
         private readonly IConfiguration config;
         public PostgresBrowserLeaseStore Leases { get; }
         public IConfiguration Configuration => config;
+        public string ApplicationName => schema;
+        public string[] Ids { get; } = Enumerable.Range(0, 40).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
         private BrowserDatabase(string admin, string schema, IConfiguration config)
         { this.admin = admin; this.schema = schema; this.config = config; Leases = new(config); }
         public static async Task<BrowserDatabase> CreateAsync()
@@ -311,7 +315,7 @@ public sealed partial class KubernetesBrowserServiceTests
             await connection.OpenAsync();
             await using var command = new NpgsqlCommand($"CREATE SCHEMA {schema}; CREATE TABLE {schema}.sessions (id text PRIMARY KEY); INSERT INTO {schema}.sessions VALUES ('session-1'); INSERT INTO {schema}.sessions SELECT 's-' || i FROM generate_series(0,39) i", connection);
             await command.ExecuteNonQueryAsync();
-            var cs = new NpgsqlConnectionStringBuilder(admin) { SearchPath = schema, Timeout = 2 }.ConnectionString;
+            var cs = new NpgsqlConnectionStringBuilder(admin) { SearchPath = schema, ApplicationName = schema, Timeout = 2 }.ConnectionString;
             var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
             {
                 ["ConnectionStrings:Postgres"] = cs,
@@ -319,6 +323,9 @@ public sealed partial class KubernetesBrowserServiceTests
                 ["Browser:StartupTimeoutSeconds"] = "15"
             }).Build();
             var db = new BrowserDatabase(admin, schema, config);
+            await using var seed = new NpgsqlCommand($"INSERT INTO {schema}.sessions SELECT unnest(@ids)", connection);
+            seed.Parameters.AddWithValue("ids", db.Ids);
+            await seed.ExecuteNonQueryAsync();
             await db.Leases.InitializeAsync();
             return db;
         }
