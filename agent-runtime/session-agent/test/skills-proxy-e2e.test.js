@@ -3,6 +3,7 @@
 // catches: a bad import path, a module the image does not ship, an env variable the proxy
 // needs but never reads, or a response that is not valid line-framed JSON.
 
+require('./own-home');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
