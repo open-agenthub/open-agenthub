@@ -209,6 +209,8 @@ export function createProxy(options = {}) {
     if (saved && collected.kind === 'directory') {
       copies.set(collected.source, saved);
       if (inLibrary(collected.source, saved.name)) {
+        // The next pull also recognizes matching content if the lock
+        // remains busy after this bounded wait.
         await sync.withSkillLock(root, fs, () => {
           const manifest = sync.readManifest(root);
           const hash = sync.hashPayload(args);
@@ -216,7 +218,7 @@ export function createProxy(options = {}) {
           // upload was in flight, or of files omitted from the upload.
           if (sync.hashDirectory(collected.source) === hash)
             sync.recordBase(root, saved, hash, manifest.skills.includes(saved.name));
-        });
+        }, 1500);
       }
     }
 
@@ -288,6 +290,7 @@ export function createProxy(options = {}) {
     if (skill) reads.set(skill.name, skill);
     if (root && result && !result.isError && (message.method === 'initialize' || result.content)) {
       for (const [name, base] of Object.entries(sync.readManifest(root).bases)) {
+        if (!sync.NAME_RE.test(name) || !fs.existsSync(path.join(root, name))) continue;
         const notice = noticeFor(name, base);
         if (!notice || announced.has(notice)) continue;
         if (message.method === 'initialize') result.instructions += '\n' + notice;

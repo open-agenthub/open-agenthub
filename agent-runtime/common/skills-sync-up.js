@@ -110,21 +110,24 @@ async function syncUp(env = process.env, deps = {}) {
   const skills = collectLocalSkills(dir, deps);
   if (!skills.length) return { sent: 0 };
 
+  // The parent terminates this process at eight seconds. Leave time to
+  // record a successful import even when the pull owns the manifest.
+  const deadline = Date.now() + 7000;
   const response = await fetchImpl(`${callback}/skills/import`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Agent-Token': token },
     body: JSON.stringify({ skills }),
-    signal: AbortSignal.timeout(10_000)
+    signal: AbortSignal.timeout(6500)
   });
   if (!response.ok) throw new Error(`import failed with ${response.status}`);
   const result = await response.json().catch(() => ({}));
   let refresh = false;
   if (result.bases || result.conflicts) {
-    await withSkillLock(dir, fsImpl, () => {
+    const ack = await withSkillLock(dir, fsImpl, () => {
       for (const base of result.bases || []) {
         const sent = skills.find(s => s.name === base.name);
         if (!sent || readManifest(dir, fsImpl).skills.includes(base.name)) continue;
-        const recovered = sent.baseVersion === 0 && result.unchanged.includes(base.name);
+        const recovered = sent.baseVersion === 0 && !base.sessionCreated && result.unchanged.includes(base.name);
         recordBase(dir, base, hashPayload(sent), recovered, fsImpl);
         refresh ||= recovered;
       }
@@ -136,7 +139,8 @@ async function syncUp(env = process.env, deps = {}) {
         manifest.bases[name] = { ...manifest.bases[name], notice };
         writeManifest(dir, manifest, fsImpl);
       }
-    });
+    }, Math.max(0, Math.min(1500, deadline - Date.now())));
+    if (ack?.skippedReason) throw new Error('Skills are syncing, will retry the acknowledgement on the next scan.');
   }
   if (refresh) await pullSkills(env, deps);
   return { sent: skills.length, result };

@@ -7,7 +7,7 @@ public sealed record ImportedSkill(
     string Name, string? Description, string Content, IReadOnlyList<SkillFile>? Files,
     int? BaseVersion = null, string? BaseId = null);
 
-public sealed record SkillBase(string Name, string Id, int Version);
+public sealed record SkillBase(string Name, string Id, int Version, bool SessionCreated = false);
 
 public sealed record ImportSkillsRequest(IReadOnlyList<ImportedSkill>? Skills);
 
@@ -93,7 +93,12 @@ public sealed class SkillImporter
                     : await _skills.SaveFromSessionAsync(session.Owner, existing.Id, request,
                         skill.BaseVersion, import: true, ct);
                 var record = save.Record;
-                result.Bases.Add(new(name, record.Id, save.MatchedVersion ?? record.Version));
+                // A pull may have held the manifest lock until the first import
+                // acknowledgement timed out. Recover the folder's original role.
+                var sessionCreated = skill.BaseVersion == 0 && save.MatchedVersion == record.Version
+                    && (await _skills.ListVersionsAsync(record.Id, ct)).Any(v =>
+                        v.Version == record.Version && v.CreatedBy == request.SavedBy && v.Comment == request.Comment);
+                result.Bases.Add(new(name, record.Id, save.MatchedVersion ?? record.Version, sessionCreated));
                 if (save.MatchedVersion != null)
                 {
                     unchanged.Add(name);

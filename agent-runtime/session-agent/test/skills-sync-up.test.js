@@ -128,3 +128,37 @@ test('a created folder keeps its acknowledged base through edits and conflicts',
   assert.equal(copy.baseId, 'item');
   fs.rmSync(HOME, { recursive: true, force: true });
 });
+
+test('a concurrent pull cannot drop the first import acknowledgement', async () => {
+  const HOME = tempHome();
+  const root = path.join(HOME, '.claude', 'skills');
+  const lock = path.join(HOME, '.claude', '.agenthub-skills-sync.lock');
+  writeSkill(root, 'deploy', '# local');
+  try {
+    await syncUp({ HOME, AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 't' }, {
+      fetch: async () => {
+        fs.mkdirSync(lock);
+        setTimeout(() => fs.rmSync(lock, { recursive: true, force: true }), 100);
+        return { ok: true, json: async () => ({
+          created: ['deploy'], unchanged: [], bases: [{ name: 'deploy', id: 'item', version: 1 }]
+        }) };
+      }
+    });
+    assert.equal(collectLocalSkills(root)[0].baseVersion, 1);
+  } finally {
+    fs.rmSync(HOME, { recursive: true, force: true });
+  }
+});
+
+test('a deleted session folder leaves no conflict notice on the next pull', async () => {
+  const HOME = tempHome();
+  const root = path.join(HOME, '.claude', 'skills');
+  writeSkill(root, 'deploy', '# local');
+  await syncUp({ HOME, AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 't' }, {
+    fetch: async () => ({ ok: true, json: async () => ({ conflicts: { deploy: 'now v3' } }) })
+  });
+  fs.rmSync(path.join(root, 'deploy'), { recursive: true });
+  materializeSkills({ skills: [] }, root);
+  assert.equal(require('../../common/skills').readManifest(root).bases.deploy, undefined);
+  fs.rmSync(HOME, { recursive: true, force: true });
+});

@@ -196,3 +196,11 @@ Deletion first locks the head, then reads the rows to delete in a fresh
 statement so a save it waited for is visible. Object removal happens after
 commit. A mirror that completes after deletion checks the head and removes
 the keys it may have recreated.
+
+The runtime waits briefly for a pull that holds the manifest lock when a
+save finishes. If it exits before acknowledging its first import, a retry
+recognizes the same session's import in the version history. Merely matching
+the head cannot establish this origin, since a downloaded library copy also
+matches and must remain managed. Until the session has the new runtime,
+an edited folder with previously unseen content can still be saved without
+a version check. Only exact history matches can be recognized reliably then.

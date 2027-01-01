@@ -66,6 +66,13 @@ try {
     const file = path.join(localDir, 'SKILL.md');
     fs.writeFileSync(file, '# created here');
     assert.match(a.sync(), /created: 1/);
+    // A previous process may have exited after the hub committed but before
+    // it could write the acknowledgement. Replaying must preserve auto-sync.
+    const state = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    delete state.bases[created];
+    fs.writeFileSync(manifest, JSON.stringify(state));
+    assert.match(a.sync(), /unchanged: 1/);
+    assert.ok(!JSON.parse(fs.readFileSync(manifest, 'utf8')).skills.includes(created));
     fs.writeFileSync(file, '# updated here');
     assert.match(a.sync(), /updated: 1/);
     assert.match(b.call('upload_skill', { name: created, content: '# changed elsewhere' }), /as v3/);

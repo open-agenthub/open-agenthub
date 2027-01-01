@@ -164,6 +164,10 @@ function materializeSkills(payload, skillsDir, deps = {}) {
   const managed = [];
   const hashes = {};
   const bases = { ...before.bases };
+  for (const name of Object.keys(bases)) {
+    if (!before.skills.includes(name) && (!NAME_RE.test(name) || !fsImpl.existsSync(path.join(skillsDir, name))))
+      delete bases[name];
+  }
 
   // Locally edited means: we recorded what we wrote, and the directory no longer matches it.
   // A manifest from before hashes were recorded has none, and is treated as unedited.
@@ -275,17 +279,29 @@ async function pullSkills(env = process.env, deps = {}) {
 }
 
 // Pull, get_skill and import acknowledgements all update the same manifest.
-async function withSkillLock(skillsDir, fsImpl, action) {
+async function withSkillLock(skillsDir, fsImpl, action, waitMs = 0) {
   const lock = path.join(path.dirname(skillsDir), LOCK);
   fsImpl.mkdirSync(path.dirname(skillsDir), { recursive: true });
-  try {
-    fsImpl.mkdirSync(lock);
-  } catch {
-    let stale = false;
-    try { stale = Date.now() - fsImpl.statSync(lock).mtimeMs > LOCK_STALE_MS; } catch { stale = true; }
-    if (!stale) return { skippedReason: 'another pull is running' };
-    fsImpl.rmSync(lock, { recursive: true, force: true });
-    try { fsImpl.mkdirSync(lock); } catch { return { skippedReason: 'another pull is running' }; }
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      fsImpl.mkdirSync(lock);
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      try {
+        if (Date.now() - fsImpl.statSync(lock).mtimeMs > LOCK_STALE_MS) {
+          fsImpl.rmSync(lock, { recursive: true, force: true });
+          continue;
+        }
+      } catch (statError) {
+        if (statError.code !== 'ENOENT') throw statError;
+        continue;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return { skippedReason: 'another pull is running' };
+      await new Promise(resolve => setTimeout(resolve, Math.min(50, remaining)));
+    }
   }
   try {
     return await action();

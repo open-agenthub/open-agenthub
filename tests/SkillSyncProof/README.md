@@ -30,3 +30,7 @@ For a rollback check, run the base revision host on port 18176 and the new
 host on port 18177 against the same disposable database and bucket. Use
 `node tests/SkillSyncProof/rollback.mjs` to save three versions on the new
 hub and read the bodies and helpers on the older one.
+
+Run `node tests/SkillSyncProof/stale.mjs` to compare known stale, untracked
+and legacy requests. The last case deliberately saves previously unseen text
+without a base to document what a legacy client cannot distinguish.
