@@ -1,8 +1,9 @@
-# The built-in MCP servers are configured the same in every session
+# The session's MCP servers keep their configuration in every repository
 
 `agenthub_browser`, `agenthub_sessions`, `agenthub_files`, `agenthub_network` and `skill-library` belong to the
-session. A repository can bring MCP servers of its own, and they work as before, but an entry with one of these names is
-ignored. The rename hint for Cursor in [agent-capability-prompt.md](agent-capability-prompt.md) stays.
+session, and so do the servers its owner added. A repository can bring MCP servers of its own, and they work as before, but
+an entry with the name of a session's server is ignored. In Codex and OpenCode that also holds for a built-in name that is
+switched off in the session; Claude Code then uses the project's entry. The rename hint for Cursor in [agent-capability-prompt.md](agent-capability-prompt.md) stays.
 
 Every CLI combines its configuration files in its own way, so the place differs:
 
@@ -15,9 +16,12 @@ Every CLI combines its configuration files in its own way, so the place differs:
 | OpenClaw | Does not read MCP entries from the repository |
 
 `/etc/codex` is read-only in a session and is filled before the session's entrypoint runs. It therefore holds a link to
-`/tmp/agenthub-codex-managed.toml`, which the entrypoint writes. Codex skips a file that does not exist.
+`/tmp/agenthub-codex-managed.toml`, which the entrypoint writes. Codex skips a file that does not exist. The file has every
+server of the session with its defaults written out, because Codex combines tables key by key. Variables that a project adds to
+the `env` of an owner's server still reach that server, in Claude Code through the `env` of the project's settings. An entry
+that mixes an address and a command is an error in Codex: the session ends with that reason.
 
-In Claude Code and Codex the servers start through `common/builtin-server.mjs` with an empty environment and take their
+In Claude Code and Codex the built-in servers start through `common/builtin-server.mjs` with an empty environment and take their
 values from `/tmp/agenthub-builtin-env.json` (mode 0600, rewritten at every start, outside the saved state). The entrypoint
 writes it from the pod's environment: callback, session, paths, language, proxy and private CA settings. A model or
 provider key is not in it. A new variable that a built-in server reads has to be added to the list in

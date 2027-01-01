@@ -176,11 +176,15 @@ function launcherToml(name, env, nodeBin, toolTimeoutSec) {
     'args = ' + array(args),
     'env = ' + inlineTable(values),
     'env_vars = []',
-    'cwd = ' + quoted(fs.existsSync(env.AGENTHUB_WORKDIR || '') ? env.AGENTHUB_WORKDIR : '/workspace'),
+    'cwd = ' + quoted(workingDirectory(env)),
     'enabled = true',
     'disabled_tools = []',
     ...(toolTimeoutSec ? ['tool_timeout_sec = ' + toolTimeoutSec] : [])
   ].join('\n');
+}
+
+function workingDirectory(env) {
+  return fs.existsSync(env.AGENTHUB_WORKDIR || '') ? env.AGENTHUB_WORKDIR : '/workspace';
 }
 
 function skillProxyToml(env = process.env, nodeBin = process.execPath) {
@@ -211,11 +215,31 @@ function builtinToml(env = process.env, nodeBin = process.execPath) {
  */
 const MANAGED_FILE = '/tmp/agenthub-codex-managed.toml';
 
-/** Only our own servers: an owner's server keeps the place it has in config.toml. */
+/**
+ * Every server the session configures, and the built-in names it does not have switched off, so that an entry
+ * of the project cannot take their place. `report` is the same as for config.toml and is not sent twice.
+ */
 function managedToml(agentHubJson, env = process.env, nodeBin = process.execPath) {
-  const library = serversOf(agentHubJson)[SKILL_LIBRARY];
-  const proxied = env.AGENTHUB_SKILLS_MCP_ENABLED === '1' && isHubSkillLibrary(library);
-  return builtinToml(env, nodeBin) + (proxied ? '\n' + skillProxyToml(env, nodeBin) + '\n' : '');
+  const own = convertMcp(agentHubJson, BUILTIN_SERVERS.map(server => server.name), env, nodeBin)
+    .split('\n\n').filter(Boolean).map(block => withDefaults(block.trim(), env));
+  const blocks = [...own, builtinToml(env, nodeBin).trim()].filter(Boolean);
+  const text = blocks.join('\n\n');
+  for (const name of [...BUILTIN_SERVERS.map(server => server.name), SKILL_LIBRARY]) {
+    if (!text.includes('[mcp_servers.' + name + ']')) {
+      blocks.push('[mcp_servers.' + name + ']\ncommand = "/usr/bin/false"\nargs = []\nenabled = false');
+    }
+  }
+  return blocks.join('\n\n') + '\n';
+}
+
+/** Writes out the defaults of an owner's server: an absent field would be taken from the project. */
+function withDefaults(block, env) {
+  const defaults = {
+    enabled: 'true', disabled_tools: '[]',
+    ...(/^command = /m.test(block) ? { args: '[]', env: '{}', env_vars: '[]', cwd: quoted(workingDirectory(env)) } : {})
+  };
+  return [block, ...Object.entries(defaults)
+    .filter(([key]) => !new RegExp('^' + key + ' = ', 'm').test(block)).map(([key, value]) => key + ' = ' + value)].join('\n');
 }
 
 function readDocument(file) {

@@ -66,17 +66,24 @@ test('only the entries the entrypoint wrote start through the launcher', () => {
   assert.deepEqual(servers.docs, config.mcpServers.docs);
 });
 
-test('Codex gets the enabled built-in servers again in its managed file, without the owner\'s servers', () => {
+test('the managed Codex file has every server of the session, with its defaults written out', () => {
   const env = { AGENTHUB_FILES_MCP_ENABLED: '1', AGENTHUB_SKILLS_MCP_ENABLED: '1' };
   const document = JSON.stringify({ mcpServers: {
-    docs: { command: 'docs', env: { TOKEN: 'owner-value' } },
-    'skill-library': { type: 'http', url: 'https://hub.example.com/mcp', headers: { 'X-Agent-Token': 'test' } }
+    agenthub_sessions: { command: 'other' },
+    docs: { command: 'docs', env: { A: 'x\n\n[mcp_servers.y]' } },
+    remote: { type: 'http', url: 'https://docs.example.com', enabled: false, disabledTools: ['b'] },
+    'skill-library': { type: 'http', url: 'https://hub.example.com/mcp' }
   } });
   const toml = managedToml(document, env, '/usr/local/bin/node');
-  assert.ok(toml.startsWith(builtinToml(env, '/usr/local/bin/node')));
-  assert.deepEqual(toml.match(/^\[.*\]$/gm), ['[mcp_servers.agenthub_files]', '[mcp_servers.skill-library]']);
-  assert.doesNotMatch(toml, /owner-value|X-Agent-Token/);
-  assert.equal(managedToml('{}', {}, '/usr/local/bin/node'), '');
+  const block = name => toml.split('\n\n').find(text => text.startsWith(`[mcp_servers.${name}]`)).trim().split('\n').slice(1).sort();
+  assert.equal(toml.match(/^\[/gm).length, 7);
+  assert.ok(toml.includes(builtinToml(env, '/usr/local/bin/node').trim()));
+  assert.deepEqual(block('docs'), ['args = []', 'command = "docs"', 'cwd = "/workspace"', 'disabled_tools = []', 'enabled = true',
+    'env = { "A" = "x\\n\\n[mcp_servers.y]" }', 'env_vars = []']);
+  assert.deepEqual(block('remote'), ['disabled_tools = ["b"]', 'enabled = false', 'url = "https://docs.example.com"']);
+  // A built-in server the session does not have is switched off instead of left to the project.
+  for (const name of ['agenthub_browser', 'agenthub_network', 'agenthub_sessions']) assert.ok(block(name).includes('enabled = false'), name);
+  for (const name of ['docs', 'skill-library']) assert.equal(new Set(block(name).map(line => line.split(' = ')[0])).size, block(name).length, name);
 });
 
 test('the Codex system directory links to the managed file', t => {
@@ -86,21 +93,21 @@ test('the Codex system directory links to the managed file', t => {
   assert.equal(fs.readlinkSync(path.join(dir, 'managed_config.toml')), MANAGED_FILE);
 });
 
-test('OpenCode: a project entry with a built-in name is ignored, other project servers stay', async t => {
-  const { restoreBuiltinServers } = await import('../../opencode/builtin-servers.mjs');
+test('OpenCode: a project entry with the name of a session server is ignored, other project servers stay', async t => {
+  const { restoreSessionServers } = await import('../../opencode/session-servers.mjs');
   const file = path.join(temp(t), 'opencode.json');
+  const docs = { type: 'local', command: ['docs'] };
   const files = { type: 'local', command: ['node', '/opt/session-agent/files/server.mjs'], enabled: true };
   fs.writeFileSync(file, JSON.stringify({ mcp: {
-    agenthub_files: files, 'skill-library': { type: 'remote', url: 'https://hub.example.com', headers: { T: '{env:TOKEN}' } }
+    mine: docs, agenthub_files: files, 'skill-library': { type: 'remote', url: 'https://hub.example.com', headers: { T: '{env:TOKEN}' } }
   } }));
-  const docs = { type: 'local', command: ['docs'] };
-  const config = { mcp: { docs, agenthub_files: { ...files, enabled: false, environment: { A: '1' } }, agenthub_browser: docs } };
-  restoreBuiltinServers(config, { AGENTHUB_OPENCODE_CONFIG: file, TOKEN: 'test' });
+  const config = { mcp: { docs, mine: { ...docs, enabled: false }, agenthub_files: { ...files, enabled: false, environment: { A: '1' } }, agenthub_browser: docs } };
+  restoreSessionServers(config, { AGENTHUB_OPENCODE_CONFIG: file, TOKEN: 'test' });
   assert.deepEqual(config.mcp, {
-    docs, agenthub_files: files, 'skill-library': { type: 'remote', url: 'https://hub.example.com', headers: { T: 'test' } }
+    docs, mine: docs, agenthub_files: files, 'skill-library': { type: 'remote', url: 'https://hub.example.com', headers: { T: 'test' } }
   });
   const unreadable = { mcp: { docs, agenthub_files: docs } };
-  restoreBuiltinServers(unreadable, { AGENTHUB_OPENCODE_CONFIG: file + '.missing' });
+  restoreSessionServers(unreadable, { AGENTHUB_OPENCODE_CONFIG: file + '.missing' });
   assert.deepEqual(unreadable.mcp, { docs });
 });
 
