@@ -108,6 +108,7 @@ builder.Services.AddHttpClient("mcp-gateway")
         AllowAutoRedirect = false
     });
 builder.Services.AddSingleton<AgentHub.Api.Library.ISkillStore, AgentHub.Api.Library.SkillStore>();
+builder.Services.AddHostedService<AgentHub.Api.Library.SkillSearchVectorWorker>();
 builder.Services.AddSingleton<AgentHub.Api.Library.SkillBrowser>();
 // EE share matrix: registered as the core ILibraryShareReader so access resolution
 // consults real shares when the license is enabled (EmptyLibraryShareReader unused).
@@ -393,6 +394,7 @@ builder.Services.AddSingleton(claudeLoginRefresh);
 builder.Services.AddSingleton<IProviderLoginRepository>(sp => (KubernetesSessionService)sp.GetRequiredService<ISessionService>());
 builder.Services.AddSingleton<IProviderLoginLock, PostgresProviderLoginLock>();
 builder.Services.AddHttpClient<IClaudeTokenEndpoint, ClaudeTokenEndpoint>().RemoveAllLoggers();
+builder.Services.AddSingleton<ClaudeSetupTokenExpiry>();
 builder.Services.AddSingleton<ClaudeLoginRefresher>();
 builder.Services.AddSingleton<IClaudeLoginSync>(sp => sp.GetRequiredService<ClaudeLoginRefresher>());
 builder.Services.AddHostedService<ClaudeLoginRefreshService>();

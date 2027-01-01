@@ -48,9 +48,11 @@ public sealed class ClaudeLoginRefresher : IClaudeLoginSync
     private readonly IAgentCredentialPusher _pusher;
     private readonly ClaudeLoginRefreshOptions _options;
     private readonly ILogger<ClaudeLoginRefresher> _log;
+    private readonly ClaudeSetupTokenExpiry? _expiry;
 
     public ClaudeLoginRefresher(IProviderLoginRepository logins, IClaudeTokenEndpoint endpoint, IProviderLoginLock locks,
-        IAgentCredentialPusher pusher, ClaudeLoginRefreshOptions options, ILogger<ClaudeLoginRefresher> log)
+        IAgentCredentialPusher pusher, ClaudeLoginRefreshOptions options, ILogger<ClaudeLoginRefresher> log,
+        ClaudeSetupTokenExpiry? expiry = null)
     {
         _logins = logins;
         _endpoint = endpoint;
@@ -58,6 +60,7 @@ public sealed class ClaudeLoginRefresher : IClaudeLoginSync
         _pusher = pusher;
         _options = options;
         _log = log;
+        _expiry = expiry;
     }
 
     public bool IsDue(ProviderAccount account, byte[] file, DateTimeOffset now)
@@ -85,6 +88,7 @@ public sealed class ClaudeLoginRefresher : IClaudeLoginSync
                     .ToList();
                 foreach (var accountId in due)
                     renewed += await RefreshAccountAsync(secret, accountId, now, ct) ? 1 : 0;
+                if (_expiry is not null) await _expiry.TellAsync(snapshot, now, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

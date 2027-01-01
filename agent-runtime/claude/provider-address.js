@@ -44,8 +44,10 @@ function remember(childEnv = {}, endpoint = false) {
 /** The person changed the model of the running session; the next start must not bring the first one back. */
 function switched(model) { if (own.ANTHROPIC_MODEL) own.ANTHROPIC_MODEL = model; }
 
-function settings(env) {
+function settings(env, onSetupToken = false) {
   const values = { ...Object.fromEntries([...NAMES, 'ANTHROPIC_API_KEY'].map(name => [name, env[name] || ''])), ...own };
+  // Claude Code takes either of them before a setup token, and a key is billed (setup-token.js, startEnv).
+  if (onSetupToken) values.ANTHROPIC_API_KEY = values.ANTHROPIC_AUTH_TOKEN = '';
   // The agent's commands get these values as well. What only this file brings must be missing there, as before: a program
   // that reads its key from a .env file leaves a variable alone that exists, also an empty one. Claude Code runs the file
   // of this hook before each command.
@@ -62,11 +64,11 @@ function settings(env) {
  * hold a password. In a new folder of the pod that only this user can open, so it is in no archive and cannot be a link
  * somebody has put there.
  */
-function args(env) {
+function args(env, onSetupToken) {
   if (folder) fs.rmSync(folder, { recursive: true, force: true });
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-claude-'));
   const file = path.join(folder, 'provider.json');
-  fs.writeFileSync(file, JSON.stringify(settings(env)), { mode: 0o600, flag: 'wx' });
+  fs.writeFileSync(file, JSON.stringify(settings(env, onSetupToken)), { mode: 0o600, flag: 'wx' });
   return ['--settings', file];
 }
 

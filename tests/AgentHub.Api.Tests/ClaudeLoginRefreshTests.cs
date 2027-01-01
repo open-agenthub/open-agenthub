@@ -393,6 +393,53 @@ public sealed class ClaudeLoginRefreshTests
             => send(request);
     }
 
+    [Fact]
+    public async Task SetupToken_IsAnnouncedOnce_SevenDaysBefore_AndAgainForANewDate()
+    {
+        var rig = new Rig();
+        var end = new DateOnly(2027, 6, 20);
+        byte[] File(char c, DateOnly until) => ClaudeSetupToken.Create("sk-ant-oat01-" + new string(c, 80), until, new DateOnly(2027, 1, 1));
+        var id = "";
+        rig.Mutate(set => id = ProviderAccountSecret.StoreToken(set, null, "Team", File('a', end)).Id);
+        DateTimeOffset At(DateOnly day) => new(day.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero);
+        var sent = new Messages();
+        Task Pass(DateOnly day) => new ClaudeLoginRefresher(rig.Repository, rig.Endpoint, rig.Locks, rig.Pusher, new ClaudeLoginRefreshOptions(),
+            NullLogger<ClaudeLoginRefresher>.Instance, new ClaudeSetupTokenExpiry(rig.Repository, System.Reflection.DispatchProxy.Create<ISessionStore, OneSession>(), [sent])).RefreshDueAsync(At(day), default);
+
+        // Nobody runs on it: not told, and not marked as told either.
+        await Pass(end.AddDays(-7));
+        Assert.Empty(sent.Texts);
+        rig.Sessions.Add((id, new ProviderLoginSession("s1", "10.0.0.1", "t")));
+        await Pass(end.AddDays(-8));
+        Assert.Empty(sent.Texts);
+        // A write in between, as of a second replica, costs another read and not a second message.
+        var writes = 0;
+        rig.Repository.BeforeWrite = () => { if (writes++ == 0) rig.Repository.Version++; };
+        await Pass(end.AddDays(-7));
+        await Pass(end.AddDays(-6));
+        Assert.Equal("The Claude setup token \"Team\" ends on 2027-06-20. Replace it in the settings so that its sessions can go on.", Assert.Single(sent.Texts));
+
+        rig.Mutate(set => ProviderAccountSecret.StoreToken(set, id, null, File('b', end.AddYears(1))));
+        await Pass(end.AddDays(-5));
+        Assert.Single(sent.Texts);
+        await Pass(end.AddYears(1).AddDays(1));
+        Assert.Contains("ended on 2028-06-20", sent.Texts[1]);
+        Assert.Empty(rig.Endpoint.Redeemed);
+    }
+
+    public class OneSession : System.Reflection.DispatchProxy
+    {
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args) =>
+            method!.Name is "GetByIdAsync" ? Task.FromResult<SessionRecord?>(new SessionRecord { Id = (string)args![0]!, Owner = "o", Title = "t", Agent = AgentKind.Claude, CallbackToken = "t" })
+                : throw new NotSupportedException(method.Name);
+    }
+
+    private sealed class Messages : AgentHub.Api.Notifications.INotifier
+    {
+        public List<string> Texts { get; } = [];
+        public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) { Texts.Add(message); return Task.CompletedTask; }
+    }
+
     // ---------------------------------------------------------------- fakes
 
     private sealed class Rig

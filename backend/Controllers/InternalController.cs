@@ -412,6 +412,27 @@ public sealed class InternalController : AgentResponseController
         return NoContent();
     }
 
+    public record RuntimeNoticeReport(string[]? Notices);
+
+    /// <summary>What a person should know about this start, as words the web app has a sentence for. Each report replaces the one before.</summary>
+    [HttpPost("runtime-notices")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> ReportNotices(string id, [FromBody] RuntimeNoticeReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (body.Notices is not { Length: <= 5 } || body.Notices.Any(n => n is not ("extension-missing" or "setup-token-refused"))) return BadRequest();
+        if (session.Mode == SessionMode.Scheduled)
+        {
+            if (_runs is null || Run is null) return NoContent();
+            if (await OtherRunAsync(session, ct) is { } other) return other;
+            if (_run.Unrecorded) return NoContent();
+        }
+        var launch = Request.Headers["X-Agent-Launch"].ToString();
+        if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
+        await _store.SetRuntimeNoticesAsync(id, session.CallbackToken, _run.Recorded, launch, body.Notices, ct);
+        return NoContent();
+    }
+
     /// <summary>Whether and how the runtime left the repository's agent settings out (docs/project-agent-settings.md).
     /// Names of files only. An empty report says that there was nothing to leave out.</summary>
     [HttpPost("repository-settings-report")]
@@ -614,6 +635,19 @@ public sealed class InternalController : AgentResponseController
         if (body.Source is not ("mod" or "output")) return BadRequest("source must be mod or output");
         if (_accountFailover is null) return Ok(new AccountFailoverOutcome(null, null, AccountFailoverOutcome.Ignored));
         return Ok(await _accountFailover.HandleAsync(rec, body, ct));
+    }
+
+    /// <summary>Claude refused the setup token this session runs on. The account is marked and nobody is moved: a broken
+    /// account must stay visible (docs/claude-setup-token.md).</summary>
+    [HttpPost("setup-token-refused")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> SetupTokenRefused(string id, [FromBody] SetupTokenRefusedReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } rec) return Unauthorized();
+        if (body.Fingerprint is not { Length: 64 }) return BadRequest();
+        if (await _svc.MarkSetupTokenRefusedAsync(rec, body.Fingerprint, ct) is { } label)
+            await NotifyAllAsync(rec, "account-refused", $"Claude no longer accepts the setup token \"{label}\". Replace it in the settings, or switch the session to another account.", ct);
+        return NoContent();
     }
 
     /// <summary>Persists a subscription credential file uploaded by the matching provider agent.</summary>
