@@ -52,7 +52,7 @@ test('Cursor interactive pre-accepts workspace trust so a started session is not
 test('Cursor interactive session starts on its prompt, except when resuming', () => {
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_PROMPT: 'triage the failing build'
-  }), true), { cmd: 'agent', args: ['--trust', '--disable-auto-update', 'triage the failing build'] });
+  }), true), { cmd: 'agent', args: ['--trust', '--disable-auto-update', '--', 'triage the failing build'] });
 
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_PROMPT: 'triage the failing build',
@@ -63,7 +63,7 @@ test('Cursor interactive session starts on its prompt, except when resuming', ()
   const loginSh = path.join(runtimeDir, 'cursor', 'login.sh');
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_CURSOR_LOGIN: '1', AGENTHUB_PROMPT: 'triage the failing build'
-  }), true), { cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', 'triage the failing build'] });
+  }), true), { cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--', 'triage the failing build'] });
 });
 
 test('Cursor keeps every option ahead of the positional prompt', () => {
@@ -114,13 +114,13 @@ test('Cursor resume uses --resume with Claude session id env when chat id presen
 test('Cursor autonomous uses print, force, and trust', () => {
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'fix it'
-  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--force', '--trust', 'fix it'] });
+  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--force', '--trust', '--', 'fix it'] });
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'scheduled', AGENTHUB_PROMPT: 'report',
     AGENTHUB_HAS_MCP: '1'
   }), true), {
     cmd: 'agent',
-    args: ['-p', '--disable-auto-update', '--force', '--trust', 'report']
+    args: ['-p', '--disable-auto-update', '--force', '--trust', '--', 'report ']
   });
 });
 
@@ -130,17 +130,17 @@ test('Cursor autonomous uses print, force, and trust', () => {
 test('Cursor drops --force when the session does not auto-approve', () => {
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'fix it', AGENTHUB_AUTO_APPROVE: '0'
-  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', 'fix it'] });
+  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', '--', 'fix it'] });
   // Absent is not "on": a pod from before the variable existed must not be read as auto-approving.
   const legacy = environment({ AGENTHUB_MODE: 'scheduled', AGENTHUB_PROMPT: 'report' });
   delete legacy.AGENTHUB_AUTO_APPROVE;
   assert.deepEqual(driver.buildCommand(legacy, true),
-    { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', 'report'] });
+    { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', '--', 'report '] });
   // Built-in servers do not need an approval flag.
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'fix it',
     AGENTHUB_AUTO_APPROVE: '0', AGENTHUB_HAS_MCP: '1'
-  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', 'fix it'] });
+  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', '--', 'fix it'] });
 });
 
 test('Cursor autonomous resume keeps print flags before --resume', () => {
@@ -152,7 +152,7 @@ test('Cursor autonomous resume keeps print flags before --resume', () => {
     AGENTHUB_CLAUDE_SESSION_ID: 'chat-9'
   }), true), {
     cmd: 'agent',
-    args: ['-p', '--disable-auto-update', '--force', '--trust', '--resume', 'chat-9', 'continue']
+    args: ['-p', '--disable-auto-update', '--force', '--trust', '--resume', 'chat-9', '--', 'continue ']
   });
 });
 

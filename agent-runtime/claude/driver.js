@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { notASubcommand, ownArguments } = require('../common/prompt-argument');
 
 const modelEndpoint = require('../common/model-endpoint');
 const { sessionSystemPrompt } = require('../common/platform-capabilities');
@@ -139,9 +140,11 @@ function buildCommand(env, allowResume) {
   }
 
   if (mode !== 'interactive') {
-    args.push('-p', prompt, '--permission-mode', 'acceptEdits');
+    args.push('-p', '--permission-mode', 'acceptEdits');
     const allowed = nativeAllowedTools(env);
     if (allowed.length) args.push('--allowedTools', allowed.join(','));
+    // Last, and behind the separator: nothing after it is read as an option any more.
+    args.push('--', prompt);
     return { cmd: 'claude', args };
   }
 
@@ -153,7 +156,9 @@ function buildCommand(env, allowResume) {
   //
   // Never on a resume: the conversation already holds the task, and re-submitting it would make
   // a resumed session start its work from the top.
-  if (prompt && !resuming) args.push(prompt);
+  //
+  // Measured on 2.1.358: without -p the CLI still runs a subcommand named behind the separator.
+  if (prompt && !resuming) args.push('--', notASubcommand(prompt));
 
   // Set by the entrypoint when the pod has no credential at all; sign-in.sh signs in first and
   // then execs the same command, so the pid server.js tracks is the TUI's.
@@ -164,7 +169,7 @@ function buildCommand(env, allowResume) {
 }
 
 function isResumeCommand(command) {
-  return command.args.includes('--resume');
+  return ownArguments(command.args).includes('--resume');
 }
 
 // Only the CLI's own words ("No conversation found with session ID: …", "No conversation found

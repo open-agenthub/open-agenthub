@@ -51,7 +51,7 @@ test('Codex interactive fresh and restored commands use only explicit resume sha
 test('Codex interactive session starts on its prompt, except when resuming', () => {
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_PROMPT: 'triage the failing build'
-  }), true), { cmd: 'codex', args: ['--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-access', '--ask-for-approval', 'never', 'triage the failing build'] });
+  }), true), { cmd: 'codex', args: ['--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-access', '--ask-for-approval', 'never', '--', 'triage the failing build'] });
 
   // `resume` is a subcommand, so a trailing prompt there would not parse — and the restored
   // thread already contains the task.
@@ -63,9 +63,9 @@ test('Codex interactive session starts on its prompt, except when resuming', () 
   const deviceLogin = path.join(runtimeDir, 'codex', 'device-login.sh');
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_CODEX_DEVICE_AUTH: '1', AGENTHUB_PROMPT: 'triage the failing build'
-  }), true), { cmd: 'bash', args: [deviceLogin, '--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-access', '--ask-for-approval', 'never', 'triage the failing build'] });
+  }), true), { cmd: 'bash', args: [deviceLogin, '--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-access', '--ask-for-approval', 'never', '--', 'triage the failing build'] });
   assert.equal(driver.isResumeCommand({
-    cmd: 'bash', args: [deviceLogin, '--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-access', '--ask-for-approval', 'never', 'triage the failing build']
+    cmd: 'bash', args: [deviceLogin, '--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-access', '--ask-for-approval', 'never', '--', 'triage the failing build']
   }), false);
 });
 
@@ -95,11 +95,11 @@ test('Codex autonomous and scheduled commands use pinned exec flags and valid re
   const flags = ['--sandbox', 'danger-full-access', '--json', '--dangerously-bypass-hook-trust', '--skip-git-repo-check'];
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'fix it'
-  }), true), { cmd: 'codex', args: ['exec', ...flags, 'fix it'] });
+  }), true), { cmd: 'codex', args: ['exec', ...flags, '--', 'fix it'] });
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'scheduled', AGENTHUB_PROMPT: 'report',
     AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1'
-  }), true), { cmd: 'codex', args: ['exec', ...flags, 'resume', '--last', 'report'] });
+  }), true), { cmd: 'codex', args: ['exec', ...flags, 'resume', '--last', '--', 'report'] });
 });
 
 test('Codex interactive commands run the TUI in-process, without the app-server daemon', () => {
@@ -118,7 +118,7 @@ test('Codex resume recognition rejects fresh and merely resume-like commands', (
   assert.equal(driver.isResumeCommand({ cmd: 'codex', args: ['--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-access', '--ask-for-approval', 'never', 'resume later'] }), false);
   assert.equal(driver.isResumeCommand({
     cmd: 'codex', args: ['exec', '--sandbox', 'danger-full-access', '--json',
-      '--dangerously-bypass-hook-trust', '--skip-git-repo-check', 'resume', '--last', 'prompt']
+      '--dangerously-bypass-hook-trust', '--skip-git-repo-check', 'resume', '--last', '--', 'prompt']
   }), true);
   assert.equal(driver.isResumeCommand({ cmd: 'codex', args: ['exec', 'resume later'] }), false);
   assert.equal(driver.isResumeCommand({
@@ -183,7 +183,7 @@ test('Codex resumes by the remembered thread id and finds that rollout again, ne
     }), true), {
       cmd: 'codex',
       args: ['exec', '--sandbox', 'danger-full-access', '--json', '--dangerously-bypass-hook-trust', '--skip-git-repo-check',
-        'resume', THREAD_A, 'go']
+        'resume', THREAD_A, '--', 'go']
     });
     assert.equal(driver.isResumeCommand({ cmd: 'codex', args: ['--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-access', '--ask-for-approval', 'never', 'resume', THREAD_A] }), true);
     assert.equal(driver.isResumeCommand({ cmd: 'codex', args: ['resume', 'not-an-id'] }), false);
@@ -328,12 +328,12 @@ test('a resumed Codex thread is moved to the session\'s model, and the command s
   assert.deepEqual(tui.args.slice(-4), ['resume', '--last', '--model', 'gpt-6-luna']);
   assert.equal(driver.isResumeCommand(tui), true);
   const exec = driver.buildCommand({ ...env, AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'report' }, true);
-  assert.deepEqual(exec.args.slice(-5), ['resume', '--last', '--model', 'gpt-6-luna', 'report']);
+  assert.deepEqual(exec.args.slice(-6), ['resume', '--last', '--model', 'gpt-6-luna', '--', 'report']);
   assert.equal(driver.isResumeCommand(exec), true);
   // A fresh start passes it too: config.toml holds the model the pod started on, and a live switch
   // since then (#478) is newer. Without a model the command is as before.
   const fresh = driver.buildCommand({ ...env, AGENTHUB_RESUME: '0', AGENTHUB_PROMPT: 'task' }, true);
-  assert.deepEqual(fresh.args.slice(-3), ['--model', 'gpt-6-luna', 'task']);
+  assert.deepEqual(fresh.args.slice(-4), ['--model', 'gpt-6-luna', '--', 'task']);
   assert.equal(driver.isResumeCommand(fresh), false);
   assert.equal(driver.buildCommand({ ...env, AGENTHUB_RESUME: '0', AGENTHUB_MODEL_NAME: '' }, true).args.includes('--model'), false);
   assert.equal(driver.isResumeCommand({ cmd: 'codex', args: [...tui.args.slice(0, -1)] }), false);
