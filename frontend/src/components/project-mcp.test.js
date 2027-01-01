@@ -194,3 +194,14 @@ describe('the MCP servers of a project', () => {
     expect(wrapper.emitted('projects-changed')).toHaveLength(2)
   })
 })
+
+it('starts with agent controls enabled and saves only the changed switch', async () => {
+  const wrapper = mount(ProjectSettingsDialog, { props: { project } })
+  await flushPromises()
+  const check = wrapper.get('[data-project-agent-controls]')
+  expect(check.element.checked).toBe(true)
+  await check.setValue(false)
+  await wrapper.get('[data-project-secrets-save]').trigger('click')
+  expect(mocks.api.updateProject).toHaveBeenCalledWith(project.id, { agentControls: false })
+  wrapper.unmount()
+})
