@@ -309,3 +309,78 @@ test('the stdio loop answers one message per line and holds partial lines', asyn
   assert.deepEqual(lines.map(line => line.id), [1, 2, null]);
   assert.equal(lines[2].error.code, -32700);
 });
+
+test('a comparison download does not advance the edited folder and a pull reports a conflict', async () => {
+  const { createProxy } = await import('../../skills/server.mjs');
+  const { materializeSkills, readManifest } = require('../../common/skills');
+  const { collectLocalSkills } = require('../../common/skills-sync-up');
+  const HOME = workdir();
+  const root = path.join(HOME, '.claude', 'skills');
+  const target = path.join(root, 'deploy');
+  write(path.join(HOME, 'SKILL.md'), '# original');
+  const archive = execFileSync('tar', ['czf', '-', 'SKILL.md'], { cwd: HOME });
+  const hub = fakeHub({ archive });
+  const original = hub.rpc;
+  let version = 1;
+  hub.rpc = async message => {
+    const response = await original(message);
+    if (message.params?.name === 'get_skill')
+      response.result._meta = { skill: { name: 'deploy', id: 'item', version } };
+    return response;
+  };
+  const proxy = createProxy({ client: hub, env: { HOME } });
+  const call = (name, args) => proxy.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name, arguments: { name: 'deploy', ...args } } });
+  await call('get_skill', { out_dir: target });
+  assert.deepEqual(hub.calls[1], { bundle: 'item', version: 1 });
+  write(path.join(target, 'SKILL.md'), '# local');
+  version = 3;
+  materializeSkills({ skills: [{ name: 'deploy', id: 'item', version, content: '# current' }] }, root);
+  assert.deepEqual(collectLocalSkills(root), []);
+  assert.equal(readManifest(root).bases.deploy.version, 1);
+  const comparison = path.join(HOME, 'comparison');
+  const read = await call('get_skill', { out_dir: comparison });
+  assert.match(read.result.content[1].text, /v3.*compare/);
+  assert.equal((await call('get_skill', { out_dir: target })).result.isError, true);
+  assert.equal(fs.readFileSync(path.join(target, 'SKILL.md'), 'utf8'), '# local');
+  await call('upload_skill', { path: target });
+  assert.equal(hub.calls.at(-1).params.arguments.base_version, 1);
+  await call('upload_skill', { path: comparison });
+  assert.equal(hub.calls.at(-1).params.arguments.base_version, 3);
+});
+
+test('external copies survive restart and reject refresh over unrelated entries', async () => {
+  const { createProxy } = await import('../../skills/server.mjs');
+  const HOME = workdir();
+  const target = path.join(HOME, 'copy');
+  write(path.join(HOME, 'SKILL.md'), '# original');
+  write(path.join(HOME, 'scripts', 'helper'), 'one');
+  const archive = execFileSync('tar', ['czf', '-', 'SKILL.md', 'scripts'], { cwd: HOME });
+  const hub = fakeHub({ archive });
+  const original = hub.rpc;
+  let version = 1;
+  hub.rpc = async message => {
+    const response = await original(message);
+    if (message.params?.name === 'get_skill')
+      response.result._meta = { skill: { name: 'deploy', id: 'item', version } };
+    return response;
+  };
+  let proxy = createProxy({ client: hub, env: { HOME } });
+  const call = (name, args) => proxy.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name, arguments: { name: 'deploy', ...args } } });
+  await call('get_skill', { out_dir: target });
+  proxy = createProxy({ client: hub, env: { HOME } });
+  await call('get_skill', {});
+  version++;
+  await call('get_skill', {});
+  await call('upload_skill', { content: '# ambiguous' });
+  assert.equal(hub.calls.at(-1).params.arguments.base_version, 0);
+  const alias = path.join(HOME, 'alias');
+  fs.symlinkSync(target, alias);
+  await call('upload_skill', { path: path.join(alias, 'scripts', 'helper'), content: '# one' });
+  assert.equal(hub.calls.at(-1).params.arguments.base_version, 1);
+  fs.symlinkSync(alias, path.join(target, 'local'));
+  for (const out_dir of [target, alias, path.join(HOME, 'scripts')])
+    assert.equal((await call('get_skill', { out_dir })).result.isError, true);
+  assert.equal(fs.readlinkSync(path.join(target, 'local')), alias);
+});
