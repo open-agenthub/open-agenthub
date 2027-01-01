@@ -87,10 +87,12 @@ start_child chromium \
 # -nosel: x11vnc would otherwise push every copy made in Chromium to all connected viewers,
 # view-only ones included. The clipboard goes through the supervisor instead, per request and
 # only for a viewer allowed to control the browser.
-start_child x11vnc -display :99 -localhost -forever -shared -nosel -xrandr resize -nopw -rfbport 5900
-start_child x11vnc -display :99 -localhost -forever -shared -nosel -viewonly -xrandr resize -nopw -rfbport 5901
-start_child websockify 0.0.0.0:6080 127.0.0.1:5900
-start_child websockify 0.0.0.0:6082 127.0.0.1:5901
+# A fresh directory keeps socket names private and independent across restarts.
+sockets=$(mktemp -d)
+start_child x11vnc -display :99 -no6 -forever -shared -nosel -xrandr resize -nopw -rfbport 0 -rfbportv6 0 -unixsock "$sockets/control"
+start_child x11vnc -display :99 -no6 -forever -shared -nosel -viewonly -xrandr resize -nopw -rfbport 0 -rfbportv6 0 -unixsock "$sockets/view"
+start_child env PYTHONPATH="$(dirname "$0")${PYTHONPATH:+:$PYTHONPATH}" websockify --auth-plugin viewer_auth.ViewerAuth --unix-target "$sockets/control" 0.0.0.0:6080
+start_child env PYTHONPATH="$(dirname "$0")${PYTHONPATH:+:$PYTHONPATH}" websockify --auth-plugin viewer_auth.ViewerAuth --unix-target "$sockets/view" 0.0.0.0:6082
 start_child socat TCP-LISTEN:9222,fork,reuseaddr TCP:127.0.0.1:9223
 start_child node /opt/browser/supervisor.mjs
 SUPERVISOR_PID=$CHILD_PID
