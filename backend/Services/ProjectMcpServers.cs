@@ -182,9 +182,9 @@ public sealed partial class KubernetesSessionService
         throw new RoutineMcpPendingException(pending);
     }
 
-    public async Task SyncMcpServerAsync(string serverId, CancellationToken ct = default)
+    public async Task SyncMcpServerAsync(string serverId, CancellationToken ct = default, bool includePending = false)
     {
-        if (await WriteRoutinesMcpAsync(await _store.ListRoutinesUsingMcpServerAsync(serverId, ct), ct) is not (> 0 and var pending)) return;
+        if (await WriteRoutinesMcpAsync(await _store.ListRoutinesUsingMcpServerAsync(serverId, ct, includePending), ct) is not (> 0 and var pending)) return;
         _routineMcpPending = true;
         throw new RoutineMcpPendingException(pending, library: true);
     }

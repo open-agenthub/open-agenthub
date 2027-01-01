@@ -101,7 +101,7 @@ public sealed class McpServersController : ControllerBase
         try
         {
             var saved = await _store.UpdateAsync(Owner, id, request, ct);
-            return await SyncRoutinesAsync(id, ct) ?? Ok(ToInfo(saved, mine: true));
+            return await SyncRoutinesAsync(id, ct, includePending: false) ?? Ok(ToInfo(saved, mine: true));
         }
         catch (KeyNotFoundException)
         {
@@ -126,17 +126,17 @@ public sealed class McpServersController : ControllerBase
         }
         // Share rows are metadata of the deleted item — clean up regardless of license.
         await _shares.DeleteForItemAsync(LibraryItemTypes.Mcp, id, ct);
-        if (await SyncRoutinesAsync(id, ct) is { } pending) return pending;
+        if (await SyncRoutinesAsync(id, ct, includePending: true) is { } pending) return pending;
         return NoContent();
     }
 
     // The entry is stored either way; routines mount a copy of it until their configuration is written again.
-    private async Task<IActionResult?> SyncRoutinesAsync(string id, CancellationToken ct)
+    private async Task<IActionResult?> SyncRoutinesAsync(string id, CancellationToken ct, bool includePending)
     {
         if (_sessions is null) return null;
         try
         {
-            await _sessions.SyncMcpServerAsync(id, ct);
+            await _sessions.SyncMcpServerAsync(id, ct, includePending);
             return null;
         }
         catch (RoutineMcpPendingException e)

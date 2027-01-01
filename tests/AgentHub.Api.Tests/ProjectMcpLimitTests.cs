@@ -535,7 +535,7 @@ public class ProjectMcpLimitTests
         await rig.McpServers.DeleteAsync("somebody-else", shared.Id);
         var restarted = rig.CreateService(db, projectStore: db.Projects);
         if (byTheRegularCheck) Assert.Equal(0, await restarted.RepairRoutineMcpAsync(default));
-        else await restarted.SyncMcpServerAsync(shared.Id);
+        else await restarted.SyncMcpServerAsync(shared.Id, includePending: true);
         Assert.Empty(Names(rig));
         Assert.Null(await db.Sessions.GetRoutineMcpMarkAsync("sid"));
         Assert.Empty(await db.Sessions.ListRoutinesWithMcpServersAsync());
@@ -564,6 +564,54 @@ public class ProjectMcpLimitTests
     }
 
     [PostgreSqlFact]
+    public async Task EditingAnEntrySkipsAnUnrelatedPendingRoutineAndRepairStillUpdatesIt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var selected = rig.McpServers.Add("owner", "tickets");
+        var other = rig.McpServers.Add("owner", "notes");
+        await db.Sessions.UpsertAsync(new() { Id = "sid", Owner = "owner", CallbackToken = "t", Mode = SessionMode.Scheduled,
+            Status = "Scheduled", McpServerIdsJson = JsonSerializer.Serialize(new[] { selected.Id }) });
+        await db.ExecuteAsync("UPDATE sessions SET mcp_pending='repair' WHERE id='sid'");
+        var service = rig.CreateService(db, projectStore: db.Projects);
+        var controller = Signed(new McpServersController(rig.McpServers, RuntimeProofProxy.Make<ILibraryAccess>(),
+            RuntimeProofProxy.Make<ILibraryShareStore>(), service), "owner");
+
+        await using (var held = await new PostgresSessionExpiryLock(db.Configuration).TryAcquireAsync("sid"))
+        {
+            Assert.NotNull(held);
+            Assert.IsType<OkObjectResult>(await controller.Update(other.Id, new("notes", null, "raw", Url("changed"), null), default));
+            Assert.Equal("repair", await db.Sessions.GetRoutineMcpMarkAsync("sid"));
+            Assert.False(service.RoutineMcpPending);
+        }
+        Assert.Equal(0, await service.RepairRoutineMcpAsync(default));
+        Assert.Null(await db.Sessions.GetRoutineMcpMarkAsync("sid"));
+        Assert.Equal(["tickets"], Names(rig));
+    }
+
+    [PostgreSqlFact]
+    public async Task OnlyTheSelectedRoutineCountsWhenASaveCannotReachIt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start(mcpVolume: true);
+        var server = rig.McpServers.Add("owner", "tickets");
+        var selected = Guid.NewGuid().ToString("N");
+        var other = Guid.NewGuid().ToString("N");
+        foreach (var id in new[] { selected, other })
+            await db.Sessions.UpsertAsync(new() { Id = id, Owner = "owner", CallbackToken = id, Mode = SessionMode.Scheduled,
+                McpServerIdsJson = id == selected ? JsonSerializer.Serialize(new[] { server.Id }) : null });
+        await db.ExecuteAsync("UPDATE sessions SET mcp_pending='repair'");
+        var locks = new PostgresSessionExpiryLock(db.Configuration);
+        await using var a = await locks.TryAcquireAsync(selected);
+        await using var b = await locks.TryAcquireAsync(other);
+        Assert.NotNull(a);
+        Assert.NotNull(b);
+        var service = rig.CreateService(db, projectStore: db.Projects);
+        var pending = await Assert.ThrowsAsync<RoutineMcpPendingException>(() => service.SyncMcpServerAsync(server.Id));
+        Assert.Equal(1, pending.Sessions);
+    }
+
+    [PostgreSqlFact]
     public async Task TheRoutinesOfAnEntry_AreFoundForEveryOwner_ThroughThemselvesOrTheirProject()
     {
         await using var db = await PostgresSharingDatabase.CreateAsync();
@@ -576,7 +624,9 @@ public class ProjectMcpLimitTests
         await Add("bob", "other", SessionMode.Scheduled, """["abcd"]""");
         await Add("bob", "none", SessionMode.Scheduled, null);
 
+        await db.ExecuteAsync("UPDATE sessions SET mcp_pending='repair' WHERE id='other'");
         Assert.Equal([("alice", "own"), ("bob", "project")], await db.Sessions.ListRoutinesUsingMcpServerAsync("abc"));
+        Assert.Equal(["other", "own", "project"], (await db.Sessions.ListRoutinesUsingMcpServerAsync("abc", includePending: true)).Select(r => r.Id));
         Assert.Equal(["other", "own", "project"], (await db.Sessions.ListRoutinesWithMcpServersAsync()).Select(r => r.Id));
     }
 

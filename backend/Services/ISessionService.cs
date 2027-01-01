@@ -78,8 +78,8 @@ public interface ISessionService
     /// Throws <see cref="RoutineMcpPendingException"/> when one could not be written.</summary>
     Task SyncRoutineMcpAsync(string owner, IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>The same for every routine, whoever owns it, that has this library MCP server, after the entry was
-    /// changed, deleted or shared with fewer people.</summary>
-    Task SyncMcpServerAsync(string serverId, CancellationToken ct = default) => Task.CompletedTask;
+    /// changed, deleted or shared with fewer people. Only ordinary edits can skip unrelated pending repairs.</summary>
+    Task SyncMcpServerAsync(string serverId, CancellationToken ct = default, bool includePending = false) => Task.CompletedTask;
     /// <summary>The request of a session another one starts, held to the MCP servers <paramref name="parent"/> has
     /// (docs/project-mcp-servers.md, "Child sessions"). Naming another library server is refused with
     /// <see cref="CredentialScopeException.McpServerNotAllowed"/>.</summary>
