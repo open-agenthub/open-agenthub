@@ -57,6 +57,13 @@ public sealed class SkillVersionRecord
     public bool ContentInS3 { get; set; }
     /// <summary>Who saved this revision — the owner, or e.g. "session:{id}" for MCP uploads.</summary>
     public string CreatedBy { get; set; } = "";
+
+    /// <summary><see cref="CreatedBy"/> as somebody may read it: the owner of the skill as stored, others without
+    /// the id of a session or the name of a third person (docs/skill-browser.md).</summary>
+    public string CreatedByFor(string reader, string owner) =>
+        reader == owner || CreatedBy == owner || CreatedBy == reader ? CreatedBy
+        : CreatedBy.StartsWith("session:", StringComparison.Ordinal) ? "session" : "another person";
+
     /// <summary>Optional change note ("what changed and why").</summary>
     public string Comment { get; set; } = "";
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
@@ -137,7 +144,9 @@ public sealed record SkillVersionInfo(
     string Description,
     string CreatedBy,
     string Comment,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    // CreatedBy as the reader may see it; the stored value names sessions by id only.
+    SkillSaver? SavedBy = null);
 
 /// <summary>One search result; the score mixes full-text rank and — when an
 /// embedding provider is configured — vector similarity.</summary>
