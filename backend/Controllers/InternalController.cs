@@ -399,7 +399,10 @@ public sealed class InternalController : AgentResponseController
             string.IsNullOrEmpty(p?.Name) || p.Name.EnumerateRunes().Count() > 64 ||
             p.Name.Any(Unprintable) ||
             p.Reason is not ("name" or "shape" or "fields" or "both" or "transport" or "empty" or "variable" or
-                "header" or "token" or "url" or "other" or "approval"))) return BadRequest();
+                "header" or "token" or "url" or "other" or "approval" or "renamed") ||
+            new[] { p.As, p.Other }.Any(name => p.Reason == "renamed"
+                ? string.IsNullOrEmpty(name) || name.EnumerateRunes().Count() > 64 || name.Any(Unprintable)
+                : name is not null))) return BadRequest();
         if (session.Mode == SessionMode.Scheduled)
         {
             if (_runs is null || Run is null) return NoContent();

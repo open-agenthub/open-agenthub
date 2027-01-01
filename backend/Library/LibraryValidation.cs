@@ -37,6 +37,16 @@ public static class LibraryValidation
         return value;
     }
 
+    /// <summary>The rule for a name that is given now (docs/mcp-server-names.md). Saved names keep the
+    /// wider rule above: a server that has worked must not fail because somebody edits its description.</summary>
+    public static string ValidateNewMcpServerName(string? name)
+    {
+        var value = ValidateMcpServerName(name);
+        if (!value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_') || !value.Any(char.IsAsciiLetterOrDigit))
+            throw new ArgumentException("Use only letters (a to z), digits, '.', '-' and '_' in the name of an MCP server.");
+        return value;
+    }
+
     /// <summary>Skill names become directory names under ~/.claude/skills.</summary>
     public static string ValidateSkillName(string? name)
     {

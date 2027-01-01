@@ -14,7 +14,7 @@ chmod +x "$rt"/common/*.sh
 ln -s /opt/session-agent/node_modules "$rt/node_modules"
 cp "$root/tests/McpEntriesProof/server.mjs" "$rt/"
 cat >"$s/secrets/mcp/mcp.json" <<JSON
-{"mcpServers":{"bad":{"url":"https://example.com","headers":{"Authorization":"Bearer proof-marker-1012"}},"good":{"command":"$(command -v node)","args":["/opt/agenthub/session-agent/server.mjs","/tmp/good.log"]}}}
+{"mcpServers":{"bad":{"url":"https://example.com","headers":{"Authorization":"Bearer proof-marker-1012"}},"good":{"command":"$(command -v node)","args":["/opt/agenthub/session-agent/server.mjs","/tmp/good.log"]},"good.name":{"command":"$(command -v node)","args":["/opt/agenthub/session-agent/server.mjs","/tmp/name.log"]}}}
 JSON
 EXPECTED_TOKEN=fixture HUB_PORT=18192 node "$root/tests/OpenClawBuiltinMcpProof/hub.mjs" >"$s/hub.log" &
 hub=$!
@@ -54,7 +54,10 @@ pid=''
 if [[ $agent == cursor ]]; then
   "${mounts[@]}" "${envs[@]}" cursor-agent mcp list-tools good >"$s/list.log"
   grep proof_hello "$s/list.log"
+  # An unusual name arrives translated (docs/mcp-server-names.md).
+  "${mounts[@]}" "${envs[@]}" cursor-agent mcp list-tools good_name | grep proof_hello
 fi
 grep tools/list "$s/tmp/good.log"
+grep tools/list "$s/tmp/name.log"
 grep -rl 'bad: not connected' "$s/home" "$s/work"
 if grep -q proof-marker-1012 "$s"/*.log; then exit 1; fi
