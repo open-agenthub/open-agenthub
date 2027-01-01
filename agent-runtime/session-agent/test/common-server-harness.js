@@ -69,6 +69,16 @@ function tick() {
   return new Promise(resolve => setImmediate(resolve));
 }
 
+// Turns the event loop until `done` holds. The limit is real time: a busy machine needs more turns (#1039).
+async function until(done, what, step = () => {}) {
+  const deadline = Date.now() + 10_000;
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error('Gave up after 10 seconds: ' + what);
+    await step();
+    await tick();
+  }
+}
+
 function createHarness(environment = {}, driverOverrides = {}, harnessOptions = {}) {
   const terminals = [];
   const spawns = [];
@@ -272,4 +282,4 @@ function createChatHarness(environment = {}, driverOverrides = {}, harnessOption
   }, harnessOptions);
 }
 
-module.exports = { FakeTerminal, FakeChildProcess, FakeSocket, tick, createHarness, requestHttp, createChatHarness, commonDir };
+module.exports = { FakeTerminal, FakeChildProcess, FakeSocket, tick, until, createHarness, requestHttp, createChatHarness, commonDir };
