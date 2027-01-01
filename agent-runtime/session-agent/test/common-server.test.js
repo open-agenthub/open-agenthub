@@ -605,6 +605,21 @@ test('a failed agent exit leaves the CLI\'s last words as the termination messag
   assert.deepEqual(harness.exits, [1]);
 });
 
+test('only an unattended run that succeeded reports the answer before the skill reminder', async t => {
+  const reminderTurn = require('../../common/reminder-turn');
+  t.mock.method(reminderTurn, 'runSummary', () => 'The real answer.');
+  for (const [mode, exitCode, expected] of [['autonomous', 0, 'The real answer.'], ['scheduled', 0, 'The real answer.'],
+    ['autonomous', 1, undefined], ['interactive', 0, undefined]]) {
+    const harness = createHarness({ AGENTHUB_MODE: mode, TERMINATION_MESSAGE_PATH: '/run/termination',
+      AGENTHUB_CALLBACK_URL: 'https://example.com/internal/sessions/proof', AGENTHUB_CALLBACK_TOKEN: 'synthetic-proof-token' });
+    harness.terminals[0].emitExit({ exitCode, signal: 0 });
+    await settle(harness);
+    const last = harness.requests.filter(request => request.url.endsWith('/status')).at(-1);
+    assert.equal(JSON.parse(last.options.body).status, exitCode ? 'Failed' : 'Succeeded');
+    assert.equal(JSON.parse(last.options.body).summary, expected, mode + ' ' + exitCode);
+  }
+});
+
 test('a signal-killed PTY with code zero reports failure and retains its termination reason', async () => {
   const harness = createHarness({ TERMINATION_MESSAGE_PATH: '/run/termination',
     AGENTHUB_CALLBACK_URL: 'https://example.com/internal/sessions/proof', AGENTHUB_CALLBACK_TOKEN: 'synthetic-proof-token' });

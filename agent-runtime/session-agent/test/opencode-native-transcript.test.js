@@ -92,7 +92,7 @@ test('OpenCode long texts are shortened after they are complete', async () => {
       assert.doesNotMatch(text, /sek/);
       assert.ok(text.length <= 50_000);
     }
-    // Everything else is stored as it was written; readers get it masked.
+    // Everything else is stored as it was written.
     assert.equal(rows.at(-2), 'as it is: ' + value);
     assert.equal(rows.at(-1), 'x'.repeat(49_999));
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
