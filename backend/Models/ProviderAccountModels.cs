@@ -48,6 +48,9 @@ public sealed class ProviderAccount
     /// which clears the mark: a sign-in in a session, or a newer token from a pod.
     /// </summary>
     public DateTime? LoginRejectedAt { get; set; }
+    /// <summary>The end date of a setup token the person was told about. The date and not a flag, so a replaced token
+    /// with another date is announced again.</summary>
+    public DateOnly? ExpiryToldFor { get; set; }
 }
 
 /// <summary>

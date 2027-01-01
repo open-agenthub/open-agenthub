@@ -109,7 +109,6 @@ public sealed class CredentialsController : ControllerBase
         catch (ArgumentException e) { return BadRequest(e.Message); }
     }
 
-    /// <summary>Forgets one account. Always 204, for the same reason as <see cref="DeleteSubscription"/>.</summary>
     /// <summary>Stores a token from <c>claude setup-token</c> as an account. It is never returned (docs/claude-setup-token.md).</summary>
     [HttpPost("accounts/claude/setup-tokens")]
     public Task<ActionResult<StoredSetupToken>> AddSetupToken([FromBody] StoreSetupTokenRequest req, CancellationToken ct) => StoreSetupTokenAsync(null, req, ct);
@@ -127,6 +126,7 @@ public sealed class CredentialsController : ControllerBase
         catch (ArgumentException e) { return BadRequest(e.Message); }
     }
 
+    /// <summary>Forgets one account. Always 204, for the same reason as <see cref="DeleteSubscription"/>.</summary>
     [HttpDelete("accounts/{agent}/{id}")]
     public async Task<IActionResult> DeleteAccount(AgentKind agent, string id, CancellationToken ct)
     {

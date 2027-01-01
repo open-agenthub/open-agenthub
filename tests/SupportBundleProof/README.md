@@ -7,7 +7,7 @@ For real I/O proof, use the disposable quickstart k3s VM in `tests/SalesPathAudi
 Build this branch's backend and mount it into the deployment at `/app` (test-only hostPath),
 then run the real collector in the guest with its installed kubectl and Helm. Never run against
 production. Configure distinct synthetic values for API/admin credentials, callback key,
-database password, OIDC client secret, test licence token, session prompt, session secret,
+database password, OIDC client secret, test licence token, session prompt, session secret, Claude setup token,
 user email, event message and unknown Helm field. Keep their exact values in a local JSON array.
 
 Collect both default and opt-in-log bundles. Verify each with:

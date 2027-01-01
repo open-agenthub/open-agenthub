@@ -24,7 +24,7 @@ for (const name of ['agenthub-secrets', 'postgres-secret'])
     const password = decoded.match(/Password=([^;]+)/i)?.[1];
     if (password) canaries.push(password);
   }
-let forward, issuer, session, secret;
+let forward, issuer, session, secret, account;
 let credential = key;
 const base = 'http://127.0.0.1:18883';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -73,6 +73,9 @@ try {
   sql(`INSERT INTO app_license(id, token, instance_key) VALUES (1, '${license}', '${instanceKey}') ON CONFLICT(id) DO UPDATE SET token=EXCLUDED.token, instance_key=EXCLUDED.instance_key;`);
   const prompt = canary('session-prompt'), secretValue = canary('session-secret'), title = canary('session-title');
   secret = (await api('secrets', 'POST', { name: 'SUPPORT_PROOF', delivery: 'env', value: secretValue })).id;
+  // Made up; the hub checks only its form.
+  const setupToken = canary('sk-ant-oat01'), setupLabel = canary('setup-token-label');
+  account = (await api('credentials/accounts/claude/setup-tokens', 'POST', { token: setupToken, label: setupLabel })).account.id;
   // A real scheduled session creates its CronJob, prompt and secret without calling a model.
   session = (await api('sessions', 'POST', { title, prompt, secretIds: [secret], mode: 'Scheduled',
     schedule: '0 0 1 1 *', agent: 'Claude', authMode: 'CustomEndpoint',
@@ -84,6 +87,7 @@ try {
   assert(JSON.stringify(cron).includes(prompt), 'prompt must exist in real cluster resource');
   const allSecrets = JSON.parse(run('kubectl', ['-n', 'agenthub-sessions', 'get', 'secrets', '-o', 'json']));
   assert(JSON.stringify(allSecrets).includes(Buffer.from(secretValue).toString('base64')), 'session secret must reach real cluster');
+  assert(allSecrets.items.some(s => Object.values(s.data || {}).some(v => Buffer.from(v, 'base64').toString().includes(setupToken))), 'setup token must reach real cluster');
   for (const s of allSecrets.items) for (const v of Object.values(s.data || {})) canaries.push(Buffer.from(v, 'base64').toString());
   const unknown = canary('unknown-schema-row');
   sql(`INSERT INTO schema_scripts(name, sha256) VALUES ('${unknown}', 'not-a-real-script');`);
@@ -99,6 +103,7 @@ try {
   finally { sql('ALTER TABLE schema_scripts_support_proof RENAME TO schema_scripts;'); }
   await api('sessions/' + session, 'DELETE', undefined, 204); session = null;
   await api('secrets/' + secret, 'DELETE', undefined, 204); secret = null;
+  await api('credentials/accounts/claude/' + account, 'DELETE', undefined, 204); account = null;
   const node = JSON.parse(run('kubectl', ['get', 'nodes', '-o', 'json'])).items[0].status.addresses.find(x => x.type === 'InternalIP').address;
   const authority = 'http://' + node + ':18084';
   issuer = spawn('node', ['tests/SupportBundleProof/issuer.mjs'], { env: { ...process.env, PROOF_ISSUER: authority }, stdio: 'ignore' });
@@ -128,6 +133,7 @@ try {
 } finally {
   if (session) { try { await api('sessions/' + session, 'DELETE', undefined, 204); } catch {} }
   if (secret) { try { await api('secrets/' + secret, 'DELETE', undefined, 204); } catch {} }
+  if (account) { try { await api('credentials/accounts/claude/' + account, 'DELETE', undefined, 204); } catch {} }
   forward?.kill();
   try { run('helm', ['rollback', 'agenthub', String(previous), '-n', 'agenthub', '--wait', '--timeout', '3m']); } finally { issuer?.kill(); }
   sql("UPDATE app_license SET token=NULL, instance_key=NULL WHERE id=1; DELETE FROM schema_scripts WHERE sha256='not-a-real-script';");

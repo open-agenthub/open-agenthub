@@ -20,6 +20,24 @@ PROXY_PORT=18461 EVENTS=events-switch.jsonl node cli/mock.mjs & node cli/tui.mjs
 `tui.mjs` runs `status`, `limit`, `policy`, `model`, `refused` or `switch` in the real terminal; each needs a stand-in
 of its own with the matching `EVENTS`. What the real provider answers to a setup token is not measured here.
 
+## The session server (`server/`)
+
+The real session server with the real CLI, the hooks as the entrypoint writes them, and a stand-in hub. Needs `proot`, because
+the runtime's paths are fixed. `AGENT` is the `agent-runtime` folder, `NODE_PTY` a built `node-pty`.
+
+```bash
+PROXY_PORT=18791 EVENTS=ev-server.jsonl node cli/mock.mjs &
+export PROXY_PORT=18791 EVENTS=ev-server.jsonl PROOT=$(which proot) AGENT=../../agent-runtime
+node server/server.mjs life                     # start, replace, sign in, back, refused, masked; WITH_KEY=1 adds an API key
+node server/server.mjs nomod empty              # also 404, 403, none: what is left without the extension (about 2 minutes each)
+```
+
+## A hub from before this (`old-hub/`)
+
+`New.cs` and `Old.cs` are two console programs: one references `backend/` of this branch, the other that of the tag `v1.47.0` in a
+worktree of its own. `New write <dir>/before.json` prints the account's id, `Old <dir> <id>` changes the secret in the ways the old
+hub does, `New check <dir>` says what is left of the token.
+
 ## The design
 
 `page.mjs` puts `AccountsPane.vue` into the real settings page while it is served and takes the pictures;
