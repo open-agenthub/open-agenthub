@@ -37,7 +37,7 @@ test('prepare scopes OPENCODE_API_KEY to the agent child', () => {
 test('interactive start hands the prompt to the TUI', () => {
   assert.deepEqual(driver.buildCommand(environment(), true), { cmd: 'opencode', args: [] });
   assert.deepEqual(driver.buildCommand(environment({ AGENTHUB_PROMPT: 'fix it' }), true),
-    { cmd: 'opencode', args: ['--prompt', 'fix it'] });
+    { cmd: 'opencode', args: ['--prompt=fix it'] });
 });
 
 test('interactive resume continues the last session without replaying the prompt', () => {
@@ -58,14 +58,14 @@ test('resume needs restored state and permission to resume', () => {
 test('subscription login runs in the PTY before the TUI', () => {
   const command = driver.buildCommand(environment({ AGENTHUB_OPENCODE_LOGIN: '1', AGENTHUB_PROMPT: 'go' }), true);
   assert.equal(command.cmd, 'bash');
-  assert.deepEqual(command.args, [path.join(__dirname, '..', '..', 'opencode', 'login.sh'), '--prompt', 'go']);
+  assert.deepEqual(command.args, [path.join(__dirname, '..', '..', 'opencode', 'login.sh'), '--prompt=go']);
   assert.equal(driver.isResumeCommand(command), false);
 });
 
 test('unattended modes use opencode run without bypassing the policy plugin', () => {
   for (const mode of ['autonomous', 'scheduled']) {
     const command = driver.buildCommand(environment({ AGENTHUB_MODE: mode, AGENTHUB_PROMPT: 'task' }), true);
-    assert.deepEqual(command, { cmd: 'opencode', args: ['run', 'task'] });
+    assert.deepEqual(command, { cmd: 'opencode', args: ['run', '--', 'task'] });
     // --auto (and its aliases) would approve whatever the plugin let through *and* anything it
     // never saw; approval belongs to the plugin alone.
     assert.ok(!command.args.some(arg => /auto|yolo|skip-permissions/.test(arg)));
@@ -73,7 +73,7 @@ test('unattended modes use opencode run without bypassing the policy plugin', ()
   const resumed = driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'task', AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1'
   }), true);
-  assert.deepEqual(resumed.args, ['run', '--continue', 'task']);
+  assert.deepEqual(resumed.args, ['run', '--continue', '--', 'task']);
   assert.equal(driver.isResumeCommand(resumed), true);
 });
 
@@ -114,5 +114,5 @@ test('installCredential writes the hub file and the next start refreshes the con
 
   driver.installCredential({ ...env, AGENTHUB_MODE: 'autonomous' }, body, target, fs);
   const unattended = { ...env, AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'task', AGENTHUB_OPENCODE_REFRESH_CONFIG: '1' };
-  assert.deepEqual(driver.buildCommand(unattended, true).args, [refresh, 'run', '--continue', 'task']);
+  assert.deepEqual(driver.buildCommand(unattended, true).args, [refresh, 'run', '--continue', '--', 'task']);
 });
