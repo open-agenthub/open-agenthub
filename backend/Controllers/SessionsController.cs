@@ -89,7 +89,8 @@ public sealed class SessionsController : ControllerBase
         var shared = _access is null ? null : await _access.ResolveUserAsync(Owner, id, ct);
         if (shared is null) return NotFound();
         var browser = _browsers is null ? BrowserSummary.Stopped : await _browsers.GetSummaryAsync(id, ct);
-        return Ok(SharedSessionSanitizer.Sanitize(shared, browser).WithDeadline(shared.Session) with { ReportedModel = shared.Session.ReportedModel });
+        var schedule = (await _svc.CheckSchedulesAsync([id], ct)).GetValueOrDefault(id);
+        return Ok(SharedSessionSanitizer.Sanitize(shared, browser).WithDeadline(shared.Session).WithSchedule(schedule) with { ReportedModel = shared.Session.ReportedModel });
     }
 
     [HttpPost]
@@ -272,6 +273,19 @@ public sealed class SessionsController : ControllerBase
 
     private ObjectResult CopiesPending(SessionSecretCopiesPendingException e) =>
         StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = "secret_copies_pending", error = e.Message, sessions = e.Sessions });
+
+    /// <summary>For a routine whose schedule is missing in the cluster (docs/missing-schedules.md). The owner only.</summary>
+    [HttpPost("{id}/schedule")]
+    public async Task<ActionResult<SessionInfo>> CreateScheduleAgain(string id, CancellationToken ct)
+    {
+        try { return Ok(await _svc.CreateScheduleAgainAsync(Owner, id, ct)); }
+        catch (SessionCreationRefusedException e) { return StatusCode(e.Status, new { code = e.Code, error = e.Message }); }
+        catch (KeyNotFoundException) { return NotFound(); }
+        catch (AgentNotAllowedException e) { return ForbiddenAgent(e); }
+        catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
+        catch (ArgumentException e) { return BadRequest(new { error = e.Message }); }
+        catch (InvalidOperationException e) { return Conflict(new { error = e.Message }); }
+    }
 
     [HttpPost("{id}/resume")]
     public async Task<ActionResult<SessionInfo>> Resume(string id, CancellationToken ct)

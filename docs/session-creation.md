@@ -55,6 +55,8 @@ creation used to end with an error and forget the key while the session stayed, 
   is not confirmed, and the answer is 503 `creation_unsettled`. Repeating the request completes that routine, and so does
   the key alone. The CronJob is named after the session, so the cluster keeps one even if the first request arrives late.
   `starting_since` on the row says whether a request is open ([handover](apikey-handover.md)).
+- **Completing checks the rights again**, like a first start ([Routines without a schedule](missing-schedules.md)). A missing login or a
+  lost right keeps routine and key, and the 503 says the reason.
 - **Only the first request decides to take a session back.** It knows that nobody was told of the session yet. A refused
   repetition does not know what existed meanwhile, so it answers 503 and removes nothing. It only finishes a withdrawal
   that the first request began and could not end.
@@ -78,6 +80,7 @@ the change names the old one.
 | no key | `open` | A start stores its session | `INSERT … ON CONFLICT DO NOTHING` in `WriteAsync`, in the session's transaction; primary key `(owner, key)` |
 | `open` | `confirmed` | Somebody has seen the start work | `ConfirmCreationAsync`: `session_id = @id AND state <> 'withdrawn'` |
 | `open` | `withdrawn` | The first request knows that nothing was started | `WithdrawCreationAsync`: `session_id = @id AND state <> 'confirmed'` |
+| `open` | `confirmed` | The owner had a missing schedule created again | `ConfirmCreationOfAsync`: by the session itself, `state <> 'withdrawn'`, under its lock; refused before while `withdrawn` |
 | `withdrawn` | no key | The session's row is gone | `ForgetCreationAsync`: `session_id = @id AND state <> 'confirmed'` and no such session |
 | no key | `open`, newer session ("replaced") | The same request again after a withdrawal | the `INSERT` above; changes meant for the old session no longer match |
 | `confirmed` | `confirmed`, session gone | The session was deleted | no change to the key, so the answer is 410 and nothing is created again |
@@ -88,9 +91,9 @@ There is no way from `confirmed` or `withdrawn` to another state of the same ses
 before an unconfirmed routine is completed, the hub takes the session's lock and then reads the key again. A CronJob that
 is still created for a session that is gone is deleted right away by the request that created it.
 
-Not covered: a hub that ends after storing a routine and before asking the cluster. Only the repeated request completes
-it, because the API sources that came with the task may not be stored yet. Until then the routine looks like any other in
-the list and can only be deleted there.
+A hub that ends after storing a routine and before asking the cluster leaves it without a schedule. Repeating the request
+completes it, and so does the key alone unless API sources came with the task and are not stored yet. Without the key the
+list says that the schedule is missing and offers to create it ([Routines without a schedule](missing-schedules.md)).
 
 Rejected:
 
