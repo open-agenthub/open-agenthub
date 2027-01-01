@@ -450,6 +450,9 @@ public record CreateSessionRequest
     public string? Image { get; init; }
 
     public bool? CommitTrailer { get; init; }
+    /// <summary>Whether the repository's own agent settings start with the session
+    /// (docs/project-agent-settings.md): false leaves them out, null is "as before", which uses them.</summary>
+    public bool? RepositorySettings { get; init; }
 
     /// <summary>Run as root inside the container so tools can be installed (apt, npm -g, …).
     /// The pod stays unprivileged (no privileged mode, no hostPath, NetworkPolicies apply).</summary>
@@ -567,6 +570,9 @@ public record UpdateSessionRequest
     /// <summary>Custom container image; empty string resets to the default agent image.</summary>
     public string? Image { get; init; }
     public bool? CommitTrailer { get; init; }
+    /// <summary>Whether the repository's own agent settings start with the session
+    /// (docs/project-agent-settings.md): false leaves them out, null is "as before", which uses them.</summary>
+    public bool? RepositorySettings { get; init; }
     public bool? RunAsRoot { get; init; }
     /// <summary>Auto-approve tool permissions. Unlike the other fields this takes effect
     /// immediately — the backend evaluates it per permission request, so it can be flipped
@@ -782,7 +788,7 @@ public static class SessionDuplication
             // supersedes legacy AllowedTools instead of rehydrating it later.
             AllowedTools = request.Policy is null ? Deserialize<List<string>>(source.AllowedToolsJson) : new List<string>(),
             Image = source.Image,
-            CommitTrailer = source.CommitTrailer, RunAsRoot = source.RunAsRoot,
+            CommitTrailer = source.CommitTrailer, RepositorySettings = source.RepositorySettings, RunAsRoot = source.RunAsRoot,
             AutoApprove = source.AutoApprove,
             Cpu = request.Cpu ?? source.Cpu,
             Memory = request.Memory ?? source.Memory,
@@ -919,6 +925,9 @@ public record SessionInfo
     /// <summary>Custom image of the session (null = default agent image).</summary>
     public string? Image { get; init; }
     public bool? CommitTrailer { get; init; }
+    /// <summary>Whether the repository's own agent settings start with the session
+    /// (docs/project-agent-settings.md): false leaves them out, null is "as before", which uses them.</summary>
+    public bool? RepositorySettings { get; init; }
     public bool RunAsRoot { get; init; }
     /// <summary>Runs of this scheduled session may use the integrated browser.</summary>
     public bool ScheduledBrowser { get; init; }

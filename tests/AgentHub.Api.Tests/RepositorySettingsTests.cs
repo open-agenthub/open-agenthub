@@ -1,0 +1,116 @@
+using System.Text.Json;
+using AgentHub.Api.Models;
+using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
+using k8s;
+using k8s.Models;
+using Xunit;
+
+namespace AgentHub.Api.Tests;
+
+/// <summary>Whether a repository's own agent settings start with a session (docs/project-agent-settings.md).</summary>
+public class RepositorySettingsTests
+{
+    private const string Variable = AgentPodSpecFactory.RepositorySettingsVariable;
+
+    [Theory]
+    [InlineData(null, "1")]
+    [InlineData(true, "1")]
+    [InlineData(false, "0")]
+    public void OnlyAnExplicitNoLeavesThemOut(bool? setting, string value) =>
+        Assert.Equal(value, AgentPodSpecFactory.RepositorySettingsValue(setting));
+
+    [Theory]
+    [InlineData("""{"title":"x"}""", null)]
+    [InlineData("""{"title":"x","repositorySettings":false}""", false)]
+    public void ARequestWithoutTheField_MeansAsBefore(string json, bool? expected) =>
+        Assert.Equal(expected, JsonSerializer.Deserialize<CreateSessionRequest>(json, JsonSerializerOptions.Web)!.RepositorySettings);
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACopyKeepsTheValue(bool? setting)
+    {
+        var source = new SessionRecord { Id = "s", Owner = "o", Title = "t", CallbackToken = "x", RepositorySettings = setting };
+        Assert.Equal(setting, SessionDuplication.CopyableRequest(source, new DuplicateSessionRequest("copy", null, false, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null)).RepositorySettings);
+    }
+
+    [Fact]
+    public async Task ARoutineGetsTheValueInItsTemplate_AndARuntimeThatKnowsIt()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        await rig.Service.UpdateRuntimeImageAsync("owner", "sid");
+        var current = (await AgentAsync(rig)).Image;
+        await SetImageAsync(rig, "example.com/claude:old");
+        var names = rig.TemplateEnvNames.Where(name => name != Variable).ToList();
+
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { RepositorySettings = false });
+        Assert.Equal("0", rig.TemplateEnvValue(Variable));
+        Assert.Equal(current, (await AgentAsync(rig)).Image);
+        Assert.False(rig.Record.RepositorySettings);
+
+        await SetImageAsync(rig, "example.com/claude:old");
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { RepositorySettings = true });
+        Assert.Equal("1", rig.TemplateEnvValue(Variable));
+        Assert.Equal("example.com/claude:old", (await AgentAsync(rig)).Image);
+        Assert.Single(rig.TemplateEnvNames, Variable);
+        Assert.Equal(names, rig.TemplateEnvNames.Where(name => name != Variable));
+    }
+
+    [Fact]
+    public async Task AnEditWithoutTheField_ChangesNeitherTheValueNorTheTemplate()
+    {
+        await using var rig = await ScheduleClusterRig.Start();
+        rig.Record.RepositorySettings = false;
+        var version = await VersionAsync(rig);
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { Title = "new", RepositorySettings = null });
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { Title = "new", RepositorySettings = false });
+        Assert.False(rig.Record.RepositorySettings);
+        Assert.Equal(version, await VersionAsync(rig));
+    }
+
+    [Theory]
+    [InlineData("https://Git.Example.com/Team/Repo.git", "git.example.com/Team/Repo")]
+    [InlineData("https://user:secret@git.example.com/Team/Repo/", "git.example.com/Team/Repo")]
+    [InlineData("git@git.example.com:Team/Repo.git", "git.example.com/Team/Repo")]
+    [InlineData("ssh://git@git.example.com/Team/Repo", "git.example.com/Team/Repo")]
+    [InlineData("https://git.example.com:8443/a/b?token=x#y", "git.example.com:8443/a/b")]
+    [InlineData("https://git.example.com", "")]
+    [InlineData("nonsense", "")]
+    [InlineData(null, "")]
+    public void ARepositoryHasOneName_WithoutCredentials(string? url, string key) =>
+        Assert.Equal(key, RepositorySettingsChoices.Key(url));
+
+    [PostgreSqlFact]
+    public async Task TheLastChoiceIsRememberedPerPersonAndRepository()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var choices = new RepositorySettingsChoices(db.Configuration);
+        await choices.RememberAsync("one", ["https://git.example.com/a/b.git", "git@git.example.com:a/b", "", "https://git.example.com/c/d"], false, default);
+        await choices.RememberAsync("one", ["https://git.example.com/c/d"], true, default);
+        await choices.RememberAsync("two", ["https://git.example.com/a/b"], true, default);
+        Assert.Equal(new Dictionary<string, bool> { ["git.example.com/a/b"] = false, ["git.example.com/c/d"] = true }, await choices.ListAsync("one", default));
+        Assert.Equal(new Dictionary<string, bool> { ["git.example.com/a/b"] = true }, await choices.ListAsync("two", default));
+        Assert.Empty(await choices.ListAsync("three", default));
+    }
+
+    [PostgreSqlFact]
+    public async Task ANewTriggerLeavesThemOut_AnOldOneKeepsUsingThem()
+    {
+        await using var database = await WebhookTriggerDatabase.CreateAsync();
+        CreateWebhookTriggerRequest Request(bool use) => new() { Name = "t", PromptTemplate = "p", RepositorySettings = use };
+        Assert.False((await database.Store.CreateAsync("alice", new() { Name = "t", PromptTemplate = "p" }, "protected:x")).RepositorySettings);
+        var created = await database.Store.CreateAsync("alice", Request(true), "protected:x");
+        Assert.True((await database.Store.GetByIdAsync(created.Id))!.Info.RepositorySettings);
+        Assert.Equal("protected:x", (await database.Store.GetByIdAsync(created.Id))!.SecretProtected);
+    }
+
+    private static Task<V1CronJob> CronAsync(ScheduleClusterRig rig) => rig.Cluster.BatchV1.ReadNamespacedCronJobAsync("session-sid", "proof");
+    private static async Task<string> VersionAsync(ScheduleClusterRig rig) => (await CronAsync(rig)).Metadata.ResourceVersion;
+    private static async Task<V1Container> AgentAsync(ScheduleClusterRig rig) =>
+        (await CronAsync(rig)).Spec.JobTemplate.Spec.Template.Spec.Containers.Single(c => c.Name == "agent");
+    private static Task SetImageAsync(ScheduleClusterRig rig, string image) => rig.Cluster.BatchV1.PatchNamespacedCronJobAsync(
+        new V1Patch(KubernetesJson.Serialize(new object[] { new { op = "replace", path = "/spec/jobTemplate/spec/template/spec/containers/0/image", value = image } }),
+            V1Patch.PatchType.JsonPatch), "session-sid", "proof");
+}

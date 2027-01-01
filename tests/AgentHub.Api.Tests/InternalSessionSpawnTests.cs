@@ -40,6 +40,22 @@ public class InternalSessionSpawnTests
         Assert.Equal("child", svc.CreateRequest.Title);
     }
 
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData(null, false, false)]
+    [InlineData(null, true, null)]
+    [InlineData(true, false, false)]
+    [InlineData(false, null, false)]
+    [InlineData(false, true, false)]
+    public async Task Spawn_CanLeaveRepositorySettingsOut_ButNotBringThemIn(bool? parentValue, bool? asked, bool? expected)
+    {
+        var svc = new RecordingSessionService();
+        var parent = Parent();
+        parent.RepositorySettings = parentValue;
+        await Controller(parent, svc).Spawn(ParentId, new CreateSessionRequest { Title = "child", Prompt = "p", RepositorySettings = asked }, CancellationToken.None);
+        Assert.Equal(expected, svc.CreateRequest!.RepositorySettings);
+    }
+
     [Fact]
     public async Task Spawn_WithoutProjectOrMcp_InheritsBothFromTheParent()
     {

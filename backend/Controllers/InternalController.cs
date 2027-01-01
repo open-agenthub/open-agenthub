@@ -894,6 +894,8 @@ public sealed class InternalController : ControllerBase
         {
             ParentSessionId = id,
             Repos = InheritRepoProviders(req.Repos, rec.ReposJson),
+            // An agent can leave a repository's settings out of its child, but not bring them in.
+            RepositorySettings = req.RepositorySettings == false ? false : rec.RepositorySettings,
             ProjectId = req.ProjectId ?? rec.ProjectId,
             McpConfigJson = inheritMcp ? rec.McpConfigJson : req.McpConfigJson,
             McpServerIds = inheritMcp ? await AccessibleParentServerIdsAsync(rec, ct) : req.McpServerIds
