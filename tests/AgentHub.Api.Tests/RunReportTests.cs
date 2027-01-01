@@ -65,6 +65,25 @@ public class RunReportTests
         Assert.Contains(summary, notice?.Text);
     }
 
+    // #1090: after the skill reminder the transcript's last text is no longer what the run answered.
+    [PostgreSqlTheory]
+    [InlineData("Succeeded", "The real answer.", "The real answer.")]
+    [InlineData("Succeeded", null, "Nothing new.")]
+    [InlineData("Succeeded", " ", "Nothing new.")]
+    [InlineData("Failed", "The real answer.", "Agent exited unsuccessfully.")]
+    public async Task TheNoticeOfARunCarriesItsAnswer_NotItsReplyToTheReminder(string status, string? summary, string expected)
+    {
+        await using var db = await SceneAsync();
+        var hub = new Hub(db, new FakeRuns(A), A);
+        await hub.StatusAsync("Running");
+        await db.Sessions.SetTranscriptAsync("s1", "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Nothing new.\"}]}}\n");
+        await hub.StatusAsync(status, summary);
+        await db.ExecuteAsync("UPDATE chat_completions SET due=now()");
+        var notice = (await new ChatCompletions(db.Configuration).ClaimAsync(default))?.Text;
+        Assert.Contains(expected, notice);
+        Assert.Equal(expected == "The real answer.", notice!.Contains("The real answer."));
+    }
+
     [PostgreSqlFact]
     public async Task OnlyTheCurrentRunReportsItsModel()
     {
@@ -451,7 +470,7 @@ public class RunReportTests
         }
 
         public Task AskAsync() => Controller.Notify("s1", new InternalController.NotifyBody("Which file?", "question"), default);
-        public Task<IActionResult> StatusAsync(string status) => Controller.Status("s1", new InternalController.StatusBody(status), default);
+        public Task<IActionResult> StatusAsync(string status, string? summary = null) => Controller.Status("s1", new InternalController.StatusBody(status, Summary: summary), default);
     }
 
     private sealed class Plain : AgentHub.Api.Notifications.INotifier

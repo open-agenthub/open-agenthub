@@ -6,6 +6,7 @@
 # to approve tools at all — only real questions may reach the messengers.
 payload="$(cat)"
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 NODE_BIN="${AGENTHUB_NODE_BIN:-node}"
 if [ "$NODE_BIN" = "node" ] && [ -x "/mnt/c/Program Files/nodejs/node.exe" ]; then NODE_BIN="/mnt/c/Program Files/nodejs/node.exe"; fi
 CURL_BIN="${AGENTHUB_CURL_BIN:-curl}"
@@ -25,6 +26,7 @@ body="$(printf '%s' "$payload" | "$NODE_BIN" -e '
     // Older CLIs sent no notification_type; their permission prompt is the one fixed phrase.
     if (!kind && /^Claude needs your permission\b/.test(p.message || "")) return;
     let msg = p.message || "The agent is waiting for your reply.";
+    let read = null;
     try {
       const fs = require("fs");
       const path = require("path");
@@ -45,22 +47,35 @@ body="$(printf '%s' "$payload" | "$NODE_BIN" -e '
         let e; try { e = JSON.parse(lines[i]); } catch { continue; }
         if (e.type === "assistant" && e.message && Array.isArray(e.message.content)) {
           const t = e.message.content.filter(x => x.type === "text").map(x => x.text).join("\n").trim();
-          if (t) { msg = t; break; }
+          if (t) { msg = read = t; break; }
         }
       }
     } catch {}
+    // After the skill reminder the last text is the reply to the reminder. The person gets the
+    // answer before it, and with it what else was asked or answered since (#1090).
+    let earlier = {};
+    let reminderTurn = null;
+    try { reminderTurn = require(process.argv[1]); } catch {}
+    if (kind === "idle_prompt") {
+      try {
+        const notice = reminderTurn.idleMessage(p, read);
+        if (notice) { msg = notice.message; if (notice.earlier) earlier = { earlier: notice.earlier }; }
+        reminderTurn.forget();
+      } catch {}
+    }
     // idle_prompt: Claude sits at its prompt a minute after answering. The relays still need the
     // event to open their thread; the hub must not take it for an open question (#343).
     const idle = kind === "idle_prompt" ? { idle: true } : {};
-    process.stdout.write(JSON.stringify({ message: msg.slice(0, 12000).replace(/[\uD800-\uDBFF]$/, ""), event: "question", ...idle }));
+    process.stdout.write(JSON.stringify({ message: reminderTurn ? reminderTurn.whole(msg) : msg, event: "question", ...idle, ...earlier }));
   });
-')"
+' "$SCRIPT_DIR/../../common/reminder-turn.js")"
 
 # Empty body = filtered out (permission notification) — nothing to forward.
 [ -z "$body" ] && exit 0
 
-"$CURL_BIN" -fsS -X POST "${AGENTHUB_CALLBACK_URL}/notify" \
+# Through stdin: an answer can be longer than one argument may be.
+printf '%s' "$body" | "$CURL_BIN" -fsS -X POST "${AGENTHUB_CALLBACK_URL}/notify" \
   -H "X-Agent-Token: ${AGENTHUB_CALLBACK_TOKEN}" \
   ${AGENTHUB_RUN_UID:+-H "X-Agent-Run: ${AGENTHUB_RUN_UID}"} \
   -H "Content-Type: application/json" \
-  -d "$body" >/dev/null 2>&1 || true
+  --data-binary @- >/dev/null 2>&1 || true
