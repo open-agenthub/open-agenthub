@@ -160,7 +160,8 @@ and rerun `tests/OpenClawBuiltinMcpProof` and `openclaw backup create --verify`.
 
 ### The first message stays text (every CLI)
 
-The first message of a session is an argument of the CLI, behind the `--` separator (OpenCode's screen: `--prompt=`).
+The first message of a session is an argument of the CLI, behind the `--` separator
+(OpenCode's screen: `--prompt=`, OpenClaw: the value of `--message`).
 A version that reads arguments differently can take it for an option or a command, and still installs and prints
 its version. So run `tests/FirstMessageProof` in the new Claude Code, Codex and OpenCode images; all cases must pass.
 For Cursor, start one real session with the message `--version` and one with `mcp`: both must be answered as a
