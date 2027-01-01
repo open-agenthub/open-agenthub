@@ -191,9 +191,10 @@ public sealed class InternalController : AgentResponseController
     /// <param name="Earlier">The answer the same turn gave before <paramref name="Message"/>, not yet relayed (#1090).</param>
     /// <param name="Continued">The turn already reported an answer, and <paramref name="Message"/> comes on top of it (#1105).</param>
     /// <param name="Turn">Names the turn, the same in every report of it. Runtimes without it have no additions.</param>
+    /// <param name="Waiting">The prompts that had not started when the turn ended (<see cref="ChatPromptKey"/>, #1121).</param>
     /// <param name="Failed"><paramref name="Message"/> is the CLI's report of a failed model call.</param>
     public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null, string? Earlier = null,
-        bool Continued = false, bool Failed = false, string? Turn = null);
+        bool Continued = false, bool Failed = false, string? Turn = null, string[]? Waiting = null);
 
     [HttpGet("commit-trailer"), ResponseCache(NoStore = true)]
     public async Task<IActionResult> CommitTrailer(string id, [FromServices] SessionDefaultsStore defaults, CancellationToken ct)
@@ -346,7 +347,8 @@ public sealed class InternalController : AgentResponseController
             && await _completions.TrackedAsync(id, ct);
         if (completion)
             await CompleteAsync(rec, body.Failed ? "stopped with an error" : body.Message.TrimEnd() is [.., '?' or '？'] ? "waiting for you" : "done",
-                body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued));
+                body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued,
+                    body.Waiting?.Where(key => key is { Length: 32 }).Take(10).ToArray()));
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();

@@ -551,7 +551,7 @@ public sealed class TelegramUpdateService : BackgroundService
 
         try
         {
-            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(binding.SessionId, binding.Owner, "telegram", ct);
+            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(binding.SessionId, binding.Owner, "telegram", ct, text);
             var handled = _shared is null ? (bool?)null :
                 await _shared.OwnerAnswerAsync(info.Agent, binding.SessionId, binding.Owner, binding.Owner, podIp, text,
                     u.ReplyToMessageId is { } mid ? u.ChatId + "/" + mid : null, begin, async message =>

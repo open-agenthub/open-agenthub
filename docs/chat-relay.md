@@ -110,6 +110,27 @@ turn joins it too: either can be the answer a person waits for. Treating it like
 dropped a question after "done", and before it replaced the answer. We did not reopen the message for
 every idle notice, because the plain ones repeat what was sent.
 
+### A message that waits while a turn is running (#1121)
+
+Codex takes a message that arrives during a turn into that turn. Claude Code runs it as the next one when
+the last answer is already being written. The end of the first turn then counted as the answer to the
+message, and the real answer was missing in the chat.
+
+No hook says that a waiting prompt starts, and the prompt hook names the turn that is running. The transcript
+has the queue, so the `Stop` hook reads it and reports the prompts that still wait
+(`common/waiting-prompts.js`), at most ten, each as a hash keyed with the session's callback token. The hub
+keeps the same key of what it typed (`ChatPromptKey`) in the row of the message, and only as long as nobody
+has answered. An end of a turn with only waiting messages open changes nothing. With an earlier message open
+too, it answers that one, and the others stay open.
+
+- *Rejected: a mark that some prompt waits.* When a message from chat is running and somebody types a prompt in
+  the web behind it, the mark holds back the right answer.
+- *Rejected: counting the rows of the queue.* A `dequeue` names no prompt, and Claude takes a person's prompt
+  before the end of a background command that came earlier. A prompt has started when its text follows.
+
+A text the CLI changed, an unreadable transcript or an older runtime means "nothing waits", as before. Only
+Claude Code reports this. OpenCode and Cursor are not measured.
+
 An older runtime sends neither field and behaves as before. An older hub ignores both: it gets the answer
 in `message` for a plain reminder turn, and only the later text when something else was answered.
 

@@ -40,7 +40,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 notice text,
                 PRIMARY KEY(session_id, platform)
             );
-            ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS prompt uuid, ADD COLUMN IF NOT EXISTS turn text, ADD COLUMN IF NOT EXISTS reported text[];
+            ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS prompt uuid, ADD COLUMN IF NOT EXISTS turn text, ADD COLUMN IF NOT EXISTS reported text[], ADD COLUMN IF NOT EXISTS open text[];
             CREATE INDEX IF NOT EXISTS chat_completions_due ON chat_completions(due) WHERE due IS NOT NULL;
             """, ct);
     }
@@ -67,15 +67,28 @@ public sealed class ChatCompletions(IConfiguration cfg)
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task BeginAsync(string id, string owner, string platform, CancellationToken ct)
+    /// <param name="text">What is typed into the terminal. A report can then say that this prompt has not started yet.</param>
+    public async Task BeginAsync(string id, string owner, string platform, CancellationToken ct, string? text = null)
     {
+        string? token = null;
+        if (text is not null)
+        {
+            await using var find = _db.CreateCommand("SELECT callback_token FROM sessions WHERE id=$1");
+            find.Parameters.AddWithValue(id);
+            token = await find.ExecuteScalarAsync(ct) as string;
+        }
+        // The prompts nobody has answered yet stay beside the new one, the ten latest.
         await using var cmd = _db.CreateCommand("""
-            INSERT INTO chat_completions(session_id, platform, owner, prompt) VALUES ($1,$2,$3,gen_random_uuid())
-            ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, prompt=excluded.prompt, answered=false, due=NULL, notice=NULL, turn=NULL, reported=NULL
+            INSERT INTO chat_completions AS c (session_id, platform, owner, prompt, open) VALUES ($1,$2,$3,gen_random_uuid(),ARRAY[$4])
+            ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, prompt=excluded.prompt, answered=false, due=NULL, notice=NULL, turn=NULL, reported=NULL,
+                open=(CASE WHEN c.answered OR c.notice IS NOT NULL OR c.owner<>$3 THEN '{}' ELSE COALESCE(c.open, '{}') END || excluded.open)
+                    [GREATEST(1, CASE WHEN c.answered OR c.notice IS NOT NULL OR c.owner<>$3 THEN 0 ELSE cardinality(COALESCE(c.open, '{}')) END - 8):]
             """);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(platform);
         cmd.Parameters.AddWithValue(owner);
+        // Never among the waiting ones: then the next report answers it, as without a text.
+        cmd.Parameters.AddWithValue(string.IsNullOrEmpty(token) ? "" : ChatPromptKey.For(text!, token));
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -119,7 +132,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
             INSERT INTO chat_completions AS c (session_id,platform,owner,answered)
             SELECT $1,$2,$3,true WHERE $4 OR $5 IS NOT NULL AND EXISTS(
                 SELECT FROM chat_completions WHERE session_id=$1 AND platform=$2 AND owner=$3)
-            ON CONFLICT(session_id,platform) DO UPDATE SET answered=true, due=NULL, notice=NULL
+            ON CONFLICT(session_id,platform) DO UPDATE SET answered=true, due=NULL, notice=NULL, open=NULL
             WHERE COALESCE(c.prompt, {NoPrompt}) = COALESCE($5, {NoPrompt})
             """);
         cmd.Parameters.AddWithValue(session.Id);
@@ -138,30 +151,38 @@ public sealed class ChatCompletions(IConfiguration cfg)
     }
 
     /// <summary>Which turn a notice reports, and whether it comes on top of what that turn already reported (#1105).</summary>
-    public readonly record struct Report(string? Turn, bool Added);
+    public readonly record struct Report(string? Turn, bool Added, string[]? Waiting = null);
 
     /// <param name="report">While a notice waits, every notice that names its turn joins it, so that neither the end of one
     /// turn nor the answer of the next is lost; the row then names the later turn. After it was sent, only an addition of
     /// the turn it names is sent as well. The same text of the same turn again changes nothing. When one side names no
     /// turn, an addition can only join a waiting notice, and every other notice replaces a waiting one and is dropped
-    /// after it.</param>
+    /// after it. The end of a turn is no answer to a prompt that had not started (#1121): with only such prompts open it
+    /// changes nothing, and with an earlier one open too it is sent and the others stay open.</param>
     public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct, Report report = default)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
         await QueueAsync(conn, null, session, platform, notice, ct, report);
     }
 
+    // The open prompts that wait according to the report. Two can have the same text, so they are counted.
+    private const string StillOpen = """
+        ARRAY(SELECT key FROM (SELECT key, row_number() OVER (PARTITION BY key) AS number FROM unnest(c.open) AS key) AS known
+            WHERE number <= (SELECT count(*) FROM unnest($8) AS waiting WHERE waiting=key))
+        """;
+
     internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct, Report report = default)
     {
-        await using var cmd = new NpgsqlCommand("""
+        await using var cmd = new NpgsqlCommand($$"""
             INSERT INTO chat_completions AS c (session_id,platform,owner,notice,due,turn,reported)
             SELECT $1,$2,$3,$4,now()+interval '3 seconds',$6,ARRAY[md5(COALESCE($6,'') || ' ' || $4)]
             WHERE $5 OR EXISTS(SELECT FROM chat_completions WHERE session_id=$1 AND platform=$2 AND owner=$3)
-            ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false, turn=COALESCE(excluded.turn, CASE WHEN $7 THEN c.turn END),
+            ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false, open={{StillOpen}}, turn=COALESCE(excluded.turn, CASE WHEN $7 THEN c.turn END),
                 notice=CASE WHEN $7 OR c.turn IS NOT NULL AND $6 IS NOT NULL THEN COALESCE(c.notice || E'\n\n', '') ELSE '' END || $4,
                 reported=CASE WHEN $7 OR c.turn IS NOT NULL AND $6 IS NOT NULL THEN COALESCE(c.reported, '{}') ELSE '{}' END || excluded.reported
             WHERE c.owner=$3 AND (NOT c.answered OR $7 AND COALESCE(c.turn=$6, false))
                 AND NOT (($7 OR $6 IS NOT NULL) AND excluded.reported[1]=ANY(COALESCE(c.reported, '{}')))
+                AND (cardinality(COALESCE(c.open, '{}'))=0 OR cardinality({{StillOpen}})<cardinality(c.open))
             """, conn, tx);
         cmd.Parameters.AddWithValue(session.Id);
         cmd.Parameters.AddWithValue(platform);
@@ -170,6 +191,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
         cmd.Parameters.AddWithValue(session.Mode != SessionMode.Interactive);
         cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)report.Turn ?? DBNull.Value);
         cmd.Parameters.AddWithValue(report.Added);
+        cmd.Parameters.AddWithValue(report.Waiting ?? []);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -180,7 +202,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 SELECT session_id,platform,notice FROM chat_completions
                 WHERE due <= now() ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED
             )
-            UPDATE chat_completions c SET answered=true, due=NULL, notice=NULL
+            UPDATE chat_completions c SET answered=cardinality(COALESCE(c.open, '{}'))=0, due=NULL, notice=NULL
             FROM ready r WHERE c.session_id=r.session_id AND c.platform=r.platform
             RETURNING c.session_id,c.owner,c.platform,r.notice
             """);

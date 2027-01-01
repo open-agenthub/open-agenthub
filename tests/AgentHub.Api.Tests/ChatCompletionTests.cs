@@ -259,4 +259,81 @@ public class ChatCompletionTests
         await store.QueueAsync(session, "telegram", "after the conversion", default);
         Assert.Equal("after the conversion", await SentAsync());
     }
+
+    public record PromptCase(string Prompt, string Text, string Key);
+
+    [Fact]
+    public void APromptHasTheSameKeyAsInTheRuntime()
+    {
+        var cases = System.Text.Json.JsonSerializer.Deserialize<PromptCase[]>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "prompt-keys.json")), System.Text.Json.JsonSerializerOptions.Web)!;
+        Assert.NotEmpty(cases);
+        Assert.All(cases, c => Assert.Equal((c.Text, c.Key), (ChatPromptKey.Text(c.Prompt), ChatPromptKey.For(c.Prompt, "callback-token"))));
+    }
+
+    // #1121: Claude runs a message that arrives late in a turn as the next turn.
+    [PostgreSqlFact]
+    public async Task TheEndOfATurnIsNoAnswerToAPromptThatHadNotStarted()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("alice", "s1");
+        var store = new ChatCompletions(db.Configuration);
+        await store.InitializeAsync();
+        var session = (await db.Sessions.GetByIdAsync("s1"))!;
+        session.Mode = SessionMode.Interactive;
+        string Key(string text) => ChatPromptKey.For(text, session.CallbackToken);
+        Task Write(string text) => store.BeginAsync("s1", "alice", "telegram", default, text);
+        Task End(string answer, string turn, params string[] waiting) =>
+            store.QueueAsync(session, "telegram", answer, default, new(turn, false, waiting.Select(Key).ToArray()));
+        async Task<string?> SentAsync()
+        {
+            await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
+            return (await store.ClaimAsync(default))?.Text;
+        }
+        // A turn from the web ends while the message waits. The answer comes any time later.
+        await Write("And the tests?");
+        await End("web answer", "t1", "And the tests?");
+        Assert.Null(await SentAsync());
+        await End("the tests pass", "t2");
+        Assert.Equal("the tests pass", await SentAsync());
+        await End("next web answer", "t3");
+        Assert.Null(await SentAsync());
+
+        // The message from chat is running, and what waits was typed in the web.
+        await Write("And the tests?");
+        await End("the tests pass", "t4", "something else");
+        Assert.Equal("the tests pass", await SentAsync());
+
+        // Two messages from chat: the first is running, the second waits. Each gets its answer, also in a hurry.
+        foreach (var hurry in new[] { false, true })
+            foreach (var second in new[] { "And the docs?", "And the tests?" })
+            {
+                await Write("And the tests?");
+                await Write(second);
+                await End("the tests pass", "t5", second);
+                if (!hurry) Assert.Equal("the tests pass", await SentAsync());
+                await End("the docs are ready", "t6");
+                Assert.Equal(hurry ? "the tests pass\n\nthe docs are ready" : "the docs are ready", await SentAsync());
+                await End("web answer", "t7");
+                Assert.Null(await SentAsync());
+            }
+
+        // Both wait behind a turn from the web, and the CLI takes both as one turn.
+        await Write("And the tests?");
+        await Write("And the docs?");
+        await End("web answer", "t8", "And the tests?", "And the docs?");
+        Assert.Null(await SentAsync());
+        await End("both are ready", "t9");
+        Assert.Equal("both are ready", await SentAsync());
+
+        // Many messages, and one whose text the hub did not note.
+        for (var i = 0; i < 25; i++) await Write("message " + i);
+        await End("web answer", "t10", Enumerable.Range(16, 9).Select(i => "message " + i).ToArray());
+        Assert.Equal("web answer", await SentAsync());
+        await End("all done", "t11");
+        Assert.Equal("all done", await SentAsync());
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await End("an answer", "t12", "something else");
+        Assert.Equal("an answer", await SentAsync());
+    }
 }

@@ -17,6 +17,7 @@
 // busytwo   like busyanswer with two messages, one after the other
 // busyagent like busyanswer, but a message of another agent arrives (PRIORITY=1: with priority)
 // busytask  like busyanswer, but a background command ends
+// busymixed a background command ends, then a person writes
 // skill     the agent opens a skill in the reminder's turn before it answers
 // unattended  an autonomous run (claude -p): which text is the last one of the run
 // priority  another agent's priority message is appended to the reminder's turn by the fleet mod
@@ -118,7 +119,7 @@ const model = http.createServer(async (request, response) => {
       else if (['personmid', 'priority'].includes(scenario)) blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: { command: 'sleep 4', description: 'Wait' } }]
       else blocks = [{ type: 'text', text: scenario === 'question' ? 'Shall I save it as a skill?' : 'Nothing new for the library.' }]
     } else if (asked.includes('tool_result')) blocks = [{ type: 'text', text: reminderRequested ? 'Nothing new for the library.' : 'THE REAL ANSWER' }]
-    else blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: scenario === 'busytask' ? { command: 'sleep 2', description: 'Wait', run_in_background: true } : { command: 'touch made-by-agent', description: 'Create a file' } }]
+    else blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: ['busytask', 'busymixed'].includes(scenario) && !held ? { command: 'sleep 2', description: 'Wait', run_in_background: true } : { command: 'touch made-by-agent', description: 'Create a file' } }]
   }
   if (!side) log('model', kind, '->', blocks[0].text || blocks[0].name)
   const message = { id: 'msg_' + Date.now(), type: 'message', role: 'assistant', model: data.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } }
@@ -183,6 +184,13 @@ const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} --
       CLAUDE_CONFIG_DIR: undefined, CLAUDE_BIN: process.env.CLAUDE_BIN || 'claude' } : {}) } })
 let screen = ''
 cli.stdout.on('data', data => { screen += data })
+// With FORWARD a message comes from Telegram, and the hub notes it before it is typed. CHAT=first: the prompt
+// of the running turn, and what waits was typed in the web. CHAT=both: both. Otherwise the one that waits.
+const fromChat = async text => {
+  if (!process.env.FORWARD) return
+  await fetch(process.env.FORWARD + '/__tg/update', { method: 'POST', body: JSON.stringify({ message: { chat: { id: 5 }, message_id: 100, message_thread_id: 11, text } }) })
+  await wait(2500)
+}
 // PERSON_TEXT=lines|long: whether the waiting row holds the message as it was written.
 const personText = { lines: 'PERSON has a question\nwith a second line\n\nand ünïcode 😀', long: 'PERSON ' + 'word '.repeat(500).trim() }[process.env.PERSON_TEXT] || 'PERSON has a question'
 const type = async text => { cli.stdin.write(text); await wait(400); cli.stdin.write('\r') }
@@ -192,16 +200,14 @@ try {
   else {
   await until(() => /\? for shortcuts|❯/.test(screen), 40000)
   await wait(2500)
+  if (process.env.CHAT) await fromChat('please do the work')
   await type('please do the work')
   await until(() => reminderRequested || held || scenario === 'failed' || events.filter(event => event.hook_event_name === 'Stop').length >= 2, 40000)
   if (scenario.startsWith('busy')) {
     await wait(300)
-    // The hub notes a message from chat before it types it.
-    if (process.env.FORWARD) {
-      await fetch(process.env.FORWARD + '/__tg/update', { method: 'POST', body: JSON.stringify({ message: { chat: { id: 5 }, message_id: 100, message_thread_id: 11, text: 'PERSON has a question' } }) })
-      await wait(2500)
-    }
+    if (process.env.CHAT !== 'first') await fromChat(personText)
     if (scenario === 'busyagent') inbox.push({ id: 'm-1', from: 'child-1', fromTitle: 'Worker', body: 'FLEET please report', priority: process.env.PRIORITY === '1', interrupt: false })
+    else if (scenario === 'busymixed') { await wait(4000); log('person types'); await type(personText) }
     else if (scenario !== 'busytask') { log('person types'); await type(personText) }
     if (scenario === 'busytwo') { await wait(500); await type('PERSON asks again') }
     if (scenario === 'busytask' || scenario === 'busyagent') await wait(4000)
