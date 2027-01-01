@@ -53,8 +53,8 @@ if (copies)
 {
     builder.Services.AddSingleton<SharedChatStore>();
     builder.Services.AddSingleton<Func<DecisionRequestService>>(sp => sp.GetRequiredService<DecisionRequestService>);
-    builder.Services.AddSingleton<SharedTelegramRelay>();
-    builder.Services.AddSingleton<INotifier>(sp => sp.GetRequiredService<SharedTelegramRelay>());
+    builder.Services.AddSingleton<SharedChatRelay>();
+    builder.Services.AddSingleton<INotifier>(sp => sp.GetRequiredService<SharedChatRelay>());
 }
 var service = DispatchProxy.Create<ISessionService, Unused>();
 builder.Services.AddSingleton(service);

@@ -137,6 +137,7 @@ data:
   Oidc__ClientId: {{ .Values.oidc.clientId | quote }}
   Oidc__Scope: {{ .Values.oidc.scope | quote }}
   Oidc__RequireHttpsMetadata: {{ .Values.oidc.requireHttpsMetadata | quote }}
+  Oidc__EmailsManaged: {{ .Values.oidc.emailsManaged | default false | quote }}
   {{- $authMode := include "agenthub.authMode" . }}
   {{- if eq $authMode "oidc" }}
   {{- with include "agenthub.formerApiKeyOwner" . }}

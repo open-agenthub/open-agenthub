@@ -182,15 +182,55 @@ public sealed class SlackClient : ISlackUserEmails
                 return null;
             }
             var userId = ldoc.RootElement.GetProperty("user").GetProperty("id").GetString();
-
-            using var or = await c.PostAsJsonAsync("https://slack.com/api/conversations.open",
-                new { users = userId }, ct);
-            using var odoc = JsonDocument.Parse(await or.Content.ReadAsStringAsync(ct));
-            if (odoc.RootElement.TryGetProperty("ok", out var ook) && ook.GetBoolean())
-                return odoc.RootElement.GetProperty("channel").GetProperty("id").GetString();
-            return null;
+            return userId is null ? null : await OpenImAsync(userId, ct);
         }
         catch (Exception ex) { _log.LogWarning(ex, "Slack DM resolution by e-mail failed"); return null; }
+    }
+
+    /// <summary>The bot's direct conversation with a person, or null.</summary>
+    public async Task<string?> OpenImAsync(string userId, CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await Client(_opts.BotToken).PostAsJsonAsync("https://slack.com/api/conversations.open", new { users = userId }, ct);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            return doc.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean()
+                ? doc.RootElement.GetProperty("channel").GetProperty("id").GetString() : null;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "Slack conversations.open error"); return null; }
+    }
+
+    /// <summary>
+    /// The active person with exactly this address. Slack may answer with somebody it does not vouch for: a bot, a
+    /// deactivated account, an address not confirmed there, or a member of a foreign workspace.
+    /// </summary>
+    public async Task<SlackPerson> FindPersonAsync(string email, CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await Client(_opts.BotToken).GetAsync($"https://slack.com/api/users.lookupByEmail?email={Uri.EscapeDataString(email)}", ct);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
+            {
+                var error = root.TryGetProperty("error", out var e) ? e.GetString() : "unknown";
+                if (error == "users_not_found") return new(null);
+                _log.LogWarning("Slack lookupByEmail failed: {Err}", error);
+                return new(null, Failed: true);
+            }
+            var user = root.GetProperty("user");
+            bool Is(string name, bool value) => user.TryGetProperty(name, out var flag) &&
+                flag.ValueKind == (value ? JsonValueKind.True : JsonValueKind.False);
+            var same = user.TryGetProperty("profile", out var profile) && profile.TryGetProperty("email", out var found) &&
+                string.Equals(found.GetString(), email, StringComparison.OrdinalIgnoreCase);
+            return new(same && !Is("deleted", true) && !Is("is_bot", true) && !Is("is_stranger", true) && !Is("is_email_confirmed", false)
+                ? user.GetProperty("id").GetString() : null);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _log.LogWarning(ex, "Slack lookupByEmail error");
+            return new(null, Failed: true);
+        }
     }
 
     /// <summary>The workspace-verified email of a Slack user (users.info), or null.</summary>
@@ -229,3 +269,6 @@ public sealed class SlackClient : ISlackUserEmails
         return null;
     }
 }
+
+/// <summary>Id is null when Slack has no such person, or, with Failed, did not answer.</summary>
+public sealed record SlackPerson(string? Id, bool Failed = false);

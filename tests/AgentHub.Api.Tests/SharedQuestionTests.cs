@@ -111,13 +111,13 @@ public partial class SharedTelegramTests
             Assert.Equal("Which?", Assert.Single(owner.Events).Message);
             owner.Events.Clear();
             hook.Cancel();
-            await a.Relay.DrainAsync();
+            await a.Drain();
             var id = (await b.Store.ForOwnerAsync("s", "owner", null, Ct))!.Value;
             var copies = await b.Store.ReceiptsAsync(null, null, null, Ct, id);
             Assert.Equal(2, copies.Count);
             if (dialog) await Controller(b).QuestionState("s", new(false, null), Ct);
             else await Controller(b).TurnStarted("s", Ct);
-            await b.Relay.DrainAsync();
+            await b.Drain();
             Assert.Equal("closed", (await a.Store.QuestionAsync(id, Ct))!.State);
             await a.Handle(copies[0], text: "Late");
             Assert.Contains("closed", bot.Calls.Last().Text);
@@ -128,7 +128,7 @@ public partial class SharedTelegramTests
         {
             await db.ExecuteAsync("UPDATE sessions SET agent=@agent WHERE id='s'", new Npgsql.NpgsqlParameter("agent", agent));
             await Controller(a).Notify("s", new("Choose", "question", false, SingleReply: agent != "Claude"), Ct);
-            await a.Relay.DrainAsync();
+            await a.Drain();
             Assert.Equal("Choose", Assert.Single(owner.Events).Message);
             owner.Events.Clear();
             var notice = bot.Calls.Last();
@@ -145,10 +145,10 @@ public partial class SharedTelegramTests
         var bot = new DecisionRelayPostgresTests.RecordingTelegram();
         var a = new Replica(db, bot);
         var b = new Replica(db, bot);
-        var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid(), dialog: null);
+        var prompt = new SharedChatRelay.Prompt(Guid.NewGuid(), dialog: null);
         await db.Sessions.AskAsync("s", prompt.Id, Ct);
         await a.Relay.AskAsync((await db.Sessions.GetByIdAsync("s"))!, "Choose several", prompt);
-        await a.Relay.DrainAsync();
+        await a.Drain();
         var copy = (await b.Store.ReceiptsAsync(null, null, null, Ct, prompt.Id)).First();
         await b.Handle(copy, text: "Blue");
         Assert.Contains("Please answer this one in AgentHub", bot.Calls.Last().Text);
@@ -191,13 +191,13 @@ public partial class SharedTelegramTests
         var a = new Replica(db, bot);
         var b = new Replica(db, bot);
         var session = (await db.Sessions.GetByIdAsync("s"))!;
-        var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid(), new("launch-a", 1));
+        var prompt = new SharedChatRelay.Prompt(Guid.NewGuid(), new("launch-a", 1));
         await db.Sessions.AskAsync("s", prompt.Id, Ct);
         await prompt.RecordAsync("1", "99");
         Assert.Null(await b.Relay.OwnerAnswerAsync(AgentKind.Claude, "s", "owner", "owner", "127.0.0.1", "Red",
             "1/99", null, _ => throw new InvalidOperationException(), Ct));
         await a.Relay.AskAsync(session, "Which?", prompt);
-        await a.Relay.DrainAsync();
+        await a.Drain();
         Assert.Empty(bot.Calls);
 
         var pending = Guid.NewGuid();
@@ -244,7 +244,7 @@ public partial class SharedTelegramTests
         Assert.False(await Send("1/99"));
         Assert.Empty(input);
         Assert.True(await Send(null));
-        await b.Relay.DrainAsync();
+        await b.Drain();
         Assert.Equal(new[] { "New task", "\r" }, input.ToArray());
         Assert.Equal("closed", (await a.Store.QuestionAsync(id, Ct))!.State);
     }
@@ -327,7 +327,7 @@ public partial class SharedTelegramTests
         var result = (await a.Store.QuestionAsync(id, Ct))!;
         Assert.Equal("sent", result.State);
         Assert.Equal(new[] { result.Actor == "owner" ? "Red" : $"[Reply from {result.Actor}] Blue", "\r" }, input.ToArray());
-        await Task.WhenAll(a.Relay.DrainAsync(), b.Relay.DrainAsync());
+        await Task.WhenAll(a.Drain(), b.Drain());
         var edits = bot.Calls.Where(c => c.Method == "editMessageText").ToList();
         Assert.Equal(2, edits.Count);
         Assert.All(edits, c => Assert.Contains($"Answered by {result.Actor}", c.Text));

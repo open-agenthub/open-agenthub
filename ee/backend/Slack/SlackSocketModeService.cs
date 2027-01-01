@@ -34,7 +34,7 @@ public sealed class SlackSocketModeService : BackgroundService
     private readonly ChatRepoService _repos;
     private readonly WorkingIndicator _indicator;
     private readonly IAgentPodRequests _pods;
-    private readonly AgentHub.Api.Ee.Sharing.SharedTelegramRelay? _shared;
+    private readonly AgentHub.Api.Ee.Sharing.SharedChatRelay? _shared;
     private readonly SlackSenderGate _senders;
     private readonly ISlackTargetResolver? _targets;
     private readonly int _agentPort;
@@ -53,7 +53,7 @@ public sealed class SlackSocketModeService : BackgroundService
         IAgentPodRequests pods, SlackSenderGate senders, IConfiguration cfg, ILogger<SlackSocketModeService> log,
         DecisionRequestService? decisions = null, IDecisionRequestStore? decisionRequests = null, ChatCompletions? completions = null, ISlackTargetResolver? targets = null,
         ChatFollowUps? followUps = null,
-        AgentHub.Api.Ee.Sharing.SharedTelegramRelay? sharedQuestions = null)
+        AgentHub.Api.Ee.Sharing.SharedChatRelay? sharedQuestions = null)
     {
         _targets = targets;
         _titles = new(() => sessions);
@@ -172,10 +172,18 @@ public sealed class SlackSocketModeService : BackgroundService
         var thread = await _threads.GetByThreadTsAsync(threadTs, ct);
         if (thread is null)
         {
+            if (_decisions is not null && _shared?.Chat<AgentHub.Api.Ee.Sharing.SharedSlackChat>() is { Enabled: true } copies &&
+                await copies.HandleReplyAsync(_shared, ev, threadTs, Unescape(textReply), ids.Length > 0, _decisions, ct)) return;
             if (await HandlePromptReplyAsync(ev, threadTs, textReply, ids.Length > 0, ct)) return;
             if (ev.TryGetProperty("channel", out var channelValue) && channelValue.GetString() is { } channel &&
                 await _threads.IsDeletedThreadAsync(channel, threadTs, ct))
                 await _slack.PostMessageAsync(channel, DeletedThreadAnswer, threadTs, ct);
+            // A copy whose share ended has no receipt any more. In the direct conversation the message above is then
+            // the bot's own, and silence would look like an accepted answer.
+            else if (channelValue.ValueKind == JsonValueKind.String && channelValue.GetString() is ['D', ..] dm &&
+                ev.TryGetProperty("user", out var writing) && writing.GetString() is { } person &&
+                ev.TryGetProperty("parent_user_id", out var parent) && parent.GetString() != person)
+                await _slack.PostEphemeralAsync(dm, person, $":information_source: {AgentHub.Api.Ee.Sharing.SharedChatRelay.Invalid}", threadTs, ct);
             return;
         }
 
@@ -409,6 +417,14 @@ public sealed class SlackSocketModeService : BackgroundService
         if (!p.TryGetProperty("actions", out var actions) || actions.GetArrayLength() == 0) return;
 
         var actionId = actions[0].TryGetProperty("action_id", out var a) ? a.GetString() ?? "" : "";
+        if (actionId.StartsWith(AgentHub.Api.Ee.Sharing.SharedChatRelay.Action, StringComparison.Ordinal))
+        {
+            var (from, thread) = Container(p);
+            var message = p.TryGetProperty("container", out var c) && c.TryGetProperty("message_ts", out var ts0) ? ts0.GetString() : null;
+            if (_decisions is not null && _shared?.Chat<AgentHub.Api.Ee.Sharing.SharedSlackChat>() is { } copies)
+                await copies.HandleButtonAsync(_shared, actionId, from, message, thread, SlackUserId(p), _decisions, ct);
+            return;
+        }
         if (DecisionAction.TryParse(actionId, out var option, out var decisionId))
         {
             await HandleDecisionClickAsync(p, decisionId, option, ct);
@@ -617,7 +633,7 @@ public sealed class SlackSocketModeService : BackgroundService
 
     private const string DeletedThreadAnswer = ":wastebasket: This session was deleted. This thread remains as its history.";
 
-    private static string Escape(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+    internal static string Escape(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 
     // Message text arrives with these three encoded, unlike a modal's value; the answer is kept as typed.
     private static string Unescape(string s) => s.Replace("&lt;", "<").Replace("&gt;", ">").Replace("&amp;", "&");

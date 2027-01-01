@@ -1,0 +1,242 @@
+// -----------------------------------------------------------------------------
+// Open AgentHub Enterprise Edition — Session sharing.
+// Part of the Enterprise Edition; NOT covered by the AGPL-3.0 license of the
+// open-core. Source-available under the Open AgentHub Enterprise License
+// (see ee/LICENSE); a valid subscription is required for production use.
+// -----------------------------------------------------------------------------
+using AgentHub.Api.Chat;
+using AgentHub.Api.Chat.Telegram;
+using AgentHub.Api.Licensing;
+using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
+
+namespace AgentHub.Api.Ee.Sharing;
+
+/// <summary>What one chat does for the copies. Who gets one, what it says and who may answer is the same for all of
+/// them and stays in <see cref="SharedChatRelay"/>.</summary>
+public interface ISharedChat
+{
+    /// <summary>Stored with every copy, and shown as the place where an answer came from.</summary>
+    string Name { get; }
+    bool Enabled { get; }
+    int MaxLength { get; }
+    /// <summary>The parts of a long message follow in the thread of the first one. Only that one is a copy then: it has
+    /// the buttons, and a reply in its thread refers to it.</summary>
+    bool OneThread { get; }
+    string ReplyHint { get; }
+    /// <summary>The text as this chat wants it, after masking and before it is split.</summary>
+    string Encode(string text);
+    /// <summary>The person's own conversation, or null when they cannot be reached there.</summary>
+    Task<string?> OpenAsync(SharedTarget target, CancellationToken ct);
+    /// <summary>Whether the conversation is still this person's and, for an answer, whether the sender is them.</summary>
+    Task<bool> ReachesAsync(SharedTarget target, string? sender, CancellationToken ct);
+    Task<string?> SendAsync(SharedTarget target, string text, int? options, string? first, Func<Task<bool>> current, CancellationToken ct);
+    Task EditAsync(SharedTarget target, string message, string text, Func<Task<bool>> current, CancellationToken ct);
+    /// <summary>Why this person gets nothing here, as a code for the page. Null when they do.</summary>
+    Task<string?> ProblemAsync(string person, CancellationToken ct);
+}
+
+/// <summary>A press or a reply that names one delivered message. Sender is null where the chat itself proves who it is.</summary>
+public sealed record SharedReply(string Chat, string Message, string? Sender, string? Button, string? Text, bool File = false);
+
+/// <summary>Copies have their own route. They never pin a chat or change the owner's binding.</summary>
+public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<ISharedChat> chats,
+    ISessionService sessions, IDecisionRequestStore requests, IEnterpriseLicense license,
+    ILogger<SharedChatRelay> log, Func<DecisionRequestService> getDecisions, ChatTitles titles,
+    [FromKeyedServices(SharedChatRelay.Deliveries)] ChatDeliveries deliveries, IAgentPodRequests? pods = null,
+    IConfiguration? configuration = null) : ICompletionObserver, IDecisionObserver
+{
+    /// <summary>The copies have a queue of their own: a session with many people must not use up the room that the
+    /// owner's messages need.</summary>
+    public const string Deliveries = "shared-copies";
+    public const string Prefix = "📨 Shared by ";
+    public const string Action = "shared:";
+    public const string Off = "off";
+    private readonly ISharedChat[] _chats = chats.ToArray();
+
+    // Stored with a waiting completion (chat_completions). A hub of the version before delivers it under this name.
+    public string Platform => "shared-telegram";
+    public bool Enabled => license.Enabled && _chats.Any(c => c.Enabled);
+
+    public T? Chat<T>() where T : class, ISharedChat => _chats.OfType<T>().FirstOrDefault();
+
+    private ISharedChat? ChatOf(SharedTarget target) =>
+        license.Enabled ? _chats.FirstOrDefault(c => c.Enabled && c.Name == target.Platform) : null;
+
+    // First one queue for the session, which keeps the order of its events, then one for each person and chat, so that
+    // nobody waits for somebody else's slow chat. The agent's hook waits for none of it.
+    private Task Queue(string session, Func<CancellationToken, Task> work)
+    {
+        if (Enabled && !deliveries.Enqueue(session, "copies", work)) log.LogWarning("The copies of session {Id} were not sent: the hub shuts down", session);
+        return Task.CompletedTask;
+    }
+
+    private void ForRecipient(SharedTarget target, Func<CancellationToken, Task> work)
+    {
+        if (!deliveries.Enqueue(target.Session, $"copies to {target.Platform}, {target.Recipient}", work))
+            log.LogWarning("A copy of session {Id} was not sent: the hub shuts down", target.Session);
+    }
+
+    /// <summary>Asked before every part, retry, edit and answer: access, share, switch, and the person's own chat.</summary>
+    private async Task<bool> CurrentAsync(SharedTarget target, CancellationToken ct, string? sender = null) =>
+        ChatOf(target) is { } chat && await store.FindAsync(target, ct) is { } now &&
+        await chat.ReachesAsync(now with { Chat = target.Chat }, sender, ct);
+
+    public Task CompleteAsync(SessionRecord session, string message, CancellationToken ct) =>
+        Queue(session.Id, token => DeliverAsync(session, _ => message, null, token));
+
+    public Task NotifyAsync(SessionRecord session, string eventType, string message, CancellationToken ct = default) =>
+        eventType is "finished" or "failed" ? CompleteAsync(session, message, ct) : Task.CompletedTask;
+
+    public Task ApprovalAsync(SessionRecord session, CancellationToken ct) =>
+        CompleteAsync(session, $"An approval is waiting for {session.Owner}.", ct);
+
+    public Task OpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct = default) =>
+        request.ResumeBinding is not null ? Task.CompletedTask
+            : Queue(session.Id, token => DeliverAsync(session, chat => TelegramDecisionRelay.Body(request, chat.ReplyHint), request, token));
+
+    /// <summary>For each chat of this hub: null when the person gets copies there, otherwise why not.</summary>
+    public async Task<IReadOnlyList<SharedChatState>> StatesAsync(string person, CancellationToken ct)
+    {
+        var states = new List<SharedChatState>();
+        if (license.Enabled)
+            foreach (var chat in _chats.Where(c => c.Enabled)) states.Add(new(chat.Name, await chat.ProblemAsync(person, ct)));
+        return states;
+    }
+
+    private async Task DeliverAsync(SessionRecord session, Func<ISharedChat, string> message, DecisionRequest? question, CancellationToken ct, Guid? ordinary = null)
+    {
+        var targets = (await store.CandidatesAsync(session.Id, session.Owner, ct)).Where(t => ChatOf(t) is not null).ToList();
+        if (targets.Count == 0) return;
+        // As the owner's own messages name it: the title is the owner's, and so is the store it is prepared with.
+        var title = await titles.ForChatAsync(session.Owner, session.Title, ct);
+        // Mask before splitting. Button labels use numbers so an option cannot bypass masking.
+        Task<string> MaskAsync(string text) => sessions.MaskSessionSecretsAsync(session.Id, text, ct);
+        var header = Prefix + await MaskAsync(session.Owner + "\n" + ChatFormatting.Header(session.Id, title) + "\n");
+        var intro = targets.All(t => t.Introduced) ? ""
+            : await MaskAsync($"{session.Owner} shared this session with you. Turn off messages below or in Shared with you.\n");
+        foreach (var group in targets.GroupBy(t => t.Platform))
+        {
+            var chat = ChatOf(group.First())!;
+            var body = await MaskAsync(message(chat));
+            foreach (var target in group)
+                ForRecipient(target, token => SendAsync(chat, target, header, target.Introduced ? "" : intro, body, question, ordinary, token));
+        }
+    }
+
+    private async Task SendAsync(ISharedChat chat, SharedTarget candidate, string header, string intro, string body,
+        DecisionRequest? question, Guid? ordinary, CancellationToken ct)
+    {
+        if (await chat.OpenAsync(candidate, ct) is not { } conversation) return;
+        var target = candidate with { Chat = conversation };
+        string? first = null;
+        var closed = false;
+        async Task<bool> AllowedAsync(CancellationToken token) => !closed && await CurrentAsync(target, token) &&
+            (ordinary is null || await store.OpenAsync(ordinary.Value, token, includeNotice: true));
+        var room = chat.MaxLength - chat.Encode(header + intro).Length;
+        await ChatFormatting.SendPartsAsync(Encoded(chat, body, room), AllowedAsync, async (i, part, token) =>
+        {
+            var copy = i == 0 || !chat.OneThread;
+            var mid = await chat.SendAsync(target, chat.Encode(header + (i == 0 ? intro : "")) + part,
+                copy ? question?.Options.Count ?? 0 : null, first, () => AllowedAsync(token), token);
+            if (mid is null) return false;
+            first ??= mid;
+            if (!copy) return true;
+            await store.RecordAsync(target, mid, question?.Id, token, ordinary);
+            if (ordinary is { } key && !await store.OpenAsync(key, token, includeNotice: true))
+            {
+                closed = true;
+                await UpdateCopyAsync(new(target, mid, null, key), token);
+            }
+            // The closing observer on a different replica may already have read the receipts.
+            else if (question is not null && await requests.GetAsync(question.Id, token) is { } latest &&
+                latest.Status != DecisionRequest.Pending)
+            {
+                closed = true;
+                await CloseAsync(new(target, mid, question.Id), await getDecisions().ShownAsync(latest, token), token);
+            }
+            return true;
+        }, ct);
+    }
+
+    // Encoding makes some characters longer, and a cut through an encoded one would show its rest.
+    private static IReadOnlyList<string> Encoded(ISharedChat chat, string text, int room) =>
+        ChatFormatting.Split(text, room).SelectMany(part => chat.Encode(part) is { } encoded && encoded.Length <= room
+            ? [encoded] : ChatFormatting.Split(part, room / 5).Select(chat.Encode)).ToList();
+
+    public Task ResolvedAsync(DecisionRequest request, CancellationToken ct = default) => Queue(request.SessionId, async token =>
+    {
+        foreach (var copy in await store.ReceiptsAsync(request.Id, null, null, token))
+            ForRecipient(copy.Target, t => CloseAsync(copy, request, t));
+    });
+
+    private async Task CloseAsync(SharedReceipt receipt, DecisionRequest request, CancellationToken ct)
+    {
+        var target = receipt.Target;
+        if (request.SessionId != target.Session || request.Owner != target.Owner) return;
+        await EditAsync(receipt, $"{target.Owner}\n{request.Question}\n{DecisionRelayText.Closed(request)}", ct);
+    }
+
+    private async Task EditAsync(SharedReceipt receipt, string text, CancellationToken ct)
+    {
+        if (ChatOf(receipt.Target) is not { } chat) return;
+        var shown = Prefix + await sessions.MaskSessionSecretsAsync(receipt.Target.Session, text, ct);
+        await chat.EditAsync(receipt.Target, receipt.Message, chat.Encode(shown), () => CurrentAsync(receipt.Target, ct), ct);
+    }
+
+    public const string Invalid = "This message is no longer valid.";
+    private const string Retry = "Could not check this reply. Please try again.";
+
+    /// <summary>What to tell the sender, or null when the message is not a copy.</summary>
+    public async Task<string?> HandleAsync(ISharedChat chat, SharedReply reply, DecisionRequestService decisions, CancellationToken ct)
+    {
+        try { return await AnswerAsync(chat, reply, decisions, ct); }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "The check of a reply to a shared {Chat} copy failed", chat.Name);
+            return Retry;
+        }
+    }
+
+    private async Task<string?> AnswerAsync(ISharedChat chat, SharedReply reply, DecisionRequestService decisions, CancellationToken ct)
+    {
+        var delivery = (await store.ReceiptsAsync(null, reply.Chat, reply.Message, ct)).SingleOrDefault(r => r.Target.Platform == chat.Name);
+        if (delivery is null) return null;
+        var target = delivery.Target;
+        if (!await CurrentAsync(target, ct, reply.Sender)) return Invalid;
+        if (reply.File) return "Please answer with text. Files are not accepted here.";
+        if (reply.Button == Off)
+            return await store.SetAsync(target.Recipient, target.Session, false, ct, target)
+                ? "Messages turned off." : Invalid;
+        if (delivery.Question is { } question && reply.Button is null && !string.IsNullOrWhiteSpace(reply.Text))
+            return await AnswerCopyAsync(delivery, question, reply.Text, ct);
+        if (delivery.Decision is not { } id) return "This message does not accept replies.";
+        DecisionAnswerBody answer;
+        if (reply.Button is { } button)
+        {
+            if (!int.TryParse(button, out var index)) return Invalid;
+            answer = new(index, null);
+        }
+        else answer = new(null, reply.Text);
+
+        if (await sessions.GetSessionAsync(target.Owner, target.Session, ct) is null ||
+            !await CurrentAsync(target, ct)) return Invalid;
+        try
+        {
+            await decisions.AnswerAsync(target.Recipient, id, answer, chat.Name, ct, delivery);
+            return "Answer accepted.";
+        }
+        catch (DecisionRefusedException e)
+        {
+            if (!await CurrentAsync(target, ct)) return Invalid;
+            if (e.Code == "decision_closed" && await requests.GetAsync(id, ct) is { AnsweredBy: { } actor })
+            {
+                var name = await sessions.MaskSessionSecretsAsync(target.Session, actor, ct);
+                return await CurrentAsync(target, ct) ? $"Already answered by {name}." : Invalid;
+            }
+            return DecisionRelayText.Refused(e.Code);
+        }
+    }
+}
+
+public sealed record SharedChatState(string Chat, string? Problem);

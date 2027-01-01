@@ -32,7 +32,7 @@ public sealed class SignalReceiveService : BackgroundService
     private readonly ChatRepoService _repos;
     private readonly WorkingIndicator _indicator;
     private readonly IAgentPodRequests _pods;
-    private readonly AgentHub.Api.Ee.Sharing.SharedTelegramRelay? _shared;
+    private readonly AgentHub.Api.Ee.Sharing.SharedChatRelay? _shared;
     private readonly int _agentPort;
     private readonly string _frontendOrigin;
     private readonly ILogger<SignalReceiveService> _log;
@@ -46,7 +46,7 @@ public sealed class SignalReceiveService : BackgroundService
     public SignalReceiveService(SignalOptions opts, SignalClient signal, ChatBindingStore bindings,
         UserDirectory users, PermissionStore permissions, ISessionService sessions,
         ChatRepoService repos, WorkingIndicator indicator, IAgentPodRequests pods, IConfiguration cfg, ILogger<SignalReceiveService> log,
-        AgentHub.Api.Ee.Sharing.SharedTelegramRelay? sharedQuestions = null)
+        AgentHub.Api.Ee.Sharing.SharedChatRelay? sharedQuestions = null)
     {
         _shared = sharedQuestions;
         _pods = pods;
