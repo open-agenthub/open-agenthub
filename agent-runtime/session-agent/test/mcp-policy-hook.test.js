@@ -1,5 +1,6 @@
 'use strict';
 
+require('./own-home');
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const fs = require('node:fs');
