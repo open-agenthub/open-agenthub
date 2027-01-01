@@ -14,6 +14,9 @@
 // failed    the model fails before it has answered at all (#1114)
 // busytool  a person writes into an ordinary turn that still has a tool call to make (#1121)
 // busyanswer the same while the turn's last answer is being written
+// busytwo   like busyanswer with two messages, one after the other
+// busyagent like busyanswer, but a message of another agent arrives (PRIORITY=1: with priority)
+// busytask  like busyanswer, but a background command ends
 // skill     the agent opens a skill in the reminder's turn before it answers
 // unattended  an autonomous run (claude -p): which text is the last one of the run
 // priority  another agent's priority message is appended to the reminder's turn by the fleet mod
@@ -45,7 +48,7 @@ const hub = http.createServer(async (request, response) => {
     events.push(data)
     // What a Stop hook could read at this moment about a prompt that still waits.
     if (data.hook_event_name === 'Stop' && data.transcript_path) log('queue', fs.readFileSync(data.transcript_path, 'utf8').split('\n').filter(Boolean)
-      .map(line => JSON.parse(line)).filter(row => row.type === 'queue-operation').map(row => row.operation).join(', ') || 'empty')
+      .map(line => JSON.parse(line)).filter(row => row.type === 'queue-operation').map(row => row.operation + (row.content === undefined ? '' : row.content === personText ? ' (the message as written)' : ' ' + JSON.stringify(row.content.slice(0, 60)) + ' ' + row.content.length)).join(', ') || 'empty')
     log('hook ', data.hook_event_name, JSON.stringify({ stop_hook_active: data.stop_hook_active, type: data.notification_type,
       last: data.last_assistant_message, prompt: data.prompt, error: data.error, prompt_id: data.prompt_id, tasks: data.background_tasks?.length }))
     return response.end('{}')
@@ -97,7 +100,7 @@ const model = http.createServer(async (request, response) => {
   if (!side) {
     const person = asked.includes('PERSON'), fleet = asked.includes('FLEET')
     kind = [reminder && 'reminder', person && 'person', fleet && 'fleet', asked.includes('tool_result') && 'tool_result'].filter(Boolean).join('+') || 'prompt'
-    if (scenario === (asked.includes('tool_result') ? 'busyanswer' : 'busytool') && !held) { held = true; await new Promise(resolve => { releaseBusy = resolve }) }
+    if (scenario === (asked.includes('tool_result') && scenario !== 'busytool' ? scenario : 'busytool') && !held) { held = true; await new Promise(resolve => { releaseBusy = resolve }) }
     if (scenario === 'failed') { log('model', kind, '-> 400'); response.statusCode = 400; response.setHeader('content-type', 'application/json')
       return response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'MODEL FAILED' } })) }
     // How long the answer to the person takes. The "done" notice of the turn before it waits three seconds.
@@ -115,7 +118,7 @@ const model = http.createServer(async (request, response) => {
       else if (['personmid', 'priority'].includes(scenario)) blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: { command: 'sleep 4', description: 'Wait' } }]
       else blocks = [{ type: 'text', text: scenario === 'question' ? 'Shall I save it as a skill?' : 'Nothing new for the library.' }]
     } else if (asked.includes('tool_result')) blocks = [{ type: 'text', text: reminderRequested ? 'Nothing new for the library.' : 'THE REAL ANSWER' }]
-    else blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: { command: 'touch made-by-agent', description: 'Create a file' } }]
+    else blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: scenario === 'busytask' ? { command: 'sleep 2', description: 'Wait', run_in_background: true } : { command: 'touch made-by-agent', description: 'Create a file' } }]
   }
   if (!side) log('model', kind, '->', blocks[0].text || blocks[0].name)
   const message = { id: 'msg_' + Date.now(), type: 'message', role: 'assistant', model: data.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } }
@@ -180,6 +183,8 @@ const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} --
       CLAUDE_CONFIG_DIR: undefined, CLAUDE_BIN: process.env.CLAUDE_BIN || 'claude' } : {}) } })
 let screen = ''
 cli.stdout.on('data', data => { screen += data })
+// PERSON_TEXT=lines|long: whether the waiting row holds the message as it was written.
+const personText = { lines: 'PERSON has a question\nwith a second line\n\nand ünïcode 😀', long: 'PERSON ' + 'word '.repeat(500).trim() }[process.env.PERSON_TEXT] || 'PERSON has a question'
 const type = async text => { cli.stdin.write(text); await wait(400); cli.stdin.write('\r') }
 
 try {
@@ -196,7 +201,13 @@ try {
       await fetch(process.env.FORWARD + '/__tg/update', { method: 'POST', body: JSON.stringify({ message: { chat: { id: 5 }, message_id: 100, message_thread_id: 11, text: 'PERSON has a question' } }) })
       await wait(2500)
     }
-    log('person types'); await type('PERSON has a question'); await wait(1500); releaseBusy() }
+    if (scenario === 'busyagent') inbox.push({ id: 'm-1', from: 'child-1', fromTitle: 'Worker', body: 'FLEET please report', priority: process.env.PRIORITY === '1', interrupt: false })
+    else if (scenario !== 'busytask') { log('person types'); await type(personText) }
+    if (scenario === 'busytwo') { await wait(500); await type('PERSON asks again') }
+    if (scenario === 'busytask' || scenario === 'busyagent') await wait(4000)
+    await wait(1500)
+    releaseBusy()
+  }
   if (scenario === 'priority') {
     await wait(300)
     inbox.push({ id: 'm-1', from: 'child-1', fromTitle: 'Worker', body: 'FLEET please report', priority: true, interrupt: false })

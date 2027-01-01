@@ -33,6 +33,9 @@ Claude's idle notice comes after the "done" notice as it does in a pod, and run 
 
 `busytool` and `busyanswer` type a message into an ordinary turn that is still running (#1121). With
 `FORWARD` the message comes from Telegram as well, and `PERSON_MS` is how long its answer takes.
+`busytwo`, `busyagent` and `busytask` put a second message, one of another agent or the end of a background
+command in its place, and `PERSON_TEXT=lines|long` changes the message. The `queue` lines show what Claude's
+transcript says about waiting prompts at each Stop.
 
 `RUNTIME_SOURCE=<checkout>/agent-runtime` runs the hooks of another version against this backend. For a
 new runtime with an older backend, build the relay host in a checkout of that version.
