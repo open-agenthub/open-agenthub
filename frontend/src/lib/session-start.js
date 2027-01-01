@@ -81,13 +81,13 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
  * from before the key would start a second session. On the error, `settled` means that the key is used up;
  * without it the key has to be kept for the next try. `unanswered`: nobody knows whether there is a session.
  */
-export async function startSession(api, request, { key, routine = false, sending, onLost }) {
+export async function startSession(api, request, { key, routine = false, files, sending, onLost }) {
   let failure, left = false
   const settle = result => { forget(key); return result }
   flying.add(key)
   try {
     try {
-      return settle(sessionOf(await api.createSession(request, { key, sending: () => {
+      return settle(sessionOf(await api.createSession(request, { key, ...(files?.length ? { files } : {}), sending: () => {
         if (sending && !sending()) return false
         remember(key, routine)
         return left = true

@@ -3,8 +3,10 @@
 // GET /api/needs-you; CLI questions, agents waiting for a reply and failed sessions are flags on the
 // session list the app already polls, so they are derived here instead of being listed twice.
 
+import { needsFiles, WAITING_FOR_FILES } from './status.js'
+
 const URGENCY_RANK = { high: 0, normal: 1, low: 2 }
-const KIND_RANK = { approval: 0, upload: 0, decision: 1, question: 2, failure: 3, waiting: 4 }
+const KIND_RANK = { files: 2, approval: 0, upload: 0, decision: 1, question: 2, failure: 3, waiting: 4 }
 
 function sessionTitle(sessions, id, fallback) {
   return sessions.find(s => s.id === id)?.title || fallback || id
@@ -43,7 +45,9 @@ export function inboxItems({ sessions = [], decisions = [], approvals = [], uplo
     // A viewer can neither answer nor reply; the session is not theirs to unblock.
     if (s.accessRole === 'Viewer') continue
     const base = { sessionId: s.id, sessionTitle: s.title || s.id, canAnswer: true, urgency: 'normal' }
-    if (s.questionOpen) {
+    if (needsFiles(s)) {
+      items.push({ ...base, key: 'files:' + s.id, kind: 'files', question: WAITING_FOR_FILES, createdAt: s.createdAt || null })
+    } else if (s.questionOpen) {
       items.push({ ...base, key: `question:${s.id}`, kind: 'question', question: s.questionTitle || '', createdAt: s.lastActivityAt || null })
     } else if (s.phase === 'Failed') {
       items.push({ ...base, key: `failure:${s.id}`, kind: 'failure', reason: s.failureReason || '', createdAt: s.lastActivityAt || null })

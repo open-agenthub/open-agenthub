@@ -120,3 +120,24 @@ it('a start that finishes elsewhere leaves the person where they are', async () 
   await go(newTask)
   expect(text().element.value).toBe('')
 })
+
+it('keeps a file across navigation until Cancel and leaves dropped text to the editor', async () => {
+  await go(newTask)
+  for (const type of ['dragover', 'drop']) {
+    const event = new Event(type, { bubbles: true, cancelable: true })
+    event.dataTransfer = { types: ['text/plain'] }
+    expect(text().element.dispatchEvent(event)).toBe(true)
+  }
+  await text().trigger('drop', { dataTransfer: { types: ['Files'], files: [new File(['x'], 'draft.txt')] } })
+  await go('[data-stub-session]')
+  await go(newTask)
+  expect(wrapper.get('[data-attachment]').text()).toContain('draft.txt')
+  const leave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+  expect(leave()).toBe(false)
+  await go('[data-new-cancel]')
+  expect(leave()).toBe(true)
+  await go(newTask)
+  expect(wrapper.find('[data-attachment]').exists()).toBe(false)
+  expect(leave()).toBe(true)
+  expect(mocks.api.createSession).not.toHaveBeenCalled()
+})
