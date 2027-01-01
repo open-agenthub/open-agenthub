@@ -47,13 +47,14 @@ export const AgentHubPolicy = async (input) => {
       } catch {}
     },
     'tool.execute.before': async (input, output) => {
-      await gate(input && input.tool, output && output.args);
+      await gate(input && input.tool, output && output.args, input?.sessionID);
     },
     // A failed relay must never disturb the session, so nothing here throws.
     event: async ({ event }) => {
       try { limitNotice(event); } catch {}
       try { skills.onEvent(event); } catch {}
       if (event?.type === 'session.idle') {
+        gate.turnEnded(event.properties?.sessionID);
         try {
           const sessionID = event.properties?.sessionID;
           const session = sessionID && await inputClient.session.get({ path: { id: sessionID } });
