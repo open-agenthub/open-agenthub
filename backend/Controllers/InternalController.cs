@@ -1414,7 +1414,9 @@ public sealed class InternalController : AgentResponseController
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
 
-        var scope = await OwnedFleetAsync(rec, ct);
+        IReadOnlyList<SessionInfo> scope;
+        try { scope = await OwnedFleetAsync(rec, ct); }
+        catch (Exception e) when (ClusterSilent(e, ct)) { return TryAgain("The list is not available right now. Ask again in about half a minute."); }
         var result = scope.Select(s => new ProjectAgentInfo(s.Id, s.Title, s.Description, s.Phase, s.Mode,
             s.Agent, s.QuestionPending, s.CreatedAt, Self: s.Id == rec.Id, Owner: rec.Owner, StartProblem: s.StartProblem)).ToList();
         if (_sharing is not null && _access is not null)
@@ -1444,6 +1446,13 @@ public sealed class InternalController : AgentResponseController
         var parentOf = ParentLookup(self, all);
         return all.Where(s => s.Id == self.Id || IsFleetPeer(self, s.Id, s.ProjectId, parentOf)).ToList();
     }
+
+    private const string NotSent = "The message was not sent. Send it again in about half a minute.";
+
+    // A list of sessions names their secrets, and those are in the cluster. As a plain 500 an agent does not learn that
+    // the same request helps later, and gives up or writes something else.
+    private ObjectResult TryAgain(string message) =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = TextUnavailableException.Code, message });
 
     // Peers are the sessions of the same project plus the session's own line: its ancestors and
     // descendants. The line is what session_create builds, and a child started outside any
@@ -1553,13 +1562,27 @@ public sealed class InternalController : AgentResponseController
         IReadOnlyList<SessionInfo> all = [];
         if (!crossOwner)
         {
-            all = await OwnedFleetAsync(rec, ct);
+            try { all = await OwnedFleetAsync(rec, ct); }
+            catch (Exception e) when (ClusterSilent(e, ct)) { return TryAgain(NotSent); }
             if (!all.Any(s => s.Id == target.Id)) return NotFound();
         }
 
         var (priority, interrupt) = AgentMessaging.ResolveFlags(body.Priority, body.Interrupt);
         if (AgentMessaging.RequiresChatInbox(target.UiMode, priority))
             return Conflict(new { code = ChatInboxUnsupportedException.Code, message = ChatInboxUnsupportedException.Detail });
+        // Before it is stored, so that every way the message takes from here has the same text. Without an answer
+        // nothing is stored: the agent sends it again, and a message that is kept as it was could not be taken back.
+        string? replaced;
+        try
+        {
+            var named = await _svc.MaskSessionSecretsAsync(id, text, ct).WaitAsync(AgentMessaging.SecretsLimit, ct);
+            replaced = AgentMessaging.ReplacedNote(text, named);
+            text = named;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return TryAgain(NotSent);
+        }
         var message = new SessionMessageRecord
         {
             Id = Guid.NewGuid().ToString("n")[..12],
@@ -1580,7 +1603,7 @@ public sealed class InternalController : AgentResponseController
         await NotifyAllAsync(target, "agent-message", await AgentMessageNoticeAsync(rec, message, target, text, ct), ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery,
             crossOwner ? null : all.FirstOrDefault(s => s.Id == target.Id), message, rec.Title, ct);
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
+        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason, replaced));
     }
 
     /// <summary>
@@ -1631,7 +1654,7 @@ public sealed class InternalController : AgentResponseController
             var receiver = target.Owner == from.Owner ? sender : await _svc.OwnerMaskAsync(target.Owner, ct);
             string Prepared(string? value) => receiver(sender(value ?? ""));
             return $"Agent \"{Prepared(message.FromTitle ?? from.Title)}\" sent a message to \"{Prepared(target.Title)}\": " +
-                Truncate(Prepared(await _svc.MaskSessionSecretsAsync(from.Id, text, ct)), 300);
+                Truncate(Prepared(text), 300);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {

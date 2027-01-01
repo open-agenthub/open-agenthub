@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
 namespace AgentHub.Api.Models;
 
 /// <summary>
@@ -47,8 +50,10 @@ public sealed record RemoteAgentMessageRequest(string? Body, bool? Priority = nu
 /// <summary>Body of the owner's "Send now" for a message still waiting in the session's inbox.</summary>
 public sealed record PushAgentMessageRequest(bool? Interrupt = null);
 
-/// <summary>What the sender is told about where the message went.</summary>
-public sealed record AgentMessageSendResult(string Id, string To, string DeliveredVia, string? Reason = null);
+/// <summary>What the sender is told about where the message went, and in <c>Note</c> whether secret values were
+/// replaced in it.</summary>
+public sealed record AgentMessageSendResult(string Id, string To, string DeliveredVia, string? Reason = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null);
 
 /// <summary>The ways a message reaches its agent, as reported back to the sender and stored in
 /// <c>session_messages.delivered_via</c>.</summary>
@@ -88,6 +93,24 @@ public static class AgentMessaging
     }
 
     public const int MaxBodyChars = 4000;
+
+    /// <summary>What a sending agent waits for its session's secrets at most.</summary>
+    public static readonly TimeSpan SecretsLimit = TimeSpan.FromSeconds(10);
+
+    /// <summary>Tells the sender which secret values its message no longer has, or null. Otherwise it believes that
+    /// the receiver got them.</summary>
+    public static string? ReplacedNote(string written, string sent)
+    {
+        if (written == sent) return null;
+        // The sender can have written such a name itself.
+        static Dictionary<string, int> Names(string text) => SecretName.Matches(text).GroupBy(m => m.Groups[1].Value).ToDictionary(g => g.Key, g => g.Count());
+        var before = Names(written);
+        var names = Names(sent).Where(n => n.Value > before.GetValueOrDefault(n.Key)).Select(n => n.Key).ToList();
+        return (names.Count == 1 ? "1 secret value was replaced by its name: " : $"{names.Count} secret values were replaced by their names: ")
+            + string.Join(", ", names) + ". The receiver did not get the value.";
+    }
+
+    private static readonly Regex SecretName = new(@"\[secret:([^\]]+)\]", RegexOptions.Compiled);
 
     /// <summary>Messages per inbox poll — keep delivery batches small even when the
     /// in-pod MCP client allows larger collection responses.</summary>

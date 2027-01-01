@@ -61,6 +61,7 @@ public class EmptyService : DispatchProxy
     {
         nameof(ISessionService.ListSessionsAsync) => List((string)args![0]!),
         nameof(ISessionService.GetSessionAsync) => Get((string)args![0]!, (string)args[1]!),
+        nameof(ISessionService.MaskSessionSecretsAsync) => Task.FromResult((string)args![1]!),
         _ => throw new InvalidOperationException($"Unexpected service call: {method?.Name}")
     };
     private async Task<IReadOnlyList<SessionInfo>> List(string owner)

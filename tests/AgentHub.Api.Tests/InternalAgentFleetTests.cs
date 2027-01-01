@@ -117,8 +117,8 @@ public class InternalAgentFleetTests
                 var world = World();
                 var text = new string('x', at) + value + new string('y', 500);
                 Assert.IsType<OkObjectResult>(await world.Controller("reviewer").SendMessage("reviewer", new SendAgentMessageRequest("coder", text), default));
-                // The other agent gets the message as it was written.
-                Assert.Equal(text, Assert.Single(world.Messages.Added).Body);
+                // The other agent gets all of it, a value of the sender's session by its name.
+                Assert.Equal(text.Replace("value-of-reviewer", "[secret:SESSION]"), Assert.Single(world.Messages.Added).Body);
                 var notice = Assert.Single(world.Notifier.Events).Item3;
                 Assert.DoesNotContain("xv", notice);
                 Assert.EndsWith("…", notice);
@@ -133,6 +133,76 @@ public class InternalAgentFleetTests
         Assert.IsType<OkObjectResult>(await world.Controller("reviewer").SendMessage("reviewer", new SendAgentMessageRequest("coder", "Please fix MR 42"), default));
         Assert.Equal("Please fix MR 42", Assert.Single(world.Messages.Added).Body);
         Assert.Equal("Agent #revi sent a message to #code.", Assert.Single(world.Notifier.Events).Item3);
+    }
+
+    [Fact]
+    public async Task Send_ReplacesTheSecretsOfTheSendersSession_AndSaysSo()
+    {
+        async Task<(string Stored, string Notice, AgentMessageSendResult Answer)> SendAsync(string text)
+        {
+            var world = World();
+            var ok = Assert.IsType<OkObjectResult>(await world.Controller("reviewer").SendMessage("reviewer", new SendAgentMessageRequest("coder", text, Priority: true), default));
+            return (Assert.Single(world.Messages.Added).Body, Assert.Single(world.Notifier.Events).Item3, Assert.IsType<AgentMessageSendResult>(ok.Value));
+        }
+
+        var one = await SendAsync("Use value-of-reviewer, then value-of-reviewer again. Not value-of-coder.");
+        // Only the sender's: nothing is looked up for the receiver, whose session masks its own.
+        Assert.Equal("Use [secret:SESSION], then [secret:SESSION] again. Not value-of-coder.", one.Stored);
+        Assert.Contains("Use [secret:SESSION], then", one.Notice);
+        Assert.Equal("1 secret value was replaced by its name: SESSION. The receiver did not get the value.", one.Answer.Note);
+
+        var none = await SendAsync("Ask for [secret:SESSION] yourself.");
+        Assert.Equal("Ask for [secret:SESSION] yourself.", none.Stored);
+        Assert.Null(none.Answer.Note);
+        Assert.DoesNotContain("note", JsonSerializer.Serialize(none.Answer, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+    }
+
+    [Theory]
+    [InlineData("a aaaaaaaa b", "a [secret:A] b", "1 secret value was replaced by its name: A. The receiver did not get the value.")]
+    [InlineData("aaaaaaaa bbbbbbbb aaaaaaaa", "[secret:A] [secret:B] [secret:A]", "2 secret values were replaced by their names: A, B. The receiver did not get the value.")]
+    [InlineData("[secret:A] aaaaaaaa [secret:C]", "[secret:A] [secret:A] [secret:C]", "1 secret value was replaced by its name: A. The receiver did not get the value.")]
+    [InlineData("[secret:A]", "[secret:A]", null)]
+    public void TheNoteNamesWhatWasReplaced(string written, string sent, string? note) => Assert.Equal(note, AgentMessaging.ReplacedNote(written, sent));
+
+    [Fact]
+    public async Task Send_WhenTheSecretsCannotBeRead_IsRefused_AndNothingIsKept()
+    {
+        var world = World();
+        world.Service.SecretsAreDown = true;
+        var refused = Assert.IsType<ObjectResult>(await world.Controller("reviewer").SendMessage("reviewer", new SendAgentMessageRequest("coder", "value-of-reviewer"), default));
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, refused.StatusCode);
+        // The code that runtimes already take as "send the same again".
+        Assert.Contains("\"error\":\"temporarily_unavailable_try_again\"", JsonSerializer.Serialize(refused.Value));
+        Assert.Empty(world.Messages.Added);
+        Assert.Empty(world.Notifier.Events);
+        world.Service.SecretsAreDown = false;
+        Assert.IsType<OkObjectResult>(await world.Controller("reviewer").SendMessage("reviewer", new SendAgentMessageRequest("coder", "value-of-reviewer"), default));
+        Assert.Single(world.Messages.Added);
+    }
+
+    [Fact]
+    public async Task Send_WhenTheReceiverCannotBeLookedUp_AsksToTryAgain()
+    {
+        var world = World();
+        world.Service.ClusterIsSilent = true;
+        var controller = world.Controller("reviewer");
+        // agent_send asks for the list first, to turn a title into an id.
+        foreach (var result in new[] { await controller.ProjectAgents("reviewer", default), await controller.SendMessage("reviewer", new SendAgentMessageRequest("coder", "hi"), default) })
+        {
+            var refused = Assert.IsType<ObjectResult>(result);
+            Assert.Equal(StatusCodes.Status503ServiceUnavailable, refused.StatusCode);
+            Assert.Contains("temporarily_unavailable_try_again", JsonSerializer.Serialize(refused.Value));
+        }
+        Assert.Empty(world.Messages.Added);
+    }
+
+    [Fact]
+    public async Task AMessageOfAPerson_StaysAsWritten()
+    {
+        var world = World();
+        world.Service.SecretsAreDown = true;
+        Assert.IsType<OkObjectResult>(await SessionsControllerFor(world, user: Owner).SendMessage("coder", new RemoteAgentMessageRequest($"Use value-of-coder and value-of-{Owner}"), default));
+        Assert.Equal($"Use value-of-coder and value-of-{Owner}", Assert.Single(world.Messages.Added).Body);
     }
 
     [Fact]
@@ -622,8 +692,10 @@ public class InternalAgentFleetTests
     private sealed class ListSessionService(List<SessionRecord> records) : ISessionService
     {
         public bool StoreIsDown { get; set; }
+        public bool SecretsAreDown { get; set; }
+        public bool ClusterIsSilent { get; set; }
         public Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
-            Task.FromResult(text.Replace($"value-of-{sessionId}", "[secret:SESSION]"));
+            SecretsAreDown ? throw new HttpRequestException("no answer") : Task.FromResult(text.Replace($"value-of-{sessionId}", "[secret:SESSION]"));
         public Task<Func<string, string>> OwnerMaskAsync(string owner, CancellationToken ct = default) => StoreIsDown
             ? throw new HttpRequestException("no answer")
             : Task.FromResult<Func<string, string>>(text => text.Replace($"value-of-{owner}", "[secret:OWNER]"));
@@ -637,7 +709,7 @@ public class InternalAgentFleetTests
         };
 
         public Task<IReadOnlyList<SessionInfo>> ListSessionsAsync(string owner, CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<SessionInfo>>(records.Where(r => r.Owner == owner).Select(Info).ToList());
+            ClusterIsSilent ? throw new k8s.Autorest.HttpOperationException("Operation returned an invalid status code 'Forbidden'") : Task.FromResult<IReadOnlyList<SessionInfo>>(records.Where(r => r.Owner == owner).Select(Info).ToList());
 
         public Task<SessionInfo?> GetSessionAsync(string owner, string id, CancellationToken ct = default) =>
             Task.FromResult(records.Where(r => r.Owner == owner && r.Id == id).Select(Info).FirstOrDefault());

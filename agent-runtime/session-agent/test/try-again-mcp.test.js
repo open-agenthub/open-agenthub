@@ -25,8 +25,10 @@ async function call(server, tool, input, status, body) {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
   const hub = http.createServer((request, response) => {
-    response.writeHead(status, { 'content-type': 'application/json' });
-    response.end(body);
+    // agent_send looks the receiver up first.
+    const found = tool === 'agent_send' && request.url.endsWith('/project-agents');
+    response.writeHead(found ? 200 : status, { 'content-type': 'application/json' });
+    response.end(found ? '[{"id":"s2","title":"Peer"}]' : body);
   });
   await new Promise(resolve => hub.listen(0, '127.0.0.1', resolve));
   const client = new Client({ name: 'test', version: '1' });
@@ -44,6 +46,17 @@ async function call(server, tool, input, status, body) {
     hub.close();
   }
 }
+
+test('agent_send says that nothing was sent, and passes on what was replaced', async () => {
+  const input = { to: 'Peer', message: 'hello' };
+  const again = await call('sessions', 'agent_send', input, 503, '{"error":"temporarily_unavailable_try_again","message":"detail"}');
+  assert.equal(again.isError, true);
+  assert.match(again.text, /the message was not sent.*half a minute.*same input/s);
+  assert.match((await call('sessions', 'agents_list', {}, 503, '{"error":"temporarily_unavailable_try_again"}')).text, /there is no list.*half a minute/s);
+  const answer = { id: 'm1', to: 's2', deliveredVia: 'inbox', note: '1 secret value was replaced by its name: TOKEN.' };
+  const sent = await call('sessions', 'agent_send', input, 200, JSON.stringify(answer));
+  assert.deepEqual([sent.isError ?? false, JSON.parse(sent.text)], [false, answer]);
+});
 
 for (const [server, tool, input] of CASES) {
   test(`${tool} says when asking again helps, and only then`, async () => {
