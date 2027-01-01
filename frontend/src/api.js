@@ -209,6 +209,7 @@ export const api = {
   upsertProjectShare: (id, data) => req('PUT', `/ee/projects/${encodeURIComponent(id)}/shares`, data),
   deleteProjectShare: (id, subjectType, subject) => req('DELETE', `/ee/projects/${encodeURIComponent(id)}/shares/${encodeURIComponent(subjectType)}/${encodeURIComponent(subject)}`),
   findProjectShareRecipients: (id, query) => req('GET', `/ee/projects/${encodeURIComponent(id)}/shares/recipients?query=${encodeURIComponent(query)}`),
+  sharedChats: () => req('GET', '/sessions/shared/chats'),
   setSessionMessages: (id, enabled) => req('PUT', `/ee/sessions/${encodeURIComponent(id)}/messages`, enabled),
   listSessionShares: (id) => req('GET', `/ee/sessions/${encodeURIComponent(id)}/shares`),
   createShareUser: (id, data) => req('POST', `/ee/sessions/${encodeURIComponent(id)}/shares/users`, data),
