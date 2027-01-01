@@ -510,4 +510,23 @@ public class ChatCompletionTests
             }
         }
     }
+
+    [PostgreSqlFact]
+    public async Task AMessageTheAgentTakesAtTheThirdAttempt_IsOnePrompt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: true);
+        await db.AddSessionAsync("alice", "s1");
+        var store = new ChatCompletions(db.Configuration);
+        await store.InitializeAsync();
+        Task<long> Open() => db.ScalarAsync<long>("SELECT cardinality(open)::bigint FROM chat_completions");
+        await store.BeginAsync("s1", "alice", "telegram", default, "/files/a.png");
+        foreach (var _ in new[] { 2, 3 }) await store.BeginAsync("s1", "alice", "telegram", default, "/files/a.png", again: true);
+        Assert.Equal(1L, await Open());
+        // Written twice is two prompts, and only the last one is the same attempt.
+        await store.BeginAsync("s1", "alice", "telegram", default, "/files/a.png");
+        await store.BeginAsync("s1", "alice", "telegram", default, "ok", again: true);
+        Assert.Equal(3L, await Open());
+        for (var i = 0; i < 20; i++) await store.BeginAsync("s1", "alice", "telegram", default, "message " + i);
+        Assert.Equal(10L, await Open());
+    }
 }
