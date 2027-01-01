@@ -769,6 +769,8 @@ public sealed class PostgresSessionStore : ISessionStore
     private static readonly Dictionary<string, string> FieldAssignments = new()
     {
         [nameof(SessionRecord.Status)] = "status = @status",
+        // Only a requested resume clears the previous incident when going back to Pending.
+        [nameof(SessionRecord.StartProblemAt)] = "start_problem_at = NULL, start_notice = NULL",
         [nameof(SessionRecord.FailureReason)] = "failure_reason = @failureReason",
         [nameof(SessionRecord.QuestionPending)] = "question_pending = @qp",
         [nameof(SessionRecord.GitPatIdsJson)] = "git_pat_ids = @gitPatIds",

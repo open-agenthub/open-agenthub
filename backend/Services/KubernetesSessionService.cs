@@ -2630,7 +2630,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         rec.Status = "Pending";
         rec.FailureReason = null;
         rec.QuestionPending = false;
-        await StoreChangeAsync(rec, ct, nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason), nameof(SessionRecord.QuestionPending));
+        var fields = new List<string> { nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason), nameof(SessionRecord.QuestionPending) };
+        if (!recovery)
+        {
+            rec.StartProblemAt = null;
+            fields.Add(nameof(SessionRecord.StartProblemAt));
+        }
+        await StoreChangeAsync(rec, ct, fields.ToArray());
         // The dialog went with the pod; the new one reports a question it asks again.
         rec.QuestionOpen = false;
         rec.TerminalApprovalPending = false;

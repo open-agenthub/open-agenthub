@@ -54,20 +54,70 @@ public class SessionStartWithoutPodTests
         }
     }
 
-    [PostgreSqlFact]
-    public async Task RecoveryNoticesCapacityWithoutAPageRead()
+    private static async Task<StartProblemStore> AddParentAsync(Scene scene)
     {
-        await using var scene = await Scene.StartAsync("Pending");
-        var config = scene.Database.Configuration;
-        var inbox = new PostgresSessionMessageStore(config);
-        await inbox.InitializeAsync();
+        await new PostgresSessionMessageStore(scene.Database.Configuration).InitializeAsync();
         await scene.Database.Sessions.UpsertAsync(new SessionRecord
         {
             Id = "parent", Owner = "owner", Mode = SessionMode.Interactive, CallbackToken = "parent-token", Status = "Paused"
         });
         await scene.SqlAsync("UPDATE sessions SET parent_session_id = 'parent' WHERE id = 'sid'");
+        return new StartProblemStore(scene.Database.Configuration);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlyRequestedResumeStartsANewIncident(bool automatic)
+    {
+        await using var scene = await Scene.StartAsync("Pending", savedState: true);
+        var notices = await AddParentAsync(scene);
+        await scene.Database.Sessions.SetFailureReasonAsync("sid", "clone: failed", true);
+        Assert.Single(await notices.QueueAsync(default));
+        if (automatic)
+        {
+            await using var held = await scene.Locks.TryAcquireAsync("sid", default);
+            await scene.Service.RestartInterruptedAsync(await scene.RowAsync());
+        }
+        else await scene.Service.ResumeSessionAsync("owner", "sid");
+        Assert.Equal("Pending", (await scene.RowAsync()).Status);
+        await scene.Database.Sessions.SetFailureReasonAsync("sid", "clone: failed", true);
+        Assert.Equal(automatic ? 0 : 1, (await notices.QueueAsync(default)).Count);
+    }
+
+    [PostgreSqlFact]
+    public async Task RecoveryThatGivesUpExplainsThePauseOnce()
+    {
+        await using var scene = await Scene.StartAsync("Paused");
+        var notices = await AddParentAsync(scene);
+        Assert.Null((await scene.Service.GetSessionAsync("owner", "sid"))!.StartProblem);
+        Assert.Empty(await notices.QueueAsync(default));
+        await scene.Database.Sessions.UpdateStatusAsync("sid", "Running");
+        var rows = new PostgresSessionInterruptionStore(scene.Database.Configuration);
+        var when = DateTime.UtcNow.AddHours(-1);
+        await rows.UpsertAsync(new("sid", SessionInterruption.Restarting, 5, when, when, when, "canary"));
+        await scene.CheckAsync();
+        var detail = (await scene.Service.GetSessionAsync("owner", "sid"))!;
+        Assert.Equal("Paused", detail.Phase);
+        Assert.Equal("recovery", detail.StartProblem!.Code);
+        Assert.True(detail.StartProblem.Retry);
+        Assert.Equal((await rows.GetAsync("sid"))!.InterruptedAt, detail.StartProblem.Since);
+        Assert.Null((await new ExternalSessionAccess(scene.Service, null, null).GetAsync("owner", "sid", default))!.Interruption!.Reason);
+        Assert.Equal(detail.StartProblem, (await scene.Service.ListSessionsAsync("owner")).Single(s => s.Id == "sid").StartProblem);
+        var message = Assert.Single(await notices.QueueAsync(default));
+        Assert.Contains("cluster", message.Body);
+        Assert.DoesNotContain("canary", message.Body);
+        Assert.Empty(await notices.QueueAsync(default));
+    }
+
+    [PostgreSqlFact]
+    public async Task RecoveryNoticesCapacityWithoutAPageRead()
+    {
+        await using var scene = await Scene.StartAsync("Pending");
+        var config = scene.Database.Configuration;
+        var store = await AddParentAsync(scene);
         var delivery = new InboxDelivery();
-        var monitor = new StartProblemMonitor(new StartProblemStore(config), scene.Service, scene.Database.Sessions,
+        var monitor = new StartProblemMonitor(store, scene.Service, scene.Database.Sessions,
             scene.Locks, delivery, NullLogger<StartProblemMonitor>.Instance);
         var recovery = new SessionInterruptionRecoveryService(new PostgresSessionInterruptionStore(config),
             scene.Database.Sessions, scene.Service, scene.Locks, new(), NullLogger<SessionInterruptionRecoveryService>.Instance,
@@ -85,7 +135,7 @@ public class SessionStartWithoutPodTests
         await recovery.RunOnceAsync(default);
         await recovery.RunOnceAsync(default);
         Assert.Equal(1, delivery.Attempts);
-        Assert.Contains("Wait for room", Assert.Single(await inbox.TakeUndeliveredAsync("parent", 10, "inbox")).Body);
+        Assert.Contains("Wait for room", Assert.Single(await new PostgresSessionMessageStore(config).TakeUndeliveredAsync("parent", 10, "inbox")).Body);
     }
 
     [PostgreSqlFact]

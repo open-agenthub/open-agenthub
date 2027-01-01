@@ -160,3 +160,10 @@ and writes the inbox entry, checking the parent and owner again. A failure repla
 the wait, the failure gets a separate message. Pending retries keep the same incident
 until the runtime reports Running, the session pauses or the task succeeds. A process-local flag would lose that distinction
 after a restart and could send duplicates from two replicas.
+
+An explicit resume clears the incident in the same write that changes the status to
+Pending. Automatic restarts keep it because the caller is still waiting for the
+same start. An exhausted recovery is a separate outcome. The interruption record
+supplies the time for both list and detail. Writing that record marks the paused
+session for a single notice. Looking only at the phase would confuse a failed
+recovery with an intentional pause. The tools omit the interruption diagnostic.

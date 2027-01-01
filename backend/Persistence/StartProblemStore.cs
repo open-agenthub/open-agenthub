@@ -52,6 +52,7 @@ public sealed class StartProblemStore(IConfiguration configuration)
             SELECT id, parent_session_id, owner, status, failure_reason, start_problem_at FROM sessions
             WHERE parent_session_id IS NOT NULL AND start_problem_at IS NOT NULL
               AND ((status = 'Failed' AND start_notice IS DISTINCT FROM 'failed')
+                OR (status = 'Paused' AND start_notice = 'gave_up')
                 OR (start_notice IS NULL AND failure_reason LIKE 'No node for the session yet:%'
                   AND start_problem_at <= now() - interval '2 minutes'))
             """))
@@ -64,10 +65,11 @@ public sealed class StartProblemStore(IConfiguration configuration)
         foreach (var item in incidents)
         {
             // A stored wait can outlive its pod. Only announce waits observed again in this pass.
-            if (item.Phase != SessionStatus.Failed && confirmedWaiting is not null && !confirmedWaiting.Contains(item.Id)) continue;
-            var problem = StartProblem.Describe(item.Phase, item.Reason, item.Since);
+            if (item.Phase is not (SessionStatus.Failed or SessionStatus.Paused) && confirmedWaiting is not null && !confirmedWaiting.Contains(item.Id)) continue;
+            var problem = item.Phase == SessionStatus.Paused ? StartProblem.RecoveryStopped(item.Since)
+                : StartProblem.Describe(item.Phase, item.Reason, item.Since);
             if (problem is null) continue;
-            var notice = item.Phase == SessionStatus.Failed ? "failed" : "waiting";
+            var notice = item.Phase is SessionStatus.Failed or SessionStatus.Paused ? "failed" : "waiting";
             var id = $"start-{item.Id}-{item.Since.Ticks}";
             var body = $"Session {item.Id} · {problem.Message} {problem.Action}";
             // Lock both ends in the same statement. Only the replica advancing the notice can enqueue.
@@ -77,7 +79,7 @@ public sealed class StartProblemStore(IConfiguration configuration)
                     UPDATE sessions c SET start_notice = $1
                     WHERE c.id = $2 AND c.parent_session_id = $3 AND c.owner = $4 AND c.id <> $3
                       AND c.start_problem_at = $5 AND c.status = $6 AND c.failure_reason IS NOT DISTINCT FROM $7
-                      AND (c.start_notice IS NULL OR ($1 = 'failed' AND c.start_notice = 'waiting'))
+                      AND (c.start_notice IS NULL OR ($1 = 'failed' AND c.start_notice IN ('waiting','gave_up')))
                       AND EXISTS (SELECT 1 FROM sessions p WHERE p.id = $3 AND p.owner = $4 FOR SHARE)
                     RETURNING c.project_id
                 ), prior AS (

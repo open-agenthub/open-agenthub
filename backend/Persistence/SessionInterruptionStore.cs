@@ -60,6 +60,20 @@ public sealed class PostgresSessionInterruptionStore(IConfiguration configuratio
                 next_attempt_at TIMESTAMPTZ,
                 reason          TEXT
             );
+            -- A normal pause has no start problem. Mark only a recovery that ended in a pause,
+            -- in the same transaction as the interruption, including writes from an older hub.
+            CREATE OR REPLACE FUNCTION mark_abandoned_recovery() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              IF NEW.state = 'gave_up' THEN
+                UPDATE sessions SET start_problem_at = NEW.interrupted_at, start_notice = 'gave_up'
+                  WHERE id = NEW.session_id AND status = 'Paused'
+                    AND start_problem_at IS DISTINCT FROM NEW.interrupted_at;
+              END IF;
+              RETURN NEW;
+            END $$;
+            CREATE OR REPLACE TRIGGER mark_abandoned_recovery
+                AFTER INSERT OR UPDATE OF state ON session_interruptions
+                FOR EACH ROW EXECUTE FUNCTION mark_abandoned_recovery();
             CREATE INDEX IF NOT EXISTS idx_sessions_running ON sessions(status) WHERE status = 'Running';
             CREATE INDEX IF NOT EXISTS idx_sessions_pending ON sessions(status) WHERE status = 'Pending';
             """, ct);

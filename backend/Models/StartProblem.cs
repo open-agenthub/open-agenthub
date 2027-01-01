@@ -5,6 +5,10 @@ namespace AgentHub.Api.Models;
 /// <summary>First observation and advice for an agent. Never interpolate a diagnostic into a tool or message.</summary>
 public sealed record StartProblem(string Code, string Message, DateTime? Since, bool? Retry, string Action)
 {
+    public static StartProblem RecoveryStopped(DateTime since) => new("recovery",
+        "The session stopped because of a cluster problem and could not be restarted.", since, true,
+        "Resume it when the cluster has room.");
+
     public static StartProblem? Describe(string phase, string? reason, DateTime? since)
     {
         if (phase is SessionStatus.Paused or SessionStatus.Succeeded or SessionStatus.Scheduled) return null;
@@ -41,6 +45,7 @@ public sealed record StartProblem(string Code, string Message, DateTime? Since, 
     internal static SessionInfo ForAgent(SessionInfo session)
     {
         var problem = session.StartProblem ?? Describe(session.Phase, session.FailureReason, null);
-        return session with { StartProblem = problem, FailureReason = problem?.Message };
+        return session with { StartProblem = problem, FailureReason = problem?.Message,
+            Interruption = session.Interruption is { } interruption ? interruption with { Reason = null } : null };
     }
 }

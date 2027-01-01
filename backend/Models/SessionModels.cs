@@ -846,7 +846,12 @@ public record RepositorySettingsReport(string[] LeftOut, string[] Present, strin
 public record SessionInfo
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public StartProblem? StartProblem { get; init; }
+    public StartProblem? StartProblem
+    {
+        get => Interruption is { State: "gaveUp" } stopped && Phase == Services.SessionStatus.Paused
+            ? StartProblem.RecoveryStopped(stopped.InterruptedAt) : field;
+        init;
+    }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WaitingForFiles? WaitingForFiles { get; init; }
     public string[]? RoutineUploadSites { get; init; }
