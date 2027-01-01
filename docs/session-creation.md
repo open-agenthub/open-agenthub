@@ -69,6 +69,9 @@ creation used to end with an error and forget the key while the session stayed, 
 Every change names the key **and the session it was made for**. A hub can stand still for any time between reading the key
 and changing it, and the key can belong to a newer session by then. A change that finds no row is never an outcome: the
 hub reads the key again and answers with what it says now.
+One case does not read it again: when the project or the parent turns out to belong to somebody else, the hub removes the
+session it has just stored and answers with that refusal, whatever became of the key. A newer session is not touched, because
+the change names the old one.
 
 | From | To | When | Statement and what guards it |
 |---|---|---|---|
