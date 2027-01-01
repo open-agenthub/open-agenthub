@@ -330,6 +330,10 @@ public class SkillLibraryMcpServiceTests
                 @params = new { name = "upload_skill", arguments = new
                     { name = "deploy", content = "# edit", base_id = id, base_version = version, replace } }
             }));
+        var unknown = await Upload(project.Id, 0);
+        Assert.True(IsError(unknown));
+        Assert.Contains("base_version", ToolText(unknown));
+        Assert.Equal(1, project.Version);
         Assert.True(IsError(await Upload(personal.Id, 1, true)));
         Assert.False(IsError(await Upload(project.Id, 1)));
         var conflict = await Upload(project.Id, 1);

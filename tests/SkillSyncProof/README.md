@@ -34,3 +34,15 @@ hub and read the bodies and helpers on the older one.
 Run `node tests/SkillSyncProof/stale.mjs` to compare known stale, untracked
 and legacy requests. The last case deliberately saves previously unseen text
 without a base to document what a legacy client cannot distinguish.
+
+Run the copy checks on the new host after the race or on a fresh database.
+
+```sh
+for mode in external helper local refresh; do
+  COPY_CASE=$mode node tests/SkillSyncProof/drive.mjs || exit 1
+done
+```
+
+These cover proxy restart, a nested helper after a comparison, automatic
+refresh of an untouched session folder and safe reuse of an external
+directory. Set RUNTIME_A to the earlier runtime tree to reproduce failures.

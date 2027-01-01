@@ -343,9 +343,11 @@ public sealed class SkillLibraryMcpService
         int? baseVersion = null;
         if (args.TryGetProperty("base_version", out var value))
         {
-            if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var number) || number < 1)
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var number) || number < 0)
                 throw new ArgumentException("Pass a positive base_version.");
-            if (!replace) baseVersion = number;
+            if (!replace && number == 0 && existing != null)
+                throw new SkillConflict($"Skill '{name}' is now v{existing.Version}, so compare with get_skill and pass base_version or deliberately use replace: true.");
+            if (!replace && number > 0) baseVersion = number;
         }
         // The proxy also remembers identity: a deleted skill or a shared namesake
         // must never become a write to a different library, even at the same version.

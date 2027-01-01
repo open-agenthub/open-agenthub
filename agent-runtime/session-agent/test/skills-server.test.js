@@ -348,3 +348,39 @@ test('a comparison download does not advance the edited folder and a pull report
   await call('upload_skill', { path: comparison });
   assert.equal(hub.calls.at(-1).params.arguments.base_version, 3);
 });
+
+test('external copies survive restart and reject refresh over unrelated entries', async () => {
+  const { createProxy } = await import('../../skills/server.mjs');
+  const HOME = workdir();
+  const target = path.join(HOME, 'copy');
+  write(path.join(HOME, 'SKILL.md'), '# original');
+  write(path.join(HOME, 'scripts', 'helper'), 'one');
+  const archive = execFileSync('tar', ['czf', '-', 'SKILL.md', 'scripts'], { cwd: HOME });
+  const hub = fakeHub({ archive });
+  const original = hub.rpc;
+  let version = 1;
+  hub.rpc = async message => {
+    const response = await original(message);
+    if (message.params?.name === 'get_skill')
+      response.result._meta = { skill: { name: 'deploy', id: 'item', version } };
+    return response;
+  };
+  let proxy = createProxy({ client: hub, env: { HOME } });
+  const call = (name, args) => proxy.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name, arguments: { name: 'deploy', ...args } } });
+  await call('get_skill', { out_dir: target });
+  proxy = createProxy({ client: hub, env: { HOME } });
+  await call('get_skill', {});
+  version++;
+  await call('get_skill', {});
+  await call('upload_skill', { content: '# ambiguous' });
+  assert.equal(hub.calls.at(-1).params.arguments.base_version, 0);
+  const alias = path.join(HOME, 'alias');
+  fs.symlinkSync(target, alias);
+  await call('upload_skill', { path: path.join(alias, 'scripts', 'helper'), content: '# one' });
+  assert.equal(hub.calls.at(-1).params.arguments.base_version, 1);
+  fs.symlinkSync(alias, path.join(target, 'local'));
+  for (const out_dir of [target, alias, path.join(HOME, 'scripts')])
+    assert.equal((await call('get_skill', { out_dir })).result.isError, true);
+  assert.equal(fs.readlinkSync(path.join(target, 'local')), alias);
+});

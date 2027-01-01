@@ -29,6 +29,7 @@ const LOCK = '.agenthub-skills-sync.lock';
 const LOCK_STALE_MS = 120_000;
 const MAX_HASH_DEPTH = 4;
 const MAX_HASH_FILES = 200;
+const MAX_COPIES = 64;
 
 function safeFilePath(candidate) {
   if (typeof candidate !== 'string' || !candidate || candidate.length > 200) return null;
@@ -47,17 +48,58 @@ function readManifest(skillsDir, fsImpl = fs) {
   try {
     parsed = JSON.parse(fsImpl.readFileSync(path.join(skillsDir, MANIFEST), 'utf8'));
   } catch {
-    return { skills: [], hashes: {}, bases: {}, generation: 0, exists: false };
+    return { skills: [], hashes: {}, bases: {}, copies: [], generation: 0, exists: false };
   }
   const skills = Array.isArray(parsed.skills) ? parsed.skills.filter((n) => typeof n === 'string') : [];
   const hashes = parsed.hashes && typeof parsed.hashes === 'object' ? parsed.hashes : {};
   return {
     skills,
     hashes,
+    copies: Array.isArray(parsed.copies) ? parsed.copies.slice(-MAX_COPIES) : [],
     bases: parsed.bases && typeof parsed.bases === 'object' ? parsed.bases : {},
     generation: Number.isSafeInteger(parsed.generation) ? parsed.generation : 0,
     exists: true
   };
+}
+
+// Keep provenance out of the bundle itself. A directory can be reached through
+// several symlinks, and a new directory can later occupy the same path.
+function existingCopy(copy, fsImpl = fs) {
+  try {
+    const stat = fsImpl.statSync(copy.dir);
+    return stat.isDirectory() && stat.dev === copy.dev && stat.ino === copy.ino;
+  } catch {
+    return false;
+  }
+}
+
+function copyBase(root, source, name) {
+  const resolved = fs.realpathSync(source);
+  const library = fs.realpathSync(root);
+  const manifest = readManifest(root);
+  // A single nested helper belongs to the nearest downloaded folder,
+  // even when a different version was just opened for comparison.
+  let dir = fs.statSync(resolved).isDirectory() ? resolved : path.dirname(resolved);
+  while (true) {
+    const parent = path.dirname(dir);
+    if (parent === library && path.basename(dir) === name) return manifest.bases[name];
+    const copy = manifest.copies.find(item => item?.dir === dir && existingCopy(item));
+    if (copy) return copy.name === name ? copy : undefined;
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+function recordCopy(root, dir, skill, hash) {
+  fs.mkdirSync(root, { recursive: true });
+  const manifest = readManifest(root);
+  const resolved = fs.realpathSync(dir);
+  const { dev, ino } = fs.statSync(resolved);
+  const { name, id, version } = skill;
+  manifest.copies = manifest.copies.filter(copy => copy?.dir !== resolved && existingCopy(copy))
+    .slice(1 - MAX_COPIES);
+  manifest.copies.push({ dir: resolved, dev, ino, name, id, version, hash });
+  writeManifest(root, manifest, fs);
 }
 
 /** One hash over SKILL.md and every file, so the library's copy and the local one compare. */
@@ -74,18 +116,28 @@ function hashPayload(skill) {
 }
 
 /** Hash of a skill directory as it is on disk now; null when it is missing or empty. */
-function hashDirectory(dir, fsImpl = fs) {
+function hashDirectory(dir, fsImpl = fs, requireComplete = false) {
   const entries = [];
   const walk = (current, prefix, depth) => {
-    if (depth > MAX_HASH_DEPTH || entries.length > MAX_HASH_FILES) return;
-    for (const entry of fsImpl.readdirSync(current, { withFileTypes: true })) {
+    if (depth > MAX_HASH_DEPTH || entries.length > MAX_HASH_FILES) {
+      if (requireComplete) throw new Error('incomplete skill directory');
+      return;
+    }
+    const children = fsImpl.readdirSync(current, { withFileTypes: true });
+    if (requireComplete && !children.length) throw new Error('empty local directory');
+    for (const entry of children) {
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) walk(full, relative, depth + 1);
-      else if (entry.isFile()) entries.push([relative, fsImpl.readFileSync(full)]);
+      else if (entry.isFile()) {
+        if (requireComplete && (entries.length > MAX_FILES || fsImpl.statSync(full).size > MAX_CONTENT))
+          throw new Error('extra local data');
+        entries.push([relative, fsImpl.readFileSync(full)]);
+      } else if (requireComplete) throw new Error('untracked local entry');
     }
   };
   try {
+    if (requireComplete && !fsImpl.lstatSync(dir).isDirectory()) return null;
     walk(dir, '', 1);
   } catch {
     return null;
@@ -141,8 +193,8 @@ function writeManifest(skillsDir, manifest, fsImpl) {
   const staging = path.join(path.dirname(skillsDir), STAGING);
   fsImpl.mkdirSync(staging, { recursive: true });
   const temp = path.join(staging, `${MANIFEST}.${process.pid}`);
-  const { skills, hashes, bases, generation } = manifest;
-  fsImpl.writeFileSync(temp, JSON.stringify({ skills, hashes, bases, generation }, null, 2));
+  const { skills, hashes, bases, copies, generation } = manifest;
+  fsImpl.writeFileSync(temp, JSON.stringify({ skills, hashes, bases, copies, generation }, null, 2));
   fsImpl.renameSync(temp, path.join(skillsDir, MANIFEST));
 }
 
@@ -193,8 +245,21 @@ function materializeSkills(payload, skillsDir, deps = {}) {
     const dir = path.join(skillsDir, name);
     const wasManaged = before.skills.includes(name);
     const base = before.bases[name];
-    // Never clobber a skill directory the user created inside the session.
+    // Only the exact acknowledged bytes of a session-created skill may
+    // refresh. Keep it outside the managed set so future edits still sync up.
     if (!wasManaged && fsImpl.existsSync(dir)) {
+      if (base?.syncedHash && !base.heldHash && base.id === skill.id && skill.version > base.version &&
+          hashDirectory(dir, fsImpl, true) === base.syncedHash) {
+        const wanted = hashPayload(skill);
+        if (wanted !== base.syncedHash) {
+          writeSkill(skillsDir, name, skill, fsImpl);
+          result.written.push(name);
+        } else {
+          result.unchanged.push(name);
+        }
+        bases[name] = { id: skill.id, version: skill.version, syncedHash: wanted };
+        continue;
+      }
       // Reconsider held content if the library moved while it was local.
       if (base?.heldHash && (base.id !== skill.id || base.version !== skill.version)) {
         bases[name] = { ...base };
@@ -232,11 +297,12 @@ function materializeSkills(payload, skillsDir, deps = {}) {
     skills: managed.sort(),
     hashes,
     bases,
+    copies: before.copies.filter(copy => existingCopy(copy, fsImpl)),
     // Bumped only when a directory changed, so a reader (OpenCode's refresher) can tell a pull
     // that found something from one that did not.
     generation: before.generation + (changed ? 1 : 0)
   };
-  const previous = { skills: before.skills, hashes: before.hashes, bases: before.bases, generation: before.generation };
+  const previous = { skills: before.skills, hashes: before.hashes, bases: before.bases, copies: before.copies, generation: before.generation };
   if (changed || !before.exists || JSON.stringify(manifest) !== JSON.stringify(previous)) {
     writeManifest(skillsDir, manifest, fsImpl);
   }
@@ -333,7 +399,7 @@ function conflictNotice(name, version) {
 function recordBase(skillsDir, skill, hash, managed, fsImpl = fs) {
   const manifest = readManifest(skillsDir, fsImpl);
   const { name, id, version } = skill;
-  manifest.bases[name] = { id, version };
+  manifest.bases[name] = managed ? { id, version } : { id, version, syncedHash: hash };
   if (undoNotice(name, skill))
     manifest.bases[name] = { id, version, earlierVersion: skill.earlierVersion, heldHash: hash };
   if (managed) {
@@ -380,7 +446,7 @@ function summary(result) {
 
 module.exports = {
   materializeSkills, pullSkills, linkAgentsSkills, summary, hashDirectory, readManifest,
-  withSkillLock, recordBase, writeManifest, hashPayload, skillsDirFor, conflictNotice, undoNotice,
+  withSkillLock, recordBase, copyBase, recordCopy, writeManifest, hashPayload, skillsDirFor, conflictNotice, undoNotice,
   MANIFEST, NAME_RE, MAX_CONTENT, MAX_FILES, safeFilePath
 };
 

@@ -211,3 +211,20 @@ next edit into a spurious conflict. The runtime tells the agent how to
 publish the undo explicitly with `upload_skill`. It remembers the hash
 of a held edit so an unchanged folder need not scan object storage again
 on every upward sync. A new local edit triggers a new comparison.
+
+### Which copy an upload edits
+
+An external download records its real directory, device, inode, content
+hash and starting revision in the session manifest. The nearest enclosing
+copy also identifies a single helper. Using the most recent read or the
+managed folder for every path would let a comparison silently advance an
+older edit. The last 64 external copies survive proxy restarts. An unknown
+path or ambiguous inline edit sends zero so an existing name requires an
+explicit version or replacement. Omitting the field remains compatible with
+old proxies. A new name still works without a version.
+
+Extracting in place would retain renamed files and overwrite edits. Stage
+the bundle separately and replace only empty or verified unchanged targets.
+A session-created skill follows library changes while its files match its
+last acknowledged upload. Keeping that hash separate from managed hashes
+preserves automatic uploads for subsequent edits.

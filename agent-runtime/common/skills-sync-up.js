@@ -133,7 +133,11 @@ async function syncUp(env = process.env, deps = {}) {
     const ack = await withSkillLock(dir, fsImpl, () => {
       for (const base of result.bases || []) {
         const sent = skills.find(s => s.name === base.name);
-        if (!sent || readManifest(dir, fsImpl).skills.includes(base.name)) continue;
+        const manifest = readManifest(dir, fsImpl);
+        const current = manifest.bases[base.name];
+        // A pull may have refreshed the same folder while this import was in flight.
+        if (!sent || manifest.skills.includes(base.name) ||
+            (current?.id === base.id && current.version > base.version)) continue;
         const recovered = sent.baseVersion === 0 && !base.sessionCreated && result.unchanged.includes(base.name);
         recordBase(dir, base, hashPayload(sent), recovered, fsImpl);
         refresh ||= recovered;
