@@ -291,7 +291,7 @@ public class SharedSessionsMcpPostgresTests
         {
             nameof(ISessionService.ListSessionsAsync) => List((string)args![0]!),
             nameof(ISessionService.GetSessionAsync) when Store is not null => Get((string)args![0]!, (string)args[1]!),
-            nameof(ISessionService.MaskSessionSecretsAsync) => Task.FromResult(((string)args![1]!).Replace($"value-of-{args[0]}", "[secret:SENDER]")),
+            nameof(ISessionService.MaskSessionTextsAsync) => Task.FromResult<IReadOnlyList<string>>(((IReadOnlyList<string>)args![1]!).Select(t => t.Replace($"value-of-{args[0]}", "[secret:SENDER]")).ToList()),
             _ => throw new InvalidOperationException($"Unexpected service operation: {method?.Name}")
         };
         private async Task<IReadOnlyList<SessionInfo>> List(string owner)
