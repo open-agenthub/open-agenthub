@@ -109,6 +109,33 @@ public class InternalAgentFleetTests
     }
 
     [Fact]
+    public async Task Send_NoticeOfALongMessage_IsShortenedAfterItIsComplete()
+    {
+        foreach (var value in new[] { "value-of-reviewer", $"value-of-{Owner}" })
+            for (var at = 300 - value.Length; at <= 300; at++)
+            {
+                var world = World();
+                var text = new string('x', at) + value + new string('y', 500);
+                Assert.IsType<OkObjectResult>(await world.Controller("reviewer").SendMessage("reviewer", new SendAgentMessageRequest("coder", text), default));
+                // The other agent gets the message as it was written.
+                Assert.Equal(text, Assert.Single(world.Messages.Added).Body);
+                var notice = Assert.Single(world.Notifier.Events).Item3;
+                Assert.DoesNotContain("xv", notice);
+                Assert.EndsWith("…", notice);
+            }
+    }
+
+    [Fact]
+    public async Task Send_WhenTheStoreDoesNotAnswer_TheMessageStillArrives_AndTheNoticeNamesOnlyTheSessions()
+    {
+        var world = World();
+        world.Service.StoreIsDown = true;
+        Assert.IsType<OkObjectResult>(await world.Controller("reviewer").SendMessage("reviewer", new SendAgentMessageRequest("coder", "Please fix MR 42"), default));
+        Assert.Equal("Please fix MR 42", Assert.Single(world.Messages.Added).Body);
+        Assert.Equal("Agent #revi sent a message to #code.", Assert.Single(world.Notifier.Events).Item3);
+    }
+
+    [Fact]
     public async Task Send_ToSessionInAnotherProject_Returns404WithoutLeaking()
     {
         var world = World();
@@ -594,6 +621,13 @@ public class InternalAgentFleetTests
 
     private sealed class ListSessionService(List<SessionRecord> records) : ISessionService
     {
+        public bool StoreIsDown { get; set; }
+        public Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
+            Task.FromResult(text.Replace($"value-of-{sessionId}", "[secret:SESSION]"));
+        public Task<Func<string, string>> OwnerMaskAsync(string owner, CancellationToken ct = default) => StoreIsDown
+            ? throw new HttpRequestException("no answer")
+            : Task.FromResult<Func<string, string>>(text => text.Replace($"value-of-{owner}", "[secret:OWNER]"));
+
         private static SessionInfo Info(SessionRecord r) => new()
         {
             Id = r.Id, Title = r.Title, Description = r.Description, Owner = r.Owner,

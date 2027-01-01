@@ -2530,7 +2530,8 @@ function createCommonServer(options = {}) {
     // Not a turn event: the call behind an approval request that waits at the hub, while its
     // PreToolUse hook polls and the turn keeps working.
     if (event === 'approval') {
-      const approval = normalizeApproval(body.approval);
+      secretMask.refresh();
+      const approval = normalizeApproval(body.approval, text => secretMask.mask(text));
       if (!approval?.id) return fileError(response, 400, 'invalid_event');
       pendingApprovals = [...pendingApprovals.filter(entry => entry.id !== approval.id), approval].slice(-MAX_PENDING_APPROVALS);
       publishActivity();
@@ -2575,7 +2576,8 @@ function createCommonServer(options = {}) {
     activityIdleOverride = event === 'idle';
     activityWaitingFor = event === 'permission' ? (driver.terminalApprovals && !terminalWaits.size ? null : 'approval') : event === 'question' ? 'answer' : null;
     activityQuestions = event === 'question' ? normalizeQuestions(body.questions) : [];
-    activityApproval = event === 'permission' ? normalizeApproval(body.approval) : null;
+    if (event === 'permission') secretMask.refresh();
+    activityApproval = event === 'permission' ? normalizeApproval(body.approval, text => secretMask.mask(text)) : null;
     if (['prompt', 'stop', 'idle'].includes(event)) pendingApprovals = [];
     if (event === 'question') { questionNumber += 1; openHubQuestion(activityQuestions); }
     else if (event !== 'prompt') closeHubQuestion();

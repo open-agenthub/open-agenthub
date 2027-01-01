@@ -75,6 +75,29 @@ test('OpenCode export bounds text and files and recovers a missing deduplication
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+test('OpenCode long texts are shortened after they are complete', async () => {
+  const { createTranscriptRecorder } = await import('../../opencode/native-transcript.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-long-'));
+  const value = 'sekrit-value-1234';
+  const messages = [];
+  for (let back = 0; back <= value.length; back++)
+    messages.push({ info: { id: 'u' + back, role: 'user', time: { created: 1000 } }, parts: [{ type: 'text', text: 'x'.repeat(50_000 - back) + value + 'y'.repeat(500) }] });
+  messages.push({ info: { id: 'short', role: 'user', time: { created: 1000 } }, parts: [{ type: 'text', text: 'as it is: ' + value }] });
+  messages.push({ info: { id: 'pair', role: 'user', time: { created: 1000 } }, parts: [{ type: 'text', text: 'x'.repeat(49_999) + '😀' + 'y' }] });
+  try {
+    const client = { session: { get: async () => ({ data: {} }), messages: async () => ({ data: messages }) } };
+    await createTranscriptRecorder({ client, env: { HOME: home, AGENTHUB_SECRET_ENV: 'RIG_TOKEN', RIG_TOKEN: value } })('ses_test');
+    const rows = fs.readFileSync(path.join(home, '.opencode/agenthub-transcripts/ses_test.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line).message.content[0].text);
+    for (const text of rows.slice(0, -2)) {
+      assert.doesNotMatch(text, /sek/);
+      assert.ok(text.length <= 50_000);
+    }
+    // Everything else is stored as it was written; readers get it masked.
+    assert.equal(rows.at(-2), 'as it is: ' + value);
+    assert.equal(rows.at(-1), 'x'.repeat(49_999));
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test('recovery tail does not replace the most recent deduplication identities with older rows', async () => {
   const { createTranscriptRecorder } = await import('../../opencode/native-transcript.mjs');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-index-'));

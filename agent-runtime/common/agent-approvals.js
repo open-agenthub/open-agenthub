@@ -15,6 +15,9 @@ const MAX_DESCRIPTION = 1000;
 const MAX_DETAIL = 20_000;
 const MAX_ID = 64;
 const MAX_MORE = 64;
+// One report of a hook to the session agent; the agent takes 256 KB.
+const MAX_REPORT_BYTES = 200 * 1024;
+const TOO_LONG = 'This text is too long to show here. Look at it in the terminal.';
 const DETAIL_FIELDS = ['command', 'file_path', 'notebook_path', 'url', 'query', 'pattern'];
 
 function text(value, max) {
@@ -23,9 +26,10 @@ function text(value, max) {
   return value.length > max ? value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '') : value;
 }
 
-/** The approval a hook payload ({tool_name, tool_input}) asks for, or null without a tool. */
+/** The approval a hook payload ({tool_name, tool_input}) asks for, or null without a tool. Whole: the
+ * session agent shortens it. */
 function approvalOf(payload) {
-  const tool = text(payload?.tool_name, MAX_TOOL).trim();
+  const tool = typeof payload?.tool_name === 'string' ? payload.tool_name.trim() : '';
   if (!tool) return null;
   const known = payload.tool_input !== null && typeof payload.tool_input === 'object';
   const input = known ? payload.tool_input : {};
@@ -34,30 +38,42 @@ function approvalOf(payload) {
   const more = Object.entries(input).filter(([name]) => name !== field && !(described && name === 'description'))
     // A string as it is, so that session secrets with line breaks are still recognised and masked.
     .map(([name, value]) => ({ name, value: typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '' }));
-  return normalizeApproval({ tool, description: input.description, detail: field ? input[field] : '', more,
+  const approval = { tool, description: typeof input.description === 'string' ? input.description : '', detail: field ? input[field] : '',
     // An input of another shape is not shown at all, so nothing may say that this is all of it.
-    complete: known && payload.tool_name.length <= MAX_TOOL });
+    ...(more.length ? { more } : {}), ...(known && tool.length <= MAX_TOOL ? { complete: true } : {}) };
+  return Buffer.byteLength(JSON.stringify(approval)) <= MAX_REPORT_BYTES ? approval : withoutLongTexts(approval);
 }
 
-/** The same bounds for what arrives at the session agent, which cannot trust the sender. */
-function normalizeApproval(value) {
-  const tool = text(value?.tool, MAX_TOOL).trim();
+// The session agent refuses a report above its bound, and the person would see no command at all.
+function withoutLongTexts({ complete, ...approval }) {
+  const fit = value => value.length > MAX_DESCRIPTION ? TOO_LONG : value;
+  return { ...approval, tool: fit(approval.tool), description: fit(approval.description), detail: fit(approval.detail), truncated: true,
+    ...(approval.more ? { more: approval.more.slice(0, MAX_MORE).map(entry => ({ name: fit(entry.name), value: fit(entry.value) })) } : {}) };
+}
+
+/** What the session's viewers get of a reported approval. The session agent cannot trust the sender for
+ * the bounds. */
+function normalizeApproval(value, mask = text => text) {
+  const whole = given => typeof given === 'string' ? mask(given) : '';
+  const tool = text(whole(value?.tool), MAX_TOOL).trim();
   if (!tool) return null;
-  const detail = text(value.detail, MAX_DETAIL);
+  const allDetail = whole(value.detail);
+  const detail = text(allDetail, MAX_DETAIL);
   const id = text(value.id, MAX_ID);
   const given = Array.isArray(value.more) ? value.more : [];
-  let truncated = value.truncated === true || (typeof value.detail === 'string' && value.detail.length > MAX_DETAIL) || given.length > MAX_MORE;
+  let truncated = value.truncated === true || allDetail.length > MAX_DETAIL || given.length > MAX_MORE;
   // One bound for all of it: parallel requests travel in every activity frame.
   let room = MAX_DETAIL - detail.length;
   const more = [];
   for (const entry of given.slice(0, MAX_MORE)) {
     if (typeof entry?.name !== 'string' || typeof entry.value !== 'string') { truncated = true; continue; }
-    const name = text(entry.name, Math.min(room, MAX_TOOL)), content = text(entry.value, room - name.length);
-    if (name !== entry.name || content !== entry.value) truncated = true;
+    const allName = whole(entry.name), allValue = whole(entry.value);
+    const name = text(allName, Math.min(room, MAX_TOOL)), content = text(allValue, room - name.length);
+    if (name !== allName || content !== allValue) truncated = true;
     room -= name.length + content.length;
     more.push({ name, value: content });
   }
-  return { ...(id ? { id } : {}), tool, description: text(value.description, MAX_DESCRIPTION), detail, ...(more.length ? { more } : {}),
+  return { ...(id ? { id } : {}), tool, description: text(whole(value.description), MAX_DESCRIPTION), detail, ...(more.length ? { more } : {}),
     ...(truncated ? { truncated: true } : value.complete === true ? { complete: true } : {}) };
 }
 

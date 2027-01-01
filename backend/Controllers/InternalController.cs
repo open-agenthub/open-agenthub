@@ -1505,8 +1505,7 @@ public sealed class InternalController : AgentResponseController
         // Best-effort visibility beyond the pull inbox: the same fan-out that carries
         // question/finished events to Slack/Telegram/n8n. The web app reads the message
         // itself from the public messages endpoint.
-        await NotifyAllAsync(target, "agent-message",
-            $"Agent \"{message.FromTitle ?? rec.Title}\" sent a message to \"{target.Title}\": {Truncate(text, 300)}", ct);
+        await NotifyAllAsync(target, "agent-message", await AgentMessageNoticeAsync(rec, message, target, text, ct), ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery,
             crossOwner ? null : all.FirstOrDefault(s => s.Id == target.Id), message, rec.Title, ct);
         return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
@@ -1549,6 +1548,23 @@ public sealed class InternalController : AgentResponseController
             m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId)),
             m.Body, m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
         return Ok(new { messages });
+    }
+
+    // The message itself is stored already, so a store that does not answer costs its text here and nothing else.
+    private async Task<string> AgentMessageNoticeAsync(SessionRecord from, SessionMessageRecord message, SessionRecord target, string text, CancellationToken ct)
+    {
+        try
+        {
+            var sender = await _svc.OwnerMaskAsync(from.Owner, ct);
+            var receiver = target.Owner == from.Owner ? sender : await _svc.OwnerMaskAsync(target.Owner, ct);
+            string Prepared(string? value) => receiver(sender(value ?? ""));
+            return $"Agent \"{Prepared(message.FromTitle ?? from.Title)}\" sent a message to \"{Prepared(target.Title)}\": " +
+                Truncate(Prepared(await _svc.MaskSessionSecretsAsync(from.Id, text, ct)), 300);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return $"Agent #{ChatFormatting.Tag(from.Id)} sent a message to #{ChatFormatting.Tag(target.Id)}.";
+        }
     }
 
     private static string Truncate(string text, int max) =>
