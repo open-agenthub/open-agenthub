@@ -49,7 +49,7 @@ async function store() {
     <p v-if="problem" id="setup-token-error" class="warn" :role="error ? 'alert' : null" data-setup-problem>{{ problem }}</p>
     <details :open="!account"><summary>What is different from a sign-in</summary>
       <ul>
-        <li>It works for about a year and cannot be renewed. AgentHub shows here when the date you enter comes near.</li>
+        <li>It works for about a year and cannot be renewed. When the date you enter comes near, AgentHub shows it here and sends you a message if a running session uses the account.</li>
         <li>It can only ask Claude for answers. Remote Control and your plan’s name are not available.</li>
         <li>Claude Code does not know your plan, so it may start with another default model. Choose the model in the task if that matters.</li>
         <li>It counts against the same usage limits as your plan.</li>

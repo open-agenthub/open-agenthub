@@ -105,12 +105,16 @@ function closeForm() {
 const sessions = n => n === 1 ? 'One session' : `${n} sessions`
 async function stored({ restarted = 0, failed = 0 } = {}) {
   note.value = (form.value === 'new' ? 'Token stored.' : 'Token replaced.')
-    + (restarted ? ` ${sessions(restarted)} will restart with it.` : '')
+    + (restarted ? ` ${sessions(restarted)} restarted with it.` : '')
     + (failed ? ` ${sessions(failed)} could not be reached and will use it after the next start.` : '')
   await load()
   await closeForm()
   emit('changed')
 }
+// Another plan may pay from then on, so it is said before.
+const afterRemoval = agent => accountsFor(accounts.value, agent).length > 1
+  ? 'After that, sessions for which you chose this account need a new choice. The others use your default account or another one that is available, and its plan pays.'
+  : 'After that, they need another account.'
 // A sign-in can be made again in a session. A token is gone for good, so this asks first.
 function askRemove(agent, account) {
   if (!isSetupToken(account)) return remove(agent, account)
@@ -197,7 +201,7 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
               </template>
             </div>
             <div v-if="removing === account.id" class="ask" role="group" :aria-label="`Remove ${account.label}?`" data-remove-ask>
-              <p><strong>Remove “{{ account.label }}”?</strong> Running sessions on it go on until they are restarted or switched; then they need another account. This does not make the token invalid: do that in your Claude account settings.</p>
+              <p><strong>Remove “{{ account.label }}”?</strong> Running sessions on it go on until they are restarted or switched. {{ afterRemoval(agent) }} This does not make the token invalid: do that in your Claude account settings.</p>
               <span><button type="button" data-remove-keep @click="keep(account.id)">Keep</button><button type="button" class="danger"
                 data-remove-confirm :disabled="!!busy" @click="removeToken(agent, account)">Remove</button></span>
             </div>
