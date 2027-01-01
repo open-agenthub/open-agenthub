@@ -5,6 +5,7 @@ const path = require('node:path');
 const { notASubcommand, ownArguments } = require('../common/prompt-argument');
 
 const modelEndpoint = require('../common/model-endpoint');
+const providerAddress = require('./provider-address');
 const { sessionSystemPrompt } = require('../common/platform-capabilities');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -26,10 +27,12 @@ function prepare(env) {
     // inherits; the CLI child gets it as ANTHROPIC_AUTH_TOKEN and nothing else does.
     const childEnv = modelEndpoint.claudeChildEnv(env);
     delete env[modelEndpoint.KEY_ENV];
+    providerAddress.remember(childEnv, true);
     return { childEnv };
   }
   const childEnv = {};
   if (apiKey !== undefined) childEnv.ANTHROPIC_API_KEY = apiKey;
+  providerAddress.remember(childEnv);
   // The model chosen at create (#461). The CLI reads it on every start, so a resumed conversation
   // keeps it too; the CLI's own /model still switches within the session.
   const model = String(env.AGENTHUB_MODEL_NAME || '').trim();
@@ -112,7 +115,7 @@ function buildCommand(env, allowResume) {
       if (UUID.test(saved)) { sessionId = saved; env.AGENTHUB_CLAUDE_SESSION_ID = saved; }
     } catch {}
   }
-  const args = [];
+  const args = [...providerAddress.args(env)];
 
   if (env.AGENTHUB_MCP_CONFIG) args.push('--mcp-config', env.AGENTHUB_MCP_CONFIG);
   else if (env.AGENTHUB_HAS_MCP === '1') args.push('--mcp-config', '/secrets/mcp/mcp.json');
@@ -281,7 +284,7 @@ module.exports = {
     // CLI also saves the switch as its default in ~/.claude/settings.json; the entrypoint rewrites
     // that file at every pod start, and ANTHROPIC_MODEL wins over it at an agent restart (checked
     // on 2.1.318), so the model the hub stores is the one a restart comes back on.
-    childEnv: model => ({ ANTHROPIC_MODEL: model })
+    childEnv: model => { providerAddress.switched(model); return { ANTHROPIC_MODEL: model }; }
   },
   contextClearCommand: '/clear',
   turnHooks: true,
