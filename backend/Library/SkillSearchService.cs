@@ -27,6 +27,10 @@ public sealed class SkillSearchService
         _log = log;
     }
 
+    /// <summary>Whether a search also finds other words for the same thing. Configured, not proven: a provider
+    /// that fails leaves the search by words.</summary>
+    public bool ByMeaning => _provider.Enabled;
+
     /// <summary>Refreshes the vector for a saved skill; noop without a provider.</summary>
     public async Task IndexAsync(SkillRecord record, string content, CancellationToken ct = default)
     {
@@ -89,6 +93,8 @@ public sealed class SkillSearchService
 
         return scores
             .OrderByDescending(s => s.Value)
+            // Equal scores need an order of their own, or a skill is on two pages or on none.
+            .ThenBy(s => s.Key, StringComparer.Ordinal)
             .Take(limit)
             .Select(s =>
             {
