@@ -22,4 +22,4 @@ Needs steps 1 to 3 of `tests/SessionResourcesProof/README.md` (kube-apiserver wi
 backend) and the frontend on port 5173, but not its `kubelet.mjs`: this script stands in for the node and for the runtime's answer.
 Checks the value in the pod, both answers to the warning about the save, the restart from Edit, a session that could not
 start, and a start without an answer. Then a session starts others with the agent's own `session_create`, on its own repository and on
-another one. `MODULES` has the packages of that tool server.
+another one. `MODULES` has the packages of that tool server. At the end an administrator changes the default on the page.

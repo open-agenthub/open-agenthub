@@ -48,10 +48,10 @@ const ids = useId()
 const repos = ref([])
 // Whether the repository's own agent settings start with the session. Null until the person decides.
 const settingsChoice = ref(null)
-const { choices: settingsChoices, read: readSettingsChoices, ready: settingsChoicesReady } = useRepositoryChoices(() => api.repositorySettings())
+const { choices: settingsChoices, offUnlessChosen, read: readSettingsChoices, ready: settingsChoicesReady } = useRepositoryChoices(() => api.repositorySettings(), () => api.sessionDefaults())
 const listedRepos = ref([])
 const useSettings = computed({
-  get: () => settingsChoice.value ?? usedByDefault(repos.value, settingsChoices.value, listedRepos.value),
+  get: () => settingsChoice.value ?? usedByDefault(repos.value, settingsChoices.value, listedRepos.value, offUnlessChosen.value),
   set: value => { settingsChoice.value = value }
 })
 // Another repository is another question; the answer for the first one says nothing about it.
@@ -448,7 +448,7 @@ async function submit() {
       // Cancelled while it waited: nothing has been created yet, and nothing should be.
       if (mine.cancelled) return
       // What stood next to the button at the click is the limit. A late answer can leave them out, never bring them in.
-      request.repositorySettings &&= usedByDefault(request.repos, settingsChoices.value, listedRepos.value)
+      request.repositorySettings &&= usedByDefault(request.repos, settingsChoices.value, listedRepos.value, offUnlessChosen.value)
     }
     if (creatingProject.value) {
       const project = await api.createProject({ name: newProjectName.value.trim(), color: null })

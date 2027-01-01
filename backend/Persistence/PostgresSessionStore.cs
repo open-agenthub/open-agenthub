@@ -351,6 +351,9 @@ public sealed class PostgresSessionStore : ISessionStore
                 singleton BOOLEAN PRIMARY KEY CHECK (singleton),
                 auto_approve BOOLEAN NOT NULL
             );
+            -- Each default has its own "nobody set it": without the other, a row has to be possible.
+            ALTER TABLE session_defaults ALTER COLUMN auto_approve DROP NOT NULL;
+            ALTER TABLE session_defaults ADD COLUMN IF NOT EXISTS repository_settings TEXT;
             CREATE TABLE IF NOT EXISTS sessions (
                 id                TEXT PRIMARY KEY,
                 owner             TEXT NOT NULL,

@@ -256,6 +256,23 @@ describe('agent-aware session dialogs', () => {
     }
   })
 
+  it('follows the administrator for a repository that is added, and leaves the others alone', async () => {
+    const own = { url: 'https://example.com/a.git', providerId: 'p' }, added = { url: 'https://example.com/e.git', providerId: 'p' }
+    const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue', 'listed'], template: '<div />' }
+    for (const [repos, mode, expected] of [[[own, added], 'OffUnlessChosen', false], [[own, added], 'AsToday', undefined], [[own], 'OffUnlessChosen', undefined]]) {
+      Object.assign(mocks.api, { repositorySettings: vi.fn().mockResolvedValue({}), rememberRepositorySettings: vi.fn().mockResolvedValue() })
+      mocks.api.sessionDefaults.mockResolvedValue({ autoApprove: true, repositorySettings: mode })
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, repos: [own] }, projects: [] }, ...mountOptions, global: { ...mountOptions.global, stubs: { ...mountOptions.global?.stubs, RepoPicker } } })
+      edit.findComponent(RepoPicker).vm.$emit('update:modelValue', repos); await flushPromises()
+      expect(edit.get('[data-repository-settings]').element.checked).toBe(expected !== false)
+      mocks.api.updateSession.mockClear()
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1].repositorySettings).toBe(expected)
+      edit.unmount()
+    }
+    mocks.api.sessionDefaults.mockResolvedValue({ autoApprove: true })
+  })
+
   it('never turns the repository box on after Save was clicked, and restarts nothing that was not offered', async () => {
     const own = { url: 'https://example.com/a.git', providerId: 'p' }, other = { url: 'https://elsewhere.example.com/c/d.git' }, known = { url: 'https://example.com/e.git', providerId: 'p' }
     const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue', 'listed'], template: '<div />' }

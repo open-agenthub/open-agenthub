@@ -88,7 +88,8 @@ public sealed class GitWebhooksController : ControllerBase
             ProjectId = trigger.Info.ProjectId,
             Agent = trigger.Info.Agent,
             AutoApprove = trigger.Info.AutoApprove,
-            RepositorySettings = trigger.Info.RepositorySettings
+            // A trigger from before the choice uses them, and the administrator's default is for new ones.
+            RepositorySettings = trigger.Info.RepositorySettings ?? true
         };
 
         try

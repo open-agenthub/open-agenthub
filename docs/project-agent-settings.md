@@ -47,13 +47,33 @@ the person's connected Git account, also when its address was pasted, and off fo
 somebody else's event starts the session. What a person chose is the next default for that repository. Only the page remembers it.
 
 The field `repositorySettings` in the API and the MCP server may be missing. That means used, as before, so that no automation
-changes silently. A change applies at the next start; the restart for changed resources applies it too.
+changes silently, unless the administrator has chosen otherwise. A change applies at the next start; the restart for changed resources applies it too.
 
 The session's menu lists what was left out. That is what the person chose, so it has no warning sign. Settings that stay because of
 local changes, and a session that did not confirm the choice, are among its problems. From there the owner can use the settings after all, also when the session could not start without them.
 
 - **Asking at every start** was rejected: people learn to click yes, and a routine has nobody to ask.
 - **Push rights as the default** were left for later: AgentHub does not ask the Git provider for them today.
+
+### The administrator's default
+
+An administrator sets on the page "Session defaults" what happens when nobody chooses, for both editions:
+
+- **As today**: what is described above.
+- **Off unless chosen**: left out, also for a repository of a connected account and for a request without the field. The answer then has
+  `repositorySettings: false` and the reason.
+
+It is only a default. A value in the request and what the person chose for the repository before come first. It applies to what is created
+from then on. Existing sessions, routines and webhooks keep what they do, also those without a stored value, and a copy does what its
+source does. A child session follows the rule below and never this default alone. The first repository that is added to a session without one counts as new.
+
+When the page cannot read the default or the person's choices within three seconds, it leaves the settings out.
+
+- **"Never"**, which nobody can change, waits until somebody needs it. It would have to reach every existing routine, and it would still be no
+  isolation, although the name sounds like it. The design is in issue #1028. The value is stored by name, so that one can be added, and a version that
+  does not know a name leaves the settings out.
+- **"Always on"** was rejected: it takes a protection away from people.
+- **A Helm value** was left out: two places need a rule for which one wins.
 
 ### A session that another one started
 

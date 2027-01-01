@@ -90,7 +90,7 @@ public sealed class AgentHubMcpTools(
                      + "Omit for the instance default (initially on). Pass false to require approval.")]
         string? autoApprove = null,
         [Description("\"true\" or \"false\". Whether the MCP servers, hooks, plugins and skills the repository brings start "
-                     + "with the session. Default true. AGENTS.md and CLAUDE.md are always read. With "
+                     + "with the session. Omit for the instance default (initially true). AGENTS.md and CLAUDE.md are always read. With "
                      + "parentSessionId they start only if the parent has them, and for a repository the parent does not have only "
                      + "if the owner allowed them for it; repositorySettingsReason in the answer says why not.")]
         string? repositorySettings = null,

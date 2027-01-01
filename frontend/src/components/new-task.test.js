@@ -81,6 +81,40 @@ describe('a repository’s own agent settings (#1028)', () => {
       page.unmount()
     }
   })
+  it('leaves them out when the administrator wants that, unless the person chose', async () => {
+    mocks.api.sessionDefaults.mockResolvedValue({ autoApprove: false, repositorySettings: 'OffUnlessChosen' })
+    for (const [choices, expected] of [[{}, false], [{ 'example.com/a': true }, true]]) {
+      const wrapper = await open([{ url, providerId: 'p' }], choices)
+      await wrapper.get('[data-pick-repo]').trigger('click'); await flushPromises()
+      expect(box(wrapper).element.checked).toBe(expected)
+      await submit(wrapper)
+      expect(sent().repositorySettings).toBe(expected)
+      wrapper.unmount()
+    }
+    const wrapper = await open([{ url, providerId: 'p' }])
+    await wrapper.get('[data-pick-repo]').trigger('click'); await flushPromises()
+    await box(wrapper).setValue(true)
+    await submit(wrapper)
+    expect(sent().repositorySettings).toBe(true)
+    wrapper.unmount()
+  })
+  it('leaves them out when the hub does not say what the administrator wants', async () => {
+    mocks.api.sessionDefaults.mockRejectedValue(new Error('offline'))
+    const wrapper = await open([{ url, providerId: 'p' }])
+    await wrapper.get('[data-pick-repo]').trigger('click'); await flushPromises()
+    await submit(wrapper)
+    expect(sent().repositorySettings).toBe(false)
+    wrapper.unmount()
+  })
+  it('asks again for the repository that is picked: the page may be open since before the change', async () => {
+    const wrapper = await open([{ url, providerId: 'p' }])
+    mocks.api.sessionDefaults.mockResolvedValue({ autoApprove: false, repositorySettings: 'OffUnlessChosen' })
+    await wrapper.get('[data-pick-repo]').trigger('click'); await flushPromises()
+    expect(box(wrapper).element.checked).toBe(false)
+    await submit(wrapper)
+    expect(sent().repositorySettings).toBe(false)
+    wrapper.unmount()
+  })
   it('never turns the box on after the click: what was shown is the limit', async () => {
     for (const late of ['stored on', 'listed']) {
       let answer

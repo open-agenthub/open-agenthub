@@ -6,12 +6,16 @@ import { api } from '../api.js'
 const settings = ref(null)
 const busy = ref(false)
 const error = ref('')
-async function update(value) {
+async function update(value, save = api.setSessionDefaults) {
   busy.value = true
   error.value = ''
   try {
-    settings.value = await (value === undefined ? api.sessionDefaults() : api.setSessionDefaults(value))
-  } catch (e) { error.value = e.message }
+    settings.value = await (value === undefined ? api.sessionDefaults() : save(value))
+  } catch (e) {
+    error.value = e.message
+    // A new object, so that the list shows again what is stored and not what was refused.
+    settings.value &&= { ...settings.value }
+  }
   finally { busy.value = false }
 }
 onMounted(() => update())
@@ -32,9 +36,26 @@ onMounted(() => update())
         </select>
       </label>
       <p role="status">{{ busy ? 'Saving…' : settings.autoApprove ? 'Auto-approve on' : 'Auto-approve off' }}</p>
+      <h3>A repository’s own agent settings</h3>
+      <p>MCP servers, hooks, plugins and skills that a repository brings. Anybody can choose for their own session, and that is
+        remembered for the repository. Without a choice this applies to new sessions, routines and webhooks. Existing ones keep their setting.</p>
+      <label>Without a choice
+        <select :value="settings.repositorySettings" :disabled="busy" data-repository-settings-default
+          @change="update($event.target.value, api.setRepositorySettingsDefault)">
+          <option value="AsToday">As today</option>
+          <option value="OffUnlessChosen">Off unless chosen</option>
+        </select>
+      </label>
+      <p role="status">{{ busy ? 'Saving…' : settings.repositorySettings === 'OffUnlessChosen'
+        ? 'Left out everywhere, also for sessions started over the API.'
+        : 'Used for repositories of a connected account and for sessions started over the API. Left out for other addresses and for webhooks.' }}</p>
     </template>
     <h3>Commits</h3>
     <CommitTrailer scope="instance" />
     <p v-if="error" role="alert">{{ error }}</p>
   </section>
 </template>
+
+<style scoped>
+@media (pointer: coarse) { select { min-height: 44px; } }
+</style>

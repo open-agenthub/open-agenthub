@@ -60,12 +60,12 @@ const repos = ref([])
 // only ever to leave the settings out: what the session already does without is not switched on by a default.
 const settingsChoice = ref(null)
 const listedRepos = ref([])
-const { choices: settingsChoices, read: readSettingsChoices, ready: settingsChoicesReady } = useRepositoryChoices(() => api.repositorySettings())
+const { choices: settingsChoices, offUnlessChosen, read: readSettingsChoices, ready: settingsChoicesReady } = useRepositoryChoices(() => api.repositorySettings(), () => api.sessionDefaults())
 const storedSettings = computed(() => props.session.repositorySettings ?? true)
 const addedRepos = computed(() => repos.value.filter(repo => !(props.session.repos || []).some(before => before.url === repo.url)))
 watch(() => addedRepos.value.length, count => { if (count) void readSettingsChoices() })
 const useSettings = computed({
-  get: () => settingsChoice.value ?? (storedSettings.value && usedByDefault(addedRepos.value, settingsChoices.value, listedRepos.value)),
+  get: () => settingsChoice.value ?? (storedSettings.value && usedByDefault(addedRepos.value, settingsChoices.value, listedRepos.value, offUnlessChosen.value)),
   set: value => { settingsChoice.value = value }
 })
 const repositorySettingsDirty = computed(() => useSettings.value !== storedSettings.value)

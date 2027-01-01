@@ -45,7 +45,7 @@ it('waits for the stored choices for a short time, and asks again after a failur
   try {
     let answer
     const load = vi.fn().mockRejectedValueOnce(new Error('offline')).mockImplementation(() => new Promise(resolve => { answer = resolve }))
-    const { choices, read, ready } = useRepositoryChoices(load)
+    const { choices, offUnlessChosen, read, ready } = useRepositoryChoices(load, () => ({ repositorySettings: 'AsToday' }))
     await read()
     expect(choices.value).toEqual({})
     let done = false
@@ -54,11 +54,18 @@ it('waits for the stored choices for a short time, and asks again after a failur
     await vi.advanceTimersByTimeAsync(2900)
     expect([done, load.mock.calls.length]).toEqual([false, 2])
     await vi.advanceTimersByTimeAsync(200)
-    expect(done).toBe(true)
+    expect([done, offUnlessChosen.value]).toEqual([true, true])
     answer({ 'a/b': false }); await vi.advanceTimersByTimeAsync(0)
-    expect(choices.value).toEqual({ 'a/b': false })
-    await ready(); read()
+    expect([choices.value, offUnlessChosen.value]).toEqual([{ 'a/b': false }, false])
+    await ready()
     expect(load).toHaveBeenCalledTimes(2)
+    // Whoever sends waits for a repeated question as well, and keeps what is known when it fails.
+    done = false
+    void read(); void ready(3000).then(() => { done = true })
+    await vi.advanceTimersByTimeAsync(2900)
+    expect([done, load.mock.calls.length]).toEqual([false, 3])
+    await vi.advanceTimersByTimeAsync(200)
+    expect([done, choices.value, offUnlessChosen.value]).toEqual([true, { 'a/b': false }, false])
   } finally { vi.useRealTimers() }
 })
 

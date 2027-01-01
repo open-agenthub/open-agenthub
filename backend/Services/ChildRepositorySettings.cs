@@ -22,7 +22,8 @@ public static class ChildRepositorySettings
         var missing = repos.Select(repo => RepositorySettingsChoices.Key(repo.Url))
             .Where(key => key.Length == 0 || !known.Contains(key) && !choices.GetValueOrDefault(key))
             .Select(key => key.Length == 0 ? "a repository whose address could not be read" : key).Distinct().ToList();
-        if (missing.Count == 0) return (asked, null);
+        // Said, because nothing would mean the administrator's default, and that never decides about a child.
+        if (missing.Count == 0) return (repos.Any() ? true : asked, null);
         var names = string.Join(", ", missing.Take(MaxNames)) + (missing.Count > MaxNames ? $" and {missing.Count - MaxNames} more" : "");
         return (false, $"The repository's own agent settings (MCP servers, hooks, plugins, skills) are left out, because the owner has not allowed them for {names}. "
             + "AGENTS.md and CLAUDE.md are still read. If the task needs the settings, tell the owner: they can allow them on the page of the new session.");

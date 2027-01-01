@@ -33,8 +33,8 @@ export function repositoryKey(address) {
  * left out for any other address, unless they chose otherwise last time. One session has one value, so a single
  * repository that is left out decides for all.
  */
-export function usedByDefault(repos, choices = {}, listed = []) {
-  return repos.every(repo => choices[repositoryKey(repo.url)] ?? (!!repo.providerId || listed.includes(repositoryKey(repo.url))))
+export function usedByDefault(repos, choices = {}, listed = [], offUnlessChosen = false) {
+  return repos.every(repo => choices[repositoryKey(repo.url)] ?? (!offUnlessChosen && (!!repo.providerId || listed.includes(repositoryKey(repo.url)))))
 }
 
 /** What the session page says, or null. Only for a session that is to run without the settings. */
@@ -53,22 +53,32 @@ export function couldNotLeaveOut(session) {
   return session.repositorySettings === false && /agent settings of the repository could not be left out/.test(session.failureReason || '')
 }
 
-/** The person's last choices. A late or failed answer must not turn an "off" into the plain default, so whoever is about
- * to send waits for it, and asks again after a failure, but not for long: the page also works without them. */
-export function useRepositoryChoices(load) {
-  const choices = ref({})
+/**
+ * The person's last choices, and whether the administrator leaves the settings out unless somebody chooses them. A late or
+ * failed answer must not bring the settings in, so whoever is about to send waits for it, and asks again after a failure,
+ * but not for long: the page also works without an answer, and then leaves them out. Read again for every other repository:
+ * a page can stay open for days, and the administrator may have changed the default since.
+ */
+export function useRepositoryChoices(loadChoices, loadDefaults) {
+  const choices = ref({}), offUnlessChosen = ref(false)
   let loaded = false, pending = null
   function read() {
-    pending ??= Promise.resolve().then(load).then(found => { choices.value = found || {}; loaded = true }, () => {}).finally(() => { pending = null })
+    pending ??= Promise.all([Promise.resolve().then(loadChoices), Promise.resolve().then(loadDefaults)]).then(([found, defaults]) => {
+      choices.value = found || {}
+      // Any value this page does not know leaves more out than "as today". An older hub has none.
+      offUnlessChosen.value = (defaults?.repositorySettings ?? 'AsToday') !== 'AsToday'
+      loaded = true
+    }, () => {}).finally(() => { pending = null })
     return pending
   }
   async function ready(limit = 3000) {
-    if (loaded) return
+    if (loaded && !pending) return
     let timer
     await Promise.race([read(), new Promise(resolve => { timer = setTimeout(resolve, limit) })])
     clearTimeout(timer)
+    if (!loaded) offUnlessChosen.value = true
   }
-  return { choices, read: () => loaded ? undefined : read(), ready }
+  return { choices, offUnlessChosen, read, ready }
 }
 
 export function fileList(files, limit = 5) {
