@@ -61,22 +61,74 @@ export class PageTools {
     this.clients.clear();
   }
 
-  // The hub checks this exact origin with the owner. Keep the original handle
-  // so a replacement document cannot receive the file after the owner answers.
-  async uploadField(clientId, ref) {
-    const session = this.clients.get(clientId)?.session;
-    if (!session) throw new Error('browser_connection_lost');
-    const field = session.refs.resolve(ref);
+  async uploadSite(session, field) {
     const frame = await field.ownerFrame();
-    if (!frame || frame !== session.page.mainFrame() || !await field.evaluate(element =>
-      element.isConnected && element.tagName === 'INPUT' && element.type === 'file' &&
-      !element.matches(':disabled') && !element.hasAttribute('webkitdirectory')))
-      throw new Error('browser_upload_field');
+    if (!frame || frame !== session.page.mainFrame()) throw new Error('stale_browser_reference');
     const url = new URL(frame.url());
     if (url.protocol !== 'https:' && !(url.protocol === 'http:' &&
         ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
       throw new Error('browser_upload_https');
-    return { field, site: url.origin };
+    return url.origin;
+  }
+
+  async accepts(field, count) {
+    if (!await field.evaluate((input, several) =>
+      input.isConnected && input.tagName === 'INPUT' && input.type === 'file' &&
+      !input.matches(':disabled') && !input.hasAttribute('webkitdirectory') &&
+      (!several || input.multiple), count > 1)) throw new Error('browser_upload_field');
+  }
+
+  // The label may open a hidden input. Intercept only this click and keep the
+  // exact field handle for the owner decision, never replay the click later.
+  async prepareUpload({ clientId, ref, count }) {
+    const client = this.clients.get(clientId);
+    if (!client || !Number.isInteger(count) || count < 1 || count > 10)
+      throw new Error('browser_upload_field');
+    const { session } = client;
+    const control = session.refs.resolve(ref);
+    const site = await this.uploadSite(session, control);
+    if (!await control.evaluate(el => el.matches('input[type=file],button,label,[role=button],input[type=button]')))
+      throw new Error('browser_upload_field');
+    const { direct, label } = await control.evaluate(element => ({
+      direct: element.tagName === 'INPUT' && element.type === 'file',
+      label: (element.getAttribute('aria-label') || element.innerText || element.labels?.[0]?.innerText ||
+        element.getAttribute('name') || '').trim()
+    }));
+    let field = control;
+    if (!direct) {
+      const page = session.page;
+      if (this.choosing || !await control.isVisible()) throw new Error('browser_upload_field');
+      this.choosing = true;
+      const chosen = Promise.withResolvers();
+      const receive = chooser => chosen.resolve(chooser.element());
+      page.on('filechooser', receive);
+      const timer = setTimeout(() => chosen.reject(new Error('browser_upload_field')), 5000);
+      try {
+        [field] = await Promise.all([chosen.promise, control.click({ timeout: 5000, noWaitAfter: true })]);
+      } finally {
+        clearTimeout(timer);
+        page.off('filechooser', receive);
+        this.choosing = false;
+      }
+    }
+    if (session.refs.resolve(ref) !== control || await this.uploadSite(session, field) !== site)
+      throw new Error('stale_browser_reference');
+    await this.accepts(field, count);
+    const ticket = randomUUID();
+    client.upload = { ticket, ref, field, site, count, expires: performance.now() + 30 * 60_000 };
+    return { ticket, site, label };
+  }
+
+  async takeUpload({ clientId, ticket, site }, count) {
+    const client = this.clients.get(clientId);
+    const upload = client?.upload;
+    if (!upload || ticket !== upload.ticket || site !== upload.site || count !== upload.count ||
+        performance.now() >= upload.expires) throw new Error('stale_browser_reference');
+    delete client.upload;
+    client.session.refs.resolve(upload.ref);
+    if (await this.uploadSite(client.session, upload.field) !== site) throw new Error('stale_browser_reference');
+    await this.accepts(upload.field, count);
+    return upload.field;
   }
 
   async handle(body) {

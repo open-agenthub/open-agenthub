@@ -31,7 +31,7 @@ const MAX_NAME = 300;
 export async function accessibilitySnapshot(page, refs, mask = text => text) {
   const title = await page.title();
   const url = page.url();
-  const candidates = page.locator('a,button,input,textarea,select,[role],[contenteditable="true"]');
+  const candidates = page.locator('a,button,input,label[for],label:has(input[type=file]),textarea,select,[role],[contenteditable="true"]');
   const count = Math.min(await candidates.count(), 100);
   const elements = [];
   for (let index = 0; index < count; index += 1) {

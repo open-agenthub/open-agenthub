@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
@@ -19,32 +20,48 @@ test('a browser upload uses the selected input and website', {
   })).json();
   const { clientId } = await page({ action: 'open' });
   const tab = supervisor.context.pages()[0];
-  await tab.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<input type=file><input>' }));
+  await tab.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `<input type=file><input>
+    <button onclick="picker.click()">Attach reports</button><input id="picker" hidden multiple type=file><label for="picker">Choose</label>` }));
   const snapshot = async url => {
     await tab.goto(url);
     return (await page({ clientId, action: 'snapshot' })).value.elements;
   };
-  const call = async (ref, site, lease = 'running') => {
-    const meta = Buffer.from(JSON.stringify({ clientId, ref, site, name: 'data.csv' })).toString('base64');
-    const response = await fetch(endpoint + (site ? '/upload/file' : '/upload/field'), {
-      method: 'POST', headers: { ...headers, 'X-Browser-Lease': lease, 'X-Browser-Upload': meta },
-      body: site ? 'one,two' : undefined
+  const call = async (meta, data, lease = 'running') => {
+    const encoded = Buffer.from(JSON.stringify({ clientId, ...meta })).toString('base64');
+    const response = await fetch(endpoint + (data ? '/upload/file' : '/upload/field'), {
+      method: 'POST', headers: { ...headers, 'X-Browser-Lease': lease, 'X-Browser-Upload': encoded }, body: data
     });
     return response.ok ? response.json() : response.status;
   };
+  const prepare = (control, count = 1) => call({ ref: control.ref, count });
+  const entry = (name, value) => ({ name, size: Buffer.byteLength(value),
+    sha256: createHash('sha256').update(value).digest('hex') });
   const site = 'https://docs.example.com';
-  const [file, text] = await snapshot(site);
-  assert.deepEqual(await call(file.ref), { site });
-  assert.equal((await call(text.ref)).error, 'browser_upload_field');
-  assert.equal(await call(file.ref, site, 'old'), 409);
-  assert.equal((await call(file.ref, site + ':8443')).error, 'stale_browser_reference');
+  const [file, text, button, label] = await snapshot(site);
+  const target = await prepare(file);
+  assert.equal(target.site, site);
+  const one = { ...target, files: [entry('data.csv', 'one,two')] };
+  assert.equal((await prepare(text)).error, 'browser_upload_field');
+  assert.equal((await prepare(file, 2)).error, 'browser_upload_field');
+  assert.equal(await call(one, 'one,two', 'old'), 409);
+  assert.equal((await call({ ...one, site: site + ':8443' }, 'one,two')).error, 'stale_browser_reference');
   assert.equal(await tab.locator('input').first().evaluate(field => field.files.length), 0);
-  assert.equal((await call(file.ref, site)).uploaded, true);
+  assert.equal((await call(one, 'one,two')).uploaded, true);
+  assert.equal((await call(one, 'one,two')).error, 'stale_browser_reference');
   assert.deepEqual(await tab.locator('input').first().evaluate(async field =>
     [field.files[0].name, await field.files[0].text()]), ['data.csv', 'one,two']);
+  const pair = { ...await prepare(button, 2), files: [entry('a.csv', 'ab'), entry('b.csv', 'cd')] };
+  assert.equal(pair.label, 'Attach reports');
+  assert.equal((await call(pair, 'abce')).error, 'browser_upload_changed');
+  assert.equal(await tab.locator('#picker').evaluate(field => field.files.length), 0);
+  assert.equal((await call(pair, 'abcd')).uploaded, true);
+  assert.deepEqual(await tab.locator('#picker').evaluate(field => Promise.all(Array.from(field.files,
+    async file => [file.name, await file.text()]))), [['a.csv', 'ab'], ['b.csv', 'cd']]);
+  assert.equal((await prepare(label, 2)).label, 'Choose');
+  const next = await prepare(file);
   const [plain] = await snapshot('http://docs.example.com:8080');
-  assert.equal((await call(file.ref, site)).error, 'stale_browser_reference');
-  assert.equal((await call(plain.ref)).error, 'browser_upload_https');
+  assert.equal((await call({ ...one, ...next }, 'one,two')).error, 'stale_browser_reference');
+  assert.equal((await prepare(plain)).error, 'browser_upload_https');
   const [local] = await snapshot('http://127.0.0.1:8123');
-  assert.equal((await call(local.ref)).site, 'http://127.0.0.1:8123');
+  assert.equal((await prepare(local)).site, 'http://127.0.0.1:8123');
 });

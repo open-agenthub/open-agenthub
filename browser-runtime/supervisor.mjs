@@ -719,24 +719,18 @@ export class BrowserSupervisor {
         response.end(JSON.stringify(value));
       };
       try {
-        const { clientId, ref, site, name } = JSON.parse(Buffer.from(request.headers['x-browser-upload'], 'base64').toString());
-        if (request.url === '/upload/field') {
-          const target = await this.pageTools.uploadField(clientId, ref);
-          return reply({ site: target.site });
-        }
-        if (typeof name !== 'string' || !name.trim() || name.length > 255 || /[\\/\x00-\x1f]/.test(name))
-          return response.writeHead(400).end();
-        const buffer = await readRequestBytes(request, 50 * 1024 * 1024);
-        const target = await this.pageTools.uploadField(clientId, ref);
-        if (target.site !== site) return reply({ error: 'stale_browser_reference' });
+        const meta = JSON.parse(Buffer.from(request.headers['x-browser-upload'], 'base64').toString());
+        if (request.url === '/upload/field') return reply(await this.pageTools.prepareUpload(meta));
+        const files = await readUpload(request, meta.files);
+        const field = await this.pageTools.takeUpload(meta, files.length);
         // The page can start sending the file before its change handler returns.
         // Never retry on a navigation or a lost response.
         try {
-          await target.field.setInputFiles({ name, buffer, mimeType: 'application/octet-stream' }, { timeout: 15000 });
-          return reply({ site, uploaded: true });
+          await field.setInputFiles(files, { timeout: 15000 });
+          return reply({ uploaded: true });
         } catch { return reply({ error: 'browser_upload_unconfirmed' }); }
       } catch (error) {
-        const known = ['browser_upload_field', 'stale_browser_reference', 'browser_upload_https', 'browser_connection_lost'];
+        const known = ['browser_upload_changed', 'browser_upload_field', 'stale_browser_reference', 'browser_upload_https', 'browser_connection_lost'];
         return reply({ error: known.includes(error.message) ? error.message : 'browser_upload_failed' });
       }
     }
@@ -1013,11 +1007,38 @@ export class BrowserSupervisor {
   }
 }
 
-async function readJsonRequestBounded(request, maxBytes, ErrorType = ViewportRequestError) {
-  return JSON.parse((await readRequestBytes(request, maxBytes, ErrorType)).toString('utf8'));
+// The hub sends the approved manifest and one concatenated stream. Do not
+// expose a partial selection to the page if any of the files has changed.
+async function readUpload(request, manifest) {
+  const changed = () => new Error('browser_upload_changed');
+  if (!Array.isArray(manifest) || !manifest.length || manifest.length > 10) throw changed();
+  let total = 0;
+  const files = manifest.map(({ name, size }) => {
+    if (typeof name !== 'string' || !name.trim() || name.length > 255 || /[\\/\x00-\x1f]/.test(name) ||
+        !Number.isSafeInteger(size) || size < 0 || (total += size) > 50 * 1024 * 1024) throw changed();
+    return { name, buffer: Buffer.alloc(size), mimeType: 'application/octet-stream' };
+  });
+  let index = 0;
+  let offset = 0;
+  const hashes = files.map(() => createHash('sha256'));
+  for await (let chunk of request) {
+    while (chunk.length) {
+      const file = files[index];
+      if (!file) throw changed();
+      const length = Math.min(file.buffer.length - offset, chunk.length);
+      hashes[index].update(chunk.subarray(0, length));
+      chunk.copy(file.buffer, offset, 0, length);
+      offset += length;
+      chunk = chunk.subarray(length);
+      total -= length;
+      if (offset === file.buffer.length) { index++; offset = 0; }
+    }
+  }
+  if (total || hashes.some((hash, i) => hash.digest('hex') !== manifest[i].sha256)) throw changed();
+  return files;
 }
 
-async function readRequestBytes(request, maxBytes, ErrorType = ViewportRequestError) {
+async function readJsonRequestBounded(request, maxBytes, ErrorType = ViewportRequestError) {
   const chunks = [];
   let total = 0;
   for await (const chunk of request) {
@@ -1025,7 +1046,7 @@ async function readRequestBytes(request, maxBytes, ErrorType = ViewportRequestEr
     if (total > maxBytes) throw new ErrorType('Request exceeds size limit', 413);
     chunks.push(Buffer.from(chunk));
   }
-  return Buffer.concat(chunks, total);
+  return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
 }
 
 async function waitForCdp(url, fetchImpl, timeoutMs) {
