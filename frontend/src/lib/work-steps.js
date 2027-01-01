@@ -4,19 +4,47 @@
 const isWork = item => item.role === 'tool' || item.role === 'result'
 // Tools whose result is a person's answer: the time until it is theirs, not the agent's work.
 const ASKS_PERSON = /^(?:AskUserQuestion|ExitPlanMode|request_user_input|mcp__agenthub_sessions__(?:decision_request|decision_wait|secret_request))$/
-// The browser tool's own confirmation (agent-runtime/browser/session.mjs). Codex wraps it as an escaped string.
-const TYPED_SECRET = /\{\s*"typed":\s*"e\d+-\d+",\s*"secret":\s*"([A-Za-z0-9_.-]{1,64})",\s*"site":\s*"(https:\/\/[a-z0-9.:[\]-]{1,300})"/
+// Codex can wrap a confirmation in a single text block after its timing header.
+const OUTPUT_HEADER = /^Wall time: \d+(?:\.\d+)? seconds?\r?\nOutput:\r?\n/
+export const isBrowserType = name => /^(?:mcp__agenthub_browser__)?browser_type$/.test(name)
 
-/** { name, site } when this is the result of typing a secret by its name, else null. */
+/** Only the tool's complete reply can confirm where the browser typed. */
 export function typedSecret(text) {
-  const match = TYPED_SECRET.exec(String(text || '').replaceAll('\\', ''))
-  return match && { name: match[1], site: match[2] }
+  if (typeof text !== 'string') return null
+  try {
+    let reply = JSON.parse(text.replace(OUTPUT_HEADER, ''))
+    if (Array.isArray(reply)) {
+      if (reply.length !== 1 || reply[0]?.type !== 'text' || typeof reply[0].text !== 'string' ||
+          Object.keys(reply[0]).length !== 2) return null
+      reply = JSON.parse(reply[0].text)
+    }
+    if (!reply || Object.keys(reply).some(key => !['typed', 'secret', 'site', 'submitted'].includes(key))) return null
+    const { typed, secret, site, submitted } = reply
+    if (typeof typed !== 'string' || !/^e\d+-\d+$/.test(typed) ||
+        typeof secret !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(secret) ||
+        typeof site !== 'string' || !/^https:\/\/[a-z0-9.:[\]-]{1,300}$/.test(site) ||
+        (submitted !== undefined && typeof submitted !== 'boolean')) return null
+    return { name: secret, site }
+  } catch {
+    return null
+  }
 }
 
-// Said outside the folded steps: the person should see where a secret of theirs went without looking for it.
 function typedIn(items) {
-  return items.some(item => item.role === 'tool' && /browser_type$/.test(item.tool || ''))
-    ? items.filter(item => item.role === 'result').map(item => typedSecret(item.text)).filter(Boolean) : []
+  const pending = new Set()
+  const confirmations = []
+  let adjacent = false
+  for (const [index, item] of items.entries()) {
+    // Parallel tools can finish out of order. Older histories only have adjacency.
+    if (item.role === 'result' && (item.callId ? pending.delete(item.callId) : adjacent) && !item.isError) {
+      const confirmed = typedSecret(item.text)
+      if (confirmed) confirmations.push(confirmed)
+    }
+    const typing = item.role === 'tool' && isBrowserType(item.tool)
+    if (typing && item.callId) pending.add(item.callId)
+    adjacent = typing && !item.callId && items[index - 1]?.role !== 'tool'
+  }
+  return confirmations
 }
 const time = value => { const at = value ? new Date(value).getTime() : NaN; return Number.isNaN(at) ? null : at }
 

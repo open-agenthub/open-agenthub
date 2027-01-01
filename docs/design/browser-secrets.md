@@ -62,7 +62,12 @@ phone the choices above it scroll out of sight, and a button that allows somethi
 large text on a small screen this area is taller than the card; it then scrolls with the button instead of staying fixed.
 
 The conversation has a line "Typed <name> on <site>" outside the folded steps, also in a routine's history. It
-comes from the browser tool's own confirmation in the transcript, so it needs no second record. Rejected as the
+comes from the browser tool's complete confirmation in the transcript, so it needs no second record.
+The timeline pairs calls and results by their provider ID because parallel tools can finish out of order.
+For older transcripts without IDs, only a single call immediately followed by its result qualifies.
+Searching the entire group would also count text quoted by a different tool.
+
+Rejected as the
 only record: an agent could call the hub without the tool, and its transcript would not show that. The hub
 therefore also logs the secret's ID and outcome. The site stays in the user-facing result.
 

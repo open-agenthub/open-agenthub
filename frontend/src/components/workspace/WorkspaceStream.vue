@@ -8,7 +8,7 @@ import { api, getSharedTranscript, sharedTerminalUrl, terminalUrl } from '../../
 import { limitHandshake } from '../../lib/handshake.js'
 import { reconnectDelay, watchResume } from '../../lib/reconnect.js'
 import { createChatLog } from '../../lib/chat.js'
-import { typedSecret } from '../../lib/work-steps.js'
+import { isBrowserType, typedSecret } from '../../lib/work-steps.js'
 import { addToDraft, beginSend, chatDrafts as sessionDrafts, endSend, openDraftAttachments, sendErrors, sending, setText } from '../../lib/session-drafts.js'
 import { DELIVERY_LOST, followDelivery, takeDelivery } from '../../lib/chat-delivery.js'
 import { renderMarkdown } from '../../lib/markdown.js'
@@ -315,7 +315,7 @@ function pretty(value) {
   try { return JSON.stringify(value, null, 2) } catch { return String(value) }
 }
 
-const secretTypedBy = block => /browser_type$/.test(block.name || '') && !block.isError ? typedSecret(block.result) : null
+const secretTypedBy = block => isBrowserType(block.name) && !block.isError ? typedSecret(block.result) : null
 function clip(value) {
   return value.length > 4000 ? value.slice(0, 4000) + '\n…' : value
 }

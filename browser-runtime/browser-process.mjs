@@ -64,6 +64,8 @@ export class BrowserProcess {
   }
 
   async start() {
+    // Keep the data path short: Chromium creates its SingletonSocket under TMPDIR
+    // and the complete Unix socket path must fit the platform limit.
     this.profile = await mkdtemp(join(this.directory, 'profile-'));
     // Chromium and its libraries also load settings outside the user data directory.
     // Keep all of them under the same disposable root, including temporary files.
