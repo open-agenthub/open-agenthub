@@ -1,6 +1,6 @@
 <script setup>
 import { computed, inject, nextTick, ref, watch, onBeforeUnmount } from 'vue'
-import { fileIcon, fileSize, saveBlob } from '../lib/files.js'
+import { fileIcon, fileSize, hasTime, saveBlob, savedExact, savedShort } from '../lib/files.js'
 import { createAttachmentQueue } from '../lib/attachments.js'
 import { api, getSessionFileContent, getSharedSessionFileContent } from '../api.js'
 import FilePreview from './FilePreview.vue'
@@ -251,7 +251,10 @@ async function download(file) {
         <button type="button" class="file-select" :class="{ active: file.id === selectedId }" :data-file="file.id"
           :aria-current="file.id === selectedId || undefined" @click="read(file)">
           <span class="file-icon">{{ fileIcon(file) }}</span>
-          <span class="file-name"><strong>{{ file.name }}</strong><small>{{ fileSize(file.size) }}</small></span>
+          <span class="file-name"><strong>{{ file.name }}</strong><small class="file-facts"><!--
+            The exact time is a tooltip for a mouse and takes the place of the short one for the keyboard. Touch has
+            neither: a tap opens the file, and the line above its preview says it.
+            --><time v-if="hasTime(file)" :datetime="file.savedAt" :title="`Saved ${savedExact(file.savedAt)}`" data-file-saved><span class="visually-hidden">Saved {{ savedExact(file.savedAt) }}</span><span class="short" aria-hidden="true">{{ savedShort(file.savedAt) }}</span><span class="exact" aria-hidden="true">{{ savedExact(file.savedAt) }}</span></time><span class="file-size">{{ fileSize(file.size) }}</span></small></span>
         </button>
         <span class="row-actions">
           <button v-if="file.state !== 'Expired'" type="button" class="file-download" :data-file-download="file.id"
@@ -281,6 +284,7 @@ async function download(file) {
       <header class="file-toolbar">
         <button ref="backButton" type="button" class="to-list" aria-label="All files" data-files-back @click="backToList"><span aria-hidden="true">‹</span></button>
         <span class="toolbar-title" :title="selected?.name">{{ selected?.name || 'Preview' }}</span>
+        <small v-if="hasTime(selected)" class="saved" data-files-saved>Saved <time :datetime="selected.savedAt">{{ savedExact(selected.savedAt) }}</time></small>
         <small v-if="outsideSearch" class="outside" data-files-outside>Outside search results</small>
         <span class="toolbar-actions">
           <button v-if="selected && selected.state !== 'Expired'" type="button" data-files-download
@@ -322,7 +326,7 @@ async function download(file) {
 .empty { overflow-wrap: anywhere; }
 .file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin-bottom: 2px; border-radius: 10px; color: var(--pane-text); }
 .file-row:hover { background: var(--pane-hover); }
-.file-select { min-width: 0; display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 10px; align-items: center; min-height: 46px; padding: 6px 10px; border: 0; border-radius: 0; color: inherit; background: transparent; text-align: left; }
+.file-select { min-width: 0; display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 8px; align-items: center; min-height: 46px; padding: 6px 2px 6px 10px; border: 0; border-radius: 0; color: inherit; background: transparent; text-align: left; }
 .file-download, .file-delete { min-width: 28px; min-height: 28px; }
 .file-download { margin-right: 6px; padding: 4px 8px; border: 1px solid transparent; border-radius: 6px; color: var(--pane-muted); background: transparent; font-size: 12px; }
 .file-download:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
@@ -345,6 +349,17 @@ async function download(file) {
 .file-name { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .file-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; }
 .file-name small { color: var(--pane-muted); font-size: 12px; }
+/* Beside the preview there is not always room for both, and then the size goes: it adds no height, so on a second line
+   it lies below the box, which cuts it off. The time is never cut; if it does not fit alone, it wraps. */
+.file-facts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 8px; min-height: 1.3em; overflow: hidden; line-height: 1.3; }
+.file-facts time { min-width: 0; }
+.file-size { height: 0; white-space: nowrap; }
+.file-facts .exact { display: none; }
+/* Inside the row: the list scrolls, and cuts off what is drawn outside its left and upper edge. */
+.file-select:focus-visible { outline-offset: -2px; border-radius: 10px; }
+.file-select:focus-visible .short { display: none; }
+.file-select:focus-visible .exact { display: inline; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .empty { padding: 10px; color: var(--pane-muted); font-size: 14px; line-height: 1.5; }
 .file-main { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); overflow: hidden; border-radius: 12px; background: var(--pane-bg); }
 /* The name keeps room for itself; what does not fit beside it goes to a second row. */
@@ -352,6 +367,7 @@ async function download(file) {
 .toolbar-title { flex: 1 1 100px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .download-error { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 4px 4px 4px 12px; border-radius: 10px; background: var(--danger-surface); color: var(--danger); font-size: 14px; overflow-wrap: anywhere; }
 .download-error button { flex: none; min-width: 32px; min-height: 32px; padding: 0; border: 0; background: none; color: inherit; font-size: 20px; line-height: 1; }
+.saved { order: 1; flex: 1 1 100%; color: var(--pane-muted); font-size: 12px; font-weight: 400; }
 .outside { flex: none; color: var(--pane-muted); font-size: 12px; font-weight: 400; }
 .toolbar-actions { flex: none; display: flex; align-items: center; gap: 5px; margin-left: auto; }
 .file-toolbar button { min-height: 40px; padding: 0 14px; border: 0; border-radius: 10px; color: var(--pane-text); background: none; font-size: 15px; font-weight: 600; }
@@ -369,6 +385,7 @@ async function download(file) {
   .file-toolbar { padding-left: 4px; }
   .file-toolbar .toolbar-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
   .outside { display: none; }
+  .saved { padding: 0 12px; }
   .file-toolbar .to-list { display: block; flex: none; width: 44px; min-height: 44px; padding: 0; font-size: 26px; line-height: 1; }
   .file-download, .file-delete { width: 44px; min-height: 44px; margin: 0; padding: 0; font-size: 16px; }
   .file-name strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
