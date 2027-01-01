@@ -837,7 +837,10 @@ public static class SessionDuplication
 public sealed record SessionInterruptionInfo(string State, int Attempts, DateTime InterruptedAt,
     DateTime? NextAttemptAt, string? Reason);
 
-public record RuntimeMcpProblem(string Name, string Reason);
+/// <summary>An MCP server the runtime left out or gave another name, and why.</summary>
+/// <param name="As">For <c>renamed</c>: what the server is called in the session, because
+/// <paramref name="Other"/> has its name already (docs/mcp-server-names.md).</param>
+public record RuntimeMcpProblem(string Name, string Reason, string? As = null, string? Other = null);
 
 /// <summary>What the runtime did with the repository's agent settings at this start: files it left out, files that stay
 /// because of local changes, and files that are not from the repository. Empty lists mean there was nothing.</summary>
@@ -858,6 +861,8 @@ public record SessionInfo
     /// <summary>Display only. Never used as the model to launch.</summary>
     public string? ReportedModel { get; init; }
     public RuntimeMcpProblem[] RuntimeMcpProblems { get; init; } = [];
+    /// <summary>"extension-missing", "setup-token-refused": what this start has to tell (docs/claude-setup-token.md).</summary>
+    public string[] RuntimeNotices { get; init; } = [];
     /// <summary>Null until the runtime of this start has answered. One that does not know the setting never does.</summary>
     public RepositorySettingsReport? RepositorySettingsReport { get; init; }
     public SessionInterruptionInfo? Interruption { get; init; }

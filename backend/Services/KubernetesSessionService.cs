@@ -431,8 +431,16 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         var data = (await ReadSecretOrNullAsync(UserSecretsName(owner), limit))?.Data;
         var values = SessionSecretStore.Read(data).Select(e => new KeyValuePair<string, byte[]>(e.Name, SessionSecretStore.Value(data!, e.Id))).ToList();
+        values.AddRange(SetupTokens((await ReadSecretOrNullAsync(ProviderSecretName(owner, AgentKind.Claude), limit))?.Data, null));
         return text => SecretMask.Apply(text, values);
     }, ct);
+
+    /// <summary>Claude setup tokens as values to mask, all of an owner's or the one of an account.</summary>
+    private static IEnumerable<KeyValuePair<string, byte[]>> SetupTokens(IDictionary<string, byte[]>? data, string? accountId) =>
+        (data ?? new Dictionary<string, byte[]>())
+            .Where(e => accountId is null || e.Key.StartsWith(accountId + ".", StringComparison.Ordinal))
+            .Select(e => ClaudeSetupToken.ValueToMask(e.Value)).OfType<string>()
+            .Select(token => new KeyValuePair<string, byte[]>("Claude setup token", Encoding.UTF8.GetBytes(token)));
 
     public async Task<IReadOnlyList<string>> MaskSessionTextsAsync(string sessionId, IReadOnlyList<string> texts, CancellationToken ct = default)
     {
@@ -447,7 +455,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var values = (files ?? new Dictionary<string, byte[]>())
             .Concat(env ?? new Dictionary<string, byte[]>())
             .Concat(record is null ? [] : await SecretsWithoutCopyAsync(record, ct))
-            .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config)).ToList();
+            .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config))
+            .Concat(record is { Agent: AgentKind.Claude, AuthMode: AgentAuthMode.Subscription or AgentAuthMode.Auto } && (record.CredentialId ?? record.ResolvedCredentialId) is { } account
+                ? SetupTokens((await ReadSecretOrNullAsync(ProviderSecretName(record.Owner, AgentKind.Claude), ct))?.Data, account) : []).ToList();
         return texts.Select(text => SecretMask.Apply(text, values)).ToList();
     }
 
@@ -1034,7 +1044,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         foreach (var agent in new[] { AgentKind.Claude, AgentKind.Codex, AgentKind.Cursor, AgentKind.OpenClaw, AgentKind.OpenCode })
         {
             var set = await ReadProviderAccountsAsync(owner, agent, ct);
-            result[agent.ToString()] = set.Accounts.Select(a => ProviderAccountInfo.From(a, now)).ToList();
+            result[agent.ToString()] = set.Accounts.Select(a => ProviderAccountInfo.From(a, now, set.Files.GetValueOrDefault(a.Id))).ToList();
         }
         return result;
     }
@@ -1043,16 +1053,18 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         UpdateProviderAccountRequest req, CancellationToken ct = default)
     {
         var label = req.Label is null ? null : ProviderAccountSecret.NormalizeLabel(req.Label);
+        byte[]? file = null;
         var account = await MutateProviderAccountsAsync(owner, agent, set =>
         {
             var found = set.Find(id);
             if (found is null) return null;
+            file = set.Files.GetValueOrDefault(id);
             if (label is not null) { found.Label = label; set.Dirty = true; }
             if (req.IsDefault == true) ProviderAccountSecret.MakeDefault(set, id);
             if (req.ClearExhausted == true) ProviderAccountSecret.ClearExhausted(set, id);
             return found;
         }, ct);
-        return account is null ? null : ProviderAccountInfo.From(account);
+        return account is null ? null : ProviderAccountInfo.From(account, file: file);
     }
 
     public async Task<ProviderAccountInfo?> MarkProviderAccountExhaustedAsync(string owner, AgentKind agent, string id,
@@ -1064,6 +1076,40 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         _log.LogInformation("Marked {Agent} account {Account} of {Owner} as at its usage limit until {Until}",
             agent, id, owner, until);
         return ProviderAccountInfo.From(account);
+    }
+
+    public async Task<StoredSetupToken> StoreSetupTokenAsync(string owner, string? id, StoreSetupTokenRequest req, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var file = ClaudeSetupToken.Create(req.Token, req.ExpiresAt, DateOnly.FromDateTime(now));
+        var label = id is null || req.Label is not null ? ProviderAccountSecret.NormalizeLabel(req.Label) : null;
+        var account = await MutateProviderAccountsAsync(owner, AgentKind.Claude, set => ProviderAccountSecret.StoreToken(set, id, label, file, now), ct);
+        _ownerMasks.Forget(owner);
+        _log.LogInformation("Stored a Claude setup token for {Owner} in account {Account} ({Outcome})", owner, account.Id, id is null ? "new" : "replaced");
+        int restarted = 0, failed = 0;
+        if (id is not null && _credentialPusher is not null)
+            foreach (var session in await ListRunningSessionsAsync(ProviderSecretName(owner, AgentKind.Claude), AgentKind.Claude, account.Id, ct))
+                try
+                {
+                    await _credentialPusher.PushAsync(session.SessionId, session.PodIp, session.CallbackToken, AgentKind.Claude, file, "The setup token was replaced", ct);
+                    restarted++;
+                }
+                catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+                {
+                    // The token is stored, so the session gets it at its next start.
+                    _log.LogWarning("Session {Id} did not take the replaced setup token ({Error})", session.SessionId, e.GetType().Name);
+                    failed++;
+                }
+        return new StoredSetupToken(ProviderAccountInfo.From(account, now, file), restarted, failed);
+    }
+
+    public async Task<string?> MarkSetupTokenRefusedAsync(SessionRecord session, string fingerprint, CancellationToken ct = default)
+    {
+        if (session.Agent != AgentKind.Claude || (session.CredentialId ?? session.ResolvedCredentialId) is not { } id) return null;
+        var label = await MutateProviderAccountsAsync(session.Owner, AgentKind.Claude,
+            set => ProviderAccountSecret.MarkTokenRefused(set, id, fingerprint, DateTime.UtcNow) ? set.Find(id)!.Label : null, ct);
+        if (label is not null) _log.LogInformation("Session {Id}: Claude no longer accepts the setup token of account {Account}", session.Id, id);
+        return label;
     }
 
     public async Task DeleteProviderAccountAsync(string owner, AgentKind agent, string id, CancellationToken ct = default)
@@ -1239,7 +1285,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     /// <summary>Checks that a requested account exists for the agent; null passes through as "default".</summary>
     private async Task<string?> ValidateCredentialIdAsync(string owner, AgentKind agent, AgentAuthMode authMode,
-        string? credentialId, CancellationToken ct)
+        string? credentialId, CancellationToken ct, bool unchanged = false)
     {
         if (string.IsNullOrWhiteSpace(credentialId)) return null;
         if (!AgentConfiguration.UsesProviderAccount(authMode))
@@ -1247,10 +1293,15 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (!ProviderAccountSecret.IsValidId(credentialId))
             throw new ArgumentException("Invalid provider account id.");
         var set = await ReadProviderAccountsAsync(owner, agent, ct);
-        if (set.Find(credentialId) is null)
+        if (set.Find(credentialId) is not { } account)
             throw new ArgumentException($"No stored {agent} login with id '{credentialId}'.");
+        // What already runs on it keeps its choice; nothing new is started on a token that cannot answer.
+        if (!unchanged && set.IsRefusedToken(account)) throw new ArgumentException(RefusedToken(account));
         return credentialId;
     }
+
+    private static string RefusedToken(ProviderAccount account) =>
+        $"Claude no longer accepts the setup token “{account.Label}”. Replace it under Settings → Credentials, or choose another account.";
 
     /// <summary>
     /// Checks a requested PAT selection against what is stored; null and the wildcard pass
@@ -1410,6 +1461,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var set = await ReadProviderAccountsAsync(owner, rec.Agent, ct);
         var account = set.Find(credentialId)
             ?? throw new ArgumentException($"No stored {rec.Agent} login with id '{credentialId}'.");
+        if (set.IsRefusedToken(account)) throw new ArgumentException(RefusedToken(account));
         var file = set.Files[account.Id];
 
         // Recorded before the push: the pod's watcher uploads the file it was just given as soon
@@ -1420,7 +1472,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await _store.SetResolvedCredentialIdAsync(rec.Id, account.Id, ct);
         rec.CredentialId = account.Id;
         rec.ResolvedCredentialId = account.Id;
-        await _credentialPusher.PushAsync(rec.Id, pod!.Status.PodIP, rec.CallbackToken, rec.Agent, file, reason, ct);
+        try { await _credentialPusher.PushAsync(rec.Id, pod!.Status.PodIP, rec.CallbackToken, rec.Agent, file, reason, ct); }
+        catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.BadRequest && ClaudeSetupToken.Is(file))
+        {
+            throw new InvalidOperationException("This session runs an older agent image that does not know setup tokens. It uses this account after its next start.");
+        }
 
         await MutateProviderAccountsAsync(owner, rec.Agent, latest =>
         {
@@ -2238,20 +2294,24 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     private async Task<SessionInfo> CheckpointAndPauseAsync(SessionRecord record, V1Pod pod, bool update,
-        bool automatic, CancellationToken ct, string? accepted = null)
+        bool automatic, CancellationToken ct, string? accepted = null, Func<CancellationToken, Task>? beforeStop = null)
     {
         // A locked phone or proxy timeout must not cancel a long upload. The caller has
         // already authorized the action and holds the session maintenance lock.
         ct.ThrowIfCancellationRequested();
         var limit = TimeSpan.FromSeconds(480 + _opts.PauseGracePeriodSeconds);
         using var operation = new CancellationTokenSource(limit);
-        await _store.SetSaveStatusAsync(record.Id, null, null, DateTime.UtcNow.Add(limit), operation.Token);
+        // A busy agent may decline the drain repeatedly. Keep its existing warning and
+        // leave the page alone until the runtime has accepted the idle pause.
+        var probing = automatic && beforeStop is not null;
+        if (!probing) await _store.SetSaveStatusAsync(record.Id, null, null, DateTime.UtcNow.Add(limit), operation.Token);
         try
         {
-            var result = await SaveAndPauseCoreAsync(record, pod, update, automatic, operation.Token, accepted);
+            var result = await SaveAndPauseCoreAsync(record, pod, update, automatic, operation.Token, accepted, beforeStop);
             await _store.SetSaveStatusAsync(record.Id, result.SaveWarning, result.WarningSaveTime, null, operation.Token);
             return result with { MaintenanceInProgress = false };
         }
+        catch (RuntimeUpdateConfirmationRequiredException) when (probing) { throw; }
         catch (Exception error)
         {
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -2271,7 +2331,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     private async Task<SessionInfo> SaveAndPauseCoreAsync(SessionRecord record, V1Pod pod, bool update,
-        bool automatic, CancellationToken ct, string? accepted)
+        bool automatic, CancellationToken ct, string? accepted, Func<CancellationToken, Task>? beforeStop)
     {
         var owner = record.Owner;
         var id = record.Id;
@@ -2285,11 +2345,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var when = previous?.LastModified is DateTime time
                 ? $"Last confirmed save: {time.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC. Work after that {(legacy ? "may" : "will probably")} be lost."
                 : "No verified save time is available. You may lose the entire conversation.";
+            if (beforeStop is not null)
+                return new ControlRefusedException("A fresh save could not be verified. Check the session and storage in AgentHub.");
             return automatic ? new InvalidOperationException(reason)
                 : new SaveConfirmationRequiredException(reason, when, version, previous?.LastModified, legacy);
         }
         async Task<SessionInfo> Complete()
         {
+            if (beforeStop is not null) await beforeStop(ct);
             return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, pod.Metadata.Uid, automatic, ct)
                 : await PauseSessionCoreAsync(owner, id, ct, pod.Metadata.Uid);
         }
@@ -2322,6 +2385,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         try
         {
             using var admitRequest = Drain(HttpMethod.Post);
+            if (automatic && !update) admitRequest.Headers.Add("X-Agent-Idle-Pause", "1");
             if (!automatic) admitRequest.Headers.Add("X-Agent-Confirmed-Pause", "1");
             HttpResponseMessage admission;
             try
@@ -2588,7 +2652,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// <param name="recovery">The interruption recovery restarts the session, not its owner
     /// (docs/session-interruption-recovery.md): its restart count stays, and the idle countdown is
     /// not reset by a start nobody asked for.</param>
-    private async Task<SessionInfo> ResumeSessionCoreAsync(string owner, string id, CancellationToken ct, bool recovery = false)
+    private async Task<SessionInfo> ResumeSessionCoreAsync(string owner, string id, CancellationToken ct, bool recovery = false, bool requireArchive = false,
+        Func<CancellationToken, Task>? beforeResume = null)
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
@@ -2600,6 +2665,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // conversation cannot reconstruct the already committed native generation.
         var archive = _artifacts.IsConfigured
             ? await _artifacts.HeadAsync(AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), rec), ct) : null;
+        if (requireArchive && archive is not { Size: > 0 }) throw new InvalidOperationException("The saved conversation is missing.");
         if (rec.ExecutionGeneration > 0 && archive is null)
             throw new InvalidOperationException("The current generation's saved conversation archive is unavailable. Restore it before resuming; the workspace is retained.");
         await RequireExecutionRepositoryCheckpointAsync(rec, ct);
@@ -2607,6 +2673,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await EnforceUsageLimitAsync(owner, rec.Agent, rec.AuthMode, rec.Mode, ct);
 
         await EnsureLockKeptAsync(id, ct);
+        if (beforeResume is not null) await beforeResume(ct);
         await _browsers.StopAsync(id, ct);
         if (rec.WorkspacePersistent) await ProducerCleanup(id).DeleteAsync(id, ct);
         else
@@ -2652,7 +2719,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
 
         var req = RequestFromRecord(rec);
-        try { await SpawnAsync(owner, rec, req, resume: true, ct); }
+        try { await SpawnAsync(owner, rec, req, resume: true, ct, requireArchive: requireArchive); }
         // The recovery counts the attempt and tries again.
         catch (Exception e) when (!recovery && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
         _log.LogInformation("Resuming session {Id} (claudeSessionId={Csid})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), rec.AgentSessionId);
@@ -3310,7 +3377,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // An account is bound to one provider: a change of agent drops the pin unless the
         // request names an account of the new agent in the same breath.
         if (req.CredentialId is not null)
-            rec.CredentialId = await ValidateCredentialIdAsync(owner, rec.Agent, rec.AuthMode, req.CredentialId, ct);
+            rec.CredentialId = await ValidateCredentialIdAsync(owner, rec.Agent, rec.AuthMode, req.CredentialId, ct, unchanged: req.CredentialId == rec.CredentialId);
         else if (rec.Agent != previousAgent || !AgentConfiguration.UsesProviderAccount(rec.AuthMode))
             rec.CredentialId = null;
         if (req.GitPatIds is not null)
@@ -3448,7 +3515,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     };
 
-    private async Task SpawnAsync(string owner, SessionRecord rec, CreateSessionRequest req, bool resume, CancellationToken ct, ProviderSwitchRequest? replacement = null, bool refuseWithoutLogin = false)
+    private async Task SpawnAsync(string owner, SessionRecord rec, CreateSessionRequest req, bool resume, CancellationToken ct, ProviderSwitchRequest? replacement = null, bool refuseWithoutLogin = false, bool requireArchive = false)
     {
         // Resolved fresh on every (re)start so catalog entries stay live:
         // an updated shared server lands in the pod on the next resume, and
@@ -3534,6 +3601,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             context = context with { RepositoryCheckpoint = checkpoint };
         }
         var podSpec = AgentPodSpecFactory.Build(rec, req, context);
+        if (requireArchive)
+        {
+            if (string.IsNullOrEmpty(context.StateGetUrl)) throw new InvalidOperationException("The saved conversation is missing.");
+            podSpec.Containers.Single(c => c.Name == "agent").Env.Single(e => e.Name == "AGENTHUB_REQUIRE_NATIVE_RESUME").Value = "1";
+        }
 
         if (rec.Mode == SessionMode.Scheduled)
         {
@@ -3592,12 +3664,21 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 var start = Guid.NewGuid().ToString("n");
                 (meta.Annotations ??= new Dictionary<string, string>())[StartAnnotation] = start;
                 podSpec.Containers.First(c => c.Name == "agent").Env.Add(new V1EnvVar { Name = "AGENTHUB_MODEL_LAUNCH", Value = start });
-                await _store.BeginModelLaunchAsync(rec.Id, rec.CallbackToken, start, ct);
+                await _store.BeginModelLaunchAsync(rec.Id, rec.CallbackToken, start, ct,
+                    first: !resume && replacement is null && rec.ExecutionGeneration == 0);
                 await CreateMarkedAsync(owner, rec.Id, token => _k8s.CoreV1.CreateNamespacedPodAsync(new V1Pod { Metadata = meta, Spec = podSpec },
                         _opts.Namespace, cancellationToken: token),
                     created => _k8s.CoreV1.DeleteNamespacedPodAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid)), ct,
                     async token => await TryReadPodAsync(meta.Name, token) is { } there && there.Metadata.Annotations?.TryGetValue(StartAnnotation, out var by) == true && by == start
                         ? there : null);
+            }
+            catch (k8s.Autorest.HttpOperationException ex) when (!resume && replacement is null &&
+                (int)ex.Response.StatusCode is 400 or 403 or 422 or 429)
+            {
+                // A definite refusal of this creation is different from a lost reply.
+                if (podSpec.Containers.Single(c => c.Name == "agent").Env.FirstOrDefault(e => e.Name == "AGENTHUB_MODEL_LAUNCH")?.Value is { } launch)
+                    await _store.NoteUnstartedAsync(rec.Id, launch, ct);
+                throw;
             }
             // Everybody else settles a refusal like any other start without a pod. A provider switch looks for its pod next.
             catch (k8s.Autorest.HttpOperationException ex) when (replacement is not null && (int)ex.Response.StatusCode is (400 or 403 or 422))
@@ -4336,6 +4417,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var hasApiKey = false;
         var hasSubscription = false;
         string? accountId = null;
+        // The runtime starts the CLI without the API key then (docs/claude-setup-token.md), so nobody is billed for it.
+        var onSetupToken = false;
         if (record.AuthMode is AgentAuthMode.Subscription or AgentAuthMode.Auto)
         {
             // Resolved at every start, so a session without a pinned account follows the default
@@ -4347,6 +4430,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 ? accounts.Find(record.CredentialId)?.Id
                 : ProviderAccountSecret.ResolveId(accounts, null, DateTime.UtcNow);
             hasSubscription = accountId is not null;
+            onSetupToken = accountId is not null && ClaudeSetupToken.Is(accounts.Files.GetValueOrDefault(accountId));
         }
         // What was mounted, pinned or not: the limit report from this pod names this account.
         if (record.ResolvedCredentialId != accountId)
@@ -4364,12 +4448,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 AgentKind.OpenCode => "opencode_api_key",
                 _ => "anthropic_api_key"
             };
-            hasApiKey = apiKey is not null && await HasSecretKeyAsync(CredsSecretName(owner), apiKey, ct);
+            hasApiKey = apiKey is not null && !onSetupToken && await HasSecretKeyAsync(CredsSecretName(owner), apiKey, ct);
         }
 
         // Who pays for this pod's tokens, kept on the session row for usage ingest. An interactive
         // Auto start does not resolve the key for the pod (ResolvesApiKey), so it is looked up here.
-        var keyStored = hasApiKey || (record.Agent == AgentKind.Claude && record.AuthMode == AgentAuthMode.Auto &&
+        var keyStored = hasApiKey || (!onSetupToken && record.Agent == AgentKind.Claude && record.AuthMode == AgentAuthMode.Auto &&
             await HasSecretKeyAsync(CredsSecretName(owner), "anthropic_api_key", ct));
         await _store.SetUsageBillingAsync(record.Id,
             UsageBilling.ForPod(record.AuthMode, record.Mode, keyStored, hasSubscription), ct);
@@ -4467,6 +4551,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // Keep the last diagnostic when a finished pod is collected, but discard a transient
         // image/scheduling warning once the same pod becomes healthy.
         if (pod is null || LostByPlatform(record, pod)) return;
+        if (pod.Status?.Phase == "Failed" && pod.Metadata.Annotations?.TryGetValue(StartAnnotation, out var launch) == true &&
+            NeverRan(pod)) await _store.NoteUnstartedAsync(record.Id, launch, ct);
         var reason = failure?.Message;
         if (reason == record.FailureReason) return;
         await _store.SetFailureReasonAsync(record.Id, reason, failure?.Terminal == true, ct);
@@ -4528,7 +4614,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId, Prompt = r.Prompt, AllowedTools = ParsePolicy(r).AllowedTools,
         Agent = r.Agent, AuthMode = r.AuthMode, OpenClawApiKeySource = r.OpenClawApiKeySource,
         ModelEndpointUrl = r.ModelEndpointUrl, ModelName = r.ModelName, ReportedModel = r.ReportedModel,
-        RuntimeMcpProblems = r.RuntimeMcpProblems, RepositorySettingsReport = r.RepositorySettingsReport,
+        RuntimeMcpProblems = r.RuntimeMcpProblems, RuntimeNotices = r.RuntimeNotices, RepositorySettingsReport = r.RepositorySettingsReport,
         CredentialId = r.CredentialId, ResolvedCredentialId = r.ResolvedCredentialId,
         GitPatIds = GitPatSelection.Parse(r.GitPatIdsJson),
         SecretIds = SessionSecretSelection.Parse(r.SecretIdsJson),

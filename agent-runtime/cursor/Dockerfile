@@ -8,15 +8,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
 
 # ---- runtime (non-root) ----
 FROM node:26-bookworm-slim
-# https://cursor.com/install has no version selector — it always serves the newest build,
-# so this image cannot pin the Cursor CLI the way the other runtimes pin theirs. Asserting
-# an expected version here only converted "not reproducible" into "build broken" every
-# time Cursor shipped, which blocked the whole image set. The installed version is
-# recorded instead (INSTALLED_VERSION, exported as CURSOR_AGENT_VERSION by the entrypoint).
+# cursor.com/install always takes the newest build, so the package it would download is fetched here by its version. Cursor
+# publishes checksums for recent builds only, which is why they stand here. cursor/latest.sh prints the three lines for a
+# newer version; docs/agent-runtime-updates.md says what to run before they are replaced.
+ARG CURSOR_AGENT_VERSION=2026.12.29-c9d2c23
+ARG CURSOR_AGENT_SHA256_AMD64=64a6693919b85003f8af5da9485cd2e6ab1c1ded45f8ba72fa29eee65bebcf56
+ARG CURSOR_AGENT_SHA256_ARM64=6fb4e18801d175ed286fbcaf8fe184f0817ecb9bc39ed621e50eb335be82aa38
 ARG GH_VERSION=2.108.0
 ARG GLAB_VERSION=1.141.0
 # Set by BuildKit per target platform (amd64, arm64); gh and glab use the same names.
 ARG TARGETARCH
+ENV CURSOR_AGENT_VERSION=${CURSOR_AGENT_VERSION}
 # OS_PACKAGES_REFRESH (a UTC date, passed by CI) is what makes this layer rebuild daily. Its RUN
 # line never changes, so the CI layer cache otherwise served the packages of the first build
 # indefinitely and images shipped CVEs the distribution had long fixed. See
@@ -24,16 +26,20 @@ ARG TARGETARCH
 ARG OS_PACKAGES_REFRESH
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
       git xz-utils openssh-client ca-certificates bash curl tar python3 python3-pip python3-venv \
- && curl https://cursor.com/install -fsS | bash \
- && mkdir -p /usr/local/share/cursor-agent \
- && cp -a /root/.local/share/cursor-agent/versions /usr/local/share/cursor-agent/ \
- && AGENT_VER_DIR="$(dirname "$(readlink -f /root/.local/bin/agent)")" \
- && AGENT_VER="$(basename "$AGENT_VER_DIR")" \
- && test -x "/usr/local/share/cursor-agent/versions/${AGENT_VER}/cursor-agent" \
- && ln -sfn "/usr/local/share/cursor-agent/versions/${AGENT_VER}/cursor-agent" /usr/local/bin/agent \
- && ln -sfn "/usr/local/share/cursor-agent/versions/${AGENT_VER}/cursor-agent" /usr/local/bin/cursor-agent \
- && echo "$AGENT_VER" > /usr/local/share/cursor-agent/INSTALLED_VERSION \
- && agent --version 2>&1 | grep -Fq "$AGENT_VER" \
+ && case "$TARGETARCH" in \
+      amd64) arch=x64 sha="$CURSOR_AGENT_SHA256_AMD64" ;; \
+      arm64) arch=arm64 sha="$CURSOR_AGENT_SHA256_ARM64" ;; \
+      *) echo "unsupported TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; \
+    esac \
+ && dir="/usr/local/share/cursor-agent/versions/$CURSOR_AGENT_VERSION" \
+ && curl -fsSL --retry 5 "https://downloads.cursor.com/lab/$CURSOR_AGENT_VERSION/linux/$arch/agent-cli-package.tar.gz" -o /tmp/cursor.tgz \
+ && echo "$sha  /tmp/cursor.tgz" | sha256sum -c - \
+ && mkdir -p "$dir" \
+ && tar -xzf /tmp/cursor.tgz -C "$dir" --strip-components=1 --no-same-owner \
+ && rm /tmp/cursor.tgz \
+ && ln -s "$dir/cursor-agent" /usr/local/bin/agent \
+ && ln -s "$dir/cursor-agent" /usr/local/bin/cursor-agent \
+ && agent --version 2>&1 | grep -Fxq "$CURSOR_AGENT_VERSION" \
  && mkdir -p /tmp/gh /tmp/glab \
  && curl -fsSL --retry 5 "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" | tar xz -C /tmp/gh \
  && install -m0755 "$(find /tmp/gh -type f -name gh | head -1)" /usr/local/bin/gh \

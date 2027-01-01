@@ -109,6 +109,23 @@ public sealed class CredentialsController : ControllerBase
         catch (ArgumentException e) { return BadRequest(e.Message); }
     }
 
+    /// <summary>Stores a token from <c>claude setup-token</c> as an account. It is never returned (docs/claude-setup-token.md).</summary>
+    [HttpPost("accounts/claude/setup-tokens")]
+    public Task<ActionResult<StoredSetupToken>> AddSetupToken([FromBody] StoreSetupTokenRequest req, CancellationToken ct) => StoreSetupTokenAsync(null, req, ct);
+
+    /// <summary>Replaces the token of one setup-token account; its running sessions restart with the new one.</summary>
+    [HttpPut("accounts/claude/{id}/setup-token")]
+    public async Task<ActionResult<StoredSetupToken>> ReplaceSetupToken(string id, [FromBody] StoreSetupTokenRequest req, CancellationToken ct) =>
+        ProviderAccountSecret.IsValidId(id) ? await StoreSetupTokenAsync(id, req, ct) : BadRequest("Invalid account id.");
+
+    private async Task<ActionResult<StoredSetupToken>> StoreSetupTokenAsync(string? id, StoreSetupTokenRequest req, CancellationToken ct)
+    {
+        try { return Ok(await _svc.StoreSetupTokenAsync(Owner, id, req, ct)); }
+        catch (KeyNotFoundException) { return NotFound(); }
+        // Its texts name the mistake and never repeat what was pasted.
+        catch (ArgumentException e) { return BadRequest(e.Message); }
+    }
+
     /// <summary>Forgets one account. Always 204, for the same reason as <see cref="DeleteSubscription"/>.</summary>
     [HttpDelete("accounts/{agent}/{id}")]
     public async Task<IActionResult> DeleteAccount(AgentKind agent, string id, CancellationToken ct)

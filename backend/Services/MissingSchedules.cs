@@ -165,7 +165,7 @@ public sealed partial class KubernetesSessionService
         await ValidateProjectAsync(owner, rec.ProjectId, ct);
         await EnsureAgentAllowedAsync(rec.Agent, ct);
         await EnforceUsageLimitAsync(owner, rec.Agent, rec.AuthMode, rec.Mode, ct);
-        await ValidateCredentialIdAsync(owner, rec.Agent, rec.AuthMode, rec.CredentialId, ct);
+        await ValidateCredentialIdAsync(owner, rec.Agent, rec.AuthMode, rec.CredentialId, ct, unchanged: true);
         await ValidateGitPatIdsAsync(owner, GitPatSelection.Parse(rec.GitPatIdsJson), ct);
         await ValidateSecretIdsAsync(owner, rec.ProjectId, SessionSecretSelection.Parse(rec.SecretIdsJson), ct);
         var grants = SessionSecretGrants.Parse(rec.SecretGrantIdsJson);

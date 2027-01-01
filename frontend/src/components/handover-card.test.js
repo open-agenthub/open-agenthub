@@ -86,7 +86,7 @@ describe('HandoverCard', () => {
     const pats = wrapper.find('[data-handover-credential="gitPats"]').text()
     expect(pats).toContain('Git access tokens (2)')
     expect(pats).toContain('stays with admin; sessions that need them will ask for new credentials')
-    expect(wrapper.find('[data-handover-credential="providerLogins.claude"]').text()).toContain('Claude logins (1)')
+    expect(wrapper.find('[data-handover-credential="providerLogins.claude"]').text()).toContain('Claude logins and setup tokens (1)')
     expect(wrapper.find('[data-handover-rename]').text()).toContain('Tools (API key)')
     expect(wrapper.find('[data-handover-storage]').text()).toContain('4 objects, 2.0 KB')
     expect(wrapper.find('[data-handover-stays="apiTokens"]').exists()).toBe(true)

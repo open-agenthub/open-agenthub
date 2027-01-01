@@ -13,7 +13,7 @@ const scenario = process.argv[2] || 'plain'
 const root = path.resolve(import.meta.dirname, '..', '..')
 const runtime = process.env.RUNTIME_SOURCE || path.join(root, 'agent-runtime')
 const started = Date.now()
-const log = (...parts) => console.log(((Date.now() - started) / 1000).toFixed(1).padStart(6), ...parts.map(part => String(part).replace(/[\r\n]/g, ' ')))
+const log = (...parts) => console.log(((Date.now() - started) / 1000).toFixed(1).padStart(6), ...parts.map(part => JSON.stringify(part)))
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const until = async (condition, ms) => { const end = Date.now() + ms; while (!condition() && Date.now() < end) await wait(100) }
 const body = async request => { const parts = []; for await (const part of request) parts.push(part); return Buffer.concat(parts).toString() }
@@ -45,6 +45,9 @@ const hub = http.createServer(async (request, response) => {
       headers: { 'content-type': 'application/json', 'x-agent-token': request.headers['x-agent-token'] }, body: raw })
     log('real hub answered', answer.status)
   }
+  // The session agent reports a submitted prompt, which ends the tracking of an answered one.
+  if (process.env.FORWARD && request.url === '/agenthub/turn' && data.event === 'prompt')
+    await fetch(`${process.env.FORWARD}/internal/sessions/s-codex/turn-started`, { method: 'POST', headers: { 'x-agent-token': request.headers['x-agent-token'] } })
   log('hub  ', request.url, raw)
   if (request.url === '/agenthub/turn' && data.event === 'stop') {
     stops++
@@ -55,7 +58,7 @@ const hub = http.createServer(async (request, response) => {
 })
 const hubPort = await listen(hub)
 
-let releaseReminder
+let releaseReminder, releaseBusy, held = false
 let reminderRequested = false
 const model = http.createServer(async (request, response) => {
   const raw = await body(request)
@@ -78,11 +81,13 @@ const model = http.createServer(async (request, response) => {
   let item = say('Title')
   if (!title) {
     const person = asked.includes('PERSON'), fleet = asked.includes('FLEET')
+    if (scenario === (outputs ? 'busyanswer' : 'busytool') && !held) { held = true; await new Promise(resolve => { releaseBusy = resolve }) }
     if (person) item = say('ANSWER TO THE PERSON')
     else if (fleet) item = say('ANSWER TO THE AGENT')
     else if (reminder) {
       const first = !reminderRequested
       reminderRequested = true
+      if (first) await wait(Number(process.env.REMINDER_MS || 0))
       if (first && ['person', 'personmid'].includes(scenario)) await new Promise(resolve => { releaseReminder = resolve })
       if (scenario === 'error') { log('model reminder -> 400'); response.statusCode = 400; return response.end(JSON.stringify({ error: { message: 'MODEL FAILED', type: 'invalid_request_error' } })) }
       item = first && scenario === 'personmid' ? run('sleep 4') : say(scenario === 'question' ? 'Shall I save it as a skill?' : 'Nothing new for the library.')
@@ -135,7 +140,7 @@ const launcher = job ? `node ${path.join(import.meta.dirname, 'run.cjs')} codex`
 const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} ${flags}`, '/dev/null'], {
   cwd: work, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
   env: { ...inherited, HOME: home, CODEX_HOME: codexHome, TMPDIR: tmp, TERM: 'xterm-256color', CODEX_API_KEY: 'synthetic',
-    AGENTHUB_MODE: unattended ? 'autonomous' : 'interactive', AGENTHUB_PORT: String(hubPort), AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof-token-codex',
+    ...(scenario.startsWith('busy') ? { AGENTHUB_SKILL_REMINDER: '0' } : {}), AGENTHUB_MODE: unattended ? 'autonomous' : 'interactive', AGENTHUB_PORT: String(hubPort), AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof-token-codex',
     ...(job ? { AGENTHUB_CALLBACK_URL: process.env.FORWARD + '/internal/sessions/job-codex', AGENTHUB_CALLBACK_TOKEN: 'job-token-codex', CODEX_BIN: process.env.CODEX_BIN || 'codex' } : {}) } })
 let screen = ''
 cli.stdout.on('data', data => {
@@ -154,9 +159,10 @@ try {
   await wait(1500)
   if (/Use existing model/.test(screen)) { cli.stdin.write('2'); await wait(1500) }
   await type('please do the work')
-  await until(() => reminderRequested || userStops().length >= 2, 40000)
+  await until(() => reminderRequested || held || userStops().length >= 2, 40000)
+  if (scenario.startsWith('busy')) { await wait(300); log('person types'); await type('PERSON has a question'); await wait(1500); releaseBusy(); await wait(4000) }
   if (scenario.startsWith('person')) { await wait(500); log('person types'); await type('PERSON has a question'); await wait(1500); releaseReminder() }
-  await wait(scenario === 'personmid' ? 7000 : 3000)
+  await wait((scenario === 'personmid' ? 7000 : 3000) + Number(process.env.REMINDER_MS || 0))
   }
 } finally {
   try { process.kill(-cli.pid, 'SIGKILL') } catch {}

@@ -5,6 +5,7 @@ const path = require('node:path');
 
 const { KnownHashes, baselineFile, sha256 } = require('../common/credential-install');
 const { readIdentity, encodeIdentityHeader } = require('./account-identity');
+const { markFile } = require('./setup-token');
 
 const MAX_CREDENTIAL_BYTES = 64 * 1024;
 // Bounds the final upload so a hung callback cannot hold the pod open past its grace period.
@@ -32,7 +33,7 @@ function watchCredential(options) {
     fetchImpl = globalThis.fetch, logger = console,
     fsImpl = fs, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval,
     unrefTimer = true, expectCreate = false, baselineHash, baselineFile: baselinePath,
-    identitySource
+    identitySource, identityRequired = () => false
   } = options || {};
   if (!source || !callbackUrl || !callbackToken || typeof fetchImpl !== 'function') {
     throw new Error('Credential watcher requires source, callback URL, callback token, and fetch');
@@ -95,11 +96,15 @@ function watchCredential(options) {
       }
     }
     if (known.has(hash)) return;
+    const identity = identityHeaders();
+    // Somebody signed in during a session on a setup token. Without a name a hub from before such tokens takes the
+    // login for the session's account and overwrites the token, so this waits until the CLI has written who it is.
+    if (!Object.keys(identity).length && identityRequired()) return;
 
     try {
       const response = await fetchImpl(callbackUrl.replace(/\/$/, '') + '/claude-credentials', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'X-Agent-Token': callbackToken, ...identityHeaders() },
+        headers: { 'Content-Type': 'application/json', 'X-Agent-Token': callbackToken, ...identity },
         body
       });
       if (!response || !response.ok) throw new Error('Credential upload rejected');
@@ -152,6 +157,7 @@ if (require.main === module) {
     callbackToken: process.env.AGENTHUB_CALLBACK_TOKEN,
     expectCreate: process.env.AGENTHUB_CLAUDE_AUTH_EXPECT_CREATE === '1',
     baselineHash: process.env.AGENTHUB_CLAUDE_AUTH_BASELINE_SHA256,
+    identityRequired: () => fs.existsSync(markFile(process.env)),
     unrefTimer: false
   });
   for (const signal of ['SIGTERM', 'SIGINT']) {

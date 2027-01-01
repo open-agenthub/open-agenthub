@@ -126,6 +126,11 @@ public sealed class SessionExpiryWorkingPostgresTests
         var name = new string('x', 63) + "😀";
         Assert.IsType<BadRequestResult>(await controller.ReportMcp("s", new([new(name + "x", "name")]), default));
         Assert.IsType<BadRequestResult>(await controller.ReportMcp("s", new([new("a\u202eb", "name")]), default));
+        // A name of ours always comes with the reason for it, and no other notice has one.
+        Assert.IsType<BadRequestResult>(await controller.ReportMcp("s", new([new("a.b", "renamed", "a_b_2")]), default));
+        Assert.IsType<BadRequestResult>(await controller.ReportMcp("s", new([new("a.b", "token", "a_b_2", "a_b")]), default));
+        Assert.IsType<NoContentResult>(await controller.ReportMcp("s", new([new("a.b", "renamed", "a_b_2", "a_b")]), default));
+        Assert.Equal(new("a.b", "renamed", "a_b_2", "a_b"), Assert.Single((await scene.Db.Sessions.GetByIdAsync("s"))!.RuntimeMcpProblems));
         await controller.ReportMcp("s", new([new(name, "name"), new("bad", "token")]), default);
         var stored = (await scene.Db.Sessions.GetByIdAsync("s"))!;
         Assert.Equal([name, "bad"], stored.RuntimeMcpProblems.Select(p => p.Name));

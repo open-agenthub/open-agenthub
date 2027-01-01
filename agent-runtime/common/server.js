@@ -199,7 +199,7 @@ function createCommonServer(options = {}) {
   const attachmentMaterializer = supplied.attachmentMaterializer ||
     new AttachmentMaterializer({ env, fetch: fetchImpl, store: fileStore });
   const workspaceDiff = supplied.workspaceDiff || createWorkspaceDiff(env.AGENTHUB_WORKSPACE_ROOT || '/workspace');
-  const secretMask = supplied.secretMask || createSecretMask({ env, fs });
+  const secretMask = supplied.secretMask || createSecretMask({ env, fs, own: driver.secretValues });
   const installGitIdentity = supplied.installGitIdentity ||
     (payload => gitIdentity.install(payload, { setupCliAuth: require('node:path').join(__dirname, 'setup-cli-auth.sh') }));
 
@@ -220,6 +220,8 @@ function createCommonServer(options = {}) {
   // commands and tools launched by the provider inherit this environment. Code
   // running as the agent user is therefore inside the credential trust boundary.
   const agentEnv = childEnv === undefined ? env : { ...env, ...childEnv };
+  // A credential that can be exchanged while this server runs is added at each start.
+  const startEnv = () => typeof driver.startEnv === 'function' ? driver.startEnv(agentEnv) : agentEnv;
 
   const port = parseInt(env.AGENTHUB_PORT || '7681', 10);
   const mode = (env.AGENTHUB_MODE || 'interactive').toLowerCase();
@@ -393,6 +395,11 @@ function createCommonServer(options = {}) {
   // A replica may disappear after the pod accepted a push but before recording it.
   // Keep only recent IDs and acknowledgements, never the body or a retryable refusal.
   const pushReceipts = new Map();
+  const accountWatch = callback && token && typeof driver.createAccountWatch === 'function'
+    ? driver.createAccountWatch({ env, files: fs.promises, send: sendStartReport, now, extensionAlive: () => modAlive(),
+      interactive: mode === 'interactive' && env.AGENTHUB_UI_MODE !== 'chat' }) : null;
+  // The mod is not there and will not come: what it would have done falls to the terminal.
+  const withoutMod = () => accountWatch?.extensionMissing() === true;
   // The CLI's own usage-limit notice, read off its output (docs/account-limits.md). Armed once
   // per agent start; the hub hears the first hit and nothing more until the next start.
   const limitDetector = createLimitDetector({
@@ -411,7 +418,7 @@ function createCommonServer(options = {}) {
   // (driver.turnHooks) and that has no mod to hand them to (docs/priority-messages.md, #173).
   const nextTurn = driver.turnHooks === true && mode === 'interactive'
     ? createNextTurnDelivery({
-      now, fetchImpl, callback, token, takeMessages: driver.fleetNextTurn !== false,
+      now, fetchImpl, callback, token, get takeMessages() { return driver.fleetNextTurn !== false || withoutMod(); },
       interruptKeys: driver.interruptKeys, guard: noDialog,
       wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms)),
       Terminal: supplied.HeadlessTerminal && (() => supplied.HeadlessTerminal),
@@ -865,6 +872,7 @@ function createCommonServer(options = {}) {
     return { state, mark: turnEvents + '|' + stallProgress + '|' + transcriptMark() + '|' + (better ? '' : activityLastOutput) };
   }
   let turnEvents = 0;
+  let completedHookTurn = false;
   let stallProgress = '';
   const workReport = callback && token ? createWorkReport({ now, sample: workSample, send: state =>
     fetchImpl(callback + '/agent-state', { method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json',
@@ -1482,7 +1490,11 @@ function createCommonServer(options = {}) {
   // The body is rebuilt here from a fixed list of numeric fields, whatever the driver returned:
   // the files it reads hold the whole conversation, and none of it may reach the hub this way.
   let lastUsageReport = '';
-  function postUsage(done, required = false) {
+  function postUsage(done, required = false, looked = false) {
+    // A run that the provider refused at once is over before the first look.
+    // Bounded, because the report repeats while the hub does not answer.
+    if (accountWatch && !looked) return void Promise.race([accountWatch.check(transcriptFile),
+      new Promise(resolve => setTimeoutImpl(resolve, 3_000))]).finally(() => postUsage(done, required, true));
     void models?.check(transcriptFile);
     if (!callback || !token || typeof driver.readUsage !== 'function') return done();
     let totals = null;
@@ -1549,12 +1561,14 @@ function createCommonServer(options = {}) {
    */
   function reportLimit(report) {
     if (!callback || !token) return Promise.resolve();
+    if (report.detail) secretMask.refresh();
     const body = {
       source: report.source,
       kind: report.kind || null,
       percentUsed: typeof report.percentUsed === 'number' ? report.percentUsed : null,
       resetsAt: report.resetsAt || null,
-      detail: report.detail || null
+      // The hub shortens it.
+      detail: report.detail ? reminderTurn.whole(secretMask.mask(report.detail)) : null
     };
     console.log('[agent] Usage limit reported to the hub (' + report.source +
       (report.kind ? ', ' + report.kind : '') + (report.resetsAt ? ', resets ' + report.resetsAt : '') + ')');
@@ -1679,9 +1693,11 @@ function createCommonServer(options = {}) {
           .filter(line => !line.includes(removed)).join('\n');
         secretMask.refresh();
         const reason = exitReason(driver.name, exitCode, signal, shown, text => secretMask.mask(text));
-        failureReason = stallInterruption || reason;
+        failureReason = stallInterruption || (nativeResumeRequired && attemptedResume &&
+          driver.isMissingResume(attemptOutput, exitCode)
+          ? 'The agent could not open its saved conversation. Check the saved state before resuming.' : reason);
         fs.writeFileSync(env.TERMINATION_MESSAGE_PATH || '/dev/termination-log',
-          stallInterruption ? stallInterruption + ' ' + reason : reason);
+          stallInterruption ? stallInterruption + ' ' + reason : failureReason);
       }).catch(() => { /* not in a pod */ }).finally(report);
     });
   }
@@ -1706,7 +1722,7 @@ function createCommonServer(options = {}) {
 
   function startPiped(command) {
     const child = spawnProcess(command.cmd, command.args, {
-      cwd, env: agentEnv, stdio: ['pipe', 'pipe', 'pipe']
+      cwd, env: startEnv(), stdio: ['pipe', 'pipe', 'pipe']
     });
     // Writable streams can emit `error` in addition to invoking the write callback.
     // The callback assigns failure to its chat turn; this listener keeps the runtime alive.
@@ -1820,6 +1836,7 @@ function createCommonServer(options = {}) {
     forwardedLimits.clear();
     launchedAt = now();
     models?.reset(launchedAt);
+    accountWatch?.started();
     if (!firstLaunchedAt) firstLaunchedAt = launchedAt;
     chatMode = command.pipe === true;
     // A piped CLI reads its stream from the start; there is no screen to wait for.
@@ -1835,7 +1852,7 @@ function createCommonServer(options = {}) {
 
     term = pty.spawn(command.cmd, command.args, {
       name: 'xterm-256color', cols: lastSize ? lastSize.cols : 120, rows: lastSize ? lastSize.rows : 32,
-      cwd, env: agentEnv
+      cwd, env: startEnv()
     });
 
     // A login wrapper can wait for a person before it runs the command.
@@ -1851,6 +1868,7 @@ function createCommonServer(options = {}) {
     }
     // A restored scrollback can already contain an empty prompt before this process draws
     // anything. A fresh CLI with a launch task can also draw one before submitting that task.
+    completedHookTurn = false;
     nextTurn?.agentStarted(driver.startupIdleScreen && (attemptedResume || !env.AGENTHUB_PROMPT)
       ? { screen: driver.startupIdleScreen, output: () => attemptOutput } : null);
     if (contextClear) contextClear.resume();
@@ -2134,11 +2152,16 @@ function createCommonServer(options = {}) {
       fileError(response, 400, 'invalid_credential');
       return;
     }
+    if (live && driver.takesLiveReload?.(env, body) === false) {
+      fileError(response, 409, 'live_reload_unsupported');
+      return;
+    }
 
     const target = credentials.credentialTarget(env, driver);
     credentials.writeBaselineHash(credentials.baselineFile(env), credentials.sha256(body), fs);
     if (typeof driver.installCredential === 'function') driver.installCredential(env, body, target, fs);
     else credentials.writeCredentialFile(target, body, fs);
+    secretMask.refresh();
     if (live) {
       // The same login with new tokens: the CLI notices the file changed and uses it on its
       // next request, so a restart would only cost the user a running turn.
@@ -2422,7 +2445,7 @@ function createCommonServer(options = {}) {
       sendJson(response, 200, result);
     }
 
-    if (modNextTurn && !message.priority && nextTurn) {
+    if (modNextTurn && !message.priority && nextTurn && !withoutMod()) {
       modPending = true;
       return modAlive() ? acknowledge({ delivered: 'next-turn' }) : unavailable('not_priority');
     }
@@ -2436,7 +2459,7 @@ function createCommonServer(options = {}) {
       return;
     }
     if (!message.priority) {
-      if (!nextTurn || driver.fleetNextTurn === false || chatMode) return unavailable('not_priority');
+      if (!nextTurn || (driver.fleetNextTurn === false && !withoutMod()) || chatMode) return unavailable('not_priority');
       // Not typed now: the agent may be mid-turn or in a menu. The hub leaves the row in the
       // inbox, and the turn's end (or an idle prompt) takes it from there.
       nextTurn.accept();
@@ -2551,7 +2574,8 @@ function createCommonServer(options = {}) {
     // Not a turn event: the call behind an approval request that waits at the hub, while its
     // PreToolUse hook polls and the turn keeps working.
     if (event === 'approval') {
-      const approval = normalizeApproval(body.approval);
+      secretMask.refresh();
+      const approval = normalizeApproval(body.approval, text => secretMask.mask(text));
       if (!approval?.id) return fileError(response, 400, 'invalid_event');
       pendingApprovals = [...pendingApprovals.filter(entry => entry.id !== approval.id), approval].slice(-MAX_PENDING_APPROVALS);
       publishActivity();
@@ -2569,6 +2593,7 @@ function createCommonServer(options = {}) {
     if (!['prompt', 'permission', 'question', 'answered', 'stop', 'idle'].includes(event)) return fileError(response, 400, 'invalid_event');
     stallWatch?.progress();
     turnEvents++;
+    completedHookTurn = false;
     if (event === 'prompt' || event === 'stop') signInPrivacy.turn(event);
     // A Stop during an update or restart is answered with nothing: the agent is about to go.
     // An interrupted/failed plugin turn is idle to viewers but is not a safe point for fleet
@@ -2598,13 +2623,16 @@ function createCommonServer(options = {}) {
     const asked = event === 'question' ? wholeQuestions(body.questions) : [];
     if (asked.length) secretMask.refresh();
     activityQuestions = normalizeQuestions(maskQuestions(asked, text => secretMask.mask(text)));
-    activityApproval = event === 'permission' ? normalizeApproval(body.approval) : null;
+    if (event === 'permission') secretMask.refresh();
+    activityApproval = event === 'permission' ? normalizeApproval(body.approval, text => secretMask.mask(text)) : null;
     if (['prompt', 'stop', 'idle'].includes(event)) pendingApprovals = [];
     if (event === 'question') { questionNumber += 1; openHubQuestion(asked); }
     else if (event !== 'prompt') closeHubQuestion();
     const text = event === 'idle' || (runtimeDraining && !providerTargetRequest && !providerSourceRequest) || restartReason !== null ? null : await nextTurn.turnEvent(event);
+    if (event === 'stop' && body.continuing && !text) await nextTurn.turnEvent('prompt');
     publishActivity();
     sendJson(response, 200, text ? { text } : {});
+    if (event === 'stop' && !body.continuing && !text && nextTurn.state === 'idle') completedHookTurn = true;
     if (event === 'stop' && !text) setTimeoutImpl(deliverNextTurnIfIdle, IDLE_QUIET_MS + 100);
   }
 
@@ -2965,6 +2993,12 @@ function createCommonServer(options = {}) {
       stopped: providerNativeStopped, markerSeen: Boolean(providerTargetRequest && prompt && raw.includes(JSON.stringify(prompt).slice(1, -1))) };
   }
 
+  function terminalAvailable() {
+    return !(runtimeDraining || modelSwitching || providerShells.size || !agentReady || exited || restartReason !== null || persisting || activityWaitingFor ||
+            hubQuestionOpen || contextClear?.pending || takingForMod || modQueue.length || deferredMessages.length ||
+            !nextTurn);
+  }
+
   async function handleProviderSwitchRequest(request, response) {
     if (!tokenMatches(request.headers['x-agent-token'])) return fileError(response, 401, 'unauthorized');
     if (mode !== 'interactive' || chatMode || driver.supportsProviderSwitch !== true)
@@ -3015,9 +3049,7 @@ function createCommonServer(options = {}) {
       if ((providerTargetRequest && !providerTargetReleased) || (providerSourceRequest && providerSourceRequest !== body.requestId))
         return fileError(response, 409, 'switch_already_pending');
       if (!providerSourceRequest) {
-        if (runtimeDraining || modelSwitching || providerShells.size || !agentReady || exited || restartReason !== null || persisting || activityWaitingFor ||
-            hubQuestionOpen || contextClear?.pending || takingForMod || modQueue.length || deferredMessages.length ||
-            !nextTurn || !await nextTurn.canQuiesce(term, () => scrollback, lastSize)) {
+        if (!terminalAvailable() || !await nextTurn.canQuiesce(term, () => scrollback, lastSize) || !terminalAvailable()) {
           // Record guard state, never draft text or native screen contents, for held operations.
           console.log('[agent] Provider source safe point held: ' + JSON.stringify({
             draining: runtimeDraining, modelSwitching, shells: providerShells.size, ready: agentReady,
@@ -3069,7 +3101,7 @@ function createCommonServer(options = {}) {
     if (requestPath === '/agenthub/attachments') return handleAttachmentRequest(request, response);
     if (requestPath === '/agenthub/provider-switch') return handleProviderSwitchRequest(request, response)
       .catch(() => { if (!response.headersSent) fileError(response, 503, 'provider_switch_unavailable'); });
-    if (requestPath === '/agenthub/runtime-drain') {
+    if (requestPath === '/agenthub/runtime-drain') return (async () => {
       if (!tokenMatches(request.headers['x-agent-token'])) return fileError(response, 401, 'unauthorized');
       if (request.method === 'DELETE') {
         if (providerSourceRequest || (providerTargetRequest && !providerTargetReleased)) return fileError(response, 409, 'provider_switch_pending');
@@ -3077,10 +3109,15 @@ function createCommonServer(options = {}) {
         return sendJson(response, 200, { draining: false });
       }
       if (request.method !== 'POST') return fileError(response, 405, 'method_not_allowed');
-      // Only structured chat results prove turn completion; silence in a terminal proves nothing.
+      // A quiet terminal or a startup prompt alone cannot prove a turn finished. Use the same
+      // draft, open-dialog and pending-input checks as a provider change after a Stop hook.
       const confirmed = request.headers['x-agent-confirmed-pause'] === '1';
+      const terminalIdle = !confirmed && !chatMode && request.headers['x-agent-idle-pause'] === '1' &&
+        completedHookTurn && terminalAvailable() && await nextTurn.canQuiesce(term, () => scrollback, lastSize) &&
+        // A fleet message can arrive while the terminal checks its prompt. No await before reservation.
+        terminalAvailable() && completedHookTurn && !pendingApprovals.length && !promptDraft;
       if (exited || restartReason !== null || runtimeDraining || modelSwitching || providerSourceRequest ||
-          (!confirmed && (!chatMode || !chat || outstandingRuntimeTurns || pendingChatDeliveries ||
+          (!confirmed && !terminalIdle && (!chatMode || !chat || outstandingRuntimeTurns || pendingChatDeliveries ||
             takingForMod || modQueue.length || deferredMessages.length || persisting)))
         return fileError(response, 409, 'runtime_busy_or_unsupported');
       runtimeDraining = true;
@@ -3095,7 +3132,7 @@ function createCommonServer(options = {}) {
         if (!runtimeDraining) return fileError(response, 409, 'runtime_drain_cancelled');
         sendJson(response, 200, { draining: true });
       }, true);
-    }
+    })().catch(() => { if (!response.headersSent) fileError(response, 409, 'runtime_busy_or_unsupported'); });
     if (runtimeDraining && requestPath.startsWith('/agenthub/credentials'))
       return fileError(response, 409, 'runtime_updating');
     if (requestPath === '/agenthub/credentials') return handleCredentialRequest(request, response);
@@ -3454,7 +3491,7 @@ function createCommonServer(options = {}) {
   // the ETag an unchanged library costs one small request per interval.
   // Discover even without a viewer: a coordinator can clear between persistence ticks.
   if (typeof driver.findTranscript === 'function') {
-    setIntervalImpl(() => { if (!exited) { const file = locateTranscript(); void models?.check(file); } }, 1000);
+    setIntervalImpl(() => { if (!exited) { const file = locateTranscript(); void models?.check(file); void accountWatch?.check(file); } }, 1000);
   }
 
   const skillsSyncMs = skillsSyncIntervalMs(env);

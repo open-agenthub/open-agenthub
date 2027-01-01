@@ -159,6 +159,7 @@ public sealed class SessionRecord
     public DateTime? MemorySampleAt { get; set; }
     public string? ReportedModel { get; set; }
     public RuntimeMcpProblem[] RuntimeMcpProblems { get; set; } = [];
+    public string[] RuntimeNotices { get; set; } = [];
     public RepositorySettingsReport? RepositorySettingsReport { get; set; }
 }
 
@@ -284,8 +285,10 @@ public interface ISessionStore
     /// </summary>
     Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null, bool firstTurn = false) => Task.CompletedTask;
     Task ReopenStartFilesAsync(string owner, string id, CancellationToken ct, bool saved = false) => throw new NotSupportedException();
-    Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default) => Task.CompletedTask;
+    Task NoteUnstartedAsync(string id, string launch, CancellationToken ct) => Task.CompletedTask;
+    Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default, bool first = false) => Task.CompletedTask;
     Task SetRuntimeMcpProblemsAsync(string id, string callbackToken, string? run, string launch, RuntimeMcpProblem[] problems, CancellationToken ct = default) => Task.CompletedTask;
+    Task SetRuntimeNoticesAsync(string id, string callbackToken, string? run, string launch, string[] notices, CancellationToken ct = default) => Task.CompletedTask;
     Task SetRepositorySettingsReportAsync(string id, string callbackToken, string? run, string launch, RepositorySettingsReport report, CancellationToken ct = default) => Task.CompletedTask;
     Task SetReportedModelAsync(string id, string callbackToken, string? run, string? launch, string? model, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>
@@ -504,11 +507,13 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS chat_question uuid;
 
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS runtime_mcp_problems TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS runtime_notices TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS repository_settings_report TEXT;
             CREATE OR REPLACE FUNCTION reset_reported_model() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
                 NEW.reported_model := NULL;
                 NEW.runtime_mcp_problems := NULL;
+                NEW.runtime_notices := NULL;
                 NEW.repository_settings_report := NULL;
                 NEW.model_launch := NULL;
                 NEW.chat_question := NULL;
@@ -577,6 +582,7 @@ public sealed class PostgresSessionStore : ISessionStore
         await SchemaScript.ApplyAsync(_db, nameof(PostgresProjectStore), PostgresProjectStore.Ddl, ct);
         await SchemaScript.ApplyAsync(_db, nameof(SessionCreation), SessionCreation.Ddl, ct);
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStartMarker), PostgresSessionStartMarker.Ddl, ct);
+        await AgentControlStore.InitializeAsync(_db, ct);
         await StartProblemStore.InitializeAsync(_db, ct);
         await StoredFailureReasons.RewriteSessionsAsync(_db, ct);
     }
@@ -1095,19 +1101,34 @@ public sealed class PostgresSessionStore : ISessionStore
         if (await cmd.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("The task changed. Refresh and retry.");
     }
 
-    public async Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default)
+    public async Task NoteUnstartedAsync(string id, string launch, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE sessions SET control_never_started = true WHERE id = $1 AND control_first_launch = $2
+                AND model_launch = $2 AND status IN ('Pending','Failed') AND NOT control_never_started
+            """);
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(launch);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default, bool first = false)
     {
         // The callback token survives an ordinary resume. Only the new pod may report its model.
         await using var cmd = _db.CreateCommand(
-            "UPDATE sessions SET model_launch = $1, reported_model = NULL, runtime_mcp_problems = NULL, repository_settings_report = NULL, memory_sample = NULL, memory_sample_at = NULL WHERE id = $2 AND callback_token = $3");
+            "UPDATE sessions SET model_launch = $1, control_first_launch = CASE WHEN $4 AND model_launch IS NULL THEN $1 END, reported_model = NULL, runtime_mcp_problems = NULL, runtime_notices = NULL, repository_settings_report = NULL, memory_sample = NULL, memory_sample_at = NULL WHERE id = $2 AND callback_token = $3");
         cmd.Parameters.AddWithValue(launch);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(callbackToken);
+        cmd.Parameters.AddWithValue(first);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public Task SetRuntimeMcpProblemsAsync(string id, string callbackToken, string? run, string launch, RuntimeMcpProblem[] problems, CancellationToken ct = default) =>
         SetStartReportAsync("runtime_mcp_problems", JsonSerializer.Serialize(problems), id, callbackToken, run, launch, ct);
+
+    public Task SetRuntimeNoticesAsync(string id, string callbackToken, string? run, string launch, string[] notices, CancellationToken ct = default) =>
+        SetStartReportAsync("runtime_notices", JsonSerializer.Serialize(notices), id, callbackToken, run, launch, ct);
 
     public Task SetRepositorySettingsReportAsync(string id, string callbackToken, string? run, string launch, RepositorySettingsReport report, CancellationToken ct = default) =>
         SetStartReportAsync("repository_settings_report", JsonSerializer.Serialize(report), id, callbackToken, run, launch, ct);
@@ -1234,7 +1255,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at, runtime_mcp_problems, repository_settings, repository_settings_report, routine_upload_sites, start_files, start_problem_at FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at, runtime_mcp_problems, repository_settings, repository_settings_report, routine_upload_sites, start_files, start_problem_at, runtime_notices FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -1374,6 +1395,7 @@ public sealed class PostgresSessionStore : ISessionStore
         MemorySampleAt = r.IsDBNull(65) ? null : r.GetDateTime(65),
         AgentWorkingAt = r.IsDBNull(61) ? null : r.GetDateTime(61),
         RuntimeMcpProblems = r.IsDBNull(66) ? [] : JsonSerializer.Deserialize<RuntimeMcpProblem[]>(r.GetString(66)) ?? [],
+        RuntimeNotices = r.IsDBNull(72) ? [] : JsonSerializer.Deserialize<string[]>(r.GetString(72)) ?? [],
         ReportedModel = r.IsDBNull(62) ? null : r.GetString(62)
     };
 }

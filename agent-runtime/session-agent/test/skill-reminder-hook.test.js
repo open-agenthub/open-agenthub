@@ -220,20 +220,20 @@ test('every runtime wires the reminder to its own end-of-turn hook', () => {
     bashPath, [path.join(runtimeRoot, 'claude', 'hooks', 'mcp-policy-hook.sh'), '--settings'],
     { encoding: 'utf8', env: { ...process.env, AGENTHUB_MODE: 'interactive', RUNTIME: '/opt/session-agent' } });
   const parsed = JSON.parse(settings);
-  assert.ok(parsed.hooks.Stop[0].hooks[0].command.includes('skill-reminder-hook.mjs'));
+  assert.ok(parsed.hooks.Stop[0].hooks[0].command.includes('fleet-turn-hook.mjs'));
   assert.ok(parsed.hooks.PostToolUse.some(entry => /Edit\|Write/.test(entry.matcher)));
 
   // Autonomous sessions get it too — nobody is there to ask the agent afterwards.
   const autonomous = JSON.parse(execFileSync(
     bashPath, [path.join(runtimeRoot, 'claude', 'hooks', 'mcp-policy-hook.sh'), '--settings'],
     { encoding: 'utf8', env: { ...process.env, AGENTHUB_MODE: 'autonomous', RUNTIME: '/opt/session-agent' } }));
-  assert.ok(autonomous.hooks.Stop[0].hooks[0].command.includes('skill-reminder-hook.mjs'));
+  assert.ok(autonomous.hooks.Stop[0].hooks[0].command.includes('fleet-turn-hook.mjs'));
 
   const requirements = fs.readFileSync(path.join(runtimeRoot, 'codex', 'requirements.toml'), 'utf8');
   assert.match(requirements, /\[\[hooks\.Stop\]\]/);
   // Managed hooks must live under managed_dir, and project-requirements.js rewrites exactly
   // that path — a command pointing straight at common/ would survive neither rule.
-  assert.match(requirements, /command = "node \/opt\/session-agent\/codex\/skill-reminder-hook\.js"/);
+  assert.match(requirements, /command = "node \/opt\/session-agent\/codex\/fleet-turn-hook\.js"/);
 
   const { hooksConfig } = require('../../cursor/hooks-config.js');
   const cursor = JSON.parse(hooksConfig('/opt/session-agent'));

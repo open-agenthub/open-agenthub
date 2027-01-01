@@ -1,3 +1,8 @@
+using AgentHub.Api.Mcp;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using OpenIddict.Abstractions;
+using System.Security.Claims;
 using k8s.Models;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
@@ -223,6 +228,116 @@ public class SessionStartWithoutPodTests
         scene.Rig.CreateStatus = null;
         Assert.Equal("Pending", (await scene.Service.ResumeSessionAsync("owner", "sid")).Phase);
         Assert.Null((await scene.RowAsync()).FailureReason);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("Paused")]
+    [InlineData("Failed")]
+    public async Task AgentControlsRefuseAnAutonomousReplayBeforeAsking(string status)
+    {
+        await using var scene = await Scene.StartAsync(status, savedState: true);
+        var db = scene.Database;
+        await db.AddSessionAsync("owner", "source");
+        await scene.SqlAsync("UPDATE sessions SET parent_session_id = 'source', mode = 'Autonomous' WHERE id = 'sid'");
+        var store = new AgentControlStore(db.Configuration);
+        var controls = new AgentControls(new AgentControlPolicy(db.Sessions, new PostgresProjectStore(db.Configuration)),
+            store, scene.Locks, scene.Service, null!);
+        var caller = new ControlCaller("owner", "session source", await db.Sessions.GetByIdAsync("source"));
+        var result = await controls.ActAsync(caller, "sid", true, new("Try again", Guid.NewGuid()), default);
+        Assert.Contains("run its task again", result.Message);
+        Assert.Empty(scene.Rig.Started);
+        Assert.Empty(await store.HistoryAsync("owner", "sid", default));
+    }
+
+    [PostgreSqlFact]
+    public async Task AgentControlsRecordTheApprovedClientOnTheOwnersSession()
+    {
+        await using var scene = await Scene.StartAsync("Failed", savedState: true);
+        var db = scene.Database;
+        var store = new AgentControlStore(db.Configuration);
+        var clients = new McpClientStore(db.Configuration);
+        await clients.InitializeAsync();
+        await clients.AddAsync("desktop", "Desk", ["https://example.com/callback"]);
+        var controls = new AgentControls(new AgentControlPolicy(db.Sessions, new PostgresProjectStore(db.Configuration)),
+            store, scene.Locks, scene.Service, null!);
+        await using var services = new ServiceCollection().AddSingleton(clients).AddSingleton(controls).BuildServiceProvider();
+        var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim("preferred_username", "owner")], "test"));
+        user.SetPresenters("desktop");
+        var http = new HttpContextAccessor { HttpContext = new DefaultHttpContext { User = user, RequestServices = services } };
+        var tools = new AgentHubMcpTools(http, scene.Service, NullLogger<AgentHubMcpTools>.Instance);
+        await clients.ApproveAsync("desktop", "other");
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => tools.ResumeSession("sid", "Retry", Guid.NewGuid()));
+        Assert.Empty(scene.Rig.Started);
+        await clients.ApproveAsync("desktop", "owner");
+        var result = await tools.ResumeSession("sid", "Retry", Guid.NewGuid());
+        Assert.Equal("resumed", result.Status);
+        Assert.Equal("via MCP client Desk", Assert.Single(await store.HistoryAsync("owner", "sid", default)).Actor);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AgentControlsAskOnceForThisPauseAndRequireARecentAnswer(bool recent)
+    {
+        await using var scene = await Scene.StartAsync(savedState: true);
+        var db = scene.Database;
+        await db.AddSessionAsync("owner", "source");
+        await scene.SqlAsync("UPDATE sessions SET parent_session_id = 'source' WHERE id = 'sid'");
+        var decisions = new PostgresDecisionRequestStore(db.Configuration);
+        await decisions.InitializeAsync();
+        var store = new AgentControlStore(db.Configuration);
+        var controls = new AgentControls(new AgentControlPolicy(db.Sessions, new PostgresProjectStore(db.Configuration)),
+            store, scene.Locks, scene.Service, new DecisionRequestService(decisions, db.Sessions, null!, scene.Service, [], []));
+        var caller = new ControlCaller("owner", "session source", await db.Sessions.GetByIdAsync("source"));
+        var request = new ControlRequest("Continue the report", Guid.NewGuid());
+        var pending = await controls.ActAsync(caller, "sid", true, request, default);
+        Assert.Equal("pending", pending.Status);
+        Assert.Empty(scene.Rig.Started);
+        var answered = await decisions.ResolveAsync(pending.DecisionId!, new("answered", "Allow one resume", 1, "owner", "web"));
+        Assert.NotNull(answered);
+        if (!recent) await scene.SqlAsync("UPDATE decision_requests SET resolved_at = now() - interval '11 minutes'");
+        var result = await controls.ActAsync(caller, "sid", true, request with { DecisionId = pending.DecisionId }, default);
+        Assert.Equal(recent ? "resumed" : "refused", result.Status);
+        if (recent)
+        {
+            Assert.Equal(["pod"], scene.Rig.Started);
+            var row = Assert.Single(await store.HistoryAsync("owner", "sid", default));
+            Assert.Equal("Continue the report", row.Reason);
+            Assert.Equal("resumed", row.Outcome);
+        }
+        else Assert.Empty(scene.Rig.Started);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(403, true)]
+    [InlineData(422, true)]
+    [InlineData(503, false)]
+    [InlineData(409, false)]
+    public async Task AgentControlsRequireProofWhenThereIsNoArchive(int status, bool allowed)
+    {
+        await using var scene = await Scene.StartAsync();
+        var db = scene.Database;
+        var store = new AgentControlStore(db.Configuration);
+        var controls = new AgentControls(new AgentControlPolicy(db.Sessions, new PostgresProjectStore(db.Configuration)),
+            store, scene.Locks, scene.Service, null!);
+        scene.Rig.CreateStatus = status;
+        var info = await scene.Service.CreateSessionAsync("owner", new CreateSessionRequest
+            { Title = "new", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Interactive });
+        Assert.Equal("Failed", info.Phase);
+        Assert.Equal(allowed, (await store.ReadAsync("owner", info.Id, default)).NeverStarted);
+        scene.Rig.CreateStatus = null;
+        var result = await controls.ActAsync(new("owner", "via API token desk"), info.Id, true,
+            new("Try again", Guid.NewGuid()), default);
+        Assert.Equal(allowed ? "resumed" : "refused", result.Status);
+        Assert.Equal(allowed ? "Pending" : "Failed", (await scene.RowAsync(info.Id)).Status);
+        if (!allowed) Assert.Contains("saved conversation", result.Message);
+        if (allowed)
+        {
+            var row = Assert.Single(await store.HistoryAsync("owner", info.Id, default));
+            Assert.Equal("resumed", row.Outcome);
+            Assert.Equal("via API token desk", row.Actor);
+            Assert.Null((await store.ReadAsync("owner", info.Id, default)).FirstLaunch);
+        }
     }
 
     [PostgreSqlFact]

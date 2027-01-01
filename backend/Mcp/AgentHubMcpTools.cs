@@ -7,6 +7,7 @@ using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
+using OpenIddict.Abstractions;
 
 namespace AgentHub.Api.Mcp;
 
@@ -220,6 +221,28 @@ public sealed class AgentHubMcpTools(
         catch (ArgumentException e) { throw new McpException("invalid_argument: " + e.Message); }
         catch (InvalidOperationException e) { throw new McpException("session_not_running: " + e.Message); }
         catch (HttpRequestException e) { throw new McpException("pod_refused: " + e.Message); }
+    }
+
+    [McpServerTool(Name = "session_pause")]
+    [Description("Save and pause an owned running session. Pausing stops background processes. Check session_get for mode. Autonomous sessions require interrupt=true and only their owner can resume them. Wait for idle unless the owner explicitly requested interruption. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.")]
+    public Task<ControlReply> PauseSession(string id, string reason, Guid requestId, bool interrupt = false, CancellationToken ct = default)
+        => ControlAsync(id, false, new(reason, requestId, interrupt), ct);
+
+    [McpServerTool(Name = "session_resume")]
+    [Description("Resume an owned paused or failed session with its saved conversation. Autonomous tasks must never have started. A person’s pause requires the owner to resume in AgentHub. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.")]
+    public Task<ControlReply> ResumeSession(string id, string reason, Guid requestId, CancellationToken ct = default)
+        => ControlAsync(id, true, new(reason, requestId), ct);
+
+    private async Task<ControlReply> ControlAsync(string id, bool resume, ControlRequest request, CancellationToken ct)
+    {
+        var context = http.HttpContext ?? throw new McpException("unauthenticated");
+        var clientId = context.User.FindFirstValue("client_id") ?? context.User.FindFirstValue("azp")
+            ?? context.User.GetPresenters().SingleOrDefault();
+        var clients = context.RequestServices.GetRequiredService<McpClientStore>();
+        var name = await clients.ApprovedNameAsync(clientId, Owner, ct)
+            ?? throw new McpException("client_not_approved");
+        return await context.RequestServices.GetRequiredService<AgentControls>().ActAsync(
+            new(Owner, $"via MCP client {name}"), id, resume, request, ct);
     }
 
     [McpServerTool(Name = "session_get")]
