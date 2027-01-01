@@ -57,16 +57,43 @@ function agentId(env) {
   return env.AGENTHUB_OPENCLAW_AGENT_ID || 'main';
 }
 
+// The TUI opens a new chat for an unknown key. The hub's session UUID and the
+// native transcript filename are both different from the key the TUI follows.
+function savedChat(env) {
+  try {
+    const dir = path.join(env.OPENCLAW_STATE_DIR || path.join(env.HOME, '.openclaw'),
+      'agents', agentId(env), 'sessions');
+    const index = JSON.parse(fs.readFileSync(path.join(dir, 'sessions.json'), 'utf8'));
+    const prefix = 'agent:' + agentId(env) + ':';
+    let selected;
+    for (const [key, row] of Object.entries(index)) {
+      if (!key.startsWith(prefix) || !/^[a-z0-9][a-z0-9_.-]*$/i.test(key.slice(prefix.length))) continue;
+      const at = row?.lastInteractionAt ?? row?.updatedAt;
+      if (!Number.isFinite(at) || !/^[a-z0-9_-]+$/i.test(row?.sessionId || '')) continue;
+      // Use the local archive directory. A previous pod's absolute sessionFile need not exist here.
+      const file = path.join(dir, row.sessionId + '.jsonl');
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat?.isFile() || !stat.size) continue;
+      if (!selected || at > selected.at) selected = { key, at };
+    }
+    if (selected) return selected.key;
+  } catch { /* An unreadable index needs the same advice as a missing one. */ }
+  const message = 'OpenClaw could not find a saved chat. Check the saved session before resuming.';
+  try { fs.writeFileSync(env.TERMINATION_MESSAGE_PATH || '/dev/termination-log', message); } catch {}
+  throw new Error(message);
+}
+
 function buildCommand(env, allowResume) {
   const mode = (env.AGENTHUB_MODE || 'interactive').toLowerCase();
   const prompt = env.AGENTHUB_PROMPT || '';
   const sid = sessionId(env);
   const restoredResume = allowResume && env.AGENTHUB_RESUME === '1' &&
-    env.AGENTHUB_STATE_RESTORED === '1' && sid;
+    env.AGENTHUB_STATE_RESTORED === '1';
 
   if (mode === 'interactive') {
     const args = ['tui', '--local'];
-    if (restoredResume) args.push('--session', sid);
+    if (restoredResume)
+      args.push('--session', savedChat(env));
     // `--message <text>` is documented as "Send an initial message after connecting": the TUI
     // comes up and submits the task itself, so an API-created session is already working when a
     // person opens its terminal. OpenClaw has no positional prompt on `tui`, unlike the other
@@ -82,7 +109,7 @@ function buildCommand(env, allowResume) {
   }
 
   const args = ['agent', '--local', '--agent', agentId(env)];
-  if (restoredResume) args.push('--session-id', sid);
+  if (restoredResume && sid) args.push('--session-id', sid);
   args.push('--message', prompt);
   return { cmd: 'openclaw', args };
 }
