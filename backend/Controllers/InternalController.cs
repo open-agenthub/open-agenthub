@@ -106,15 +106,18 @@ public sealed class InternalController : AgentResponseController
     private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null)
     {
         var question = ordinary is { } id ? new SharedTelegramRelay.Prompt(id, dialog) : null;
+        // Now, not at the delivery: a prompt that comes in between is not answered by this.
+        var prompts = _completions is null ? null : await _completions.PromptsAsync(rec.Id, ct);
         // Each chat on its own: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing) must not delay the others
         // or the agent hook's POST. Every notifier catches its own failures internally.
         async Task NotifyAsync(INotifier notifier, CancellationToken token)
         {
             if (question is not null && notifier is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram)
             {
-                await telegram.NotifyAsync(rec, ev, message, token, question.RecordAsync);
+                await telegram.NotifyAsync(rec, ev, message, token, question.RecordAsync, prompts);
                 await SharedQuestions!.AskAsync(rec, message, question);
             }
+            else if (prompts is not null && notifier is ICompletionObserver chat) await chat.NotifyAsync(rec, ev, message, prompts, token);
             else await notifier.NotifyAsync(rec, ev, message, token);
         }
         var notifiers = _notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver)).ToList();
@@ -144,11 +147,11 @@ public sealed class InternalController : AgentResponseController
         { return StatusCode(StatusCodes.Status502BadGateway, "context_clear_unavailable"); }
     }
 
-    private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
+    private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct, ChatCompletions.Report report = default)
     {
         if (_completions is null) return;
         foreach (var (platform, text) in await CompletionNoticesAsync(session, outcome, summary, reason, ct))
-            await _completions.QueueAsync(session, platform, text, ct);
+            await _completions.QueueAsync(session, platform, text, ct, report);
     }
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> CompletionNoticesAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
@@ -176,13 +179,21 @@ public sealed class InternalController : AgentResponseController
         return _observers.Select(observer => (observer.Platform, text)).ToList();
     }
 
-    public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null);
+    /// <summary>The session agent's report that a run starts or has ended.</summary>
+    /// <param name="Summary">What an unattended run answered, when its transcript ends with the skill reminder's
+    /// turn and its last text is no longer that (#1090). Older runtimes do not send it.</param>
+    public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null, string? Summary = null);
     /// <summary>A hook's "the agent waits" notification, relayed to the chat bridges.</summary>
     /// <param name="Message">What the relays post.</param>
     /// <param name="Event">The relay event, "question" for every hook today.</param>
     /// <param name="Idle">The turn ended without a question of its own (Claude Code's
     /// <c>idle_prompt</c>, the Codex and OpenCode turn ends), so it does not mark the session pending.</param>
-    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null);
+    /// <param name="Earlier">The answer the same turn gave before <paramref name="Message"/>, not yet relayed (#1090).</param>
+    /// <param name="Continued">The turn already reported an answer, and <paramref name="Message"/> comes on top of it (#1105).</param>
+    /// <param name="Turn">Names the turn, the same in every report of it. Runtimes without it have no additions.</param>
+    /// <param name="Failed"><paramref name="Message"/> is the CLI's report of a failed model call.</param>
+    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null, string? Earlier = null,
+        bool Continued = false, bool Failed = false, string? Turn = null);
 
     [HttpGet("commit-trailer"), ResponseCache(NoStore = true)]
     public async Task<IActionResult> CommitTrailer(string id, [FromServices] SessionDefaultsStore defaults, CancellationToken ct)
@@ -267,6 +278,8 @@ public sealed class InternalController : AgentResponseController
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> FinalNoticesAsync(SessionRecord rec, StatusBody body, CancellationToken ct)
     {
+        if (body.Status == "Succeeded" && !string.IsNullOrWhiteSpace(body.Summary))
+            return await CompletionNoticesAsync(rec, "done", body.Summary, null, ct);
         var transcript = body.HasTranscript == false ? null
             : rec.ExecutionGeneration > 0 && _executions is not null
                 ? (await _executions.SnapshotAsync(rec.Owner, rec.Id, rec.ExecutionGeneration, ct))?.Transcript
@@ -332,7 +345,8 @@ public sealed class InternalController : AgentResponseController
         var completion = rec.Mode == SessionMode.Interactive && _completions is not null && (stop || body.Idle == true || rec.Agent == AgentKind.Cursor)
             && await _completions.TrackedAsync(id, ct);
         if (completion)
-            await CompleteAsync(rec, body.Message.TrimEnd().EndsWith('?') ? "waiting for you" : "done", body.Message, null, ct);
+            await CompleteAsync(rec, body.Failed ? "stopped with an error" : body.Message.TrimEnd() is [.., '?' or '？'] ? "waiting for you" : "done",
+                body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued));
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();
@@ -354,10 +368,12 @@ public sealed class InternalController : AgentResponseController
         }
         // Codex's and Cursor's turn hooks send the agent's last message, which may quote a secret
         // the agent just read; the relays post it to a chat that outlives the session.
-        await NotifyAllAsync(rec, body.Event ?? "question",
-            string.IsNullOrWhiteSpace(body.Message)
-                ? "The agent is waiting for your reply."
-                : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion,
+        var message = string.IsNullOrWhiteSpace(body.Message)
+            ? "The agent is waiting for your reply."
+            : ChatFormatting.ShortenAnswer(await _svc.MaskSessionSecretsAsync(id, body.Message, ct));
+        if (!string.IsNullOrWhiteSpace(body.Earlier))
+            message = ChatFormatting.WithEarlier(await _svc.MaskSessionSecretsAsync(id, body.Earlier, ct), message);
+        await NotifyAllAsync(rec, body.Event ?? "question", message, ct, skipChat: completion,
                 ordinary: ordinary, dialog: rec.Agent == AgentKind.Claude && body.SingleReply &&
                     body.QuestionNumber is > 0 && Request.Headers["X-Agent-Launch"].ToString() is { Length: > 0 and <= 128 } launch
                     ? new(launch, body.QuestionNumber.Value) : null);
@@ -366,7 +382,7 @@ public sealed class InternalController : AgentResponseController
         if ((body.Idle == true || rec.Agent == AgentKind.Cursor) && rec.Mode == SessionMode.Interactive &&
             !string.IsNullOrWhiteSpace(body.Message))
             foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
-                await relay.CompleteAsync(rec, body.Message, ct);
+                await relay.CompleteAsync(rec, message, ct);
         return NoContent();
     }
 

@@ -94,8 +94,11 @@ public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier
     public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default)
         => NotifyAsync(s, eventType, message, ct, null, useSnapshot: false);
 
+    public Task NotifyAsync(SessionRecord s, string eventType, string message, IReadOnlyDictionary<string, Guid> prompts, CancellationToken ct)
+        => NotifyAsync(s, eventType, message, ct, null, useSnapshot: false, prompts);
+
     private async Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct,
-        SlackThread? snapshot, bool useSnapshot)
+        SlackThread? snapshot, bool useSnapshot, IReadOnlyDictionary<string, Guid>? prompts = null)
     {
         if (!_opts.CanPost || !_license.Enabled) return;
 
@@ -103,14 +106,20 @@ public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier
         {
             var thread = useSnapshot ? snapshot : await _threads.GetBySessionAsync(s.Id, ct);
 
+            // What was open when this was reported, and whether a newer prompt came since. The working indicator
+            // then belongs to that prompt, and so does the "done" notice that answers it.
+            var now = _completions is null ? null : await _completions.PromptsAsync(s.Id, ct);
+            Guid? prompt = (prompts ?? now) is { } open && open.TryGetValue(Platform, out var id) ? id : null;
+            var late = prompts is not null && now is not null && now.TryGetValue(Platform, out var latest) && latest != prompt;
+
             // The session progressed — stop the "working…" animation and remove the
             // status message (cross-replica via the persisted ts).
-            _indicator.Stop(s.Id);
+            if (!late) _indicator.Stop(s.Id);
             var channel = await _resolver.ForThreadAsync(s.Owner, thread, ct);
             if (channel is null) return;
             var moved = thread is not null && (thread.Owner != s.Owner || thread.Channel != channel);
             if (moved) thread = null;
-            if (thread?.StatusTs is { } statusTs)
+            if (!late && thread?.StatusTs is { } statusTs)
             {
                 await _slack.DeleteMessageAsync(thread.Channel, statusTs, ct);
                 if (!useSnapshot) await _threads.SetStatusTsAsync(s.Id, null, ct);
@@ -157,7 +166,7 @@ public sealed class SlackNotifier : ICompletionObserver, ISessionExpiryNotifier
                     // The first part too: resolving the conversation and sending are two steps.
                     if (i == 0 && await _resolver.ForThreadAsync(s.Owner, thread, token) != thread.Channel) return false;
                     if (await _slack.PostMessageAsync(thread.Channel, text, thread.ThreadTs, token) is null) return false;
-                    if (i == 0 && _completions is not null) await _completions.AnsweredAsync(s, Platform, token);
+                    if (i == 0 && _completions is not null) await _completions.AnsweredAsync(s, Platform, prompt, token);
                     return true;
                 }, ct))
                 _log.LogWarning("Not every part of a message reached Slack for session {Id}", s.Id);
