@@ -315,7 +315,6 @@ public partial class SharedTelegramTests
         int port = new Uri(app.Urls.Single()).Port;
         var a = new Replica(db, bot, new LocalPod(), port);
         var b = new Replica(db, bot, new LocalPod(), port);
-        var session = (await db.Sessions.GetByIdAsync("s"))!;
         await a.AskQuestion("Which private-value?", "99");
         var id = (await b.Store.ForOwnerAsync("s", "owner", "1/99", Ct))!.Value;
         var copies = await b.Store.ReceiptsAsync(null, null, null, Ct, id);
@@ -349,7 +348,6 @@ public partial class SharedTelegramTests
         var bot = new DecisionRelayPostgresTests.RecordingTelegram();
         var a = new Replica(db, bot, new SlackThreadSenderPostgresTests.RecordingPods());
         var b = new Replica(db, bot, new LocalPod(), new Uri(app.Urls.Single()).Port);
-        var session = (await db.Sessions.GetByIdAsync("s"))!;
         await a.AskQuestion("Choose");
         var id = (await b.Store.ForOwnerAsync("s", "owner", null, Ct))!.Value;
         var copy = (await a.Store.ReceiptsAsync(null, null, null, Ct, id)).First();
