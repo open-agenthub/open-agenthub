@@ -29,6 +29,7 @@ import { provideProgressWarnings } from './lib/progress-warning.js'
 import ToastHost from './components/ToastHost.vue'
 import { clearToast, notify } from './lib/toasts.js'
 import { readableError } from './lib/errors.js'
+import { recoverStarts } from './lib/session-start.js'
 import { inOrder, limited, loadProblem, pollDelay } from './lib/poll.js'
 import { watchResume } from './lib/reconnect.js'
 import { SETTINGS_DEFAULT_TAB, pageFromPath, pagePath, settingsPath, settingsTabFromPath, sharedTokenFromPath } from './lib/routes.js'
@@ -384,6 +385,24 @@ async function newCreated(session, ui) {
   else await refresh()
 }
 
+// A start that was still open when the page was reloaded (docs/session-creation.md). Its session is opened after the
+// load, unless the person has gone somewhere since. Later, when the page is looked at again, it is only named.
+const OPEN_START = 'open-start'
+function recoverOpenStarts({ loaded = false } = {}) {
+  const at = () => [page.value, activeId.value].join(), before = at()
+  // One notice, which the next outcome replaces; closed, an unknown start is not brought up again.
+  const say = (kind, text) => notify({ kind, text, sticky: true, key: OPEN_START })
+  void recoverStarts(api, async ({ outcome, session, routine }) => {
+    if (outcome === 'unknown') return say('warn', `It is not known yet whether your last ${routine ? 'routine was saved' : 'task was started'}. ${routine ? 'Saving' : 'Starting'} it again in this tab is safe: it does not count twice.`)
+    clearToast(OPEN_START)
+    if (outcome === 'deleted') return say('info', `Your last ${routine ? 'routine had been saved' : 'task had started'} and has been deleted since.`)
+    await refresh()
+    const open = loaded && at() === before
+    if (open) selectSession(session.id)
+    say('info', `“${session.title || 'Session'}” ${routine ? 'was saved' : 'had started'} before the page was reloaded.${open ? '' : ' It is in your list.'}`)
+  })
+}
+
 // Derives page + settings tab + session from the URL, on load and on every popstate.
 function restoreLocation() {
   initialUi.value = null
@@ -483,13 +502,14 @@ onMounted(async () => {
   if (phoneQuery) { followPhone(); phoneQuery.addEventListener?.('change', followPhone) }
   if (needsLogin || sharedToken) return
   if (!(await handleLicenseReturn())) restoreLocation()
+  recoverOpenStarts({ loaded: true })
   window.addEventListener('popstate', restoreLocation)
   window.addEventListener('keydown', onKey)
   // Together: the Inbox shows until both are known, and on a first visit the guide should come first.
   // The polling does not wait for the guide.
   const loaded = look()
   // A hidden tab's interval is throttled to once a minute; coming back shows the current list at once.
-  stopResumeWatch = watchResume(() => { if (!signedOut.value) void look() })
+  stopResumeWatch = watchResume(() => { if (!signedOut.value) { void look(); recoverOpenStarts() } })
   const [guide] = await Promise.all([loadGuideState(), loaded])
   guideState.value = guide.state
   // Only from Home: a link to a session or a settings page is where the person meant to go.
@@ -588,8 +608,8 @@ onBeforeUnmount(() => {
       <section class="content">
         <!-- Only the person's own page is kept: beside it, the second task from the guide pushed it out. -->
         <div v-show="page === 'new'" class="page">
-          <KeepAlive :max="1"><NewSessionDialog v-if="page === 'new' && !guideKey" :key="newKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" @touched="markNewTouched" @close="closeNew" @created="newCreated" /></KeepAlive>
-          <NewSessionDialog v-if="page === 'new' && guideKey" :key="guideKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" :initial-prompt="newPrompt" :initial-mode="newMode" :initial-schedule="newSchedule" :initial-title="newTitle" :initial-schedule-hint="newScheduleHint" @close="closeNew" @created="created" />
+          <KeepAlive :max="1"><NewSessionDialog v-if="page === 'new' && !guideKey" :key="newKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" @touched="markNewTouched" @close="closeNew" @started="refresh" @created="newCreated" /></KeepAlive>
+          <NewSessionDialog v-if="page === 'new' && guideKey" :key="guideKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" :initial-prompt="newPrompt" :initial-mode="newMode" :initial-schedule="newSchedule" :initial-title="newTitle" :initial-schedule-hint="newScheduleHint" @close="closeNew" @started="refresh" @created="created" />
         </div>
         <template v-if="page === 'new'"></template>
         <SettingsView v-else-if="page === 'settings'" :initial-tab="settingsTab" :is-admin="isAdmin" @navigate="settingsTab = $event" @close="closePage" />

@@ -69,6 +69,7 @@ public static class SchemaScript
         "PostgresUsageStore",
         "PostgresWebhookTriggerStore",
         "RemovedAnswerSecrets",
+        "SessionCreation",
         "SessionShareStore",
         "SingleUserOwnerStore",
         "SkillEmbeddingStore",

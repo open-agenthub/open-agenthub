@@ -17,6 +17,19 @@ public interface ISessionStartMarker
     /// <summary>The outcome of <paramref name="start"/> is known. Leaves the marker when it also stands for
     /// another attempt: an earlier one without an outcome, or a newer one.</summary>
     Task ClearAsync(string sessionId, SessionStart start, CancellationToken ct = default);
+
+    /// <summary>What is known about the requests made for the session so far.</summary>
+    Task<SessionStartOutcome> OutcomeAsync(string sessionId, CancellationToken ct = default) => throw new NotSupportedException();
+}
+
+public enum SessionStartOutcome
+{
+    /// <summary>Nothing was asked for, or every answer arrived.</summary>
+    Known,
+    /// <summary>A request without an answer may still be carried out.</summary>
+    Open,
+    /// <summary>A request never got its answer, and is too old to be carried out now.</summary>
+    RanOut
 }
 
 /// <summary>One attempt to start a session, as noted on its row.</summary>
@@ -64,6 +77,13 @@ public sealed class PostgresSessionStartMarker(IConfiguration configuration) : I
         await using var reader = await batch.ExecuteReaderAsync(ct);
         await reader.NextResultAsync(ct);
         return await reader.ReadAsync(ct) ? new(reader.GetDateTime(0), Alone: !reader.GetBoolean(1)) : null;
+    }
+
+    public async Task<SessionStartOutcome> OutcomeAsync(string sessionId, CancellationToken ct = default)
+    {
+        await using var command = _db.CreateCommand($"SELECT {Unsettled} FROM sessions WHERE id = @id");
+        command.Parameters.AddWithValue("id", sessionId);
+        return await command.ExecuteScalarAsync(ct) switch { true => SessionStartOutcome.Open, false => SessionStartOutcome.RanOut, _ => SessionStartOutcome.Known };
     }
 
     public async Task ClearAsync(string sessionId, SessionStart start, CancellationToken ct = default)

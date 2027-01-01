@@ -34,8 +34,11 @@ import SystemPromptField from './SystemPromptField.vue'
 import SessionResourceFields from './SessionResourceFields.vue'
 import { resourceForm, resourcePayload } from '../lib/resources.js'
 import { placeholdersIn } from '../lib/onboarding.js'
+import { notify } from '../lib/toasts.js'
+import { leaveKey, startSession, takeKey } from '../lib/session-start.js'
 
-const emit = defineEmits(['project-updated', 'close', 'created', 'touched'])
+// started: a start that Cancel came too late for; the session exists, the page stays.
+const emit = defineEmits(['project-updated', 'close', 'created', 'started', 'touched'])
 // initialPrompt/initialMode/initialSchedule/initialTitle/initialScheduleHint: a task handed over by the getting-started guide (#692, #700).
 const props = defineProps({ entry: { type: Object, default: () => ({}) }, embedded: { type: Boolean, default: false }, projects: { type: Array, default: () => [] }, initialPrompt: { type: String, default: '' }, initialMode: { type: String, default: '' }, initialSchedule: { type: String, default: '' }, initialTitle: { type: String, default: '' }, initialScheduleHint: { type: String, default: '' } })
 
@@ -311,6 +314,43 @@ function selectPlaceholder() {
   box.setSelectionRange(first, first + placeholdersIn(form.value.prompt)[0].length)
 }
 
+// How far a start is (#946). Until the session request leaves, Cancel stops it: 'preparing'. After that the
+// hub starts the session whatever this page does: 'sent', and once Cancel was pressed 'late', then
+// { session, uiMode }. The page then says so, instead of closing over an agent that works unseen.
+const start = ref('')
+const started = computed(() => typeof start.value === 'object' ? start.value : null)
+let attempt = null
+// Kept until the hub has said what became of the start: pressed again, it is the same start and not a second one.
+let startKey = null
+onBeforeUnmount(() => { if (startKey) leaveKey(startKey) })
+const answerLost = ref(false)
+function cancel() {
+  if (start.value === 'late') return
+  if (start.value === 'sent') { start.value = 'late'; return }
+  if (attempt) attempt.cancelled = true
+  emit('close')
+}
+const startNote = computed(() => answerLost.value ? `The connection was lost. Checking whether the ${needsSchedule.value ? 'routine was saved' : 'session has started'}…`
+  : start.value === 'late'
+  ? needsSchedule.value ? 'Too late to cancel: the routine is being saved. You can open it here in a moment and delete it there.'
+    : 'Too late to cancel: the session is already starting. You can open it here in a moment and stop it there.'
+  : started.value ? needsSchedule.value ? `The routine “${started.value.session.title}” was saved. Open it to change or delete it.`
+    : `“${started.value.session.title}” has started and the agent can already be working. Open it to stop or delete it.` : '')
+
+// Only a definite answer uses the key up; then the next press is a new start.
+async function failedStart(e) {
+  const button = needsSchedule.value ? 'Save routine' : 'Start task'
+  if (e.unanswered) return `${e.message} It is not known whether this was started. Press ${button} again: the same start never counts twice.`
+  if (!e.settled) return String(e.message || e)
+  const key = startKey
+  startKey = null
+  if (e.code !== 'creation_changed') return String(e.message || e)
+  // The start before this one had arrived after all, and the form was changed since.
+  const earlier = await api.createdSession(key).catch(() => null)
+  emit('started')
+  return `The start before had arrived after all${earlier?.title ? `: “${earlier.title}” is in your list` : ''}. Your changes were not started. Press ${button} again to start them as well.`
+}
+
 async function submit() {
   error.value = ''
   if (needsSchedule.value && !form.value.schedule.trim()) {
@@ -346,6 +386,8 @@ async function submit() {
     return
   }
   busy.value = true
+  start.value = 'preparing'
+  const mine = attempt = { cancelled: false }
   try {
     // Taken whole before the first wait: creating the project takes a while, and a list or a login that
     // arrives meanwhile must not change the agent or the billing that stood next to the button.
@@ -388,6 +430,11 @@ async function submit() {
     }))
     if (creatingProject.value) {
       const project = await api.createProject({ name: newProjectName.value.trim(), color: null })
+      if (mine.cancelled) {
+        // The page is gone, so its notice would be too.
+        notify({ kind: 'info', text: `Nothing was started. The project “${project.name}” had already been created and stays.` })
+        return
+      }
       createdProjects.value.push(project)
       await nextTick()
       form.value.projectId = request.projectId = project.id
@@ -398,24 +445,35 @@ async function submit() {
       const next = agentChoices.value[0]
       throw new Error(`${label} is not available on this hub, so nothing was started.` + (next ? ` ${next.label} is selected now. Check the agent and the billing, then start again.` : ''))
     }
-    const session = await api.createSession(request)
-    emit('created', session, uiMode)
+    startKey ??= takeKey()
+    const session = await startSession(api, request, { key: startKey, routine: needsSchedule.value, onLost: () => { answerLost.value = true },
+      sending: () => { if (!mine.cancelled) start.value = 'sent'; return !mine.cancelled } })
+    startKey = null
+    if (start.value === 'late') {
+      start.value = { session: { title: request.title, ...session }, uiMode }
+      emit('started')
+    } else emit('created', session, uiMode)
   } catch (e) {
-    error.value = String(e.message || e)
+    if (mine.cancelled) return
+    error.value = await failedStart(e)
     showError()
   } finally {
-    busy.value = false
-    followAllowed()
+    answerLost.value = false
+    if (!started.value) {
+      busy.value = false
+      start.value = ''
+      followAllowed()
+    }
   }
 }
 </script>
 
 <template>
-  <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || $emit('close')">
+  <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || cancel()">
     <div :class="embedded ? 'embed-inner' : 'modal'" class="new-task" ref="page"
       @input="emit('touched')" @change="emit('touched')" @click="$event.target.closest('button:not([data-new-cancel])') && emit('touched')">
       <h1 class="form-title">What should get done?</h1>
-      <!-- Nothing here can be changed while it starts; Cancel below stays. -->
+      <!-- Nothing here can be changed while it starts or after it has started; Cancel below stays. -->
       <div class="fields" :inert="busy" data-new-fields>
           <div class="task-card">
             <label for="new-task-text">Describe it the way you would to a colleague</label>
@@ -580,6 +638,8 @@ async function submit() {
           <!-- In the sticky bar: above it, a refusal was far below what is on the screen, and Start task
                seemed to do nothing (#906). -->
           <p v-if="error" class="err" role="alert" data-new-error>{{ error }}</p>
+          <!-- Always in the page: a live region that arrives with its text is often not read out. -->
+          <p class="warn root" :class="{ none: !startNote }" role="status" data-start-note>{{ startNote }}</p>
           <!-- Here, because the two settings are far apart and Auto approve can be on by default inside
                the closed "More options". In the sticky bar it is in view wherever Root is ticked. -->
           <p v-if="form.autoApprove && form.runAsRoot" class="warn root" role="status" data-root-warning>
@@ -592,8 +652,10 @@ async function submit() {
             <button type="button" data-summary="agent" @click="toBilling">{{ agentSummary }}</button>
           </div>
           <div class="row">
-            <button class="primary" data-submit :disabled="loadingDefaults || busy || secretOpen || secretClash" @click="submit">{{ busy ? (needsSchedule ? 'Saving…' : 'Starting…') : needsSchedule ? 'Save routine' : 'Start task' }}</button>
-            <button data-new-cancel @click="$emit('close')">Cancel</button>
+            <button v-if="started" class="primary" data-open-started @click="$emit('created', started.session, started.uiMode)">{{ needsSchedule ? 'Open routine' : 'Open session' }}</button>
+            <button v-else class="primary" data-submit :disabled="loadingDefaults || busy || secretOpen || secretClash" @click="submit">{{ busy ? (needsSchedule ? 'Saving…' : 'Starting…') : needsSchedule ? 'Save routine' : 'Start task' }}</button>
+            <!-- One element throughout, so that the focus stays on it. -->
+            <button data-new-cancel :aria-disabled="start === 'late' ? 'true' : undefined" @click="cancel">{{ started ? 'Close' : 'Cancel' }}</button>
           </div>
           </div>
     </div>
@@ -654,6 +716,8 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .chip.on { background: var(--border-2); color: var(--strong); }
 .warn.unattended { margin: 0; padding: 14px 16px; border-radius: 14px; background: var(--warn-surface); font-size: 14px; }
 .warn.root { flex: 1 1 100%; padding: 8px 14px; border-radius: 12px; background: var(--warn-surface); font-size: 14px; }
+.warn.root.none { display: contents; }
+[data-new-cancel][aria-disabled] { opacity: .55; cursor: default; }
 .warn.root button { min-height: 28px; margin-left: 6px; padding: 0 10px; font-size: 14px; }
 .to-billing { display: block; min-height: 32px; margin-top: 8px; font-size: 14px; }
 .new-task :deep(label:has(> :is(input[type="checkbox"], input[type="radio"]))) { min-height: 24px; align-items: center; }

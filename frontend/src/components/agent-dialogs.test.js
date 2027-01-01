@@ -76,7 +76,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-policy="allowedCommands"]').setValue('git status')
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       agent: 'Codex', authMode: 'ApiKey',
       policy: { allowedTools: ['Read', 'Edit'], allowedMcpTools: [], allowedCommands: ['git status'] }
     }))
@@ -93,7 +93,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-endpoint-model] [data-model-input]').setValue('qwen3-coder-30b')
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       agent: 'Codex', authMode: 'CustomEndpoint',
       modelEndpointUrl: 'https://llm.example.com/v1', modelName: 'qwen3-coder-30b'
     }))
@@ -139,7 +139,7 @@ describe('agent-aware session dialogs', () => {
     expect(wrapper.find('[data-policy="allowedCommands"]').exists()).toBe(false)
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       agent: 'Cursor', authMode: 'ApiKey',
       policy: expect.objectContaining({ allowedCommands: [] })
     }))
@@ -174,7 +174,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-autonomous]').setValue(true)
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       agent: 'OpenClaw', authMode: 'ApiKey', openClawApiKeySource: 'OpenAI'
     }))
   })
@@ -246,7 +246,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-policy="allowedCommands"]').setValue('git status')
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       agent: 'Claude',
       policy: expect.objectContaining({
         allowedMcpTools: ['mcp__docs__search', 'mcp__git__*'],
@@ -439,7 +439,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-system-prompt]').setValue('  You review, you do not commit.  ')
     expect(wrapper.get('[data-system-prompt-count]').text()).toMatch(/^177 \/ 20[,.  ]?000 with the rules/)
     await wrapper.get('[data-submit]').trigger('click')
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       systemPrompt: expect.stringMatching(/^You review, you do not commit\.\n\nBefore you /)
     }))
   })

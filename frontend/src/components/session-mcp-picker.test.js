@@ -50,7 +50,7 @@ describe('saved MCP server picker', () => {
     expect(wrapper.get('[data-mcp-badge="m3"]').text()).toBe('Org')
     await options[0].setValue(true)
     await wrapper.get('[data-submit]').trigger('click')
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       mcpServerIds: ['m1'],
       ephemeralApiSources: []
     }))
@@ -60,7 +60,7 @@ describe('saved MCP server picker', () => {
     const wrapper = mount(NewSessionDialog, { props: { projects: [] }, ...mountOptions })
     await flushPromises()
     await wrapper.get('[data-submit]').trigger('click')
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       mcpServerIds: [],
       ephemeralApiSources: []
     }))
@@ -172,7 +172,7 @@ describe('ephemeral API URL paste', () => {
     await flushPromises()
     expect(wrapper.get('[data-ephemeral-name]').element.value).toBe('api-example-com')
     await wrapper.get('[data-submit]').trigger('click')
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       ephemeralApiSources: [{
         name: 'api-example-com',
         specUrl: 'https://api.example.com/openapi.json',
@@ -191,7 +191,7 @@ describe('ephemeral API URL paste', () => {
     await wrapper.get('[data-ephemeral-name]').setValue('pets')
     await wrapper.get('[data-ephemeral-save]').setValue(true)
     await wrapper.get('[data-submit]').trigger('click')
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       ephemeralApiSources: [{
         name: 'pets',
         specUrl: 'https://petstore.example.test/openapi.json',
@@ -207,7 +207,7 @@ describe('ephemeral API URL paste', () => {
     await wrapper.get('[data-advanced]').trigger('click')
     await wrapper.get('[data-ephemeral-url]').setValue('   ')
     await wrapper.get('[data-submit]').trigger('click')
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       ephemeralApiSources: []
     }))
   })

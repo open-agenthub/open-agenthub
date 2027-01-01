@@ -1,0 +1,129 @@
+# Creating a session once
+
+Starting a session creates cluster resources and can cost money. The page that asks for it can lose the answer: the
+connection breaks, a proxy gives up, the hub restarts. It then knew neither whether an agent was working nor whether
+pressing Start again would start a second one (#946).
+
+## One start, one key
+
+- The page chooses a UUID for each start and sends it as `Idempotency-Key` with `POST /api/sessions`.
+- The hub stores the key in `session_creations`, in the transaction that adds the session's row. There is a session for a
+  key or no trace of it. Adding never overwrites: of two requests at once, on two hubs as well, the second gets the
+  session of the first.
+- `GET /api/sessions/created/{key}` answers with the session, 404 when there is none (yet), 503 `creation_unsettled` for a
+  routine whose schedule the cluster has not confirmed. It only reads.
+- `POST /api/sessions/created/{key}` completes such a routine, for a page that has only its key left.
+
+| Repeated with the same key | Answer |
+|---|---|
+| Same content | The session that exists. Nothing is started again. |
+| Other content | 409 `creation_changed`. The existing session stays as it is. |
+| The session was deleted or handed over | 410 `creation_deleted`. It is never created again. |
+| The first request failed and its session was taken back | Tried again. |
+| A routine without a confirmed schedule | The same routine is completed. 503 `creation_unsettled` while that does not work. |
+
+The key counts only together with its owner. The primary key is `(owner, key)` and every statement names both, so a key
+somebody else used, by chance or on purpose, neither finds nor blocks nor changes anything of theirs.
+
+From the moment the row is stored, the start no longer depends on the sender's connection. It has two minutes, and 20
+seconds once the hub itself stops, so that a session does not stay at "starting" with nobody working on it.
+
+**A key is remembered for 7 days.** Older ones are removed with the owner's next start, except those whose session exists and
+is not settled yet. The page drops its own after the same time. A repetition after that is a new start and can create a
+second session. A page asks again within seconds,
+or after a reload of its tab, so a week is far more than it needs. Requests without a key work as before.
+
+### Rejected
+
+- **An id derived from the request**: two equal tasks started on purpose would become one, and an id that can be
+  computed lets others ask whether it exists.
+- **The key as the session's id**: the sender would choose an id that appears in cluster names and links, and could
+  meet another owner's row.
+- **A column on `sessions`**: it goes away with the session, and a late repetition would create the deleted session again.
+- **Insert or update**: a repetition would write over a session that is already working.
+
+## The key goes only together with the session
+
+A session without a pod stays, says why, and can be resumed. A routine cannot: without its CronJob it never runs. Its
+creation used to end with an error and forget the key while the session stayed, so the next try made a second routine.
+
+- **The answer was lost**: the hub looks for the CronJob. It carries the attempt that asked for it, like a pod.
+- **The cluster refused the first request** (400, 403, 404, 409, 422, 429), or the creation broke off before the cluster was
+  asked: nothing can arrive any more. The session is deleted, and only once its row is gone the key. The answer is 422
+  `creation_failed`.
+- **Anything else is open.** The request may still be carried out. Session and key stay, the routine says that its schedule
+  is not confirmed, and the answer is 503 `creation_unsettled`. Repeating the request completes that routine, and so does
+  the key alone. The CronJob is named after the session, so the cluster keeps one even if the first request arrives late.
+  `starting_since` on the row says whether a request is open ([handover](apikey-handover.md)).
+- **Only the first request decides to take a session back.** It knows that nobody was told of the session yet. A refused
+  repetition does not know what existed meanwhile, so it answers 503 and removes nothing. It only finishes a withdrawal
+  that the first request began and could not end.
+- **Once confirmed, always confirmed.** `session_creations.state` goes from `open` to `confirmed` or to `withdrawn`, and both
+  are final. It is confirmed before anybody is told that the start worked, in one statement with taking the doubt off the
+  session. From then on the key only leads to the session. A CronJob that is missing later was removed later, and a
+  repeated start is no request to bring it back. Of two hubs, the row's lock lets only one of the two changes happen. A
+  row without a state counts as confirmed.
+
+### Transitions of a key
+
+Every change names the key **and the session it was made for**. A hub can stand still for any time between reading the key
+and changing it, and the key can belong to a newer session by then. A change that finds no row is never an outcome: the
+hub reads the key again and answers with what it says now.
+One case does not read it again: when the project or the parent turns out to belong to somebody else, the hub removes the
+session it has just stored and answers with that refusal, whatever became of the key. A newer session is not touched, because
+the change names the old one.
+
+| From | To | When | Statement and what guards it |
+|---|---|---|---|
+| no key | `open` | A start stores its session | `INSERT … ON CONFLICT DO NOTHING` in `WriteAsync`, in the session's transaction; primary key `(owner, key)` |
+| `open` | `confirmed` | Somebody has seen the start work | `ConfirmCreationAsync`: `session_id = @id AND state <> 'withdrawn'` |
+| `open` | `withdrawn` | The first request knows that nothing was started | `WithdrawCreationAsync`: `session_id = @id AND state <> 'confirmed'` |
+| `withdrawn` | no key | The session's row is gone | `ForgetCreationAsync`: `session_id = @id AND state <> 'confirmed'` and no such session |
+| no key | `open`, newer session ("replaced") | The same request again after a withdrawal | the `INSERT` above; changes meant for the old session no longer match |
+| `confirmed` | `confirmed`, session gone | The session was deleted | no change to the key, so the answer is 410 and nothing is created again |
+| `confirmed`, or any without a session | no key | After 7 days, with the owner's next start | `DELETE` in `WriteAsync`: `state = 'confirmed' OR NOT EXISTS (session)` |
+| any | no key | The owner's account is deleted | `AccountPurgeStore` |
+
+There is no way from `confirmed` or `withdrawn` to another state of the same session. Before a withdrawal is finished, and
+before an unconfirmed routine is completed, the hub takes the session's lock and then reads the key again. A CronJob that
+is still created for a session that is gone is deleted right away by the request that created it.
+
+Not covered: a hub that ends after storing a routine and before asking the cluster. Only the repeated request completes
+it, because the API sources that came with the task may not be stored yet. Until then the routine looks like any other in
+the list and can only be deleted there.
+
+Rejected:
+
+- **Deciding by `starting_since` alone whether a session may be taken back**: it tells whether a request is open, not whether
+  one ever succeeded. A repetition deleted a working routine whose CronJob somebody had removed.
+- **Deleting the session after an open request**: the CronJob could appear afterwards and start agents nobody sees.
+- **Answering with the session although its schedule is missing**: the page would open a routine that never runs.
+- **Completing it only when the request is repeated**: after a reload the page has the key but not the task any more.
+- **Completing or confirming on `GET`**: whoever only looks would change something. `GET` answers 503 until a request that
+  may write has confirmed the routine, also when its CronJob is there already.
+- **A background job that completes routines**: nobody would be told, and the person may have deleted it on purpose by then.
+
+## Cancel in the web app
+
+- **Before the session request leaves** Cancel stops the start. The check runs right before sending, because renewing
+  the login can take a while. A project that was already created stays, and a message says so.
+- **After that** the page stays open, says that it is too late, and offers to open the session once it exists.
+- **Without an answer** the page asks for the key for about 15 seconds. When it still finds nothing it says that it does not
+  know, keeps the key, and the next press repeats the same start. Only an answer of the hub about this request uses the key
+  up: a session, or a refusal (4xx). Half a 200, a 5xx, a 408, a 429 and an expired login do not, also while asking. If the
+  form was changed meanwhile and the first start had arrived, the page says so and starts nothing else until the button is
+  pressed again.
+- **After a reload** the page asks for the starts that were open. It opens the session, unless the person has gone to another
+  page meanwhile. Otherwise it says that it is not known yet, and asks again after the next reload and when the page is
+  looked at again. It never says that nothing was started: the hub sets no limit for how late a request may arrive.
+  The next start uses the same key. If the request was only slow, the hub then answers with its session or says that the
+  task differs, so nothing starts twice.
+
+The open keys are in `sessionStorage`, written right before the request leaves, under the name of the signed-in person. Only
+the key, the time and whether it is a routine are stored. Rejected: storing the task as well, which can be private and would
+outlive the page; `localStorage`, where another tab would report a start that is not its own.
+
+Rejected: aborting the request, or deleting the session after a late Cancel. The request may have arrived, and the agent
+may already have done something the person wants to see. Also rejected: sending the request again without being asked.
+A hub from before the key ignores it, and during an update that would start a second session. For the same reason a press
+of the button after "not known" can still start a second one while such a hub answers.

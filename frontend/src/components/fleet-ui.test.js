@@ -358,7 +358,7 @@ describe('agent description in the session dialogs', () => {
     await wrapper.get('[data-description]').setValue('  Reviews merge requests ')
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       description: 'Reviews merge requests'
     }))
   })

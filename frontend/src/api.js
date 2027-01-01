@@ -48,12 +48,12 @@ async function responseError(res) {
   return err
 }
 
-async function req(method, path, body, signal, { cache, answered } = {}) {
-  const res = await send(`/api${path}`, {
-    method,
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-    body: body == null ? undefined : JSON.stringify(body), signal, cache
-  })
+// `sending` is asked right before the request leaves: false drops it. The login may have to be renewed
+// first, which takes as long as the identity provider does. `answered` gets a successful answer itself.
+async function req(method, path, body, signal, { cache, answered, sending, extra } = {}) {
+  const headers = { 'Content-Type': 'application/json', ...extra, ...(await authHeaders()) }
+  if (sending && !sending()) throw new DOMException('Cancelled before it was sent.', 'AbortError')
+  const res = await send(`/api${path}`, { method, headers, body: body == null ? undefined : JSON.stringify(body), signal, cache })
   if (res.status === 401) handle401()
   if (!res.ok) throw await responseError(res)
   answered?.(res)
@@ -173,7 +173,10 @@ export const api = {
   getFilePresentation: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/files/presentation`),
   setFilePresentation: (id, fileId) => req('PUT', `/sessions/${encodeURIComponent(id)}/files/presentation`, { fileId }),
   previewSchedule: (schedule, timeZone) => req('GET', '/sessions/schedule/preview?' + new URLSearchParams({ schedule, timeZone })),
-  createSession: (data) => req('POST', '/sessions', data),
+  // `key` names this start, so that it can be asked for and repeated (lib/session-start.js).
+  createSession: (data, { key, sending } = {}) => req('POST', '/sessions', data, undefined, { sending, extra: key && { 'Idempotency-Key': key } }),
+  createdSession: key => req('GET', `/sessions/created/${key}`),
+  completeCreatedSession: key => req('POST', `/sessions/created/${key}`),
   updateSession: (id, data) => req('PATCH', `/sessions/${id}`, data),
   duplicateSession: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/duplicate`, data),
   listSessionOrder: signal => req('GET', '/session-organization/order', undefined, signal),
