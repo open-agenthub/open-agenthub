@@ -20,3 +20,22 @@ The local HTTP portal and real browser transfers are in
 The database test `BrowserDownloadTests` needs PostgreSQL. The stdio test
 `agent-runtime/session-agent/test/browser-download.test.js` covers the local
 file copy with a temporary Files directory.
+
+## Through the hub
+
+Set `AGENTHUB_TEST_POSTGRES_CONNECTION_STRING` to a disposable database at
+127.0.0.1 with permission to create a schema. Leave port 6081 free in an
+isolated test environment. From the repository root run
+
+```sh
+dotnet build tests/BrowserDownloadProof
+node tests/BrowserDownloadProof/flow.mjs
+```
+
+This runs the browser MCP server over stdio, Chromium, the supervisor,
+Kestrel with the production controllers and Files service, and PostgreSQL.
+Local stand-ins replace the cluster, identity checks and object storage.
+An inline PDF in a separate tab and a form POST delayed by 11 seconds both
+use chunked responses. The proof checks the bytes at both returned paths,
+including distinct directories for identical names. It removes its temporary
+schema and files on exit.
