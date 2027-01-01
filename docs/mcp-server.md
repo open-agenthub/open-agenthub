@@ -179,7 +179,7 @@ two parameters on its `session_create`. See `docs/session-expiry.md`.
 
 `session_convert {sessionId, uiMode?, autoApprove?, resume?}` is the step after an unattended
 run: the agent that started an Autonomous session hands it to a person as an Interactive one.
-Claude and Codex continue the same conversation; Cursor and OpenClaw start a new one in the same
+Claude, Codex, OpenCode and OpenClaw continue the same conversation. Cursor starts a new one in the same
 workspace. `autoApprove` is off after conversion unless asked for, because somebody is now there
 to answer. The in-pod server has the same tool, limited to the calling session's descendants like
 `session_get`. Running or non-Autonomous sessions fail with `session_not_convertible`.

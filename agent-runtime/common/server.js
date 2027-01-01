@@ -1803,6 +1803,11 @@ function createCommonServer(options = {}) {
     assertTaskIsText(driver, env, allowResume);
     const command = driver.buildCommand(env, allowResume);
     attemptedResume = driver.isResumeCommand(command);
+    if (command.notice) {
+      const line = '\r\n[agent] ' + command.notice + '\r\n';
+      remember(line);
+      broadcast(line);
+    }
     attemptOutput = '';
     limitDetector.reset();
     forwardedLimits.clear();

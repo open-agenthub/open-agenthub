@@ -233,7 +233,7 @@ register('context_clear', {
 
 register('session_convert', {
   description: 'Continue a finished or paused Autonomous session as an Interactive one, so a person '
-    + 'can take the conversation on. Claude and Codex keep the conversation; Cursor and OpenClaw start '
+    + 'can take the conversation on. Claude, Codex, OpenCode and OpenClaw keep the conversation. Cursor starts '
     + 'a new one in the same workspace. Resumes right away unless resume is false. Fails with '
     + 'agenthub_http_409 while the session is running or is not Autonomous.',
   inputSchema: z.object({

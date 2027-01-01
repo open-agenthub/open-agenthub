@@ -80,6 +80,7 @@ async function convert(surface) {
 .hint { color: var(--muted-3); }
 .error { color: var(--danger); }
 .keep { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.keep, .bar-btn { min-height: var(--composer-hit); }
 .keep input { width: auto; margin: 0; }
 .actions { display: flex; gap: 8px; }
 .bar-btn { font-size: 12px; padding: 6px 14px; border-radius: 9px; white-space: nowrap; }
