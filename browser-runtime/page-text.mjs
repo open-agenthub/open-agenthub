@@ -49,6 +49,10 @@ export class PageText {
     return this.forOrigin(origin);
   }
 
+  filename(origin, text) {
+    return this.#origins.get(origin)?.filename(text) ?? text;
+  }
+
   forOrigin(origin) {
     return this.#origins.get(origin)?.mask ?? unchanged;
   }
@@ -86,6 +90,17 @@ class SiteText {
     // A code unit can appear as an HTML numeric entity or percent-encoded UTF-8.
     this.#longest = Math.max(this.#longest, text.length * 12);
     this.#values.set(text, { folded: fold(text), label: name ? '[secret:' + name + ']' : '[secret]' });
+  }
+
+  filename(text) {
+    // Suggested names may already follow the browser's filename rules.
+    const prepared = this.mask(text);
+    const normalized = fold(prepared);
+    for (const [value, { label }] of this.#values) {
+      const cleaned = value.replace(/[\\/:*?"<>|\p{Cc}]/gu, '_');
+      if (cleaned !== value && normalized.includes(fold(cleaned))) return label;
+    }
+    return prepared;
   }
 
   mask = (text, address = false, limit = 65536) => {

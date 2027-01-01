@@ -11,7 +11,7 @@ function outcome(row) {
   if (row.state === 'removed') return 'Download removed'
   if (row.state === 'saving' || row.state === 'receiving') return 'Saving download…'
   if (row.reason === 'page_generated_file') return 'This page creates the file itself. AgentHub cannot save it yet.'
-  if (row.reason === 'download_not_started') return 'No download started in 60 seconds. Try the download link again.'
+  if (row.reason === 'download_not_started') return 'No download started. Open the page with the file, then press Save next download again.'
   if (['file_too_large', 'too_large'].includes(row.reason)) {
     const bytes = row.limitBytes
     const limit = bytes % 1024 === 0 && (bytes < 1048576 || bytes % 1048576 === 0)

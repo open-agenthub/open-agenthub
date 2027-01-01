@@ -230,3 +230,17 @@ it.each(['unmount', 'return'])('only refreshes the current view after an arm res
   expect(api.browserDownloads.mock.calls).toHaveLength(reads)
   if (mode !== 'unmount') wrapper.unmount()
 })
+
+it('explains how to arm after a navigation without claiming a timeout', async () => {
+  api.browserDownloads.mockResolvedValueOnce([
+    { transferId: 'page', state: 'failed', reason: 'download_not_started' }
+  ])
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { id: 's1', browser: { phase: 'Stopped' } } },
+    slots: { default: DownloadLines }
+  })
+  await flushPromises()
+  expect(wrapper.text()).toContain('Open the page with the file, then press Save next download again.')
+  expect(wrapper.text()).not.toContain('60 seconds')
+  wrapper.unmount()
+})

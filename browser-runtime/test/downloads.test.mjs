@@ -1,6 +1,6 @@
 import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
 import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { BrowserPort } from '../browser-process.mjs';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -9,6 +9,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
 import { launchBrowser } from './launch-browser.mjs';
+import { PageText } from '../page-text.mjs';
 import { Download, filename } from '../downloads.mjs';
 
 test('download labels are prepared before shortening', () => {
@@ -55,6 +56,9 @@ test('a click opens an inline invoice in a new tab', {
   assert.equal((await done.promise).name, 'invoice.pdf');
   assert.deepEqual(Buffer.concat(chunks), pdf);
   await download.close();
+  const tabs = (await (await fetch(endpoint + '/json/list')).json()).filter(target => target.type === 'page');
+  assert.ok(tabs.some(tab => tab.url === page.url()));
+  assert.ok(tabs.every(tab => tab.url !== ''));
   const next = await chromium.connectOverCDP(endpoint, { noDefaults: true, timeout: 5000 });
   await next.close();
 });
@@ -72,20 +76,41 @@ test('one click captures only a file response', {
           headers: { 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="worker.csv"' }
         }));
       });`);
+    } else if (req.url === '/receipt') {
+      res.setHeader('content-type', 'text/html');
+      res.end('<p>Receipt</p><script>location.href="/one"</script>');
     } else if (req.url === '/' || req.url === '/html') {
       res.setHeader('content-type', 'text/html');
       res.end(`<form action=/report method=post><button>Post</button></form>
+        <a href="/receipt" target="_blank">Receipt</a>
+        <button>Menu</button>
+        <a href=/oversize target="_blank">Oversize</a>
+        <a href=/pending target="_blank">Pending</a>
+        <a href=/pending target="_blank">Cancel</a>
+        <a href=/named download="report correct:horse?9.csv">Named</a>
+        <a href=/header>Header</a>
+        <iframe srcdoc="<a href='/one'>Embedded</a>"></iframe>
         <a href=/short>Short</a><form action=/cut method=post><button>Cut</button></form>
         <button onclick="document.body.appendChild(document.createElement('iframe')).src='/one'">Frame</button>
         <a href=/html>Page</a><a href=/worker>Worker</a>
         <a download="file.csv" href="data:text/csv,content">Data</a>
-        <a download="file.csv" id="blob">Blob</a>
+        <a download="report correct:horse?9.csv" id="blob">Blob</a>
         <button onclick="window.open('/one')">Popup</button>
         <button onclick="setTimeout(()=>location.href='/one',500)">Slow</button>
         <a href="/partial">Partial</a><a href="/large">Large</a><a href="/one">One</a>
         <button onclick="window.open('/one');location.href='/two'">Two</button>
         <script>document.getElementById('blob').href=URL.createObjectURL(new Blob(['hello']))</script>`);
     } else {
+      if (req.url === '/pending') return;
+      if (req.url === '/oversize') {
+        res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': 60 * 1024 * 1024 });
+        return res.write('%PDF-1.6');
+      }
+      if (req.url === '/named') return res.end('named');
+      if (req.url === '/header') {
+        res.setHeader('content-disposition', 'attachment; filename=report correct;horse-9.csv');
+        return res.end('header');
+      }
       res.setHeader('content-disposition', 'attachment; filename="../invoice.csv"');
       res.setHeader('content-type', 'text/csv');
       if (['/short', '/cut'].includes(req.url)) {
@@ -112,37 +137,66 @@ test('one click captures only a file response', {
     await navigator.serviceWorker.ready;
   });
   async function click(label, startMs = 3000, armed = () => {}) {
+    await page.bringToFront();
     await page.goto(url);
     const download = new Download({ directory: tmpdir(), startMs, limit: 128 });
     const done = Promise.withResolvers();
+    download.viewer = ['Menu', 'Embedded'].includes(label);
+    const labels = new PageText();
+    for (const value of ['correct:horse?9', 'correct;horse-9']) labels.remember(value, 'label', [url]);
+    download.mask = text => labels.filename(url, text);
+    let name;
+    download.onClaim = file => { name = file.name; };
     try {
       await download.arm(endpoint, page, async (file, stream) => {
         const chunks = [];
         for await (const chunk of stream) chunks.push(chunk);
         done.resolve({ ...file, text: Buffer.concat(chunks).toString() });
-      }, error => done.resolve({ error: error.message }));
+      }, error => done.resolve({ error: error.message, name }));
       await armed(download);
-      await page.getByText(label, { exact: true }).click({ noWaitAfter: true });
-      if (label === 'Page' || label === 'Slow') {
-        if (label === 'Page') await page.waitForURL('**/html');
-        if (label === 'Page' || startMs === 2500) await page.getByText('One', { exact: true }).click({ noWaitAfter: true });
+      const target = label === 'Embedded' ? page.frameLocator('iframe') : page;
+      await target.getByText(label, { exact: true }).click({ noWaitAfter: true });
+      if (label === 'Cancel') {
+        for (let i = 0; i < 100 && !download.downloadPopups.size; i++)
+          await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal(download.downloadPopups.size, 1);
+        download.abort('cancelled');
+      }
+      if (label === 'Menu') await page.getByText('One', { exact: true }).click({ noWaitAfter: true });
+      if (label === 'Page') {
+        await page.waitForURL('**/html');
+        await page.getByText('One', { exact: true }).click({ noWaitAfter: true });
       }
       return await done.promise;
     } finally { await download.close(); }
   }
   for (const [label, expected] of [['Post', 'POST end'], ['Worker', 'generated'], ['Popup', 'GET end'],
-    ['Frame', 'GET end'], ['Short', 'interrupted'], ['Cut', 'interrupted'], ['Slow', 'GET end'], ['One', 'GET end'], ['Two', 'GET end'], ['Large', 'too_large'],
+    ['Menu', 'GET end'], ['Embedded', 'GET end'], ['Oversize', 'too_large'], ['Cancel', 'cancelled'], ['Pending', 'download_not_started'],
+    ['Named', 'named'], ['Header', 'header'],
+    ['Receipt', 'GET end'], ['Frame', 'GET end'], ['Short', 'interrupted'], ['Cut', 'interrupted'], ['Slow', 'GET end'], ['One', 'GET end'], ['Two', 'GET end'], ['Large', 'too_large'],
     ['Blob', 'page_generated_file'], ['Data', 'page_generated_file'], ['Page', 'download_not_started']]) {
     await t.test(label, async () => {
-      const file = await click(label, label === 'Page' ? 350 : 3000);
+      const file = await click(label, ['Page', 'Pending'].includes(label) ? 500 : 3000);
       assert.equal(file.error ?? file.text, expected);
+      if (['Oversize', 'Pending', 'Cancel', 'Two'].includes(label)) {
+        const next = await chromium.connectOverCDP(endpoint, { noDefaults: true, timeout: 5000 });
+        await next.close();
+      }
+      if (['Named', 'Header', 'Blob'].includes(label)) {
+        assert.doesNotMatch(file.name, /correct|horse/);
+        assert.ok(file.name.length <= 255);
+      }
+      if (label === 'Receipt')
+        assert.ok(page.context().pages().some(tab => tab.url() === url + '/receipt'));
       if (label === 'Two') assert.equal(file.discarded, 1);
       if (label === 'Post') assert.equal(file.name, 'invoice.csv');
     });
   }
 
   await t.test('a later click is separate', async () => {
-    assert.equal((await click('Slow', 2500)).error, 'download_not_started');
+    // Use the identical two clicks in both modes, without racing a page timer.
+    const result = await click('Menu', 3000, download => { download.viewer = false; });
+    assert.equal(result.error, 'download_not_started');
   });
   await t.test('stopping in the middle removes the partial file', async () => {
     await page.goto(url);
@@ -275,4 +329,21 @@ test('the viewer and the agent share one slot and stream through the lease callb
     assert.equal(supervisor.downloads.active, undefined);
     await checkIdle();
   }
+
+  const generated = 'e'.repeat(32);
+  await page.evaluate(() => {
+    const link = document.createElement('a');
+    link.download = 'report.csv';
+    link.href = URL.createObjectURL(new Blob(['export']));
+    link.textContent = 'Generated';
+    document.body.append(link);
+  });
+  await call({ action: 'armDownload', transferId: generated });
+  await page.getByText('Generated').click();
+  await wait('/state/downloads/' + generated + '/fail/page_generated_file');
+  for (let i = 0; i < 100 && supervisor.downloads.active; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  const nextId = 'f'.repeat(32);
+  await call({ action: 'armDownload', transferId: nextId });
+  assert.deepEqual(await readdir(directory), [basename(supervisor.downloads.active.capture.folder)]);
+  await call({ action: 'cancelDownload', transferId: nextId });
 });

@@ -16,7 +16,7 @@ export function filename(value, fallback, mask = text => text) {
 function documentFile({ request, responseHeaders, responseStatusCode }, mask) {
   if (responseStatusCode !== 200 || !/^https?:/.test(request.url)) return null;
   const url = new URL(request.url);
-  const disposition = header(responseHeaders, 'content-disposition');
+  const disposition = mask(header(responseHeaders, 'content-disposition'), url.origin);
   const mime = header(responseHeaders, 'content-type').split(';')[0].trim().toLowerCase();
   if (!/^attachment\b/i.test(disposition) &&
       !['application/pdf', 'application/octet-stream', 'application/zip', 'text/csv'].includes(mime)) return null;
@@ -33,6 +33,8 @@ export class Download {
   pending = new Map();
   next = 0;
   targets = new Map();
+  downloadPopups = new Set();
+  frames = new Map();
   discarded = 0;
   ready = Promise.withResolvers();
 
@@ -110,6 +112,19 @@ export class Download {
     return pending.promise;
   }
 
+  async observeFrame(sessionId, frameId) {
+    // Listen in the frame that receives the trusted click, including embedded portals.
+    const { executionContextId } = await this.send('Page.createIsolatedWorld',
+      { frameId, worldName: 'agenthub-download' }, sessionId);
+    this.frames.set(frameId, executionContextId);
+    await this.send('Runtime.addBinding', { name: this.binding, executionContextId }, sessionId);
+    const { exceptionDetails } = await this.send('Runtime.evaluate', {
+      contextId: executionContextId,
+      expression: `addEventListener('click', event => { if (event.isTrusted) ${this.binding}(''); }, { capture: true, signal: AbortSignal.timeout(60000) })`
+    }, sessionId);
+    if (exceptionDetails) throw new Error('interrupted');
+  }
+
   async event({ id, result, error, method, params, sessionId }) {
     if (id) {
       const p = this.pending.get(id);
@@ -118,9 +133,14 @@ export class Download {
       else p.resolve(result);
     } else if (this.closed || this.finished) return;
     else if (method === 'Runtime.bindingCalled' && params.name === this.binding &&
-        this.targets.get(sessionId) === this.source && params.executionContextId === this.world) {
-      if (this.clicked && !this.claimed) return this.abort('download_not_started');
+        this.targets.get(sessionId) === this.source && [...this.frames.values()].includes(params.executionContextId)) {
+      if (this.clicked && !this.viewer && !this.claimed) return this.abort('download_not_started');
       this.clicked = true;
+    } else if (method === 'Page.frameNavigated' && params.frame.parentId && this.binding) {
+      // An unrelated frame may already be gone by the time its event arrives.
+      await this.observeFrame(sessionId, params.frame.id).catch(() => {});
+    } else if (method === 'Page.frameDetached') {
+      this.frames.delete(params.frameId);
     } else if (method === 'Page.frameNavigated' && params.frame.id === this.source && !this.claimed) {
       this.abort('download_not_started');
     } else if (method === 'Target.attachedToTarget') {
@@ -129,20 +149,19 @@ export class Download {
       try {
         if (source || (this.clicked && waitingForDebugger && targetInfo.openerId === this.source)) {
           this.targets.set(child, targetInfo.targetId);
-          await this.send('Fetch.enable', { patterns: [{ resourceType: 'Document', requestStage: 'Response' }] }, child);
+          const patterns = [{ resourceType: 'Document', requestStage: 'Response' }];
+          // A popup can still be waiting for its first response when the user cancels.
+          if (!source) patterns.push({ resourceType: 'Document', requestStage: 'Request' });
+          await this.send('Fetch.enable', { patterns }, child);
           if (source) {
             await this.send('Page.enable', {}, child);
-            // Merely arming the viewer must not let a background navigation start a transfer.
-            const { executionContextId } = await this.send('Page.createIsolatedWorld',
-              { frameId: this.source, worldName: 'agenthub-download' }, child);
-            this.world = executionContextId;
             this.binding = 'click_' + randomUUID().replaceAll('-', '');
-            await this.send('Runtime.addBinding', { name: this.binding, executionContextId }, child);
-            const { exceptionDetails } = await this.send('Runtime.evaluate', {
-              contextId: executionContextId,
-              expression: `addEventListener('click', event => { if (event.isTrusted) ${this.binding}(''); }, { capture: true, signal: AbortSignal.timeout(60000) })`
-            }, child);
-            if (exceptionDetails) throw new Error('interrupted');
+            const { frameTree } = await this.send('Page.getFrameTree', {}, child);
+            const observe = async tree => {
+              await Promise.all([this.observeFrame(child, tree.frame.id),
+                ...(tree.childFrames ?? []).map(frame => observe(frame).catch(() => {}))]);
+            };
+            await observe(frameTree);
             this.ready.resolve();
           }
         }
@@ -152,6 +171,10 @@ export class Download {
     } else if (method === 'Fetch.requestPaused') {
       const { requestId, frameId } = params;
       const file = this.clicked && this.targets.has(sessionId) && documentFile(params, this.mask);
+      if (frameId !== this.source && frameId === this.targets.get(sessionId) && /^https?:/.test(params.request.url)) {
+        if (file || !params.responseStatusCode) this.downloadPopups.add(frameId);
+        else this.downloadPopups.delete(frameId);
+      }
       if (!file) return this.send('Fetch.continueRequest', { requestId }, sessionId);
       if (!this.claim(file) || this.closed)
         return this.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }, sessionId);
@@ -170,7 +193,7 @@ export class Download {
       const file = expected?.file ?? { name: filename(suggestedFilename, 'download', text => this.mask(text, site)), site };
       if (!this.clicked || !/^[a-f0-9-]{36}$/i.test(guid) || (expected
         ? expected.frameId !== frameId || expected.url !== url || this.guid
-        : ![...this.targets.values()].includes(frameId) || !this.claim(file))) {
+        : (!this.frames.has(frameId) && ![...this.targets.values()].includes(frameId)) || !this.claim(file))) {
         if (expected && this.guid) this.discarded++;
         return this.send('Browser.cancelDownload', { guid });
       }
@@ -208,11 +231,23 @@ export class Download {
     return true;
   }
 
+  async closeEmptyPopups() {
+    // Some browser versions leave an uncommitted attachment tab behind.
+    // Later clients wait for its first document when they reconnect.
+    for (const targetId of this.downloadPopups) {
+      this.downloadPopups.delete(targetId);
+      const info = await this.policy.send('Target.getTargetInfo', { targetId }).catch(() => null);
+      if (info?.targetInfo.url === '' && info.targetInfo.openerId === this.source)
+        await this.policy.send('Target.closeTarget', { targetId }).catch(() => {});
+    }
+  }
+
   async finish(file, handle, size) {
     if (!size) return this.abort('empty_file');
     if (size > this.limit) return this.abort('too_large');
     // Chromium can deliver multiple download events from a single handler.
     await new Promise(resolve => setTimeout(resolve, 300));
+    await this.closeEmptyPopups();
     if (this.closed) return;
     await this.save({ ...file, size, discarded: this.discarded }, handle.createReadStream({ start: 0, autoClose: false }));
     this.finished = true;
@@ -237,6 +272,7 @@ export class Download {
     if (this.guid && !this.finished) await this.send('Browser.cancelDownload', { guid: this.guid }).catch(() => {});
     for (const [method, listener] of this.listeners ?? []) this.policy.off(method, listener);
     await this.policy?.send('Browser.setDownloadBehavior', { behavior: 'deny', eventsEnabled: true }).catch(() => {});
+    await this.closeEmptyPopups();
     if (this.ownPolicy) await this.policy.detach().catch(() => {});
     clearTimeout(stop);
     this.ws?.close();
@@ -251,7 +287,7 @@ export class BrowserDownloads {
     this.directory = directory ?? '/downloads';
   }
 
-  async watch(browser) {
+  async clearStage() {
     // The staging volume can outlive a supervisor process in the same pod.
     const entries = await readdir(this.directory, { withFileTypes: true }).catch(error => {
       if (error.code === 'ENOENT') return [];
@@ -261,6 +297,10 @@ export class BrowserDownloads {
       if (entry.isDirectory() && /^click-[a-zA-Z0-9]{6}$/.test(entry.name))
         await rm(join(this.directory, entry.name), { recursive: true, force: true });
     }
+  }
+
+  async watch(browser) {
+    await this.clearStage();
     const client = this.policy = await browser.newBrowserCDPSession();
     client.on('Browser.downloadWillBegin', () => {
       if (this.active || Date.now() < this.nextNotice) return;
@@ -292,8 +332,9 @@ export class BrowserDownloads {
       throw new Error('browser_operation_failed');
     if (this.active) throw new Error('download_busy');
     const capture = new Download({ directory: this.directory });
+    capture.viewer = !click;
     capture.policy = this.policy;
-    capture.mask = (text, site) => this.host.pageText.forOrigin(capture.site)(this.host.pageText.forOrigin(site)(text));
+    capture.mask = (text, site) => this.host.pageText.filename(capture.site, this.host.pageText.filename(site, text));
     const controller = new AbortController();
     const active = this.active = { capture, id, viewer: !click };
     const cleanup = async () => {
@@ -321,6 +362,8 @@ export class BrowserDownloads {
       setImmediate(() => void cleanup().catch(() => {}));
     };
     try {
+      // Chromium may finish cancelling a previous download after the slot was released.
+      await this.clearStage();
       await capture.arm(this.host.cdpUrl, page, save, failed);
       if (click) await click();
       return { transferId: id };

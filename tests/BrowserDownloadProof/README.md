@@ -47,3 +47,6 @@ For the separate-window check, add `--return` after the output directory in
 the screenshot command. At 390 px the script opens the window at desktop
 width first, then resizes it because Pop out is hidden on phones. The test
 uses Enter to request another download while the slot is busy.
+
+Use `--navigation` instead of `--return` to capture the message after
+a click opens a page instead of starting a download.

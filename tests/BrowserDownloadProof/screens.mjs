@@ -7,13 +7,14 @@ const [stage, out] = process.argv.slice(2)
 await mkdir(out, { recursive: true })
 const browser = await chromium.launch({ executablePath: process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, headless: false })
 try {
+  const panelFilter = ['return', 'navigation'].find(name => process.argv.includes('--' + name))
   for (const width of [390, 1440]) {
     const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 }, hasTouch: width === 390 })
     page.setDefaultTimeout(10000)
     const errors = []
     page.on("pageerror", error => errors.push(error.message))
     for (const theme of ['light', 'dark']) {
-      for (const panel of process.argv.includes('--return') ? ['return'] : ['viewer', 'grant', 'request', ...(stage === 'after' ? ['errors'] : [])]) {
+      for (const panel of panelFilter ? [panelFilter] : ['viewer', 'grant', 'request', ...(stage === 'after' ? ['errors'] : [])]) {
         await page.goto('http://127.0.0.1:5173/?theme=' + theme + '&' + panel)
         await page.locator(panel === 'grant' ? '[data-browser-sites]' : panel === 'request' ? '[data-secret-request-site]' : '[data-browser-canvas] a').waitFor()
         await page.evaluate(() => document.fonts.ready)
@@ -51,6 +52,7 @@ try {
           const min = width === 390 ? 44 : 24
           assert.ok(height >= min && target >= min && y + height <= inner(page))
         }
+        if (panel === 'navigation') await page.getByText('No download started', { exact: false }).waitFor()
         if (panel === 'errors') await page.locator('.downloads summary').click()
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
         await page.screenshot({path:join(out, ['954',stage,panel,width,theme].join('-') + '.png')})

@@ -11,8 +11,10 @@ to arm. The browser has one slot across all clients.
 
 A trusted click in the selected document starts the watch for a response.
 A frame in that tab and a directly opened tab belong to the click too.
-A new click or a new main document ends the wait. The supervisor marks the
-original file response as an attachment before the PDF viewer can open it.
+A second agent click or a new main document ends the wait. A viewer can
+open a menu and then select an export within the original time limit.
+The supervisor marks the original file response as an attachment before
+the PDF viewer can open it.
 Chromium stages the bytes and reports completion. A regular HTML navigation
 is left alone. This preserves POST bodies, cookies and
 responses from a service worker. Page-generated blob and data downloads
