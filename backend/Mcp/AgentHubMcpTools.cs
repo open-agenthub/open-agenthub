@@ -7,6 +7,7 @@ using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
+using OpenIddict.Abstractions;
 
 namespace AgentHub.Api.Mcp;
 
@@ -235,11 +236,11 @@ public sealed class AgentHubMcpTools(
     private async Task<ControlReply> ControlAsync(string id, bool resume, ControlRequest request, CancellationToken ct)
     {
         var context = http.HttpContext ?? throw new McpException("unauthenticated");
-        var clientId = context.User.FindFirstValue("client_id") ?? context.User.FindFirstValue("azp");
+        var clientId = context.User.FindFirstValue("client_id") ?? context.User.FindFirstValue("azp")
+            ?? context.User.GetPresenters().SingleOrDefault();
         var clients = context.RequestServices.GetRequiredService<McpClientStore>();
-        if (clientId is null || !await clients.IsApprovedByAsync(clientId, Owner, ct))
-            throw new McpException("client_not_approved");
-        var name = (await clients.ListAsync(ct)).Single(c => c.ClientId == clientId).DisplayName;
+        var name = await clients.ApprovedNameAsync(clientId, Owner, ct)
+            ?? throw new McpException("client_not_approved");
         return await context.RequestServices.GetRequiredService<AgentControls>().ActAsync(
             new(Owner, $"via MCP client {name}"), id, resume, request, ct);
     }

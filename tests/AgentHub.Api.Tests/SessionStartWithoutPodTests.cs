@@ -1,3 +1,8 @@
+using AgentHub.Api.Mcp;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using OpenIddict.Abstractions;
+using System.Security.Claims;
 using k8s.Models;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
@@ -223,6 +228,31 @@ public class SessionStartWithoutPodTests
         scene.Rig.CreateStatus = null;
         Assert.Equal("Pending", (await scene.Service.ResumeSessionAsync("owner", "sid")).Phase);
         Assert.Null((await scene.RowAsync()).FailureReason);
+    }
+
+    [PostgreSqlFact]
+    public async Task AgentControlsRecordTheApprovedClientOnTheOwnersSession()
+    {
+        await using var scene = await Scene.StartAsync("Failed", savedState: true);
+        var db = scene.Database;
+        var store = new AgentControlStore(db.Configuration);
+        var clients = new McpClientStore(db.Configuration);
+        await clients.InitializeAsync();
+        await clients.AddAsync("desktop", "Desk", ["https://example.com/callback"]);
+        var controls = new AgentControls(new AgentControlPolicy(db.Sessions, new PostgresProjectStore(db.Configuration)),
+            store, scene.Locks, scene.Service, null!);
+        await using var services = new ServiceCollection().AddSingleton(clients).AddSingleton(controls).BuildServiceProvider();
+        var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim("preferred_username", "owner")], "test"));
+        user.SetPresenters("desktop");
+        var http = new HttpContextAccessor { HttpContext = new DefaultHttpContext { User = user, RequestServices = services } };
+        var tools = new AgentHubMcpTools(http, scene.Service, NullLogger<AgentHubMcpTools>.Instance);
+        await clients.ApproveAsync("desktop", "other");
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => tools.ResumeSession("sid", "Retry", Guid.NewGuid()));
+        Assert.Empty(scene.Rig.Started);
+        await clients.ApproveAsync("desktop", "owner");
+        var result = await tools.ResumeSession("sid", "Retry", Guid.NewGuid());
+        Assert.Equal("resumed", result.Status);
+        Assert.Equal("via MCP client Desk", Assert.Single(await store.HistoryAsync("owner", "sid", default)).Actor);
     }
 
     [PostgreSqlTheory]

@@ -36,3 +36,19 @@ regular decision with the same wording cannot grant permission. Only the target
 owner's answer counts, once, within ten minutes of answering. Changes to the
 pause, ownership or project end the request. Auto-approval of the tool call
 cannot substitute for the owner's decision.
+
+## Idle turns and the last check
+
+A quiet terminal can still have work in progress. For terminal sessions an
+ordinary pause requires the end-of-turn hook and the same check for pending
+input, work and open dialogs used for a provider change. A chat session uses
+the existing idle check for updates. An explicit interruption still requires
+a new save. The hub checks ownership and project settings after the save,
+before stopping the pod, and records the pause while it holds the lifecycle
+lock. On resume it repeats the check after storage and usage checks.
+
+A definite rejection of the first pod creation or a failed pod that could
+never run the agent can establish that the task never started. A timeout,
+a missing pod or a missing transcript alone cannot. Once there is a saved
+conversation the runtime must restore it. Falling back to the original task
+could repeat work.

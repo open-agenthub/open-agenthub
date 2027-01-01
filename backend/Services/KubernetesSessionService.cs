@@ -2285,6 +2285,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var when = previous?.LastModified is DateTime time
                 ? $"Last confirmed save: {time.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC. Work after that {(legacy ? "may" : "will probably")} be lost."
                 : "No verified save time is available. You may lose the entire conversation.";
+            if (beforeStop is not null)
+                return new ControlRefusedException("A fresh save could not be verified. Check the session and storage in AgentHub.");
             return automatic ? new InvalidOperationException(reason)
                 : new SaveConfirmationRequiredException(reason, when, version, previous?.LastModified, legacy);
         }
