@@ -1369,7 +1369,7 @@ function interruptWorkspaceAgent() {
           <!-- Read-only (#684): the grants are changed in Edit session, where each row shows the same. -->
           <details v-if="effectiveSecrets.length" class="menu-secrets" data-session-secrets>
             <summary>Secrets ({{ effectiveSecrets.length }})</summary>
-            <span v-for="secret in effectiveSecrets" :key="secret.id" class="menu-meta" :data-session-secret="secret.id"><code>{{ secret.name }}</code> · {{ secret.delivery }} · {{ secret.provenance }} · {{ secret.inheritToChildren ? 'inherits to children' : 'this session only' }}</span>
+            <span v-for="secret in effectiveSecrets" :key="secret.id" class="menu-meta" :data-session-secret="secret.id"><code>{{ secret.name }}</code> · {{ secret.delivery }} · {{ secret.provenance }} · {{ secret.inheritToChildren ? 'inherits to children' : 'this session only' }}<template v-if="secret.notice"> · {{ secret.notice }}</template></span>
           </details>
         </div>
         <div class="settings-info">

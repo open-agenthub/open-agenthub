@@ -215,7 +215,7 @@ function jump(id) {
 </template>
 <style scoped>
 /* The settings body around it scrolls. */
-.connections { min-width: 0; padding: 26px clamp(18px, 3vw, 30px) 48px; }
+.connections { min-width: 0; --settings-bottom: 48px; }
 header { margin-bottom: 26px; }
 h2 { margin: 0; font-size: 22px; }
 header p { max-width: 600px; margin: 8px 0 0; color: var(--muted); }

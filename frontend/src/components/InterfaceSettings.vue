@@ -71,7 +71,7 @@ function chooseTheme() {
   </div>
 </template>
 <style scoped>
-.interface-settings { max-width: 560px; padding: 26px 30px; }
+.interface-settings { max-width: 560px; }
 h3 { font-size: 22px; margin: 0 0 16px; }
 p { color: var(--muted-2); font-size: 13px; line-height: 1.6; }
 fieldset { border: 1px solid var(--border-2); border-radius: var(--radius); margin: 20px 0; padding: 16px; }

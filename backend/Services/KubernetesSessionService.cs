@@ -446,7 +446,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             ? Encoding.UTF8.GetString(raw) : record?.McpConfigJson;
         var values = (files ?? new Dictionary<string, byte[]>())
             .Concat(env ?? new Dictionary<string, byte[]>())
-            .Concat(record is null ? [] : (await BrowserSecretsAsync(record, ct)).Select(s => KeyValuePair.Create(s.Name, s.Value)))
+            .Concat(record is null ? [] : await SecretsWithoutCopyAsync(record, ct))
             .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config)).ToList();
         return texts.Select(text => SecretMask.Apply(text, values)).ToList();
     }
@@ -475,6 +475,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // Two of one name are refused wherever a session's set is decided. Should two edits at once have produced
         // them, neither is used, as in SessionSecretDeliveryFactory.
         => (await BrowserSecretsAsync(session, ct)).Where(s => s.Name == name).ToList() is [var only] ? only : null;
+
+    // What the session's copies do not hold and its text can still contain: a browser secret, and a variable
+    // whose name became reserved while the container that received it runs on.
+    private async Task<IReadOnlyList<KeyValuePair<string, byte[]>>> SecretsWithoutCopyAsync(SessionRecord session, CancellationToken ct)
+    {
+        var store = (await ReadSecretOrNullAsync(UserSecretsName(session.Owner), ct))?.Data;
+        var stored = SessionSecretStore.Read(store)
+            .Where(e => e.Delivery == SessionSecretDelivery.Browser || SessionSecretStore.IsWithheld(e)).ToList();
+        if (stored.Count == 0) return [];
+        var allowed = (await SecretAccessResolverAsync(session.Owner, store, ct)).Effective(session);
+        return stored.Where(e => allowed.Contains(e.Id))
+            .Select(e => KeyValuePair.Create(e.Name, SessionSecretStore.Value(store, e.Id)!)).ToList();
+    }
 
     // These have no copy per session: the pod never holds them, and a revoked one is gone with the next request.
     private async Task<IReadOnlyList<BrowserSecret>> BrowserSecretsAsync(SessionRecord session, CancellationToken ct)
@@ -826,6 +839,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var stored = SessionSecretStore.Read(data);
         var entry = stored.FirstOrDefault(e => e.Id == secretId)
             ?? throw new ArgumentException($"No stored secret with id '{secretId}'.");
+        // Nothing would arrive, and the agent asking for it would be told that it has it.
+        if (SessionSecretStore.IsWithheld(entry)) throw new ArgumentException(SessionSecretStore.WithheldNotice);
         if (await AddAnswerAsync(owner, rec, secretId, null, ct) || change is not null)
         {
             var (sessions, projects) = await SecretSelectionsAsync(owner, ct);
@@ -4479,7 +4494,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         {
             var grant = grants.FirstOrDefault(g => g.SecretId == s.Id);
             return new SessionSecretProvenance(s.Id, s.Name, s.Delivery, grant?.Source ?? "project",
-                selected.Contains(s.Id) || grant?.InheritToChildren == true);
+                selected.Contains(s.Id) || grant?.InheritToChildren == true, s.Notice);
         }).ToList();
     }
 

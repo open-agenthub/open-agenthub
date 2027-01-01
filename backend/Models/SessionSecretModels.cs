@@ -21,7 +21,8 @@ public static class SessionSecretDelivery
 /// </summary>
 public sealed record SessionSecretInfo(string Id, string Name, string Delivery, string? Description, DateTime UpdatedAt,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Sites = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AnyField = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AnyField = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Notice = null);
 
 /// <summary>
 /// Stores a new secret, or, with <see cref="Id"/>, changes the stored one with that id: name,
@@ -77,7 +78,8 @@ public sealed record StoredSessionSecretGrant(string SecretId, bool InheritToChi
     public bool WidenedCeiling { get; init; }
 }
 
-public sealed record SessionSecretProvenance(string Id, string Name, string Delivery, string Provenance, bool InheritToChildren);
+public sealed record SessionSecretProvenance(string Id, string Name, string Delivery, string Provenance, bool InheritToChildren,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Notice = null);
 
 /// <summary>A secret on its way to the browser pod. Never part of an answer, and its text form names no value.</summary>
 public sealed record BrowserSecret(string Id, string Name, IReadOnlyList<string> Sites, bool AnyField, byte[] Value)

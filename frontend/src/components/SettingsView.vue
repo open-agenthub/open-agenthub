@@ -179,7 +179,7 @@ async function deleteAccount() {
 .tab:hover { color: var(--text); background: none; }
 .tab.on { background: var(--panel-2); color: var(--strong); font-weight: 600; }
 .body { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; }
-.pane { max-width: 560px; padding: 26px 30px; }
+.pane { max-width: 560px; }
 .pane h3 { font-size: 22px; margin: 0 0 16px; }
 .profile-card { padding: 18px 20px; }
 .prow { display: flex; align-items: center; gap: 14px; }

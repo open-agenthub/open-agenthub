@@ -994,9 +994,9 @@ public sealed class InternalController : ControllerBase
             && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct);
         var selected = await _svc.ResolveSessionSecretIdsAsync(rec.Owner, rec.ProjectId,
             SessionSecretSelection.Parse(rec.SecretIdsJson), ct);
-        return Ok(new { secrets = secrets.Select(s => new { id = s.Id, name = s.Name, delivery = s.Delivery, description = s.Description,
+        return Ok(new { secrets = secrets.Select(s => new { id = s.Id, name = s.Name, delivery = s.Delivery, description = s.Description, notice = s.Notice,
             sites = s.Sites, anyField = s.Delivery == SessionSecretDelivery.Browser ? s.AnyField : (bool?)null,
-            restartRequired = changed && s.Delivery == SessionSecretDelivery.Env,
+            restartRequired = changed && s.Delivery == SessionSecretDelivery.Env && !SessionSecretStore.IsWithheld(s.Name, s.Delivery),
             provenance = SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.Source ?? "project",
             inheritToChildren = selected.Contains(s.Id) || SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.InheritToChildren == true }) });
     }
@@ -1036,6 +1036,8 @@ public sealed class InternalController : ControllerBase
         var held = await _svc.SessionSecretIdsAsync(rec.Owner, rec, ct);
         var existing = (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
             .FirstOrDefault(s => held.Contains(s.Id) && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)
+                // Selected, but it does not arrive: the owner is asked for one that does.
+                && !SessionSecretStore.IsWithheld(s.Name, s.Delivery)
                 // A variable or file of that name is no answer to a request for the browser, nor the other way round.
                 && (s.Delivery == SessionSecretDelivery.Browser) == (site is not null));
         // One the session has, but not for this website, is asked for again: its owner may add the site.
@@ -1112,7 +1114,7 @@ public sealed class InternalController : ControllerBase
             // Given up on: the answer being delivered is taken back, so it never was one.
             return Ok(new { id = request.Id, status = request.PublicStatus });
         var secret = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).FirstOrDefault(s => s.Id == request.SecretId);
-        return secret is null
+        return secret is null || SessionSecretStore.IsWithheld(secret.Name, secret.Delivery)
             ? Ok(new { id = request.Id, status = SecretRequest.Refused })
             : Ok(new { id = request.Id, status = request.Status, name = secret.Name, delivery = secret.Delivery,
                 restartRequired = secret.Delivery == SessionSecretDelivery.Env && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct) });

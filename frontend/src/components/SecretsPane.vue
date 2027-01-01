@@ -322,6 +322,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
           <span class="pill">{{ deliveryLabel(secret.delivery) }}</span>
           <span v-if="secret.description" class="desc">{{ secret.description }}</span>
           <span v-if="secret.sites?.length" class="desc" data-secret-row-sites>on <template v-for="(site, i) in secret.sites" :key="site"><template v-if="i">, </template><code class="site">{{ site }}</code></template>{{ secret.anyField ? ', also in text fields' : '' }}</span>
+          <span v-if="secret.notice" class="desc notice" data-secret-notice>{{ secret.notice }}</span>
           <span class="actions">
             <button type="button" data-secret-edit @click="open(secret)">Change</button>
             <button v-if="confirming === secret.id" type="button" class="ghost" data-secret-keep @click="confirming = ''">Keep</button>
@@ -406,6 +407,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
 
 <style scoped>
 .secrets-pane { max-width: 760px; }
+.secrets-pane .add { min-height: var(--composer-hit); }
 .note { margin: 0 0 16px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
 .note code, small code { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .card { padding: 16px 18px; }
@@ -415,6 +417,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
 .name { font-family: var(--mono); font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
 .pill { padding: 1px 6px; border: 1px solid var(--border-2); border-radius: 4px; color: var(--muted-3); font-size: 11px; font-weight: 700; }
 .desc { color: var(--muted-2); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+.notice { color: var(--warn); }
 .site { font-family: var(--mono); font-size: 12px; font-variant-ligatures: none; }
 .id { color: var(--faint); font-family: var(--mono); font-size: 11px; }
 .reach { flex-basis: 100%; color: var(--muted-3); font-size: 12px; line-height: 1.6; }
