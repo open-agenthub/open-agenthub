@@ -28,7 +28,7 @@ public class ChatCompletionTests
             await store.BeginAsync("s1", "alice", platform, default);
             await other.QueueAsync(session, platform, "first", default);
         }
-        await other.AnsweredAsync(session, "telegram", default);
+        await other.AnsweredAsync(session, "telegram", (await store.PromptsAsync("s1", default))["telegram"], default);
         await store.QueueAsync(session, "telegram", "late", default);
         await store.QueueAsync(session, "slack", "last", default);
         Assert.Null(await other.ClaimAsync(default));
@@ -195,5 +195,68 @@ public class ChatCompletionTests
         await store.BeginAsync("s1", "alice", "telegram", default);
         await Answer("web answer", "t2");
         Assert.Equal("web answer", await SentAsync());
+    }
+
+    // #1116: a report is delivered after it was accepted, and a person can write in between.
+    [PostgreSqlTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AReportAnswersThePromptThatWasOpenThen_AndNoLaterOne(bool answerIsQueuedFirst)
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("alice", "s1");
+        var store = new ChatCompletions(db.Configuration);
+        await store.InitializeAsync();
+        var session = (await db.Sessions.GetByIdAsync("s1"))!;
+        session.Mode = SessionMode.Interactive;
+        async Task<Guid?> OpenAsync() => (await store.PromptsAsync("s1", default)).TryGetValue("telegram", out var prompt) ? prompt : null;
+        async Task<string?> SentAsync()
+        {
+            await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
+            return (await store.ClaimAsync(default))?.Text;
+        }
+        // An answer from the web waits for its delivery. Nobody asked from chat.
+        var web = await OpenAsync();
+        Assert.Null(web);
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        var first = await OpenAsync();
+        Assert.NotNull(first);
+        if (answerIsQueuedFirst) await store.QueueAsync(session, "telegram", "the answer", default);
+        await store.AnsweredAsync(session, "telegram", web, default);
+        if (!answerIsQueuedFirst) await store.QueueAsync(session, "telegram", "the answer", default);
+        Assert.Equal("the answer", await SentAsync());
+
+        // The same with a question that answered the first prompt and is delivered during the second.
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        var second = await OpenAsync();
+        Assert.NotEqual(first, second);
+        if (answerIsQueuedFirst) await store.QueueAsync(session, "telegram", "the second answer", default);
+        await store.AnsweredAsync(session, "telegram", first, default);
+        if (!answerIsQueuedFirst) await store.QueueAsync(session, "telegram", "the second answer", default);
+        Assert.Equal("the second answer", await SentAsync());
+
+        // Delivered in time, it does answer its prompt.
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await store.AnsweredAsync(session, "telegram", await OpenAsync(), default);
+        await store.QueueAsync(session, "telegram", "late", default);
+        Assert.Null(await SentAsync());
+
+        // A row that an older hub wrote names no prompt and counts as one.
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await db.ExecuteAsync("UPDATE chat_completions SET prompt=NULL");
+        await store.AnsweredAsync(session, "telegram", await OpenAsync(), default);
+        await store.QueueAsync(session, "telegram", "late", default);
+        Assert.Null(await SentAsync());
+
+        // The message of an unattended run, as before; but not onto a prompt that came later.
+        await store.ResetAsync("s1", true, default);
+        session.Mode = SessionMode.Autonomous;
+        await store.AnsweredAsync(session, "telegram", null, default);
+        Assert.NotNull(await OpenAsync());
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await store.AnsweredAsync(session, "telegram", null, default);
+        session.Mode = SessionMode.Interactive;
+        await store.QueueAsync(session, "telegram", "after the conversion", default);
+        Assert.Equal("after the conversion", await SentAsync());
     }
 }

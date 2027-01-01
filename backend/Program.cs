@@ -289,6 +289,8 @@ builder.Services.AddSingleton<AgentHub.Api.Chat.ChatFiles>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatFollowUps>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentHub.Api.Chat.ChatFollowUps>());
 builder.Services.AddHostedService<AgentHub.Api.Chat.ChatCompletionWorker>();
+builder.Services.AddSingleton<AgentHub.Api.Chat.ChatDeliveries>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentHub.Api.Chat.ChatDeliveries>());
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatBindingStore>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.IChatSessionCleanup>(sp => sp.GetRequiredService<AgentHub.Api.Chat.ChatBindingStore>());
 builder.Services.AddSingleton<AgentHub.Api.Chat.WorkingIndicator>();
