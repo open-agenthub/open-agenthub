@@ -27,7 +27,8 @@ async function rig(t, { hub = [], open = () => ({ current: true, open: true }), 
         if (body.event !== 'approval-watch') return reply(200, {});
         watches.push(body);
         if (body.waiting !== undefined) return reply(200, { watch: 1, screen, current: true });
-        return reply(200, open(++looks));
+        const state = open(++looks);
+        return state ? reply(200, state) : reply(503, {});
       }
       calls.push({ path: request.url, body, launch: request.headers['x-agent-launch'] });
       const answer = request.url.includes('/expire') ? { decision: 'expired' } : hub.length > 1 ? hub.shift() : hub[0];
@@ -88,6 +89,7 @@ test('the person answers first: nothing is settled, nothing is kept, and the hub
     // The next question is on the screen, and looks the same.
     ['the call has a result', { open: () => seen, result: true }, '?answeredInSession=true'],
     // Nobody can say who ended this one.
+    ['the session agent is silent', { open: n => n < 3 ? seen : null }, ''],
     ['the turn is over', { open: n => n < 3 ? seen : { current: false, open: true } }, '']
   ]) {
     const r = await rig(t, { hub: [{ id: 'req-1' }, { decision: 'pending' }], ...options });
@@ -112,7 +114,7 @@ test('an allow that meets an answered question is not kept', async t => {
 });
 
 test('a question hidden for a moment is still open', async t => {
-  const r = await rig(t, { hub: [503, 503, 503, { decision: 'deny' }], open: n => ({ current: true, open: n % 3 !== 0 }) });
+  const r = await rig(t, { hub: [503, 503, 503, { decision: 'deny' }], open: n => n % 3 ? { current: true, open: n % 3 === 1 } : null });
   await r.note();
   assert.equal((await r.settle()).behavior, 'deny');
 });

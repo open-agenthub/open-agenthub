@@ -117,13 +117,16 @@ async function settle(payload) {
   async function watchQuestion() {
     const parent = process.ppid, unit = Number(env.AGENTHUB_LATE_APPROVAL_UNIT_MS) || 1000;
     const hasResult = resultWatch(payload.transcript_path, note.call);
-    let pause = 5, misses = 0;
-    // 'open', 'answered', or 'unknown' when the turn or the CLI is gone or the question cannot be seen right now.
+    let pause = 5, misses = 0, silent = 0;
+    // 'open', 'answered', 'hidden' while it cannot be seen for a moment, and 'gone' when nobody can say what
+    // became of it: the turn or the CLI is over, or the session agent does not answer.
     const look = async () => {
       if (hasResult()) return 'answered';
       const state = await agent({ watch });
       if (process.ppid !== parent || state?.current === false) return 'gone';
-      misses = state?.open ? 0 : misses + 1;
+      silent = state ? 0 : silent + 1;
+      if (!state) return silent < MISSES ? 'hidden' : 'gone';
+      misses = state.open ? 0 : misses + 1;
       return !misses ? 'open' : misses < MISSES ? 'hidden' : 'answered';
     };
     for (;;) {
