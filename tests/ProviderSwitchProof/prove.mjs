@@ -101,6 +101,8 @@ try{
  await until(async()=>{await api('credentials');return true;},'backend ready');
  await api('credentials','PUT',{anthropicApiKey:'synthetic-claude-proof',openAiApiKey:'synthetic-codex-proof'},204);
  if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && !repositoryMode && process.env.PROOF_RECOVERY !== '1') {
+  const { proveFileStarts } = await import('./file-starts.mjs');
+  await proveFileStarts({ chromium: require('playwright-core').chromium, key, api, kubectl, json, ns, until, backendUrl, headers });
   const { proveVariableRestart } = await import('../SessionVariableRestartProof/prove.mjs');
   await proveVariableRestart({ api, kubectl, json, ns, until, backendUrl, headers });
  }
