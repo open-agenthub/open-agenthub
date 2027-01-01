@@ -40,6 +40,16 @@ public static class ScheduledTemplateUpdate
             .Select(c => new { op = "replace", path = $"/spec/jobTemplate/spec/template/spec/{list}/{c.index}/image", value = desired });
     }
 
+    /// <summary>For a schedule with an image of its own: the init containers that bring the runtime into it.</summary>
+    public static IEnumerable<object> CopiedRuntimeOperations(V1PodSpec spec, string desired)
+    {
+        var init = spec.InitContainers ?? [];
+        var old = init.FirstOrDefault(c => c.Name == "copy-runtime")?.Image;
+        if (old is null || old == desired) return [];
+        return init.Select((container, index) => (container, index)).Where(c => c.container.Image == old)
+            .Select(c => new { op = "replace", path = $"/spec/jobTemplate/spec/template/spec/initContainers/{c.index}/image", value = desired });
+    }
+
     private static V1EnvVar Field(string name, string path) =>
         new() { Name = name, ValueFrom = new V1EnvVarSource { FieldRef = new V1ObjectFieldSelector { FieldPath = path } } };
 }

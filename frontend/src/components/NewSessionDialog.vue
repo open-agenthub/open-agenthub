@@ -1,5 +1,7 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
+import RepositorySettings from "./RepositorySettings.vue"
+import { usedByDefault, useRepositoryChoices } from "../lib/repository-settings.js"
 import RoutineBrowserField from './RoutineBrowserField.vue'
 import { browserZone } from '../lib/schedule.js'
 import RoutineFields from './RoutineFields.vue'
@@ -44,6 +46,17 @@ const props = defineProps({ entry: { type: Object, default: () => ({}) }, embedd
 
 const ids = useId()
 const repos = ref([])
+// Whether the repository's own agent settings start with the session. Null until the person decides.
+const settingsChoice = ref(null)
+const { choices: settingsChoices, read: readSettingsChoices, ready: settingsChoicesReady } = useRepositoryChoices(() => api.repositorySettings())
+const listedRepos = ref([])
+const useSettings = computed({
+  get: () => settingsChoice.value ?? usedByDefault(repos.value, settingsChoices.value, listedRepos.value),
+  set: value => { settingsChoice.value = value }
+})
+// Another repository is another question; the answer for the first one says nothing about it.
+watch(() => repos.value.map(repo => repo.url).join('\n'), () => { settingsChoice.value = null; void readSettingsChoices() })
+onMounted(() => void readSettingsChoices())
 const developer = ref(null)
 const connected = ref(false)
 const credentialStatus = ref({})
@@ -392,6 +405,7 @@ async function submit() {
     // Taken whole before the first wait: creating the project takes a while, and a list or a login that
     // arrives meanwhile must not change the agent or the billing that stood next to the button.
     const uiMode = form.value.uiMode
+    const remember = repos.value.length > 0 && settingsChoice.value !== null
     const request = JSON.parse(JSON.stringify({
       title: form.value.title.trim() || titleFrom(form.value.prompt) || 'Session',
       description: form.value.description.trim() || null,
@@ -422,12 +436,20 @@ async function submit() {
       policy: policyPayload(form.value),
       image: form.value.image.trim() || null,
       commitTrailer: form.value.commitTrailer,
+      repositorySettings: repos.value.length ? useSettings.value : null,
       runAsRoot: form.value.runAsRoot,
       autoApprove: form.value.autoApprove,
       scheduledBrowser: needsSchedule.value && form.value.scheduledBrowser,
       ...resourcePayload(resources.value),
       ...autoDeletePayload(autoDelete.value)
     }))
+    if (request.repos.length && !remember) {
+      await settingsChoicesReady()
+      // Cancelled while it waited: nothing has been created yet, and nothing should be.
+      if (mine.cancelled) return
+      // What stood next to the button at the click is the limit. A late answer can leave them out, never bring them in.
+      request.repositorySettings &&= usedByDefault(request.repos, settingsChoices.value, listedRepos.value)
+    }
     if (creatingProject.value) {
       const project = await api.createProject({ name: newProjectName.value.trim(), color: null })
       if (mine.cancelled) {
@@ -449,6 +471,7 @@ async function submit() {
     const session = await startSession(api, request, { key: startKey, routine: needsSchedule.value, onLost: () => { answerLost.value = true },
       sending: () => { if (!mine.cancelled) start.value = 'sent'; return !mine.cancelled } })
     startKey = null
+    if (remember) void api.rememberRepositorySettings(request.repos.map(repo => repo.url), request.repositorySettings).catch(() => {})
     if (start.value === 'late') {
       start.value = { session: { title: request.title, ...session }, uiMode }
       emit('started')
@@ -562,7 +585,8 @@ async function submit() {
         </div>
         <div class="card sect" data-new-repositories>
           <h3>Repositories</h3>
-          <RepoPicker v-model="repos" @connected="connected = $event" />
+          <RepoPicker v-model="repos" @connected="connected = $event" @listed="listedRepos.push($event)" />
+          <RepositorySettings v-if="repos.length" v-model="useSettings" :several="repos.length > 1" />
         </div>
         <div class="card sect" data-new-git>
           <h3>Git access</h3>

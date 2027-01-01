@@ -113,6 +113,24 @@ public class SessionStartWithoutPodTests
         Assert.Equal("Failed", (await scene.RowAsync(info.Id)).Status);
     }
 
+    [PostgreSqlTheory]
+    [InlineData(false, true, false)]
+    [InlineData(false, null, false)]
+    [InlineData(null, true, true)]
+    [InlineData(true, false, false)]
+    public async Task AChildCreatedWithAParentDoesNotBringRepositorySettingsIn(bool? parentValue, bool? asked, bool? stored)
+    {
+        // The way of session_create over MCP, which does not go through the parent's own callback.
+        await using var scene = await Scene.StartAsync();
+        scene.Rig.CreateStatus = 503;
+        CreateSessionRequest Request(bool? use, string? parent) => new() { Title = "t", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey,
+            Mode = SessionMode.Interactive, RepositorySettings = use, ParentSessionId = parent };
+        var parent = await scene.Service.CreateSessionAsync("owner", Request(parentValue, null));
+        var child = await scene.Service.CreateSessionAsync("owner", Request(asked, parent.Id));
+        Assert.Equal(stored, (await scene.RowAsync(child.Id)).RepositorySettings);
+        Assert.Equal(stored, child.RepositorySettings);
+    }
+
     // ---- The same creation request more than once (docs/session-creation.md)
 
     private static CreateSessionRequest Asked(string title = "new") =>

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { readReport, reportText } = require('./mcp-entries');
+const { projectSettingsText } = require('./project-settings');
 const browserTexts = require('./browser-texts');
 
 /**
@@ -108,7 +109,7 @@ function capabilityBlock(env = process.env, runtimeDir, shadowed = []) {
 function sessionSystemPrompt(env = process.env, runtimeDir, shadowed, leftOut = readReport(env)) {
   const own = typeof env.AGENTHUB_SYSTEM_PROMPT === 'string' ? env.AGENTHUB_SYSTEM_PROMPT.trim() : '';
   // Without it the agent looks for a server its owner is sure to have configured (#1012).
-  const block = [capabilityBlock(env, runtimeDir, shadowed), reportText(leftOut)].filter(Boolean).join('\n\n');
+  const block = [capabilityBlock(env, runtimeDir, shadowed), reportText(leftOut), projectSettingsText()].filter(Boolean).join('\n\n');
   if (!block) return own;
   if (!own) return block;
   return `${block}\n\n# Instructions from the session owner\n\n${own}`;

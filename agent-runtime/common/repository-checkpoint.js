@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
+const { leftOutFiles } = require('./project-settings');
 const LIMITS = Object.freeze({ repositories: 32, manifestBytes: 65536, pathBytes: 1024,
   entries: 10000, names: 200, namesBytes: 16384, outputBytes: 1024 * 1024, networkMs: 60000 });
 
@@ -118,7 +119,9 @@ async function inspectRepository(root, configured, index, credentialFile) {
     const ignored = await ignoredFiles(directory);
     result.trackedChanges = tracked.length; result.untracked = untracked.length; result.ignored = ignored;
     const flags = names(await git(directory, ['ls-files', '-v', '-z']));
-    if (flags.some(value => value.startsWith('S ') || /^[a-z] /.test(value)))
+    // A file left out with the repository's agent settings is not in the folder, so it cannot hold work.
+    const leftOut = new Set(flags.some(value => value.startsWith('S ')) ? leftOutFiles(directory) : []);
+    if (flags.some(value => (value.startsWith('S ') && !leftOut.has(value.slice(2))) || /^[a-z] /.test(value)))
       throw new Error('repository_index_flags_unsupported');
     const files = names(await git(directory, ['ls-files', '-z']));
     if (files.some(name => name === '.gitmodules' || name.endsWith('/.gitmodules')))

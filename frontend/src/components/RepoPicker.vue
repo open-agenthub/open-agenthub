@@ -3,10 +3,11 @@ import { nextTick, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import { watchResume } from '../lib/reconnect.js'
 import { api, config } from '../api.js'
 import { repoShortName } from '../lib/text.js'
+import { repositoryKey } from '../lib/repository-settings.js'
 
 // v-model: array of { url, branch, providerId }
 const props = defineProps({ modelValue: { type: Array, default: () => [] } })
-const emit = defineEmits(['update:modelValue', 'connected'])
+const emit = defineEmits(['update:modelValue', 'connected', 'listed'])
 
 const repos = ref([...props.modelValue])
 watch(repos, v => emit('update:modelValue', v), { deep: true })
@@ -86,6 +87,17 @@ function addManual() {
   if (!url || isSelected(url)) { manualUrl.value = ''; return }
   repos.value.push({ url, branch: manualBranch.value.trim() || null, providerId: null })
   manualUrl.value = ''; manualBranch.value = ''
+  void findListed(url)
+}
+// A pasted address of a repository that a connected account lists counts like one that was picked there.
+async function findListed(url) {
+  const key = repositoryKey(url)
+  if (!key) return
+  for (const { id } of providers.value) {
+    try {
+      if ((await api.gitProjects(id, key.split('/').pop())).some(project => repositoryKey(project.url) === key)) { emit('listed', key); return }
+    } catch { /* Not listed, as far as we can tell. */ }
+  }
 }
 </script>
 
