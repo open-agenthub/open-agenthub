@@ -13,6 +13,7 @@ export function parseActivityFrame(data) {
           ...(['approval', 'answer'].includes(frame.reason) ? { reason: frame.reason } : {}),
           ...(frame.reason === 'answer' && Array.isArray(frame.questions) ? { questions: questionsOf(frame.questions) } : {}),
           ...(frame.reason === 'approval' && approvalOf(frame.approval) ? { approval: approvalOf(frame.approval) } : {}),
+          ...(frame.reason === 'approval' && frame.hubAway === true ? { hubAway: true } : {}),
           ...(Array.isArray(frame.approvals) ? { approvals: frame.approvals.slice(0, 8).map(approvalOf).filter(entry => entry?.id) } : {}),
           ...(stalledOf(frame.stalled) ? { stalled: stalledOf(frame.stalled) } : {}) }
       : null

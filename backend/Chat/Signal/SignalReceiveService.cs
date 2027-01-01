@@ -145,7 +145,7 @@ public sealed class SignalReceiveService : BackgroundService
             var req = await _permissions.GetByPromptMessageAsync("signal", e.Sender, e.QuotedTimestamp, ct);
             if (req is not null && req.Owner == user.Owner)
             {
-                var resolved = await _permissions.ResolveAsync(req.Id, "allowAlways", req.SessionId, ct, user.Owner);
+                var resolved = await _permissions.ResolveAsync(req.Id, "allowAlways", req.SessionId, ct, user.Owner, "signal");
                 // A typed message deserves feedback either way (reactions stay silent).
                 await _signal.SendAsync(e.Sender, resolved switch
                 {
@@ -199,7 +199,7 @@ public sealed class SignalReceiveService : BackgroundService
         var decision = ReactionDecision(e.ReactionEmoji!);
         if (decision is null) return;
 
-        var resolved = await _permissions.ResolveAsync(req.Id, decision, req.SessionId, ct, user.Owner);
+        var resolved = await _permissions.ResolveAsync(req.Id, decision, req.SessionId, ct, user.Owner, "signal");
         if (resolved is null) return;
 
         var verb = resolved.Decision == "deny" ? "⛔ Denied" : "✅ Allowed";

@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-const props = defineProps({ state: String, reason: String, source: String, canRespond: Boolean, stalled: Object, canInterrupt: Boolean })
+const props = defineProps({ state: String, reason: String, source: String, canRespond: Boolean, hubAway: Boolean, stalled: Object, canInterrupt: Boolean })
 const emit = defineEmits(['interrupt'])
 const label = computed(() => props.state === 'working' ? 'Working…' :
   props.reason === 'approval' ? (props.canRespond ? 'Waiting for your approval…' : 'Waiting for approval…')
@@ -25,7 +25,7 @@ const stalledText = computed(() => {
   <div v-else-if="state === 'working' || state === 'waiting'" class="workspace-activity" :class="{ working: state === 'working' }"
     role="status" aria-live="polite" aria-atomic="true" data-workspace-activity :data-state="state"
     :title="source === 'output' && state === 'working' ? 'Based on recent terminal output.' : undefined">
-    <span class="activity-mark" aria-hidden="true"></span><span>{{ label }}</span>
+    <span class="activity-mark" aria-hidden="true"></span><span>{{ label }}<template v-if="hubAway"> AgentHub could not be reached. Still trying.</template></span>
   </div>
 </template>
 <style scoped>
