@@ -52,7 +52,7 @@ if (!out) {
           const heading = header.getBoundingClientRect()
           return [pane.className, parseFloat(paddingLeft), parseFloat(paddingRight), parseFloat(paddingTop),
             Math.round(heading.left - box.left), Math.round(heading.top - box.top), pane.scrollWidth - pane.clientWidth,
-            header.innerText.slice(0, 35)]
+            header.innerText.slice(0, 35), getComputedStyle(header).fontSize, header.tagName]
         })
         console.log(width, colorScheme, key, JSON.stringify(metrics))
         if (key === 'secrets') {
@@ -66,6 +66,7 @@ if (!out) {
           if (button.height < min || button.width < min || button.y + button.height > page.viewportSize().height ||
             !await add.evaluate(el => el.matches(':focus') && getComputedStyle(el).outlineStyle !== 'none')) failures.push('Add secret target or focus')
         }
+        if (metrics[5] !== 26 || metrics[8] !== '22px') failures.push(width + ' ' + key + ' heading ' + metrics[5] + 'px from top, ' + metrics[8])
         if (metrics.slice(1, 4).join() !== '24,24,26' || metrics[4] < 24 || metrics[6] > 0) failures.push(width + ' ' + key)
         await page.screenshot({ path: out + '/' + width + '-' + colorScheme + '-' + key + '.png' })
       }
