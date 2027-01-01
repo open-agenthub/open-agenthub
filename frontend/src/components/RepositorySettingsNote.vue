@@ -52,10 +52,8 @@ async function allow() {
 
 <template>
   <div v-if="failed || state" class="menu-info" data-repository-settings-note>
-    <template v-if="failed">
-      <strong>Repository’s agent settings</strong>
-      <span>They could not be left out, so the session did not start.</span>
-    </template>
+    <!-- The reason stands right above, in the startup failure. -->
+    <strong v-if="failed">Repository’s agent settings</strong>
     <template v-else-if="state.kind === 'noAnswer'">
       <strong>Repository’s agent settings may be in use</strong>
       <span>This session’s image does not support leaving them out.</span>

@@ -17,7 +17,7 @@ defineProps({
 </template>
 
 <style scoped>
-label.repository-settings { display: flex; align-items: flex-start; gap: 10px; min-height: var(--composer-hit); margin: 0; cursor: pointer; }
+label.repository-settings { display: flex; align-items: flex-start; gap: 10px; min-height: var(--composer-hit); margin: 12px 0; cursor: pointer; }
 .repository-settings input { flex: none; width: auto; }
 .repository-settings span { min-width: 0; color: var(--text); }
 </style>

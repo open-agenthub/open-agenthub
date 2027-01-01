@@ -170,7 +170,7 @@ function providerName(id) {
             Auto-approve tool permissions (session runs unattended)
           </label>
         </div>
-        <div class="field"><RepositorySettings v-model="repositorySettings" /></div>
+        <RepositorySettings v-model="repositorySettings" />
         <div class="actions">
           <button class="primary" data-webhook-create
             :disabled="creating || !name.trim() || !promptTemplate.trim() || !events.length"
