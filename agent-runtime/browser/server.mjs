@@ -1,3 +1,4 @@
+import { mkdtemp } from 'node:fs/promises';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { chromium } from 'playwright-core';
@@ -126,8 +127,14 @@ register('browser_download_status', {
     await new Promise(resolve => setTimeout(resolve, 400));
   }
 });
+// A tool restart must never pick up files from an earlier process.
+const output = process.env.AGENTHUB_RUN_UID || process.env.AGENTHUB_POD_UID
+  ? await mkdtemp('/tmp/agenthub-output-') : undefined;
 register('browser_upload', {
-  description: 'Ask the session owner to send one selection to a file input, button or label in the latest snapshot. '
+  description: output
+    ? `Send up to 10 files (50 MiB total) to an allowed HTTPS website. Write files under ${output}/ and use absolute paths. `
+      + 'No Files IDs, links or hidden files. Use the latest snapshot reference. The page can forward files immediately. Check pending results with browser_upload_status.'
+    : 'Ask the session owner to send one selection to a file input, button or label in the latest snapshot. '
     + 'Use a Files ID or an absolute workspace path for each file. Up to 10 files and 50 MiB total, or lower Files limits. '
     + 'HTTPS only except loopback. The page can forward the files immediately. Returns an id. Call browser_upload_status with it to wait and send. Never repeat an uncertain upload.',
   inputSchema: z.object({
@@ -137,7 +144,7 @@ register('browser_upload', {
   })
 }, async ({ ref, files }, signal) => {
   const { uploadSelection } = await import('./upload-source.mjs');
-  return uploadSelection(backend, browser.clientId, ref, files, signal);
+  return uploadSelection(backend, browser.clientId, ref, files, signal, output);
 });
 
 register('browser_upload_status', {
@@ -147,7 +154,7 @@ register('browser_upload_status', {
   inputSchema: z.object({ id: z.string().regex(/^[a-f0-9]{32}$/), waitMinutes: z.number().min(0).max(30).optional() })
 }, async ({ id, waitMinutes }, signal) => {
   const { waitUpload } = await import('./upload-source.mjs');
-  return waitUpload(backend, id, waitMinutes, signal);
+  return waitUpload(backend, id, waitMinutes, signal, output);
 });
 register('browser_upload_cancel', {
   description: 'Withdraw an upload request before delivery. A selection already sent cannot be recalled.',

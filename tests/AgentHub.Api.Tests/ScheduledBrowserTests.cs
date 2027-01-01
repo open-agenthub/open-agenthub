@@ -383,7 +383,12 @@ public sealed partial class KubernetesBrowserServiceTests
         ScheduledRun? Find(V1CronJob c, V1Job[] j, V1Pod[] p, string address = "10.0.0.8", string token = "callback") =>
             KubernetesAgentPodIdentityResolver.Find(c, j, p, "session-1", IPAddress.Parse(address), token);
 
+        Assert.Empty(Find(cron, jobs, pods)!.UploadGrants);
+        jobs[0].Spec.Template = new() { Metadata = new() {
+            Annotations = new Dictionary<string, string> { ["upload-grants"] = "first,second" }
+        } };
         var run = Find(cron, jobs, pods)!;
+        Assert.Equal(["first", "second"], run.UploadGrants);
         Assert.Equal(("job-1", "pod-1"), (run.JobUid, run.PodUid));
         Assert.Equal(new DateTime(2026, 1, 1, 14, 0, 0, DateTimeKind.Utc), run.EndsAt);
         // Owned by the CronJob as well, but never listed by it.

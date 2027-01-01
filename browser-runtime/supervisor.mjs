@@ -1011,7 +1011,7 @@ export class BrowserSupervisor {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
     await this.port?.close();
-    await this.downloads.stop();
+    await this.downloads.shutdown();
     this.pageTools.close();
     if (this.timer) this.clearInterval(this.timer);
     await Promise.race([this.checkpoint(), new Promise(resolve => { const timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS); timer.unref?.(); })]);

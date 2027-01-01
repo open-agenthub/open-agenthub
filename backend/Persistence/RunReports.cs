@@ -65,10 +65,42 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
         }
         if (report.Notices is not null && report.Status == SessionStatus.Running)
             await ChatCompletions.ResetAsync(conn, tx, session.Id, true, ct);
+        var uploads = ends && !entry.Unrecorded && entry.Recorded is { } run
+            ? await UploadReportAsync(conn, tx, session, run, ct) : null;
         foreach (var (platform, text) in ends && report.Notices is not null ? report.Notices : [])
-            await ChatCompletions.QueueAsync(conn, tx, session, platform, text, ct);
+            await ChatCompletions.QueueAsync(conn, tx, session, platform, uploads is null ? text : $"{text}\n{uploads}", ct);
         await tx.CommitAsync(ct);
         return true;
+    }
+
+    // Use the same committed receipts for the conversation and every completion channel.
+    // The run's own result remains independent of the number of refused selections.
+    private static async Task<string?> UploadReportAsync(NpgsqlConnection conn, NpgsqlTransaction tx,
+        SessionRecord session, string run, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("""
+            WITH totals AS (
+                SELECT CASE WHEN state='uploaded' THEN site END AS destination,
+                    sum(jsonb_array_length(items)) FILTER (WHERE state='uploaded') AS files,
+                    count(*) FILTER (WHERE state IN ('sending','unconfirmed')) AS uncertain,
+                    count(*) FILTER (WHERE state NOT IN ('sending','uploaded','unconfirmed')) AS refused
+                FROM browser_uploads WHERE session_id=$1 AND owner=$2 AND run_uid=$3 GROUP BY 1
+            )
+            UPDATE browser_uploads SET run_summary=(
+                SELECT 'Uploads at run end · ' || concat_ws(' · ',
+                    string_agg(files || CASE WHEN files=1 THEN ' file to ' ELSE ' files to ' END || destination,
+                        ' · ' ORDER BY destination),
+                    CASE WHEN sum(refused)>0 THEN sum(refused) || ' refused' END,
+                    CASE WHEN sum(uncertain)>0 THEN sum(uncertain) || ' unconfirmed' END)
+                FROM totals)
+            WHERE id=(SELECT id FROM browser_uploads WHERE session_id=$1 AND owner=$2 AND run_uid=$3
+                ORDER BY created_at DESC,id DESC LIMIT 1)
+            RETURNING run_summary
+            """, conn, tx);
+        cmd.Parameters.AddWithValue(session.Id);
+        cmd.Parameters.AddWithValue(session.Owner);
+        cmd.Parameters.AddWithValue(run);
+        return await cmd.ExecuteScalarAsync(ct) as string;
     }
 
     /// <summary>Marks the session as waiting for its owner. False when another run took over.</summary>

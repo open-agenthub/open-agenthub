@@ -100,6 +100,7 @@ public sealed class SessionsController : ControllerBase
         if (creationKey is not null && !Guid.TryParseExact(creationKey, "D", out _)) return BadRequest($"{CreationKeyHeader} must be a UUID.");
         try
         {
+            req = req with { OwnerSetsUploads = true };
             return Ok(creationKey is null ? await _svc.CreateSessionAsync(Owner, req, ct)
                 : await _svc.CreateSessionOnceAsync(Owner, req, Guid.ParseExact(creationKey, "D"), ct));
         }
@@ -147,6 +148,7 @@ public sealed class SessionsController : ControllerBase
         catch (AgentNotAllowedException e) { return ForbiddenAgent(e); }
         catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
+        catch (UploadSitesChangedException e) { return Conflict(new { code = "upload_sites_changed", error = e.Message, sites = e.Sites }); }
         catch (TaskChangedException e) { return Conflict(new { code = "task_changed", error = e.Message }); }
         catch (SessionSecretCopiesPendingException e) { return CopiesPending(e); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }

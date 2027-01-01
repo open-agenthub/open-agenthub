@@ -18,6 +18,54 @@ namespace AgentHub.Api.Tests;
 public class RunReportTests
 {
     [PostgreSqlFact]
+    public async Task RoutineUploadsStayWithOneRunAcrossReplicas()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        var hub = new Hub(db, runs, A);
+        await hub.StatusAsync("Running");
+        await db.ExecuteAsync("""UPDATE sessions SET scheduled_browser=true,routine_upload_sites='{"https://example.com":"one","https://example.com:444":"later","https://reports.example.com":"two"}' WHERE id='s1'""");
+        var session = (await db.Sessions.GetByIdAsync("s1"))!;
+        var leases = new PostgresBrowserLeaseStore(db.Configuration);
+        await leases.InitializeAsync();
+        Assert.True(await leases.TryCreateAsync(new("s1", "lease", new byte[32], BrowserPhase.Running,
+            "127.0.0.1", null, DateTime.UtcNow, DateTime.UtcNow, A, "pod")));
+        var first = new BrowserUploadStore(db.Configuration);
+        var second = new BrowserUploadStore(db.Configuration);
+        var run = new ScheduledRun(A, "pod") { UploadGrants = ["one", "two"] };
+        var ct = CancellationToken.None;
+        const string site = "https://example.com";
+        Task<string?> Begin(string origin = site) => first.BeginAsync(session, "lease",
+            new("client", "ticket", origin, [new("result.csv", 2, "digest", null)]),
+            "Reports", [new("result.csv", 2, null)], ct, run: run);
+        Assert.Null(await Begin(site + ":444"));
+        var id = Assert.IsType<string>(await Begin());
+        Assert.Null(await second.StatusAsync(session, id, ct, run with { JobUid = B }));
+        Assert.Null(await second.ClaimAsync(session, id, "lease", ct, run with { PodUid = "replacement" }));
+        Assert.Null(await second.ClaimAsync(session, id, "lease", ct));
+        Assert.Single((await Task.WhenAll(first.ClaimAsync(session, id, "lease", ct, run),
+            second.ClaimAsync(session, id, "lease", ct, run))).OfType<UploadTarget>());
+        await first.FinishAsync(session, id, "uploaded", ct);
+        var revoked = Assert.IsType<string>(await Begin());
+        await db.ExecuteAsync("UPDATE sessions SET routine_upload_sites=routine_upload_sites-'https://example.com' WHERE id='s1'");
+        Assert.Null(await second.ClaimAsync(session, revoked, "lease", ct, run));
+        await db.ExecuteAsync("""UPDATE sessions SET routine_upload_sites=routine_upload_sites || '{"https://example.com":"new"}'::jsonb WHERE id='s1'""");
+        Assert.Null(await Begin());
+        await first.RefuseAsync(session, "lease", run, "bad-source", ct);
+        var inFlight = Assert.IsType<string>(await Begin("https://reports.example.com"));
+        Assert.NotNull(await second.ClaimAsync(session, inFlight, "lease", ct, run));
+        await hub.StatusAsync("Succeeded");
+        Assert.Equal("Succeeded", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+        const string summary = "Uploads at run end · 1 file to https://example.com · 2 refused · 1 unconfirmed";
+        await first.FinishAsync(session, inFlight, "uploaded", ct);
+        Assert.Equal("uploaded", await second.StatusAsync(session, inFlight, ct, run));
+        Assert.Equal(summary, (await second.ListAsync("alice", "s1", ct))[0].RunSummary);
+        await db.ExecuteAsync("UPDATE chat_completions SET due=now()");
+        var notice = await new ChatCompletions(db.Configuration).ClaimAsync(ct);
+        Assert.Contains(summary, notice?.Text);
+    }
+
+    [PostgreSqlFact]
     public async Task OnlyTheCurrentRunReportsItsModel()
     {
         await using var db = await SceneAsync();

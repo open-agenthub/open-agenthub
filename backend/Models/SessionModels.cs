@@ -342,6 +342,8 @@ public record RepoRef
 /// <summary>Request to start a new session.</summary>
 public record CreateSessionRequest
 {
+    [JsonIgnore] public bool OwnerSetsUploads { get; init; }
+    public string[]? RoutineUploadSites { get; init; }
     public bool? AutoUpdateRuntimeImages { get; init; }
     public string Title { get; init; } = "Untitled";
 
@@ -634,6 +636,8 @@ public record UpdateSessionRequest
     public string? AccountFailover { get; init; }
     /// <summary>See <see cref="CreateSessionRequest.ScheduledBrowser"/>; null = unchanged. Applies from the next run.</summary>
     public bool? ScheduledBrowser { get; init; }
+    public string[]? ExpectedRoutineUploadSites { get; init; }
+    public string[]? RoutineUploadSites { get; init; }
     /// <summary>Replacement project assignment; null removes the assignment when supplied.</summary>
     private string? _projectId;
     [JsonIgnore]
@@ -840,6 +844,7 @@ public record RepositorySettingsReport(string[] LeftOut, string[] Present, strin
 
 public record SessionInfo
 {
+    public string[]? RoutineUploadSites { get; init; }
     /// <summary>Display only. Never used as the model to launch.</summary>
     public string? ReportedModel { get; init; }
     public RuntimeMcpProblem[] RuntimeMcpProblems { get; init; } = [];

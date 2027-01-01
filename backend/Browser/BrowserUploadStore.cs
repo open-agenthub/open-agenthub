@@ -8,7 +8,7 @@ public sealed record UploadItem(string Name, long Size, string? FileId);
 public sealed record UploadPart(string Name, long Size, string Sha256, string? FileId);
 public sealed record UploadTarget(string ClientId, string Ticket, string Site, UploadPart[] Files);
 public sealed record UploadCard(string Id, string SessionId, DateTime CreatedAt, string State,
-    string Site, string Label, UploadItem[] Items, bool CanAllowSite, bool ByPermission);
+    string Site, string Label, UploadItem[] Items, bool CanAllowSite, bool ByPermission, string? RunSummary = null);
 public sealed record UploadSite(string Id, string Site);
 
 /// <summary>One owner decision and one delivery attempt per selection, including across hub replicas.</summary>
@@ -56,11 +56,12 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
     }
 
     public async Task<string?> BeginAsync(SessionRecord session, string lease, UploadTarget target,
-        string label, UploadItem[] items, CancellationToken ct, string? requestId = null)
+        string label, UploadItem[] items, CancellationToken ct, string? requestId = null, ScheduledRun? run = null)
     {
         await ExpireAsync(session.Owner, ct);
+        if (run is not null && (target.Files.Length == 0 || target.Files.Any(f => f.FileId is not null))) return null;
         var id = requestId ?? Guid.NewGuid().ToString("N");
-        await using var cmd = db.CreateCommand("""
+        await using var cmd = db.CreateCommand(run is null ? """
             INSERT INTO browser_uploads(id,session_id,owner,lease_id,state,site,label,items,client_id,ticket,manifest,grant_id,auto_allowed)
             SELECT @id,s.id,s.owner,b.lease_id,CASE WHEN g.id IS NULL THEN 'pending' ELSE 'approved' END,
                    @site,@label,@items::jsonb,@client,@ticket,@manifest::jsonb,g.id,g.id IS NOT NULL
@@ -70,9 +71,23 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
                 WHERE session_id=s.id AND owner=s.owner AND launch=s.model_launch AND site=@site
                     AND s.mode='Interactive' FOR SHARE
             ) g ON true
-            WHERE s.id=@session AND s.owner=@owner AND b.lease_id=@lease AND b.phase='Running'
+            WHERE s.id=@session AND s.owner=@owner AND b.lease_id=@lease AND b.phase='Running' AND s.mode<>'Scheduled' AND b.run_uid IS NULL
+            ON CONFLICT DO NOTHING
+            """ : """
+            WITH permitted AS (
+                SELECT s.routine_upload_sites->>@site AS grant_id FROM sessions s
+                JOIN browser_leases b ON b.session_id=s.id AND b.run_uid=s.run_uid
+                WHERE s.id=@session AND s.owner=@owner AND s.mode='Scheduled' AND s.scheduled_browser
+                    AND s.run_uid=@run AND NOT s.run_ended AND b.agent_pod_uid=@pod
+                    AND b.lease_id=@lease AND b.phase='Running' FOR SHARE OF s,b
+            )
+            INSERT INTO browser_uploads(id,session_id,owner,lease_id,state,site,label,items,client_id,ticket,manifest,
+                                        grant_id,auto_allowed,run_uid,agent_pod_uid)
+            SELECT @id,@session,@owner,@lease,'approved',@site,@label,@items::jsonb,@client,@ticket,@manifest::jsonb,
+                   grant_id,true,@run,@pod FROM permitted WHERE grant_id=ANY(@grants) AND @site LIKE 'https://%'
             ON CONFLICT DO NOTHING
             """);
+        if (run is not null) BindRun(cmd, run);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("session", session.Id);
         cmd.Parameters.AddWithValue("owner", session.Owner);
@@ -90,11 +105,12 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
     {
         await ExpireAsync(owner, ct);
         await using var cmd = db.CreateCommand("""
-            SELECT id,session_id,created_at,state,site,label,items,
+            SELECT id,session_id,created_at,
+                CASE WHEN run_uid IS NOT NULL AND site='' THEN 'routine' ELSE state END,site,label,items,
                 site LIKE 'https://%' AND EXISTS (
                     SELECT 1 FROM sessions s WHERE s.id=u.session_id AND s.owner=u.owner
                       AND s.mode='Interactive' AND NULLIF(s.model_launch,'') IS NOT NULL),
-                auto_allowed
+                auto_allowed,run_summary
             FROM browser_uploads u
             WHERE owner=@owner AND ((@session='' AND state='pending') OR session_id=@session)
             ORDER BY created_at DESC LIMIT 200
@@ -106,7 +122,7 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
         while (await rows.ReadAsync(ct))
             cards.Add(new(rows.GetString(0), rows.GetString(1), rows.GetDateTime(2), rows.GetString(3),
                 rows.GetString(4), rows.GetString(5), JsonSerializer.Deserialize<UploadItem[]>(rows.GetString(6))!,
-                rows.GetBoolean(7), rows.GetBoolean(8)));
+                rows.GetBoolean(7), rows.GetBoolean(8), rows.IsDBNull(9) ? null : rows.GetString(9)));
         return cards;
     }
 
@@ -184,37 +200,77 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
     }
 
-    public async Task<string?> StatusAsync(SessionRecord session, string id, CancellationToken ct)
+    private static void BindRun(NpgsqlCommand cmd, ScheduledRun? run)
     {
-        await ExpireAsync(session.Owner, ct);
-        await using var cmd = db.CreateCommand("SELECT state FROM browser_uploads WHERE session_id=@session AND owner=@owner AND id=@id");
-        Bind(cmd, session, id);
-        return await cmd.ExecuteScalarAsync(ct) as string;
+        cmd.Parameters.AddWithValue("run", run?.JobUid ?? "");
+        cmd.Parameters.AddWithValue("pod", run?.PodUid ?? "");
+        cmd.Parameters.AddWithValue("grants", run?.UploadGrants ?? []);
     }
 
-    public async Task CancelAsync(SessionRecord session, string id, CancellationToken ct)
+    public async Task RefuseAsync(SessionRecord session, string lease, ScheduledRun run, string id, CancellationToken ct, string reason = "routine")
     {
-        await using var cmd = db.CreateCommand($"""
-            UPDATE browser_uploads SET state='cancelled', {Clear}
-            WHERE session_id=@session AND owner=@owner AND id=@id AND state IN ('pending','approved')
+        // Even a selection rejected locally counts in the report. It has no trusted destination.
+        await using var cmd = db.CreateCommand("""
+            INSERT INTO browser_uploads(id,session_id,owner,lease_id,state,site,label,items,run_uid,agent_pod_uid)
+            SELECT @id,s.id,s.owner,@lease,@reason,'','','[]',@run,@pod
+            FROM sessions s JOIN browser_leases b ON b.session_id=s.id AND b.run_uid=s.run_uid
+            WHERE s.id=@session AND s.owner=@owner AND s.run_uid=@run AND NOT s.run_ended
+                AND b.agent_pod_uid=@pod AND b.lease_id=@lease AND b.phase='Running'
+            ON CONFLICT DO NOTHING
             """);
         Bind(cmd, session, id);
+        BindRun(cmd, run);
+        cmd.Parameters.AddWithValue("reason", reason);
+        cmd.Parameters.AddWithValue("lease", lease);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task<UploadTarget?> ClaimAsync(SessionRecord session, string id, string lease, CancellationToken ct)
+    private const string Scope = "run_uid IS NOT DISTINCT FROM NULLIF(@run,'') AND agent_pod_uid IS NOT DISTINCT FROM NULLIF(@pod,'')";
+
+    public async Task<string?> StatusAsync(SessionRecord session, string id, CancellationToken ct, ScheduledRun? run = null)
+    {
+        await ExpireAsync(session.Owner, ct);
+        await using var cmd = db.CreateCommand("SELECT state FROM browser_uploads WHERE session_id=@session AND owner=@owner AND id=@id AND " + Scope);
+        Bind(cmd, session, id);
+        BindRun(cmd, run);
+        return await cmd.ExecuteScalarAsync(ct) as string;
+    }
+
+    public async Task CancelAsync(SessionRecord session, string id, CancellationToken ct, ScheduledRun? run = null)
     {
         await using var cmd = db.CreateCommand($"""
+            UPDATE browser_uploads SET state='cancelled', {Clear}
+            WHERE session_id=@session AND owner=@owner AND id=@id AND {Scope} AND state IN ('pending','approved')
+            """);
+        Bind(cmd, session, id);
+        BindRun(cmd, run);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<UploadTarget?> ClaimAsync(SessionRecord session, string id, string lease, CancellationToken ct, ScheduledRun? run = null)
+    {
+        await using var cmd = db.CreateCommand($"""
+            WITH permitted AS (
+                SELECT s.routine_upload_sites FROM sessions s
+                JOIN browser_leases b ON b.session_id=s.id AND b.run_uid=s.run_uid
+                WHERE s.id=@session AND s.owner=@owner AND s.mode='Scheduled' AND s.scheduled_browser
+                    AND s.run_uid=@run AND NOT s.run_ended AND b.agent_pod_uid=@pod
+                    AND b.lease_id=@lease AND b.phase='Running' FOR SHARE OF s,b
+            )
             UPDATE browser_uploads u SET state='sending', sending_at=now()
             WHERE owner=@owner AND session_id=@session AND id=@id AND lease_id=@lease AND state='approved'
                 AND created_at>now()-interval '30 minutes' AND {Live}
-                AND (grant_id IS NULL OR EXISTS (
+                AND {Scope}
+                AND ((run_uid IS NOT NULL AND grant_id=ANY(@grants) AND EXISTS (
+                    SELECT 1 FROM permitted WHERE routine_upload_sites->>u.site=u.grant_id))
+                OR (run_uid IS NULL AND (grant_id IS NULL OR EXISTS (
                     SELECT 1 FROM browser_upload_sites g JOIN sessions s ON s.id=g.session_id
                     WHERE g.id=u.grant_id AND g.session_id=u.session_id AND g.owner=u.owner
-                        AND s.owner=g.owner AND s.mode='Interactive' AND s.model_launch=g.launch AND g.site=u.site))
+                        AND s.owner=g.owner AND s.mode='Interactive' AND s.model_launch=g.launch AND g.site=u.site))))
             RETURNING client_id,ticket,site,manifest
             """);
         Bind(cmd, session, id);
+        BindRun(cmd, run);
         cmd.Parameters.AddWithValue("lease", lease);
         await using var row = await cmd.ExecuteReaderAsync(ct);
         if (!await row.ReadAsync(ct)) return null;

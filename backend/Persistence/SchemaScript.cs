@@ -37,6 +37,7 @@ public static class SchemaScript
         "BrowserDownloads",
         "BrowserUploads",
         "BrowserUploadSites",
+        "RoutineUploadSites",
         "ChatBindingStore",
         "ChatCompletions",
         "ChatLinkCodeStore",
