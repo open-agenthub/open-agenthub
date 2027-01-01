@@ -126,3 +126,12 @@ This removes the competing path, without claiming an upstream TUI race fix.
 This proof uses the real CLI, hooks, shell, and PTY, with synthetic model and
 backend responses. It does not build the runtime image or exercise a deployed
 backend/cluster; image smoke tests and CI cover the packaged runtime separately.
+
+## A start folder without a Git repository
+
+`codex exec` refuses a start folder outside a Git repository, also when the folder is trusted. A session with several
+repositories starts above them, and a session without a repository has none, so unattended Codex sessions of both kinds
+ended before the first turn. They run with `--skip-git-repo-check` now. The terminal UI never had this check.
+
+The check guards a person's own folders against changes that Git cannot undo. A session's folder is made for the session.
+Starting in the first repository instead was rejected: the other ones would be outside the folder the agent works in.

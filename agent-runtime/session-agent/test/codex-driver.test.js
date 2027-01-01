@@ -92,7 +92,7 @@ test('Codex device login runs inside the agent PTY before the interactive CLI', 
 });
 
 test('Codex autonomous and scheduled commands use pinned exec flags and valid resume ordering', () => {
-  const flags = ['--sandbox', 'danger-full-access', '--json', '--dangerously-bypass-hook-trust'];
+  const flags = ['--sandbox', 'danger-full-access', '--json', '--dangerously-bypass-hook-trust', '--skip-git-repo-check'];
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'fix it'
   }), true), { cmd: 'codex', args: ['exec', ...flags, 'fix it'] });
@@ -118,7 +118,7 @@ test('Codex resume recognition rejects fresh and merely resume-like commands', (
   assert.equal(driver.isResumeCommand({ cmd: 'codex', args: ['--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-access', '--ask-for-approval', 'never', 'resume later'] }), false);
   assert.equal(driver.isResumeCommand({
     cmd: 'codex', args: ['exec', '--sandbox', 'danger-full-access', '--json',
-      '--dangerously-bypass-hook-trust', 'resume', '--last', 'prompt']
+      '--dangerously-bypass-hook-trust', '--skip-git-repo-check', 'resume', '--last', 'prompt']
   }), true);
   assert.equal(driver.isResumeCommand({ cmd: 'codex', args: ['exec', 'resume later'] }), false);
   assert.equal(driver.isResumeCommand({
@@ -182,7 +182,7 @@ test('Codex resumes by the remembered thread id and finds that rollout again, ne
       AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1'
     }), true), {
       cmd: 'codex',
-      args: ['exec', '--sandbox', 'danger-full-access', '--json', '--dangerously-bypass-hook-trust',
+      args: ['exec', '--sandbox', 'danger-full-access', '--json', '--dangerously-bypass-hook-trust', '--skip-git-repo-check',
         'resume', THREAD_A, 'go']
     });
     assert.equal(driver.isResumeCommand({ cmd: 'codex', args: ['--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-access', '--ask-for-approval', 'never', 'resume', THREAD_A] }), true);
