@@ -180,7 +180,7 @@ onBeforeUnmount(() => clearInterval(clock))
           <div class="question">
             <template v-if="item.question">{{ item.question }}</template><template v-else>The agent asks you to choose.</template>
           </div>
-          <div class="actions answer-controls"><button type="button" class="primary" @click.stop="emit('select', item.sessionId)"><kbd>o</kbd>Open and answer</button></div>
+          <div class="actions answer-controls"><button type="button" class="primary" @click.stop="emit('select', item.sessionId)"><kbd>o</kbd>{{ item.kind === 'files' ? 'Open task' : 'Open and answer' }}</button></div>
         </template>
         <p v-if="errors[item.key]" class="err" role="alert">{{ errors[item.key] }}</p>
       </article>

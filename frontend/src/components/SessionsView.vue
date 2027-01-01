@@ -63,7 +63,7 @@ const filtered = computed(() => own.value
   .filter(s => sessionMatches(s, props.query))
   .filter(s => props.routines || filter.value === 'All' || sessionStatus(s) === filter.value
     // An open question is the person's turn as well, and the count above includes it.
-    || filter.value === YOUR_TURN && s.questionOpen))
+    || filter.value === YOUR_TURN && (s.questionOpen || needsYou(s))))
 
 const groups = computed(() => {
   const names = [...new Set(filtered.value.map(groupKey))]
@@ -75,7 +75,7 @@ const groups = computed(() => {
 
 const counts = computed(() => ({
   total: own.value.length,
-  running: own.value.filter(s => ['Running', 'Pending'].includes(s.phase)).length,
+  running: own.value.filter(s => !s.waitingForFiles && ['Running', 'Pending'].includes(s.phase)).length,
   waiting: own.value.filter(needsYou).length
 }))
 

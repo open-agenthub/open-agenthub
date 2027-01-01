@@ -360,3 +360,10 @@ export function pasteAttachments(event, add) {
     add(files, true)
   }
 }
+
+export function sizeLabel(bytes) {
+  if (!Number.isFinite(bytes)) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} KiB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`
+}

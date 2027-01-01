@@ -210,7 +210,12 @@ browser looks up the session for that key before uploading any missing
 slots. A retry never needs a second session.
 
 The application owns the upload so switching pages does not interrupt it.
-A confirmed start, a sign-out or a day of age removes the local copy. When
+Tabs with Web Locks take turns reading the remaining slots and uploading.
+The hub also reserves each slot so that two tabs cannot store it twice.
+A filtered list or an older replica can omit the waiting state, so a list
+change alone cannot justify deleting the browser copy. The browser checks
+for delivery at the file endpoint or a retired creation key. Confirmation,
+sign-out or a day of age removes the local copy. When
 the browser is closed, cleanup runs on the next visit. Without local storage
 the current tab retains the files and asks the person to keep it open.
 Using session storage for the bytes would exceed the browser quota even for

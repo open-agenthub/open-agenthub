@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { it, expect, vi } from 'vitest'
-import { ref, nextTick } from 'vue'
+import { ref } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { startUploads } from './start-uploads.js'
 import { keepStart, findStart, clearStarts } from './start-blobs.js'
@@ -28,8 +28,9 @@ it('retains the original files after failure and retries only missing slots of t
   expect(transfer.error).toBeTruthy()
   await deliver(transfer)
   expect(api.uploadStartFile.mock.calls.map(([id, index]) => [id, index])).toEqual([['s', 0], ['s', 1], ['s', 1]])
+  api.startFiles.mockResolvedValue({ released: 'launch' })
   sessions.value = [{ ...session, waitingForFiles: null }]
-  await nextTick()
+  await flushPromises()
   expect(await findStart('one', 's', api)).toBeUndefined()
 })
 
@@ -91,4 +92,54 @@ it('never starts a transfer on behalf of a collaborator or viewer', async () => 
   const { transfers } = startUploads(sessions, api, { startOwner: 'shared' }, vi.fn())
   expect(transfers.size).toBe(0)
   expect(api.startFiles).not.toHaveBeenCalled()
+})
+
+it.each(['absent', 'older replica'])('keeps unsaved bytes when the session is %s', async mode => {
+  const session = { id: 's', phase: 'Running', waitingForFiles: { missing: 1 } }
+  const owner = 'tab'
+  const api = {
+    createdSession: vi.fn().mockResolvedValue(session),
+    startFiles: vi.fn().mockResolvedValue({ files: [{ spec: { name: 'one.txt', size: 1 } }] }),
+    uploadStartFile: vi.fn().mockRejectedValue(new Error('offline'))
+  }
+  const close = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+  const file = new File(['a'], 'one.txt')
+  expect((await keepStart(owner, 'key', [file])).saved).toBe(false)
+  expect(close()).toBe(false)
+  const sessions = ref([session])
+  const { transfers } = startUploads(sessions, api, { startOwner: owner }, vi.fn())
+  await flushPromises()
+  expect(transfers.get('s').key).toBe('key')
+  api.startFiles.mockRejectedValue({ status: 404 })
+  api.createdSession.mockResolvedValue({ id: 's' })
+  sessions.value = mode === 'absent' ? [] : [{ id: 's' }]
+  await flushPromises()
+  expect(transfers.size).toBe(0)
+  await findStart(owner, null, api)
+  api.createdSession.mockResolvedValue(session)
+  expect((await findStart(owner, 's', api)).files[0]).toBe(file)
+  if (mode === 'absent') api.createdSession.mockRejectedValue({ status: 410 })
+  else {
+    api.createdSession.mockResolvedValue({ id: 's' })
+    api.startFiles.mockResolvedValue({ started: true })
+  }
+  await findStart(owner, null, api)
+  api.createdSession.mockResolvedValue(session)
+  expect(await findStart(owner, 's', api)).toBeUndefined()
+  expect(close()).toBe(true)
+})
+
+it('leaves a slot being uploaded from another browser alone', async () => {
+  const session = { id: 's', phase: 'Running', waitingForFiles: { missing: 1 } }
+  const api = {
+    createdSession: async () => session,
+    startFiles: async () => ({ files: [{ spec: { name: 'one.txt', size: 1 }, uploadUntil: new Date(Date.now() + 60000).toISOString() }] }),
+    uploadStartFile: vi.fn()
+  }
+  await keepStart('another', 'key', [new File(['a'], 'one.txt')])
+  const { transfers } = startUploads(ref([session]), api, { startOwner: 'another' }, vi.fn())
+  await flushPromises()
+  expect(api.uploadStartFile).not.toHaveBeenCalled()
+  expect(transfers.get('s').error).toBe('')
+  await clearStarts('another')
 })

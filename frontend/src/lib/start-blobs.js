@@ -5,6 +5,24 @@ const day = 86400000
 const prefix = owner => JSON.stringify(owner) + ':'
 const slots = owner => IDBKeyRange.bound(prefix(owner), prefix(owner) + '\uffff')
 let timer
+
+function warnOnClose(event) {
+  event.preventDefault()
+  event.returnValue = true
+}
+
+// Only the tab holding the unsaved bytes can warn before it closes.
+function updateWarning() {
+  if ([...memory.values()].some(row => row.unsaved)) window.addEventListener('beforeunload', warnOnClose)
+  else window.removeEventListener('beforeunload', warnOnClose)
+}
+
+export async function checkDelivery(owner, key, sessionId, api) {
+  // A list may be filtered or served by a replica that predates file starts.
+  const state = await api.startFiles(sessionId).catch(() => null)
+  if (state?.released || state?.started) await discardStart(owner, key)
+}
+
 function transact(action) {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open('agenthub-start-files', 1)
@@ -44,6 +62,7 @@ export async function collectStarts() {
       cursor.continue()
     }
   }).catch(() => {})
+  updateWarning()
   if (Number.isFinite(next)) timer = setTimeout(collectStarts, Math.max(1, next - Date.now()))
 }
 
@@ -67,17 +86,19 @@ export async function keepStart(owner, key, files) {
     }
     return { saved: false }
   }
-  finally { void collectStarts() }
+  finally { updateWarning(); void collectStarts() }
 }
 
 export async function discardStart(owner, key) {
   const id = prefix(owner) + key
   memory.delete(id)
+  updateWarning()
   await transact(store => store.delete(id)).catch(() => {})
 }
 
 export async function clearStarts(owner) {
   for (const id of memory.keys()) if (id.startsWith(prefix(owner))) memory.delete(id)
+  updateWarning()
   await transact(store => store.delete(slots(owner))).catch(() => {})
 }
 
@@ -91,7 +112,7 @@ export async function findStart(owner, sessionId, api) {
       return null
     })
     if (!session) continue
-    if (!session.waitingForFiles) { await discardStart(owner, key); continue }
+    if (!session.waitingForFiles) { await checkDelivery(owner, key, session.id, api); continue }
     if (session.id !== sessionId) continue
     const row = memory.get(id) || await transact(store => store.get(id)).catch(() => null)
     if (row?.expires > Date.now()) return { key, files: row.files, unsaved: row.unsaved }

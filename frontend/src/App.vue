@@ -40,8 +40,11 @@ import { answerCount } from './lib/inbox.js'
 import { forgetGoneSessions } from './lib/session-drafts.js'
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, clampSidebarWidth, loadSidebarLayout, saveSidebarLayout } from './lib/sidebar-layout.js'
 
-const sessions = ref([])
-const { transfers, deliver } = startUploads(sessions, api, auth, refresh)
+const listedSessions = ref([])
+const { transfers, deliver } = startUploads(listedSessions, api, auth, refresh)
+// Keep local upload progress out of the list that triggers transfers.
+const sessions = computed(() => listedSessions.value.map(session =>
+  session.waitingForFiles && transfers.get(session.id)?.busy ? { ...session, uploadingStartFiles: true } : session))
 const { dialog: progressDialog, withheld, saveBefore } = provideProgressWarnings()
 const projects = ref([])
 const activeId = ref(null)
@@ -194,7 +197,7 @@ async function refreshSessions() {
     // Not "prevSessions is empty": a user without sessions of their own has an empty list on
     // every poll, and the first share would then be swallowed as if it were the page load.
     const loadedBefore = sessionsLoaded.value
-    sessions.value = orderedSessions(listed, order)
+    listedSessions.value = orderedSessions(listed, order)
     for (const id of withheld) {
       if (!listed.some(s => s.id === id && sessionCapabilities(s).canManage)) withheld.delete(id)
     }
@@ -545,7 +548,7 @@ onBeforeUnmount(() => {
   <SharedSessionView v-if="sharedToken" :token="sharedToken" />
   <ApiKeyLogin v-else-if="needsLogin && auth.mode === 'apiKey'" @signed-in="reloadSignedIn" />
   <div v-else-if="needsLogin" class="login"><div class="login-card"><h1>Open AgentHub</h1><p>Please sign in to manage your agent sessions.</p><button class="primary" @click="auth.login()">Sign in</button></div></div>
-  <div v-else class="shell" :class="{ 'session-open': activeSession && !page, 'mobile-navigation-open': mobileNavigationOpen, 'side-collapsed': sidebarCollapsed, 'side-resizing': sidebarResizing }"
+  <div v-else class="shell" :class="{ 'session-open': activeSession && !activeSession.waitingForFiles && !page, 'mobile-navigation-open': mobileNavigationOpen, 'side-collapsed': sidebarCollapsed, 'side-resizing': sidebarResizing }"
     :style="{ '--side-width': `${sidebarWidth}px` }">
     <aside class="side" id="app-sidebar" data-sidebar :role="drawerOpen ? 'dialog' : null" :aria-modal="drawerOpen ? 'true' : null" :aria-label="drawerOpen ? 'Sessions and navigation' : null">
       <div class="brand"><button type="button" class="brand-home" aria-label="Open AgentHub — Inbox" @click="goHome"><BrandMark /><span>Open AgentHub</span></button>
@@ -624,7 +627,7 @@ onBeforeUnmount(() => {
         <div v-else-if="page === 'duplicate' && editSession" class="page"><DuplicateSessionDialog :key="editSession.id" embedded :session="editSession" :projects="projects" @close="closePage" @duplicated="created" /></div>
         <div v-else-if="page === 'share' && editSession" class="page"><ShareSessionDialog :key="editSession.id" embedded :session="editSession" @close="closePage" /></div>
         <StartFilesWaiting v-else-if="activeSession?.waitingForFiles" :key="activeSession.id" :session="activeSession"
-          @navigation="openNavigation" :transfer="transfers.get(activeSession.id)" @deliver="(action, file) => deliver(transfers.get(activeSession.id), action, file)"
+          :transfer="transfers.get(activeSession.id)" @deliver="(action, file) => deliver(transfers.get(activeSession.id), action, file)"
           @delete="remove(activeSession.id)" @resume="resume(activeSession.id)" />
         <TerminalView @runtime-updated="refresh" @transferred="refresh" v-else-if="activeSession" :key="activeSession.id" :session="activeSession" :initial-ui="initialUi"
           :show-title="sidebarCollapsed" :navigation-open="mobileNavigationOpen" @navigation="openNavigation" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" />
@@ -636,7 +639,7 @@ onBeforeUnmount(() => {
       </section>
       <!-- Pages other than a session have no session bar; on a phone this one holds the way to the
            navigation, in the same place. -->
-      <nav v-if="!(activeSession && !page)" class="phone-bar" aria-label="Navigation" data-phone-bar>
+      <nav v-if="!(activeSession && !activeSession.waitingForFiles && !page)" class="phone-bar" aria-label="Navigation" data-phone-bar>
         <button type="button" class="phone-nav" data-navigation-toggle aria-controls="app-sidebar" :aria-expanded="mobileNavigationOpen ? 'true' : 'false'"
           :aria-label="`${pageLabel} — sessions and navigation`" @click="openNavigation">
           <NavIcon name="menu" /><span class="phone-page">{{ pageLabel }}</span><span v-if="inboxCount" class="wait-badge" :title="`${inboxCount} question(s) for you`">{{ inboxCount }}</span></button>

@@ -7,13 +7,28 @@ const [stage, out, selected] = process.argv.slice(2);
 
 async function run(browser, width, colorScheme) {
   const height = width === 390 ? 844 : 900;
-  const page = await browser.newPage({ viewport: { width, height }, colorScheme, hasTouch: width === 390 });
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme, hasTouch: width === 390 });
+  const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.setDefaultTimeout(10000);
   const puts = [], requests = [];
-  let session, file;
-  await page.route('**/api/**', async route => {
+  const countCopies = () => page.evaluate(async () => {
+    if (!(await indexedDB.databases()).some(db => db.name === 'agenthub-start-files')) return 0;
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open('agenthub-start-files');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const count = open.result.transaction('starts').objectStore('starts').count();
+        count.onsuccess = () => resolve(count.result);
+        count.onerror = () => reject(count.error);
+        open.result.close();
+      };
+    });
+  });
+  let session, file, stored = false, release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.context().route('**/api/**', async route => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
     const json = body => route.fulfill({ json: body });
@@ -27,10 +42,12 @@ async function run(browser, width, colorScheme) {
     }
     if (path === '/api/sessions') return json(session ? [session] : []);
     if (path.includes('/created/')) return json(session);
-    if (path.endsWith('/start-files')) return json({ files: [{ spec: file, id: puts.length > 1 ? 'done' : null }] });
+    if (path.endsWith('/start-files')) return json({ files: [{ spec: file, id: stored ? 'done' : null }] });
     if (path.endsWith('/start-files/0')) {
       puts.push(req.postDataBuffer().toString());
       if (puts.length === 1) return route.fulfill({ status: 503 });
+      await held;
+      stored = true;
       return json({});
     }
     return json(({ '/api/config': {}, '/api/agents/allowed': { agents: ['Claude'] }, '/api/credentials': {},
@@ -38,6 +55,16 @@ async function run(browser, width, colorScheme) {
   });
   await page.goto(process.env.UI + '/sessions');
   await page.locator('button[data-new-task]:visible,[data-phone-new]:visible').first().click();
+  if (stage === 'after') {
+    await page.locator('.task-card input[type=file]').setInputFiles({
+      name: 'discard.txt', mimeType: 'text/plain', buffer: Buffer.from('local')
+    });
+    await page.locator('[data-attachment]').waitFor();
+    await page.locator('[data-new-cancel]').click();
+    await page.locator('button[data-new-task]:visible,[data-phone-new]:visible').first().click();
+    assert.equal(await page.locator('[data-attachment]').count(), 0);
+    assert.equal(await countCopies(), 0);
+  }
   await page.locator('textarea[data-new-task]').fill('Summarize these meeting notes and list the next steps.');
   if (stage === 'after') {
     await page.keyboard.press('Tab');
@@ -65,14 +92,41 @@ async function run(browser, width, colorScheme) {
   if (stage === 'after') {
     await page.locator('[data-submit]').press('Enter');
     await page.getByRole('button', { name: 'Retry', exact: true }).waitFor();
+    const retry = page.getByRole('button', { name: 'Retry', exact: true });
+    const choose = page.getByRole('button', { name: 'Choose file for meeting-notes.txt' });
+    await choose.waitFor();
+    assert.match(await page.locator('.waiting').innerText(), /meeting-notes.txt \(20 B\)/);
+    if (width === 390) await page.locator('[data-phone-bar]').waitFor();
+    assert.equal(await countCopies(), 1);
     await shot('retry');
-    for (const name of ['Retry', 'Start without the missing files', 'Delete']) {
+    for (const name of ['Retry', 'Start without the file', 'Delete', 'Choose file for meeting-notes.txt']) {
       const box = await page.getByRole('button', { name, exact: true }).boundingBox();
       assert.ok(box && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= height &&
-        box.height >= (width === 390 ? 44 : 24), JSON.stringify({ name, box }));
+        box.height >= (width === 390 ? 44 : 32), JSON.stringify({ name, box }));
     }
     assert.equal(file.name, 'meeting-notes.txt');
     assert.deepEqual(puts, ['Discuss the schedule']);
+    await choose.focus();
+    const pick = page.waitForEvent('filechooser');
+    await choose.press('Enter');
+    await (await pick).setFiles({ name: 'different.txt', mimeType: 'text/plain', buffer: Buffer.from('abc') });
+    await page.getByText(/Choose the original file/).waitFor();
+    assert.ok(await choose.evaluate(el => el === document.activeElement));
+    if (colorScheme === 'light') {
+      await retry.focus();
+      await retry.press('Enter');
+    } else await page.reload();
+    await page.waitForFunction(() => navigator.locks.query().then(info => info.held.some(lock => lock.name === 'start-files:s1')));
+    if (colorScheme === 'light') assert.ok(await retry.evaluate(el => el === document.activeElement));
+    // Open another tab while the first one owns the upload.
+    const other = await page.context().newPage();
+    await other.goto(page.url());
+    await page.waitForFunction(() => navigator.locks.query().then(info => info.pending.some(lock => lock.name === 'start-files:s1')));
+    assert.equal(puts.length, 2);
+    release();
+    await page.waitForFunction(() => navigator.locks.query().then(info => !info.held.some(lock => lock.name === 'start-files:s1')));
+    assert.equal(await other.locator('.waiting [role=alert]').count(), 0);
+    await other.close();
     await page.reload();
     await page.waitForFunction(() => indexedDB.databases().then(dbs => dbs.some(db => db.name === 'agenthub-start-files')));
     for (let i = 0; i < 80 && puts.length < 2; i++) await page.waitForTimeout(125);
@@ -81,7 +135,7 @@ async function run(browser, width, colorScheme) {
   }
   assert.deepEqual(errors, []);
   console.log(stage, width, colorScheme, rect, requests.length, puts.length);
-  await page.close();
+  await context.close();
 }
 
 (async () => {

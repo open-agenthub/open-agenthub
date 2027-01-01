@@ -2,7 +2,7 @@
 // session list and GET /api/needs-you; nothing here guesses at progress or results.
 import { inboxItems } from './needs-you.js'
 
-const BLOCKING = new Set(['decision', 'approval', 'upload', 'question'])
+const BLOCKING = new Set(['decision', 'approval', 'upload', 'question', 'files'])
 
 /** The items an agent is stuck on: a decision, a tool approval, a question open in its CLI. */
 export function blockingItems(data) { return inboxItems(data).filter(item => BLOCKING.has(item.kind)) }

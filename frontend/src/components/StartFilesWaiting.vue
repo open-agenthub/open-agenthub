@@ -1,9 +1,9 @@
 <script setup>
-import { computed, onBeforeUnmount, ref } from 'vue'
-import { terminalSafeFile } from '../lib/attachments.js'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { sizeLabel, terminalSafeFile } from '../lib/attachments.js'
 
 const props = defineProps({ session: Object, transfer: Object })
-const emit = defineEmits(['deliver', 'delete', 'resume', 'navigation'])
+const emit = defineEmits(['deliver', 'delete', 'resume'])
 const now = ref(Date.now())
 const timer = setInterval(() => { now.value = Date.now() }, 1000)
 onBeforeUnmount(() => clearInterval(timer))
@@ -19,6 +19,18 @@ const time = computed(() => {
   const extra = Math.ceil(left / 60000) + 30
   return extra > 0 ? 'Uploads already in progress have up to ' + extra + ' min left' : 'Upload time ended'
 })
+const heading = ref(null)
+const retry = ref(null)
+const controls = ref(null)
+let tracked
+// A successful retry removes the focused control. Leave focus alone if the
+// person moved elsewhere during the transfer.
+watch(() => props.transfer?.busy, busy => {
+  if (busy) tracked = controls.value?.contains(document.activeElement) && document.activeElement
+  else if (tracked && !tracked.isConnected && document.activeElement === document.body)
+    (retry.value || heading.value)?.focus()
+}, { flush: 'post' })
+
 function replace(event, index) {
   const file = event.target.files[0]
   event.target.value = ''
@@ -27,12 +39,11 @@ function replace(event, index) {
 </script>
 
 <template>
-  <section class="page waiting answer-controls">
-    <article class="card">
-      <button class="navigation" @click="emit('navigation')">Sessions</button>
+  <section class="page waiting">
+    <article class="card" ref="controls">
       <h1>{{ session.title }}</h1>
-      <h2 role="status">{{ confirming ? 'Preparing the files' : waiting.total === 1 ? 'Waiting for one file' : `Waiting for ${count} of ${waiting.total} files` }}</h2>
-      <p>{{ time }} · The agent has not started yet.</p>
+      <h2 ref="heading" tabindex="-1" role="status">{{ confirming ? 'Preparing the files' : waiting.total === 1 ? 'Waiting for one file' : `Waiting for ${count} of ${waiting.total} files` }}</h2>
+      <p>{{ time }} · The agent has not started yet. If the files do not arrive in time, the task ends without starting.</p>
       <p v-if="session.phase === 'Paused'">Resume to finish uploading. The countdown continues while paused.</p>
       <p v-if="session.failureReason" role="alert">{{ session.failureReason }}</p>
       <p v-if="!transfer">The owner can finish this upload.</p>
@@ -41,17 +52,21 @@ function replace(event, index) {
         <p v-if="transfer.current">Uploading {{ transfer.current }}…</p>
         <p v-if="transfer.error" role="alert">{{ transfer.error }}</p>
         <p v-if="waiting.readFailed">The agent could not read a file. Retry or select the file again.</p>
+        <div class="actions">
+          <template v-if="running && !confirming">
+            <button ref="retry" class="primary" :aria-disabled="transfer.busy" @click="!transfer.busy && emit('deliver', transfer.state?.readFailed ? 'retry' : null)">Retry</button>
+            <button v-if="missing?.length" :aria-disabled="transfer.busy" @click="!transfer.busy && emit('deliver', 'without-missing')">{{ waiting.total === 1 ? 'Start without the file' : 'Start without the missing files' }}</button>
+          </template>
+          <button v-else-if="session.canResume" class="primary" @click="emit('resume')">Resume</button>
+          <button @click="emit('delete')">Delete</button>
+        </div>
         <template v-if="running && !confirming">
-          <button class="primary" :disabled="transfer.busy" @click="emit('deliver', transfer.state?.readFailed ? 'retry' : null)">Retry</button>
-          <button v-if="missing?.length" :disabled="transfer.busy" @click="emit('deliver', 'without-missing')">Start without the missing files</button>
-        </template>
-        <button v-else-if="session.canResume" class="primary" @click="emit('resume')">Resume</button>
-        <button @click="emit('delete')">Delete</button>
-        <template v-if="running && !confirming">
-          <label v-for="file in missing" :key="file.index">
-            {{ file.spec.name }} ({{ file.spec.size }} bytes)
-            <input type="file" :disabled="transfer.busy" @change="replace($event, file.index)">
-          </label>
+          <div class="file" v-for="file in missing" :key="file.index">
+            <span>{{ file.spec.name }} ({{ sizeLabel(file.spec.size) }})</span>
+            <button :aria-label="'Choose file for ' + file.spec.name" :aria-disabled="transfer.busy"
+              @click="!transfer.busy && $event.currentTarget.nextElementSibling.click()">Choose file</button>
+            <input hidden type="file" @change="replace($event, file.index)">
+          </div>
         </template>
       </template>
     </article>
@@ -63,14 +78,12 @@ function replace(event, index) {
 article { width: min(100%, 640px); margin: 0 auto; padding: 16px; overflow-wrap: anywhere; }
 h1 { font-size: 16px; color: var(--muted); }
 h2 { font-size: 22px; color: var(--strong); }
-button { margin-right: 8px; }
 [role="alert"] { color: var(--danger); }
-.navigation { display: none; }
+.actions, .file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.file { margin-top: 16px; justify-content: space-between; }
+button[aria-disabled=true] { opacity: .6; cursor: wait; }
 @media (max-width: 760px) {
-  .navigation { display: block; }
-  button { width: 100%; }
+  .waiting { padding: 12px; }
+  button { width: 100%; min-height: 44px; }
 }
-label { margin-top: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
-input { max-width: 100%; }
-button, input { min-height: var(--composer-hit); margin-bottom: 8px; }
 </style>

@@ -337,7 +337,22 @@ function selectPlaceholder() {
 // { session, uiMode }. The page then says so, instead of closing over an agent that works unseen.
 const attachments = ref([])
 const storageWarning = ref(false)
+// Until Start, even a browser with IndexedDB holds the draft only in this tab.
+watch(() => attachments.value.some(item => item.file), (selected, _, cleanup) => {
+  if (!selected) return
+  const warn = event => {
+    event.preventDefault()
+    event.returnValue = true
+  }
+  window.addEventListener('beforeunload', warn)
+  cleanup(() => window.removeEventListener('beforeunload', warn))
+})
 let attachmentKey = 0
+function dragFiles(event) {
+  if (!event.dataTransfer?.types.includes('Files')) return
+  event.preventDefault()
+  if (event.type === 'drop') addFiles(event.dataTransfer.files)
+}
 function addFiles(list, pasted = false) {
   if (busy.value || !list?.length) return
   if (needsSchedule.value) { error.value = 'Attachments are available for one-time tasks only.'; return }
@@ -551,7 +566,7 @@ async function submit() {
       <h1 class="form-title">What should get done?</h1>
       <!-- Nothing here can be changed while it starts or after it has started; Cancel below stays. -->
       <div class="fields" :inert="busy" data-new-fields>
-          <div class="task-card" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer?.files)">
+          <div class="task-card" @dragover="dragFiles" @drop="dragFiles">
             <label for="new-task-text">Describe it the way you would to a colleague</label>
             <small v-if="placeholders.length" class="hint" data-new-placeholders>Replace the parts in [brackets]: {{ placeholders.join(', ') }}</small>
             <p v-if="replaced" class="undo" role="status" data-example-undo>The example replaced your text. <button type="button" @click="undoExample">Undo</button></p>

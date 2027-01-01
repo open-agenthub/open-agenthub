@@ -1,7 +1,7 @@
 import { reactive, watch } from 'vue'
 import { sessionCapabilities } from './access.js'
 import { attachmentErrorMessage } from './attachments.js'
-import { collectStarts, discardStart, findStart } from './start-blobs.js'
+import { collectStarts, checkDelivery, findStart } from './start-blobs.js'
 
 // Owned by the application, so changing the selected session never interrupts a transfer.
 export function startUploads(sessions, api, auth, refresh) {
@@ -16,7 +16,7 @@ export function startUploads(sessions, api, auth, refresh) {
     for (const [id, transfer] of transfers) {
       if (waiting.some(session => session.id === id)) continue
       transfers.delete(id)
-      if (transfer.key) void discardStart(owner, transfer.key)
+      if (transfer.key) void checkDelivery(owner, transfer.key, id, api)
     }
     for (const session of waiting) {
       const id = session.id
@@ -38,7 +38,9 @@ export function startUploads(sessions, api, auth, refresh) {
     const { id } = transfer
     transfer.busy = true
     transfer.error = ''
-    try {
+    // A second tab reads the remaining slots only after the first tab finishes.
+    const run = async () => {
+      if (transfers.get(id) !== transfer || owner !== auth.startOwner) return
       if (action) {
         transfer.state = await api.decideStartFiles(id, action, transfer.state.revision)
         return
@@ -52,6 +54,7 @@ export function startUploads(sessions, api, auth, refresh) {
         spec.name === local.files[i].name && spec.size === local.files[i].size)
       for (const [index, slot] of state.files.entries()) {
         if (slot.id && slot.id !== state.failedId) continue
+        if (Date.parse(slot.uploadUntil) > Date.now()) continue
         if (transfers.get(id) !== transfer || owner !== auth.startOwner) return
         const file = replacement?.index === index ? replacement.file : matches && local.files[index]
         if (!file || file.name !== slot.spec.name || file.size !== slot.spec.size) {
@@ -63,11 +66,16 @@ export function startUploads(sessions, api, auth, refresh) {
         await api.uploadStartFile(id, index, file)
         transfer.state = await api.startFiles(id)
       }
+    }
+    try {
+      if (navigator.locks?.request) await navigator.locks.request('start-files:' + id, run)
+      else await run()
     } catch (error) {
-      transfer.error = error.status === 409
-        ? 'The file list changed or another upload is in progress. Check the list and retry in a minute.'
-        : attachmentErrorMessage(error)
       transfer.state = await api.startFiles(id).catch(() => null)
+      if (error.status !== 409) transfer.error = attachmentErrorMessage(error)
+      else if (!transfer.state?.confirmed && !transfer.state?.released &&
+        !transfer.state?.files.some(slot => Date.parse(slot.uploadUntil) > Date.now()))
+        transfer.error = 'The file list changed or another upload is in progress. Check the list and retry in a minute.'
     } finally {
       transfer.current = ''
       transfer.busy = false

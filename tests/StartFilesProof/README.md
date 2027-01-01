@@ -62,6 +62,6 @@ change as the third argument.
 
 The proof tabs from the task into the picker, opens it with Enter, chooses
 a file and checks that no upload occurred. It rejects the first upload,
-reloads and checks that the original bytes arrive on the second attempt
-with one request to create a task. The first-turn proof above covers the
+checks keyboard focus, then opens a second tab during Retry or reload. Both tabs see
+one successful upload. Cancel leaves no local copy. The first-turn proof covers the
 real file service.

@@ -773,7 +773,7 @@ it('uses composer previews for local files and sends only the manifest at Start'
   const wrapper = await page()
   const file = new File(['abc'], 'first draft.txt', { type: 'text/plain' })
   const image = new File(['img'], 'image.png', { type: 'image/png' })
-  await wrapper.get('.task-card').trigger('drop', { dataTransfer: { files: [file] } })
+  await wrapper.get('.task-card').trigger('drop', { dataTransfer: { types: ['Files'], files: [file] } })
   const prompt = wrapper.get('[data-new-task]')
   await prompt.trigger('paste', { clipboardData: { files: [image], getData: () => 'copied text' } })
   expect(wrapper.findAll('[data-attachment]')).toHaveLength(1)
@@ -793,7 +793,7 @@ it('keeps the selected files when an older hub refuses the start', async () => {
   const wrapper = await page()
   mocks.api.createSession.mockRejectedValueOnce(Object.assign(new Error('missing'), { status: 404 }))
   await wrapper.get('[data-new-task]').setValue('Read')
-  await wrapper.get('.task-card').trigger('drop', { dataTransfer: { files: [new File(['abc'], 'notes.txt')] } })
+  await wrapper.get('.task-card').trigger('drop', { dataTransfer: { types: ['Files'], files: [new File(['abc'], 'notes.txt')] } })
   await submit(wrapper)
   expect(wrapper.text()).toContain('Update the hub')
   expect(wrapper.get('[data-attachment]').text()).toContain('notes.txt')
@@ -803,7 +803,7 @@ it('keeps the selected files when an older hub refuses the start', async () => {
 it('allows a start without browser storage and explains when Cancel is too late for the file transfer', async () => {
   const wrapper = await page()
   const file = new File(['abc'], 'notes.txt', { type: 'text/plain' })
-  await wrapper.get('.task-card').trigger('drop', { dataTransfer: { files: [file] } })
+  await wrapper.get('.task-card').trigger('drop', { dataTransfer: { types: ['Files'], files: [file] } })
   expect(wrapper.text()).toContain('Keep this page open')
   let respond
   mocks.api.createSession.mockImplementationOnce((_, options) => {
