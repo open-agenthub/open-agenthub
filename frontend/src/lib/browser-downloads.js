@@ -1,0 +1,56 @@
+import { computed, inject, onBeforeUnmount, provide, ref, watch } from 'vue'
+import { api } from '../api.js'
+
+const key = Symbol('browser downloads')
+export const useDownloads = () => inject(key, null)
+
+// The chat, viewer and return bar share one list, even when the browser is in a separate window.
+export function provideDownloads(props, open) {
+  const items = ref([])
+  const pending = ref(false)
+  const error = ref('')
+  const active = computed(() => items.value.find(row => row.viewer && row.state === 'armed'))
+  let timer, revision = 0
+
+  async function refresh() {
+    const current = ++revision
+    clearTimeout(timer)
+    if (props.sharedToken || !props.session.browser || pending.value) return
+    try {
+      const rows = await api.browserDownloads(props.session.id)
+      if (current === revision) items.value = Array.isArray(rows) ? rows : []
+    } catch { /* Older hubs have no transfer history. */ }
+    if (current !== revision || props.session.browser?.phase !== 'Running') return
+    timer = setTimeout(refresh, document.hidden ? 15000 : active.value ? 1000 : 3000)
+  }
+
+  async function toggle() {
+    if (pending.value || !props.canWrite || props.sharedToken) return
+    revision++
+    clearTimeout(timer)
+    const id = props.session.id
+    error.value = ''
+    pending.value = true
+    try {
+      const result = await api.armBrowserDownload(id, active.value?.transferId)
+      if (id !== props.session.id) return
+      if (result?.error === 'download_busy') error.value = 'Another download is in progress.'
+      else if (!result?.value) error.value = 'Check the active browser tab and try again.'
+      else if (result.value.cancelled) items.value = items.value.filter(item => item !== active.value)
+      else items.value = [{ transferId: result.value.transferId, viewer: true, state: 'armed' }, ...items.value]
+    } catch {
+      if (id === props.session.id) error.value = 'Could not change download settings. Try again.'
+    } finally {
+      if (id === props.session.id) { pending.value = false; void refresh() }
+    }
+  }
+
+  watch([() => props.session.id, () => props.sharedToken, () => props.session.browser?.phase], () => {
+    items.value = []
+    error.value = ''
+    pending.value = false
+    void refresh()
+  }, { immediate: true })
+  onBeforeUnmount(() => { revision++; clearTimeout(timer) })
+  provide(key, { items, active, pending, error, toggle, open })
+}

@@ -15,7 +15,7 @@ export const deliveryOf = value => DELIVERIES.some(d => d.value === value) ? val
 // What the person is told wherever they allow a website (docs/design/browser-secrets.md).
 export const BROWSER_PROMISE = 'AgentHub types it only on websites you allow.'
 export const BROWSER_RESET = 'First use can close tabs, discard unsaved input and sign out sites without cookies. Direct access (9222) turns off.'
-export const BROWSER_LIMIT = 'Use a strong password. A screenshot can show text displayed by the site. ' + BROWSER_RESET
+export const BROWSER_LIMIT = 'Use a strong password. A screenshot can show text displayed by the site. The site can also put the value in a downloaded file the agent can read. ' + BROWSER_RESET
 // SecretMask.MinLength.
 export const SHORT_SECRET_NOTE = 'Typing a browser secret by name requires at least 8 characters.'
 export const isShortSecret = value => Boolean(value) && [...value].length < 8

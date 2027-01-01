@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import BrowserPane from './BrowserPane.vue'
 import SessionWorkspace from './SessionWorkspace.vue'
-import { browserUrl, sharedBrowserUrl } from '../api.js'
+import DownloadLines from './workspace/DownloadLines.vue'
+import { api, browserUrl, sharedBrowserUrl } from '../api.js'
 
 vi.mock('../api.js', async importOriginal => {
   const actual = await importOriginal()
@@ -12,6 +13,8 @@ vi.mock('../api.js', async importOriginal => {
     browserDialog: vi.fn().mockResolvedValue({ pending: null }),
     api: {
       ...actual.api,
+      browserDownloads: vi.fn().mockResolvedValue([]),
+      armBrowserDownload: vi.fn(),
       sessionFileCapabilities: vi.fn().mockResolvedValue({ limits: { presentationPollMilliseconds: 60_000 } }),
       listSessionFiles: vi.fn().mockResolvedValue([]),
       getFilePresentation: vi.fn().mockResolvedValue(null)
@@ -126,4 +129,48 @@ describe('browser workspace', () => {
       wrapper.unmount()
     })
   })
+})
+
+it('arms one download, cancels and opens a completed file from the chat', async () => {
+  const rows = [{ transferId: 'earlier', state: 'complete', name: 'invoice.pdf', fileId: 'one',
+    site: 'https://example.com', size: 1024, discarded: 1 }]
+  api.browserDownloads.mockImplementation(async () => [...rows])
+  api.armBrowserDownload.mockImplementation(async (_, id) => {
+    if (id) rows.shift()
+    else rows.unshift({ transferId: 'next', viewer: true, state: 'armed' })
+    return { value: id ? { cancelled: true } : { transferId: 'next' } }
+  })
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { id: 's1', browser: { phase: 'Running' } }, canWrite: true },
+    slots: { default: DownloadLines }
+  })
+  await flushPromises()
+  novnc.instances.at(-1).listeners.connect()
+  await flushPromises()
+  const button = wrapper.get('[data-save-download]')
+  expect(button.attributes('aria-pressed')).toBe('false')
+  await button.trigger('click')
+  await flushPromises()
+  expect(button.attributes('aria-pressed')).toBe('true')
+  await button.trigger('click')
+  await flushPromises()
+  expect(api.armBrowserDownload).toHaveBeenLastCalledWith('s1', 'next')
+  expect(button.attributes('aria-pressed')).toBe('false')
+  expect(wrapper.get('[data-download]').text()).toContain('invoice.pdf')
+  expect(wrapper.get('[data-download]').text()).toContain('1 discarded')
+  await wrapper.get('[data-download] button').trigger('click')
+  expect(wrapper.get('[data-session-split]').attributes('data-pane')).toBe('files')
+  wrapper.unmount()
+  api.browserDownloads.mockResolvedValue([])
+})
+
+it.each([[false, null], [true, 'shared']])('leaves download controls out for viewers and links', async (canWrite, sharedToken) => {
+  const wrapper = mount(SessionWorkspace, { props: {
+    session: { id: 's1', browser: { phase: 'Running' } }, canWrite, sharedToken
+  } })
+  await flushPromises()
+  novnc.instances.at(-1).listeners.connect()
+  await flushPromises()
+  expect(wrapper.find('[data-save-download]').exists()).toBe(false)
+  wrapper.unmount()
 })

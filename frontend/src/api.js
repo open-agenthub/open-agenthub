@@ -164,6 +164,10 @@ export const api = {
   reserveSessionFile: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/files/reserve`, data),
   uploadSessionFile,
   completeSessionFile: (id, fileId) => req('POST', `/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}/complete`),
+  browserDownloads: id => req('GET', `/sessions/${encodeURIComponent(id)}/browser/downloads`),
+  armBrowserDownload: (id, transferId) => transferId
+    ? req('DELETE', `/sessions/${encodeURIComponent(id)}/browser/downloads/${encodeURIComponent(transferId)}`)
+    : req('POST', `/sessions/${encodeURIComponent(id)}/browser/downloads`, {}),
   listSessionFiles: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/files`),
   // A url a <video> element can play from: it fetches ranges itself and cannot send our header.
   issueSessionFileStream: (id, fileId) => req('POST', `/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}/stream`),

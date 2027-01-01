@@ -4,6 +4,8 @@ import {
   browserUrl, copyBrowserClipboard, copySharedBrowserClipboard, pasteBrowserClipboard,
   pasteSharedBrowserClipboard, resizeBrowserViewport, sharedBrowserUrl
 } from '../api.js'
+import DownloadButton from './DownloadButton.vue'
+import { useDownloads } from '../lib/browser-downloads.js'
 import BrowserDialog from './BrowserDialog.vue'
 import { openBrowserPopout } from '../lib/browser-popout.js'
 import { attachBrowserClipboard } from '../lib/browser-clipboard.js'
@@ -20,6 +22,15 @@ const props = defineProps({
   covers: { type: Boolean, default: false }
 })
 const emit = defineEmits(['popout-change', 'stop', 'cover'])
+const downloads = useDownloads()
+const canSave = computed(() => downloads && props.canWrite && !props.sharedToken && !poppedOut.value
+  && phase.value === 'Running' && connectionState.value === 'connected')
+watch(() => downloads?.error.value, message => { if (message) showClipboardNotice(message) })
+watch(() => downloads?.items.value[0]?.transferId, () => {
+  const row = downloads?.items.value[0]
+  if (row?.state === 'missed' && Date.now() - Date.parse(row.createdAt) < 10000 && props.canWrite)
+    showClipboardNotice('This download was not saved. Press Save next download first.')
+})
 const host = ref(null)
 const poppedOut = ref(false)
 let popout
@@ -270,10 +281,11 @@ onBeforeUnmount(() => {
   <section data-browser-pane class="browser-pane" :class="[`is-${phase.toLowerCase()}`, { standalone }]" :aria-label="statusLabel">
     <div v-if="!standalone" class="browser-strip">
       <!-- Nobody holds the browser alone: there is no lock, so the bar does not claim one (#783). -->
-      <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared with the agent' : 'The agent’s browser' }}</span></span>
+      <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared' : 'The agent’s browser' }}</span></span>
       <span v-if="clipboardNotice" class="browser-state is-notice" role="status">{{ clipboardNotice }}</span>
       <span v-else-if="connectionState !== 'connected' || phase !== 'Running'" class="browser-state">{{ statusLabel }}</span>
       <span class="strip-gap"></span>
+      <DownloadButton v-if="canSave" />
       <button v-if="canWrite && working && !standalone && !poppedOut" type="button" data-browser-stop aria-label="Stop the agent" title="Stop the agent — ends its current turn" @click="emit('stop')">Stop<span class="long">&nbsp;the agent</span></button>
       <button v-if="!standalone && !poppedOut" type="button" class="cover" data-browser-cover @click="emit('cover', !covers)">{{ covers ? 'Show chat' : 'Full screen' }}</button>
       <button v-if="!standalone && !poppedOut" type="button" class="pop-out" @click="popOut()">Pop out</button>
@@ -316,7 +328,15 @@ onBeforeUnmount(() => {
   .browser-strip .pop-out { display: none; }
   .browser-pane { border-radius: 0; }
 }
-@media (pointer: coarse) { .browser-strip button { min-height: 44px; } }
+@container (max-width: 640px) {
+  .browser-strip:has(.save-download) .browser-mark { font-size: 14px; }
+  .browser-strip:has(.save-download) button { padding-inline: 8px; }
+  .browser-strip .browser-state.is-notice { white-space: normal; }
+}
+@container (max-width: 370px) {
+  .browser-strip:has(.save-download) .browser-mark { display: none; }
+}
+@media (pointer: coarse), (max-width: 760px) { .browser-strip button { min-height: 44px; } }
 .browser-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-state.is-notice { font-weight: 600; }
 .browser-canvas { flex: 1; min-height: 0; overflow: hidden; border-radius: 13px; background: var(--pane-canvas); }
