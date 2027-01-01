@@ -12,9 +12,12 @@ const path = require('node:path');
  * unasked. The pod mounts the directory read-only; an init container writes it, because the plugin
  * path depends on whether the session runs the stock image or a custom one.
  *
- * `permission: "allow"` hands the decision to the plugin entirely. Left at OpenCode's defaults,
- * a call the hub had just approved would be asked again — in `opencode run` that second question
- * is answered by rejecting it.
+ * `permission` is not set here: this config outranks the person's and the repository's own, and would undo a
+ * `deny` of theirs. The plugin sets it (permission-rules.mjs).
+ *
+ * `enabled_providers: []` leaves OpenCode without a model until the plugin has loaded and takes it
+ * back (provider-list.mjs), so the tools stay off until then. A `permission: "deny"` taken back the
+ * same way is not enough: an agent definition's own permissions are applied after it and win.
  */
 function managedConfig(runtimeDir) {
   if (typeof runtimeDir !== 'string' || !path.isAbsolute(runtimeDir)) {
@@ -25,7 +28,7 @@ function managedConfig(runtimeDir) {
     autoupdate: false,
     share: 'disabled',
     plugin: ['file://' + path.join(runtimeDir, 'policy-plugin.mjs')],
-    permission: 'allow'
+    enabled_providers: []
   };
 }
 

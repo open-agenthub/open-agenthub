@@ -16,6 +16,12 @@ describe('session grant controls', () => {
     expect(wrapper.get('[data-browser-reset]').text()).toContain('Direct access (9222) turns off.')
     wrapper.unmount()
   })
+  it('says why a secret does not arrive', () => {
+    const wrapper = mount(SecretGrantsPicker, { props: { selected: ['a', 'b'], selectable: ['a', 'b'],
+      options: [{ id: 'a', name: 'BUN_SAMPLE', delivery: 'env', notice: 'Rename it.' }, { id: 'b', name: 'OTHER', delivery: 'env' }] } })
+    expect(wrapper.get('[data-secret-row="a"] [data-secret-notice]').text()).toBe('Rename it.')
+    expect(wrapper.find('[data-secret-row="b"] [data-secret-notice]').exists()).toBe(false)
+  })
   it('keeps project and direct grants visible while searching the remaining library', async () => {
     const wrapper = mount(SecretGrantsPicker, { attachTo: document.body, props: {
       options: ['TOKEN', 'OTHER', 'TOKEN', 'KEY'].map((name, i) => ({ id: String(i), name, delivery: 'env' })),

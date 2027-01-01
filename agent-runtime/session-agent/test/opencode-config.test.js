@@ -16,7 +16,10 @@ function tempDir() {
 test('managed config registers the policy plugin and hands approval to it', () => {
   const config = managedConfig('/opt/agenthub/session-agent/opencode');
   assert.deepEqual(config.plugin, ['file:///opt/agenthub/session-agent/opencode/policy-plugin.mjs']);
-  assert.equal(config.permission, 'allow');
+  // Set by the plugin: here it would outrank a deny of the person or the repository.
+  assert.ok(!('permission' in config));
+  // No model until the plugin has loaded and taken this back.
+  assert.deepEqual(config.enabled_providers, []);
   assert.equal(config.autoupdate, false);
   assert.equal(config.share, 'disabled');
   assert.throws(() => managedConfig('relative/path'), /absolute/);

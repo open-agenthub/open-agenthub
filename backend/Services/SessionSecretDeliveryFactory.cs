@@ -37,7 +37,8 @@ public static class SessionSecretDeliveryFactory
         var env = new Dictionary<string, byte[]>();
         var selected = SessionSecretStore.Read(store).Where(e => effectiveIds.Contains(e.Id)
             // Named one by one, so that a delivery added later is not mounted by default.
-            && e.Delivery is SessionSecretDelivery.Env or SessionSecretDelivery.File).ToList();
+            && e.Delivery is SessionSecretDelivery.Env or SessionSecretDelivery.File
+            && !SessionSecretStore.IsWithheld(e)).ToList();
         // Every write path refuses a set where two secrets land in one place (SessionSecretConflicts),
         // so this only meets one that two concurrent edits produced. Neither is delivered then: with
         // one dictionary key the later entry would silently win, and an agent working with a value
