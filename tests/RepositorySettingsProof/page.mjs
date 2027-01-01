@@ -82,6 +82,8 @@ for (const [key, one] of Object.entries(CASES)) {
       const target = await one.go(page)
       await page.waitForTimeout(250)
       if (target) await target.scrollIntoViewIfNeeded()
+      // The footer of New task covers the bottom, so the box goes to the middle.
+      await page.evaluate(() => document.querySelector('label.repository-settings')?.scrollIntoView({ block: 'center' }))
       await page.screenshot({ path: path.join(out, (process.env.BEFORE ? 'before-' : '') + name + '.png') })
       if (one.check && !process.env.BEFORE) await one.check(page, name)
       if (colorScheme === 'light' && !process.env.BEFORE) {
