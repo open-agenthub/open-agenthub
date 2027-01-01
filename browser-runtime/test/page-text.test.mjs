@@ -17,8 +17,8 @@ test('page text retains earlier entries and covers common presentation formats',
   assert.equal(mask('Welcome ' + first), 'Welcome [secret:first]');
   assert.equal(mask('another second value'), 'another [secret:second]');
   for (const variant of [first.toUpperCase(), first.replace('  ', ' '), encodeURIComponent(first),
-    encodeURIComponent(first).replaceAll('%20', '+').replace('!', '%21'),
-    encodeURIComponent(first).replace('%C3%BC', '%fc').replace('%3D', '='),
+    encodeURIComponent(first).replaceAll('%20', '+').replaceAll('!', '%21'),
+    encodeURIComponent(first).replaceAll('%C3%BC', '%fc').replaceAll('%3D', '='),
     new URLSearchParams({ q: first }).toString(), JSON.stringify(first),
     'Example  ü +!&amp;=&quot;']) {
     assert.equal(mask(variant), '[secret:first]');
