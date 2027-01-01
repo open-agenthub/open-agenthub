@@ -329,11 +329,16 @@ describe('New task page (#783)', () => {
     await wrapper.get('[data-routine-browser-switch]').setValue(true)
     expect(wrapper.get('[data-routine-browser-approve]').text()).toContain('allowed tools')
     expect(wrapper.get('[data-examples]').text()).toContain('portal')
+    const sites = wrapper.get('[data-routine-upload-sites]')
+    expect(sites.element.value).toBe('')
+    await sites.setValue('https://example.com\nhttps://example.com:444')
     await submit(wrapper)
-    expect(sent()).toMatchObject({ mode: 'Scheduled', scheduledBrowser: true })
+    expect(sent()).toMatchObject({ mode: 'Scheduled', scheduledBrowser: true,
+      routineUploadSites: ['https://example.com', 'https://example.com:444'] })
     // The choice belongs to routines. A task that starts now has the browser anyway, and the hub refuses the field.
     await wrapper.get('[data-when="now"]').trigger('click')
     await submit(wrapper)
+    expect(sent()).not.toHaveProperty('routineUploadSites')
     expect(sent()).toMatchObject({ mode: 'Interactive', scheduledBrowser: false })
     wrapper.unmount()
   })

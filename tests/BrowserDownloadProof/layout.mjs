@@ -20,6 +20,8 @@ await writeFile(join(root, 'display.js'), `export default class {
   disconnect() {}
 }`)
 await writeFile(join(root, 'fixture.js'), `import { createApp, h } from 'vue'
+import EditSessionDialog from './src/components/EditSessionDialog.vue'
+import { config } from './src/auth.js'
 import SessionWorkspace from './src/components/SessionWorkspace.vue'
 import Conversation from './src/components/workspace/ConversationTimeline.vue'
 import SecretRequestCard from './src/components/SecretRequestCard.vue'
@@ -68,7 +70,13 @@ window.fetch = async (url, opts = {}) => {
 }
 const session = { id:'demo', title:'Invoices', mode:'Interactive', phase:'Running', browser:{phase:'Running'} }
 const items = [{role:'user',text:'Save the January invoice.',index:0}, {role:'assistant',text:'I found invoice 127.',index:1}]
-createApp({ render: () => params.has('grant')
+config.scheduledBrowserEnabled = true
+const routine = { ...session, mode:'Scheduled', phase:'Scheduled', agent:'Claude', authMode:'Subscription',
+  policy:{allowedTools:[],allowedMcpTools:[],allowedCommands:[]}, repos:[], cpu:'500m',memory:'1Gi',
+  schedule:'0 6 * * *', prompt:'Send the weekly report', autoApprove:true, scheduledBrowser:true,
+  routineUploadSites:['https://example.com'] }
+createApp({ render: () => params.has('routine') ? h(EditSessionDialog,{ session:routine, projects:[] })
+  : params.has('grant')
   ? h('main',{style:'max-width:560px;margin:0 auto;padding:16px'},[h('h2','Browser access'),h(BrowserSiteFields,{id:'demo',sites:'https://example.com'})])
   : params.has('request') ? h('main',{style:'max-width:560px;height:100%;margin:0 auto'},[h(SecretRequestCard,{session})])
   : h(SessionWorkspace,{session,canWrite:true,working:true},{default:()=>h(Conversation,{sessionId:'demo',items})})

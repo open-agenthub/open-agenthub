@@ -80,3 +80,13 @@ The end of the flow intercepts local fixture pages for two HTTPS origins.
 It exercises the owner decision, transfer on another path of the same
 site, the visible receipt, a page redirect, a different port and removal
 before delivery. The browser never needs a portal account.
+
+The last stage changes the local fixture to a routine with one website.
+The fixture supplies the Job and pod identity. The real tool writes from
+its own fresh output directory and the page reads the selected bytes.
+A Files ID, workspace path and another port must all be refused immediately.
+The PostgreSQL run report tests cover the separate completion step.
+
+Use `--routine` with the layout and screenshot instructions above to check
+the routine editor. Compare the parent branch with this branch. The proof
+checks the Save button at both widths and tabs to the new field.

@@ -57,6 +57,8 @@ const offerRestart = computed(() => !scheduled.value && canApplyNow(props.sessio
 // When the changes apply, said once beside Save.
 const nextStartNote = computed(() => !scheduled.value && !offerRestart.value && resourcesDirty.value && props.session.phase === 'Running')
 const timingNote = computed(() => {
+  if (scheduled.value && f.value.openedUploadSites && (!f.value.scheduledBrowser || f.value.uploadSites !== f.value.openedUploadSites))
+    return 'Removing upload websites takes effect immediately. Other changes apply next run.'
   if (scheduled.value) return 'Changes apply from the next scheduled run; a run in progress keeps going.'
   if (offerRestart.value && restartNow.value) return ''
   if (offerRestart.value) return `The new ${restartWhat.value} apply at the next start; everything else applies now.`
@@ -125,6 +127,8 @@ function reset(session) {
     runAsRoot: !!session.runAsRoot,
     autoApprove: !!session.autoApprove,
     scheduledBrowser: !!session.scheduledBrowser,
+    uploadSites: (session.routineUploadSites || []).join('\n'),
+    openedUploadSites: (session.routineUploadSites || []).join('\n'),
     autoUpdateRuntimeImages: session.autoUpdateRuntimeImages ?? 'default',
     mcpConfigJson: session.mcpConfigJson || '',
     projectId: session.projectId || '',
@@ -234,6 +238,8 @@ async function save() {
       // the description ("" clears it) is plain metadata and applies immediately too.
       ? { commitTrailer: f.value.commitTrailer, schedule: f.value.schedule, timeZone: f.value.timeZone, title: f.value.title, description: f.value.description, projectId: f.value.projectId || null, autoApprove: f.value.autoApprove, ...expiry,
           ...(f.value.scheduledBrowser !== !!props.session.scheduledBrowser ? { scheduledBrowser: f.value.scheduledBrowser } : {}),
+          ...(f.value.scheduledBrowser && f.value.uploadSites !== f.value.openedUploadSites
+            ? { routineUploadSites: f.value.uploadSites.split('\n').filter(line => line.trim()) } : {}),
           // The task is patched into the CronJob's template like the schedule (#724). Sent only when
           // changed, so saving a title does not rewrite the template.
           ...(taskEdited.value ? { prompt: f.value.prompt, expectedPrompt: openedPrompt.value } : {}) }
@@ -321,7 +327,7 @@ async function save() {
 
       <div v-if="scheduled" class="card sect">
         <RoutineFields v-model:schedule="f.schedule" v-model:time-zone="f.timeZone" :saved="session" />
-        <RoutineBrowserField v-model="f.scheduledBrowser" :auto-approve="f.autoApprove"
+        <RoutineBrowserField v-model="f.scheduledBrowser" v-model:sites="f.uploadSites" :has-sites="!!f.openedUploadSites" :auto-approve="f.autoApprove"
           :updates-runtime="!!session.outdatedImage && !session.scheduledBrowser" :own-image="!!session.image" />
         <p class="note">A previous job may delay the run.</p>
       </div>

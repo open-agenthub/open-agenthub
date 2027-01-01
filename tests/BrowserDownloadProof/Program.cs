@@ -64,6 +64,18 @@ try
     });
     app.UseAuthorization();
     app.MapDelete("/fixture/files", (IArtifactStore objects) => ((Objects)objects).Clear());
+    app.MapPost("/fixture/routine", async () =>
+    {
+        await using var connection = new NpgsqlConnection(pg.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("""
+            UPDATE sessions SET mode='Scheduled' WHERE id='demo';
+            UPDATE sessions SET scheduled_browser=true,run_uid='job',
+                routine_upload_sites='{"https://portal.example.com":"grant"}' WHERE id='demo';
+            UPDATE browser_leases SET run_uid='job',agent_pod_uid='pod' WHERE session_id='demo';
+            """, connection);
+        await command.ExecuteNonQueryAsync();
+    });
     app.MapControllers();
     await app.StartAsync();
     Console.WriteLine(app.Urls.Single());
@@ -90,11 +102,13 @@ public class Local : DispatchProxy, IBrowserRequestAuthorizer, IAgentCallbackAut
     private static readonly BrowserConnection Connection = new(new(BrowserPhase.Running), "", new("127.0.0.1", Hash), "one");
     public Task<BrowserCaller?> AuthorizeAsync(string sessionId, string? token, IPAddress sourceIp,
         ScheduledRun? claimed = null, CancellationToken ct = default) =>
-        Task.FromResult(sessionId == Session.Id && token == Session.CallbackToken ? new BrowserCaller(Session) : null);
+        Task.FromResult(sessionId == Session.Id && token == Session.CallbackToken ? new BrowserCaller(Session, claimed is null ? null : new ScheduledRun("job", "pod") { UploadGrants = ["grant"] }) : null);
     public Task<SessionRecord?> AuthorizeAsync(HttpRequest request, string sessionId, CancellationToken ct = default) =>
         Task.FromResult(sessionId == Session.Id && request.Headers["X-Agent-Token"] == Session.CallbackToken ? Session : null);
     protected override object? Invoke(MethodInfo? method, object?[]? args) => method?.Name switch
     {
+        "RunLeaseAsync" => Task.FromResult(new BrowserLease("demo", "one", Hash, BrowserPhase.Running,
+            "127.0.0.1", null, DateTime.UtcNow, DateTime.UtcNow, "job", "pod")),
         "EnsureAsync" or "GetConnectionAsync" => Task.FromResult(Connection),
         "LeaseSessionAsync" => Task.FromResult(args![0] is "one" && args[1] is "fixture-browser" ? Session : null),
         "MaskSessionTextsAsync" => Task.FromResult<IReadOnlyList<string>>(((IReadOnlyList<string>)args![1]!)

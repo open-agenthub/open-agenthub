@@ -509,6 +509,20 @@ describe('agent-aware session dialogs', () => {
     expect(mocks.api.updateSession.mock.calls[0][1]).not.toHaveProperty('systemPrompt')
   })
 
+  it('leaves untouched upload sites alone and warns before switching them off', async () => {
+    const session = { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', prompt: 'Report',
+      scheduledBrowser: true, routineUploadSites: ['https://example.com'] }
+    const wrapper = mount(EditSessionDialog, { props: { session, projects: [] }, ...mountOptions })
+    await wrapper.get('[data-submit]').trigger('click')
+    expect(mocks.api.updateSession.mock.calls[0][1]).not.toHaveProperty('routineUploadSites')
+    await wrapper.get('[data-routine-upload-sites]').setValue('')
+    await wrapper.get('[data-submit]').trigger('click')
+    expect(mocks.api.updateSession.mock.calls[1][1].routineUploadSites).toEqual([])
+    await wrapper.get('[data-routine-browser-switch]').setValue(false)
+    expect(wrapper.text()).toContain('clears all allowed upload websites')
+    expect(wrapper.find('[data-routine-upload-sites]').exists()).toBe(false)
+  })
+
   it('switches the browser of a routine and sends that only when changed', async () => {
     const routine = { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', prompt: 'Summarise the night', scheduledBrowser: false }
     const wrapper = mount(EditSessionDialog, { props: { session: routine, projects: [] }, ...mountOptions })

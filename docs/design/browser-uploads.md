@@ -37,19 +37,6 @@ session launch clears it, including resume and a runtime update. Also clear
 it on mode or owner change and deletion. Copies start empty. Keeping grants
 across launches was rejected because a person could forget the earlier choice.
 
-## B2. Separate follow-up for routines
-
-The routine editor will offer its own initially empty owner-managed HTTPS
-list. Explain before saving that turning off browser access clears the list.
-Additions apply to the next run. Removal applies immediately to new claims.
-Verify the active run and lease. Refuse an unlisted website immediately,
-without an approval card. Only accept regular files in a fresh output folder
-for this run, with each directory pinned and no hidden paths, symlinks or
-multiply linked files. The agent can copy data it can read into that folder.
-Do not infer provenance from file timestamps or offer arbitrary workspace
-paths or Files IDs. Report each attempt with masked names, sizes, website
-and outcome. Selection does not prove that the site processed the file.
-
 ## What the browser checks
 
 Accept HTTPS and loopback HTTP for local development. Use the actual
@@ -154,13 +141,17 @@ same field, origin, digest and size checks as interactive delivery.
 Missing approval means immediate refusal. Never queue a question for an
 unattended run.
 
-Give the run a fresh output directory. Apply the same pinned directory
+Give the browser tool process a fresh private output directory at startup
+and name it in the upload tool description. Restarting that process gives
+the run a new empty directory. File timestamps cannot establish provenance.
+Reject multiply linked files even if the second name is outside the folder. Apply the same pinned directory
 walk at request and delivery, reject links (including hard links), and
 exclude Files IDs. This is a selection rule. A run can copy data that it
 can already read. The editor must explain what the owner is allowing.
 
-Keep masked file names, sizes, website and outcome on each run's receipts
+Keep masked file names, sizes, website and outcome on each run’s deliveries
 in the conversation. Summarize counts by website and refusals for that
-run in its report and any owner completion messages. Unconfirmed delivery
+run in its report and any owner completion messages. A refusal before
+selection has no verified website or names. Record only the refusal. Unconfirmed delivery
 stays distinct from success. A refusal does not choose the run status.
 The agent decides whether it can still finish the task.
