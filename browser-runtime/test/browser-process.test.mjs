@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import net from 'node:net';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserProcess, BrowserPort } from '../browser-process.mjs';
@@ -45,6 +46,25 @@ test('a later grant starts a fresh browser with the same cookies', {
     await page.goto(site + '/');
     await page.locator('input').focus();
   };
+  // A real loopback origin lets Chromium install a worker without contacting a site.
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', request.url === '/worker.js' ? 'text/javascript' : 'text/html');
+    response.end('');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const profile = launcher.profile;
+  await supervisor.context.addInitScript(() => { window.exampleNote = 'first'; });
+  await old.goto(origin);
+  await old.evaluate(async () => {
+    await navigator.serviceWorker.register('/worker.js');
+    await navigator.serviceWorker.ready;
+  });
+  const state = page => page.evaluate(async () =>
+    [window.exampleNote ?? null, (await navigator.serviceWorker.getRegistrations()).length]);
+  assert.deepEqual(await state(old), ['first', 1]);
   await visit(old);
   await old.evaluate(() => { localStorage.setItem('status', 'first'); document.cookie = 'signed=in'; });
   const type = async () => {
@@ -74,6 +94,10 @@ test('a later grant starts a fresh browser with the same cookies', {
   assert.equal(supervisor.context.pages().length, 1);
   const fresh = supervisor.context.pages()[0];
   assert.equal(fresh.url(), 'about:blank');
+  assert.notEqual(launcher.profile, profile);
+  await assert.rejects(access(profile), { code: 'ENOENT' });
+  await fresh.goto(origin);
+  assert.deepEqual(await state(fresh), [null, 0]);
   await visit(fresh);
   assert.deepEqual(await fresh.evaluate(() => [document.cookie, localStorage.length]), ['signed=in', 0]);
   assert.equal(await prepare(), 204);
