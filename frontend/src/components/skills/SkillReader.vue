@@ -93,21 +93,27 @@ function ask() { asking.value = true; restoreError.value = ''; restoreDone.value
 function keep() { asking.value = false; return focusOn('[data-skill-restore]') }
 async function restore() {
   const version = picked.value
+  let loaded = true
   restoring.value = true; restoreError.value = ''
   try {
+    // The number is in this answer. What is loaded after it can be newer, or fail to load.
     const { version: made } = await api.restoreSkillVersion(props.id, version)
+    restoreDone.value = `Version ${version} was restored as version ${made}.`
     props.restored()
-    const loaded = await load(), inUse = skill.value?.version
-    restoring.value = false
-    // The restore is done, whatever the page knows by now: loading can fail, and an agent can save again in between.
-    restoreDone.value = `Version ${version} was restored ` + (!loaded ? `as version ${made}.`
-      : inUse === made ? `as version ${made}, and is in use.` : `as version ${made}. Version ${inUse} was saved after it and is in use.`)
-    await focusOn(loaded ? '.versions .on' : '[data-skill-error] button')
+    loaded = await load()
   } catch (e) {
-    restoring.value = false
-    restoreError.value = `Version ${version} was not restored. ${e.status === 404 ? GONE : readableError(e)}`
-    await focusOn('[data-skill-restore-no]')
+    if (e.status >= 400 && e.status < 500) {
+      restoreError.value = `Version ${version} was not restored. ${e.status === 404 ? GONE : readableError(e)}`
+      restoring.value = false
+      return focusOn('[data-skill-restore-no]')
+    }
+    // No answer, or a broken one: the hub may have done it all the same.
+    restoreError.value = `It is not known whether version ${version} was restored. Look at the list of versions before you try again.`
+    props.restored()
+    loaded = await load()
   }
+  restoring.value = false
+  await focusOn(loaded ? '.versions .on' : '[data-skill-error] button')
 }
 </script>
 

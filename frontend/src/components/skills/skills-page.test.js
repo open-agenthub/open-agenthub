@@ -228,7 +228,7 @@ describe('an open skill', () => {
     await page.get('[data-skill-restore-yes]').trigger('click'); await flushPromises()
     expect(api.restoreSkillVersion).toHaveBeenCalledWith('a', 1)
     expect(api.skill).toHaveBeenCalledTimes(2)
-    expect(page.get('[data-skill-restore-done]').text()).toBe('Version 1 was restored as version 4, and is in use.')
+    expect(page.get('[data-skill-restore-done]').text()).toBe('Version 1 was restored as version 4.')
     wrapper.unmount()
 
     api.skill.mockResolvedValue(full(3, '# three', { mine: false, owner: 'alice' }))
@@ -256,13 +256,13 @@ describe('an open skill', () => {
     await page.get('[data-skill-restore-yes]').trigger('click')
     expect(page.get('[data-skill-version="2"]').attributes('disabled')).toBeDefined()
     await page.get('[data-skill-read]').trigger('click')
-    fail(new Error('The skill changed concurrently')); await flushPromises()
+    fail(Object.assign(new Error('The skill changed concurrently'), { status: 400 })); await flushPromises()
     expect(page.get('[data-skill-restore-error]').text()).toContain('Version 1 was not restored.')
   })
 
   it.each([
     ['the page could not be loaded after it', () => api.skill.mockRejectedValue(new Error('offline')), 'Version 1 was restored as version 4.', true],
-    ['an agent saved once more', () => api.skill.mockResolvedValue(full(5, '# five')), 'Version 1 was restored as version 4. Version 5 was saved after it and is in use.', false]
+    ['an agent saved once more', () => { api.skill.mockResolvedValue(full(5, '# five')); api.skillVersions.mockResolvedValue([5, 4, 3, 2, 1].map(version => ({ version, comment: '', createdAt: now, savedBy: { kind: 'you' } }))) }, 'Version 1 was restored as version 4.', false]
   ])('tells the right version when %s', async (_, then, words, failed) => {
     api.restoreSkillVersion.mockResolvedValue({ version: 4 })
     const page = await open('/skills/a')
@@ -274,6 +274,20 @@ describe('an open skill', () => {
     expect(page.find('[data-skill-error]').exists()).toBe(failed)
     expect(document.activeElement.closest(failed ? '[data-skill-error]' : '.versions')).toBeTruthy()
     expect(page.find('[data-skill-restore-error]').exists()).toBe(false)
+  })
+
+  it.each([['no connection', undefined], ['a broken answer', 502]])('does not claim to know how a restore ended after %s, and looks', async (_, status) => {
+    const page = await open('/skills/a')
+    await page.get('[data-skill-changes]').trigger('click'); await flushPromises()
+    await page.get('[data-skill-version="1"]').trigger('click'); await page.get('[data-skill-restore]').trigger('click')
+    api.restoreSkillVersion.mockRejectedValue(Object.assign(new Error('x'), { status }))
+    const before = [api.skill.mock.calls.length, api.browseSkills.mock.calls.length]
+    await page.get('[data-skill-restore-yes]').trigger('click'); await flushPromises()
+    expect(page.get('[data-skill-restore-error]').text()).toBe('It is not known whether version 1 was restored. Look at the list of versions before you try again.')
+    expect(page.get('[data-skill-restore-done]').text()).toBe('')
+    expect(api.skill.mock.calls.length).toBe(before[0] + 1)
+    expect(api.browseSkills.mock.calls.length).toBeGreaterThan(before[1])
+    expect(document.activeElement.closest('.versions')).toBeTruthy()
   })
 
   it('refreshes the list also when the person has left before the restore was done', async () => {

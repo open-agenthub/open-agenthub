@@ -54,12 +54,15 @@ try {
   const blocked = await page.locator('[data-skill-version="2"]').isDisabled()
   await page.locator('[data-skill-read]').click(); await page.locator('[data-skill-restore-error]').waitFor()
   say(blocked && /Version 1 was not restored\. .*changed concurrently/.test(await text('[data-skill-restore-error]')), 'a refused restore is told, also on the other tab: ' + await text('[data-skill-restore-error]'))
-  await page.locator('[data-skill-changes]').click(); await page.locator('[data-skill-restore-yes], [data-skill-restore]').first().waitFor()
-  if (await page.locator('[data-skill-restore]').count()) await page.locator('[data-skill-restore]').click()
-  await page.locator('[data-skill-restore-yes]').click()
-  await page.locator('[data-skill-version="3"]').waitFor()
+  // The hub does it, but its answer is lost on the way.
+  const again = async () => { await page.locator('[data-skill-changes]').click(); await page.locator('[data-skill-version="1"]').click(); await page.locator('[data-skill-restore]').click(); await page.locator('[data-skill-restore-yes]').click() }
+  await page.route('**/restore', async route => { await route.fetch(); await route.abort() }, { times: 1 })
+  await again(); await page.locator('[data-skill-restore-error]', { hasText: 'not known' }).waitFor(); await page.locator('[data-skill-version="3"]').waitFor()
+  say(true, 'after a lost answer: ' + await text('[data-skill-restore-error]') + ' The list shows version 3.')
+  await again()
+  await page.locator('[data-skill-version="4"]').waitFor()
   const stored = (await call('GET', '/skills/' + checkout.id)).body
-  say(stored.version === 3 && /First text/.test(stored.content) && stored.files[0].content === 'echo one\n', 'restoring made version 3 with text and file of version 1')
+  say(stored.version === 4 && /First text/.test(stored.content) && stored.files[0].content === 'echo one\n', 'restoring made version 4 with text and file of version 1')
   await page.waitForTimeout(300); say(await on('data-skill-version'), 'after restoring, the focus is on the new version: ' + await text('[data-skill-restore-done]'))
   say(/Restored version 1/.test(await text('[data-skill-why]')), 'the new version says what it is')
   await page.locator('[data-skill-read]').click()
