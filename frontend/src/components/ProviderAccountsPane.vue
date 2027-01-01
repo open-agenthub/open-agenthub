@@ -1,7 +1,9 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { nextTick, onMounted, ref } from 'vue'
 import { api } from '../api.js'
 import { accountLimitLabel, accountsFor, agentOptions, isAccountExhausted } from '../lib/agent.js'
+import { accountValidity, isRefusedToken, isSetupToken } from '../lib/setup-token.js'
+import SetupTokenForm from './SetupTokenForm.vue'
 
 /**
  * The stored provider logins, as accounts: one list per agent with label, identity, default
@@ -76,6 +78,49 @@ const makeDefault = (agent, account) =>
 const remove = (agent, account) =>
   run(`${agent}/${account.id}`, () => api.deleteProviderAccount(agent, account.id))
 
+// A setup token: `form` is '', 'new', or the id of the account whose token is replaced.
+const form = ref('')
+const note = ref('')
+const removing = ref('')
+const root = ref(null)
+const focus = async selector => { await nextTick(); root.value?.querySelector(selector)?.focus() }
+function openForm(id) {
+  removing.value = ''
+  note.value = ''
+  form.value = id
+}
+function closeForm() {
+  const id = form.value
+  form.value = ''
+  return focus(id === 'new' ? '[data-add-setup-token]' : `[data-provider-account="${id}"] [data-token-replace]`)
+}
+const sessions = n => n === 1 ? 'One session' : `${n} sessions`
+async function stored({ restarted = 0, failed = 0 } = {}) {
+  note.value = (form.value === 'new' ? 'Token stored.' : 'Token replaced.')
+    + (restarted ? ` ${sessions(restarted)} will restart with it.` : '')
+    + (failed ? ` ${sessions(failed)} could not be reached and will use it after the next start.` : '')
+  await load()
+  await closeForm()
+  emit('changed')
+}
+// A sign-in can be made again in a session. A token is gone for good, so this asks first.
+function askRemove(agent, account) {
+  if (!isSetupToken(account)) return remove(agent, account)
+  form.value = ''
+  note.value = ''
+  removing.value = account.id
+  return focus('[data-remove-keep]')
+}
+function keep(id) {
+  removing.value = ''
+  return focus(`[data-provider-account="${id}"] [data-account-remove]`)
+}
+async function removeToken(agent, account) {
+  await remove(agent, account)
+  removing.value = ''
+  await focus('[data-add-setup-token]')
+}
+
 // The way out of a wrong limit detection (docs/account-limits.md): the mark is lifted and the
 // account goes back into the rotation for new sessions and failovers at once.
 const clearExhausted = (agent, account) =>
@@ -90,7 +135,7 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
 </script>
 
 <template>
-  <div class="accounts" data-provider-accounts>
+  <div ref="root" class="accounts" data-provider-accounts>
     <div class="head">
       <label>Provider logins</label>
       <small>Sign-in happens inside an Interactive session; every login is kept as an account you can pick per session.</small>
@@ -99,8 +144,7 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
       <div class="provider-name">{{ agent }}</div>
       <template v-if="accountsFor(accounts, agent).length">
         <small :data-credential-status="statusKey[agent]">
-          {{ accountsFor(accounts, agent).length === 1 ? 'One' : accountsFor(accounts, agent).length }} {{ agent }} subscription
-          {{ accountsFor(accounts, agent).length === 1 ? 'login is' : 'logins are' }} stored.
+          {{ accountsFor(accounts, agent).length === 1 ? `One ${agent} account is` : `${accountsFor(accounts, agent).length} ${agent} accounts are` }} stored.
         </small>
         <ul class="list">
           <li v-for="account in accountsFor(accounts, agent)" :key="account.id" class="row" :data-provider-account="account.id">
@@ -112,12 +156,14 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
               <template v-else>
                 <span class="label" data-account-label>{{ account.label }}</span>
                 <span v-if="account.isDefault" class="badge" data-account-default>default</span>
+                <span v-if="isSetupToken(account)" class="badge kind" data-account-kind>setup token</span>
                 <span v-if="isAccountExhausted(account)" class="badge limit" data-account-exhausted
                   :title="account.exhaustedReason || ''">{{ accountLimitLabel(account) }}</span>
               </template>
               <span v-if="identity(account)" class="identity" data-account-identity>{{ identity(account) }}</span>
+              <span v-if="accountValidity(account)" class="until" :class="{ warn: accountValidity(account).warn }" data-account-validity>{{ accountValidity(account).text }}</span>
             </div>
-            <div class="actions">
+            <div class="actions" :class="{ refused: isRefusedToken(account) }">
               <template v-if="editing === `${agent}/${account.id}`">
                 <button type="button" class="chip" data-account-save-label :disabled="busy === `${agent}/${account.id}`"
                   @click="saveLabel(agent, account)">save</button>
@@ -127,13 +173,21 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
                 <button v-if="isAccountExhausted(account)" type="button" class="chip" data-account-clear-exhausted
                   :disabled="busy === `${agent}/${account.id}`" @click="clearExhausted(agent, account)">clear limit</button>
                 <button type="button" class="chip" data-account-rename @click="startRename(agent, account)">rename</button>
+                <button v-if="isSetupToken(account)" type="button" class="chip replace" data-token-replace
+                  :aria-label="`Replace token of ${account.label}`" @click="openForm(account.id)">replace token</button>
                 <button v-if="!account.isDefault" type="button" class="chip" data-account-make-default
                   :disabled="busy === `${agent}/${account.id}`" @click="makeDefault(agent, account)">make default</button>
                 <button type="button" class="chip del" data-account-remove :disabled="busy === `${agent}/${account.id}`"
                   :aria-label="`Remove stored ${agent} login ${account.label}`"
-                  @click="remove(agent, account)">{{ busy === `${agent}/${account.id}` ? 'removing…' : 'remove ✕' }}</button>
+                  @click="askRemove(agent, account)">{{ busy === `${agent}/${account.id}` ? 'removing…' : 'remove ✕' }}</button>
               </template>
             </div>
+            <div v-if="removing === account.id" class="ask" role="group" :aria-label="`Remove ${account.label}?`" data-remove-ask>
+              <p><strong>Remove “{{ account.label }}”?</strong> Running sessions on it go on until they are restarted or switched; then they need another account. This does not make the token invalid: do that in your Claude account settings.</p>
+              <span><button type="button" data-remove-keep @click="keep(account.id)">Keep</button><button type="button" class="danger"
+                data-remove-confirm :disabled="!!busy" @click="removeToken(agent, account)">Remove</button></span>
+            </div>
+            <SetupTokenForm v-if="form === account.id" class="replace-form" :account="account" @stored="stored" @cancel="closeForm" />
           </li>
         </ul>
       </template>
@@ -146,6 +200,11 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
       <small v-else :data-credential-status="statusKey[agent]">
         No {{ agent }} subscription login is stored yet. Sign in during an Interactive {{ agent }} session.
       </small>
+      <template v-if="agent === 'Claude' && listed">
+        <p v-if="note" class="note" role="status" data-setup-note>{{ note }}</p>
+        <SetupTokenForm v-if="form === 'new'" @stored="stored" @cancel="closeForm" />
+        <button v-else type="button" class="add" data-add-setup-token @click="openForm('new')">Add setup token</button>
+      </template>
     </section>
     <p v-if="error" class="err" data-provider-accounts-error>{{ error }}</p>
   </div>
@@ -163,12 +222,22 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
 .who input { width: 220px; max-width: 100%; }
 .label { font-size: 13px; font-weight: 700; color: var(--strong); }
 .badge { font-family: var(--mono); font-size: 10px; color: var(--ok); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
+.badge.kind { color: var(--accent); border-color: var(--accent); }
+.until { flex-basis: 100%; color: var(--muted); font-size: 12px; }
+.until.warn { color: var(--warn); }
+.note { margin: 10px 0 0; font-size: 13px; }
+.add { margin-top: 10px; min-height: 36px; }
+.ask, .replace-form { flex-basis: 100%; }
+.ask { padding-top: 8px; border-top: 1px solid var(--border-2); font-size: 13px; }
+.ask p { margin: 0 0 8px; }
+.ask span { display: flex; justify-content: flex-end; gap: 8px; }
+.row:has(.ask), .row:has(.replace-form) { flex-wrap: wrap; }
 .badge.limit { color: var(--warn); border-color: var(--warn); }
 .identity { font-family: var(--mono); font-size: 11px; color: var(--muted-3); overflow: hidden; text-overflow: ellipsis; }
 .actions { display: flex; gap: 6px; flex-shrink: 0; }
 .chip {
   width: auto; font-family: var(--mono); font-size: 10px; cursor: pointer; background: none;
-  color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px;
+  color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; min-height: 26px;
 }
 .chip:hover { border-color: var(--accent); color: var(--accent); }
 .chip.del { color: var(--danger); border-color: var(--border); }
@@ -177,5 +246,12 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
 .err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
 @media (max-width: 600px) {
   .row { flex-wrap: wrap; }
+  .actions { flex-wrap: wrap; flex-shrink: 1; }
+  /* The one thing that helps a refused token comes first. */
+  .actions.refused .replace { order: -1; }
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .add, .ask button { min-height: 44px; }
+  .row .chip { min-height: 44px; min-width: 44px; padding-inline: 12px; font-size: 12px; }
 }
 </style>

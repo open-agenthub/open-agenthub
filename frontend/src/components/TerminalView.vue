@@ -3,7 +3,7 @@ import { saveTime, useProgressWarnings } from '../lib/progress-warning.js'
 import SessionMark from './SessionMark.vue'
 import NavIcon from './NavIcon.vue'
 import { readingBars } from '../lib/reading-bars.js'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import TerminalPane from './TerminalPane.vue'
 import SessionWorkspace from './SessionWorkspace.vue'
 import WorkspaceStream from './workspace/WorkspaceStream.vue'
@@ -565,6 +565,12 @@ const autoSwitchedLabel = computed(() => {
 // over is what the person wants to know — the hub has already tried (or was told not to).
 const accountAtLimit = computed(() => !props.sharedToken && capabilities.value.canManage && isLive.value
   && props.session?.authMode === 'Subscription' && isAccountExhausted(currentAccount.value))
+// What the session agent reports about its own start (docs/claude-setup-token.md).
+const openSettings = inject('openSettings', null)
+const hasRuntimeNotice = name => !props.sharedToken && capabilities.value.canManage && isLive.value && !!props.session?.runtimeNotices?.includes(name)
+const tokenRefused = computed(() => hasRuntimeNotice('setup-token-refused'))
+const extensionDismissed = ref('')
+const extensionMissing = computed(() => hasRuntimeNotice('extension-missing') && extensionDismissed.value !== props.session.id)
 const hasAlternative = computed(() => availableAlternatives(accountList.value, currentAccountId.value).length > 0)
 const pendingAccountId = ref('')
 const pendingAccount = computed(() =>
@@ -1061,6 +1067,19 @@ function interruptWorkspaceAgent() {
         <span class="perm-summary">The previous account hit its usage limit; the agent restarted on this one and resumed the conversation.</span>
       </div>
       <div class="perm-actions"><button class="bar-btn" data-account-switched-dismiss @click="autoSwitched = null">Dismiss</button></div>
+    </div>
+    <div v-if="tokenRefused" class="perm" data-setup-token-refused>
+      <span class="ask-dot"></span>
+      <div class="perm-text">
+        <strong>Claude no longer accepts the setup token{{ currentAccount ? ` “${currentAccount.label}”` : '' }}.</strong>
+        <span class="perm-summary whole">Replace it in the settings and this session restarts with the new one, or switch the session to another account.</span>
+      </div>
+      <div v-if="openSettings" class="perm-actions"><button class="bar-btn" data-setup-token-settings @click="openSettings('credentials')">Open settings</button></div>
+    </div>
+    <div v-if="extensionMissing" class="perm acct-note" data-extension-missing>
+      <span class="ask-dot msg-dot"></span>
+      <div class="perm-text"><span class="perm-summary whole">The AgentHub extension for Claude Code is not running here. Usage limits are read from the screen, and messages from other sessions arrive at the end of a turn.</span></div>
+      <div class="perm-actions"><button class="bar-btn" data-extension-missing-dismiss @click="extensionDismissed = session.id">Dismiss</button></div>
     </div>
     <div v-if="accountAtLimit" class="perm" data-account-at-limit :data-has-alternative="hasAlternative ? 'true' : 'false'">
       <span class="ask-dot"></span>
@@ -1806,4 +1825,6 @@ function interruptWorkspaceAgent() {
 @container session-view (min-width: 1100px) {
   .bar-status { display: inline; }
 }
+/* Advice, not a command to recognise: cut after a few words it says nothing. */
+.perm-summary.whole { white-space: normal; overflow: visible; }
 </style>

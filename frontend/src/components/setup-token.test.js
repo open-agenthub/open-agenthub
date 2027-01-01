@@ -1,0 +1,138 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import ProviderAccountsPane from './ProviderAccountsPane.vue'
+import AgentDecisionCard from './AgentDecisionCard.vue'
+import { accountOptionLabel, availableAlternatives, defaultAccountId } from '../lib/agent.js'
+import { accountValidity, inOneYear, setupTokenMistake, setupTokenNote, startsLikeSetupToken } from '../lib/setup-token.js'
+
+const api = vi.hoisted(() => ({
+  listProviderAccounts: vi.fn(), updateProviderAccount: vi.fn(), deleteProviderAccount: vi.fn(),
+  addSetupToken: vi.fn(), replaceSetupToken: vi.fn()
+}))
+vi.mock('../api.js', () => ({ api, config: {} }))
+
+const TOKEN = 'sk-ant-oat01-' + 'made-up-'.repeat(8)
+const signIn = { id: 'a1', label: 'Mara', email: 'mara@example.com', isDefault: true }
+const token = { id: 'a2', label: 'Build server', kind: 'setup-token', expiresAt: '2027-12-01' }
+const refused = { id: 'a3', label: 'Old laptop', kind: 'setup-token', needsLogin: true }
+const now = new Date(2027, 10, 20, 23, 30).getTime()
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  api.listProviderAccounts.mockResolvedValue({ Claude: [signIn, token, refused] })
+  api.deleteProviderAccount.mockResolvedValue(null)
+})
+async function pane() {
+  const wrapper = mount(ProviderAccountsPane, { attachTo: document.body })
+  await flushPromises()
+  return wrapper
+}
+
+describe('what is said about a setup token', () => {
+  it('warns in the last 30 days and counts calendar days', () => {
+    expect(accountValidity(token, new Date(2027, 9, 31).getTime()).warn).toBe(false)
+    expect(accountValidity(token, new Date(2027, 10, 1).getTime())).toMatchObject({ warn: true, text: expect.stringContaining('in 30 days') })
+    expect(accountValidity(token, now).text).toContain('in 11 days')
+    expect(accountValidity(token, new Date(2027, 10, 30, 12).getTime()).text).toContain('in 1 day,')
+    expect(accountValidity(token, new Date(2027, 11, 1, 23).getTime()).text).toBe('Expires today')
+    expect(accountValidity(token, new Date(2027, 11, 2).getTime()).text).toMatch(/^Expired on/)
+    expect(accountValidity({ ...token, expiresAt: null }, now)).toEqual({ warn: false, text: 'No expiry date given' })
+    expect(accountValidity(signIn, now)).toBe(null)
+    expect(accountValidity({ ...signIn, needsLogin: true }, now).text).toContain('Sign in again')
+  })
+  it('names it in pickers, where it has no address', () => {
+    expect(accountOptionLabel({ ...token, expiresAt: null })).toBe('Build server — setup token')
+    expect(setupTokenNote(token, now)).toMatch(/^setup token, expires /)
+    expect(setupTokenNote(refused, now)).toBe('setup token, no longer accepted')
+  })
+  it('passes over a refused token, but not over a refused sign-in', () => {
+    expect(defaultAccountId([{ ...refused, isDefault: true }, token])).toBe('a2')
+    expect(defaultAccountId([{ ...refused, isDefault: true }])).toBe('a3')
+    expect(defaultAccountId([token, { ...signIn, needsLogin: true }])).toBe('a1')
+    expect(availableAlternatives([signIn, token, refused], 'a1').map(a => a.id)).toEqual(['a2'])
+  })
+  it('tells an API key from a token, and says nothing while one is typed', () => {
+    for (const text of ['', 'sk-', 'sk-ant-oat01-', TOKEN, TOKEN.slice(0, 30) + '\n  ' + TOKEN.slice(30)]) expect(setupTokenMistake(text)).toBe('')
+    expect(setupTokenMistake('sk-ant-' + 'api03-made-up')).toContain('API key')
+    expect(setupTokenMistake('hello')).toContain('not a setup token')
+    expect([startsLikeSetupToken('sk-ant-oat01-'), startsLikeSetupToken(TOKEN)]).toEqual([false, true])
+    expect(inOneYear(new Date(2027, 0, 5))).toBe('2028-01-05')
+  })
+})
+
+describe('the settings', () => {
+  it('stores a token under a name and forgets what was typed', async () => {
+    api.addSetupToken.mockResolvedValue({ account: token, restarted: 0, failed: 0 })
+    const wrapper = await pane()
+    await wrapper.get('[data-add-setup-token]').trigger('click')
+    expect(document.activeElement).toBe(wrapper.get('[data-setup-label]').element)
+    const store = wrapper.get('[data-setup-store]')
+    await wrapper.get('[data-setup-label]').setValue(' Build server ')
+    await wrapper.get('[data-setup-token]').setValue('sk-ant-' + 'api03-made-up')
+    expect(store.element.disabled).toBe(true)
+    expect(wrapper.get('[data-setup-problem]').text()).toContain('API key')
+    await wrapper.get('[data-setup-token]').setValue(TOKEN)
+    expect(store.element.disabled).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.addSetupToken).toHaveBeenCalledExactlyOnceWith({ token: TOKEN, expiresAt: null, label: 'Build server' })
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.get('[data-setup-note]').text()).toBe('Token stored.')
+    expect(wrapper.emitted('changed')).toHaveLength(1)
+    expect(document.activeElement).toBe(wrapper.get('[data-add-setup-token]').element)
+    wrapper.unmount()
+  })
+  it('keeps the form and the token when the hub refuses it', async () => {
+    api.addSetupToken.mockRejectedValue(new Error('This token is stored already, as “Team”.'))
+    const wrapper = await pane()
+    await wrapper.get('[data-add-setup-token]').trigger('click')
+    await wrapper.get('[data-setup-label]').setValue('x')
+    await wrapper.get('[data-setup-token]').setValue(TOKEN)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('stored already')
+    expect(wrapper.get('[data-setup-token]').element.value).toBe(TOKEN)
+    wrapper.unmount()
+  })
+  it('replaces a token and says what happens to the sessions', async () => {
+    api.replaceSetupToken.mockResolvedValue({ account: token, restarted: 2, failed: 1 })
+    const wrapper = await pane()
+    await wrapper.get('[data-provider-account="a3"] [data-token-replace]').trigger('click')
+    expect(wrapper.find('[data-setup-label]').exists()).toBe(false)
+    await wrapper.get('[data-setup-token]').setValue(TOKEN)
+    await wrapper.get('[data-setup-expires]').setValue('2028-01-05')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.replaceSetupToken).toHaveBeenCalledExactlyOnceWith('a3', { token: TOKEN, expiresAt: '2028-01-05' })
+    expect(wrapper.get('[data-setup-note]').text()).toBe('Token replaced. 2 sessions will restart with it. One session could not be reached and will use it after the next start.')
+    wrapper.unmount()
+  })
+  it('asks before it removes a token, and removes a sign-in at once as before', async () => {
+    const wrapper = await pane()
+    await wrapper.get('[data-provider-account="a2"] [data-account-remove]').trigger('click')
+    expect(api.deleteProviderAccount).not.toHaveBeenCalled()
+    await wrapper.get('[data-remove-keep]').trigger('click')
+    expect(wrapper.find('[data-remove-ask]').exists()).toBe(false)
+    await wrapper.get('[data-provider-account="a2"] [data-account-remove]').trigger('click')
+    await wrapper.get('[data-remove-confirm]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-provider-account="a1"] [data-account-remove]').trigger('click')
+    await flushPromises()
+    expect(api.deleteProviderAccount.mock.calls).toEqual([['Claude', 'a2'], ['Claude', 'a1']])
+    wrapper.unmount()
+  })
+  it('offers no token on a hub that lists no accounts', async () => {
+    api.listProviderAccounts.mockRejectedValue(new Error('404'))
+    const wrapper = await pane()
+    expect(wrapper.find('[data-add-setup-token]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+it('a refused token is shown for a new task but cannot be picked, unless the task is on it', () => {
+  const card = credentialId => mount(AgentDecisionCard, { props: { agent: 'Claude', authMode: 'Subscription', mode: 'Interactive', credentialStatus: {}, accounts: { Claude: [signIn, token, refused] }, credentialId }, global: { stubs: { ModelPicker: true } } })
+  const disabled = wrapper => wrapper.findAll('[data-account-option]').filter(o => o.element.disabled).map(o => o.attributes('data-account-option'))
+  expect(disabled(card('a1'))).toEqual(['a3'])
+  expect(disabled(card('a3'))).toEqual([])
+})

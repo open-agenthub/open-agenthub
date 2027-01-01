@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 const { chromium } = createRequire(path.join(path.resolve(process.env.PLAYWRIGHT), 'x.js'))('playwright-core'), [from, to, ...sheets] = process.argv.slice(2)
-const LABELS = { list: 'Accounts in Settings → Credentials', form: 'Add setup token', wrong: 'An API key was pasted', replace: 'Replace a refused token', remove: 'Remove, two running sessions', picker: 'New task, list opened', session: 'Running session: switch' }
+const LABELS = { list: 'Accounts in Settings → Credentials', form: 'Add setup token', stored: 'After storing', wrong: 'An API key was pasted', replace: 'Replace a refused token', replaced: 'After replacing', remove: 'Remove asks first', picker: 'New task, list opened', session: 'Running session: switch', refused: 'In a session: token refused', missing: 'In a session: extension missing' }
 fs.mkdirSync(to, { recursive: true })
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--no-sandbox'] })
 for (const arg of sheets) {
