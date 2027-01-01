@@ -41,6 +41,16 @@ test('a limit notice in the terminal is reported to the hub once per agent start
   assert.equal(limitReports(harness).length, 2);
 });
 
+test('a long limit line reaches the hub whole', async () => {
+  const value = 'sekrit-value-1234';
+  const harness = createHarness({ AGENTHUB_CALLBACK_URL: 'http://hub/internal/sessions/s1', AGENTHUB_CALLBACK_TOKEN: 'correct-token',
+    AGENTHUB_SECRET_ENV: 'RIG_TOKEN', RIG_TOKEN: value }, { limitPatterns: patterns });
+  harness.terminals[0].emitData('You\'ve hit your usage limit ' + 'x'.repeat(262) + value + 'y'.repeat(300) + ' end\r\n');
+  const { detail } = limitReports(harness)[0].body;
+  assert.match(detail, /^You've hit your usage limit x+\S+y+ end$/);
+  assert.doesNotMatch(detail, /sek/);
+});
+
 test('a chat pipe reports a limit carried by a result event and stderr alike', async () => {
   const harness = createChatHarness({ AGENTHUB_CALLBACK_URL: 'http://hub/internal/sessions/s1', AGENTHUB_CALLBACK_TOKEN: 'correct-token' },
     { limitPatterns: patterns });

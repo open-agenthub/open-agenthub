@@ -110,6 +110,36 @@ turn joins it too: either can be the answer a person waits for. Treating it like
 dropped a question after "done", and before it replaced the answer. We did not reopen the message for
 every idle notice, because the plain ones repeat what was sent.
 
+### A message that waits while a turn is running (#1121)
+
+Codex takes a message that arrives during a turn into that turn. Claude Code runs it as the next one when
+the last answer is already being written. The end of the first turn then counted as the answer to the
+message, and the real answer was missing in the chat.
+
+No hook says that a waiting prompt starts, and the prompt hook names the turn that is running. The transcript
+has the queue, so the `Stop` hook reads it and reports the prompts that still wait
+(`common/waiting-prompts.js`), at most ten, each as a hash keyed with the session's callback token. The hub
+keeps the same key of what it typed (`ChatPromptKey`) in the row of the message, and only as long as nobody
+has answered. An end of a turn with only waiting messages open changes nothing. With an earlier message open
+too, it answers that one, and the others stay open.
+
+Claude queues a prompt that starts with a slash without its text, and every message with a file starts with
+the path of the file. The hub marks such a message. The hook reports that a prompt without a text waits, and
+which of them started in this turn, so that a `/compact` typed in the web does not hold back the answer to a picture.
+
+An answer that waits to be sent goes out although the person writes again. Before, the new message dropped
+it. A prompt from the web still drops it: the person is in the session and sees the answer there, and a row
+that stayed would keep the web turn's own message from the chat.
+
+- *Rejected: a mark that some prompt waits.* When a message from chat is running and somebody types a prompt in
+  the web behind it, the mark holds back the right answer.
+- *Rejected: counting the rows of the queue.* A `dequeue` names no prompt, and Claude takes a person's prompt
+  before the end of a background command that came earlier. A prompt has started when its text follows.
+
+A text the CLI changed, an unreadable transcript or an older runtime means "nothing waits", as before. Only
+Claude Code reports this. OpenCode 1.18.35 needs no report: it answers a waiting message before it is idle,
+so the one end it reports carries that answer. Cursor is not measured.
+
 An older runtime sends neither field and behaves as before. An older hub ignores both: it gets the answer
 in `message` for a plain reminder turn, and only the later text when something else was answered.
 
@@ -159,7 +189,7 @@ runtime image, driven against a fake `/v1/responses` endpoint the way
 The turn the skill reminder adds was measured with Claude Code 2.1.358 and the Codex 0.180.0 TUI through the
 real backend to stand-ins of Telegram and Slack (`tests/ReminderTurnProof`).
 
-Not verified: Cursor's stop hook end to end, not run with a real account. Its CLI is unpinned and needs a login; the hook's
+Not verified: Cursor's stop hook end to end, not run with a real account. Its CLI needs a login; the hook's
 Cursor branch is covered by the payload shape in Cursor's hook documentation
 (`conversation_id`, `generation_id`, `status`, `loop_count`, nullable `transcript_path`) and
 by unit tests only.
@@ -200,6 +230,39 @@ cancel a pending notice. Claim each notice atomically before posting because cal
 and polling workers can run on different replicas. Retrying an ambiguous network
 failure could duplicate a delivered message. Delivery is best effort if a worker
 dies after claiming or a chat service is unavailable.
+
+## Delivery does not wait for the hook (#1116)
+
+A long answer goes out in parts, about one per second, and the hooks of Codex, OpenCode and Cursor wait
+three seconds. Tied to the hook's request, the delivery ended with it and the chat missed the end of the
+answer. The hub now answers the hook at once and delivers from a queue in memory
+(`backend/Chat/ChatDeliveries.cs`), one message at a time for each session and chat, in the order they
+were reported. At most 20 wait for one session and chat and 500 in all; more are dropped with a line in the
+log. Before every part after the first the relay asks again whether the chat is still linked and the session
+still exists.
+
+What a report means is fixed when the hub accepts it, because its delivery can meet a newer prompt. Every
+prompt from chat has an id. The report notes the one that was open, and only that one counts as answered by
+it; with none open it answers nothing. A late delivery also leaves the working indicator of the newer prompt
+alone. A shared question is recorded only while it is still the session's current one. The chat and its
+thread are looked up at the delivery, since the person may have moved them. Plain replies follow the session
+whose message arrived last, which is the one the person sees.
+
+The order holds within one replica: two reports of a session that reach different replicas can overlap, as
+they could before. What is reported after the queue has ended at a shutdown is delivered within the
+request, as it was before.
+
+At a shutdown the hub has 20 seconds for what is running and then 5 to tell the chat that a part may be
+missing. The time counts from the signal: the host stops the web server first, and an open terminal can keep
+that busy for the whole 30 seconds the pod has. A part that the chat refuses ends the message with the same
+hint. A hub that crashes loses what it had not sent.
+
+- *Rejected: a longer timeout in the hook.* It holds up the end of the agent's turn for as long as the chats
+  need, and a restart still loses the rest.
+- *Rejected: the queue of the copies for Collaborators.* It runs its work side by side, so the parts of two
+  answers could mix, and it exists only with the Enterprise licence.
+- *Not now: deliveries in a table.* It would survive a crash, but needs a row per chat with the state of every
+  part in three relays. A crash in the middle of a delivery is rare. The design is in #1116.
 
 ## Current notification settings
 

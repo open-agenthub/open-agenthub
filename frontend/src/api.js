@@ -146,6 +146,7 @@ export const api = {
     return [...owned, ...shared.filter(session => !owned.some(item => item.id === session.id))]
   },
   findShareRecipients: (id, query) => req('GET', `/ee/sessions/${encodeURIComponent(id)}/shares/recipients?query=${encodeURIComponent(query)}`),
+  controlHistory: id => req('GET', `/sessions/${encodeURIComponent(id)}/control-history`),
   getSession: (id) => req('GET', `/sessions/${id}`),
   sessionCommands: id => req('GET', `/sessions/${encodeURIComponent(id)}/commands`),
   // Account-aware model lists (#461): the caller's stored catalog for an account, a refresh through
@@ -278,6 +279,8 @@ export const api = {
   listProviderAccounts: () => req('GET', '/credentials/accounts'),
   updateProviderAccount: (agent, id, data) =>
     req('PATCH', `/credentials/accounts/${encodeURIComponent(agent)}/${encodeURIComponent(id)}`, data),
+  addSetupToken: data => req('POST', '/credentials/accounts/claude/setup-tokens', data),
+  replaceSetupToken: (id, data) => req('PUT', `/credentials/accounts/claude/${encodeURIComponent(id)}/setup-token`, data),
   deleteProviderAccount: (agent, id) =>
     req('DELETE', `/credentials/accounts/${encodeURIComponent(agent)}/${encodeURIComponent(id)}`),
   // Chooses the git tokens of a session (one per host); a running pod takes them without a restart.

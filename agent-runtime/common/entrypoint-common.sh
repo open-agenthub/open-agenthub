@@ -100,11 +100,19 @@ if [ "${AGENTHUB_RESUME:-0}" = "1" ] && [ -n "${AGENTHUB_STATE_GET_URL:-}" ]; th
 fi
 
 # /tmp outlives a restart of the container: a report of the start before would be told again.
-rm -f /tmp/agenthub-mcp-report.json
+rm -f /tmp/agenthub-mcp-report.json /tmp/agenthub-mcp-names.json
 MCP_SOURCE=""
 if [ "${AGENTHUB_HAS_MCP:-0}" = "1" ] && [ -f /secrets/mcp/mcp.json ]; then
   MCP_SOURCE=/secrets/mcp/mcp.json
+  # Before the built-in servers are added and before any agent's converter: one rule for all names
+  # (docs/mcp-server-names.md). In the environment and not in a file, which the agent could change
+  # while the hooks still go by it.
+  AGENTHUB_MCP_NAMES="$(node "$RUNTIME/common/mcp-names.js" "$MCP_SOURCE" "${AGENTHUB_STATE_DIR#.}")"
+  export AGENTHUB_MCP_NAMES
+  if [ -f /tmp/agenthub-mcp-names.json ]; then MCP_SOURCE=/tmp/agenthub-mcp-names.json; fi
 fi
+# What the user configured, without the built-in servers: Codex and Cursor add those themselves.
+AGENTHUB_USER_MCP="$MCP_SOURCE"
 
 MERGED_MCP=0
 # A builtin is only merged when this image actually ships it. A custom image may omit a server while the

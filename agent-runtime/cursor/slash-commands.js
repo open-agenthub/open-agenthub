@@ -2,8 +2,7 @@
 
 const path = require('node:path');
 
-// Cursor is deliberately unpinned (docs/agent-runtime-updates.md), and its TUI does not start
-// without a real login, so this list was read from the command table in the 2026.10.16 CLI
+// Cursor's TUI does not start without a real login, so this list was read from the command table in the 2026.10.16 CLI
 // bundle rather than from its menu; entries hidden behind internal flags are left out. A newer
 // build may add commands — typed ones are still sent as they are.
 const NEW_CONVERSATION = 'new-conversation';
@@ -51,4 +50,4 @@ function sources({ home, cwd }) {
   ];
 }
 
-module.exports = { cli: 'Cursor (unpinned)', builtins, sources };
+module.exports = { cli: 'Cursor 2026.10.16', builtins, sources };

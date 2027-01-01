@@ -18,7 +18,7 @@ credential the session uses, not only on the CLI version.
 |---|---|---|---|
 | Claude Code 2.1.318 | SDK control request `initialize` on `claude -p --input-format stream-json --output-format stream-json`; the answer's `models[]` | By plan: a team subscription login added a 1M-context variant that a logged-out or API-key CLI does not list | Per model: id, resolved model, label, description, effort levels, adaptive thinking, fast mode. No request to the model service, so an API key's entitlement is not checked |
 | Codex 0.167.0 | `codex app-server` JSON-RPC `model/list` | Subscription login: yes. The CLI fetches `<backend>/codex/models` with the account's token and account id; two accounts got two different lists | A refusal (403) is **not** an error in `model/list`: the CLI logs `failed to refresh available models: unexpected status 403` and answers with its bundled list. API key: bundled list, no request at all |
-| Cursor (unpinned) | `agent models` ("List available models for this account") | Yes | Needs a valid login; no login ends with `Authentication required`, an invalid key with `The provided API key is invalid`. The success format (`<id> - <name> (current, default)` under `Available models`) is read from the CLI's bundle, **not verified with a real account** |
+| Cursor | `agent models` ("List available models for this account") | Yes | Needs a valid login; no login ends with `Authentication required`, an invalid key with `The provided API key is invalid`. The success format (`<id> - <name> (current, default)` under `Available models`) is read from the CLI's bundle, **not verified with a real account** |
 | OpenCode 1.18.35 | `opencode models --verbose` | Only by which providers are logged in | Catalog from the CLI's models database, with reasoning, attachment, tool-call and context limits. Not an entitlement check |
 | OpenClaw | — | — | Not offered: manual id only (see Limits) |
 | Custom endpoint (Claude, Codex, OpenCode) | `GET <endpoint>/models` from the pod, with the endpoint key | Yes, it is the server's own list | Codex lists its bundled models even when configured for an endpoint, so its CLI answer would be wrong there |
@@ -109,7 +109,7 @@ picker's job (#478, `live-model-switch.md`).
 - Claude and Codex with an API key, and OpenCode, list what the CLI knows; a model the key may not
   use fails at the first turn, as before. The catalog says "not verified".
 - OpenClaw has no probe; its id stays manual.
-- Cursor is unpinned, so its output format can change under the probe; an unparseable answer is
+- Cursor's output format can change with a new version; an unparseable answer is
   an `error`, not an empty list, and the field stays free text. Its success path is unverified
   with a real account.
 - Claude answers from the account options it cached in `~/.claude.json` at its last start and

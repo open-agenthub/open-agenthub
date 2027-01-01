@@ -31,6 +31,12 @@ function buildCommand(env, allowResume) {
   const mode = (env.AGENTHUB_MODE || 'interactive').toLowerCase();
   const prompt = env.AGENTHUB_PROMPT || '';
   const chatId = sessionId(env);
+  // A generation-zero resume uses the UUID the hub stored when it created this session.
+  // An absent or damaged pointer must never select the initial prompt branch.
+  if (allowResume && env.AGENTHUB_REQUIRE_NATIVE_RESUME === '1' &&
+      (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(chatId) ||
+       (env.AGENTHUB_NATIVE_SESSION_ID && env.AGENTHUB_NATIVE_SESSION_ID !== chatId)))
+    throw new Error('The saved chat ID is missing or invalid. Check the saved conversation before resuming.');
   const restoredResume = allowResume && env.AGENTHUB_RESUME === '1' &&
     env.AGENTHUB_STATE_RESTORED === '1' && chatId;
 
@@ -95,7 +101,7 @@ function credentialPath(env) {
   return env.CURSOR_AUTH_FILE || null;
 }
 
-// Unverified, deliberately narrow. The CLI is unpinned (docs/agent-runtime-updates.md); the
+// Unverified, deliberately narrow. The
 // 2026.10.01 package was unpacked and holds no usage-limit sentence of its own beyond
 // `budget_exceeded` for a run's dollar budget, so whatever a terminal shows at the limit is
 // the API's text printed verbatim. These are the sentences the other providers print and the

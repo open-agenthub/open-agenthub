@@ -236,7 +236,7 @@ public sealed class SlackSocketModeService : BackgroundService
 
         try
         {
-            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(thread.SessionId, thread.Owner, "slack", ct);
+            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(thread.SessionId, thread.Owner, "slack", ct, textReply);
             var handled = _shared is null ? (bool?)null :
                 await _shared.OwnerAnswerAsync(info.Agent, thread.SessionId, thread.Owner, writer, podIp, textReply,
                     null, begin, async message =>
@@ -320,7 +320,7 @@ public sealed class SlackSocketModeService : BackgroundService
         {
             info = await _sessions.CreateSessionAsync(user.Owner, new CreateSessionRequest
             {
-                Title = ChatFormatting.TitleFromPrompt(rest),
+                Title = ChatFormatting.TitleFromPrompt(await _titles.ForChatAsync(user.Owner, rest, ct)),
                 Mode = SessionMode.Autonomous,
                 Prompt = rest,
                 Repos = resolution.Repos.ToList()
