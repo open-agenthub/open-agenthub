@@ -994,7 +994,7 @@ public sealed class InternalController : ControllerBase
             && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct);
         var selected = await _svc.ResolveSessionSecretIdsAsync(rec.Owner, rec.ProjectId,
             SessionSecretSelection.Parse(rec.SecretIdsJson), ct);
-        return Ok(new { secrets = secrets.Select(s => new { id = s.Id, name = s.Name, delivery = s.Delivery, description = s.Description,
+        return Ok(new { secrets = secrets.Select(s => new { id = s.Id, name = s.Name, delivery = s.Delivery, description = s.Description, notice = s.Notice,
             sites = s.Sites, anyField = s.Delivery == SessionSecretDelivery.Browser ? s.AnyField : (bool?)null,
             restartRequired = changed && s.Delivery == SessionSecretDelivery.Env,
             provenance = SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.Source ?? "project",

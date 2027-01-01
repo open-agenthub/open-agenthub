@@ -77,11 +77,18 @@ public static class SessionSecretStore
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Sites = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AnyField = false);
 
-    public static SessionSecretInfo Info(Entry e) => new(e.Id, e.Name, e.Delivery, e.Description, e.UpdatedAt, e.Sites, e.AnyField);
+    public static SessionSecretInfo Info(Entry e) => new(e.Id, e.Name, e.Delivery, e.Description, e.UpdatedAt, e.Sites, e.AnyField,
+        IsWithheld(e) ? "This name is reserved now, so no session receives this secret. Rename it or deliver it as a file." : null);
+
+    /// <summary>A variable stored before its name became reserved. It stays listed, masked, renamable and
+    /// removable like any other, but no session receives it.</summary>
+    public static bool IsWithheld(Entry e) => e.Delivery == SessionSecretDelivery.Env && IsReservedEnvName(e.Name);
 
     /// <summary>The stored entries whose value is present. Malformed metadata yields an empty list:
     /// it was validated when stored, so a bad document is corruption, and throwing here would stop
-    /// every session of that user from starting.</summary>
+    /// every session of that user from starting.
+    /// A reserved name is not malformed: the reserved names grow with releases, and an entry dropped here
+    /// is gone from the index with the next write while its value stays behind, unlisted and unmasked.</summary>
     public static IReadOnlyList<Entry> Read(IDictionary<string, byte[]>? data) =>
         [.. ReadIndex(data, IndexKey).Where(e => e.Delivery != SessionSecretDelivery.Browser),
          .. ReadIndex(data, BrowserIndexKey).Where(e => e.Delivery == SessionSecretDelivery.Browser)];
@@ -93,7 +100,7 @@ public static class SessionSecretStore
         {
             var parsed = JsonSerializer.Deserialize<List<Entry>>(raw, Json) ?? [];
             return parsed.Where(e => !string.IsNullOrEmpty(e.Id) && data.ContainsKey(ValueKey(e.Id))
-                    && SessionSecretDelivery.IsValid(e.Delivery) && NameError(e.Name, e.Delivery) is null)
+                    && SessionSecretDelivery.IsValid(e.Delivery) && FormatError(e.Name, e.Delivery) is null)
                 .ToList();
         }
         catch (JsonException)
@@ -121,7 +128,11 @@ public static class SessionSecretStore
         if (!SessionSecretDelivery.IsValid(delivery))
             throw new ArgumentException("The delivery must be 'env' (environment variable), 'file' (a file in ~/.secrets) or 'browser' (typed into the browser).");
         var name = request.Name?.Trim() ?? "";
-        if (NameError(name, delivery!) is { } error) throw new ArgumentException(error);
+        var entries = Read(data).ToList();
+        var id = string.IsNullOrWhiteSpace(request.Id) ? null : request.Id.Trim();
+        // An entry whose name became reserved after it was stored can still get another description or value.
+        var keepsName = id is not null && entries.Any(e => e.Id == id && e.Name == name && e.Delivery == delivery);
+        if (!keepsName && NameError(name, delivery!) is { } error) throw new ArgumentException(error);
         var description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
         if (description is { Length: > MaxDescriptionLength })
             throw new ArgumentException($"The description is limited to {MaxDescriptionLength} characters.");
@@ -140,8 +151,6 @@ public static class SessionSecretStore
                 throw new ArgumentException($"A secret is limited to {MaxValueBytes / 1024} KiB.");
         }
 
-        var entries = Read(data).ToList();
-        var id = string.IsNullOrWhiteSpace(request.Id) ? null : request.Id.Trim();
         Entry entry;
         if (id is not null)
         {
@@ -210,19 +219,19 @@ public static class SessionSecretStore
         return (moved, skipped);
     }
 
-    /// <summary>Why a name cannot be used for a delivery, or null when it can.</summary>
-    public static string? NameError(string? name, string delivery)
+    /// <summary>Why a new secret cannot have this name, or null when it can.</summary>
+    public static string? NameError(string? name, string delivery) => FormatError(name, delivery)
+        ?? (delivery == SessionSecretDelivery.Env && IsReservedEnvName(name!)
+            ? $"'{name}' is set by the session runtime and cannot be overridden by a secret." : null);
+
+    private static string? FormatError(string? name, string delivery)
     {
         if (string.IsNullOrEmpty(name)) return "A secret needs a name.";
         if (name.Length > MaxNameLength) return $"A secret's name is limited to {MaxNameLength} characters.";
         if (delivery == SessionSecretDelivery.Env)
-        {
-            if (!EnvName.IsMatch(name))
-                return "An environment variable name may contain letters, digits and '_' and must not start with a digit.";
-            if (IsReservedEnvName(name))
-                return $"'{name}' is set by the session runtime and cannot be overridden by a secret.";
-            return null;
-        }
+            return EnvName.IsMatch(name)
+                ? null
+                : "An environment variable name may contain letters, digits and '_' and must not start with a digit.";
         return FileName.IsMatch(name)
             ? null
             : (delivery == SessionSecretDelivery.Browser ? "A name" : "A file name") + " may contain letters, digits, '.', '_' and '-' and must not start with '.' or '-'.";

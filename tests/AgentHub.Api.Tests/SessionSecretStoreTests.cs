@@ -92,6 +92,50 @@ public class SessionSecretStoreTests
         Assert.Contains("cannot be overridden", e.Message);
     }
 
+    /// <summary>What a hub stored before the name became reserved.</summary>
+    internal static string RenameInIndex(IDictionary<string, byte[]> data, string from, string to)
+    {
+        data[SessionSecretStore.IndexKey] = Encoding.UTF8.GetBytes(
+            Encoding.UTF8.GetString(data[SessionSecretStore.IndexKey]).Replace($"\"{from}\"", $"\"{to}\""));
+        return Assert.Single(SessionSecretStore.Read(data), e => e.Name == to).Id;
+    }
+
+    [Fact]
+    public void ANameThatBecameReserved_StaysManageable_AndIsNotDelivered()
+    {
+        var data = new Dictionary<string, byte[]>();
+        SessionSecretStore.Upsert(data, Env("SAMPLE", "synthetic-value-1"), Now);
+        var id = RenameInIndex(data, "SAMPLE", "NODE_SAMPLE");
+
+        // Another write keeps it, listed with what to do.
+        var other = SessionSecretStore.Upsert(data, Env("OTHER"), Now);
+        Assert.Contains("Rename it", SessionSecretStore.Info(SessionSecretStore.Read(data).Single(e => e.Id == id)).Notice);
+        Assert.Null(SessionSecretStore.Info(other).Notice);
+        var delivery = SessionSecretDeliveryFactory.Build("s1", "ns", new Dictionary<string, string>(), data, [id, other.Id]);
+        Assert.Equal(["OTHER"], delivery.EnvNames);
+        Assert.Equal(["OTHER"], delivery.Env.Data.Keys);
+
+        // A handover takes it along.
+        var target = new Dictionary<string, byte[]>();
+        Assert.Equal((2, 0), SessionSecretStore.MergeFrom(target, data));
+        Assert.Equal("synthetic-value-1", Encoding.UTF8.GetString(SessionSecretStore.Value(target, id)!));
+
+        // Edited under its name, but neither stored anew nor moved to another reserved name.
+        SessionSecretStore.Upsert(data, new("NODE_SAMPLE", "env", "synthetic-value-2", "note", id), Now);
+        Assert.Throws<ArgumentException>(() => SessionSecretStore.Upsert(data, Env("NODE_SAMPLE"), Now));
+        Assert.Throws<ArgumentException>(() => SessionSecretStore.Upsert(data, Env("NODE_OTHER") with { Id = id }, Now));
+        Assert.Throws<ArgumentException>(() => SessionSecretStore.Upsert(data, Env("NODE_SAMPLE") with { Id = other.Id }, Now));
+
+        // Both ways out give it back to the session. As a file it may keep its name, but not return.
+        SessionSecretStore.Upsert(data, File("NODE_SAMPLE", null) with { Id = id }, Now);
+        Assert.Equal(["NODE_SAMPLE"], SessionSecretDeliveryFactory.Build("s1", "ns", new Dictionary<string, string>(), data, [id]).Files.Data.Keys);
+        Assert.Throws<ArgumentException>(() => SessionSecretStore.Upsert(data, Env("NODE_SAMPLE", null) with { Id = id }, Now));
+        SessionSecretStore.Upsert(data, Env("SAMPLE", null) with { Id = id }, Now);
+        Assert.Equal(["SAMPLE"], SessionSecretDeliveryFactory.Build("s1", "ns", new Dictionary<string, string>(), data, [id]).EnvNames);
+        Assert.True(SessionSecretStore.Remove(data, id));
+        Assert.Null(SessionSecretStore.Value(data, id));
+    }
+
     [Fact]
     public void EveryVariableThePodSpecSets_IsReserved()
     {

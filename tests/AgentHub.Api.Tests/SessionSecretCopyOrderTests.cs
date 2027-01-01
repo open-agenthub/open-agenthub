@@ -159,6 +159,26 @@ public class SessionSecretCopyOrderTests
     }
 
     [Fact]
+    public async Task ANameThatBecameReserved_LeavesTheCopy_ButStaysMasked_AndCanBeRemoved()
+    {
+        var (rig, id) = await InteractiveAsync("env", grant: true);
+        await using var _ = rig;
+        rig.RenameStored(Name, "NODE_SAMPLE");
+        await rig.Service.SyncSessionSecretsAsync("owner");
+
+        Assert.Empty(rig.Copy("env"));
+        Assert.NotNull(Assert.Single(await rig.Service.ListSessionSecretsAsync("owner"), s => s.Id == id).Notice);
+        // The running container still has the value, and so can what it prints.
+        Assert.Equal("a [secret:NODE_SAMPLE] b", await rig.Service.MaskSessionSecretsAsync("sid", $"a {One} b"));
+        Assert.Equal("a [secret:NODE_SAMPLE] b", (await rig.Service.OwnerMaskAsync("owner"))($"a {One} b"));
+
+        await rig.Service.UpsertSessionSecretAsync("owner", new("RENAMED", "env", null, null, id));
+        Assert.Equal(One, rig.Copy("env")["RENAMED"]);
+        await rig.Service.DeleteSessionSecretAsync("owner", id);
+        Assert.DoesNotContain(await rig.Service.ListSessionSecretsAsync("owner"), s => s.Id == id);
+    }
+
+    [Fact]
     public async Task OwnerMask_IsReadOnce_AndForgottenWithEveryWrite()
     {
         var (rig, id) = await InteractiveAsync("env", grant: false);

@@ -454,6 +454,17 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             Data = envNames.ToDictionary(n => n, _ => Encoding.UTF8.GetBytes("seeded")) };
     }
 
+    /// <summary>Gives a stored secret a name that was still allowed when it was stored.</summary>
+    public void RenameStored(string from, string to)
+    {
+        lock (_secrets)
+        {
+            var store = _secrets.Single(s => s.Key.StartsWith("usersecrets-", StringComparison.Ordinal)).Value;
+            SessionSecretStoreTests.RenameInIndex(store.Data, from, to);
+            store.Metadata.ResourceVersion = Interlocked.Increment(ref _secretVersion).ToString();
+        }
+    }
+
     public string? CopyOwner(string delivery) => _secrets[CopyName(delivery)].Metadata.Labels["agenthub.dev/owner"];
     public void SetCopyOwner(string owner)
     {

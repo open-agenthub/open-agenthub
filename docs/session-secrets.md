@@ -87,7 +87,18 @@ refused at the edge:
 
 A test builds the pod spec for every agent and authentication mode and fails if any variable in it
 is not reserved, so a variable added to the pod later cannot be overridden just because nobody
-remembered this list. The price of reserving whole provider prefixes: a tool that wants its own
+remembered this list.
+
+**A name can become reserved after somebody used it.** Only a new name is refused: saving a new
+secret, or renaming one to such a name. What is stored keeps its place in the list, in a handover and in
+masking, and can be renamed, changed or removed. No session receives it as a variable any more; the
+list says so, and that a new name or delivery as a file helps. A running container keeps the value it
+was started with until its next start, and it stays masked there. A schedule's copy loses it the next time
+its owner's secrets are brought up to date. *Rejected: checking the stored names with the same rule.*
+The entry would vanish from the list and could not be removed, and the next change of any other secret
+would leave its value behind without a name.
+
+The price of reserving whole provider prefixes: a tool that wants its own
 `OPENAI_API_KEY` gets the secret under another name or as a file.
 
 ## Selection: projects select, sessions narrow
