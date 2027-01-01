@@ -56,7 +56,7 @@ const messages = {
   https: 'Uploads require HTTPS except on loopback.',
   invalid: 'Use Files IDs or regular workspace files within the file limits. Hidden files and links are excluded.',
   busy: 'Another upload is waiting for the owner.',
-  routine: 'This routine cannot request an upload.',
+  routine: 'Use an HTTPS website allowed for this run and regular files in its output folder.',
   full: 'Browser upload space is full. Close finished tabs or reload the page before asking again.',
   changed: 'The file changed. Nothing was sent.',
   expired: 'The owner did not approve the request within 30 minutes.',
@@ -71,15 +71,15 @@ function outcome(state) {
   return { state, message: messages[state] };
 }
 
-async function selection(files, delivery) {
+async function selection(files, delivery, output) {
   const sources = [];
   const buffers = [];
   let remaining = limit;
   for (const { fileId, path } of files) {
-    if (Boolean(path) === Boolean(fileId)) throw new Error('file_source_not_allowed');
+    if ((output && fileId) || Boolean(path) === Boolean(fileId)) throw new Error('file_source_not_allowed');
     if (fileId) sources.push({ fileId });
     else {
-      const { name, bytes } = await workspaceUpload(path, undefined, remaining);
+      const { name, bytes } = await workspaceUpload(path, output, remaining);
       remaining -= bytes.length;
       sources.push({ name, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
       if (delivery) buffers.push(bytes);
@@ -99,20 +99,27 @@ function finish(id, state) {
   return { id, ...outcome(state) };
 }
 
-export async function uploadSelection(backend, clientId, ref, files, signal) {
+export async function uploadSelection(backend, clientId, ref, files, signal, output) {
   if (!clientId) return outcome('page_changed');
   let sources;
-  try { sources = await selection(files, false); } catch { return outcome('invalid'); }
+  try { sources = await selection(files, false, output); }
+  catch {
+    if (!output) return outcome('invalid');
+    // Count refused selections in the run report without transmitting a local path.
+    sources = [];
+  }
   for (const [key, request] of requests) if (request.expires <= Date.now()) requests.delete(key);
   const id = randomUUID().replaceAll('-', '');
-  const metadata = { id, clientId, ref, files: sources };
-  requests.set(id, { files, expires: Date.now() + 30 * 60_000 });
+  const metadata = { id, clientId, ref, files: sources, ...(output && { runOutput: true }) };
+  requests.set(id, { files, output, expires: Date.now() + 30 * 60_000 });
   // Repeat only registration with the same ID. The hub can return the
   // existing decision if its first response did not reach this process.
   for (let attempt = 0; attempt < 2; attempt++) {
     signal?.throwIfAborted();
     try {
       const { state } = await backend.requestUpload(metadata, signal);
+      if (output && !sources.length) return finish(id, 'routine');
+      if (output && state === 'approved') return waitUpload(backend, id, 0, signal);
       return ['pending', 'approved'].includes(state) ? pending(id) : finish(id, state);
     } catch (error) {
       if (signal?.aborted) {
@@ -143,7 +150,7 @@ export async function waitUpload(backend, id, waitMinutes = 10, signal) {
       request.delivering = true;
       try {
         let bytes;
-        try { bytes = await selection(request.files, true); } catch { bytes = null; }
+        try { bytes = await selection(request.files, true, request.output); } catch { bytes = null; }
         signal?.throwIfAborted();
         const result = await backend.deliverUpload(id, bytes, signal);
         return finish(id, result.state);
