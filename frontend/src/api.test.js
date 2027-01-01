@@ -15,7 +15,7 @@ vi.mock('./auth.js', () => ({
   auth: authMocks.auth,
   getToken: authMocks.getToken,
   getIdToken: authMocks.getIdToken,
-  login: authMocks.login,
+  signInAgain: authMocks.login,
   initAuth: vi.fn(),
   config: {}
 }))

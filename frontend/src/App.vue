@@ -110,11 +110,31 @@ const needsYouData = ref({ decisions: [], approvals: [] })
 // that simply ended, and the sidebar would say "Your turn" under a question.
 provide('sessionsAsking', computed(() => new Set([...(needsYouData.value?.decisions || []), ...(needsYouData.value?.approvals || [])].filter(item => item.canAnswer).map(item => item.sessionId))))
 const inboxCount = computed(() => answerCount({ sessions: sessions.value, ...needsYouData.value }))
+// The requests the page repeats share one order: a refusal counts only when none of them was answered that
+// was asked later. An order per list is not enough, because the projects are asked less often and their old
+// refusal can arrive after the sessions have shown that the person is signed in (#927).
+const signedInAnswers = inOrder()
+async function repeated(ask) {
+  const newest = signedInAnswers()
+  try {
+    const answer = await limited(signal => ask(signal, { stay: true }))
+    newest()
+    return answer
+  } catch (e) {
+    if (e?.status === 401 && newest()) signInEnded()
+    throw e
+  }
+}
+function signInEnded() {
+  if (signedOut.value) return
+  signedOut.value = true
+  if (auth.enabled) auth.signInAgain()
+}
 async function refreshNeedsYou() {
   // An older backend has no /api/needs-you; the inbox then shows what the session flags say.
   const newest = needsYouAnswers()
   try {
-    const answer = await limited(api.needsYou)
+    const answer = await repeated(api.needsYou)
     if (newest()) needsYouData.value = answer
   } catch { /* keep the last answer */ }
 }
@@ -180,13 +200,12 @@ async function refreshProjects(poll) {
   const newest = projectAnswers()
   projectsAsked++
   try {
-    const listed = await limited(api.listProjects)
+    const listed = await repeated(api.listProjects)
     if (!newest()) return
     projects.value = listed
     projectsLoaded.value = true; projectFailures.value = 0; projectsDue = 0
   } catch (e) {
     if (!newest()) return
-    if (e?.status === 401) signedOut.value = true
     projectFailures.value++
     projectsDue = Date.now() + pollDelay(projectFailures.value)
   } finally { projectsAsked-- }
@@ -194,7 +213,7 @@ async function refreshProjects(poll) {
 async function refreshSessions() {
   const newest = sessionAnswers()
   try {
-    const [listed, order] = await Promise.all([limited(api.listSessions), api.listSessionOrder ? limited(api.listSessionOrder).catch(() => []) : [], refreshNeedsYou()])
+    const [listed, order] = await Promise.all([repeated(api.listSessions), api.listSessionOrder ? repeated(api.listSessionOrder).catch(() => []) : [], refreshNeedsYou()])
     if (!newest()) return
     const prevSessions = sessions.value
     // Not "prevSessions is empty": a user without sessions of their own has an empty list on
@@ -211,7 +230,6 @@ async function refreshSessions() {
     if (loadedBefore) for (const alert of detectAlerts(prevSessions, sessions.value)) showAlert(alert, selectSession)
   } catch (e) {
     if (!newest()) return
-    if (e?.status === 401) signedOut.value = true
     sessionFailures.value++
   }
 }
