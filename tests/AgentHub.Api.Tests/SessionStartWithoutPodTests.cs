@@ -192,6 +192,56 @@ public class SessionStartWithoutPodTests
         Assert.Equal(session.WaitingForFiles, resumed.WaitingForFiles);
     }
 
+    private sealed class ClearedPod : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal("/agenthub/context-clear", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new ContextClearOutcome(true))
+            });
+        }
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartFilesNeverReplayAfterWorkEvenWithNoHistoryOrFiles(bool clear)
+    {
+        await using var scene = await Scene.StartAsync();
+        var session = await scene.Service.CreateSessionOnceAsync("owner",
+            Asked() with { InitialFiles = [new("chart.png", "image/png", 9)] }, Guid.NewGuid());
+        var id = session.Id;
+        var store = scene.Database.Sessions;
+        var token = (await scene.RowAsync(id)).CallbackToken;
+        var db = new StartFileStore(scene.Database.Configuration);
+        await store.BeginModelLaunchAsync(id, token, "current");
+        await db.ChangeAsync("owner", id, (s, _) => s with
+        {
+            Files = [new(s.Files[0].Spec, "deleted")], Confirmed = true, Released = "current"
+        }, default);
+        await store.SetAgentWorkingAsync(id, token, launch: "retired", firstTurn: true);
+        await store.SetAgentWorkingAsync(id, token, launch: "current");
+        Assert.False((await scene.RowAsync(id)).StartFiles!.Started);
+        await store.SetAgentWorkingAsync(id, token, launch: "current", firstTurn: true);
+        Assert.True((await scene.RowAsync(id)).StartFiles!.Started);
+        if (clear)
+        {
+            using var http = new HttpClient(new ClearedPod());
+            var context = new SessionContextClear(TestPods.Live(http), store, scene.Database.Configuration);
+            var outcome = await context.ScheduleAsync(session with
+            {
+                Phase = "Running", PodIp = "127.0.0.1", UiMode = SessionUiMode.Terminal,
+                Agent = AgentKind.Claude, Mode = SessionMode.Interactive
+            }, new("Continue"), default);
+            Assert.True(outcome.Scheduled);
+        }
+        await scene.Service.PauseSessionAsync("owner", id);
+        Assert.Null((await scene.Service.ResumeSessionAsync("owner", id)).WaitingForFiles);
+        Assert.True((await scene.RowAsync(id)).StartFiles!.Started);
+    }
+
     private sealed class LoseOnce : ISessionExpiryLock, IAsyncDisposable
     {
         private bool _lost;

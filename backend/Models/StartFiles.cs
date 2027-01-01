@@ -7,7 +7,7 @@ public sealed record CreateWithFiles(CreateSessionRequest Session, StartFileSpec
 public sealed record StartFileSpec(string Name, string MimeType, long Size);
 public sealed record StartFile(StartFileSpec Spec, string? Id = null, DateTime? UploadUntil = null, Guid? Upload = null);
 public sealed record StartFiles(StartFile[] Files, DateTime Deadline, Guid Revision,
-    bool Confirmed = false, string? Released = null, bool Expired = false, bool ReadFailed = false, bool Collected = false, string? FailedId = null)
+    bool Confirmed = false, string? Released = null, bool Expired = false, bool ReadFailed = false, bool Collected = false, string? FailedId = null, bool Started = false)
 {
     public const string TimeoutReason = "The task did not start because its files did not arrive in time. Start a new task.";
     public static StartFiles New(StartFileSpec[] files, DateTime now) =>

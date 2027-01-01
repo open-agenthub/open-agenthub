@@ -21,6 +21,11 @@ public class AgentPodSpecFactoryTests
             var waiting = Record(agent, request.AuthMode, SessionMode.Interactive, source, files: StartFiles.New(
                 [new("one.txt", "text/plain", 5)], DateTime.UtcNow));
             var pod = AgentPodSpecFactory.Build(waiting, request, Context());
+            var started = Record(agent, request.AuthMode, SessionMode.Interactive, source,
+                files: waiting.StartFiles! with { Started = true, Released = "old" });
+            var resumed = AgentPodSpecFactory.Build(started, request with { Prompt = "Run once" }, Context());
+            Assert.DoesNotContain(resumed.Containers.Single().Env, e => e.Name == "AGENTHUB_WAIT_FOR_FILES");
+            Assert.Contains(resumed.Containers.Single().Env, e => e.Name == "AGENTHUB_PROMPT" && e.Value == "");
             Assert.Equal("check-start-files", pod.InitContainers.First().Name);
             Assert.Contains(pod.Containers.Single().Env, e => e.Name == "AGENTHUB_WAIT_FOR_FILES" && e.Value == "1");
         }

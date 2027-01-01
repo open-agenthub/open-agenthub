@@ -1795,8 +1795,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var source = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
         await ValidateProjectAsync(owner, request.ProjectId, ct);
-        if (source.StartFiles is not null && (source.StartFiles.Released is null
-            || (await GetConversationAsync(owner, id, ct))?.Any(entry => entry.Role is "user" or "assistant") != true))
+        if (source.StartFiles is { Started: false })
             throw new InvalidOperationException("Finish uploading the task files before copying this session.");
         var copy = SessionDuplication.CopyableRequest(source, request);
         var allowMigratedClaudeAuto = copy.Agent == AgentKind.Claude && copy.AuthMode == AgentAuthMode.Auto;
@@ -2601,14 +2600,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             await TryDeletePodAsync($"session-{id}", ct);
         }
 
-        // A release confirms local files, not that the first turn made it into a conversation.
-        if (rec.StartFiles is not null && rec.ExecutionGeneration == 0)
+        // A cleared or unavailable transcript says nothing about whether the task already ran.
+        if (rec.StartFiles is { Started: false })
         {
-            if (rec.StartFiles.Released is null || (await GetConversationAsync(owner, id, ct))?.Any(entry => entry.Role is "user" or "assistant") != true)
-            {
-                await _store.ReopenStartFilesAsync(owner, id, ct);
-                rec = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
-            }
+            await _store.ReopenStartFilesAsync(owner, id, ct);
+            rec = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
         }
 
         var saved = archive?.LastModified;

@@ -281,7 +281,7 @@ public interface ISessionStore
     /// <paramref name="callbackToken"/>: a late report from before a handover says nothing about the session. Sets
     /// <c>agent_working_at</c> and the optional memory reading together.
     /// </summary>
-    Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null) => Task.CompletedTask;
+    Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null, bool firstTurn = false) => Task.CompletedTask;
     Task ReopenStartFilesAsync(string owner, string id, CancellationToken ct) => throw new NotSupportedException();
     Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default) => Task.CompletedTask;
     Task SetRuntimeMcpProblemsAsync(string id, string callbackToken, string? run, string launch, RuntimeMcpProblem[] problems, CancellationToken ct = default) => Task.CompletedTask;
@@ -1079,7 +1079,7 @@ public sealed class PostgresSessionStore : ISessionStore
         // Invalidate a late acknowledgement from the retired pod before another launch can read the set.
         await using var cmd = _db.CreateCommand("""
             UPDATE sessions SET model_launch = NULL,
-                start_files = CASE WHEN start_files->>'Released' IS NULL THEN start_files
+                start_files = CASE WHEN start_files->>'Started' = 'true' OR start_files->>'Released' IS NULL THEN start_files
                     ELSE start_files || jsonb_build_object('Released', NULL, 'Revision', $3::uuid,
                         'Deadline', clock_timestamp() + interval '30 minutes') END
             WHERE owner = $1 AND id = $2 AND start_files IS NOT NULL
@@ -1137,16 +1137,20 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null)
+    public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null, bool firstTurn = false)
     {
         // A report without counters must not make an older reading look fresh.
         await using var cmd = _db.CreateCommand("""
             UPDATE sessions SET agent_working_at=now(),
+                start_files=CASE WHEN @first AND model_launch=@launch AND start_files->>'Released'=@launch
+                    AND start_files->>'Started' IS DISTINCT FROM 'true'
+                    THEN start_files || '{"Started":true}'::jsonb ELSE start_files END,
                 memory_sample=CASE WHEN model_launch=@launch THEN COALESCE(@sample, memory_sample) ELSE memory_sample END,
                 memory_sample_at=CASE WHEN @sample IS NOT NULL AND model_launch=@launch THEN now() ELSE memory_sample_at END
             WHERE id=@id AND callback_token=@token
             """);
         cmd.Parameters.AddWithValue("launch", NpgsqlTypes.NpgsqlDbType.Text, (object?)launch ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("first", firstTurn);
         cmd.Parameters.AddWithValue("sample", NpgsqlTypes.NpgsqlDbType.Jsonb,
             memory is null ? DBNull.Value : JsonSerializer.Serialize(memory));
         cmd.Parameters.AddWithValue("id", id);

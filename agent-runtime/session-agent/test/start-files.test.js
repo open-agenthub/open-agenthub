@@ -38,6 +38,8 @@ test('first turn waits for local bytes and hub confirmation, also after a lost r
   assert.equal(agent.children.length, 0);
   await again.shift()();
   assert.equal(agent.children.length, 1);
+  await tick();
+  assert.ok(agent.requests.some(r => r.url.endsWith('/agent-state') && JSON.parse(r.options.body).firstTurn));
   const first = JSON.parse(agent.children[0].stdinWrites[0]).message.content[0].text;
   assert.match(first, /local path "\/files\/chart.png"/);
   assert.match(first, /Files missing at start.*notes.txt/);
@@ -89,6 +91,10 @@ test('all provider commands receive the prompt on the first launch after a wait'
     agent.materializer.materializeResult = [{ ...file, localPath: '/files/chart.png' }];
     await tick();
     assert.equal(agent.spawns.length, 1, driver.name);
+    const work = agent.requests.find(r => r.url.endsWith('/agent-state'));
+    assert.equal(work?.options.headers['X-Agent-Launch'], 'launch', driver.name);
+    assert.equal(JSON.parse(work.options.body).firstTurn, true, driver.name);
+    assert.equal(JSON.parse(work.options.body).state, 'working', driver.name);
     const prompts = agent.spawns[0].args.filter(arg => arg.includes(env.AGENTHUB_PROMPT));
     assert.equal(prompts.length, 1, driver.name);
     assert.ok(prompts[0].includes('"/files/chart.png"'));
@@ -120,6 +126,7 @@ test('one transient read retries locally and a failed launch reports a failed se
   assert.deepEqual(replies, [{ revision: 'r' }]);
   await require('./common-server-harness').until(() => h.exits.length, 'no reported exit');
   assert.deepEqual(h.exits, [1]);
+  assert.ok(!h.requests.some(r => r.url.endsWith('/agent-state') && JSON.parse(r.options.body).firstTurn));
 });
 
 test('waiting refuses terminal input, chat and queued messages without starting a provider', async () => {

@@ -819,7 +819,20 @@ function createCommonServer(options = {}) {
   // What the hub is told for the self-deletion (work-report.js). An unattended run is one turn until
   // it exits. Without turn hooks, any output since the last report counts, not only that of the last moment.
   let modelOutput;
+  let fileTurnStarted = false;
+  let firstFileReport = false;
+  function filePromptDelivered() {
+    if (env.AGENTHUB_WAIT_FOR_FILES !== '1' || fileTurnStarted) return;
+    // All terminal drivers hand over the prompt in argv. A pipe must finish its write first.
+    fileTurnStarted = firstFileReport = true;
+    workReport?.check();
+  }
   function workSample() {
+    if (env.AGENTHUB_WAIT_FOR_FILES === '1' && !fileTurnStarted) return { state: 'idle' };
+    if (firstFileReport) {
+      firstFileReport = false;
+      return { state: 'working', mark: 'first-file-turn' };
+    }
     // Some drivers have no transcript projection. Follow output already seen by the work reporter.
     if (driver.modelEvidence === 'activity' && activityLastOutput !== modelOutput) {
       modelOutput = activityLastOutput;
@@ -836,7 +849,7 @@ function createCommonServer(options = {}) {
   const workReport = callback && token ? createWorkReport({ now, sample: workSample, send: state =>
     fetchImpl(callback + '/agent-state', { method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json',
         ...(env.AGENTHUB_MODEL_LAUNCH ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
-      body: JSON.stringify({ state, memory: require('./memory').memorySample() }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
+      body: JSON.stringify({ state, ...(fileTurnStarted ? { firstTurn: true } : {}), memory: require('./memory').memorySample() }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
       .then(response => response.ok ? 'taken' : [401, 404].includes(response.status) ? 'refused' : 'lost') }) : null;
   function activityFrame(details = false) {
     const source = nextTurn ? 'hooks' : 'output';
@@ -1742,13 +1755,16 @@ function createCommonServer(options = {}) {
     if (!attemptedResume && !promptSent && env.AGENTHUB_PROMPT) {
       promptSent = true;
       outstandingRuntimeTurns += 1;
-      void chat.sendUser(env.AGENTHUB_PROMPT).catch(() => {});
+      void chat.sendUser(env.AGENTHUB_PROMPT).then(filePromptDelivered).catch(() => {
+        if (env.AGENTHUB_WAIT_FOR_FILES === '1') chat.kill();
+      });
     }
   }
 
   let waitingForFiles = env.AGENTHUB_WAIT_FOR_FILES === '1';
   function startAgent(allowResume) {
     if (waitingForFiles) return;
+    if (fileTurnStarted) env.AGENTHUB_PROMPT = '';
     if (modNextTurn) {
       // A replacement CLI must establish its own liveness before we promise a next turn.
       lastModHeartbeat = Number.NEGATIVE_INFINITY;
@@ -1791,6 +1807,7 @@ function createCommonServer(options = {}) {
       cwd, env: agentEnv
     });
 
+    filePromptDelivered();
     // Without it there is no telling whether an Enter would answer a dialog.
     if (stallWatch || mode === 'interactive') {
       try { terminalScreen?.dispose(); } catch {}
