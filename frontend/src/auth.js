@@ -171,9 +171,15 @@ export const auth = {
     if (mode === 'oidc') return user?.profile?.sub ? JSON.stringify([user.profile.iss, user.profile.sub]) : null
     return this.user === '–' ? null : JSON.stringify([mode, this.user])
   },
-  logout: async () => {
-    await clearStarts(auth.startOwner)
-    if (mode === 'apiKey') { forgetApiKey(); location.reload(); return }
-    return manager?.signoutRedirect()
+  logout: () => {
+    const owner = auth.startOwner
+    const cleared = clearStarts(owner)
+    if (mode === 'apiKey') {
+      forgetApiKey()
+      // Without a known account, attachment storage is memory-only.
+      if (!owner) return location.reload()
+      return cleared.then(() => location.reload())
+    }
+    return cleared.then(() => manager?.signoutRedirect())
   }
 }

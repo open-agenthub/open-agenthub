@@ -197,6 +197,24 @@ in the inbox, and chat replies must be sent again when the task has started.
 Finish updating all hub replicas before starting or resuming tasks with
 attachments, because an older replica can resume a task without its files.
 
+### Recovery in the browser
+
+The new-task draft keeps local File objects while the person visits other
+pages. Start binds those files to the same creation key the hub uses. The
+browser stores the bytes in IndexedDB by signed-in account and key, never
+in the session list or in the creation request. Until that key is resolved
+a second selection cannot replace its original bytes. After a reload the
+browser looks up the session for that key before uploading any missing
+slots. A retry never needs a second session.
+
+The application owns the upload so switching pages does not interrupt it.
+A confirmed start, a sign-out or a day of age removes the local copy. When
+the browser is closed, cleanup runs on the next visit. Without local storage
+the current tab retains the files and asks the person to keep it open.
+Using session storage for the bytes would exceed the browser quota even for
+a single large attachment. Uploading while editing would leave files on
+the server for tasks the person never started.
+
 ### Alternatives considered
 
 Sending the prompt after a normal start leaves a window where the agent can

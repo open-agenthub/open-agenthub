@@ -1,9 +1,9 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { chromium } = require(process.env.PLAYWRIGHT);
+const { chromium } = require(process.env.PLAYWRIGHT || '../../browser-runtime/node_modules/playwright-core');
 const { mkdir } = require('node:fs/promises');
 const { join } = require('node:path');
-const [stage, out] = process.argv.slice(2);
+const [stage, out, selected] = process.argv.slice(2);
 
 async function run(browser, width, colorScheme) {
   const height = width === 390 ? 844 : 900;
@@ -40,11 +40,21 @@ async function run(browser, width, colorScheme) {
   await page.locator('button[data-new-task]:visible,[data-phone-new]:visible').first().click();
   await page.locator('textarea[data-new-task]').fill('Summarize these meeting notes and list the next steps.');
   if (stage === 'after') {
-    await page.locator('.task-card input[type=file]').setInputFiles({
+    await page.keyboard.press('Tab');
+    const attach = page.locator('[data-composer-attach]');
+    assert.ok(await attach.evaluate(el => el === document.activeElement && getComputedStyle(el).outlineStyle !== 'none'));
+    const picker = page.waitForEvent('filechooser');
+    await attach.press('Enter');
+    await (await picker).setFiles({
       name: 'meeting notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Discuss the schedule')
     });
     await page.locator('[data-attachment]').waitFor();
     assert.equal(requests.length + puts.length, 0);
+    for (const button of [attach, page.locator('[data-attachment-remove]')]) {
+      const area = await button.boundingBox();
+      const minimum = width === 390 ? 44 : 24;
+      assert.ok(area.width >= minimum && area.height >= minimum, JSON.stringify(area));
+    }
   }
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(300);
@@ -64,7 +74,7 @@ async function run(browser, width, colorScheme) {
     assert.equal(file.name, 'meeting-notes.txt');
     assert.deepEqual(puts, ['Discuss the schedule']);
     await page.reload();
-    await page.waitForFunction(() => indexedDB.databases().then(dbs => dbs.length > 0));
+    await page.waitForFunction(() => indexedDB.databases().then(dbs => dbs.some(db => db.name === 'agenthub-start-files')));
     for (let i = 0; i < 80 && puts.length < 2; i++) await page.waitForTimeout(125);
     assert.deepEqual(puts, ['Discuss the schedule', 'Discuss the schedule']);
     assert.equal(requests.length, 1);
@@ -78,6 +88,6 @@ async function run(browser, width, colorScheme) {
   await mkdir(out, { recursive: true });
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
   try {
-    for (const width of [390, 1440]) for (const theme of ['light', 'dark']) await run(browser, width, theme);
+    for (const width of selected ? [Number(selected)] : [390, 1440]) for (const theme of ['light', 'dark']) await run(browser, width, theme);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

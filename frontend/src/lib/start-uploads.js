@@ -7,7 +7,10 @@ import { collectStarts, discardStart, findStart } from './start-blobs.js'
 export function startUploads(sessions, api, auth, refresh) {
   const transfers = reactive(new Map())
   const owner = auth.startOwner
-  void collectStarts()
+  // The page may have closed after the last PUT, before the hub confirmed delivery.
+  void collectStarts().then(() => {
+    if (owner && auth.isAuthenticated && auth.startOwner === owner) return findStart(owner, null, api)
+  })
   watch(sessions, list => {
     const waiting = list.filter(session => session.waitingForFiles && sessionCapabilities(session).canManage)
     for (const [id, transfer] of transfers) {
@@ -42,15 +45,18 @@ export function startUploads(sessions, api, auth, refresh) {
       }
       const state = transfer.state = await api.startFiles(id)
       const local = await findStart(owner, id, api)
-      transfer.key = local?.key
+      if (local) transfer.key = local.key
       transfer.unsaved = local?.unsaved
       if (state.released || state.confirmed || state.readFailed && !replacement) return
+      const matches = local?.files.length === state.files.length && state.files.every(({ spec }, i) =>
+        spec.name === local.files[i].name && spec.size === local.files[i].size)
       for (const [index, slot] of state.files.entries()) {
         if (slot.id && slot.id !== state.failedId) continue
         if (transfers.get(id) !== transfer || owner !== auth.startOwner) return
-        const file = replacement?.index === index ? replacement.file : local?.files[index]
+        const file = replacement?.index === index ? replacement.file : matches && local.files[index]
         if (!file || file.name !== slot.spec.name || file.size !== slot.spec.size) {
-          transfer.error = 'Choose each missing file again, or start without it.'
+          transfer.error = file ? 'Choose the original file with the name and size shown.'
+            : 'Choose each missing file again, or start without it.'
           continue
         }
         transfer.current = file.name

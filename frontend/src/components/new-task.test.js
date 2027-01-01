@@ -799,3 +799,25 @@ it('keeps the selected files when an older hub refuses the start', async () => {
   expect(wrapper.get('[data-attachment]').text()).toContain('notes.txt')
   wrapper.unmount()
 })
+
+it('allows a start without browser storage and explains when Cancel is too late for the file transfer', async () => {
+  const wrapper = await page()
+  const file = new File(['abc'], 'notes.txt', { type: 'text/plain' })
+  await wrapper.get('.task-card').trigger('drop', { dataTransfer: { files: [file] } })
+  expect(wrapper.text()).toContain('Keep this page open')
+  let respond
+  mocks.api.createSession.mockImplementationOnce((_, options) => {
+    options.sending()
+    return new Promise(resolve => { respond = resolve })
+  })
+  await submit(wrapper)
+  await wrapper.get('[data-new-cancel]').trigger('click')
+  respond({ id: 's', waitingForFiles: { missing: 1, total: 1 } })
+  await flushPromises()
+  expect(wrapper.get('[data-start-note]').text()).toContain('check the file transfer')
+  expect(wrapper.emitted('started')).toHaveLength(1)
+  await wrapper.get('[data-open-started]').trigger('click')
+  expect(wrapper.emitted('created')[0][0].id).toBe('s')
+  expect(mocks.api.createSession).toHaveBeenCalledTimes(1)
+  wrapper.unmount()
+})

@@ -342,6 +342,10 @@ function addFiles(list, pasted = false) {
   if (busy.value || !list?.length) return
   if (needsSchedule.value) { error.value = 'Attachments are available for one-time tasks only.'; return }
   const { accepted, errors } = validateAttachmentBatch(composerFiles(list, pasted), attachments.value)
+  if (accepted.length) {
+    try { storageWarning.value = !auth.startOwner || !globalThis.indexedDB }
+    catch { storageWarning.value = true }
+  }
   for (const file of accepted) attachments.value.push({
     key: String(++attachmentKey), file, fingerprint: attachmentFingerprint(file),
     name: file.name, size: file.size, mimeType: attachmentType(file), state: 'ready'
@@ -371,6 +375,7 @@ const startNote = computed(() => answerLost.value ? `The connection was lost. Ch
   ? needsSchedule.value ? 'Too late to cancel: the routine is being saved. You can open it here in a moment and delete it there.'
     : 'Too late to cancel: the session is already starting. You can open it here in a moment and stop it there.'
   : started.value ? needsSchedule.value ? `The routine “${started.value.session.title}” was saved. Open it to change or delete it.`
+    : started.value.session.waitingForFiles ? 'The session was created. Open it to check the file transfer.'
     : `“${started.value.session.title}” has started and the agent can already be working. Open it to stop or delete it.` : '')
 
 // Only a definite answer uses the key up; then the next press is a new start.
@@ -504,8 +509,14 @@ async function submit() {
     const files = attachments.value.map(({ name, mimeType, size }) => ({ name, mimeType, size }))
     if (files.length) {
       const owner = auth.startOwner
-      storageWarning.value = !await keepStart(owner, startKey, attachments.value.map(item => item.file))
-      if (mine.cancelled) { await discardStart(owner, startKey); return }
+      const local = await keepStart(owner, startKey, attachments.value.map(item => item.file))
+      storageWarning.value = !local.saved
+      if (mine.cancelled || owner !== auth.startOwner) {
+        if (!local.existing) await discardStart(owner, startKey)
+        if (!mine.cancelled) throw new Error('Sign in again before starting this task.')
+        return
+      }
+      mine.saved = !local.existing
     }
     const session = await startSession(api, request, { key: startKey, files, routine: needsSchedule.value, onLost: () => { answerLost.value = true },
       sending: () => { if (!mine.cancelled) start.value = 'sent'; return !mine.cancelled } })
@@ -516,7 +527,10 @@ async function submit() {
       emit('started')
     } else emit('created', session, uiMode)
   } catch (e) {
-    if (mine.cancelled) return
+    if (mine.cancelled) {
+      if (mine.saved && startKey) await discardStart(auth.startOwner, startKey)
+      return
+    }
     error.value = await failedStart(e)
     showError()
   } finally {
@@ -548,7 +562,7 @@ async function submit() {
               <span v-if="!attachments.length">Attach files or paste an image</span>
               <ChatAttachments v-else :items="attachments" :remove="removeFile" :retry="() => {}" />
             </div>
-            <small v-if="storageWarning" role="status">Keep this page open until all files arrive. This browser could not save a copy.</small>
+            <small v-if="storageWarning && attachments.length" role="status">Keep this page open until all files arrive. This browser could not save a copy.</small>
             <small v-if="wantsRepository" class="hint below" role="status" data-example-repository>This example works in a repository. <button type="button" @click="jump('[data-new-repositories] input')">Choose one under Developer settings</button></small>
             <SystemPromptField v-model="form.systemPrompt" :added="rulesText" class="standing" />
             <small v-if="!browserReady" class="hint below" data-no-browser>The browser is switched off on this hub. The agent cannot click, type or sign in on web pages.</small>

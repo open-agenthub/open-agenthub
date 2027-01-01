@@ -15,7 +15,9 @@ const running = computed(() => props.session.phase === 'Running')
 const confirming = computed(() => !waiting.value.readFailed && (waiting.value.confirming || props.transfer?.state?.confirmed))
 const time = computed(() => {
   const left = Date.parse(waiting.value.deadline) - now.value
-  return left > 0 ? Math.ceil(left / 60000) + ' min left' : 'Upload time ended. An active transfer can finish within 30 more minutes.'
+  if (left > 0) return Math.ceil(left / 60000) + ' min left'
+  const extra = Math.ceil(left / 60000) + 30
+  return extra > 0 ? 'Uploads already in progress have up to ' + extra + ' min left' : 'Upload time ended'
 })
 function replace(event, index) {
   const file = event.target.files[0]
@@ -31,6 +33,7 @@ function replace(event, index) {
       <h1>{{ session.title }}</h1>
       <h2 role="status">{{ confirming ? 'Preparing the files' : waiting.total === 1 ? 'Waiting for one file' : `Waiting for ${count} of ${waiting.total} files` }}</h2>
       <p>{{ time }} · The agent has not started yet.</p>
+      <p v-if="session.phase === 'Paused'">Resume to finish uploading. The countdown continues while paused.</p>
       <p v-if="session.failureReason" role="alert">{{ session.failureReason }}</p>
       <p v-if="!transfer">The owner can finish this upload.</p>
       <template v-else>

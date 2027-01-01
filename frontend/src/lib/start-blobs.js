@@ -49,14 +49,24 @@ export async function collectStarts() {
 
 export async function keepStart(owner, key, files) {
   const id = prefix(owner) + key
+  // A retry can reuse a key after a lost response. Never replace the original
+  // bytes under that key just because a second file has the same name and size.
+  const prior = memory.get(id) || (owner && await transact(store => store.get(id)).catch(() => null))
+  if (prior?.expires > Date.now()) return { saved: !prior.unsaved, existing: true }
   const row = { files, unsaved: true, expires: Date.now() + day }
   memory.set(id, row)
   try {
-    if (!owner) return false
-    await transact(store => store.put({ ...row, unsaved: false }, id))
+    if (!owner) return { saved: false }
+    await transact(store => store.add({ ...row, unsaved: false }, id))
     row.unsaved = false
-    return true
-  } catch { return false }
+    return { saved: true }
+  } catch (error) {
+    if (error?.name === 'ConstraintError') {
+      memory.delete(id)
+      return { existing: true, saved: true }
+    }
+    return { saved: false }
+  }
   finally { void collectStarts() }
 }
 
@@ -76,7 +86,10 @@ export async function findStart(owner, sessionId, api) {
   if (owner) for (const id of await transact(store => store.getAllKeys(slots(owner))).catch(() => [])) ids.add(id)
   for (const id of ids) {
     const key = id.slice(prefix(owner).length)
-    const session = await api.createdSession(key).catch(() => null)
+    const session = await api.createdSession(key).catch(async error => {
+      if (error.status === 410) await discardStart(owner, key)
+      return null
+    })
     if (!session) continue
     if (!session.waitingForFiles) { await discardStart(owner, key); continue }
     if (session.id !== sessionId) continue
