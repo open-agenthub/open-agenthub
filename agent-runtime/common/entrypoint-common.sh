@@ -80,8 +80,9 @@ fi
 node "$RUNTIME/common/git-identity.js" /secrets/gitcreds/authors || echo "[entrypoint] WARN: git author setup failed"
 
 # The agent settings a repository brings (docs/project-agent-settings.md). Before anything reads the
-# repository. Not guarded: a session that should run without them must not start with them.
-node "$RUNTIME/common/project-settings.js" "${AGENTHUB_STATE_DIR#.}"
+# repository. A session that should run without them must not start with them; the script has already said
+# why, which the ERR trap above would overwrite.
+if ! node "$RUNTIME/common/project-settings.js"; then exit 1; fi
 
 export AGENTHUB_STATE_RESTORED=0
 if [ "${AGENTHUB_RESUME:-0}" = "1" ] && [ -n "${AGENTHUB_STATE_GET_URL:-}" ]; then

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { plain } = require('./mcp-entries');
+const { writeTermination } = require('./model-endpoint');
 
 /**
  * Leaves a repository's own agent settings out of a session, or brings them back (#1028).
@@ -15,17 +16,12 @@ const { plain } = require('./mcp-entries');
  * This decides what an agent CLI loads by itself. It is not isolation: the agent still reads and runs the
  * repository's code, and can undo this.
  */
-// Names at any depth, as a file, a folder or a link. `keep` are instructions inside a folder that is left out.
-const SETTINGS = Object.freeze({
-  // The whole folder, so that a kind of file a later version adds is left out as well.
-  claude: { hide: ['.mcp.json', '.claude'], keep: ['.claude/CLAUDE.md', '.claude/AGENTS.md', '.claude/rules/**'] },
-  codex: { hide: ['.codex'], keep: [] },
-  // Cursor also runs the hooks of Claude Code's settings.
-  cursor: { hide: ['.cursor/hooks.json', '.cursor/mcp.json', '.cursor/cli.json', '.claude/settings.json', '.claude/settings.local.json'], keep: [] },
-  opencode: { hide: ['opencode.json', 'opencode.jsonc', '.opencode'], keep: [] },
-  // Loads none of them (docs/project-agent-settings.md).
-  openclaw: { hide: [], keep: [] }
-});
+// Names at any depth, as a file, a folder or a link. One list for every agent: a session can change its
+// provider, and the person made one choice. Whole folders, so that a kind of file a later version of a CLI
+// adds is left out as well.
+const HIDE = Object.freeze(['.claude', '.codex', '.cursor', '.opencode', '.openclaw', '.agents', '.grok', '.mcp.json', 'opencode.json', 'opencode.jsonc', 'tui.json', 'tui.jsonc']);
+// Instructions inside those folders. Not `.codex/rules`: those allow or forbid commands.
+const KEEP = Object.freeze(['.claude/CLAUDE.md', '.claude/AGENTS.md', '.claude/rules/**', '.cursor/rules/**']);
 const SAVED = 'agenthub-sparse-checkout.json';
 
 function git(dir, args, input) {
@@ -37,13 +33,13 @@ function setting(dir, name) {
 }
 
 function tracked(dir, names) {
-  return names.length ? git(dir, ['ls-files', '-z', '--', ...names.map(name => ':(top,glob)**/' + name)]).split('\0').filter(Boolean) : [];
+  return git(dir, ['ls-files', '-z', '--', ...names.map(name => ':(top,glob)**/' + name)]).split('\0').filter(Boolean);
 }
 
 /** Tracked files that are left out, whether they are in the working tree or not. */
-function covered(dir, { hide, keep }) {
-  const kept = new Set(tracked(dir, keep));
-  return [...new Set(tracked(dir, hide.flatMap(name => [name, name + '/**'])))].filter(file => !kept.has(file)).sort();
+function covered(dir) {
+  const kept = new Set(tracked(dir, KEEP));
+  return [...new Set(tracked(dir, HIDE.flatMap(name => [name, name + '/**'])))].filter(file => !kept.has(file)).sort();
 }
 
 function files(dir) {
@@ -57,10 +53,8 @@ function exists(file) {
 }
 
 /** Hides the files and returns those that are left out and those Git had to leave in place. */
-function leaveOut(workdir, agent) {
+function leaveOut(workdir) {
   const dir = git(workdir, ['rev-parse', '--show-toplevel']).trim();
-  const settings = SETTINGS[agent];
-  if (!settings?.hide.length) return { leftOut: [], present: [] };
   const { saved, sparse } = files(dir);
   if (!fs.existsSync(saved)) {
     // A repository that already uses sparse-checkout gets its own selection back later.
@@ -70,11 +64,16 @@ function leaveOut(workdir, agent) {
   }
   const before = JSON.parse(fs.readFileSync(saved, 'utf8'));
   // Later lines win, so ours come last.
-  const lines = [before.on ? before.patterns.trimEnd() : '/*', ...settings.hide.map(name => '!**/' + name), ...settings.keep.map(name => '**/' + name)];
+  const lines = [before.on ? before.patterns.trimEnd() : '/*', ...HIDE.map(name => '!**/' + name), ...KEEP.map(name => '**/' + name)];
   git(dir, ['sparse-checkout', 'set', '--no-cone', '--stdin'], lines.join('\n') + '\n');
-  const all = covered(dir, settings);
+  const all = covered(dir);
   const present = all.filter(file => exists(path.join(dir, file)));
   return { leftOut: all.filter(file => !present.includes(file)), present };
+}
+
+/** What an earlier start left out of this repository, as far as it is still missing. */
+function leftOutFiles(dir) {
+  return fs.existsSync(files(dir).saved) ? covered(dir).filter(file => !exists(path.join(dir, file))) : [];
 }
 
 /** Brings the files back, and the repository's own sparse-checkout if it had one. */
@@ -105,15 +104,15 @@ function repositoriesOf(workdir) {
   return entries.filter(entry => entry.isDirectory() && exists(path.join(workdir, entry.name, '.git'))).map(entry => path.join(workdir, entry.name));
 }
 
-const REPORT = '/tmp/agenthub-project-settings.json';
+const reportFile = env => env.AGENTHUB_PROJECT_SETTINGS_REPORT || '/tmp/agenthub-project-settings.json';
 
 /** One start of a session: leaves the settings out, or brings back what an earlier start left out. */
-function apply(agent, env = process.env, report = REPORT) {
+function apply(env = process.env, report = reportFile(env)) {
   const workdir = env.AGENTHUB_WORKDIR || '/workspace';
   const result = { leftOut: [], present: [] };
   for (const dir of repositoriesOf(workdir)) {
     if (env.AGENTHUB_PROJECT_SETTINGS !== '0') { bringBack(dir); continue; }
-    const one = leaveOut(dir, agent);
+    const one = leaveOut(dir);
     for (const key of ['leftOut', 'present']) result[key].push(...one[key].map(file => path.relative(workdir, path.join(dir, file))));
   }
   fs.rmSync(report, { force: true });
@@ -128,7 +127,7 @@ function names(files) {
 }
 
 /** What the agent is told, or ''. Without it the agent takes the missing files for deleted ones. */
-function projectSettingsText(report = REPORT) {
+function projectSettingsText(report = reportFile(process.env)) {
   let result;
   try { result = JSON.parse(fs.readFileSync(report, 'utf8')); } catch { return ''; }
   const { leftOut = [], present = [] } = result;
@@ -140,10 +139,24 @@ function projectSettingsText(report = REPORT) {
   ].join('\n');
 }
 
+// The session list shows this and nothing else of a start that failed here.
+const FAILED = 'The session did not start, because the agent settings of the repository could not be left out. '
+  + 'Start it again, or edit the session and allow the repository\'s agent settings.';
+
 if (require.main === module) {
-  const { leftOut, present } = apply(process.argv[2]);
-  if (leftOut.length) console.log('[entrypoint] Repository agent settings left out: ' + names(leftOut));
-  if (present.length) console.log('[entrypoint] WARN: repository agent settings with local changes stay in place: ' + names(present));
+  try {
+    const { leftOut, present } = apply();
+    if (leftOut.length) console.log('[entrypoint] Repository agent settings left out: ' + names(leftOut));
+    if (present.length) console.log('[entrypoint] WARN: repository agent settings with local changes stay in place: ' + names(present));
+  } catch (error) {
+    const reason = plain(String(error.stderr || error.message).trim().split('\n').pop(), 300);
+    console.error('[entrypoint] ' + FAILED + ' Reason: ' + reason);
+    // Bringing files back can fail as well. The session then has fewer settings than it may have, and starts.
+    if (process.env.AGENTHUB_PROJECT_SETTINGS === '0') {
+      writeTermination(FAILED + ' Reason: ' + reason);
+      process.exitCode = 1;
+    }
+  }
 }
 
-module.exports = { apply, projectSettingsText, repositoriesOf, SETTINGS, bringBack, coneDirectories, covered, leaveOut };
+module.exports = { HIDE, KEEP, apply, projectSettingsText, repositoriesOf, bringBack, coneDirectories, covered, leaveOut, leftOutFiles };

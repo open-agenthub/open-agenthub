@@ -28,7 +28,7 @@ function repositories(t, names = ['README.md', 'AGENTS.md', '.codex/config.toml'
 
 test('the files are not in the folder, and stay away after a pull and a branch switch', t => {
   const { origin, clone } = repositories(t);
-  assert.deepEqual(leaveOut(path.join(clone, 'sub'), 'codex'), { leftOut: ['.codex/config.toml', 'sub/.codex/config.toml'], present: [] });
+  assert.deepEqual(leaveOut(path.join(clone, 'sub')), { leftOut: ['.codex/config.toml', 'sub/.codex/config.toml'], present: [] });
   assert.ok(!has(clone, '.codex') && !has(clone, 'sub/.codex') && has(clone, 'AGENTS.md'));
   write(origin, '.codex/hooks.json'); write(origin, '.codex/config.toml', 'changed'); git(origin, 'add', '-A'); git(origin, 'commit', '-qm', 'two');
   git(origin, 'switch', '-qc', 'side'); write(origin, '.codex/rules/r.rules'); git(origin, 'add', '-A'); git(origin, 'commit', '-qm', 'three');
@@ -41,7 +41,7 @@ test('the files are not in the folder, and stay away after a pull and a branch s
 
 test('allowing them later brings the files back unchanged', t => {
   const { clone } = repositories(t);
-  leaveOut(clone, 'codex'); leaveOut(clone, 'codex');
+  leaveOut(clone); leaveOut(clone);
   assert.equal(bringBack(clone), true);
   assert.equal(fs.readFileSync(path.join(clone, '.codex/config.toml'), 'utf8'), '.codex/config.toml');
   assert.equal(git(clone, 'status', '--short'), '');
@@ -54,7 +54,7 @@ for (const mode of ['--cone', '--no-cone']) test(`a repository with its own spar
   const own = git(clone, 'sparse-checkout', 'list');
   const seen = () => ['README.md', 'sub/a.txt', 'other/b.txt', 'sub/.codex/config.toml'].map(name => has(clone, name));
   const before = seen();
-  leaveOut(clone, 'codex');
+  leaveOut(clone);
   assert.deepEqual(seen(), [before[0], true, false, false]);
   bringBack(clone);
   assert.deepEqual(seen(), before);
@@ -64,20 +64,21 @@ for (const mode of ['--cone', '--no-cone']) test(`a repository with its own spar
 test('a file with local changes or a merge conflict stays in place and is reported', t => {
   const { origin, clone } = repositories(t);
   write(clone, '.codex/config.toml', 'local');
-  assert.deepEqual(leaveOut(clone, 'codex').present, ['.codex/config.toml']);
+  assert.deepEqual(leaveOut(clone).present, ['.codex/config.toml']);
   assert.equal(fs.readFileSync(path.join(clone, '.codex/config.toml'), 'utf8'), 'local');
-  git(clone, 'add', '--sparse', '.codex/config.toml'); git(clone, 'commit', '-qm', 'mine'); assert.deepEqual(leaveOut(clone, 'codex').present, []);
+  git(clone, 'add', '--sparse', '.codex/config.toml'); git(clone, 'commit', '-qm', 'mine'); assert.deepEqual(leaveOut(clone).present, []);
   write(origin, '.codex/config.toml', 'theirs'); git(origin, 'commit', '-qam', 'theirs');
   git(clone, 'fetch', '-q'); assert.throws(() => git(clone, 'merge', '-q', 'origin/main'));
-  assert.deepEqual(leaveOut(clone, 'codex').present, ['.codex/config.toml']);
+  assert.deepEqual(leaveOut(clone).present, ['.codex/config.toml']);
   assert.match(fs.readFileSync(path.join(clone, '.codex/config.toml'), 'utf8'), /<<<<<<</);
 });
 
-test('Claude Code: everything in .claude is left out at any depth, except instructions', t => {
-  const kept = ['CLAUDE.md', '.claude/CLAUDE.md', '.claude/rules/a.md', '.claude/rules/deep/b.md', 'pkg/CLAUDE.md', 'pkg/.claude/rules/c.md', 'skills/x.md'];
-  const gone = ['.mcp.json', '.claude/settings.json', '.claude/skills/s/SKILL.md', '.claude/new-kind/x', 'pkg/.mcp.json', 'pkg/deep/.claude/settings.json', 'pkg/.claude/agents/a.md'];
+test('the settings of every agent are left out at any depth, except instructions', t => {
+  const kept = ['CLAUDE.md', '.claude/CLAUDE.md', '.claude/rules/a.md', '.claude/rules/deep/b.md', 'pkg/CLAUDE.md', 'pkg/.claude/rules/c.md', '.cursor/rules/r.mdc', 'skills/x.md', 'hooks/h.js'];
+  const gone = ['.mcp.json', '.claude/settings.json', '.claude/skills/s/SKILL.md', '.claude/new-kind/x', 'pkg/.mcp.json', 'pkg/deep/.claude/settings.json', 'pkg/.claude/agents/a.md', '.codex/rules/x.rules',
+    '.cursor/hooks.json', '.cursor/commands/c.md', 'opencode.json', 'pkg/opencode.jsonc', '.opencode/plugin/p.js', 'tui.json', '.agents/skills/s/SKILL.md', '.openclaw/extensions/e/index.js'];
   const { clone } = repositories(t, [...kept, ...gone]);
-  assert.deepEqual(leaveOut(clone, 'claude'), { leftOut: [...gone].sort(), present: [] });
+  assert.deepEqual(leaveOut(clone), { leftOut: [...gone].sort(), present: [] });
   for (const name of kept) assert.ok(has(clone, name), name);
   for (const name of gone) assert.ok(!has(clone, name), name);
   assert.equal(git(clone, 'status', '--short'), '');
@@ -87,18 +88,17 @@ test('links with these names are left out, links to them too', t => {
   const { origin, clone } = repositories(t, ['CLAUDE.md', 'shared/settings.json', 'shared/mcp.json', 'b/.claude/CLAUDE.md', 'shared/rules/x.md']);
   for (const [target, name] of [['shared', '.claude'], ['shared/mcp.json', '.mcp.json'], ['shared', '.codex'], ['../../shared/rules', 'b/.claude/rules'], ['missing', 'b/.mcp.json']]) fs.symlinkSync(target, path.join(origin, name));
   git(origin, 'add', '-A'); git(origin, 'commit', '-qm', 'links'); git(clone, 'pull', '-q');
-  const gone = ['.claude', '.mcp.json', 'b/.claude/rules', 'b/.mcp.json'];
-  assert.deepEqual(leaveOut(clone, 'claude').leftOut, gone);
+  const gone = ['.claude', '.codex', '.mcp.json', 'b/.claude/rules', 'b/.mcp.json'];
+  assert.deepEqual(leaveOut(clone).leftOut, gone);
   for (const name of gone) assert.equal(fs.lstatSync(path.join(clone, name), { throwIfNoEntry: false }), undefined, name);
   assert.ok(has(clone, 'b/.claude/CLAUDE.md') && has(clone, 'shared/settings.json'));
   bringBack(clone);
   assert.equal(fs.readlinkSync(path.join(clone, '.claude')), 'shared');
-  assert.deepEqual(leaveOut(clone, 'codex').leftOut, ['.codex']);
 });
 
 test('reset, stash and a new worktree do not bring the files back', t => {
   const { clone } = repositories(t);
-  leaveOut(clone, 'codex');
+  leaveOut(clone);
   write(clone, 'sub/a.txt', 'changed'); git(clone, 'stash', '-q'); git(clone, 'reset', '-q', '--hard', 'HEAD'); git(clone, 'stash', 'pop', '-q');
   assert.ok(!has(clone, '.codex') && !has(clone, 'sub/.codex'));
   git(clone, 'worktree', 'add', '-q', '../tree', '-b', 'tree');
@@ -110,7 +110,7 @@ test('reset, stash and a new worktree do not bring the files back', t => {
 test('a start leaves the settings out only when it is told to, and a later one brings them back', t => {
   const { clone } = repositories(t);
   const report = path.join(clone, '../report.json');
-  const start = value => apply('codex', { AGENTHUB_WORKDIR: clone, AGENTHUB_PROJECT_SETTINGS: value }, report);
+  const start = value => apply({ AGENTHUB_WORKDIR: clone, AGENTHUB_PROJECT_SETTINGS: value }, report);
   start(undefined);
   assert.ok(has(clone, '.codex/config.toml') && !fs.existsSync(report));
   assert.equal(projectSettingsText(report), '');
@@ -124,6 +124,45 @@ test('a start leaves the settings out only when it is told to, and a later one b
 test('a session with several repositories leaves the settings of each out', t => {
   const { clone } = repositories(t);
   const workdir = path.dirname(clone);
-  assert.deepEqual(apply('codex', { AGENTHUB_WORKDIR: workdir, AGENTHUB_PROJECT_SETTINGS: '0' }, path.join(workdir, 'report.json')).leftOut.sort(),
+  assert.deepEqual(apply({ AGENTHUB_WORKDIR: workdir, AGENTHUB_PROJECT_SETTINGS: '0' }, path.join(workdir, 'report.json')).leftOut.sort(),
     ['clone/.codex/config.toml', 'clone/sub/.codex/config.toml', 'origin/.codex/config.toml', 'origin/sub/.codex/config.toml']);
+});
+
+test('the repository can still be handed to another agent, but not with work in a file left out', async t => {
+  const { inspect } = require('../../common/repository-checkpoint');
+  const { clone: made } = repositories(t);
+  // The check wants a folder with nothing but the session's repositories.
+  const clone = path.join(made, '../workspace/clone');
+  fs.mkdirSync(path.dirname(clone)); fs.renameSync(made, clone);
+  const check = async () => { const all = await inspect(path.dirname(clone), [{ destination: 'clone' }]); return (all.repositories || all)[0]; };
+  const problem = async () => (await check()).error;
+  const before = await problem();
+  leaveOut(clone);
+  assert.equal(await problem(), before);
+  // Any other file that somebody flagged and removed is still refused.
+  git(clone, 'update-index', '--skip-worktree', 'sub/a.txt'); fs.rmSync(path.join(clone, 'sub/a.txt'));
+  assert.equal(await problem(), 'repository_index_flags_unsupported');
+  git(clone, 'update-index', '--no-skip-worktree', 'sub/a.txt'); git(clone, 'checkout', '-q', '--', 'sub/a.txt');
+  write(clone, '.codex/config.toml', 'work');
+  const result = await check();
+  assert.deepEqual([result.trackedChanges, result.error], [1, 'repository_work_not_saved']);
+});
+
+test('a start that cannot leave the settings out ends with a reason and what to do', t => {
+  const { clone } = repositories(t);
+  const termination = path.join(clone, '../termination');
+  // Git cannot change the index while another process holds this lock.
+  write(clone, '.git/index.lock', '');
+  const run = value => require('node:child_process').spawnSync('bash', ['-c', `set -Eeuo pipefail
+    trap 'echo overwritten > "$TERMINATION_MESSAGE_PATH"' ERR
+    if ! node "$SCRIPT"; then exit 1; fi; echo started`], { encoding: 'utf8', env: { ...env, AGENTHUB_WORKDIR: clone, AGENTHUB_PROJECT_SETTINGS: value,
+    TERMINATION_MESSAGE_PATH: termination, AGENTHUB_PROJECT_SETTINGS_REPORT: path.join(clone, '../report.json'), SCRIPT: require.resolve('../../common/project-settings') } });
+  const failed = run('0');
+  assert.equal(failed.status, 1);
+  assert.match(fs.readFileSync(termination, 'utf8'), /^The session did not start, .*Start it again, or edit the session and allow .*Reason: \S/);
+  fs.rmSync(termination); fs.rmSync(path.join(clone, '.git/index.lock'));
+  assert.match(run('0').stdout, /started/);
+  write(clone, '.git/index.lock', '');
+  assert.match(run('1').stdout, /started/);
+  assert.ok(!fs.existsSync(termination));
 });

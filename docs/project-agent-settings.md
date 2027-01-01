@@ -4,25 +4,28 @@ A repository can bring settings for the agent: MCP servers, hooks, plugins, skil
 starts without them. Anything else, also no value, means they are used as before, so a session from before this
 setting does not change. The choice in the web app and the API follow in a second step (#1028).
 
-Instructions stay: `AGENTS.md`, `CLAUDE.md` in every folder, and the rules in `.claude/rules` and `.cursor/rules`.
+There is one list for every agent, at any depth, as a file, a folder or a link:
 
-| Agent | Left out, at any depth, as a file, a folder or a link |
-|---|---|
-| Claude Code | `.mcp.json` and everything in `.claude` except `CLAUDE.md`, `AGENTS.md` and `rules` |
-| Codex | `.codex` |
-| Cursor | `.cursor/hooks.json`, `.cursor/mcp.json`, `.cursor/cli.json`, `.claude/settings.json`, `.claude/settings.local.json` |
-| OpenCode | `opencode.json`, `opencode.jsonc`, `.opencode` |
-| OpenClaw | Nothing. It loads none of them. Variables of a `.env` file in the start folder still reach the agent's commands |
+- Left out: `.claude`, `.codex`, `.cursor`, `.opencode`, `.openclaw`, `.agents`, `.grok`, `.mcp.json`, `opencode.json(c)`, `tui.json(c)`.
+  This includes skills, commands and agent definitions.
+- Kept: `AGENTS.md` and `CLAUDE.md` in every folder, also those in `.claude`, and the rules in `.claude/rules` and `.cursor/rules`.
+  `.codex/rules` is left out: it allows or forbids commands.
 
-Skills outside these folders, for example `.agents/skills`, and the ones OpenCode finds in `.claude/skills` stay. They are
-text the model can read, and it can read the repository anyway.
+OpenClaw loads none of these files. Variables of a `.env` file in the start folder still reach its commands. That Cursor also reads
+the hooks in `.claude/settings.json` is from its documentation and was not measured.
+
+Somebody who works on such a file, for example on a skill of the repository, or a build that calls a script in `.claude`, needs
+the settings allowed.
 
 ## How
 
 `common/project-settings.js` runs at every start, before anything reads the repository. It uses `git sparse-checkout`: the files
 stay in the repository and in its index, and Git does not write them into the folder. They stay away after a pull, a branch
 switch, a reset, a stash and in a new worktree. `git status` is clean and a commit keeps them. If it fails, the session does
-not start, because it would otherwise start with the settings.
+not start, because it would otherwise start with the settings. The session list shows the reason and what to do.
+
+The check before a change of the provider refuses files that Git keeps out of the folder, because they can hide work. It accepts
+the ones left out here as long as they are really missing.
 
 A repository that already uses sparse-checkout keeps its selection, and gets its own settings back when the agent settings are
 allowed again. The state before is kept in `.git/agenthub-sparse-checkout.json`.
@@ -40,11 +43,12 @@ selection with a message about "sparse-checkout".
 
 ## Rejected
 
+- **A list per agent.** After a change of the provider, files that were harmless for the first agent would be settings for the next.
 - **The CLIs' own switches.** Claude Code's `--setting-sources user` also drops an `AGENTS.md` that stands alone. Codex without trust
   asks a question in the terminal and then drops `AGENTS.md`. OpenCode's `OPENCODE_DISABLE_PROJECT_CONFIG` is not complete for this purpose.
   Cursor has none that we found.
 - **Deleting or editing the files.** The agent could commit that.
 - **A list of kinds to hide in `.claude`.** A later version can add one, so everything is hidden except the instructions.
 
-Checked with Claude Code 2.1.358, Codex 0.180.0, OpenCode 1.18.35 and OpenClaw 2026.7.1-2 through the real entrypoints, Cursor
+`tests/ProjectSettingsProof` repeats the measurement. Checked with Claude Code 2.1.358, Codex 0.180.0, OpenCode 1.18.35 and OpenClaw 2026.7.1-2 through the real entrypoints, Cursor
 2026.12.29 up to its start, and Git 2.39.5. 100,000 files took 0.2 to 0.3 seconds. Repeat it when a CLI is updated.
