@@ -97,7 +97,7 @@ defineExpose({ reload: load })
     </header>
     <p v-if="session && counts" class="from-session" data-skills-session><span>Session “{{ counts.title }}”: it can use {{ counted(counts.usable, 'skill') }} and saved {{ counts.saved }} itself.</span>
       <button type="button" @click="emit('leave-session')">Show all skills</button></p>
-    <div class="body" :class="{ single: session }">
+    <div class="body" :class="{ single: session || !libraries }">
       <nav v-if="!session && libraries" class="libraries" aria-label="Libraries">
         <button type="button" :class="{ on: !library }" :aria-current="!library ? 'true' : null" data-library="" @click="library = ''"><span>All</span><small>{{ libraries.total }}</small></button>
         <div v-for="group in groups" :key="group.label"><h3>{{ group.label }}</h3>
@@ -156,7 +156,7 @@ h3 small { margin-left: 6px; color: var(--muted); font-weight: 400; font-size: 1
 .libraries button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 40px; padding: 6px 12px; border: 0; border-radius: 10px; color: var(--text); font-size: 15px; font-weight: 500; text-align: left; overflow-wrap: anywhere; }
 .libraries button:hover { background: var(--hover); }
 .libraries button.on { background: var(--soft); font-weight: 600; }
-.libraries small { color: var(--muted); font-size: 13px; }
+.libraries small { flex: none; color: var(--muted); font-size: 13px; }
 .list, .results { min-width: 0; display: flex; flex-direction: column; gap: 20px; }
 .results { transition: opacity .15s; }
 .results.stale { opacity: .6; }
@@ -181,6 +181,6 @@ h3 small { margin-left: 6px; color: var(--muted); font-weight: 400; font-size: 1
   .libraries { display: none; }
   .library-select { display: block; }
 }
-@media (max-width: 760px) { .overview { gap: 12px; } .list, .results { gap: 14px; } }
+@media (max-width: 760px) { .overview { gap: 12px; } h2 { font-size: 20px; } .head { gap: 8px; } .add { padding-inline: 10px; gap: 6px; } .list, .results { gap: 14px; } }
 @media (pointer: coarse), (max-width: 760px) { .from-session button, .what { min-height: 44px; } }
 </style>

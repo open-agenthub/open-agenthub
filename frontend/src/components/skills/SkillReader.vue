@@ -103,7 +103,7 @@ async function restore() {
           <button type="button" :class="{ on: tab === 'read' }" :aria-pressed="tab === 'read'" data-skill-read @click="show('read')">Read</button>
           <button type="button" :class="{ on: tab === 'changes' }" :aria-pressed="tab === 'changes'" data-skill-changes @click="show('changes')">What changed <small>{{ counted(versions.length, 'version') }}</small></button>
         </div>
-        <button v-if="skill.mine" type="button" class="ghost edit" data-skill-settings @click="openSettings('skills')">Edit in Settings</button>
+        <button v-if="skill.mine" type="button" class="ghost edit" data-skill-settings @click="openSettings('skills')">Edit<span> in Settings</span></button>
       </div>
       <div v-if="tab === 'read'" class="split" :class="{ alone: files.length === 1 }">
         <nav v-if="files.length > 1" class="rail" aria-label="Files of this skill">
@@ -159,7 +159,7 @@ h2 { margin: 0; font-size: 28px; overflow-wrap: anywhere; outline: none; }
 .tabs { display: flex; gap: 6px; }
 .tabs button { min-height: 40px; border-color: transparent; border-radius: 999px; color: var(--muted); font-size: 15px; }
 .tabs button.on { background: var(--soft); color: var(--text); }
-.edit { min-height: 40px; font-size: 14px; }
+.edit { position: relative; min-width: 44px; min-height: 40px; font-size: 14px; }
 small { margin-left: 6px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .split { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 20px; align-items: start; }
 .split.alone { grid-template-columns: minmax(0, 1fr); }
@@ -208,5 +208,6 @@ small { margin-left: 6px; color: var(--muted); font-size: 13px; font-weight: 400
   .versions li { flex: 0 0 210px; }
   .versions button { height: 100%; vertical-align: top; border: 1px solid var(--border-2); }
 }
+@media (max-width: 480px) { .edit span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
 @media (pointer: coarse), (max-width: 760px) { .back, .tabs button, .edit, .which select, .which > button, .ask button { min-height: 44px; } h2 { font-size: 24px; } }
 </style>
