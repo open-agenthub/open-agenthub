@@ -422,7 +422,7 @@ public sealed class TelegramUpdateService : BackgroundService
         {
             info = await _sessions.CreateSessionAsync(linked.Owner, new Models.CreateSessionRequest
             {
-                Title = ChatFormatting.TitleFromPrompt(rest),
+                Title = ChatFormatting.TitleFromPrompt(await _titles.ForChatAsync(linked.Owner, rest, ct)),
                 Mode = Models.SessionMode.Autonomous,
                 Prompt = rest,
                 Repos = resolution.Repos.ToList()

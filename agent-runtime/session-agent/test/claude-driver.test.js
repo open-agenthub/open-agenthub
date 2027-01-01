@@ -7,7 +7,12 @@ const path = require('node:path');
 const test = require('node:test');
 
 const runtimeDir = path.join(__dirname, '..', '..');
-const driver = require('../../claude/driver');
+const claude = require('../../claude/driver');
+// Every command starts with the settings file of claude-provider-address.test.js; its path is new each time.
+const driver = { ...claude, buildCommand: (...given) => {
+  const command = claude.buildCommand(...given), at = command.args.indexOf('--settings');
+  return { ...command, args: command.args.toSpliced(at, 2) };
+} };
 
 // A HOME without a saved session id. Without HOME the driver falls back to /home/agent, which in a
 // session pod is the pod's own home: its ~/.claude/agenthub-session-id then replaced the fixture's
@@ -433,7 +438,7 @@ function entrypointDecision({ mounted = false, env = {} } = {}) {
       .replace('node "$RUNTIME/common/model-endpoint.js" probe messages', ':');
     const result = require('node:child_process').spawnSync('bash', ['-c',
       'set -euo pipefail\n' + section + '\necho "sign-in=${AGENTHUB_CLAUDE_SIGN_IN:-0}"'], {
-      env: { PATH: process.env.PATH, HOME: dir, ...env }, encoding: 'utf8'
+      env: { PATH: process.env.PATH, HOME: dir, RUNTIME: runtimeDir, ...env }, encoding: 'utf8'
     });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim().split('\n').at(-1);

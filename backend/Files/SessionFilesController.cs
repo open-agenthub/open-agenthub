@@ -25,7 +25,9 @@ public sealed record SessionFileResponse(
     string PreviewState,
     string Source,
     DateTime? ExpiresAt,
-    string? PreviewFileId);
+    string? PreviewFileId,
+    // A stored file never changes; a new version is a new file. So this is also the time of its last change.
+    DateTime SavedAt);
 
 [ApiController]
 [Authorize]
@@ -326,7 +328,8 @@ public static class SessionFileApi
         file.PreviewState.ToString(),
         file.Source,
         file.ExpiresAt,
-        file.PreviewFileId);
+        file.PreviewFileId,
+        file.CompletedAt ?? file.CreatedAt);
 
     public static SessionFileCapabilities Capabilities(
         bool s3Configured,

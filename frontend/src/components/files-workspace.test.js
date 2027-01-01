@@ -39,6 +39,17 @@ describe('files workspace', () => {
     mocks.remove.mockResolvedValue({})
   })
 
+  it('lists the newest file first and opens that one', async () => {
+    mocks.list.mockResolvedValue([{ id: 'f1', name: 'a.png', size: 1, state: 'Ready', savedAt: '2027-01-01T08:00:00Z' }, { id: 'f2', name: 'a.png', size: 1, state: 'Ready', savedAt: '2027-01-01T09:00:00Z' }])
+    mocks.presentation.mockResolvedValue({ revision: 0, fileId: null })
+    const wrapper = mount(SessionWorkspace, { props: { session: { id: 's1' } }, global: { stubs: { BrowserPane: true, FilePreview: true } } })
+    await flushPromises()
+    await wrapper.vm.show('files')
+    await flushPromises()
+    expect(wrapper.findAll('[data-file]').map(row => row.attributes('data-file'))).toEqual(['f2', 'f1'])
+    expect(wrapper.get('[data-file="f2"]').classes()).toContain('active')
+  })
+
   it('opens Files when a newer presentation revision selects a file', async () => {
     const wrapper = mount(SessionWorkspace, {
       props: { session: { id: 's1', browser: { phase: 'Stopped' } }, canWrite: true },

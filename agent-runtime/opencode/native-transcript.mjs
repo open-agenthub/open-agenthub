@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import secretMask from '../common/secret-mask.js';
 
 // Skill refresh can replace the plugin instance while its previous snapshot is still pending.
 // One process-wide queue keeps both instances from appending the same native message.
@@ -8,6 +9,8 @@ let recordQueue = Promise.resolve();
 // The CLI owns SQLite. Use its plugin client rather than opening the live database from the
 // transport process, and retain source.path while omitting the redundant image data URI.
 export function createTranscriptRecorder({ client, env = process.env, fsImpl = fs } = {}) {
+  const masks = secretMask.createSecretMask({ env });
+  const prepared = text => { masks.refresh(); return masks.mask(text); };
   async function record(sessionID, submitted) {
     if (!/^ses_[A-Za-z0-9]+$/.test(sessionID || '')) return;
     const session = await client.session.get({ path: { id: sessionID } });
@@ -50,7 +53,8 @@ export function createTranscriptRecorder({ client, env = process.env, fsImpl = f
       let imageCount = 0;
       const content = parts.filter(part => !part.synthetic).slice(0, 100).flatMap(part => {
         if (part.type === 'text' && typeof part.text === 'string') {
-          const text = part.text.slice(0, remaining);
+          // Long texts are shortened after they are complete.
+          const text = (part.text.length > remaining ? prepared(part.text) : part.text).slice(0, remaining).replace(/[\uD800-\uDBFF]$/, '');
           remaining -= text.length;
           return text ? [{ type: 'text', text }] : [];
         }

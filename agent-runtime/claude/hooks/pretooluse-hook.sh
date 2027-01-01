@@ -109,11 +109,28 @@ report_wait() {
     -d "{\"event\":\"permission-retry\",\"waiting\":$1,\"seconds\":$elapsed,\"curlExit\":$curl_exit}" \
     "http://127.0.0.1:$port/agenthub/turn" >/dev/null || true
 }
+# The session agent takes the request back when this hook is ended from outside, which is what happens when
+# a person interrupts the agent (#1095). Every ending of its own says so first.
+watch_request() { # watch_request <rest of the JSON>
+  local port="${AGENTHUB_PORT:-7681}"
+  [[ "$port" =~ ^[0-9]{1,5}$ ]] && [[ "${id:-}" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || return 0
+  curl -s --max-time 1 -H "X-Agent-Token: $AGENTHUB_CALLBACK_TOKEN" -H "Content-Type: application/json" \
+    -d "{\"event\":\"approval-request\",\"id\":\"$id\",$1}" "http://127.0.0.1:$port/agenthub/turn" >/dev/null
+}
+# Tried three times: if it is lost, a request that is handed on to late-approval.mjs would be taken back.
+ended_by_itself() {
+  local try
+  for try in 1 2 3; do
+    watch_request '"done":true' && return
+    sleep 0.3
+  done
+}
 end_wait() {
   if [ -n "$waiting" ]; then waiting=; report_wait false; fi
 }
-trap end_wait EXIT
-trap 'exit 130' INT TERM HUP
+trap 'end_wait; [ -n "${id:-}" ] && [ -z "$interrupted" ] && ended_by_itself' EXIT
+interrupted=
+trap 'interrupted=1; exit 130' INT TERM HUP
 while :; do
   hub "$limit" -X POST -H "Content-Type: application/json" -d "$req" "$AGENTHUB_CALLBACK_URL/permission"
   why=
@@ -147,6 +164,7 @@ fi
 [ -n "$dec" ] && [ "$dec" != "pending" ] && emit "$dec"
 id="$(printf '%s' "$resp" | field id)"
 [ -z "$id" ] && emit ask 'Open AgentHub sent no usable answer. Please decide here.'
+watch_request "\"pid\":$$"
 printf '%s' "$payload" | node "$(dirname -- "$email_module")/report-approval.mjs" "$id" >/dev/null 2>&1
 
 # Poll for the decision on the wall clock (bash $SECONDS, so curl/node spawn time
