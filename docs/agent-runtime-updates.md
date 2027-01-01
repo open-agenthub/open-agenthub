@@ -404,6 +404,8 @@ installer takes the folder above its own binary as npm's prefix and reads the gl
 there. npm in the workspace has a different prefix and still audits. It is also the
 configuration with the lowest priority, so registries and tokens of the person or the repository
 still count. So does `audit=true` in a repository, and with that a start can still run out of memory.
+In a repository npm reads the `.npmrc` of its project root. That is `.opencode`, unless only the
+repository's root has a `package.json`; then it is the root.
 
 The same file limits how long the start waits for a registry that does not answer. npm's own
 values suit a build, not somebody waiting for a prompt:
@@ -420,7 +422,7 @@ one answer. After two tries its plugin is missing in that session, and only Open
 Whoever needs more sets `fetch-timeout` in their own `.npmrc`.
 
 The image build runs `opencode/installer-check.mjs`. It points that one file at a registry of its
-own for a moment and fails when the installer does not ask there, or still sends the audit.
+own for a moment and fails when the installer does not ask there, does not finish, or still sends the audit.
 
 *Rejected:* `offline=true`, as in the two config roots, because a repository's plugins would no longer
 load. `npm_config_audit` as a variable, because every npm command of the agent would inherit it.
