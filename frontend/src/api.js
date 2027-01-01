@@ -318,6 +318,7 @@ export const api = {
   rememberRepositorySettings: (repositories, used) => req('PUT', '/repository-settings', { repositories, used }),
   sessionDefaults: () => req('GET', '/session-defaults'),
   setSessionDefaults: autoApprove => req('PUT', '/session-defaults', { autoApprove }),
+  setRepositorySettingsDefault: value => req('PUT', '/session-defaults/repository-settings', { value }),
   getAllowedAgents: () => req('GET', '/agents/allowed'),
   // Progress in the getting-started guide; 204 (null) for a user who never opened it.
   getOnboarding: () => req('GET', '/me/onboarding'),

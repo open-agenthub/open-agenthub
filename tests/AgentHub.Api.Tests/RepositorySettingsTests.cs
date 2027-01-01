@@ -4,6 +4,7 @@ using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
 using k8s;
 using k8s.Models;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace AgentHub.Api.Tests;
@@ -27,13 +28,15 @@ public class RepositorySettingsTests
         Assert.Equal(expected, JsonSerializer.Deserialize<CreateSessionRequest>(json, JsonSerializerOptions.Web)!.RepositorySettings);
 
     [Theory]
-    [InlineData(null)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ACopyKeepsTheValue(bool? setting)
+    // One from before the choice uses them, and so does its copy, whatever the administrator's default is.
+    [InlineData(null, true, true)]
+    [InlineData(null, false, null)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, false)]
+    public void ACopyDoesWhatItsSourceDoes(bool? setting, bool repository, bool? expected)
     {
-        var source = new SessionRecord { Id = "s", Owner = "o", Title = "t", CallbackToken = "x", RepositorySettings = setting };
-        Assert.Equal(setting, SessionDuplication.CopyableRequest(source, new DuplicateSessionRequest("copy", null, false, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null)).RepositorySettings);
+        var source = new SessionRecord { Id = "s", Owner = "o", Title = "t", CallbackToken = "x", RepositorySettings = setting, RepoUrl = repository ? "https://example.com/a" : null };
+        Assert.Equal(expected, SessionDuplication.CopyableRequest(source, new DuplicateSessionRequest("copy", null, false, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null)).RepositorySettings);
     }
 
     [Fact]
@@ -163,7 +166,7 @@ public class RepositorySettingsTests
 
     [Theory]
     // The parent's repository, also in another spelling: the parent's value.
-    [InlineData(null, null, null, null, "git@git.example.com:team/shop")]
+    [InlineData(null, null, true, null, "git@git.example.com:team/shop")]
     [InlineData(true, true, true, null, Own)]
     [InlineData(null, false, false, null, Own)]
     [InlineData(false, true, false, "leaves them out", Own)]
@@ -171,7 +174,7 @@ public class RepositorySettingsTests
     // No repository: nothing that could be brought in.
     [InlineData(null, null, null, null)]
     // Another one: only what the owner chose for it, whatever the agent says.
-    [InlineData(null, null, null, null, Allowed)]
+    [InlineData(null, null, true, null, Allowed)]
     [InlineData(null, true, true, null, Own, Allowed)]
     [InlineData(null, true, false, "team/old", Refused)]
     [InlineData(true, true, false, "elsewhere.example.com/x/y", Unknown)]
@@ -215,6 +218,96 @@ public class RepositorySettingsTests
         Assert.Equal((true, false, "1"), await StartAsync(null, Unknown));
         await choices.RememberAsync("owner", [Unknown + ".git"], true, default);
         Assert.Equal((true, false, "1"), await StartAsync("sid", Unknown));
+    }
+
+    [PostgreSqlFact]
+    public async Task OffUnlessChosen_IsForNewSessionsWithoutAChoice_AndNeverDecidesAboutAChild()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        (rig.Record.ProjectId, rig.Record.ReposJson) = (null, JsonSerializer.Serialize(new[] { new RepoRef { Url = Own } }));
+        await db.Sessions.UpsertAsync(rig.Record);
+        var (choices, defaults) = (new RepositorySettingsChoices(db.Configuration), new SessionDefaultsStore(db.Configuration));
+        var hub = rig.CreateService(db, settingsChoices: choices, defaults: defaults);
+        await hub.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
+        Task<SessionInfo> StartAsync(bool? asked, string? parent, params string[] repos) => hub.CreateSessionAsync("owner", new() { Title = "new", Prompt = "Go", Agent = AgentKind.Claude,
+            AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Scheduled, Schedule = "0 6 * * *", ParentSessionId = parent, Repos = [.. repos.Select(url => new RepoRef { Url = url })], RepositorySettings = asked });
+        async Task<bool?> ValueAsync(bool? asked, string? parent, params string[] repos) => (await StartAsync(asked, parent, repos)).RepositorySettings;
+
+        var before = await StartAsync(null, null, Own);
+        Assert.Null(before.RepositorySettings);
+        await defaults.SetRepositorySettingsAsync(RepositorySettingsDefault.OffUnlessChosen, default);
+
+        var off = await StartAsync(null, null, Own);
+        Assert.False(off.RepositorySettings);
+        Assert.Contains("unless somebody chooses", off.RepositorySettingsReason);
+        Assert.True(await ValueAsync(true, null, Own));
+        Assert.Null(await ValueAsync(null, null));
+        // What was there before keeps its value: the routine itself, its copy, and what it starts.
+        Assert.Null((await db.Sessions.GetByIdAsync(before.Id))!.RepositorySettings);
+        Assert.True((await hub.DuplicateSessionAsync("owner", before.Id, new DuplicateSessionRequest("copy", null, false))).RepositorySettings);
+        Assert.True(await ValueAsync(null, before.Id, Own));
+        // A child follows its parent and the owner's choice, and stores what came out of it.
+        Assert.True(await ValueAsync(null, "sid", Own));
+        Assert.False(await ValueAsync(null, off.Id, Own));
+        Assert.False(await ValueAsync(null, "sid", Allowed));
+        await choices.RememberAsync("owner", [Allowed], true, default);
+        Assert.True(await ValueAsync(null, "sid", Allowed));
+        // Back again: only for what is created from now on.
+        await defaults.SetRepositorySettingsAsync(RepositorySettingsDefault.AsToday, default);
+        Assert.Null(await ValueAsync(null, null, Own));
+        Assert.False((await db.Sessions.GetByIdAsync(off.Id))!.RepositorySettings);
+    }
+
+    [PostgreSqlFact]
+    public async Task TheFirstRepositoryOfASession_IsDecidedLikeANewOne()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        var defaults = new SessionDefaultsStore(db.Configuration);
+        await defaults.SetRepositorySettingsAsync(RepositorySettingsDefault.OffUnlessChosen, default);
+        var hub = rig.CreateService(db, defaults: defaults);
+        foreach (var (had, asked, expected) in new (string?, bool?, bool?)[] { (null, null, false), (null, true, true), (Own, null, null) })
+        {
+            (rig.Record.Mode, rig.Record.ProjectId, rig.Record.Status, rig.Record.RepoUrl, rig.Record.ReposJson, rig.Record.RepositorySettings) = (SessionMode.Interactive, null, "Paused", had, null, null);
+            await db.Sessions.UpsertAsync(rig.Record);
+            await hub.UpdateSessionAsync("owner", "sid", new() { Repos = [new RepoRef { Url = Own }, new RepoRef { Url = Allowed }], RepositorySettings = asked });
+            Assert.Equal(expected, (await db.Sessions.GetByIdAsync("sid"))!.RepositorySettings);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task OnlyAnAdministratorSetsTheDefault_AndOnlyToAKnownValue()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Ee:Admins"] = "alice" }).Build();
+        var access = new AgentHub.Api.Admin.AdminAccess(config, Microsoft.Extensions.Logging.Abstractions.NullLogger<AgentHub.Api.Admin.AdminAccess>.Instance, []);
+        async Task<Microsoft.AspNetCore.Mvc.IActionResult> SaveAsync(string user, RepositorySettingsDefault value) =>
+            await new AgentHub.Api.Controllers.SessionDefaultsController(new SessionDefaultsStore(db.Configuration), access)
+            {
+                ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext { User = new(new System.Security.Claims.ClaimsIdentity([new("preferred_username", user)], "test")) } }
+            }.SaveRepositorySettings(new() { Value = value }, default);
+        Assert.IsType<Microsoft.AspNetCore.Mvc.ForbidResult>(await SaveAsync("bob", RepositorySettingsDefault.OffUnlessChosen));
+        Assert.IsType<Microsoft.AspNetCore.Mvc.BadRequestObjectResult>(await SaveAsync("alice", (RepositorySettingsDefault)7));
+        Assert.Equal(RepositorySettingsDefault.AsToday, (await new SessionDefaultsStore(db.Configuration).ReadAsync(default)).RepositorySettings);
+        var saved = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await SaveAsync("alice", RepositorySettingsDefault.OffUnlessChosen));
+        Assert.Equal(RepositorySettingsDefault.OffUnlessChosen, Assert.IsType<SessionDefaults>(saved.Value).RepositorySettings);
+    }
+
+    [PostgreSqlFact]
+    public async Task TheTwoDefaultsDoNotTouchEachOther()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var defaults = new SessionDefaultsStore(db.Configuration);
+        await defaults.SetRepositorySettingsAsync(RepositorySettingsDefault.OffUnlessChosen, default);
+        Assert.Equal(new SessionDefaults(true, true, false, RepositorySettingsDefault.OffUnlessChosen), await defaults.ReadAsync(default));
+        await defaults.SetAsync(false, default);
+        await defaults.SetAsync(null, default);
+        Assert.Equal(new SessionDefaults(true, true, false, RepositorySettingsDefault.OffUnlessChosen), await defaults.ReadAsync(default));
+        // From a newer version: never more than what this one can leave out.
+        await using var source = Npgsql.NpgsqlDataSource.Create(db.Configuration["ConnectionStrings:Postgres"]!);
+        await using (var cmd = source.CreateCommand("UPDATE session_defaults SET repository_settings = 'Later'")) await cmd.ExecuteNonQueryAsync();
+        Assert.Equal(RepositorySettingsDefault.OffUnlessChosen, (await defaults.ReadAsync(default)).RepositorySettings);
     }
 
     [PostgreSqlFact]
