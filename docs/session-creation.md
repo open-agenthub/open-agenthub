@@ -28,8 +28,9 @@ somebody else used, by chance or on purpose, neither finds nor blocks nor change
 From the moment the row is stored, the start no longer depends on the sender's connection. It has two minutes, and 20
 seconds once the hub itself stops, so that a session does not stay at "starting" with nobody working on it.
 
-**A key is remembered for 7 days.** Older ones are removed with the owner's next start, and the page drops its own after
-the same time. A repetition after that is a new start and can create a second session. A page asks again within seconds,
+**A key is remembered for 7 days.** Older ones are removed with the owner's next start, except those whose session exists and
+is not settled yet. The page drops its own after the same time. A repetition after that is a new start and can create a
+second session. A page asks again within seconds,
 or after a reload of its tab, so a week is far more than it needs. Requests without a key work as before.
 
 ### Rejected
@@ -62,6 +63,27 @@ creation used to end with an error and forget the key while the session stayed, 
   session. From then on the key only leads to the session. A CronJob that is missing later was removed later, and a
   repeated start is no request to bring it back. Of two hubs, the row's lock lets only one of the two changes happen. A
   row without a state counts as confirmed.
+
+### Transitions of a key
+
+Every change names the key **and the session it was made for**. A hub can stand still for any time between reading the key
+and changing it, and the key can belong to a newer session by then. A change that finds no row is never an outcome: the
+hub reads the key again and answers with what it says now.
+
+| From | To | When | Statement and what guards it |
+|---|---|---|---|
+| no key | `open` | A start stores its session | `INSERT … ON CONFLICT DO NOTHING` in `WriteAsync`, in the session's transaction; primary key `(owner, key)` |
+| `open` | `confirmed` | Somebody has seen the start work | `ConfirmCreationAsync`: `session_id = @id AND state <> 'withdrawn'` |
+| `open` | `withdrawn` | The first request knows that nothing was started | `WithdrawCreationAsync`: `session_id = @id AND state <> 'confirmed'` |
+| `withdrawn` | no key | The session's row is gone | `ForgetCreationAsync`: `session_id = @id AND state <> 'confirmed'` and no such session |
+| no key | `open`, newer session ("replaced") | The same request again after a withdrawal | the `INSERT` above; changes meant for the old session no longer match |
+| `confirmed` | `confirmed`, session gone | The session was deleted | no change to the key, so the answer is 410 and nothing is created again |
+| `confirmed`, or any without a session | no key | After 7 days, with the owner's next start | `DELETE` in `WriteAsync`: `state = 'confirmed' OR NOT EXISTS (session)` |
+| any | no key | The owner's account is deleted | `AccountPurgeStore` |
+
+There is no way from `confirmed` or `withdrawn` to another state of the same session. Before a withdrawal is finished, and
+before an unconfirmed routine is completed, the hub takes the session's lock and then reads the key again. A CronJob that
+is still created for a session that is gone is deleted right away by the request that created it.
 
 Not covered: a hub that ends after storing a routine and before asking the cluster. Only the repeated request completes
 it, because the API sources that came with the task may not be stored yet. Until then the routine looks like any other in

@@ -159,7 +159,11 @@ public class SessionStartWithoutPodTests
         // Neither a second one nor a failed one of bob's touches alice's.
         await Assert.ThrowsAsync<SessionCreationTakenException>(() => store.AddCreatedAsync(Of("bob", 2), [], new SessionCreation(key, "c")));
         Assert.Null(await store.GetByIdAsync("bob-2"));
-        await store.ForgetCreationAsync("bob", key);
+        await store.ForgetCreationAsync("bob", key, "bob-1"); // not while its session is there
+        Assert.NotNull(await store.FindCreationAsync("bob", key));
+        await store.DeleteAsync("bob-1");
+        Assert.False(await store.ForgetCreationAsync("bob", key, "another"));
+        Assert.True(await store.ForgetCreationAsync("bob", key, "bob-1"));
         Assert.Null(await store.FindCreationAsync("bob", key));
         Assert.Equal(new("a", "alice-1", "open"), await store.FindCreationAsync("alice", key));
     }
@@ -368,14 +372,14 @@ public class SessionStartWithoutPodTests
         var won = new HashSet<string>();
         for (var i = 0; i < 40; i++)
         {
-            var key = Guid.NewGuid();
-            await store.AddCreatedAsync(new() { Id = $"r{i}", Owner = "owner", Title = "r", Mode = SessionMode.Scheduled, AgentSessionId = "a", CallbackToken = "t", FailureReason = "doubt" }, [], new SessionCreation(key, "a"));
-            var confirm = Task.Run(() => store.ConfirmCreationAsync("owner", key, "doubt"));
-            var withdraw = Task.Run(() => store.WithdrawCreationAsync("owner", key));
+            var (key, id) = (Guid.NewGuid(), $"r{i}");
+            await store.AddCreatedAsync(new() { Id = id, Owner = "owner", Title = "r", Mode = SessionMode.Scheduled, AgentSessionId = "a", CallbackToken = "t", FailureReason = "doubt" }, [], new SessionCreation(key, "a"));
+            var confirm = Task.Run(() => store.ConfirmCreationAsync("owner", key, id, "doubt"));
+            var withdraw = Task.Run(() => store.WithdrawCreationAsync("owner", key, id));
             Assert.True(await confirm ^ await withdraw);
             // Final, and the session says the same.
-            Assert.Equal(await confirm, await store.ConfirmCreationAsync("owner", key, "doubt"));
-            Assert.Equal(await withdraw, await store.WithdrawCreationAsync("owner", key));
+            Assert.Equal(await confirm, await store.ConfirmCreationAsync("owner", key, id, "doubt"));
+            Assert.Equal(await withdraw, await store.WithdrawCreationAsync("owner", key, id));
             Assert.Equal(await confirm ? null : "doubt", (await scene.RowAsync($"r{i}")).FailureReason);
             won.Add((await store.FindCreationAsync("owner", key))!.State);
         }
@@ -458,6 +462,114 @@ public class SessionStartWithoutPodTests
         release.SetResult();
         Assert.Equal((await first).Id, (await second).Id);
         Assert.Equal(["cronjob"], scene.Rig.Started);
+    }
+
+    private sealed class DelayOnce(PostgresSessionExpiryLock inner) : ISessionExpiryLock
+    {
+        public readonly TaskCompletionSource Seen = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Go = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default)
+        {
+            Seen.TrySetResult();
+            await Go.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            return await inner.TryAcquireAsync(sessionId, ct);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task LateWithdrawalCannotForgetReplacement()
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        scene.Rig.CreateStatus = 403;
+        await scene.SqlAsync("""
+            CREATE FUNCTION keep() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'kept'; END $$;
+            CREATE TRIGGER keep BEFORE DELETE ON sessions FOR EACH ROW EXECUTE FUNCTION keep();
+            """);
+        await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Routine(), key));
+        await scene.SqlAsync("DROP TRIGGER keep ON sessions");
+        scene.Rig.CreateStatus = null;
+        var cfg = scene.Database.Configuration;
+        var gate = new DelayOnce(new PostgresSessionExpiryLock(cfg));
+        var b = scene.Rig.CreateService(scene.Database, new PostgresSessionSecretCopyLock(cfg),
+                startMarker: new PostgresSessionStartMarker(cfg), lifecycle: gate);
+        var delayed = b.CompleteCreatedAsync("owner", key);
+        await gate.Seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var first = await scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
+        gate.Go.SetResult();
+        try { await delayed; } catch(SessionCreationRefusedException) {}
+        var next = await scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
+        Assert.True(first.Id == next.Id, $"rows={(await RoutinesAsync(scene)).Count}, schedules={scene.Rig.CreatedSchedules.Count}");
+    }
+
+    /// <summary>A hub that stood still acts on a key that belongs to a newer session by now.</summary>
+    [PostgreSqlTheory]
+    [InlineData("open"), InlineData("confirmed"), InlineData("withdrawn")]
+    public async Task ALateChange_LeavesTheReplacementAlone(string state)
+    {
+        await using var scene = await Scene.StartAsync();
+        var store = scene.Database.Sessions;
+        var key = Guid.NewGuid();
+        SessionRecord Of(string id) => new() { Id = id, Owner = "owner", Title = id, Mode = SessionMode.Scheduled, AgentSessionId = id, CallbackToken = id, FailureReason = "doubt" };
+        await store.AddCreatedAsync(Of("old"), [], new SessionCreation(key, "a"));
+        Assert.True(await store.WithdrawCreationAsync("owner", key, "old"));
+        await store.DeleteAsync("old");
+        Assert.True(await store.ForgetCreationAsync("owner", key, "old"));
+        await store.AddCreatedAsync(Of("new"), [], new SessionCreation(key, "a"));
+        if (state == "confirmed") await store.ConfirmCreationAsync("owner", key, "new", "other");
+        if (state == "withdrawn") await store.WithdrawCreationAsync("owner", key, "new");
+
+        Assert.False(await store.ConfirmCreationAsync("owner", key, "old", "doubt"));
+        Assert.False(await store.WithdrawCreationAsync("owner", key, "old"));
+        Assert.False(await store.ForgetCreationAsync("owner", key, "old"));
+        Assert.Equal(new("a", "new", state), await store.FindCreationAsync("owner", key));
+        Assert.Equal("doubt", (await scene.RowAsync("new")).FailureReason);
+    }
+
+    /// <summary>The first request is refused, but before it can withdraw, another hub has replaced its session.</summary>
+    [PostgreSqlTheory]
+    [InlineData(403), InlineData(null)]
+    public async Task AFirstRequestThatWasReplaced_AnswersWithTheReplacement(int? answer)
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        scene.Rig.HoldCreate = (arrived, release);
+        var first = scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        var old = Assert.Single(await RoutinesAsync(scene)).Id;
+        // As another hub leaves it after this one lost its lock.
+        var store = scene.Database.Sessions;
+        Assert.True(await store.WithdrawCreationAsync("owner", key, old));
+        await store.DeleteAsync(old);
+        Assert.True(await store.ForgetCreationAsync("owner", key, old));
+        var second = await scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
+        if (answer is not null) scene.Rig.CreateStatus = answer;
+        release.SetResult();
+        Assert.Equal(second.Id, (await first).Id);
+        Assert.Equal(second.Id, Assert.Single(await RoutinesAsync(scene)).Id);
+        Assert.Equal(new(SessionCreation.For(key, Routine()).Content, second.Id, "confirmed"), await store.FindCreationAsync("owner", key));
+        // A schedule that was still created for the old one is gone as well.
+        Assert.Equal([$"session-{second.Id}"], scene.Rig.CreatedSchedules.Keys);
+    }
+
+    [PostgreSqlFact]
+    public async Task AnOldKey_IsOnlyRemovedWhenNothingDependsOnIt()
+    {
+        await using var scene = await Scene.StartAsync();
+        var store = scene.Database.Sessions;
+        var keys = new Dictionary<string, Guid>();
+        foreach (var id in new[] { "open", "withdrawn", "confirmed", "gone" })
+        {
+            keys[id] = Guid.NewGuid();
+            await store.AddCreatedAsync(new() { Id = id, Owner = "owner", Title = id, Mode = SessionMode.Scheduled, AgentSessionId = id, CallbackToken = id }, [], new SessionCreation(keys[id], "a"));
+        }
+        await store.WithdrawCreationAsync("owner", keys["withdrawn"], "withdrawn");
+        await store.ConfirmCreationAsync("owner", keys["confirmed"], "confirmed", "");
+        await store.DeleteAsync("gone");
+        await scene.SqlAsync("UPDATE session_creations SET created_at = now() - interval '8 days'");
+        await store.AddCreatedAsync(new() { Id = "next", Owner = "owner", Title = "next", Mode = SessionMode.Scheduled, AgentSessionId = "next", CallbackToken = "next" }, [], new SessionCreation(Guid.NewGuid(), "a"));
+        foreach (var (id, key) in keys) Assert.Equal(id is "open" or "withdrawn", await store.FindCreationAsync("owner", key) is not null);
     }
 
     private sealed class Lifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime

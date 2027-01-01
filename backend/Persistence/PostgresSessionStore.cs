@@ -166,12 +166,15 @@ public interface ISessionStore
     /// with nothing written, when that request has a session.</summary>
     Task AddCreatedAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, SessionCreation creation, CancellationToken ct = default) => throw new NotSupportedException();
     Task<StoredCreation?> FindCreationAsync(string owner, Guid key, CancellationToken ct = default) => throw new NotSupportedException();
-    /// <summary>The start has worked: also takes <paramref name="doubt"/> off the session. False when it is being withdrawn.</summary>
-    Task<bool> ConfirmCreationAsync(string owner, Guid key, string doubt, CancellationToken ct = default) => throw new NotSupportedException();
-    /// <summary>Before its session is taken back. False when the start was confirmed: then it must stay.</summary>
-    Task<bool> WithdrawCreationAsync(string owner, Guid key, CancellationToken ct = default) => throw new NotSupportedException();
-    /// <summary>For a creation whose session was taken back: the same request may try again. Never while the row is there.</summary>
-    Task ForgetCreationAsync(string owner, Guid key, CancellationToken ct = default) => throw new NotSupportedException();
+    // Each of these means the key as it was made for one session, and changes nothing when the key belongs to a newer one
+    // by now. False is never an outcome by itself: the caller reads the key again (docs/session-creation.md, transitions).
+    /// <summary>The start has worked: also takes <paramref name="doubt"/> off the session.</summary>
+    Task<bool> ConfirmCreationAsync(string owner, Guid key, string sessionId, string doubt, CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>Before its session is taken back. Not once it was confirmed.</summary>
+    Task<bool> WithdrawCreationAsync(string owner, Guid key, string sessionId, CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>After its session was taken back: the same request may try again. Not while the session's row is there,
+    /// and not once it was confirmed.</summary>
+    Task<bool> ForgetCreationAsync(string owner, Guid key, string sessionId, CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>Writes only the named fields of a session that is still its owner's, and gives the record the project the
     /// row has now. False, with nothing written, when the session is gone or belongs to somebody else.</summary>
     async Task<bool> UpdateFieldsAsync(SessionRecord r, IReadOnlyCollection<string> fields, CancellationToken ct = default)
@@ -465,34 +468,40 @@ public sealed class PostgresSessionStore : ISessionStore
         return await r.ReadAsync(ct) ? new(r.GetString(0), r.GetString(1), r.GetString(2)) : null;
     }
 
-    public async Task<bool> ConfirmCreationAsync(string owner, Guid key, string doubt, CancellationToken ct = default)
+    public async Task<bool> ConfirmCreationAsync(string owner, Guid key, string sessionId, string doubt, CancellationToken ct = default)
     {
         // One statement with what the session says about it. The row's lock decides against a withdrawal elsewhere.
-        await using var cmd = _db.CreateCommand("""
-            WITH creation AS (UPDATE session_creations SET state = 'confirmed' WHERE owner = @owner AND key = @key AND state <> 'withdrawn' RETURNING session_id),
+        await using var cmd = Creation("""
+            WITH creation AS (UPDATE session_creations SET state = 'confirmed' WHERE owner = @owner AND key = @key AND session_id = @id AND state <> 'withdrawn' RETURNING session_id),
                  doubt AS (UPDATE sessions s SET failure_reason = NULL FROM creation c WHERE s.id = c.session_id AND s.failure_reason = @doubt)
             SELECT count(*) > 0 FROM creation
-            """);
-        cmd.Parameters.AddWithValue("owner", owner);
-        cmd.Parameters.AddWithValue("key", key);
+            """, owner, key, sessionId);
         cmd.Parameters.AddWithValue("doubt", doubt);
         return await cmd.ExecuteScalarAsync(ct) is true;
     }
 
-    public async Task<bool> WithdrawCreationAsync(string owner, Guid key, CancellationToken ct = default)
+    public async Task<bool> WithdrawCreationAsync(string owner, Guid key, string sessionId, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("UPDATE session_creations SET state = 'withdrawn' WHERE owner = @owner AND key = @key AND state <> 'confirmed'");
-        cmd.Parameters.AddWithValue("owner", owner);
-        cmd.Parameters.AddWithValue("key", key);
+        await using var cmd = Creation("UPDATE session_creations SET state = 'withdrawn' WHERE owner = @owner AND key = @key AND session_id = @id AND state <> 'confirmed'", owner, key, sessionId);
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
-    public async Task ForgetCreationAsync(string owner, Guid key, CancellationToken ct = default)
+    public async Task<bool> ForgetCreationAsync(string owner, Guid key, string sessionId, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("DELETE FROM session_creations WHERE owner = @owner AND key = @key");
+        await using var cmd = Creation("""
+            DELETE FROM session_creations WHERE owner = @owner AND key = @key AND session_id = @id AND state <> 'confirmed'
+                AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = @id)
+            """, owner, key, sessionId);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    private NpgsqlCommand Creation(string sql, string owner, Guid key, string sessionId)
+    {
+        var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("key", key);
-        await cmd.ExecuteNonQueryAsync(ct);
+        cmd.Parameters.AddWithValue("id", sessionId);
+        return cmd;
     }
 
     private async Task WriteAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, SessionCreation? creation, CancellationToken ct)
@@ -570,9 +579,11 @@ public sealed class PostgresSessionStore : ISessionStore
         if (creation is not null)
         {
             // Waits for another transaction with the same key; one of the two writes nothing. A page asks
-            // again within minutes, so a week is plenty.
+            // again within minutes, so a week is plenty. Unsettled ones of sessions that exist stay: without its key
+            // such a routine could no longer be completed, and a repetition would make a second one.
             await using var once = new NpgsqlCommand("""
-                WITH old AS (DELETE FROM session_creations WHERE owner = @owner AND created_at < now() - interval '7 days')
+                WITH old AS (DELETE FROM session_creations WHERE owner = @owner AND created_at < now() - interval '7 days'
+                                 AND (state = 'confirmed' OR NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = session_id)))
                 INSERT INTO session_creations (owner, key, content, session_id, state) VALUES (@owner, @key, @content, @id, 'open') ON CONFLICT DO NOTHING
                 """, connection, transaction);
             once.Parameters.AddWithValue("owner", r.Owner);

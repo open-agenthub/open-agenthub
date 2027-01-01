@@ -40,6 +40,9 @@ public sealed record StoredCreation(string Content, string SessionId, string Sta
     public const string Withdrawn = "withdrawn";
 }
 
+/// <summary>The key was settled or given to a newer session meanwhile. What it says now is the answer.</summary>
+public sealed class SessionCreationMovedException() : Exception("The start was settled by another request.");
+
 /// <summary>Another request with this key was stored first.</summary>
 public sealed class SessionCreationTakenException() : Exception("The session was already created by the same request.");
 

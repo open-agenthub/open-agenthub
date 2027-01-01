@@ -35,6 +35,7 @@ const pods = () => names('pods'), schedules = () => names('cronjobs')
 // Between the hub and the real API server: what becomes of a request for a CronJob.
 const cluster = { schedule: 'pass', asked: 0 }
 const target = JSON.parse(execFileSync(KUBECTL, ['--kubeconfig', KUBECONFIG_ADMIN, 'config', 'view', '--raw', '-o', 'json'], { encoding: 'utf8' })).clusters[0].cluster
+const apiServer = new URL(target.server), ca = readFileSync(target['certificate-authority'])
 const kube = http.createServer((req, res) => {
   const isSchedule = req.method === 'POST' && /\/cronjobs(\?|$)/.test(req.url)
   if (isSchedule) cluster.asked++
@@ -43,7 +44,7 @@ const kube = http.createServer((req, res) => {
     return res.writeHead(cluster.schedule, { 'Content-Type': 'application/json' }).end(JSON.stringify({ kind: 'Status', apiVersion: 'v1', status: 'Failure', code: cluster.schedule }))
   }
   // The address is the one from the kubeconfig that was handed over; the certificate is its own test CA's.
-  const upstream = https.request(target.server + req.url, { method: req.method, headers: req.headers, ca: readFileSync(target['certificate-authority']) }, answer => {
+  const upstream = https.request({ hostname: apiServer.hostname, port: apiServer.port, path: req.url, method: req.method, headers: req.headers, ca }, answer => {
     if (isSchedule && cluster.schedule === 'answer lost') { answer.resume(); return answer.on('end', () => req.socket.destroy()) }
     res.writeHead(answer.statusCode, answer.headers); answer.pipe(res)
   })

@@ -1400,21 +1400,36 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public async Task<SessionInfo> CreateSessionOnceAsync(string owner, CreateSessionRequest req, Guid key, CancellationToken ct = default)
     {
         var creation = SessionCreation.For(key, req);
-        if (await CreatedAsync(owner, creation, req, true, ct) is { } before) return before;
-        try { return await CreateSessionCoreAsync(owner, req, allowMigratedClaudeAuto: false, ct, creation); }
-        // The same request on another connection was faster. It may also have used up the limit this one ran into.
-        catch (Exception e) when (e is SessionCreationTakenException or SessionLimitExceededException)
+        return (await AsTheKeySaysAsync(async () =>
         {
-            if (await CreatedAsync(owner, creation, req, true, ct) is { } meanwhile) return meanwhile;
-            throw;
+            if (await CreatedAsync(owner, creation, req, true, ct) is { } before) return before;
+            try { return await CreateSessionCoreAsync(owner, req, allowMigratedClaudeAuto: false, ct, creation); }
+            // The same request on another connection was faster. It may also have used up the limit this one ran into.
+            catch (Exception e) when (e is SessionCreationTakenException or SessionLimitExceededException)
+            {
+                if (await CreatedAsync(owner, creation, req, true, ct) is { } meanwhile) return meanwhile;
+                throw;
+            }
+        }))!;
+    }
+
+    /// <summary>Whoever finds the key changed under it begins again with reading it. Each time somebody else has got
+    /// further, so a few turns are enough; after that the sender asks again.</summary>
+    private static async Task<SessionInfo?> AsTheKeySaysAsync(Func<Task<SessionInfo?>> attempt)
+    {
+        for (var turn = 0; turn < 5; turn++)
+        {
+            try { return await attempt(); }
+            catch (SessionCreationMovedException) { }
         }
+        throw Unsettled();
     }
 
     public async Task<SessionInfo?> FindCreatedAsync(string owner, Guid key, CancellationToken ct = default) =>
         await CreatedAsync(owner, new SessionCreation(key, ""), null, false, ct);
 
     public async Task<SessionInfo?> CompleteCreatedAsync(string owner, Guid key, CancellationToken ct = default) =>
-        await CreatedAsync(owner, new SessionCreation(key, ""), null, true, ct);
+        await AsTheKeySaysAsync(() => CreatedAsync(owner, new SessionCreation(key, ""), null, true, ct));
 
     /// <param name="req">The repeated request; null when the sender has only its key.</param>
     /// <param name="complete">Whether a routine without a schedule is given one.</param>
@@ -1463,7 +1478,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var waited = System.Diagnostics.Stopwatch.StartNew();
         while (true)
         {
-            if (await _store.GetAsync(owner, id, ct) is not { } rec) throw Unsettled();
+            if (await _store.GetAsync(owner, id, ct) is not { } rec) throw new SessionCreationMovedException();
             if (rec.Status != "Scheduled") return;
             if (await HasScheduleAsync(id, ct)) { await ConfirmAsync(owner, key, rec); return; }
             // Held: the first request is still at work.
@@ -1471,8 +1486,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 if (_runtimeUpdateLock is null || held is not null)
                 {
                     // It may have finished, or given up, before the lock was free.
-                    if (await _store.GetAsync(owner, id, ct) is not { } current || await _store.FindCreationAsync(owner, key, ct) is not { } creation) throw Unsettled();
-                    if (creation.State == StoredCreation.Withdrawn) throw Unsettled();
+                    if (await _store.GetAsync(owner, id, ct) is not { } current || await _store.FindCreationAsync(owner, key, ct) is not { } creation
+                        || creation.SessionId != id || creation.State == StoredCreation.Withdrawn) throw new SessionCreationMovedException();
                     if (creation.State == StoredCreation.Confirmed || current.Status != "Scheduled") return;
                     if (!await HasScheduleAsync(id, ct)) await ScheduleAgainAsync(owner, current, req, ct);
                     await ConfirmAsync(owner, key, current);
@@ -1487,7 +1502,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// <summary>Before anybody is told that the start worked: from then on a repetition changes nothing.</summary>
     private async Task ConfirmAsync(string owner, Guid key, SessionRecord rec)
     {
-        if (!await _store.ConfirmCreationAsync(owner, key, UnconfirmedSchedule, CancellationToken.None)) throw Unsettled();
+        if (!await _store.ConfirmCreationAsync(owner, key, rec.Id, UnconfirmedSchedule, CancellationToken.None)) throw new SessionCreationMovedException();
         if (rec.FailureReason == UnconfirmedSchedule) rec.FailureReason = null;
     }
 
@@ -1496,6 +1511,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
         if (_runtimeUpdateLock is not null && held is null) throw Unsettled();
+        // Somebody else may have finished it before the lock was free, and the key may belong to a new session.
+        if (await _store.FindCreationAsync(owner, key, ct) is not { State: StoredCreation.Withdrawn } now || now.SessionId != id) throw new SessionCreationMovedException();
         if (!await TakeBackAsync(owner, id, key)) throw Unsettled();
     }
 
@@ -1506,7 +1523,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         try { if (await _store.GetAsync(owner, id, limit.Token) is not null) await DeleteSessionCoreAsync(owner, id, limit.Token); }
         catch (Exception e) { _log.LogWarning("The session {Id} could not be taken back ({Failure})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), FailureKind(e)); }
         if (await _store.GetByIdAsync(id, CancellationToken.None) is not null) return false;
-        await _store.ForgetCreationAsync(owner, key, CancellationToken.None);
+        if (!await _store.ForgetCreationAsync(owner, key, id, CancellationToken.None)) throw new SessionCreationMovedException();
         return true;
     }
 
@@ -1550,12 +1567,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var open = _startMarker is null ? ClusterFailed(error) : await _startMarker.OutcomeAsync(rec.Id, limit.Token) == SessionStartOutcome.Open;
             if (!open)
             {
-                // Another hub has seen it work.
-                if (!await _store.WithdrawCreationAsync(owner, key, limit.Token)) return;
+                // Another hub has seen it work, or has settled it in another way.
+                if (!await _store.WithdrawCreationAsync(owner, key, rec.Id, limit.Token)) throw new SessionCreationMovedException();
                 gone = await TakeBackAsync(owner, rec.Id, key);
             }
         }
-        catch (Exception e) { _log.LogWarning("The creation of session {Id} is not settled ({Failure})", id, FailureKind(e)); }
+        catch (Exception e) when (e is not SessionCreationMovedException) { _log.LogWarning("The creation of session {Id} is not settled ({Failure})", id, FailureKind(e)); }
         if (gone)
         {
             // A definite answer. The cluster's own status would read like one of the hub's, or like no answer at all.
@@ -1678,7 +1695,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             || (rec.ParentSessionId is not null && await _store.GetByIdAsync(rec.ParentSessionId, ct) is { } parent && parent.Owner != owner))
         {
             if (await _store.DeleteAsync(rec, CancellationToken.None) && once is not null)
-                await _store.ForgetCreationAsync(owner, once.Key, CancellationToken.None);
+                await _store.ForgetCreationAsync(owner, once.Key, rec.Id, CancellationToken.None);
             throw new ArgumentException("The project or the parent session now belongs to another owner. The session was not created.");
         }
 
@@ -3464,12 +3481,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 created = there;
             }
         }
-        // Not expected while the marker holds. The object carries the previous owner's logins.
-        if (await _store.GetByIdAsync(sessionId, CancellationToken.None) is { } current && current.Owner != owner)
+        // Not expected while the marker and the lock hold. The object carries the previous owner's logins, and without
+        // a session it would start agents nobody sees.
+        var current = await _store.GetByIdAsync(sessionId, CancellationToken.None);
+        if (current is null || current.Owner != owner)
         {
             await remove(created);
             await ClearStartMarkerAsync(sessionId, marker);
-            throw new InvalidOperationException("This session now belongs to another owner.");
+            throw new InvalidOperationException(current is null ? "This session was deleted while it was starting." : "This session now belongs to another owner.");
         }
         await ClearStartMarkerAsync(sessionId, marker);
     }
