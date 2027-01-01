@@ -86,13 +86,20 @@ test('the managed Codex file has every server of the session, with its defaults 
   for (const name of ['docs', 'skill-library']) assert.equal(new Set(block(name).map(line => line.split(' = ')[0])).size, block(name).length, name);
 });
 
-test('values of a server neither hide a switched-off name nor break the managed Codex file', () => {
+test('an argument that looks like a table does not stand for a switched-off name', () => {
   const toml = managedToml(JSON.stringify({ mcpServers: {
-    local: { command: 'demo', args: ['[mcp_servers.agenthub_browser]', 'a\u007fb'] }
+    local: { command: 'demo', args: ['[mcp_servers.agenthub_browser]'] }
   } }), {}, '/usr/local/bin/node');
   assert.match(toml, /^\[mcp_servers\.agenthub_browser\]\ncommand = "\/usr\/bin\/false"\nargs = \[\]\nenabled = false$/m);
-  assert.ok(toml.includes('"a\\u007fb"'));
-  assert.ok(!toml.includes('\u007f'));
+});
+
+test('Codex: a DEL character is written as an escape in both configuration files', () => {
+  const { convertMcp } = require('../../codex/mcp-config');
+  const document = JSON.stringify({ mcpServers: { local: { command: 'demo', args: ['a\u007fb'] } } });
+  for (const toml of [convertMcp(document), managedToml(document, {}, '/usr/local/bin/node')]) {
+    assert.ok(toml.includes('"a\\u007fb"'));
+    assert.ok(!toml.includes('\u007f'));
+  }
 });
 
 test('the Codex system directory links to the managed file', t => {
