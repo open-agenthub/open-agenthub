@@ -8,6 +8,9 @@ shared session. Everyone else is refused without their input reaching the sessio
 
 ## Identity: the same email mapping as `!new`
 
+An address counts only if the sign-in provider does not report it as unconfirmed; see
+[confirmed-addresses.md](confirmed-addresses.md), which also covers the way from AgentHub to Slack.
+
 Slack tells the hub a user id (`U…`) and nothing about AgentHub accounts. `SlackSenderGate`
 asks `users.info` for the user's workspace-verified email and accepts it only when it matches
 exactly one AgentHub account (`UserDirectory.GetUniqueByEmailAsync`) — the mapping `!new` and

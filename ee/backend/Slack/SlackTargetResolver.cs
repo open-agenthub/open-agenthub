@@ -58,6 +58,12 @@ public sealed class SlackTargetResolver : ISlackTargetResolver
         // Another replica may have accepted the settings change. Cache only the remote
         // email lookup, never the owner's choice to enable or redirect notifications.
         var user = await _dir.GetAsync(owner, ct);
+        // Without a channel of their own, the address alone says who reads the messages. One that is not
+        // confirmed, or that two accounts have, names nobody. Not the fallback channel either: these
+        // messages went to one person so far and must not appear in front of everybody instead.
+        if (user is not null && string.IsNullOrWhiteSpace(user.SlackChannelOverride)
+            && await _dir.GetEmailProblemAsync(user, ct) is not null)
+            return null;
         if (user is { SlackEnabled: true } && thread is not null && thread.Owner == owner && thread.CommandOverride is not null
             && thread.CommandOverride == (user.SlackChannelOverride ?? ""))
             return thread.Channel;

@@ -37,6 +37,11 @@ const licenseEnd = computed(() =>
 const seats = computed(() => data.value?.seats || { used: 0, included: 0 })
 const badge = computed(() => licenseBadge(lic.value))
 const badgeLabel = computed(() => licenseBadgeLabel(lic.value))
+// Only accounts with an address count: an install without a sign-in provider has none.
+const withAddress = computed(() => (data.value?.users || []).filter(u => u.email))
+const unconfirmed = computed(() => withAddress.value.filter(u => u.emailVerified === false).length)
+const unknownAddress = computed(() => withAddress.value.filter(u => u.emailVerified == null).length)
+const accounts = count => count === 1 ? '1 account' : `${count} accounts`
 const overBooked = computed(() => seatOverbooked(seats.value))
 
 // An action may request a newer report while an earlier refresh is still pending.
@@ -284,12 +289,24 @@ function fmtDateTime(d) {
               enterprise seats — get a license above and every user becomes licensed automatically.
             </p>
 
+            <p v-if="unconfirmed" class="note" data-addresses-unconfirmed>
+              <b>{{ accounts(unconfirmed) }} with an email address that is not confirmed.</b>
+              Your sign-in provider reports this. AgentHub does not use these addresses to find people or for Slack.
+            </p>
+            <p v-if="unknownAddress" class="note" data-addresses-unknown>
+              <b>{{ accounts(unknownAddress) }} where AgentHub does not know whether the email address is confirmed.</b>
+              Either the person has not signed in since this is checked, or your sign-in provider does not say.
+              AgentHub uses these addresses to find people and for Slack. If people can register or change their
+              address themselves, let the provider require confirmed addresses and send the claim
+              <code>email_verified</code> in the access token.
+            </p>
+
             <p v-if="!data.users.length" class="muted">No users have signed in yet.</p>
             <div v-else class="users">
               <div v-for="u in data.users" :key="u.owner" class="urow">
                 <div class="uinfo">
                   <span class="uname">{{ u.displayName || u.owner }}</span>
-                  <span class="umeta">{{ u.email || u.owner }} · seen {{ fmtDate(u.updatedAt) }}</span>
+                  <span class="umeta">{{ u.email || u.owner }}{{ u.email && u.emailVerified === false ? ' (not confirmed)' : '' }} · seen {{ fmtDate(u.updatedAt) }}</span>
                 </div>
                 <label v-if="lic.valid" class="seat">
                   <input type="checkbox" :checked="u.licensed" @change="toggleSeat(u)" />

@@ -83,7 +83,7 @@ public sealed class SharingController(ISessionSharingService sharing) : Controll
             if (string.IsNullOrEmpty(identifier) || identifier.Length > 254) return Ok(Array.Empty<object>());
             var people = await users.FindShareRecipientsAsync(Owner, identifier,
                 configuration.GetValue("Sharing:UserSuggestionsEnabled", true), ct);
-            return Ok(people.Select(person => new { username = person.Owner, displayName = person.DisplayName }));
+            return Ok(people.Select(person => ShareRecipientView.Of(person, identifier)));
         }
         catch (LicenseRequiredException exception) { return SharingResponses.LicenseRequired(this, exception); }
         catch (KeyNotFoundException) { return NotFound(); }

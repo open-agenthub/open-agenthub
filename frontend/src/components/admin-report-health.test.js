@@ -41,6 +41,30 @@ describe('licence report health', () => {
   })
 })
 
+describe('addresses', () => {
+  it('counts the addresses that are not confirmed or not known to be', async () => {
+    const user = (owner, email, emailVerified) => ({ owner, email, emailVerified, licensed: true, updatedAt: '2026-11-07T12:00:00Z' })
+    mocks.adminOverview.mockResolvedValue(overview({ users: [user('a', 'a@example.com', false), user('b', 'b@example.com', null),
+      user('c', 'c@example.com', null), user('d', 'd@example.com', true), user('e', null, null)] }))
+    const wrapper = mount(AdminView, { props: { embedded: true, section: 'seats' } })
+    await flushPromises()
+    expect(wrapper.get('[data-addresses-unconfirmed]').text()).toContain('1 account with')
+    expect(wrapper.get('[data-addresses-unknown]').text()).toContain('2 accounts where')
+    expect(wrapper.text()).toContain('a@example.com (not confirmed)')
+    expect(wrapper.text()).not.toContain('b@example.com (not confirmed)')
+    wrapper.unmount()
+  })
+  it('says nothing when every address is confirmed or there is none', async () => {
+    mocks.adminOverview.mockResolvedValue(overview({ users: [
+      { owner: 'd', email: 'd@example.com', emailVerified: true }, { owner: 'e', email: null, emailVerified: null }] }))
+    const wrapper = mount(AdminView, { props: { embedded: true, section: 'seats' } })
+    await flushPromises()
+    expect(wrapper.find('[data-addresses-unconfirmed]').exists()).toBe(false)
+    expect(wrapper.find('[data-addresses-unknown]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
 describe('admin overview recovery', () => {
   const view = section => mount(AdminView, {
     attachTo: document.body, props: { embedded: true, section }, global: { stubs: { UserRolesCard: true } }

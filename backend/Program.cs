@@ -809,12 +809,12 @@ app.UseRateLimiter();
             if (owner is not null && (!seen.TryGetValue(owner, out var last) || now - last >= refreshEvery))
             {
                 seen[owner] = now; // benign race: a concurrent request only repeats the upsert
-                var email = ctx.User.FindFirstValue(ClaimTypes.Email) ?? ctx.User.FindFirstValue("email");
+                var (email, emailVerified) = AgentHub.Api.Auth.EmailClaims.Read(ctx.User);
                 var name = ctx.User.FindFirstValue("name") ?? ctx.User.FindFirstValue(ClaimTypes.Name);
                 try
                 {
                     await ctx.RequestServices.GetRequiredService<AgentHub.Api.Persistence.UserDirectory>()
-                        .RecordLoginAsync(owner, email, name, ctx.RequestAborted);
+                        .RecordLoginAsync(owner, email, name, emailVerified, ctx.RequestAborted);
                 }
                 catch { seen.TryRemove(owner, out _); } // retry on the next request
             }
