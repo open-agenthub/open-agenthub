@@ -12,8 +12,8 @@ provider answers to such a token is not measured there.
   `{"claudeSetupToken":{"token":"…","expiresAt":"YYYY-MM-DD"}}`. Written as a login file it would look like a sign-in without a
   refresh token to the watcher, the archive and the hub's refresh.
 - In the session, only in the process of the session agent, which gives it to the CLI as `CLAUDE_CODE_OAUTH_TOKEN`. It is not
-  written under `$HOME`, so it is not in the saved state. An API key in the same pod is left out of the CLI's environment: the CLI
-  would prefer it, and it is billed.
+  written under `$HOME`, so it is not in the saved state. An API key in the same pod is left out of the CLI's environment and of
+  the settings file of each start (`claude/provider-address.js`): the CLI would prefer it, and it is billed.
 - Not for a session with its own endpoint. The token would go to that server.
 
 **A command in the session can read it**, like every other credential of the agent. The token is taken out of transcripts, uploads,
@@ -33,6 +33,13 @@ The expiry date is what the person entered. The token itself does not contain it
 one, a message goes out once, seven days before the end, through a session that runs on the token. The pass that renews sign-ins looks
 for it (`AgentHub:ClaudeLoginRefresh`); switched off, there is no message. Like the other account events it reaches the webhook;
 the chat relays post only questions and ends of sessions.
+
+## Removing and handing over
+
+After a token is removed, a session for which the person chose that account does not move to another one: it needs a new choice.
+Every other session takes the default account at its next start, or another one that is available, and that plan then pays. The
+page says so before it removes anything. An ownership handover moves a token only together with the other credentials, by the same
+tick as a sign-in (`docs/apikey-handover.md`). The new owner can then use that person's plan until the token ends, and the dialog names it.
 
 ## Without the extension
 

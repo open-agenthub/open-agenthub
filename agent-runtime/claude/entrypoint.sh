@@ -75,6 +75,8 @@ fi
 
 AGENTHUB_RUNTIME="$RUNTIME/claude/hooks" \
   "$RUNTIME/claude/hooks/mcp-policy-hook.sh" --settings > "$HOME/.claude/settings.json"
+# They start with the pod's own values, whatever a project's settings add (docs/claude-hooks.md).
+node "$RUNTIME/claude/own-hooks.js" "$HOME/.claude/settings.json"
 
 sync_skill_library
 

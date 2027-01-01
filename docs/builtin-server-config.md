@@ -27,6 +27,29 @@ writes it from the pod's environment: callback, session, paths, language, proxy 
 provider key is not in it. A new variable that a built-in server reads has to be added to the list in
 `common/builtin-servers.js`, otherwise it is missing in these two CLIs.
 
+## Tool names in OpenCode
+
+OpenCode names an MCP tool `<server>_<tool>`. The hub uses `mcp__<server>__<tool>` for every CLI, in allow lists, blocks and
+approvals. The policy plugin translates, and it takes the server names from the combined configuration and from OpenCode's own
+server status. A server `team` of the repository with a tool `read` is therefore `mcp__team__read` at the hub. An "always
+allow" stored under the earlier name `team_read` is not carried over; the person is asked once more.
+
+`a_b_run` can be the tool `run` of `a_b` or `b_run` of `a`, and OpenCode does not tell the plugin which. If the session has both
+servers, the name has two readings. Each reading must be allowed. Each that needs approval gets its own request. If an allow list
+has only one of them, the refusal says which entry is missing. Renaming one server avoids this.
+
+Servers that are not the session's own are left out when their tools could get the name of one of the session's tools or of a
+tool OpenCode has itself: `a.b` or `a` beside the session's `a_b`, `docs_x` beside its `docs`, or a server called `apply` (because
+of `apply_patch`). OpenCode's log in `~/.opencode/log` names them. Until the list of servers is known, tools with a `_` in
+their name are refused. That includes OpenCode's own `apply_patch`: it needs the server status like every other name with a `_`.
+The names a call can have, and the approvals it needs, are fixed when the call starts. A server added while somebody decides
+therefore counts from the next call on.
+
+- **Taking the longest server name that fits** was rejected: it is a guess, and an entry for one server would count for another.
+- **Leaving out only the tool concerned** was rejected: the configuration lists servers, not their tools.
+
+## Limits
+
 This is about configuration. It does not isolate anything: programs of a repository run as the same user as the agent and can
 read what the agent can read. Run only repositories you trust while credentials are present.
 

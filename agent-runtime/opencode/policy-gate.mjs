@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import hubWait from '../common/hub-wait.js';
 
 const { endedByItself, hubError, isPassingStatus, tellAgent, waitForHub } = hubWait;
@@ -55,43 +54,46 @@ const TOOL_NAMES = Object.freeze({
 
 const RESOURCE_TOOLS = ['read_mcp_resource', 'list_mcp_resources', 'list_mcp_resource_templates'];
 
+/** OpenCode's own tools whose name could also be a server and its tool. */
+export const JOINED_BUILTINS = [...Object.keys(TOOL_NAMES), ...RESOURCE_TOOLS].filter(name => name.includes('_'));
+
 function isInteractive(env) {
   return (env.AGENTHUB_MODE || 'interactive').toLowerCase() === 'interactive';
 }
 
-/** Server names of the session's MCP config, longest first so a prefix cannot shadow a longer name. */
-export function mcpServerNames(env = process.env, fsImpl = fs) {
-  try {
-    const parsed = JSON.parse(fsImpl.readFileSync(env.AGENTHUB_MCP_CONFIG, 'utf8'));
-    const servers = parsed && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)
-      ? Object.keys(parsed.mcpServers) : [];
-    return servers.filter(name => /^[A-Za-z0-9_.-]+$/.test(name)).sort((a, b) => b.length - a.length);
-  } catch {
-    return [];
-  }
-}
+/** A server name the way OpenCode writes it in front of a tool. */
+export const cleanName = name => name.replace(/[^A-Za-z0-9_-]/g, '_');
 
 /**
- * The hub's name and policy input for one OpenCode tool call. MCP tools reach OpenCode as
+ * The hub's names and policy input for one OpenCode tool call. MCP tools reach OpenCode as
  * `<server>_<tool>`; they become `mcp__<server>__<tool>` so the MCP sharing policy and the MCP
  * allow list match them exactly as they do for Claude.
+ *
+ * The joined name does not say where the server ends: `a_b_run` is `b_run` of `a` or `run` of
+ * `a_b`. OpenCode does not say which it is, so every reading is returned
+ * and the gate holds the call to all of them.
  */
-export function hubTool(tool, args, servers = []) {
+export function hubTools(tool, args, servers = []) {
+  const readings = [];
   if (RESOURCE_TOOLS.includes(tool)) {
-    return { name: tool, input: args || {} };
-  }
-  if (tool === 'bash') {
+    readings.push({ name: tool, input: args || {} });
+  } else if (tool === 'bash') {
     const command = args && typeof args.command === 'string' ? args.command : '';
-    return { name: 'Bash', input: { command } };
-  }
-  if (Object.hasOwn(TOOL_NAMES, tool)) return { name: TOOL_NAMES[tool], input: {} };
-  for (const server of servers) {
-    const prefix = server + '_';
+    readings.push({ name: 'Bash', input: { command } });
+  } else if (Object.hasOwn(TOOL_NAMES, tool)) readings.push({ name: TOOL_NAMES[tool], input: {} });
+  for (const server of [...servers].sort((a, b) => b.length - a.length)) {
+    const prefix = cleanName(server) + '_';
     if (tool.startsWith(prefix) && tool.length > prefix.length) {
-      return { name: 'mcp__' + server + '__' + tool.slice(prefix.length), input: {} };
+      readings.push({ name: 'mcp__' + cleanName(server) + '__' + tool.slice(prefix.length), input: {} });
     }
   }
-  return { name: tool, input: {} };
+  return readings.length ? readings : [{ name: tool, input: {} }];
+}
+
+/** What an allow list lacks for a tool whose name fits several servers. Nothing for what the sharing policy blocks. */
+function missingEntry({ name }, readings, reason) {
+  if (readings.length < 2 || !name.startsWith('mcp__') || /sharing policy/.test(reason || '')) return '';
+  return ` Its name fits more than one MCP server: also allow ${name}, or rename one of the servers.`;
 }
 
 /** The server an MCP resource tool names, for the hub's sharing policy; nothing for other tools. */
@@ -112,8 +114,7 @@ function boundedInteger(value, fallback, minimum, maximum) {
 }
 
 export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
-  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), servers } = {}) {
-  const serverNames = servers || mcpServerNames(env);
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), servers = [] } = {}) {
 
   async function request(pathname, options = {}) {
     const base = env.AGENTHUB_CALLBACK_URL;
@@ -159,39 +160,50 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
   }
 
   async function policy(name, input, turn) {
-    const answer = decision(await patient('/agent-policy', { method: 'POST', body: { tool: name, input } }, turn),
-      ['allow', 'deny', 'ask']);
+    const response = await patient('/agent-policy', { method: 'POST', body: { tool: name, input } }, turn);
+    const verdict = decision(response, ['allow', 'deny', 'ask']);
     // The person can interrupt the call while the hub answers. Then no answer lets it run any more.
     if (turn.over) throw new Error('interrupted');
-    return answer;
+    return { verdict, reason: response.reason };
+  }
+
+  // What one server is allowed must not cover another: one "deny" denies, one "ask" asks.
+  async function judge(readings, turn) {
+    const asked = [];
+    for (const reading of readings) {
+      const { verdict, reason } = await policy(reading.name, reading.input, turn);
+      if (verdict === 'deny') return { denied: true, hint: missingEntry(reading, readings, reason) };
+      if (verdict === 'ask') asked.push(reading);
+    }
+    return { denied: false, asked };
   }
 
   // An approval only stands if the policy still does not deny the call: the MCP sharing policy can
   // change while someone is deciding, and it is a hard deny either way.
-  async function approved(name, input, turn) {
-    return (await policy(name, input, turn)) !== 'deny';
+  async function approved(readings, turn) {
+    return !(await judge(readings, turn)).denied;
   }
 
-  async function askPermission(name, input, turn) {
+  async function askPermission({ name, input }, readings, turn) {
     const initial = await patient('/permission', {
       method: 'POST', body: { tool: name, input: approvalDescriptor(name), nonce: crypto.randomUUID(), ...resourceServer(name, input) }
     }, turn);
     if (typeof initial.decision === 'string') {
       const answer = decision(initial, ['allow', 'allowAlways', 'deny', 'ask']);
-      return (answer === 'allow' || answer === 'allowAlways') && await approved(name, input, turn);
+      return (answer === 'allow' || answer === 'allowAlways') && await approved(readings, turn);
     }
     if (typeof initial.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(initial.id)) return false;
 
     // The session agent takes the request back should the whole CLI end.
     await tellAgent({ event: 'approval-request', id: initial.id, pid: process.pid }, env, fetchImpl);
     try {
-      return await waitForDecision(initial.id, name, input, turn);
+      return await waitForDecision(initial.id, readings, turn);
     } finally {
       await endedByItself(initial.id, env, fetchImpl, sleep);
     }
   }
 
-  async function waitForDecision(requestId, name, input, turn) {
+  async function waitForDecision(requestId, readings, turn) {
     // Someone at the session can take their time; an unattended run that nobody answers should
     // not hold its pod for half an hour. Same windows as Claude's hook and Codex's, respectively.
     const interval = boundedInteger(env.AGENTHUB_APPROVAL_INTERVAL_MS, 2000, 10, 5000);
@@ -216,13 +228,13 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
         continue;
       }
       if (answer === 'pending') continue;
-      return (answer === 'allow' || answer === 'allowAlways') && await approved(name, input, turn);
+      return (answer === 'allow' || answer === 'allowAlways') && await approved(readings, turn);
     }
     // Gave up: expire the request so the chat prompt is defused. A click that won the race
     // against the expiry is still honoured.
     try {
       const last = await request('/permission/' + id + '/expire', { method: 'POST' });
-      return (last.decision === 'allow' || last.decision === 'allowAlways') && await approved(name, input, turn);
+      return (last.decision === 'allow' || last.decision === 'allowAlways') && await approved(readings, turn);
     } catch {
       return false;
     }
@@ -232,26 +244,37 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
   async function gate(tool, args, sessionID = '') {
     if (typeof tool !== 'string' || !tool || tool.length > 256) throw new Error(DENY_REASON);
     if (UNGATED.has(tool)) return;
-    const { name, input } = hubTool(tool, args, serverNames);
     const turn = turnOf(sessionID);
+    let names = [];
+    // Only a name with "_" can be an MCP tool.
+    if (tool.includes('_')) {
+      try {
+        names = typeof servers === 'function' ? await servers() : servers;
+      } catch {
+        throw new Error('This tool was not run: the list of MCP servers could not be read, so its policy is unknown. Restart the session if this stays.');
+      }
+    }
+    const readings = hubTools(tool, args, names);
     // Every path without an answer ends in a denial. OpenCode's own rules are set to allow, so
     // there is no prompt behind this one to fall back on — not even in an interactive session.
     let verdict;
     try {
-      verdict = await policy(name, input, turn);
+      verdict = await judge(readings, turn);
     } catch {
       throw new Error(DENY_REASON + ' The approval service could not be reached.');
     }
-    if (verdict === 'allow') return;
-    if (verdict === 'deny') throw new Error(DENY_REASON);
-    let ok = false;
-    try {
-      ok = await askPermission(name, input, turn);
-    } catch {
-      ok = false;
+    if (verdict.denied) throw new Error(DENY_REASON + verdict.hint);
+    // One request for each reading, so an "always allow" is stored for that reading alone.
+    for (const reading of verdict.asked) {
+      let ok = false;
+      try {
+        ok = await askPermission(reading, readings, turn);
+      } catch {
+        ok = false;
+      }
+      // Also for an interruption after the last policy check, while the session agent hears that this wait is over.
+      if (!ok || turn.over) throw new Error(DENY_REASON + ' The request was not approved.');
     }
-    // Also for an interruption after the last policy check, while the session agent hears that this wait is over.
-    if (!ok || turn.over) throw new Error(DENY_REASON + ' The request was not approved.');
   }
 
   function turnOf(sessionID) {
