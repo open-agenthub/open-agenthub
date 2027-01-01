@@ -14,7 +14,12 @@ import RepositorySettingsNote from './RepositorySettingsNote.vue'
 import { couldNotLeaveOut, fileList, repositoryKey, repositorySettingsState, usedByDefault, useRepositoryChoices } from '../lib/repository-settings.js'
 
 // Block elements follow each other without a space in the source.
-const text = wrapper => wrapper.html().replace(/<!--.*?-->/gs, '').replace(/<\/(strong|span|button)>/g, ' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+const text = wrapper => {
+  const copy = document.createElement('div')
+  copy.append(wrapper.element.cloneNode(true))
+  for (const element of copy.querySelectorAll('strong, span, button')) element.after(' ')
+  return copy.textContent.replace(/\s+/g, ' ').trim()
+}
 const repo = { url: 'https://git.example.com/a/b.git' }
 const session = more => ({ id: 's', phase: 'Running', mode: 'Interactive', repos: [repo], repositorySettings: false, ...more })
 const report = (leftOut = [], present = [], own = []) => ({ leftOut, present, own })

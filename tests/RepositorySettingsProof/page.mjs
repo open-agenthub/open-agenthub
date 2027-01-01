@@ -37,7 +37,7 @@ const hub = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json')
     const list = /projects$/.test(url.pathname) && url.pathname.includes('/git') ? [{ url: repos[0].url, fullName: 'team/shop', defaultBranch: 'main', providerId: 'git' }, { url: 'https://git.example.com/team/docs.git', fullName: 'team/docs', defaultBranch: 'main', providerId: 'git' }] : null
     const found = answers[url.pathname] ?? list ?? (url.pathname === '/api/sessions' ? [session] : /^\/api\/sessions\/s1$/.test(url.pathname) ? session : undefined)
-    if (found === undefined) { if (/status|summary|settings$/.test(url.pathname)) return res.end('{}'); return res.end('[]') }
+    if (found === undefined) { if (/(?:status|summary|settings)$/.test(url.pathname)) return res.end('{}'); return res.end('[]') }
     res.end(JSON.stringify(found))
   })
 })
