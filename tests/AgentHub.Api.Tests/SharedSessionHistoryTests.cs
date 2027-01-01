@@ -147,6 +147,17 @@ public class SharedSessionHistoryTests
     }
 
     [Fact]
+    public void SharedHistoryKeepsPlainToolReferences()
+    {
+        var record = new SessionRecord { Id = SessionId, Owner = Owner, CallbackToken = CallbackToken };
+        var page = SharedSessionHistory.Sanitize(ConversationPage.FromEntries(SessionId, "Stopped",
+            [new TranscriptEntry("tool", "", null) { CallId = "call_1" },
+             new TranscriptEntry("result", "", null) { CallId = "call_1" },
+             new TranscriptEntry("tool", "", null) { CallId = CallbackToken }], 0, null), record);
+        Assert.Equal(["call_1", "call_1", null], page.Entries.Select(e => e.CallId));
+    }
+
+    [Fact]
     public void Sanitize_CoversTheFoldedTextOfANote_AndCountsIt()
     {
         var record = new SessionRecord { Id = SessionId, Owner = Owner, CallbackToken = CallbackToken };

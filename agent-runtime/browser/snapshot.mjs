@@ -26,7 +26,9 @@ export class SnapshotRefs {
   }
 }
 
-export async function accessibilitySnapshot(page, refs) {
+const MAX_TEXT = 12_000;
+const MAX_NAME = 300;
+export async function accessibilitySnapshot(page, refs, mask = text => text) {
   const title = await page.title();
   const url = page.url();
   const candidates = page.locator('a,button,input,textarea,select,[role],[contenteditable="true"]');
@@ -44,9 +46,9 @@ export async function accessibilitySnapshot(page, refs) {
       (await locator.getAttribute('placeholder')) ||
       (await locator.innerText().catch(() => '')) ||
       (await locator.getAttribute('name')) || '';
-    elements.push({ ref, role, name: name.trim().slice(0, 300) });
+    elements.push({ ref, role: mask(role), name: mask(name, false, MAX_NAME).trim().slice(0, MAX_NAME) });
   }
-  const text = (await page.locator('body').innerText({ timeout: 10_000 }).catch(() => ''))
-    .replace(/\n{3,}/g, '\n\n').slice(0, 12_000);
-  return { revision: refs.revision, title, url, elements, text };
+  const text = mask(await page.locator('body').innerText({ timeout: 10_000 }).catch(() => ''), false, MAX_TEXT)
+    .replace(/\n{3,}/g, '\n\n').slice(0, MAX_TEXT);
+  return { revision: refs.revision, title: mask(title), url: mask(url, true), elements, text };
 }

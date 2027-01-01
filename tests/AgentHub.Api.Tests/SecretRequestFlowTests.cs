@@ -366,6 +366,73 @@ public class SecretRequestFlowTests
         }
     }
 
+    private const string Website = "https://signin.example";
+    private static async Task<JsonElement> AskForAsync(World world, string? site, string name = "shop-login") =>
+        Body(await world.Agent().CreateSecretRequest("s1", new SecretRequestBody(name, "browser", null, site), default));
+
+    [Fact]
+    public async Task ARequestForTheBrowser_NamesTheExactWebsite()
+    {
+        var world = new World();
+        foreach (var site in new[] { null, "", "http://signin.example", "*.example", "https://bank.example@other.example" })
+            Assert.IsType<BadRequestObjectResult>(await world.Agent().CreateSecretRequest("s1", new SecretRequestBody("shop-login", "browser", null, site), default));
+        Assert.Empty(world.Notifier.Events);
+
+        // A look-alike is shown as what it is, in the chat and in the web app.
+        var id = (await AskForAsync(world, "https://ex\u0430mple.com/login?x=1")).GetProperty("id").GetString()!;
+        Assert.Contains("shop-login (to sign in to https://xn--exmple-4nf.com)", Assert.Single(world.Notifier.Events).Message);
+        Assert.Equal("https://xn--exmple-4nf.com", Assert.Single(await world.OwnerApi().List("s1", default)).Site);
+        Assert.Equal(id, (await AskForAsync(world, "https://xn--exmple-4nf.com")).GetProperty("id").GetString());
+        // Another website is another question.
+        Assert.NotEqual(id, (await AskForAsync(world, Website)).GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task ASecretTheSessionHas_AnswersOnlyForItsOwnWebsites()
+    {
+        var world = new World();
+        world.Sessions.Stored.Add(new("env", "shop-login", "file", null, DateTime.UtcNow));
+        world.Sessions.Stored.Add(new("web", "shop-login", "browser", null, DateTime.UtcNow, [Website]));
+        world.Sessions.Held.AddRange(["env", "web"]);
+
+        Assert.Equal("browser", (await AskForAsync(world, Website)).GetProperty("delivery").GetString());
+        var id = (await AskForAsync(world, "https://other.example")).GetProperty("id").GetString()!;
+
+        // The stored secret as it is does not allow the site, and it is not added silently.
+        Assert.IsType<BadRequestObjectResult>((await world.OwnerApi().Provide(id, new ProvideSecretRequestBody("web"), default)).Result);
+        Assert.Empty(world.Sessions.Calls);
+        var widened = new UpsertSessionSecretRequest("shop-login", "browser", null, null, "web", [Website, "https://other.example"]);
+        Assert.IsType<OkObjectResult>((await world.OwnerApi().Provide(id, new ProvideSecretRequestBody("web", widened), default)).Result);
+        Assert.Equal([Website, "https://other.example"], world.Sessions.Stored.Single(s => s.Id == "web").Sites);
+    }
+
+    [Fact]
+    public async Task ACollaborator_ConfirmsOnlyTheAskedWebsite_ForTheValueTheyEnter()
+    {
+        var world = new World();
+        world.Sessions.Stored.Add(new("web", "other", "browser", null, DateTime.UtcNow, [Website]));
+        var id = (await AskForAsync(world, "https://other.example")).GetProperty("id").GetString()!;
+        UpsertSessionSecretRequest Entered(string? secretId = null) =>
+            new("renamed", "env", "synthetic value 1", null, secretId, ["https://elsewhere.example"], true);
+
+        Assert.Equal(403, Assert.IsType<ObjectResult>((await world.OwnerApi("bob").Provide(id, new(null, Entered("web")), default)).Result).StatusCode);
+        Assert.IsType<OkObjectResult>((await world.OwnerApi("bob").Provide(id, new(null, Entered()), default)).Result);
+
+        var stored = Assert.Single(world.Sessions.Stored, s => s.Id != "web");
+        Assert.Equal(("shop-login", "browser", false), (stored.Name, stored.Delivery, stored.AnyField));
+        Assert.Equal(["https://other.example"], stored.Sites);
+        Assert.Equal([Website], world.Sessions.Stored.Single(s => s.Id == "web").Sites);
+    }
+
+    // The person may prefer a variable or a file after all.
+    [Fact]
+    public async Task TheOwner_CanAnswerARequestForTheBrowser_WithAnotherDelivery()
+    {
+        var world = new World();
+        var id = (await AskForAsync(world, Website)).GetProperty("id").GetString()!;
+        Assert.IsType<OkObjectResult>((await world.OwnerApi().Provide(id, Typed("synthetic value 1"), default)).Result);
+    }
+
     [Fact]
     public async Task ACollaborator_CannotUseOrReplaceASecretTheOwnerStored()
     {
@@ -753,7 +820,8 @@ public class SecretRequestFlowTests
             if (SecretData is not null) SessionSecretStore.Upsert(SecretData, request, DateTime.UtcNow);
             Calls.Add(request.Id is null ? "store" : $"update {request.Id}");
             Owners.Add(owner);
-            var info = new SessionSecretInfo(request.Id ?? request.NewId ?? $"new{Stored.Count}", request.Name!, request.Delivery ?? "env", request.Description, DateTime.UtcNow);
+            var info = new SessionSecretInfo(request.Id ?? request.NewId ?? $"new{Stored.Count}", request.Name!, request.Delivery ?? "env", request.Description, DateTime.UtcNow,
+                request.Sites, request.AnyField == true);
             Stored.RemoveAll(s => s.Id == info.Id);
             Stored.Add(info);
             return Task.FromResult(info);

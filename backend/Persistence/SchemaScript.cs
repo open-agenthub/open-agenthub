@@ -33,6 +33,7 @@ public static class SchemaScript
     {
         "AllowedAgentsStore",
         "ApiTokenStore",
+        "BrowserUses",
         "ChatBindingStore",
         "ChatCompletions",
         "ChatLinkCodeStore",

@@ -35,10 +35,14 @@ export class PageClient {
       reply = await this.backend.page({ action: 'open', clientId: this.clientId });
     } catch (error) {
       if (error.message !== 'browser_backend_http_404') throw error;
+      if (this.protectedPages) throw new Error('browser_text_unavailable');
+      this.mixed = true;
       this.clientId = null;
       return this.direct.start(this.connection);
     }
     if (!reply?.clientId) throw new Error(reply?.error ?? 'browser_operation_failed');
+    if (this.protectedPages && reply.pageVersion !== 3) throw new Error('browser_text_unavailable');
+    this.protectedPages = reply.pageVersion === 3;
     this.clientId = reply.clientId;
   }
 
@@ -60,6 +64,8 @@ export class PageClient {
     if (this.clientId === undefined) await this.start();
     else if (!this.clientId) await this.connectPage();
     const fallback = async () => {
+      if (this.protectedPages) throw new Error('browser_text_unavailable');
+      this.mixed = true;
       if (body.ref) throw new Error('stale_browser_reference');
       await this.connectPage(true);
       this.directRefs = body.action === 'snapshot';
@@ -86,11 +92,19 @@ export class PageClient {
     return reply.value;
   }
 
+  async typeSecret(ref, name, submit = false) {
+    if (!this.clientId || !this.protectedPages || this.directRefs || this.mixed) throw new Error('browser_restart_needed');
+    if (!(await this.call({ action: 'focusField', ref }))?.focused) throw new Error('browser_field_unclear');
+    const { site } = await this.backend.typeSecret(name);
+    if (submit) await this.call({ action: 'submitField', ref });
+    return { typed: ref, secret: name, site, submitted: submit };
+  }
+
   snapshot() { return this.call({ action: 'snapshot' }, s => s.snapshot()); }
   navigate(url) { return this.call({ action: 'navigate', url }, s => s.navigate(url)); }
   click(ref) { return this.call({ action: 'click', ref }, s => s.click(ref)); }
   type(ref, text, submit) { return this.call({ action: 'type', ref, text, submit }, s => s.type(ref, text, submit)); }
-  screenshot(format, fullPage) {
+  screenshot(format = 'png', fullPage = false) {
     return this.call({ action: 'screenshot', format, fullPage }, s => s.screenshot(format, fullPage));
   }
   tabs(tab, index, url) { return this.call({ action: 'tabs', tab, index, url }, s => s.tabs(tab, index, url)); }

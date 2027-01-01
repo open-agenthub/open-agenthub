@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { GRANT_LEVELS, secretIdsChange, secretIdsPayload, secretLevel, secretOptions, secretSelectionFor, withSecretLevel } from './secrets.js'
+import { GRANT_LEVELS, secretIdsChange, secretIdsPayload, secretLevel, secretOptions, secretSelectionFor, withSecretLevel, parseSites, siteWarning } from './secrets.js'
 
 // The selection conventions of docs/session-secrets.md: null follows the project (nothing outside
 // one), a list narrows, ['*'] goes back to following the project in an edit.
@@ -107,5 +107,18 @@ describe('one control for the selection and the grants', () => {
     expect(withSecretLevel('a', 'children', { selected: [], grants: grant(false, 'requested'), selectable: ['a'] }))
       .toEqual({ selected: [], grants: grant(true, 'requested') })
     expect(withSecretLevel('a', 'none', { selected: ['a'], grants: grant(true), selectable: ['a'] })).toEqual({ selected: [], grants: [] })
+  })
+})
+
+describe('websites of a browser secret', () => {
+  it('reads one per line', () => {
+    expect(parseSites(' https://a.example\n\nb.example, https://c.example ')).toEqual(['https://a.example', 'b.example', 'https://c.example'])
+    expect(parseSites('')).toEqual([])
+  })
+  it('warns about an address that can be taken for another one', () => {
+    const allowed = ['https://bank.example']
+    expect(siteWarning('https://xn--bnk-5cd.example')).toContain('another alphabet')
+    for (const site of ['https://bamk.example', 'https://bank.example.other.example', 'https://my-bank.example.net']) expect(siteWarning(site, allowed)).toContain('looks like https://bank.example')
+    for (const site of ['https://bank.example', 'https://signin.bank.example', 'https://shop.example.org']) expect(siteWarning(site, allowed)).toBe('')
   })
 })

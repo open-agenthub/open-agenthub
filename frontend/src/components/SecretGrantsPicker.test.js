@@ -7,6 +7,15 @@ const level = (wrapper, id, value) => wrapper.get(`[data-secret-grant="${id}"] [
 const checked = (wrapper, id) => wrapper.get(`[data-secret-grant="${id}"] [aria-checked="true"]`).attributes('data-grant-level')
 
 describe('session grant controls', () => {
+  it('explains the first browser use when a browser secret is granted', async () => {
+    const wrapper = mount(SecretGrantsPicker, { props: {
+      options: [{ id: 'login', name: 'login', delivery: 'browser' }], selectable: ['login']
+    } })
+    expect(wrapper.find('[data-browser-reset]').exists()).toBe(false)
+    await wrapper.setProps({ selected: ['login'] })
+    expect(wrapper.get('[data-browser-reset]').text()).toContain('Direct access (9222) turns off.')
+    wrapper.unmount()
+  })
   it('keeps project and direct grants visible while searching the remaining library', async () => {
     const wrapper = mount(SecretGrantsPicker, { attachTo: document.body, props: {
       options: ['TOKEN', 'OTHER', 'TOKEN', 'KEY'].map((name, i) => ({ id: String(i), name, delivery: 'env' })),

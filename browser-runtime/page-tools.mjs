@@ -10,6 +10,8 @@ function run(session, { action, url, ref, text, submit, format, fullPage, tab, i
     case 'snapshot': return session.snapshot();
     case 'navigate': if (validUrl(url)) return session.navigate(url); break;
     case 'click': if (validRef) return session.click(ref); break;
+    case 'focusField': if (validRef) return session.focusField(ref); break;
+    case 'submitField': if (validRef) return session.submitField(ref); break;
     case 'type':
       if (validRef && typeof text === 'string' && text.length <= 32768 && typeof submit === 'boolean')
         return session.type(ref, text, submit);
@@ -26,7 +28,7 @@ function run(session, { action, url, ref, text, submit, format, fullPage, tab, i
   throw new Error('browser_operation_failed');
 }
 
-const errors = new Set(['browser_text_not_entered', 'browser_text_unconfirmed', 'stale_browser_reference',
+const errors = new Set(['browser_field_unclear', 'browser_text_not_entered', 'browser_text_unconfirmed', 'stale_browser_reference',
   'invalid_browser_url', 'invalid_tab_index', 'browser_context_unavailable']);
 
 // Each tool process has its own selected tab and revision numbers. Bound abandoned
@@ -49,8 +51,8 @@ export class PageTools {
     }
   }
 
-  constructor(cdpEndpoint) {
-    this.backend = { start: async () => ({ cdpEndpoint }) };
+  constructor(cdpEndpoint, readPage) {
+    this.backend = { readPage, start: async () => ({ cdpEndpoint }) };
   }
 
   close() {
@@ -87,7 +89,7 @@ export class PageTools {
     });
     try {
       if (body.action === 'open') {
-        return await Promise.race([fault, session.start().then(() => ({ clientId: id }))]);
+        return await Promise.race([fault, session.start().then(() => ({ clientId: id, pageVersion: 3 }))]);
       }
       // A click can wait on the very dialog that the caller needs to answer.
       const dialog = new Promise(resolve => {

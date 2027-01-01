@@ -258,12 +258,16 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
             <ConversationNotice v-for="task in item.items" :key="task.index" :item="task" :current="foundIndex" />
           </details>
           <!-- What the agent did between two messages is one line (#783); each call opens inside it. -->
-          <details v-else-if="item.role === 'work'" class="work-group" data-work-group>
+          <template v-else-if="item.role === 'work'">
+          <details class="work-group" data-work-group>
             <summary>{{ item.label }}</summary>
             <WorkLog v-for="step in item.items" :key="step.index" :data-find-index="step.index" :class="{ 'find-current': findOpen && step.index === currentIndex }" :label="step.label" :state="step.role === 'result' ? 'output' : ''">
               <pre>{{ step.text }}</pre>
             </WorkLog>
           </details>
+          <!-- After the steps, not inside: a secret of the person was used, and where. -->
+          <p v-for="(typed, i) in item.typed || []" :key="`${item.index}-typed-${i}`" class="typed-secret" data-typed-secret>Typed <b>{{ typed.name }}</b> on {{ typed.site }}</p>
+          </template>
           <article v-else class="message" :class="['message-' + item.role, { 'find-current': findOpen && item.index === currentIndex }]" :data-workspace-role="item.role"
             :data-find-index="item.index">
             <span class="message-label">{{ item.label }}<time v-if="item.at" class="message-time" :datetime="isoMessageTime(item.at)"
@@ -331,6 +335,7 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
 .message { min-width: 0; font-size: 16px; line-height: 1.5; padding: 4px 0; }
 .message-label { display: block; margin-bottom: 8px; color: var(--muted-3); font-size: 11px; font-weight: 600; }
 .message-user { align-self: flex-end; max-width: 88%; padding: 12px 17px; background: var(--soft); color: var(--text); border-radius: 18px 18px 4px 18px; }
+.typed-secret { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; } .typed-secret b { color: var(--strong); font-weight: 600; }
 .work-group > summary { width: fit-content; min-height: 24px; padding: 2px 6px 2px 0; border-radius: 6px; color: var(--muted); font-size: 15px; line-height: 1.6; cursor: pointer; }
 .work-group > summary:hover { color: var(--strong); }
 .work-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

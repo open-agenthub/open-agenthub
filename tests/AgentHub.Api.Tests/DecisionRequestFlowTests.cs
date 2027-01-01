@@ -343,6 +343,43 @@ public class DecisionRequestFlowTests
     private const string Value = "example-value-0123456789";
 
     [Fact]
+    public async Task ExistingDecisionUsesTheCurrentOwnerSettings()
+    {
+        var w = new World();
+        var id = await w.AskAsync(new DecisionRequestBody("Proceed?", ["Continue", "Stop"], true, null, null, null));
+        await w.Person("carol").Answer(id, new DecisionAnswerBody(0, null), CancellationToken.None);
+        var original = Body(await w.Agent().GetDecision("s1", id, CancellationToken.None));
+        Assert.Equal("Continue", original.GetProperty("answer").GetString());
+
+        w.Texts.Stored.Add(new("login", "login", "browser", null, DateTime.UtcNow));
+        var current = Body(await w.Agent().GetDecision("s1", id, CancellationToken.None));
+        Assert.Equal(0, current.GetProperty("option").GetInt32());
+        Assert.Null(current.GetProperty("answer").GetString());
+        Assert.False(current.TryGetProperty("question", out _));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task BrowserSessionsKeepTheOriginalOptionOrder(int index)
+    {
+        var w = new World { Texts = { Value = Value } };
+        w.Texts.Stored.Add(new("login", "login", "browser", null, DateTime.UtcNow));
+        var body = new DecisionRequestBody($"Use {Value}", ["Continue", Value], true, null, null, null);
+        var id = await w.AskAsync(body);
+        Assert.Equal(id, await w.AskAsync(body));
+        Assert.NotEqual(id, await w.AskAsync(body with { Question = "Use [secret:TOKEN]" }));
+        var pending = Body(await w.Agent().GetDecision("s1", id, CancellationToken.None));
+        Assert.False(pending.TryGetProperty("question", out _));
+        await w.Person("carol").Answer(id, new DecisionAnswerBody(index, null), CancellationToken.None);
+        w.Texts.Stored.Clear();
+        var answer = Body(await w.Agent().GetDecision("s1", id, CancellationToken.None));
+        Assert.Equal(index, answer.GetProperty("option").GetInt32());
+        Assert.Null(answer.GetProperty("answer").GetString());
+        Assert.False(answer.TryGetProperty("question", out _));
+    }
+
+    [Fact]
     public async Task EveryReaderGetsThePreparedText_AndTheAgentTheChosenIndex()
     {
         var w = new World { Texts = { Value = Value } };

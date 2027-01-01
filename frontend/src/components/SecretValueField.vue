@@ -3,7 +3,7 @@
 // password input; a file gets a masked monospace textarea, because a key or config file is
 // several lines and a password input silently drops every line break.
 import { computed, nextTick, ref, useAttrs } from 'vue'
-import { MAX_SECRET_BYTES, formatSecretSize, secretValueBytes } from '../lib/secrets.js'
+import { MAX_SECRET_BYTES, SHORT_SECRET_NOTE, formatSecretSize, isShortSecret, secretValueBytes } from '../lib/secrets.js'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps({ id: String, delivery: String, disabled: Boolean })
@@ -18,6 +18,8 @@ const file = computed(() => props.delivery === 'file')
 const bytes = computed(() => secretValueBytes(value.value))
 const lines = computed(() => value.value ? value.value.split(/\r\n|\r|\n/).length - (/(\r\n|\r|\n)$/.test(value.value) ? 1 : 0) : 0)
 const tooLarge = computed(() => bytes.value > MAX_SECRET_BYTES)
+// A note, not an error: a short PIN is still a valid value.
+const short = computed(() => props.delivery === 'browser' && isShortSecret(value.value))
 const hasBreak = computed(() => /[\r\n]/.test(value.value))
 
 defineExpose({ focus: () => field.value?.focus() })
@@ -105,9 +107,13 @@ async function load(event) {
     <p v-if="tooLarge" class="err" role="alert" data-secret-value-error>Too large: a secret is limited to {{ formatSecretSize(MAX_SECRET_BYTES) }}.</p>
     <p v-else-if="loadError" class="err" role="alert" data-secret-value-error>{{ loadError }}</p>
   </div>
-  <input v-else :id="id" ref="field" v-bind="$attrs" type="password" :value="hasBreak ? '' : value" :disabled="disabled"
+  <div v-else class="secret-value">
+  <input :id="id" ref="field" v-bind="$attrs" type="password" :value="hasBreak ? '' : value" :disabled="disabled"
     :placeholder="hasBreak ? 'Multi-line value pasted' : ''" autocomplete="new-password" spellcheck="false"
+    :aria-describedby="[attrs['aria-describedby'], short && `${id}-short`].filter(Boolean).join(' ') || undefined"
     @paste="pasteEnv" @input="value = $event.target.value" />
+    <p v-if="short" :id="`${id}-short`" class="short" role="status" data-secret-value-short>{{ SHORT_SECRET_NOTE }}</p>
+  </div>
 </template>
 
 <style scoped>
@@ -124,8 +130,9 @@ textarea.masked { -webkit-text-security: disc; }
 .picker { display: none; }
 .meta { margin-left: auto; color: var(--muted-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .meta.over { color: var(--danger); }
+.short { margin: 6px 0 0; font-size: 13px; line-height: 1.5; }
 .err { margin: 6px 0 0; color: var(--danger); font-size: 12px; }
 @media (max-width: 760px) {
-  .small { min-height: 44px; }
+  .small, input:not(.picker) { min-height: 44px; }
 }
 </style>

@@ -972,6 +972,7 @@ public sealed class InternalController : ControllerBase
         var selected = await _svc.ResolveSessionSecretIdsAsync(rec.Owner, rec.ProjectId,
             SessionSecretSelection.Parse(rec.SecretIdsJson), ct);
         return Ok(new { secrets = secrets.Select(s => new { id = s.Id, name = s.Name, delivery = s.Delivery, description = s.Description,
+            sites = s.Sites, anyField = s.Delivery == SessionSecretDelivery.Browser ? s.AnyField : (bool?)null,
             restartRequired = changed && s.Delivery == SessionSecretDelivery.Env,
             provenance = SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.Source ?? "project",
             inheritToChildren = selected.Contains(s.Id) || SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.InheritToChildren == true }) });
@@ -991,7 +992,14 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
 
         var delivery = string.IsNullOrWhiteSpace(body.Delivery) ? SessionSecretDelivery.Env : body.Delivery.Trim().ToLowerInvariant();
-        if (!SessionSecretDelivery.IsValid(delivery)) return BadRequest(new { error = "delivery must be 'env' or 'file'" });
+        if (!SessionSecretDelivery.IsValid(delivery)) return BadRequest(new { error = "delivery must be 'env', 'file' or 'browser'" });
+        string? site = null;
+        if (delivery == SessionSecretDelivery.Browser)
+        {
+            try { site = BrowserSites.Normalize([body.Site]) is [var only] ? only : null; }
+            catch (ArgumentException e) { return BadRequest(new { error = e.Message }); }
+            if (site is null) return BadRequest(new { error = "a browser secret needs the site you want to sign in to" });
+        }
         var name = body.Name?.Trim() ?? "";
         if (SessionSecretStore.NameError(name, delivery) is { } nameError) return BadRequest(new { error = nameError });
 
@@ -1004,14 +1012,17 @@ public sealed class InternalController : ControllerBase
 
         var held = await _svc.SessionSecretIdsAsync(rec.Owner, rec, ct);
         var existing = (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
-            .FirstOrDefault(s => held.Contains(s.Id) && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
+            .FirstOrDefault(s => held.Contains(s.Id) && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)
+                // A variable or file of that name is no answer to a request for the browser, nor the other way round.
+                && (s.Delivery == SessionSecretDelivery.Browser) == (site is not null));
+        // One the session has, but not for this website, is asked for again: its owner may add the site.
+        if (existing is not null && (site is null || existing.Sites?.Contains(site) == true))
             return Ok(new { status = SecretRequest.Provided, name = existing.Name, delivery = existing.Delivery,
                 restartRequired = existing.Delivery == SessionSecretDelivery.Env && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct) });
 
         // Asking again for the same name waits on the request already open instead of posting a
         // second question for it.
-        if (open.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) is { } same)
+        if (open.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase) && r.Site == site) is { } same)
             return Ok(new { id = same.Id, status = same.PublicStatus });
         if (open.Count >= MaxOpenSecretRequests)
             return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "too many open secret requests" });
@@ -1027,12 +1038,17 @@ public sealed class InternalController : ControllerBase
         var request = new SecretRequest
         {
             Id = Guid.NewGuid().ToString("n")[..12], SessionId = rec.Id, Owner = rec.Owner,
-            Name = name, Delivery = delivery, Purpose = purpose
+            Name = name, Delivery = delivery, Purpose = purpose, Site = site
         };
         await _secretRequests.CreateAsync(request, ct);
         await _store.SetQuestionPendingAsync(id, true, ct);
         var link = _frontendOrigin is null ? "Settings → Secrets" : $"{_frontendOrigin}/settings/secrets?request={request.Id}";
-        var kind = delivery == SessionSecretDelivery.File ? "file" : "environment variable";
+        var kind = delivery switch
+        {
+            SessionSecretDelivery.File => "file",
+            SessionSecretDelivery.Browser => $"to sign in to {site}",
+            _ => "environment variable"
+        };
         await NotifyAllAsync(rec, "question",
             $"The agent asks for a secret: {name} ({kind}){(purpose is null ? "" : $" — {purpose}")}. Add it in the web app: {link}", ct);
         return Ok(new { id = request.Id, status = request.Status });
@@ -1102,7 +1118,7 @@ public sealed class InternalController : ControllerBase
         if (_decisions is null) return NotFound();
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        try { return Ok(AgentDecision(await _decisions.CreateAsync(rec, body, ct))); }
+        try { return Ok(await AgentDecisionAsync(await _decisions.CreateAsync(rec, body, ct), ct)); }
         catch (DecisionRefusedException refused) { return StatusCode(refused.Status, new { error = refused.Code }); }
     }
 
@@ -1113,7 +1129,7 @@ public sealed class InternalController : ControllerBase
         if (_decisions is null) return NotFound();
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        return await _decisions.GetForSessionAsync(rec, reqId, ct) is { } r ? Ok(AgentDecision(r)) : NotFound();
+        return await _decisions.GetForSessionAsync(rec, reqId, ct) is { } r ? Ok(await AgentDecisionAsync(r, ct)) : NotFound();
     }
 
     /// <summary>The agent withdraws its request; the final state may be "answered" when an answer won the race.</summary>
@@ -1123,17 +1139,24 @@ public sealed class InternalController : ControllerBase
         if (_decisions is null) return NotFound();
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        return await _decisions.CancelAsync(rec, reqId, ct) is { } r ? Ok(AgentDecision(r)) : NotFound();
+        return await _decisions.CancelAsync(rec, reqId, ct) is { } r ? Ok(await AgentDecisionAsync(r, ct)) : NotFound();
     }
 
-    // What the agent learns: the answer and who gave it, so it can say "decided by …" in its own
-    // report. Not the context or the options it sent itself; the question, because decision_wait
-    // knows only an id, and typed text means little without what it answers.
-    private static object AgentDecision(DecisionRequest r) => new
+    // The runtime has the original labels. Keep the answer format stable across edits to the owner’s settings.
+    private async Task<object> AgentDecisionAsync(DecisionRequest r, CancellationToken ct)
     {
-        id = r.Id, status = r.Status, question = r.Question, answer = r.Answer, option = r.AnswerOption,
-        answeredBy = r.AnsweredBy, answeredVia = r.AnsweredVia, resolvedAt = r.ResolvedAt, deadlineAt = r.DeadlineAt
-    };
+        if (r.IndexOnly || await _decisions!.UseIndicesAsync(r.Owner, ct))
+            return new
+            {
+                id = r.Id, status = r.Status, answer = r.AnswerOption is null ? r.Answer : null, option = r.AnswerOption,
+                answeredBy = r.AnsweredBy, answeredVia = r.AnsweredVia, resolvedAt = r.ResolvedAt, deadlineAt = r.DeadlineAt
+            };
+        return new
+        {
+            id = r.Id, status = r.Status, question = r.Question, answer = r.Answer, option = r.AnswerOption,
+            answeredBy = r.AnsweredBy, answeredVia = r.AnsweredVia, resolvedAt = r.ResolvedAt, deadlineAt = r.DeadlineAt
+        };
+    }
 
     /// <summary>Lists direct children of this session (same owner, ParentSessionId == id).</summary>
     [HttpGet("children")]
@@ -1143,7 +1166,8 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
 
         var all = await _svc.ListSessionsAsync(rec.Owner, ct);
-        return Ok(all.Where(s => s.ParentSessionId == id).ToList());
+        var indices = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).Any(s => s.Delivery == SessionSecretDelivery.Browser);
+        return Ok(all.Where(s => s.ParentSessionId == id).Select(s => indices ? s with { QuestionTitle = null } : s).ToList());
     }
 
     /// <summary>Reads owned fleet status or sanitized status granted by named sharing.</summary>
@@ -1156,7 +1180,9 @@ public sealed class InternalController : ControllerBase
         if (fleet.Any(s => s.Id == childId))
         {
             var info = await _svc.GetSessionAsync(rec.Owner, childId, ct);
-            return info is null ? NotFound() : Ok(info);
+            if (info is null) return NotFound();
+            return Ok(info.QuestionTitle is not null && (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
+                .Any(s => s.Delivery == SessionSecretDelivery.Browser) ? info with { QuestionTitle = null } : info);
         }
         if (await _store.GetAsync(rec.Owner, childId, ct) is not null) return NotFound();
         var shared = _access is null ? null : await _access.ResolveUserAsync(rec.Owner, childId, ct);

@@ -4,6 +4,48 @@
 const isWork = item => item.role === 'tool' || item.role === 'result'
 // Tools whose result is a person's answer: the time until it is theirs, not the agent's work.
 const ASKS_PERSON = /^(?:AskUserQuestion|ExitPlanMode|request_user_input|mcp__agenthub_sessions__(?:decision_request|decision_wait|secret_request))$/
+// Codex can wrap a confirmation in a single text block after its timing header.
+const OUTPUT_HEADER = /^Wall time: \d+(?:\.\d+)? seconds?\r?\nOutput:\r?\n/
+export const isBrowserType = name => /^(?:mcp__agenthub_browser__)?browser_type$/.test(name)
+
+/** Only the tool's complete reply can confirm where the browser typed. */
+export function typedSecret(text) {
+  if (typeof text !== 'string') return null
+  try {
+    let reply = JSON.parse(text.replace(OUTPUT_HEADER, ''))
+    if (Array.isArray(reply)) {
+      if (reply.length !== 1 || reply[0]?.type !== 'text' || typeof reply[0].text !== 'string' ||
+          Object.keys(reply[0]).length !== 2) return null
+      reply = JSON.parse(reply[0].text)
+    }
+    if (!reply || Object.keys(reply).some(key => !['typed', 'secret', 'site', 'submitted'].includes(key))) return null
+    const { typed, secret, site, submitted } = reply
+    if (typeof typed !== 'string' || !/^e\d+-\d+$/.test(typed) ||
+        typeof secret !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(secret) ||
+        typeof site !== 'string' || !/^https:\/\/[a-z0-9.:[\]-]{1,300}$/.test(site) ||
+        (submitted !== undefined && typeof submitted !== 'boolean')) return null
+    return { name: secret, site }
+  } catch {
+    return null
+  }
+}
+
+function typedIn(items) {
+  const pending = new Set()
+  const confirmations = []
+  let adjacent = false
+  for (const [index, item] of items.entries()) {
+    // Parallel tools can finish out of order. Older histories only have adjacency.
+    if (item.role === 'result' && (item.callId ? pending.delete(item.callId) : adjacent) && !item.isError) {
+      const confirmed = typedSecret(item.text)
+      if (confirmed) confirmations.push(confirmed)
+    }
+    const typing = item.role === 'tool' && isBrowserType(item.tool)
+    if (typing && item.callId) pending.add(item.callId)
+    adjacent = typing && !item.callId && items[index - 1]?.role !== 'tool'
+  }
+  return confirmations
+}
 const time = value => { const at = value ? new Date(value).getTime() : NaN; return Number.isNaN(at) ? null : at }
 
 // Consecutive tool calls and results become one { role: 'work', index, items, label }; everything the
@@ -19,7 +61,7 @@ export function groupWork(items) {
     else rows.push({ role: 'work', index: item.index, items: [item], since: previous?.at || null })
     previous = item
   }
-  return rows.map(row => row.role === 'work' ? { ...row, label: workLabel(row.items, row.since) } : row)
+  return rows.map(row => row.role === 'work' ? { ...row, label: workLabel(row.items, row.since), typed: typedIn(row.items) } : row)
 }
 
 // "Worked for 4 min" from the message times, from the message before the first call to the last

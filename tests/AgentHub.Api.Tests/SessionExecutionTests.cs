@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentHub.Api.Controllers;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
@@ -118,6 +119,25 @@ public class SessionExecutionTests
             string? credentialId, IReadOnlyList<TranscriptEntry> finalEntries, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
+    private sealed record PreviousExtra(WorkspaceView? View, WorkspaceExtraEntry[]? Before, WorkspaceExtraEntry[]? After);
+
+    [Fact]
+    public void ProviderSwitchKeepsCallIdsInTheWorkspaceAcrossVersions()
+    {
+        var view = new WorkspaceView("tool", "shown");
+        var entry = new TranscriptEntry("tool", "call", null) { CallId = "pair", View = view };
+        var progress = new ProviderSwitchProgress("pending").WithSource([entry]);
+        Assert.DoesNotContain("CallId", JsonSerializer.Serialize(progress.SourceEntries));
+        var restored = JsonSerializer.Deserialize<ProviderSwitchProgress>(JsonSerializer.Serialize(progress))!;
+        Assert.Equal("pair", Assert.Single(restored.Source()!).CallId);
+        var previous = JsonSerializer.Deserialize<PreviousExtra>(JsonSerializer.Serialize(Assert.Single(progress.SourceWorkspace!)))!;
+        Assert.Equal(view, previous.View);
+        var extra = JsonSerializer.Deserialize<WorkspaceExtra>(JsonSerializer.Serialize(previous))!;
+        Assert.Null(extra.CallId);
+        Assert.DoesNotContain("CallId", JsonSerializer.Serialize(extra));
+        Assert.Equal(view, Assert.Single(StoredTranscript.Join(progress.SourceEntries!, [extra])).View);
+    }
+
     [PostgreSqlFact]
     public async Task ASealedHistoryPrintsTheTextItPrintedBefore()
     {
@@ -151,6 +171,10 @@ public class SessionExecutionTests
             static (string, string, string?) Seen(TranscriptEntry entry) => entry.ForWorkspace() is var shown ? (shown.Role, shown.Text, shown.Notice?.Kind) : default;
             Assert.Equal(entries.Select(Seen), history.Previous.Select(Seen));
 
+            var calls = entries.Where(e => e.CallId != null).Select(e => e.CallId).ToArray();
+            Assert.NotEmpty(calls);
+            Assert.Equal(calls, history.Previous.Where(e => e.CallId != null).Select(e => e.CallId));
+
             // Release 1.41 selects this column only, and inserts four values without naming any.
             var recorded = File.ReadLines(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-1.41.0.jsonl")).First();
             var rows = System.Text.Json.Nodes.JsonNode.Parse(recorded)!["rows"]!.AsArray().Select(row => System.Text.Json.Nodes.JsonNode.Parse((string)row!)!).ToList();
@@ -158,6 +182,7 @@ public class SessionExecutionTests
             await using (var select = new NpgsqlCommand($"SELECT entry::text FROM {schema}.session_execution_entries WHERE session_id='s' AND generation=0 ORDER BY ordinal", connection))
             await using (var reader = await select.ExecuteReaderAsync())
                 while (await reader.ReadAsync()) found.Add(System.Text.Json.Nodes.JsonNode.Parse(reader.GetString(0))!);
+            Assert.All(found, row => Assert.DoesNotContain("CallId", row.ToJsonString()));
             Assert.Equal(rows.Count, found.Count);
             Assert.All(rows.Zip(found), pair => Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(pair.First, pair.Second), pair.Second.ToJsonString()));
             await using (var insert = new NpgsqlCommand($"INSERT INTO {schema}.session_execution_entries VALUES ('s',0,9999,'{{\"Role\":\"user\",\"Text\":\"from 1.41\"}}')", connection))

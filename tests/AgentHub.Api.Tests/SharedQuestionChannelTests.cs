@@ -24,7 +24,6 @@ public partial class SharedTelegramTests
         int port = new Uri(app.Urls.Single()).Port;
         var a = new Replica(db, bot, new LocalPod(), port);
         var b = new Replica(db, bot, new LocalPod(), port);
-        var session = (await db.Sessions.GetByIdAsync("s"))!;
         var cfg = db.Configuration;
         cfg["AgentHub:AgentPort"] = port.ToString();
         var users = new UserDirectory(cfg);

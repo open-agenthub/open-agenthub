@@ -64,6 +64,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public bool RecordDeleted;
     /// <summary>The session's own pod is running.</summary>
     public bool LivePod;
+    public HashSet<string> BrowserUses { get; } = [];
     /// <summary>Whether an answer's claim still stands; Postgres asks the request's row.</summary>
     public Func<SecretAnswerClaim, bool>? ClaimHeld;
     /// <summary>Set: a pod that is created runs at once, at this address.</summary>
@@ -105,8 +106,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public string? TemplateEnvValue(string name) => _cron["spec"]!["jobTemplate"]!["spec"]!["template"]!["spec"]!["containers"]!
         .AsArray().Single(c => c!["name"]!.GetValue<string>() == "agent")!["env"]!.AsArray()
         .Single(e => e!["name"]!.GetValue<string>() == name)!["value"]?.GetValue<string>();
-    public int SecretReads;
-    public bool SecretsUnreadable;
+    public System.Collections.Concurrent.ConcurrentQueue<string> SecretReads { get; } = new();
+    public string? UnreadableSecret;
     public bool HasSecret(string name) => _secrets.ContainsKey(name);
     public Dictionary<string, string> EnvCopy => Copy("env");
     public Dictionary<string, string> Copy(string delivery) => _secrets[CopyName(delivery)].Data?
@@ -227,7 +228,11 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             else if (!CreatedSchedules.TryRemove(name, out _)) return Results.NotFound();
             return Results.Json(new V1Status { Code = 200 });
         });
-        app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => { SecretReads++; return SecretsUnreadable ? Fail(ScheduleFault.WriteSecretCopies) : _secrets.TryGetValue(name, out var s) ? Results.Json(s) : Results.NotFound(); });
+        app.MapGet("/api/v1/namespaces/{ns}/secrets/{name}", (string name) => {
+            SecretReads.Enqueue(name);
+            if (name == UnreadableSecret) return Fail(ScheduleFault.WriteSecretCopies);
+            return _secrets.TryGetValue(name, out var s) ? Results.Json(s) : Results.NotFound();
+        });
         app.MapGet("/api/v1/namespaces/{ns}/secrets", (string? labelSelector) => Results.Json(new V1SecretList { ApiVersion = "v1", Kind = "SecretList",
             Items = SecretList().Where(secret => Matches(secret.Metadata.Labels, labelSelector)).ToList() }));
         app.MapPost("/api/v1/namespaces/{ns}/secrets", async (V1Secret secret) => { await HoldAsync(secret); return Write(secret, create: true); });
@@ -334,6 +339,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     {
         var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch
         {
+            "BrowserUsesAsync" => Task.FromResult<IReadOnlySet<string>>(BrowserUses),
             "GetAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Owner && args[1] as string == Record.Id ? Copy(Record) : null),
             "GetByIdAsync" => Task.FromResult(_ready && !RecordDeleted && args![0] as string == Record.Id ? Copy(Record) : null),
             "ListAsync" => Task.FromResult<IReadOnlyList<SessionRecord>>(_ready && !RecordDeleted ? [Copy(Record)] : []),

@@ -48,3 +48,11 @@ export async function launchBrowser(t, cleanup) {
   }
   throw failure('Test browser did not answer /json/version');
 }
+
+// A viewer lease also requires a preparation response before the supervisor can return page text.
+export const emptyBrowserState = {
+  token: 'fixture',
+  preparationUrl: 'https://example.com/values',
+  fetch: (url, options) => url === 'https://example.com/values'
+    ? Response.json({ restricted: false, entries: [] }) : fetch(url, options)
+};
