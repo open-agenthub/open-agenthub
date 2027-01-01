@@ -52,7 +52,12 @@ function exists(file) {
   return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
 }
 
-/** Hides the files and returns those that are left out and those Git had to leave in place. */
+/** Files that differ from the index, also those with a merge conflict. */
+function changed(dir) {
+  return new Set(git(dir, ['--no-optional-locks', 'diff', '--name-only', '-z', '--no-ext-diff', '--']).split('\0').filter(Boolean));
+}
+
+/** Hides the files and returns those that are left out and those that stay because of local changes. */
 function leaveOut(workdir) {
   const dir = git(workdir, ['rev-parse', '--show-toplevel']).trim();
   const { saved, sparse } = files(dir);
@@ -64,11 +69,21 @@ function leaveOut(workdir) {
   }
   const before = JSON.parse(fs.readFileSync(saved, 'utf8'));
   // Later lines win, so ours come last.
-  const lines = [before.on ? before.patterns.trimEnd() : '/*', ...HIDE.map(name => '!**/' + name), ...KEEP.map(name => '**/' + name)];
-  git(dir, ['sparse-checkout', 'set', '--no-cone', '--stdin'], lines.join('\n') + '\n');
+  const wanted = [before.on ? before.patterns.trimEnd() : '/*', ...HIDE.map(name => '!**/' + name), ...KEEP.map(name => '**/' + name)].join('\n') + '\n';
   const all = covered(dir);
-  const present = all.filter(file => exists(path.join(dir, file)));
-  return { leftOut: all.filter(file => !present.includes(file)), present };
+  const state = () => {
+    const present = all.filter(file => exists(path.join(dir, file))), edited = present.length ? changed(dir) : new Set();
+    return { leftOut: all.filter(file => !present.includes(file)), present: present.filter(file => edited.has(file)), wrong: present.filter(file => !edited.has(file)) };
+  };
+  let now = state();
+  // The normal second start changes nothing. It then needs no lock, so one left by a killed pod cannot stop it.
+  const set = setting(dir, 'core.sparseCheckout') && fs.existsSync(sparse) && fs.readFileSync(sparse, 'utf8').trimEnd() === wanted.trimEnd();
+  if (!set || now.wrong.length) {
+    git(dir, ['sparse-checkout', 'set', '--no-cone', '--stdin'], wanted);
+    now = state();
+  }
+  if (now.wrong.length) throw new Error('Git left these files in the folder: ' + names(now.wrong));
+  return { leftOut: now.leftOut, present: now.present };
 }
 
 /** What an earlier start left out of this repository, as far as it is still missing. */
@@ -96,27 +111,65 @@ function coneDirectories(text) {
   return lines.filter(line => line.startsWith('/') && line.endsWith('/') && !parents.has(line)).map(line => line.slice(1, -1)).join('\n') + '\n';
 }
 
-/** The repository the session starts in, or with several of them those in its folder. */
+/**
+ * The repository the session starts in, or with several of them those in its folder. Only a folder without any
+ * `.git` is none: if there is one and Git cannot use it, the files are still there for a CLI to read.
+ */
 function repositoriesOf(workdir) {
-  try { return [git(workdir, ['rev-parse', '--show-toplevel']).trim()]; } catch {}
-  let entries = [];
-  try { entries = fs.readdirSync(workdir, { withFileTypes: true }); } catch {}
-  return entries.filter(entry => entry.isDirectory() && exists(path.join(workdir, entry.name, '.git'))).map(entry => path.join(workdir, entry.name));
+  const start = fs.existsSync(workdir) ? fs.realpathSync(workdir) : path.resolve(workdir);
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (exists(path.join(dir, '.git'))) return [usable(dir)];
+    if (dir === path.dirname(dir)) break;
+  }
+  if (!fs.existsSync(start)) return [];
+  return fs.readdirSync(start, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && exists(path.join(start, entry.name, '.git'))).map(entry => usable(path.join(start, entry.name)));
+}
+
+function usable(dir) {
+  const top = git(dir, ['rev-parse', '--show-toplevel']).trim();
+  if (top !== dir) throw new Error('Git does not use the repository in ' + dir);
+  return dir;
+}
+
+const KEPT = /(?:^|\/)(?:\.claude\/(?:CLAUDE|AGENTS)\.md|\.(?:claude|cursor)\/rules\/.+)$/;
+
+/** Settings that lie in the folder, found without Git. Not in installed packages or Claude Code's own worktrees. */
+function lying(root, skip = []) {
+  const found = [];
+  const walk = (dir, inside) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name), hidden = inside || HIDE.includes(entry.name);
+      if (entry.isDirectory()) {
+        if (!['.git', 'node_modules'].includes(entry.name) && !skip.includes(file) && !file.endsWith('/.claude/worktrees')) walk(file, hidden);
+      } else if (hidden && !KEPT.test(file.slice(root.length + 1))) found.push(path.relative(root, file));
+    }
+  };
+  if (fs.existsSync(root)) walk(root, false);
+  return found;
 }
 
 const reportFile = env => env.AGENTHUB_PROJECT_SETTINGS_REPORT || '/tmp/agenthub-project-settings.json';
 
 /** One start of a session: leaves the settings out, or brings back what an earlier start left out. */
 function apply(env = process.env, report = reportFile(env)) {
-  const workdir = env.AGENTHUB_WORKDIR || '/workspace';
-  const result = { leftOut: [], present: [] };
-  for (const dir of repositoriesOf(workdir)) {
-    if (env.AGENTHUB_PROJECT_SETTINGS !== '0') { bringBack(dir); continue; }
-    const one = leaveOut(dir);
-    for (const key of ['leftOut', 'present']) result[key].push(...one[key].map(file => path.relative(workdir, path.join(dir, file))));
+  const workdir = env.AGENTHUB_WORKDIR || '/workspace', out = env.AGENTHUB_PROJECT_SETTINGS === '0';
+  const result = { leftOut: [], present: [], own: [] };
+  const add = (key, dir, list) => result[key].push(...list.map(file => path.relative(base, path.join(dir, file))));
+  const repositories = repositoriesOf(workdir), base = fs.existsSync(workdir) ? fs.realpathSync(workdir) : workdir;
+  for (const dir of repositories) {
+    if (!out) { bringBack(dir); continue; }
+    const { leftOut, present } = leaveOut(dir);
+    add('leftOut', dir, leftOut); add('present', dir, present);
+    // The last word has the folder, not Git.
+    const tracked = new Set(covered(dir)), here = lying(dir).filter(file => !present.includes(file));
+    const wrong = here.filter(file => tracked.has(file));
+    if (wrong.length) throw new Error('These files are still in the folder: ' + names(wrong));
+    add('own', dir, here);
   }
+  if (out && !repositories.some(dir => base === dir || base.startsWith(dir + path.sep))) add('own', base, lying(base, repositories));
   fs.rmSync(report, { force: true });
-  if (result.leftOut.length || result.present.length) fs.writeFileSync(report, JSON.stringify(result), { mode: 0o600, flag: 'wx' });
+  if (result.leftOut.length || result.present.length || result.own.length) fs.writeFileSync(report, JSON.stringify(result), { mode: 0o600, flag: 'wx' });
   return result;
 }
 
@@ -130,11 +183,12 @@ function names(files) {
 function projectSettingsText(report = reportFile(process.env)) {
   let result;
   try { result = JSON.parse(fs.readFileSync(report, 'utf8')); } catch { return ''; }
-  const { leftOut = [], present = [] } = result;
+  const { leftOut = [], present = [], own = [] } = result;
   return [
     ...(leftOut.length ? ['The session owner left out the agent settings that the repository brings: ' + names(leftOut) + '. They are in Git '
       + '(`git show HEAD:<file>`) but not in the folder. Do not create or restore them; if the task needs one, tell the user to allow the '
       + 'repository\'s agent settings for this session.'] : []),
+    ...(own.length ? ['In the folder but not from the repository, and used: ' + names(own) + '.'] : []),
     ...(present.length ? ['Still in the folder because of local changes or a merge conflict: ' + names(present) + '.'] : [])
   ].join('\n');
 }
@@ -145,11 +199,14 @@ const FAILED = 'The session did not start, because the agent settings of the rep
 
 if (require.main === module) {
   try {
-    const { leftOut, present } = apply();
+    const { leftOut, present, own } = apply();
     if (leftOut.length) console.log('[entrypoint] Repository agent settings left out: ' + names(leftOut));
     if (present.length) console.log('[entrypoint] WARN: repository agent settings with local changes stay in place: ' + names(present));
+    if (own.length) console.log('[entrypoint] Agent settings that are not from the repository stay in place: ' + names(own));
   } catch (error) {
-    const reason = plain(String(error.stderr || error.message).trim().split('\n').pop(), 300);
+    // Git explains after its first line; that line names the cause, for example the lock file.
+    const lines = String(error.stderr || error.message).trim().split('\n');
+    const reason = plain(lines.find(line => /^(?:fatal|error):/.test(line)) || lines[0], 300);
     console.error('[entrypoint] ' + FAILED + ' Reason: ' + reason);
     // Bringing files back can fail as well. The session then has fewer settings than it may have, and starts.
     if (process.env.AGENTHUB_PROJECT_SETTINGS === '0') {

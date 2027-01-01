@@ -17,6 +17,6 @@ and a plugin. Each of them writes its name when it starts. The model is a local 
 - `<agent>-left-out`, `-subfolder`, `-links`, `-two-repositories`: nothing starts, the instructions arrive, and the agent is told.
 - `provider-switch`: Codex, then Claude Code, then OpenCode in the same folder, and the settings allowed at the end.
 - `resume`: saved state and a new clone, then a change made in the session, which stays and is used.
-- `cannot-leave-out`: the session does not start and says what to do.
+- `cannot-leave-out`, `damaged-repository`: the session does not start and says what to do.
 
 Not covered: Cursor, which needs an account, and OpenClaw, which loads none of the files.

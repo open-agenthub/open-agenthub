@@ -23,6 +23,9 @@ the settings allowed.
 stay in the repository and in its index, and Git does not write them into the folder. They stay away after a pull, a branch
 switch, a reset, a stash and in a new worktree. `git status` is clean and a commit keeps them. If it fails, the session does
 not start, because it would otherwise start with the settings. The session list shows the reason and what to do.
+That also holds for a repository that Git refuses, for example because of its owner or a damaged configuration: a CLI reads the
+files without Git. At the end the script looks at the folder itself. A later start that has nothing to change does not touch
+the index, so a lock that a killed pod left behind does not stop it. AgentHub does not delete such a lock.
 
 The check before a change of the provider refuses files that Git keeps out of the folder, because they can hide work. It accepts
 the ones left out here as long as they are really missing.
@@ -36,7 +39,8 @@ selection with a message about "sparse-checkout".
 ## Limits
 
 - It is not isolation. The agent reads and runs the repository's code and can undo this with one command.
-- A settings file that the agent or a person writes into the folder during the session is used like any other.
+- A settings file that the agent or a person writes into the folder during the session is used like any other. At the next start the
+  note to the agent names it.
 - A hidden file with local changes stays in place, and Git writes a hidden file when a merge has a conflict in it. Nothing is
   overwritten. The log and the note to the agent name the file, and it is left out again at the first start without changes.
 - Submodules, and repositories that are cloned later by hand.

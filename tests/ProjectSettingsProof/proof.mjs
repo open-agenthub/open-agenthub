@@ -188,6 +188,11 @@ cases['cannot-leave-out'] = async name => {
   const reason = fs.readFileSync(path.join(top, 'rig/termination'), 'utf8');
   if (!/Start it again, or edit the session and allow/.test(reason)) throw new Error('termination message: ' + reason);
 };
+cases['damaged-repository'] = async name => {
+  const top = fresh(name); write(path.join(top, 'workspace/repo/.git/config'), '[broken');
+  const result = await start(top, 'claude', '0', '/workspace/repo');
+  equal('asked', result.asked, 0); equal('started', result.started, []);
+};
 
 buildRuntime();
 const queue = (only.length ? only : Object.keys(cases)).slice(); let failed = 0;

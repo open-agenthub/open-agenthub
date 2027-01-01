@@ -148,21 +148,59 @@ test('the repository can still be handed to another agent, but not with work in 
   assert.deepEqual([result.trackedChanges, result.error], [1, 'repository_work_not_saved']);
 });
 
-test('a start that cannot leave the settings out ends with a reason and what to do', t => {
-  const { clone } = repositories(t);
+/** One run as the entrypoint does it. */
+function startScript(clone, value, extra = {}) {
   const termination = path.join(clone, '../termination');
-  // Git cannot change the index while another process holds this lock.
-  write(clone, '.git/index.lock', '');
-  const run = value => require('node:child_process').spawnSync('bash', ['-c', `set -Eeuo pipefail
+  fs.rmSync(termination, { force: true });
+  const run = require('node:child_process').spawnSync('bash', ['-c', `set -Eeuo pipefail
     trap 'echo overwritten > "$TERMINATION_MESSAGE_PATH"' ERR
     if ! node "$SCRIPT"; then exit 1; fi; echo started`], { encoding: 'utf8', env: { ...env, AGENTHUB_WORKDIR: clone, AGENTHUB_PROJECT_SETTINGS: value,
-    TERMINATION_MESSAGE_PATH: termination, AGENTHUB_PROJECT_SETTINGS_REPORT: path.join(clone, '../report.json'), SCRIPT: require.resolve('../../common/project-settings') } });
-  const failed = run('0');
-  assert.equal(failed.status, 1);
-  assert.match(fs.readFileSync(termination, 'utf8'), /^The session did not start, .*Start it again, or edit the session and allow .*Reason: \S/);
-  fs.rmSync(termination); fs.rmSync(path.join(clone, '.git/index.lock'));
-  assert.match(run('0').stdout, /started/);
+    TERMINATION_MESSAGE_PATH: termination, AGENTHUB_PROJECT_SETTINGS_REPORT: path.join(clone, '../report.json'),
+    SCRIPT: require.resolve('../../common/project-settings'), ...extra } });
+  return { status: run.status, started: /started/.test(run.stdout), reason: fs.existsSync(termination) ? fs.readFileSync(termination, 'utf8') : '' };
+}
+
+test('a start that cannot leave the settings out ends with a reason and what to do', t => {
+  const { clone } = repositories(t);
+  // Git cannot change the index while another process holds this lock.
   write(clone, '.git/index.lock', '');
-  assert.match(run('1').stdout, /started/);
-  assert.ok(!fs.existsSync(termination));
+  const failed = startScript(clone, '0');
+  assert.equal(failed.status, 1);
+  assert.match(failed.reason, /^The session did not start, .*Start it again, or edit the session and allow .*Reason: fatal: Unable to create '.*index\.lock'/);
+  fs.rmSync(path.join(clone, '.git/index.lock'));
+  assert.ok(startScript(clone, '0').started);
+  // The normal later start changes nothing, so a lock a killed pod left does not stop it.
+  write(clone, '.git/index.lock', '');
+  assert.ok(startScript(clone, '0').started);
+  assert.ok(!has(clone, '.codex') && has(clone, '.git/index.lock'));
+  assert.deepEqual([startScript(clone, '1').started, startScript(clone, '1').reason], [true, '']);
+});
+
+test('a repository that Git cannot use is a failure, not a folder without one', t => {
+  const problems = {
+    'another owner': [() => {}, { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' }, /dubious ownership/],
+    'damaged configuration': [clone => write(clone, '.git/config', '[broken'), {}, /bad config/],
+    'no HEAD': [clone => fs.rmSync(path.join(clone, '.git/HEAD')), {}, /not a git repository/]
+  };
+  for (const [name, [damage, extra, reason]] of Object.entries(problems)) {
+    const { clone } = repositories(t);
+    damage(clone);
+    for (const workdir of [clone, path.join(clone, 'sub'), path.dirname(clone)]) {
+      const result = startScript(clone, '0', { AGENTHUB_WORKDIR: workdir, ...extra });
+      assert.equal(result.status, 1, name + ' ' + workdir);
+      assert.match(result.reason, reason, name);
+      assert.ok(startScript(clone, undefined, { AGENTHUB_WORKDIR: workdir, ...extra }).started, name);
+    }
+  }
+});
+
+test('settings that are not from the repository stay, and the agent is told', t => {
+  const { clone } = repositories(t);
+  write(clone, '.claude/settings.local.json'); write(clone, '.claude/CLAUDE.md'); write(clone, 'node_modules/p/.claude/x'); write(clone, '.claude/worktrees/w/.claude/y');
+  const report = path.join(clone, '../report.json');
+  assert.deepEqual(apply({ AGENTHUB_WORKDIR: clone, AGENTHUB_PROJECT_SETTINGS: '0' }, report).own, ['.claude/settings.local.json']);
+  assert.match(projectSettingsText(report), /not from the repository, and used: \.claude\/settings\.local\.json\./);
+  const empty = path.join(clone, '../empty'); write(empty, '.mcp.json');
+  assert.deepEqual(apply({ AGENTHUB_WORKDIR: empty, AGENTHUB_PROJECT_SETTINGS: '0' }, report), { leftOut: [], present: [], own: ['.mcp.json'] });
+  assert.deepEqual(apply({ AGENTHUB_WORKDIR: path.join(clone, '../missing'), AGENTHUB_PROJECT_SETTINGS: '0' }, report).own, []);
 });
