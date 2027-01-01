@@ -61,7 +61,10 @@ public class ChatCompletionTests
         await store.QueueAsync(session, "telegram", "answer", default);
         await store.QueueAsync(session, "telegram", "question", default, added: true);
         await store.QueueAsync(session, "slack", "question", default, added: true);
+        // A hook that reports twice, before the notice left and after it.
+        await store.QueueAsync(session, "telegram", "question", default, added: true);
         Assert.Equal("answer\n\nquestion", await DueAsync());
+        await store.QueueAsync(session, "telegram", "question", default, added: true);
         Assert.Null(await DueAsync());
 
         await store.QueueAsync(session, "telegram", "late plain idle", default);
@@ -69,5 +72,15 @@ public class ChatCompletionTests
         await store.QueueAsync(session, "telegram", "error", default, added: true);
         Assert.Equal("error", await DueAsync());
         Assert.Null(await DueAsync());
+
+        // The next turn comes from the web: its prompt ends the tracking, and nothing revives the old message.
+        await store.ResetAsync("s1", false, default);
+        await store.QueueAsync(session, "telegram", "web answer", default, added: true);
+        Assert.Null(await DueAsync());
+        Assert.False(await store.TrackedAsync("s1", default));
+        // The same text is a new one for the next message.
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await store.QueueAsync(session, "telegram", "error", default, added: true);
+        Assert.Equal("error", await DueAsync());
     }
 }

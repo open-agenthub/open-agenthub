@@ -13,7 +13,7 @@ export function createQuestionRelay({ env = process.env, reportImpl = report } =
     async onEvent(event) {
       if (!event || !isInteractive(env)) return;
       if (event.type === 'question.asked') {
-        const questions = agentQuestions.normalizeQuestions(event.properties && event.properties.questions);
+        const questions = agentQuestions.wholeQuestions(event.properties && event.properties.questions);
         await reportImpl('question', env, undefined, questions.length ? { questions } : {});
       } else if (event.type === 'question.replied' || event.type === 'question.rejected') {
         await reportImpl('answered', env);

@@ -70,7 +70,7 @@ export function detailsOf(event, payload) {
     return approval ? { approval } : {};
   }
   if (event !== 'question') return {};
-  const questions = agentQuestions.normalizeQuestions(payload.tool_input);
+  const questions = agentQuestions.wholeQuestions(payload.tool_input);
   return questions.length ? { questions } : {};
 }
 

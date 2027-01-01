@@ -32,8 +32,6 @@ import { pathToFileURL } from 'node:url';
 import reminderTurn from './reminder-turn.js';
 
 const DEFAULT_MESSAGE = 'The agent finished its turn and is waiting for your reply.';
-// Same cap as the Claude notification hook; the relays split the text further.
-const MAX_MESSAGE_CHARS = 12_000;
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
 const CALLBACK_TIMEOUT_MS = 3000;
 
@@ -113,11 +111,6 @@ export function lastAssistantMessage(transcriptPath, fsImpl = fs, env = process.
   return null;
 }
 
-function clip(text) {
-  // Never end on a lone high surrogate; the relays re-encode the text as UTF-8.
-  return text.slice(0, MAX_MESSAGE_CHARS).replace(/[\uD800-\uDBFF]$/, '');
-}
-
 /**
  * The notification body for this stop, or null when nothing should be sent. Pure, so the
  * tests can drive every branch without a server.
@@ -134,7 +127,7 @@ export function decide(payload, env = process.env, fsImpl = fs) {
     ? payload.last_assistant_message.trim() : '';
   const message = own.length > 0 ? own
     : lastAssistantMessage(payload.transcript_path, fsImpl, env) ?? DEFAULT_MESSAGE;
-  return { event: 'question', message: clip(message) };
+  return { event: 'question', message: reminderTurn.whole(message) };
 }
 
 export async function send(body, env = process.env, fetchImpl = fetch) {

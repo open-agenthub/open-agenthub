@@ -141,10 +141,9 @@ public class InternalNotifyTests
 
     // #1090: what the agent said before the skill reminder, and what it answered after it.
     [Fact]
-    public async Task Notify_WithAnEarlierAnswer_IsOneMessage_AndBothPartsAreMasked()
+    public async Task Notify_WithAnEarlierAnswer_IsOneMessage()
     {
         var world = new NotifyWorld(AgentKind.Claude);
-        // The secret lies where the earlier answer is cut: masked after the cut, half of it would be readable.
         var until = ChatFormatting.MaxJoinedAnswers - "Which one?".Length - 2 - "… (full answer in the session)".Length - 1;
         var earlier = new string('r', until - 8) + "tok-0123456789abcdef" + new string('r', 5000);
 
@@ -156,6 +155,24 @@ public class InternalNotifyTests
         Assert.DoesNotContain("tok-", message);
         Assert.Contains("[secret", message);
         Assert.Empty(world.Store.QuestionPending);
+    }
+
+    [Fact]
+    public async Task Notify_LongAnswers_AreShortenedInTheHub()
+    {
+        foreach (var at in Enumerable.Range(ChatFormatting.MaxAnswer - 60, 70))
+        {
+            var world = new NotifyWorld(AgentKind.Codex);
+            var text = new string('x', at) + "tok-0123456789abcdef" + new string('y', 20_000);
+            await world.Controller().Notify("s1", new InternalController.NotifyBody(text, "question", Idle: true), default);
+            var message = Assert.Single(world.Notifier.Events).Message;
+            Assert.True(message.Length <= ChatFormatting.MaxAnswer);
+            Assert.EndsWith("… (full answer in the session)", message);
+            Assert.DoesNotContain("tok", message);
+        }
+        var short_ = new string('x', ChatFormatting.MaxAnswer);
+        Assert.Equal(short_, ChatFormatting.ShortenAnswer(short_));
+        Assert.DoesNotContain("\ufffd", System.Text.Encoding.UTF8.GetString(System.Text.Encoding.UTF8.GetBytes(ChatFormatting.ShortenAnswer(string.Concat(Enumerable.Repeat("😀", 9000))))));
     }
 
     [Fact]

@@ -14,13 +14,13 @@ import path from 'node:path'
 const hub = process.env.FORWARD
 const R = 'THE REAL ANSWER', N = 'Nothing new for the library.', P = 'ANSWER TO THE PERSON', A = 'ANSWER TO THE AGENT', Q = 'Shall I save it as a skill?'
 const expected = {
-  claude: { plain: [[R]], person: [[P]], personmid: [[R, P]], question: [[R, Q]], error: [[R, 'MODEL FAILED']], fleet: [[R, A]], fleetlate: [[R, A]], priority: [[R, A]], skill: [[R]], unattended: [[R]] },
+  claude: { plain: [[R]], person: [[P]], personmid: [[R, P]], question: [[R, Q]], error: [[R, 'MODEL FAILED']], fleet: [[R, A]], fleetlate: [[R, A]], priority: [[R, A]], skill: [[R]], failed: [['MODEL FAILED']], unattended: [[R]] },
   codex: { plain: [[R]], person: [[R], [P]], personmid: [[R], [P]], question: [[R], [Q]], error: [[R]], fleet: [[R], [A]], fleetlate: [[R], [A]], unattended: [[R]] }
 }
 const slow = Number(process.env.REMINDER_MS || 0) > 4000
 const two = (first, second) => slow ? [[first], [second]] : [[first, second]]
 const fromChat = {
-  claude: { plain: [[R]], question: [[R], [Q]], error: [[R], ['MODEL FAILED']], fleet: [[R], [A]] },
+  claude: { plain: [[R]], question: [[R], [Q]], error: [[R], ['MODEL FAILED']], failed: [['MODEL FAILED']], fleet: [[R], [A]] },
   // The agent's message needs no reminder's turn, so REMINDER_MS does not hold it back.
   codex: { plain: [[R]], question: two(R, Q), fleet: [[R, A]] }
 }

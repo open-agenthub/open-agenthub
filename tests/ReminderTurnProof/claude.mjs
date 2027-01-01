@@ -11,6 +11,7 @@
 // fleet     a message from another agent continues the turn together with the reminder
 // fleetlate the message arrives during the reminder's turn and continues that one
 // personmid a person writes while the reminder's turn still has a tool call to make
+// failed    the model fails before it has answered at all (#1114)
 // skill     the agent opens a skill in the reminder's turn before it answers
 // unattended  an autonomous run (claude -p): which text is the last one of the run
 // priority  another agent's priority message is appended to the reminder's turn by the fleet mod
@@ -91,6 +92,8 @@ const model = http.createServer(async (request, response) => {
   if (!side) {
     const person = asked.includes('PERSON'), fleet = asked.includes('FLEET')
     kind = [reminder && 'reminder', person && 'person', fleet && 'fleet', asked.includes('tool_result') && 'tool_result'].filter(Boolean).join('+') || 'prompt'
+    if (scenario === 'failed') { log('model', kind, '-> 400'); response.statusCode = 400; response.setHeader('content-type', 'application/json')
+      return response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'MODEL FAILED' } })) }
     if (person) blocks = [{ type: 'text', text: 'ANSWER TO THE PERSON' }]
     else if (fleet) blocks = [{ type: 'text', text: 'ANSWER TO THE AGENT' }]
     else if (reminder && asked.includes('tool_result')) blocks = [{ type: 'text', text: 'Nothing new for the library.' }]
@@ -177,7 +180,7 @@ try {
   await until(() => /\? for shortcuts|❯/.test(screen), 40000)
   await wait(2500)
   await type('please do the work')
-  await until(() => reminderRequested || events.filter(event => event.hook_event_name === 'Stop').length >= 2, 40000)
+  await until(() => reminderRequested || scenario === 'failed' || events.filter(event => event.hook_event_name === 'Stop').length >= 2, 40000)
   if (scenario === 'priority') {
     await wait(300)
     inbox.push({ id: 'm-1', from: 'child-1', fromTitle: 'Worker', body: 'FLEET please report', priority: true, interrupt: false })

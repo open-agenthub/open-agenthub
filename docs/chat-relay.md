@@ -75,7 +75,11 @@ judged. Then
 When something else was asked or answered in the same turn, that is sent. Claude has only its idle notice
 for both texts, so it sends the earlier answer beside the new one (`earlier`) and the hub joins them. The
 joined text fits one message of every chat. Only the earlier answer is shortened, because the later one
-is what the person has not seen. The hub shortens it, after masking: half a secret no longer matches.
+is what the person has not seen.
+
+The hooks send an answer whole, and long answers are shortened in the hub, to 12,000 characters. Above
+256 KB the hook sends a sentence that points to the session instead. An older hub does not shorten, so
+update the hub first.
 
 A question mark at the end of the reply, or the CLI's report of a failed model call, also sends it. This
 only ever adds a message. Codex runs no Stop hook after a failed call, so there is nothing to send from.

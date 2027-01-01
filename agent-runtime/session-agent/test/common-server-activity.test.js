@@ -265,7 +265,34 @@ test('a question tool sets the hub question with its text and clears it once ans
   ]);
 });
 
-test('an open question dialog goes to the hub as its own state, with a short masked title (#361)', async () => {
+test('long questions reach the hub whole and the Workspace shortened', async () => {
+  const sent = [];
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_CALLBACK_URL: 'https://example.com/internal/sessions/s1',
+    AGENTHUB_SECRET_ENV: 'RIG_TOKEN', RIG_TOKEN: 'sekrit-value-1234' }, { turnHooks: true }, { fetchResponse: (url, options) => {
+    if (url.endsWith('/notify')) sent.push(JSON.parse(options.body).message);
+    return undefined;
+  } });
+  const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/'); subscribe(socket);
+  for (let at = 3980; at <= 4002; at += 2) {
+    const question = 'x'.repeat(at) + 'sekrit-value-1234' + 'y'.repeat(9000) + '?';
+    const { detailsOf } = await import('../../common/fleet-turn-hook.mjs');
+    const { questions } = detailsOf('question', { tool_input: { questions: [{ question, options: [{ label: 'Yes' }] }] } });
+    await turn(h, 'prompt');
+    await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'question', questions }), '127.0.0.1');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(sent.at(-1).length > 12_000, true);
+    const shown = frames(socket).at(-1).questions[0].question;
+    assert.equal(shown.length, 4000);
+    for (const text of [sent.at(-1), shown]) assert.doesNotMatch(text, /sek/);
+  }
+  // More than a report may hold: a sentence instead of no question at all.
+  const { wholeQuestions } = require('../../common/agent-questions');
+  const [huge] = wholeQuestions([{ question: 'x'.repeat(300_000), options: [{ label: 'Yes' }] }]);
+  assert.match(huge.question, /too long/);
+  assert.equal(huge.options[0].label, 'Yes');
+});
+
+test('an open question dialog goes to the hub as its own state, with a one-line masked title (#361)', async () => {
   const calls = [];
   const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_CALLBACK_URL: 'https://example.com/internal/sessions/s1',
     AGENTHUB_SECRET_ENV: 'RIG_TOKEN', RIG_TOKEN: 'sekrit-value-1234', AGENTHUB_RESUME: '1' },
@@ -292,8 +319,8 @@ test('an open question dialog goes to the hub as its own state, with a short mas
   await settle();
   const [opened, ...rest] = calls.splice(0);
   assert.equal(opened.open, true);
-  assert.equal(opened.title.length, 200);
-  assert.match(opened.title, /^Use \S+ or x+…$/);
+  // The hub shortens it.
+  assert.match(opened.title, /^Use \S+ or x{400}\?$/);
   assert.doesNotMatch(opened.title, /sekrit-value-1234/);
   assert.deepEqual(rest, [{ open: false }]);
 

@@ -35,6 +35,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 notice text,
                 PRIMARY KEY(session_id, platform)
             );
+            ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS last_notice text;
             CREATE INDEX IF NOT EXISTS chat_completions_due ON chat_completions(due) WHERE due IS NOT NULL;
             """, ct);
     }
@@ -65,7 +66,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
     {
         await using var cmd = _db.CreateCommand("""
             INSERT INTO chat_completions(session_id, platform, owner) VALUES ($1,$2,$3)
-            ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, answered=false, due=NULL, notice=NULL
+            ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, answered=false, due=NULL, notice=NULL, last_notice=NULL
             """);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(platform);
@@ -113,7 +114,8 @@ public sealed class ChatCompletions(IConfiguration cfg)
     }
 
     /// <param name="added">The notice comes on top of one for the same message (#1105): it is sent although that one
-    /// was, and joins it while it still waits. Without it a later notice replaces a waiting one and is dropped after it.</param>
+    /// was, and joins it while it still waits. Without it a later notice replaces a waiting one and is dropped after it.
+    /// The same text as the last one is a repeated report and adds nothing.</param>
     public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct, bool added = false)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
@@ -123,12 +125,13 @@ public sealed class ChatCompletions(IConfiguration cfg)
     internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct, bool added = false)
     {
         await using var cmd = new NpgsqlCommand("""
-            INSERT INTO chat_completions(session_id,platform,owner,notice,due)
-            SELECT $1,$2,$3,$4,now()+interval '3 seconds'
+            INSERT INTO chat_completions(session_id,platform,owner,notice,due,last_notice)
+            SELECT $1,$2,$3,$4,now()+interval '3 seconds',md5($4)
             WHERE $5 OR EXISTS(SELECT FROM chat_completions WHERE session_id=$1 AND platform=$2 AND owner=$3)
-            ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false,
+            ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false, last_notice=excluded.last_notice,
                 notice=CASE WHEN $6 THEN COALESCE(chat_completions.notice || E'\n\n', '') ELSE '' END || $4
-            WHERE ($6 OR NOT chat_completions.answered) AND chat_completions.owner=$3
+            WHERE (CASE WHEN $6 THEN chat_completions.last_notice IS DISTINCT FROM excluded.last_notice
+                ELSE NOT chat_completions.answered END) AND chat_completions.owner=$3
             """, conn, tx);
         cmd.Parameters.AddWithValue(session.Id);
         cmd.Parameters.AddWithValue(platform);
