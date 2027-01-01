@@ -47,7 +47,8 @@ test('the plugin module exports nothing but the plugin', async () => {
 });
 
 test('built-in tools are named as the hub policy names them', async () => {
-  const { hubTool } = await gateModule;
+  const { hubTools } = await gateModule;
+  const hubTool = (...call) => hubTools(...call)[0];
   assert.deepEqual(hubTool('bash', { command: 'git status', description: 'x' }),
     { name: 'Bash', input: { command: 'git status' } });
   assert.deepEqual(hubTool('apply_patch', { patchText: '…' }), { name: 'Edit', input: {} });
@@ -55,16 +56,15 @@ test('built-in tools are named as the hub policy names them', async () => {
 });
 
 test('MCP tools map to mcp__server__tool, longest server name first', async () => {
-  const { hubTool, mcpServerNames } = await gateModule;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-gate-'));
-  const config = path.join(dir, 'mcp.json');
-  fs.writeFileSync(config, JSON.stringify({ mcpServers: { 'my-srv': {}, my: {}, 'bad name': {} } }));
-  const servers = mcpServerNames({ AGENTHUB_MCP_CONFIG: config });
-  assert.deepEqual(servers, ['my-srv', 'my']);
-  assert.equal(hubTool('my-srv_say_hi', {}, servers).name, 'mcp__my-srv__say_hi');
-  assert.equal(hubTool('my_tool', {}, servers).name, 'mcp__my__tool');
-  assert.equal(hubTool('unknown', {}, servers).name, 'unknown');
-  assert.deepEqual(mcpServerNames({}), []);
+  const { hubTools } = await gateModule;
+  const names = (tool, servers) => hubTools(tool, {}, servers).map(reading => reading.name);
+  const servers = ['my', 'my-srv', 'bad name', 'a', 'a_b', 'apply'];
+  assert.deepEqual(names('my-srv_say_hi', servers), ['mcp__my-srv__say_hi']);
+  assert.deepEqual(names('my_tool', servers), ['mcp__my__tool']);
+  assert.deepEqual(names('bad_name_x', servers), ['mcp__bad_name__x']);
+  assert.deepEqual(names('a_b_run', servers), ['mcp__a_b__run', 'mcp__a__b_run']);
+  assert.deepEqual(names('apply_patch', servers), ['Edit', 'mcp__apply__patch']);
+  assert.deepEqual(names('unknown', servers), ['unknown']);
 });
 
 test('resource policy receives the selected server instead of an empty input', async () => {
@@ -268,4 +268,49 @@ test('an interrupted call is refused, whichever answer is on its way at that mom
     await assert.rejects(run('bash', { command: 'ls' }, 'main'), /Blocked by the session policy/, name);
     assert.deepEqual(calls.slice(at === 'done' ? 4 : at), after, name);
   }
+});
+
+test('a joined tool name is held to every server it can belong to', async () => {
+  const servers = ['a', 'a_b'];
+  const judged = async (policy, permission = () => ({ decision: 'deny' })) => {
+    const { h, run } = await gate({ '/agent-policy': ({ tool }) => ({ decision: policy[tool] }), '/permission': permission }, ENV, servers);
+    const error = await run('a_b_run', {}).then(() => null, failure => failure.message);
+    return { error, asked: h.calls.filter(call => call.pathname === '/permission').map(call => call.body.tool) };
+  };
+  const [long, short] = ['mcp__a_b__run', 'mcp__a__b_run'];
+  assert.deepEqual(await judged({ [long]: 'allow', [short]: 'allow' }), { error: null, asked: [] });
+  assert.match((await judged({ [long]: 'allow', [short]: 'deny' })).error, /^Blocked by the session policy/);
+  assert.match((await judged({ [long]: 'deny', [short]: 'allow' })).error, /^Blocked by the session policy/);
+  assert.match((await judged({ [long]: 'allow' })).error, /could not be reached/);
+  assert.match((await judged({ [long]: 'allow', [short]: 'deny' })).error, /also allow mcp__a__b_run, or rename one of the servers/);
+  const reason = 'Blocked by the session MCP sharing policy.';
+  const shared = await gate({ '/agent-policy': ({ tool }) => ({ decision: tool === short ? 'deny' : 'allow', reason }) }, ENV, servers);
+  await assert.rejects(shared.run('a_b_run', {}), error => error.message === 'Blocked by the session policy.');
+  // The hub answers a stored "always allow" at once; it stands for its own reading only.
+  const both = { [long]: 'ask', [short]: 'ask' };
+  const always = allowed => ({ tool }) => ({ decision: allowed.includes(tool) ? 'allowAlways' : 'deny' });
+  assert.deepEqual(await judged(both, always([long, short])), { error: null, asked: [long, short] });
+  assert.match((await judged(both, always([long]))).error, /not approved/);
+  assert.match((await judged(both, always([short]))).error, /not approved/);
+  assert.deepEqual((await judged({ [long]: 'allow', [short]: 'ask' }, always([short]))).asked, [short]);
+});
+
+test('without the list of servers only tools that cannot be MCP tools run', async () => {
+  const { h, run } = await gate({ '/agent-policy': { decision: 'allow' } }, ENV, async () => { throw new Error('no configuration'); });
+  for (const tool of ['team_read', 'apply_patch', 'read_mcp_resource']) await assert.rejects(run(tool, {}), /list of MCP servers could not be read/);
+  assert.equal(h.calls.length, 0);
+  await run('bash', { command: 'ls' });
+  await run('read', {});
+});
+
+test('an interruption between two readings of a joined name refuses the call', async () => {
+  const { createGate } = await gateModule;
+  const asked = [];
+  const run = createGate({ env: ENV, servers: ['a', 'a_b'], sleep: async () => {}, fetchImpl: async (url, init) => {
+    asked.push(JSON.parse(init.body).tool);
+    if (asked.length === 1) run.turnEnded('s');
+    return { ok: true, text: async () => JSON.stringify({ decision: 'allow' }) };
+  } });
+  await assert.rejects(run('a_b_run', {}, 's'));
+  assert.deepEqual(asked, ['mcp__a_b__run']);
 });
