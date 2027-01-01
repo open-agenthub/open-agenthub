@@ -344,7 +344,7 @@ minutes, with the same pauses, the same limit variable and the same lines in the
 permission request carries a nonce, so the hub files one whose answer was lost only once.
 Codex ends its hook after 1,860 seconds, and a hook that is ended gives no answer. A long outage therefore
 shortens the time for a person's answer. While a filed request waits for that answer, a hub that is away does not
-end the wait any more. Rejected: leaving it to the agent to try again. It reads "denied" and often looks for
+end the wait any more. Rejected: leaving it to the agent to try again. It reads "denied" and may look for
 another way. Known gap: OpenCode does not tell its plugin that a person interrupted the call. The call does
 not run, but its request can still appear at the hub until it expires.
 
