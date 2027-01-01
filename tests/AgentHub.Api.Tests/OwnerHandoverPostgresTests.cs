@@ -787,14 +787,15 @@ public class OwnerHandoverPostgresTests
         await using var db = await HandoverDatabase.CreateAsync();
         await db.SeedAsync();
         await db.ExecuteAsync($"INSERT INTO sessions (id, owner, title, mode, agent_session_id, callback_token) SELECT 'many-' || i, 'admin', 'many ' || i, 'Interactive', 'a', 'many-' || i FROM generate_series(1, {count}) AS i");
+        // Only this test's connections: other tests on the same server hold many at times.
+        var own = new NpgsqlConnectionStringBuilder(db.Config.GetConnectionString("Postgres")).ApplicationName;
         long held = 0;
         var service = db.Service(new FakeRuntime(), new MemoryStorage(), beforeStep: async (_, _) =>
-            held = Math.Max(held, await db.ScalarAsync("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")));
+            held = Math.Max(held, await db.ScalarAsync($"SELECT count(*) FROM pg_locks JOIN pg_stat_activity a USING (pid) WHERE locktype = 'advisory' AND a.application_name = '{own}'")));
         var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
         await service.ApplyAsync("root", token, default);
         Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM sessions WHERE owner = 'admin'"));
-        // Counted in this test's own database: other tests on the same server hold some as well.
-        Assert.True(held < 200, $"{held} advisory locks at once");
+        Assert.True(held is > 0 and < 200, $"{held} advisory locks at once");
     }
 
     [PostgreSqlFact]
@@ -1104,7 +1105,7 @@ public class OwnerHandoverPostgresTests
                 await using var cmd = new NpgsqlCommand($"CREATE SCHEMA \"{schema}\"", c);
                 await cmd.ExecuteNonQueryAsync();
             }
-            var cs = new NpgsqlConnectionStringBuilder(baseCs) { SearchPath = schema, Pooling = false }.ConnectionString;
+            var cs = new NpgsqlConnectionStringBuilder(baseCs) { SearchPath = schema, Pooling = false, ApplicationName = schema }.ConnectionString;
             var config = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Postgres"] = cs }).Build();
             var protector = new Library.McpSecretProtector(new EphemeralDataProtectionProvider());
