@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { notASubcommand, ownArguments } = require('../common/prompt-argument');
 
 function prepare(env) {
   if (env.AGENTHUB_STATE_RESTORED === undefined) {
@@ -43,7 +44,8 @@ function buildCommand(env, allowResume) {
     // `agent [options] [prompt...]` — the CLI documents the positional as the agent's initial
     // prompt and stays interactive with it, so a session created by an API arrives with its task
     // under way. Not on a resume, where the chat already holds it.
-    if (prompt && !restoredResume) args.push(prompt);
+    // Measured on 2026.12.29: the CLI still runs a subcommand named behind the separator.
+    if (prompt && !restoredResume) args.push('--', notASubcommand(prompt));
     // Subscription login must run in the session PTY, then exec into the TUI
     // (entrypoint only sets the flag; mirrors Codex device-login.sh).
     if (env.AGENTHUB_CURSOR_LOGIN === '1') {
@@ -64,13 +66,13 @@ function buildCommand(env, allowResume) {
   args.push('--trust');
   args.push(...modelArgs(env));
   if (restoredResume) args.push('--resume', chatId);
-  args.push(prompt);
+  args.push('--', notASubcommand(prompt));
   return { cmd: 'agent', args };
 }
 
 function isResumeCommand(command) {
   if (!command || !Array.isArray(command.args)) return false;
-  const args = command.args;
+  const args = ownArguments(command.args);
   // Both forms are matched by looking for --resume and its value rather than by argument count:
   // the interactive command now also carries --trust and may carry an initial prompt, and a
   // position-counting check would call a resumed session fresh and silently restart its work.

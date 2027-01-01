@@ -10,6 +10,7 @@ using Xunit;
 namespace AgentHub.Api.Tests;
 
 /// <summary>Whether a repository's own agent settings start with a session (docs/project-agent-settings.md).</summary>
+[Collection("ScheduleClusterRig on Postgres")] // They lock the same session id, for the whole database.
 public class RepositorySettingsTests
 {
     private const string Variable = AgentPodSpecFactory.RepositorySettingsVariable;

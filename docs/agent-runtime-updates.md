@@ -178,7 +178,7 @@ distribution as a precaution.* Its `fd` 8.6 lacks an option OpenClaw uses (`--no
 **OpenCode is held back for the same kind of reason.** Its approval gate is a plugin hooked into
 `tool.execute.before`, and the credential watcher reads `auth.json` in the 1.18.x layout. A newer
 CLI that still installs and prints its version proves neither. Before raising
-`OPENCODE_VERSION`, check five things against the new release:
+`OPENCODE_VERSION`, check six things against the new release:
 
 1. **The gate still fires and still blocks.** Run `opencode run` against a fake OpenAI-compatible
    endpoint that answers with one `bash` tool call, with the managed config pointing at
@@ -203,6 +203,10 @@ CLI that still installs and prints its version proves neither. Before raising
    `opencode/driver.js` match the sentence: `… usage limit reached. It will reset in …` and
    `Free usage exceeded, subscribe to Go`. Read the new binary for both, as
    `docs/account-limits.md` describes; a reworded notice is a limit nobody detects.
+6. **The built-in npm installer still reads `etc/npmrc` next to the binary, and a start stays
+   small.** The image build checks the first and stops when it is no longer true. The second needs
+   `tests/OpenCodeInstallProof`: memory and time until the first model request, with an
+   `.opencode` folder in the repository. See "OpenCode installs in a repository (#1034)" below.
 
 The image also chooses the OpenCode binary itself rather than leaving it to the package's
 `postinstall`. That script probes the *build* machine for AVX2. On a runner that has AVX2 it
@@ -385,6 +389,45 @@ unused copy to the image. A process-wide offline setting would also break npm
 in the workspace. Keep existing settings on restore and leave project config,
 the model catalogue and account refresh alone. Recheck both the picker and a
 denied tool call when updating the CLI.
+
+### OpenCode installs in a repository (#1034)
+
+OpenCode does the same for every `.opencode` folder of a repository: it runs npm's installer
+inside its own process and adds its plugin SDK, and the start waits for it. The packages arrive
+quickly. What grew was npm's security audit afterwards: with 1.18.35 and one agent file in
+`.opencode`, the process passed 3 GB within 11 to 35 seconds and was stopped there, in 4 of 4 runs,
+before the first model request. A session with the default limit of 4 GiB can end that way.
+
+`opencode/installer.npmrc` turns this audit off. Nothing is lost by it: OpenCode never shows its
+result. The Dockerfile puts the file at `etc/npmrc` in OpenCode's package folder, because the
+installer takes the folder above its own binary as npm's prefix and reads the global configuration
+there. npm in the workspace has a different prefix and still audits. It is also the
+configuration with the lowest priority, so registries and tokens of the person or the repository
+still count. So does `audit=true` in a repository, and with that a start can still run out of memory.
+In a repository npm reads the `.npmrc` of its project root. That is `.opencode`, unless only the
+repository's root has a `package.json`; then it is the root.
+
+The same file limits how long the start waits for a registry that does not answer. npm's own
+values suit a build, not somebody waiting for a prompt:
+
+| Until the first model request | npm's values | with the limits |
+|---|---|---|
+| connection refused | 71 s | 2 s |
+| packets dropped | more than 90 s | 32 s |
+| packets dropped, `.opencode` with its own `package.json` | more than 90 s | 63 s |
+
+The 15 seconds count silence, not the whole download: a download of 25 seconds and a registry that
+takes 10 seconds for every answer both still work. The price is a registry that needs longer for
+one answer. After two tries its plugin is missing in that session, and only OpenCode's log says so.
+Whoever needs more sets `fetch-timeout` in their own `.npmrc`.
+
+The image build runs `opencode/installer-check.mjs`. It points that one file at a registry of its
+own for a moment and fails when the installer does not ask there, does not finish, or still sends the audit.
+
+*Rejected:* `offline=true`, as in the two config roots, because a repository's plugins would no longer
+load. `npm_config_audit` as a variable, because every npm command of the agent would inherit it.
+Writing an `.npmrc` into the repository, because it would show up as a change. Fewer connections and
+Bun's small heap, because neither helped.
 
 The gt 2.3.0 pin updates the linked networking library and standard library.
 Updating the base image alone leaves those dependencies inside the executable.

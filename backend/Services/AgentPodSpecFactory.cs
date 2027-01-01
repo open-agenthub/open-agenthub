@@ -711,8 +711,11 @@ public static class AgentPodSpecFactory
                   attempt=0; started=$(date +%s); network=""
                   while :; do
                     attempt=$((attempt + 1)); code=0
-                    if [ -n "$branch" ]; then output=$(git clone --branch "$branch" "$url" "/workspace/$dest" 2>&1) || code=$?
-                    else output=$(git clone "$url" "/workspace/$dest" 2>&1) || code=$?; fi
+                    # SessionRepos.Validate already refuses an address that begins with a dash, for
+                    # every way a session is created, webhooks included. The separator here and at
+                    # ls-remote keeps that true should an address ever arrive unchecked.
+                    if [ -n "$branch" ]; then output=$(git clone --branch "$branch" -- "$url" "/workspace/$dest" 2>&1) || code=$?
+                    else output=$(git clone -- "$url" "/workspace/$dest" 2>&1) || code=$?; fi
                     [ "$code" -eq 0 ] && break
                     network=""
                     printf '%s\n' "$output" | grep -qiE "$NETWORK_ERRORS" && network=1
@@ -731,7 +734,7 @@ public static class AgentPodSpecFactory
                   if [ "$code" -ne 0 ]; then
                     # ls-remote would only repeat the network failure, after its own timeout.
                     default_branch=""
-                    [ -n "$network" ] || default_branch=$(git ls-remote --symref "$url" HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\([^[:space:]]*\).*#\1#p') || true
+                    [ -n "$network" ] || default_branch=$(git ls-remote --symref -- "$url" HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\([^[:space:]]*\).*#\1#p') || true
                     { printf 'repository-index: %s\n' "$index"
                       [ -z "$network" ] || printf 'failure: network\nattempts: %s\nelapsed-seconds: %s\n' "$attempt" $(($(date +%s) - started))
                       [ -z "$default_branch" ] || printf 'default-branch: %s\n' "$default_branch"

@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { ownArguments } = require('../common/prompt-argument');
 
 const usage = require('../common/usage');
 const { writeCredentialFile } = require('../common/credential-install');
@@ -62,8 +63,9 @@ function buildCommand(env, allowResume) {
       args.push(...(id ? ['--session', id] : ['--continue']));
     }
     // The TUI submits --prompt as the first message, so a session created by an API arrives with
-    // its task under way. Not on a resume, where the conversation already holds it.
-    if (prompt && !restoredResume) args.push('--prompt', prompt);
+    // its task under way. Not on a resume, where the conversation already holds it. One argument:
+    // as two, a task that begins with a dash is read as the next option.
+    if (prompt && !restoredResume) args.push(`--prompt=${prompt}`);
     if (refresh) return { cmd: 'bash', args: [REFRESH_SCRIPT, ...args] };
     if (env.AGENTHUB_OPENCODE_LOGIN === '1') {
       return { cmd: 'bash', args: [LOGIN_SCRIPT, ...args] };
@@ -76,7 +78,7 @@ function buildCommand(env, allowResume) {
   // which `run` would answer by rejecting it.
   const args = ['run'];
   if (restoredResume) args.push('--continue');
-  args.push(prompt);
+  args.push('--', prompt);
   if (refresh) return { cmd: 'bash', args: [REFRESH_SCRIPT, ...args] };
   return { cmd: 'opencode', args };
 }
@@ -85,7 +87,8 @@ function isResumeCommand(command) {
   if (!command || !Array.isArray(command.args)) return false;
   if (command.cmd === 'bash' && command.args[0] !== LOGIN_SCRIPT && command.args[0] !== REFRESH_SCRIPT) return false;
   if (command.cmd !== 'bash' && command.cmd !== 'opencode') return false;
-  return command.args.includes('--continue') || command.args.includes('--session');
+  const args = ownArguments(command.args);
+  return args.includes('--continue') || args.includes('--session');
 }
 
 // The canonical auth.json the entrypoint links OpenCode's data directory to, which is also

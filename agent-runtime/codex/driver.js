@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const usage = require('../common/usage');
 const { escapeRegExp } = require('../common/model-switch');
+const { ownArguments } = require('../common/prompt-argument');
 
 // Since 0.160 the TUI turns its mouse capture off again but stays on the alternate screen with
 // alternate-scroll set, so the web terminal turns the wheel into arrow keys: Codex reads those as
@@ -97,7 +98,7 @@ function buildCommand(env, allowResume) {
     // the entrypoint wrote with the model the pod started on; a live switch since then is newer.
     if (!restoredResume) args.push(...resumeModelArgs(env));
     const initialPrompt = env.AGENTHUB_PROMPT || '';
-    if (initialPrompt && !restoredResume) args.push(initialPrompt);
+    if (initialPrompt && !restoredResume) args.push('--', initialPrompt);
     if (env.AGENTHUB_CODEX_DEVICE_AUTH === '1') {
       return { cmd: 'bash', args: [path.join(__dirname, 'device-login.sh'), ...args] };
     }
@@ -106,7 +107,10 @@ function buildCommand(env, allowResume) {
 
   const args = ['exec', ...EXEC_FLAGS];
   if (restoredResume) args.push('resume', resumeTarget(env), ...resumeModelArgs(env));
-  args.push(env.AGENTHUB_PROMPT || '');
+  // `exec` reads a lone "-" as "take the task from stdin", also behind the separator, and would
+  // wait for ever on a terminal nobody types into.
+  const task = env.AGENTHUB_PROMPT || '';
+  args.push('--', task === '-' ? '- ' : task);
   return { cmd: 'codex', args };
 }
 
@@ -116,7 +120,7 @@ function isResumeArgument(value) {
 
 function isResumeCommand(command) {
   if (!command || !Array.isArray(command.args)) return false;
-  const args = command.args;
+  const args = ownArguments(command.args);
   if (command.cmd === 'bash') {
     return args[0] === path.join(__dirname, 'device-login.sh') && isTuiResume(args.slice(1));
   }
@@ -124,7 +128,7 @@ function isResumeCommand(command) {
   if (args[0] !== 'exec') return isTuiResume(args);
   const at = EXEC_FLAGS.length + 1;
   const withModel = args[at + 2] === '--model' && typeof args[at + 3] === 'string' && args[at + 3].length > 0;
-  return args.length === at + (withModel ? 5 : 3) && EXEC_FLAGS.every((flag, index) => args[index + 1] === flag) &&
+  return args.length === at + (withModel ? 4 : 2) && EXEC_FLAGS.every((flag, index) => args[index + 1] === flag) &&
     args[at] === 'resume' && isResumeArgument(args[at + 1]);
 }
 
