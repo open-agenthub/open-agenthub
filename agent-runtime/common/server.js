@@ -1973,6 +1973,11 @@ function createCommonServer(options = {}) {
       }
       if (exited) return;
       if (waitingForFiles) {
+        if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
+          lastSize = { cols: message.cols, rows: message.rows };
+          signInPrivacy.resize(message.cols, message.rows);
+          return;
+        }
         safeSend(socket, agenthubEvent('error', { code: 'waiting_for_files', clientTurnId: message.clientTurnId }));
         return;
       }
@@ -3340,7 +3345,7 @@ function createCommonServer(options = {}) {
       url: callback + '/start-files', headers: { ...hubHeaders, 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH },
       fetch: fetchImpl, materializer: attachmentMaterializer, later: setTimeoutImpl,
       failed: () => handleAgentExit(1),
-      stopped: () => shuttingDown || runtimeDraining,
+      stopped: () => shuttingDown, paused: () => runtimeDraining,
       format(records, missing) {
         const text = [
           missing.length ? '[Files missing at start] ' + JSON.stringify(missing) : '',

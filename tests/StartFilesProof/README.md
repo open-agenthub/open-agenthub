@@ -24,18 +24,44 @@ The fixture calls the same store operation as a resume without a conversation.
 A second process uses the retained volume and a fresh launch ID. It must put
 both file paths and the original task into its first prompt.
 
+For the missing-file case use a fresh database and run
+`node tests/StartFilesProof/first-turn.cjs --missing`. After a successful
+confirmation, the fixture drops the response and deletes the first file
+through the Files API. The replacement must wait until the owner explicitly
+chooses to start without it. The prompt then names it as missing.
+
+For the ordinary path run `node tests/StartFilesProof/ordinary.cjs` from the
+root of a full checkout with the same dependencies. Optionally pass the
+baseline revision. It compares creation of the common runtime up to the
+recorded PTY spawn in alternating order after warm-up. It checks every
+launch is synchronous and makes no file callback. These timings exclude
+cluster scheduling, provider startup and model response time.
+
 ## New task page
 
-Serve the frontend locally with the development server. Set `UI` to the server
-origin, `PLAYWRIGHT` to the local playwright-core package and `CHROMIUM` to
-the browser executable. Use a directory outside the checkout for the images.
+Run from the root of a full checkout of the page branch. Tested on Linux
+with Node 26.15.1, Chromium 158, Vite 8.4.6 and playwright-core 1.66.1.
+Use a free loopback port 5173, git and tar. The script starts and stops Vite
+itself and intercepts the API in Chromium. No cluster, login or hub is needed.
 
 ```sh
-node tests/StartFilesProof/page.cjs after "$OUT"
+npm ci --prefix frontend --ignore-scripts
+npm ci --prefix browser-runtime --ignore-scripts
+export NODE_OPTIONS=--max-old-space-size=1024
+export CHROMIUM=/path/to/chrome-headless-shell
+export OUT="$(mktemp -d)"
+node tests/StartFilesProof/pictures.mjs 390 "$OUT"
+node tests/StartFilesProof/pictures.mjs 1440 "$OUT"
 ```
 
-With a frontend from before the change, use `before` instead. The page proof
-uses a local API stand-in. It rejects the first file transfer, reloads the
-application and checks that the original bytes arrive on the second attempt
-with only one request to create a task. It captures both themes at phone
-and desktop widths. The first-turn proof above covers the real file service.
+Each command writes six PNGs to the chosen directory. It captures the page
+before the change, the new attachment and the failed upload in light and
+dark themes. The default comparison uses the parent hub commit 436db3cf.
+If that commit is unavailable, supply a local revision from before the page
+change as the third argument.
+
+The proof tabs from the task into the picker, opens it with Enter, chooses
+a file and checks that no upload occurred. It rejects the first upload,
+reloads and checks that the original bytes arrive on the second attempt
+with one request to create a task. The first-turn proof above covers the
+real file service.

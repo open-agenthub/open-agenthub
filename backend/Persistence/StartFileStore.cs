@@ -49,7 +49,8 @@ public sealed class StartFileStore(IConfiguration configuration)
     {
         await using var cmd = _db.CreateCommand("""
             SELECT owner, id FROM sessions WHERE start_files IS NOT NULL
-              AND start_files->>'Released' IS NULL AND start_files->>'Collected' IS DISTINCT FROM 'true'
+              AND (start_files->>'Released' IS NULL OR start_files->>'StartedLaunch' IS DISTINCT FROM start_files->>'Released')
+              AND start_files->>'Collected' IS DISTINCT FROM 'true'
               AND (start_files->>'Deadline')::timestamptz <= now()
             """);
         await using var rows = await cmd.ExecuteReaderAsync(ct);

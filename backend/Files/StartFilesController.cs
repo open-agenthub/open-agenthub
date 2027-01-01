@@ -7,7 +7,7 @@ using System.Security.Claims;
 
 namespace AgentHub.Api.Files;
 
-public sealed record FileStartDecision(Guid Revision, string? FailedId = null);
+public sealed record FileStartDecision(Guid Revision, string? FailedId = null, bool StillWaiting = false);
 
 [ApiController, Authorize, Route("api/sessions/{id}/start-files")]
 public sealed class StartFilesController(ISessionAccessService access, ISessionStore sessions,
@@ -81,7 +81,11 @@ public sealed class StartFilesController(ISessionAccessService access, ISessionS
             completed = true;
             // A disconnected page must find the completed slot again without a second upload.
             var result = await starts.ChangeAsync(actor.Owner, id, (s, now) => s.Finish(index, upload, ready.Id, now), CancellationToken.None);
-            return result is null ? Conflict() : Ok(result);
+            if (result is not null) return Ok(result);
+            // Only a definitive refusal proves another upload owns the slot.
+            // If the commit reply was lost, its file might be the winning one.
+            await files.DeleteAsync(actor, ready.Id, CancellationToken.None);
+            return Conflict();
         }
         catch (SessionFileException error) { return SessionFileApi.Error(this, error); }
         finally
@@ -107,8 +111,9 @@ public sealed class StartFileCallbacks(IAgentCallbackAuthorizer authorizer, Star
         var session = await authorizer.AuthorizeAsync(Request, id, ct);
         var launch = Request.Headers["X-Agent-Launch"].ToString();
         if (session is null || launch.Length == 0) return Unauthorized();
-        if (session.StartFiles is not { Confirmed: true } state || state.Due(DateTime.UtcNow)
+        if (session.StartFiles is not { Confirmed: true, Expired: false } state
             || state.Released is not null && state.Released != launch) return NoContent();
+        if (state.Due(DateTime.UtcNow)) return Ok(new { state.Revision, timedOut = true });
         return Ok(new { state.Revision, files = state.Files.Select(file => new { file.Id, file.Spec.Name, file.Spec.Size }) });
     }
 
@@ -119,7 +124,8 @@ public sealed class StartFileCallbacks(IAgentCallbackAuthorizer authorizer, Star
         var launch = Request.Headers["X-Agent-Launch"].ToString();
         if (session is null || launch.Length == 0) return Unauthorized();
         var state = await starts.ChangeAsync(session.Owner, id,
-            (s, now) => s.Acknowledge(decision.Revision, launch, decision.FailedId, now), ct, session.CallbackToken, launch);
+            (s, now) => decision.StillWaiting ? s.GiveUp(decision.Revision, launch, now)
+                : s.Acknowledge(decision.Revision, launch, decision.FailedId, now), ct, session.CallbackToken, launch);
         return state is null ? Conflict() : NoContent();
     }
 }

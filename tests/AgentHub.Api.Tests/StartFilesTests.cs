@@ -38,6 +38,35 @@ public class StartFilesTests
     }
 
     [PostgreSqlFact]
+    public async Task LostReleaseReplyCanReturnAMissingFileToTheOwnerUntilDelivery()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var state = StartFiles.New([File], DateTime.UtcNow) with
+        {
+            Files = [new(File, "ready")], Confirmed = true, Started = true, StartedLaunch = "previous"
+        };
+        await db.Sessions.UpsertAsync(new SessionRecord { Id = "s", Owner = "alice", CallbackToken = "fixture", StartFiles = state });
+        await db.Sessions.BeginModelLaunchAsync("s", "fixture", "next");
+        var store = new StartFileStore(db.Configuration);
+        Task<StartFiles?> Ack(Guid revision, string? failed = null) => store.ChangeAsync("alice", "s",
+            (s, now) => s.Acknowledge(revision, "next", failed, now), default, "fixture", "next");
+        Assert.Equal("next", (await Ack(state.Revision))!.Released);
+        Assert.True((await db.Sessions.GetByIdAsync("s"))!.StartFiles!.Due(DateTime.UtcNow.AddHours(3)));
+        var missing = (await Ack(state.Revision, "ready"))!;
+        Assert.True(missing.ReadFailed);
+        Assert.Null(missing.Released);
+        Assert.True(missing.Due(DateTime.UtcNow.AddHours(3)));
+        var retry = await store.ChangeAsync("alice", "s", (s, now) => s.Retry(missing.Revision, now), default);
+        Assert.Equal("next", (await Ack(retry!.Revision))!.Released);
+        await store.ChangeAsync("alice", "s", (s, now) => s with { Deadline = now.AddMinutes(-1) }, default);
+        Assert.Single(await store.DueAsync(default));
+        await db.Sessions.SetAgentWorkingAsync("s", "fixture", launch: "next", firstTurn: true);
+        Assert.Empty(await store.DueAsync(default));
+        Assert.Null(await Ack(retry.Revision, "ready"));
+        Assert.False((await db.Sessions.GetByIdAsync("s"))!.StartFiles!.Due(DateTime.UtcNow.AddHours(3)));
+    }
+
+    [PostgreSqlFact]
     public async Task OwnerAndLaunchAreCheckedAgainAfterRestart()
     {
         await using var db = await PostgresSharingDatabase.CreateAsync();

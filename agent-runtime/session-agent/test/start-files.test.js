@@ -191,3 +191,45 @@ test('a sign-in wrapper and its in-pod credential restart keep the complete file
   for (const { args } of h.spawns)
     assert.ok(args.some(arg => arg.includes('/files/chart.png') && arg.endsWith(env.AGENTHUB_PROMPT)));
 });
+
+test('a cancelled drain continues polling and preserves the waiting terminal geometry', async () => {
+  const { createHarness, requestHttp, FakeSocket } = require('./common-server-harness');
+  const again = [];
+  let ready = false;
+  const h = createHarness({ ...env, AGENTHUB_STATE_PUT_URL: 'https://example.com/state', AGENTHUB_WAIT_FOR_FILES: '1' }, {}, {
+    setTimeout(fn, ms) { if (ms === 2000) again.push(fn); else fn(); },
+    fetchResponse(url, options) {
+      if (url.endsWith('/start-files') && options.method === 'POST') return { status: 204 };
+      if (url.endsWith('/start-files') && options.method === 'GET')
+        return ready ? Response.json({ revision: 'r', files: [{ name: 'missing.txt' }] }) : { status: 204 };
+    }
+  });
+  const socket = new FakeSocket();
+  h.runtime.webSocketServer.connect(socket, '/');
+  socket.emit('message', JSON.stringify({ type: 'resize', cols: 44, rows: 18 }));
+  assert.ok(!socket.sent.some(line => line.includes('waiting_for_files')));
+  await tick();
+  const drain = method => requestHttp(h, method, '/agenthub/runtime-drain',
+    { 'X-Agent-Token': 'fixture', 'X-Agent-Confirmed-Pause': '1' });
+  assert.equal((await drain('POST')).status, 200);
+  ready = true;
+  await again.shift()();
+  assert.equal(h.spawns.length, 0);
+  assert.equal((await drain('DELETE')).status, 200);
+  await again.shift()();
+  assert.equal(h.spawns.length, 1);
+  assert.equal(h.spawns[0].options.cols, 44);
+  assert.equal(h.spawns[0].options.rows, 18);
+});
+
+test('only a polling runtime returns an unused release at the deadline', async () => {
+  const { waitForStartFiles } = require('../../common/start-files');
+  const reports = [];
+  await waitForStartFiles({ stopped: () => false, later() {}, launch: assert.fail,
+    fetch: async (_, request) => {
+      if (request.method === 'GET') return Response.json({ revision: 'r', timedOut: true });
+      reports.push(JSON.parse(request.body));
+      return { status: 204 };
+    } });
+  assert.deepEqual(reports, [{ revision: 'r', stillWaiting: true }]);
+});

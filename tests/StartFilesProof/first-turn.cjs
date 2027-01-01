@@ -8,6 +8,8 @@ const { createCommonServer } = require('../../agent-runtime/common/server');
 const { FakeTerminal } = require('../../agent-runtime/session-agent/test/common-server-harness');
 
 const first = process.argv[2] === 'first';
+const missing = process.argv.includes('--missing');
+let lost = false;
 const home = first ? process.argv[3] : fs.mkdtempSync(join(tmpdir(), 'first-turn-'));
 const hub = 'http://127.0.0.1:18581';
 const url = hub + '/api/sessions/s1/start-files';
@@ -37,6 +39,14 @@ async function run() {
       // Lose the first runtime after the hub has committed, before the launch callback returns.
       if (first && String(input).endsWith('/start-files') && options.method === 'POST' && response.status === 204)
         process.exit(42);
+      if (missing && !lost && String(input).endsWith('/start-files') && options.method === 'POST' && response.status === 204) {
+        lost = true;
+        const state = await (await fetch(url)).json();
+        assert.equal(state.released, 'replacement');
+        const removed = await fetch(hub + '/api/sessions/s1/files/' + state.files[0].id, { method: 'DELETE' });
+        assert.equal(removed.status, 204);
+        return new Response(null, { status: 503 });
+      }
       return response;
     },
     http: { createServer(handle) {
@@ -62,9 +72,32 @@ async function run() {
     assert.equal(starts.length, 0);
     await put(1, 'beta');
   }
+  if (missing) {
+    for (let i = 0; i < 100; i++) {
+      const state = await (await fetch(url)).json();
+      if (state.readFailed) {
+        assert.ok(!state.released);
+        assert.equal(starts.length, 0);
+        const decision = await fetch(url + '/without-missing', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ revision: state.revision })
+        });
+        assert.equal(decision.status, 200);
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
   for (let i = 0; i < 80 && !starts.length; i++) await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(first, false);
   assert.equal(starts.length, 1);
+  if (missing) {
+    assert.ok(lost);
+    assert.deepEqual(starts[0].contents, ['beta']);
+    assert.match(starts[0].prompt, /Files missing at start.*notes\.txt/);
+    console.log('PASS: lost acknowledgement, deleted file, explicit choice and remaining file');
+    return;
+  }
   assert.deepEqual(starts[0].contents, ['alpha', 'beta']);
   assert.match(starts[0].prompt, /notes\.txt[\s\S]*next\.txt[\s\S]*Explain$/);
   console.log('PASS: both files readable on replacement at the first launch, no early launch');

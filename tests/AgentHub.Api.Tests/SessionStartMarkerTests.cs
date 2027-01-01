@@ -53,6 +53,26 @@ public class SessionStartMarkerTests
     }
 
     [PostgreSqlFact]
+    public async Task StartFilesFollowTheSessionThroughOwnerHandover()
+    {
+        await using var scene = await Scene.StartAsync();
+        var session = await scene.Service.CreateSessionOnceAsync("owner", new CreateSessionRequest
+        {
+            Title = "notes", Prompt = "Read", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey,
+            InitialFiles = [new("one.txt", "text/plain", 5)]
+        }, Guid.NewGuid());
+        await scene.Service.PauseSessionAsync("owner", session.Id);
+        await scene.HandOverAsync();
+        var moved = (await scene.Database.Sessions.GetAsync("next", session.Id))!;
+        Assert.Equal(session.WaitingForFiles!.Deadline, moved.StartFiles!.Deadline);
+        var starts = new StartFileStore(scene.Database.Configuration);
+        Task<StartFiles?> Reserve(string actor) => starts.ChangeAsync(actor, session.Id,
+            (s, now) => s.Begin(0, Guid.NewGuid(), now), default);
+        Assert.Null(await Reserve("owner"));
+        Assert.NotNull(await Reserve("next"));
+    }
+
+    [PostgreSqlFact]
     public async Task APodOnItsWay_KeepsTheHandoverOut_AlsoWithoutTheLock()
     {
         await using var scene = await Scene.StartAsync();

@@ -7,7 +7,7 @@ public sealed record CreateWithFiles(CreateSessionRequest Session, StartFileSpec
 public sealed record StartFileSpec(string Name, string MimeType, long Size);
 public sealed record StartFile(StartFileSpec Spec, string? Id = null, DateTime? UploadUntil = null, Guid? Upload = null);
 public sealed record StartFiles(StartFile[] Files, DateTime Deadline, Guid Revision,
-    bool Confirmed = false, string? Released = null, bool Expired = false, bool ReadFailed = false, bool Collected = false, string? FailedId = null, bool Started = false)
+    bool Confirmed = false, string? Released = null, bool Expired = false, bool ReadFailed = false, bool Collected = false, string? FailedId = null, bool Started = false, string? StartedLaunch = null)
 {
     public const string TimeoutReason = "The task did not start because its files did not arrive in time. Start a new task.";
     public static StartFiles New(StartFileSpec[] files, DateTime now) =>
@@ -30,8 +30,10 @@ public sealed record StartFiles(StartFile[] Files, DateTime Deadline, Guid Revis
         }
         return null;
     }
-    public bool Due(DateTime now) => Released is null && (Expired || now >= Deadline.AddMinutes(30)
-        || (now >= Deadline && !Confirmed && !Files.Any(file => file.UploadUntil > now)));
+    // A committed confirmation may never have reached the runtime. Only a
+    // report from this launch retires the deadline for the current delivery.
+    public bool Due(DateTime now) => Expired || (Released is null || StartedLaunch != Released)
+        && (now >= Deadline.AddMinutes(30) || (now >= Deadline && !Confirmed && !Files.Any(file => file.UploadUntil > now)));
 
     public StartFiles? Begin(int index, Guid upload, DateTime now)
     {
@@ -67,12 +69,23 @@ public sealed record StartFiles(StartFile[] Files, DateTime Deadline, Guid Revis
         };
     }
 
+    public StartFiles? GiveUp(Guid revision, string launch, DateTime now) =>
+        !Expired && Revision == revision && Released == launch && Due(now)
+            ? this with { Released = null, Expired = true } : null;
+
     public StartFiles? Acknowledge(Guid revision, string launch, string? failedId, DateTime now)
     {
         if (!Confirmed || Revision != revision || Due(now)) return null;
-        if (Released is not null) return Released == launch && failedId is null ? this : null;
+        if (Released is not null)
+        {
+            if (Released != launch) return null;
+            if (failedId is null) return this;
+            // A lost response can force the same launch to read again. A file may
+            // have disappeared since then. Never reopen a turn already delivered.
+            if (StartedLaunch == launch) return null;
+        }
         if (failedId is not null && !Files.Any(file => file.Id == failedId)) return null;
-        return failedId is not null ? this with { FailedId = failedId, ReadFailed = true, Confirmed = false, Revision = Guid.NewGuid() }
+        return failedId is not null ? this with { Released = null, FailedId = failedId, ReadFailed = true, Confirmed = false, Revision = Guid.NewGuid() }
             : this with { Released = launch };
     }
 
