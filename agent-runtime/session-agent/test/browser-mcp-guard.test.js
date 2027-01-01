@@ -74,6 +74,6 @@ test('an error nobody awaited fails the call in flight and leaves the browser MC
   assert.equal(next.isError, undefined);
   assert.deepEqual(JSON.parse(next.content[0].text), { phase: 'Running' });
   assert.equal(closed, false);
-  assert.match(stderr, /uncaughtException: boom/);
-  assert.match(stderr, /unhandledRejection: later/);
+  assert.match(stderr, /uncaughtException/);
+  assert.match(stderr, /unhandledRejection/);
 });

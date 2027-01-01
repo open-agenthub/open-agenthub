@@ -35,14 +35,11 @@ const pods = () => names('pods'), schedules = () => names('cronjobs')
 // Between the hub and the real API server: what becomes of a request for a CronJob.
 const cluster = { schedule: 'pass', asked: 0 }
 const target = JSON.parse(execFileSync(KUBECTL, ['--kubeconfig', KUBECONFIG_ADMIN, 'config', 'view', '--raw', '-o', 'json'], { encoding: 'utf8' })).clusters[0].cluster
-// Where a proxied request goes: always the given server, whatever the path looks like.
-function onServer(server, path) {
-  const { pathname, search } = new URL(path, 'http://request.invalid')
-  const url = new URL(pathname + search, server)
-  if (url.origin !== new URL(server).origin) throw new Error('not on ' + server)
-  return url
-}
 const apiServer = new URL(target.server), ca = readFileSync(target['certificate-authority'])
+// The rig's own server, and nothing else, whatever the kubeconfig says.
+const apiPort = Number(apiServer.port)
+assert.ok(apiServer.hostname === '127.0.0.1' && Number.isInteger(apiPort) && apiPort > 0, 'the API server must be on 127.0.0.1 with a port')
+const pathOf = req => req.url.replace(/^\/+/, '')
 const kube = http.createServer((req, res) => {
   const isSchedule = req.method === 'POST' && /\/cronjobs(\?|$)/.test(req.url)
   if (isSchedule) cluster.asked++
@@ -51,7 +48,7 @@ const kube = http.createServer((req, res) => {
     return res.writeHead(cluster.schedule, { 'Content-Type': 'application/json' }).end(JSON.stringify({ kind: 'Status', apiVersion: 'v1', status: 'Failure', code: cluster.schedule }))
   }
   // The address is the one from the kubeconfig that was handed over; the certificate is its own test CA's.
-  const upstream = https.request(onServer(apiServer.origin, req.url), { method: req.method, headers: req.headers, ca }, answer => {
+  const upstream = https.request(`https://127.0.0.1:${apiPort}/${pathOf(req)}`, { method: req.method, headers: req.headers, ca }, answer => {
     if (isSchedule && cluster.schedule === 'answer lost') { answer.resume(); return answer.on('end', () => req.socket.destroy()) }
     res.writeHead(answer.statusCode, answer.headers); answer.pipe(res)
   })
@@ -73,7 +70,7 @@ const proxy = http.createServer((req, res) => {
     if (isStart && net.start === 'stuck') return
     if (req.method === 'POST' && req.url === '/api/projects' && net.project) await net.project
     const known = isStart && net.start === 'cut' ? new Set((await sessions()).map(s => s.id)) : null
-    const upstream = http.request(onServer(HUB, req.url), { method: req.method, headers: req.headers }, answer => {
+    const upstream = http.request(`http://127.0.0.1:8081/${pathOf(req)}`, { method: req.method, headers: req.headers }, answer => {
       if (known) return
       if (isStart && net.start === 'no answer') return answer.resume()
       if (isStart && net.start === 'half') {

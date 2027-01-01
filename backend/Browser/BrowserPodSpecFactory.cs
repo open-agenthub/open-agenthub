@@ -25,6 +25,7 @@ public sealed record BrowserPodContext
 {
     public required string Namespace { get; init; }
     public required string ControlNamespace { get; init; }
+    public string PreparationUrl { get; init; } = "";
     public required string CallbackUrl { get; init; }
     public required string LeaseToken { get; init; }
     public required IPAddress AgentPodIp { get; init; }
@@ -76,6 +77,7 @@ public static class BrowserPodSpecFactory
                 new() { Name = "AGENTHUB_BROWSER_SCREEN", Value = $"{options.ScreenWidth}x{options.ScreenHeight}" },
                 new() { Name = "AGENTHUB_BROWSER_LEASE_ID", Value = lease.LeaseId },
                 new() { Name = "AGENTHUB_BROWSER_LEASE_TOKEN", Value = context.LeaseToken },
+                new() { Name = "AGENTHUB_BROWSER_PREPARATION_URL", Value = context.PreparationUrl },
                 new() { Name = "AGENTHUB_BROWSER_CALLBACK_URL", Value = context.CallbackUrl },
                 new() { Name = "AGENTHUB_BROWSER_COOKIE_CHECKPOINT_SECONDS", Value = options.CookieCheckpointSeconds.ToString() },
                 new() { Name = "AGENTHUB_BROWSER_COOKIE_MAX_BYTES", Value = options.CookieStateMaxBytes.ToString() }

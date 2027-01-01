@@ -163,3 +163,18 @@ test('both tools warn about an older environment until restart, never for a file
     }
   }
 });
+
+test('a browser secret is asked for with its website and used through browser_type', async () => {
+  const { requestSecret, listSecrets } = await load();
+  const site = 'https://signin.example';
+  const client = fakeClient({
+    create: { status: 'provided', name: 'shop-login', delivery: 'browser' },
+    list: { secrets: [{ id: 'one', name: 'shop-login', delivery: 'browser', sites: [site], anyField: false }] }
+  });
+
+  assert.deepEqual(await requestSecret(client, { name: 'shop-login', delivery: 'browser', site }, { env: {} }),
+    { status: 'provided', name: 'shop-login', delivery: 'browser', availableAs: 'browser_type with secret "shop-login"' });
+  assert.deepEqual(client.calls[0], ['create', { name: 'shop-login', delivery: 'browser', purpose: undefined, site }]);
+  assert.deepEqual((await listSecrets(client, {})).secrets, [{ id: 'one', name: 'shop-login', delivery: 'browser',
+    sites: [site], fields: 'password fields', availableAs: 'browser_type with secret "shop-login"', present: true }]);
+});

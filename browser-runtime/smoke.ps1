@@ -7,15 +7,17 @@ $ErrorActionPreference = "Stop"
 $container = "agenthub-browser-smoke"
 
 if ($Build) {
-    docker build -t $Image $PSScriptRoot
+    docker build -t $Image -f "$PSScriptRoot/Dockerfile" (Split-Path $PSScriptRoot -Parent)
     if ($LASTEXITCODE -ne 0) { throw "Browser image build failed" }
 }
 
 try {
+    # Supply the empty preparation response of a session without saved browser state.
     docker run -d --rm --name $container --read-only `
         --tmpfs /data:rw,uid=1000,gid=1000 `
         --tmpfs /tmp:rw,uid=1000,gid=1000 `
         --tmpfs /dev/shm:rw,uid=1000,gid=1000 `
+        -e AGENTHUB_BROWSER_PREPARATION_URL='data:application/json;base64,eyJyZXN0cmljdGVkIjpmYWxzZSwiZW50cmllcyI6W119' `
         -e AGENTHUB_BROWSER_LEASE_TOKEN=fixture `
         -p 19222:9222 -p 16080:6080 -p 16081:6081 -p 16082:6082 $Image | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Browser container failed to start" }

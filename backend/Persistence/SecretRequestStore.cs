@@ -23,6 +23,8 @@ public sealed record SecretRequest
     public required string Name { get; init; }
     public required string Delivery { get; init; }
     public string? Purpose { get; init; }
+    /// <summary>For the browser delivery: the exact https origin the agent asks for. A person confirms it.</summary>
+    public string? Site { get; init; }
     public string Status { get; init; } = Pending;
     /// <summary>The stored secret it was answered with; set once provided.</summary>
     public string? SecretId { get; init; }
@@ -140,6 +142,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
             ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
             ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS undo TEXT;
             ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS gave_up BOOLEAN NOT NULL DEFAULT false;
+            ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS site TEXT;
             -- False for rows of a version that did not prepare the purpose; they are read without one.
             ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS purpose_prepared BOOLEAN NOT NULL DEFAULT false;
             CREATE INDEX IF NOT EXISTS idx_secret_requests_claimed ON secret_requests(claimed_at) WHERE status = 'providing';
@@ -151,8 +154,8 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
     {
         // The session's owner now: the caller read it earlier, and a handover may have moved the session since.
         await using var cmd = _db.CreateCommand("""
-            INSERT INTO secret_requests (id, session_id, owner, name, delivery, purpose, status, created_at, purpose_prepared)
-            VALUES (@id, @session, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @session FOR SHARE), @owner), @name, @delivery, @purpose, @status, @created, TRUE)
+            INSERT INTO secret_requests (id, session_id, owner, name, delivery, purpose, site, status, created_at, purpose_prepared)
+            VALUES (@id, @session, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @session FOR SHARE), @owner), @name, @delivery, @purpose, @site, @status, @created, TRUE)
             """);
         cmd.Parameters.AddWithValue("id", r.Id);
         cmd.Parameters.AddWithValue("session", r.SessionId);
@@ -160,6 +163,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         cmd.Parameters.AddWithValue("name", r.Name);
         cmd.Parameters.AddWithValue("delivery", r.Delivery);
         cmd.Parameters.AddWithValue("purpose", (object?)r.Purpose ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("site", (object?)r.Site ?? DBNull.Value);
         cmd.Parameters.AddWithValue("status", r.Status);
         cmd.Parameters.AddWithValue("created", r.CreatedAt);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -322,7 +326,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
     }
 
     private const string Columns =
-        "id, session_id, owner, name, delivery, CASE WHEN purpose_prepared THEN purpose END, status, secret_id, created_at, resolved_at, answered_by, undo, claim, claimed_at, gave_up";
+        "id, session_id, owner, name, delivery, CASE WHEN purpose_prepared THEN purpose END, status, secret_id, created_at, resolved_at, answered_by, undo, claim, claimed_at, gave_up, site";
     private const string Select = $"SELECT {Columns} FROM secret_requests";
 
     private static SecretRequest Map(NpgsqlDataReader r) => new()
@@ -341,7 +345,8 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
         Undo = r.IsDBNull(11) ? null : r.GetString(11),
         Claim = r.IsDBNull(12) ? null : r.GetString(12),
         ClaimedAt = r.IsDBNull(13) ? null : r.GetDateTime(13),
-        GaveUp = r.GetBoolean(14)
+        GaveUp = r.GetBoolean(14),
+        Site = r.IsDBNull(15) ? null : r.GetString(15)
     };
 }
 

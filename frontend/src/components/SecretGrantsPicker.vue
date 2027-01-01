@@ -4,7 +4,7 @@
 // checkbox list for the selection above these buttons for the grants, two controls for one
 // question, and a secret could be ticked in one and "Not allowed" in the other.
 import { computed, nextTick, ref } from 'vue'
-import { GRANT_LEVELS, deliveryLabel, hasNamesake, secretLevel, withSecretLevel } from '../lib/secrets.js'
+import { BROWSER_RESET, GRANT_LEVELS, deliveryLabel, hasNamesake, secretLevel, withSecretLevel } from '../lib/secrets.js'
 import SecretLevels from './SecretLevels.vue'
 
 const props = defineProps({
@@ -78,7 +78,7 @@ function makeDirect(id) {
 </script>
 <template>
   <fieldset ref="picker" v-if="options.length" class="grants" data-secret-grants>
-    <legend>Secrets <span class="dim">— delivered as environment variables or files in ~/.secrets</span></legend>
+    <legend>Secrets <span class="dim">— environment variables, files in ~/.secrets or browser sign-ins</span></legend>
     <template v-for="(rows, index) in [granted, matches]" :key="index">
       <template v-if="index && library.length">
         <button type="button" data-library :aria-expanded="open" :disabled="disabled" @click="toggleLibrary">
@@ -102,6 +102,7 @@ function makeDirect(id) {
     </template>
     <small v-if="narrowed" class="follow-note" data-secret-follow-note>This session no longer follows the project: secrets the project selects later do not reach it. Set every project secret back to “Also child sessions” to follow it again.</small>
     <small v-if="hasInherited">Saving a changed grant list approves its inherited entries as direct owner grants, independent of the parent.</small>
+    <small v-if="!scheduled && granted.some(entry => entry.delivery === 'browser')" data-browser-reset>{{ BROWSER_RESET }}</small>
     <small data-secret-hint>
       <template v-if="inProject">The project's secrets start at “Also child sessions”; with all of them there the session follows the project, including later changes.</template>
       <template v-else>Outside a project a session gets only what is allowed here.</template>

@@ -96,9 +96,25 @@ public sealed class BrowserRuntimeClientTests
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, error.StatusCode);
     }
 
+    [Fact]
+    public async Task Page_UsesTheSelectedLeaseAndKeepsReferences()
+    {
+        const string result = """{"value":{"clicked":"e3-1"}}""";
+        var handler = new RecordingHandler(HttpStatusCode.OK, result);
+        using var http = new HttpClient(handler);
+        var client = new BrowserRuntimeClient(http);
+        var request = JsonSerializer.SerializeToElement(new { action = "click", @ref = "e3-1" });
+        var bytes = await client.PageAsync(Target, "active", request, default);
+        Assert.Equal("active", handler.Lease);
+        Assert.Equal("/page", handler.Uri?.AbsolutePath);
+        Assert.Equal(request.GetRawText(), handler.Body);
+        Assert.Equal(result, System.Text.Encoding.UTF8.GetString(bytes));
+    }
+
     private sealed class RecordingHandler(
         HttpStatusCode statusCode = HttpStatusCode.NoContent, string? responseJson = null) : HttpMessageHandler
     {
+        public string? Lease { get; private set; }
         public HttpMethod? Method { get; private set; }
         public Uri? Uri { get; private set; }
         public string Body { get; private set; } = "";
@@ -110,6 +126,7 @@ public sealed class BrowserRuntimeClientTests
                 Assert.Single(request.Headers.GetValues("X-Browser-Viewer")));
             Assert.False(request.Headers.Contains("Origin"));
             Method = request.Method;
+            if (request.Headers.TryGetValues("X-Browser-Lease", out var leases)) Lease = leases.Single();
             Uri = request.RequestUri;
             Body = request.Content is null
                 ? ""

@@ -39,6 +39,8 @@ chmod +x "$RIG/shim/Xvfb" "$RIG/shim/chromium" "$RIG/shim/node"
 "$RIG/root/usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas" "$RIG/root/usr/share/glib-2.0/schemas"
 export REAL_NODE=$(command -v node) RIG REPO
 export PATH="$RIG/shim:$RIG/root/usr/bin:$PATH"
+# The local viewer has no stored browser state.
+export AGENTHUB_BROWSER_PREPARATION_URL='data:application/json;base64,eyJyZXN0cmljdGVkIjpmYWxzZSwiZW50cmllcyI6W119'
 export AGENTHUB_BROWSER_LEASE_TOKEN=fixture AGENTHUB_BROWSER_LEASE_ID=fixture
 export AGENTHUB_BROWSER_DATA_DIR="$RIG/browser-data" AGENTHUB_BROWSER_SCREEN=2560x1600
 exec sh "$REPO/browser-runtime/entrypoint.sh"

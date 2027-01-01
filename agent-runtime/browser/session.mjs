@@ -6,6 +6,9 @@ import { SnapshotRefs, accessibilitySnapshot } from './snapshot.mjs';
 // leaves the WebSocket open with nobody behind it, and Playwright still reports it connected.
 const PROBE_TIMEOUT_MS = 5_000;
 
+// On a field that got a secret, so that a screenshot covers it. On the element rather than in this
+// process, which can start anew while the page stays.
+const SECRET_MARK = 'data-agenthub-secret';
 const FILL_TIMEOUT_MS = 10_000;
 // Editors that render on their own schedule show the text a moment later.
 const EDITOR_SETTLE_MS = 2_000;
@@ -82,6 +85,7 @@ async function editorHolds(element, { value, before, patience }) {
 export class BrowserSession {
   constructor(backend, engine, connect = connectBrowser, probeTimeoutMs = PROBE_TIMEOUT_MS) {
     this.backend = backend;
+    this.readPage = backend.readPage ?? ((page, collect) => collect(text => text));
     this.probeTimeoutMs = probeTimeoutMs;
     this.engine = engine;
     this.connect = connect;
@@ -95,13 +99,13 @@ export class BrowserSession {
 
   // Concurrent tool calls share one connection attempt; two would leave the loser's connection
   // open and its page unwatched.
-  start() {
-    this.connecting ??= this.#start().finally(() => { this.connecting = null; });
+  start(connection) {
+    this.connecting ??= this.#start(connection).finally(() => { this.connecting = null; });
     return this.connecting;
   }
 
-  async #start() {
-    const connection = await this.backend.start();
+  async #start(connection) {
+    connection ??= await this.backend.start();
     // A replaced browser pod comes back on a new address. The old connection can still look
     // connected, so the endpoint decides, not isConnected().
     if (this.browser?.isConnected() && this.endpoint === connection.cdpEndpoint) return connection;
@@ -174,18 +178,19 @@ export class BrowserSession {
     if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('invalid_browser_url');
     const page = await this.#activePage();
     await page.goto(parsed.toString(), { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    return { url: page.url(), title: await page.title() };
+    return this.readPage(page, async mask => ({ url: mask(page.url(), true), title: mask(await page.title()) }));
   }
 
   async snapshot() {
-    return accessibilitySnapshot(await this.#activePage(), this.refs);
+    const page = await this.#activePage();
+    return this.readPage(page, mask => accessibilitySnapshot(page, this.refs, mask));
   }
 
   async click(ref) {
     const locator = this.refs.resolve(ref);
     const page = await this.#activePage();
     await locator.click({ timeout: 10_000 });
-    return { clicked: ref, url: page.url() };
+    return this.readPage(page, mask => ({ clicked: ref, url: mask(page.url(), true) }));
   }
 
   async type(ref, value, submit = false) {
@@ -198,9 +203,31 @@ export class BrowserSession {
     }) };
   }
 
+  // The hub types it (docs/design/browser-secrets.md): this side names the field and never has the value.
+  async focusField(ref) {
+    const field = this.refs.resolve(ref);
+    await this.#activePage();
+    const deadline = Date.now() + FILL_TIMEOUT_MS;
+    for (const state of ['visible', 'editable'])
+      await field.waitForElementState(state, { timeout: Math.max(1, deadline - Date.now()) });
+    if (!await field.evaluate(element => { element.focus(); return element.getRootNode().activeElement === element; }))
+      throw new Error('browser_field_unclear');
+    // Before it is typed: also an unclear outcome can have left the value in the field.
+    await field.evaluate((element, mark) => element.setAttribute(mark, ''), SECRET_MARK);
+    return { focused: true };
+  }
+
+  async submitField(ref) {
+    await this.refs.resolve(ref).press('Enter');
+    return { submitted: true };
+  }
+
   async screenshot(format = 'png', fullPage = false) {
-    const data = await (await this.#activePage()).screenshot({
-      type: format, fullPage, timeout: 20_000
+    const page = await this.#activePage();
+    const data = await page.screenshot({
+      type: format, fullPage, timeout: 20_000,
+      // Many sites have a button that shows the password.
+      mask: page.frames().map(frame => frame.locator(`[${SECRET_MARK}]`)), maskColor: '#808080'
     });
     return { data: data.toString('base64'), mimeType: `image/${format === 'jpeg' ? 'jpeg' : 'png'}` };
   }
@@ -227,9 +254,9 @@ export class BrowserSession {
       this.refs.advanceRevision();
     }
     const pages = this.context.pages();
-    return Promise.all(pages.map(async (page, tabIndex) => ({
-      index: tabIndex, active: page === this.page, title: await page.title(), url: page.url()
-    })));
+    return Promise.all(pages.map((page, tabIndex) => this.readPage(page, async mask => ({
+      index: tabIndex, active: page === this.page, title: mask(await page.title()), url: mask(page.url(), true)
+    }))));
   }
 
   async #activePage() {

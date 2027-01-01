@@ -8,6 +8,7 @@ import { api, getSharedTranscript, sharedTerminalUrl, terminalUrl } from '../../
 import { limitHandshake } from '../../lib/handshake.js'
 import { reconnectDelay, watchResume } from '../../lib/reconnect.js'
 import { createChatLog } from '../../lib/chat.js'
+import { isBrowserType, typedSecret } from '../../lib/work-steps.js'
 import { addToDraft, beginSend, chatDrafts as sessionDrafts, endSend, openDraftAttachments, sendErrors, sending, setText } from '../../lib/session-drafts.js'
 import { DELIVERY_LOST, followDelivery, takeDelivery } from '../../lib/chat-delivery.js'
 import { renderMarkdown } from '../../lib/markdown.js'
@@ -314,6 +315,7 @@ function pretty(value) {
   try { return JSON.stringify(value, null, 2) } catch { return String(value) }
 }
 
+const secretTypedBy = block => isBrowserType(block.name) && !block.isError ? typedSecret(block.result) : null
 function clip(value) {
   return value.length > 4000 ? value.slice(0, 4000) + '\n…' : value
 }
@@ -370,6 +372,7 @@ onBeforeUnmount(() => {
                 <pre>{{ pretty(block.input) }}</pre>
                 <pre v-if="block.result">{{ clip(block.result) }}</pre>
               </WorkLog>
+              <p v-if="secretTypedBy(block)" class="typed-secret" data-typed-secret>Typed <b>{{ secretTypedBy(block).name }}</b> on {{ secretTypedBy(block).site }}</p>
             </template>
             <MessageActions v-if="item.blocks.some(b => b.type === 'text')"
               :text="item.blocks.filter(b => b.type === 'text').map(b => b.text).join('\n\n')" :can-quote="canSend" @quote="quote" />
@@ -439,6 +442,7 @@ onBeforeUnmount(() => {
 .fold summary:hover { color: var(--text); }
 .fold[open] summary { border-bottom: 1px solid var(--border); }
 .fold > .md { padding: 10px 12px; }
+.typed-secret { margin: 0; color: var(--muted); font-size: 15px; overflow-wrap: anywhere; } .typed-secret b { color: var(--strong); font-weight: 600; }
 .note { align-self: center; color: var(--muted-3); font-size: 12px; }
 .note.err { align-self: stretch; color: var(--danger); }
 .note.err pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12px/1.5 var(--mono); }

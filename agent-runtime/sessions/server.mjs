@@ -120,7 +120,9 @@ register('secrets_list', {
 register('secret_request', {
   description: 'Ask the session owner for a secret you need (an API key, a token, a key file) instead '
     + 'of asking for it in the conversation. Give the name it should have (an environment variable '
-    + 'name, or a file name for ~/.secrets), delivery "env" or "file", and what it is for. The owner '
+    + 'name, or a file name for ~/.secrets), delivery "env" or "file", and what it is for. To sign in to a '
+    + 'website, use delivery "browser" and site (its https address): the person confirms the site, and '
+    + 'browser_type then types it by its name, without you ever having it. The owner '
     + 'gets a notification, enters the value in the web app and grants it to this session; you never '
     + 'see it here. Waits up to waitMinutes (default 10, at most 30) and returns status "provided" '
     + 'with where to find it, or "not provided" when the owner refused or did not answer. A secret '
@@ -128,7 +130,8 @@ register('secret_request', {
     + 'the session; a file appears in the running session.',
   inputSchema: z.object({
     name: z.string().min(1).max(64),
-    delivery: z.enum(['env', 'file']).optional().default('env'),
+    delivery: z.enum(['env', 'file', 'browser']).optional().default('env'),
+    site: z.string().max(2048).optional(),
     purpose: z.string().max(500).optional(),
     waitMinutes: z.number().min(0).max(30).optional()
   })

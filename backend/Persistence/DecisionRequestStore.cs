@@ -43,6 +43,9 @@ public sealed record DecisionRequest
     /// <summary>Whether question, options and context are the text for people. False for a row written by a
     /// version that did not know the column; <c>DecisionRequestService.ShownAsync</c> completes it.</summary>
     public bool Prepared { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? RequestKey { get; init; }
+    public bool IndexOnly { get; init; }
     /// <summary>The session's title when the request was prepared.</summary>
     public string? SessionTitle { get; init; }
     /// <summary>The answer as people read it. <see cref="Answer"/> is the agent's.</summary>
@@ -137,6 +140,8 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
             -- which goes with its session and its owner's account.
             ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS relay_prompts JSONB NOT NULL DEFAULT '[]';
             -- FALSE for every row an older version writes, also while both versions run.
+            ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS request_key TEXT;
+            ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS index_only BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS prepared BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS session_title TEXT;
             ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS answer_shown TEXT;
@@ -150,8 +155,8 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
         // The session's owner now: the caller read it earlier, and a handover may have moved the session since.
         await using var cmd = _db.CreateCommand("""
             INSERT INTO decision_requests (id, session_id, owner, question, options_json, allow_text, context, urgency,
-                deadline_at, status, created_at, prepared, session_title)
-            VALUES (@id, @session, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @session FOR SHARE), @owner), @question, @options, @text, @context, @urgency, @deadline, @status, @created, @prepared, @title)
+                deadline_at, status, created_at, prepared, session_title, request_key, index_only)
+            VALUES (@id, @session, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @session FOR SHARE), @owner), @question, @options, @text, @context, @urgency, @deadline, @status, @created, @prepared, @title, @key, @indices)
             """);
         cmd.Parameters.AddWithValue("id", r.Id);
         cmd.Parameters.AddWithValue("session", r.SessionId);
@@ -165,6 +170,8 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
         cmd.Parameters.AddWithValue("status", r.Status);
         cmd.Parameters.AddWithValue("created", r.CreatedAt);
         cmd.Parameters.AddWithValue("prepared", r.Prepared);
+        cmd.Parameters.AddWithValue("key", (object?)r.RequestKey ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("indices", r.IndexOnly);
         cmd.Parameters.AddWithValue("title", (object?)r.SessionTitle ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync(ct);
     }
@@ -278,7 +285,7 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
     }
 
     private const string Columns = "id, session_id, owner, question, options_json, allow_text, context, urgency, deadline_at, "
-        + "status, answer, answer_option, answered_by, answered_via, created_at, resolved_at, relay_prompts::text, prepared, session_title, answer_shown";
+        + "status, answer, answer_option, answered_by, answered_via, created_at, resolved_at, relay_prompts::text, prepared, session_title, answer_shown, request_key, index_only";
     private const string Select = $"SELECT {Columns} FROM decision_requests";
 
     private static async Task<IReadOnlyList<DecisionRequest>> ReadAsync(NpgsqlCommand cmd, CancellationToken ct)
@@ -307,7 +314,9 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
                 Prompts = JsonSerializer.Deserialize<DecisionPrompt[]>(r.GetString(16), PromptJson) ?? [],
                 Prepared = r.GetBoolean(17),
                 SessionTitle = r.IsDBNull(18) ? null : r.GetString(18),
-                AnswerShown = r.IsDBNull(19) ? null : r.GetString(19)
+                AnswerShown = r.IsDBNull(19) ? null : r.GetString(19),
+                RequestKey = r.IsDBNull(20) ? null : r.GetString(20),
+                IndexOnly = r.GetBoolean(21)
             });
         return list;
     }

@@ -18,6 +18,9 @@ public sealed record TranscriptAttachment(string Id, string Name);
 /// <param name="Tool">The tool a <c>tool</c> entry called.</param>
 public sealed record TranscriptEntry(string Role, string Text, DateTime? At, string? Tool = null)
 {
+    // Parallel tool replies can arrive in a different order than their calls.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? CallId { get; init; }
     public long? Generation { get; init; }
     public string? Agent { get; init; }
     public IReadOnlyList<TranscriptAttachment>? Attachments { get; init; }
@@ -249,11 +252,12 @@ public static partial class NativeTranscript
                     Flush(entries, type, text, at);
                     entries.Add(new TranscriptEntry("tool",
                         Clip(part.TryGetProperty("input", out var input) ? input.GetRawText() : ""), at,
-                        part.TryGetProperty("name", out var name) ? name.GetString() : null));
+                        part.TryGetProperty("name", out var name) ? name.GetString() : null) { CallId = CallId(part, "id") });
                     break;
                 case "tool_result":
                     Flush(entries, type, text, at);
-                    entries.Add(new TranscriptEntry("result", Clip(ContentText(part, "content")), at));
+                    entries.Add(new TranscriptEntry("result", Clip(ContentText(part, "content")), at)
+                    { CallId = CallId(part, "tool_use_id") });
                     break;
             }
         }
@@ -407,14 +411,15 @@ public static partial class NativeTranscript
             case "custom_tool_call":
                 entries.Add(new TranscriptEntry("tool",
                     Clip(StringOr(payload, "arguments") ?? StringOr(payload, "input") ?? ""), at,
-                    StringOr(payload, "name")));
+                    StringOr(payload, "name")) { CallId = CallId(payload, "call_id") });
                 return;
             case "local_shell_call":
-                entries.Add(new TranscriptEntry("tool", Clip(ShellCommand(payload)), at, "shell"));
+                entries.Add(new TranscriptEntry("tool", Clip(ShellCommand(payload)), at, "shell") { CallId = CallId(payload, "call_id") });
                 return;
             case "function_call_output":
             case "custom_tool_call_output":
-                entries.Add(new TranscriptEntry("result", Clip(ContentText(payload, "output")), at));
+                entries.Add(new TranscriptEntry("result", Clip(ContentText(payload, "output")), at)
+                { CallId = CallId(payload, "call_id") });
                 return;
         }
     }
@@ -464,6 +469,10 @@ public static partial class NativeTranscript
                 return "";
         }
     }
+
+    private static string? CallId(JsonElement item, string key)
+        => StringOr(item, key) is { Length: > 0 and <= 128 } id &&
+           id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ? id : null;
 
     private static string? StringOr(JsonElement element, string property)
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

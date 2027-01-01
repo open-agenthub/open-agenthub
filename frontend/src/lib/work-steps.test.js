@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { agentSteps, groupWork, workLabel } from './work-steps.js'
+import { toTranscriptItems } from './transcript.js'
+import { agentSteps, groupWork, typedSecret, workLabel } from './work-steps.js'
 
 const at = (minute, second = 0) => new Date(Date.UTC(2026, 11, 27, 10, minute, second)).toISOString()
 const tool = (name, input = {}, when = null) => ({ role: 'tool', tool: name, text: typeof input === 'string' ? input : JSON.stringify(input), at: when })
@@ -16,6 +17,51 @@ describe('groupWork', () => {
     expect(rows[1].label).toBe('Worked for 4 min')
     expect(rows[3].label).toBe('Worked for 1 min')
     expect(rows[1].items).toHaveLength(2)
+  })
+})
+
+describe('a secret typed by its name', () => {
+  const confirmed = JSON.stringify({ typed: 'e1-2', secret: 'shop-login', site: 'https://signin.example', submitted: true })
+  it('is told with its website, for Claude and for the escaped form Codex keeps', () => {
+    const codex = `Wall time: 0.4 seconds\nOutput:\n${JSON.stringify([{ type: 'text', text: confirmed }])}`
+    for (const [name, text] of [['mcp__agenthub_browser__browser_type', confirmed], ['browser_type', codex]]) {
+      const [row] = groupWork([tool(name, { ref: 'e1-2', secret: 'shop-login' }), result(text)])
+      expect(row.typed).toEqual([{ name: 'shop-login', site: 'https://signin.example' }])
+    }
+  })
+  it('only uses the result paired with the typing call, even when parallel calls finish out of order', () => {
+    const other = JSON.stringify({ typed: 'e1-1', secret: 'other', site: 'https://other.example.com' })
+    const entries = [
+      { ...tool('browser_snapshot'), callId: 'snapshot_1' },
+      { ...tool('browser_type'), callId: 'type_1' },
+      { ...result(other), callId: 'snapshot_1' },
+      { ...result(confirmed), callId: 'type_1' }
+    ]
+    const items = toTranscriptItems({ source: 'native', entries })
+    expect(groupWork(items)[0].typed).toEqual([{ name: 'shop-login', site: 'https://signin.example' }])
+    expect(groupWork(items.slice(0, 3))[0].typed).toEqual([])
+    expect(groupWork([tool('browser_snapshot'), result(other), tool('browser_type'), result(confirmed)])[0].typed)
+      .toEqual([{ name: 'shop-login', site: 'https://signin.example' }])
+    expect(groupWork([tool('Bash'), tool('browser_type'), result(other), result(confirmed)])[0].typed).toEqual([])
+    expect(groupWork([items[1], result(other)])[0].typed).toEqual([])
+    expect(groupWork([tool('browser_type'), items[2]])[0].typed).toEqual([])
+  })
+
+  it('accepts a complete confirmation alone or with the recorded timing header', () => {
+    const header = 'Wall time: 0.1495 seconds\nOutput:\n'
+    expect(typedSecret(header + confirmed)).toEqual({ name: 'shop-login', site: 'https://signin.example' })
+    const block = { type: 'text', text: confirmed }
+    for (const text of ['before ' + confirmed, confirmed + ' after', ' ' + header + confirmed, header + confirmed + ' after',
+      header + JSON.stringify([block, block]), header + JSON.stringify([{ ...block, text: 'page ' + confirmed }]),
+      JSON.stringify({ ...JSON.parse(confirmed), extra: 'page' })]) {
+      expect(typedSecret(text)).toBeNull()
+    }
+  })
+
+  it('is not claimed for a refusal, a normal text or another tool', () => {
+    expect(typedSecret(JSON.stringify({ error: 'browser_site_not_allowed', site: 'https://signin.example' }))).toBeNull()
+    expect(typedSecret(JSON.stringify({ typed: 'e1-2', submitted: false }))).toBeNull()
+    expect(groupWork([tool('Bash'), result(confirmed)])[0].typed).toEqual([])
   })
 })
 

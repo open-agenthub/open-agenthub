@@ -4,6 +4,7 @@
 // an allow list (docs/credential-scopes.md); whatever is left unticked is not allowed.
 import { computed } from 'vue'
 import { accountOptionLabel } from '../lib/agent.js'
+import { deliveryLabel } from '../lib/secrets.js'
 import { AGENTS, draftAllowsAnything } from '../lib/token-scope.js'
 
 const props = defineProps({
@@ -73,7 +74,7 @@ function toggleApiKeys(event) {
       <div class="group-label">Secrets <span class="dim">— delivered into sessions created with this token</span></div>
       <label v-for="secret in secrets" :key="secret.id" class="check">
         <input type="checkbox" :checked="(modelValue.secrets || []).includes(secret.id)" :data-scope-secret="secret.id" @change="toggleSecret(secret.id)" />
-        <span><code>{{ secret.name }}</code> <span class="kind">{{ secret.delivery === 'file' ? 'file' : 'env' }}</span></span>
+        <span><code>{{ secret.name }}</code> <span class="kind">{{ deliveryLabel(secret.delivery) }}</span></span>
       </label>
     </div>
     <label class="check">

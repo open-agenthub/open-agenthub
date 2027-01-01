@@ -176,3 +176,35 @@ their value directly.
 
 Setting `value` and sending the events ourselves was rejected: frameworks that watch the value
 setter drop such an event, and undo in the field is lost.
+
+### Where page actions run
+
+The browser supervisor runs page tools against the same visible window as the viewer.
+Each tool process keeps its selected tab and references in a separate connection there.
+The supervisor retains up to eight connections in order of last use so an abandoned
+process does not keep resources forever. A replaced browser or evicted connection
+requires a fresh snapshot. The hub chooses the running lease for each request,
+including the run identity for a scheduled session.
+
+Returning page data over the existing browser control channel gives one place to
+prepare page results. A separate implementation for older images would let snapshot
+and typing behaviour drift, so both images build from the same page code.
+During an update each call can reach a different hub. Only a missing route
+permits direct access for that call. A refusal or a timeout could follow an action
+that already ran. Retrying could click twice. References stay on the connection
+that issued them. If a click cannot reach that connection, take a fresh snapshot.
+
+The supervisor tracks the tool connection across asynchronous calls. A late
+exception closes that connection and fails its pending calls without ending the
+browser or the other connections. Only the event category goes to the log.
+
+Chromium listens on loopback port 9223. The supervisor owns the compatibility
+listener on 9222 for older sessions and the standalone smoke test. It starts
+closed and opens only for an ordinary browser after startup preparation.
+The supervisor closes existing connections and replaces the browser with a
+fresh profile before using a later grant. See [browser secrets](design/browser-secrets.md).
+
+A navigation waits up to 30 seconds. The hub gives the supervisor 50 seconds and
+the tool gives the hub 55 seconds. Page responses are limited to 32 MiB to allow
+for base64 screenshots and large snapshots, while other calls retain the 64 KiB
+limit. A timeout ends the call without repeating the action.

@@ -1,5 +1,24 @@
 const MAX_RESPONSE_BYTES = 64 * 1024;
 
+// Why a secret was not typed, in fixed words as well. The site comes with it when the browser knows it.
+export const SECRET_ERRORS = Object.freeze({
+  browser_not_running: 'The browser is not running. Open the page first.',
+  browser_secret_unknown: 'This session has no browser secret of that name. secrets_list shows what it has.',
+  browser_site_not_allowed: 'The owner has not allowed this secret on this website. Do not try to type it another way. Say which website asks for it.',
+  browser_site_not_https: 'Secrets are typed only on https websites.',
+  browser_no_text_field: 'No text field has the focus. Take a new snapshot.',
+  browser_not_a_password_field: 'The owner allows this secret in password fields only.',
+  browser_field_not_editable: 'The field cannot be changed now. Take a new snapshot.',
+  browser_field_unclear: 'It is not clear which field is in use. Nothing was typed. Take a new snapshot.',
+  browser_secret_too_short: 'Typing a browser secret by name requires at least 8 characters.',
+  browser_secret_too_long: 'The field is too short for this secret. Nothing was typed.',
+  browser_secret_failed: 'The secret was not typed. Take a new snapshot.',
+  browser_secret_unconfirmed: 'It could not be confirmed that the field holds the secret. Take a new screenshot, and do not type it again before you have looked.',
+  browser_reopen_page: 'The browser restarted. Open tabs, unsaved input and sign-ins not kept in cookies were lost. Direct browser access (9222) is now off. Open the page again.',
+  browser_prepare_failed: 'The browser could not confirm preparation. Nothing was typed. Stop the browser and open it again.',
+  browser_restart_needed: 'This browser was started before an update. Call browser_stop, then browser_start, and sign in again.'
+});
+
 // Why the hub gave no browser, in fixed words. Only these codes reach the agent; whatever else an answer
 // holds does not.
 export const START_ERRORS = Object.freeze({
@@ -38,28 +57,33 @@ export class BrowserBackendClient {
   async stop() { await this.#request('DELETE'); return { phase: 'Stopped' }; }
 
   dialog(body = {}) { return this.#request('POST', body); }
+  typeSecret(name) { return this.#request('POST', { name }, '/secret-v3'); }
 
-  async #request(method, dialog) {
-    const response = await this.fetchImpl(dialog ? this.url + '/dialog' : this.url, {
+  page(body) { return this.#request('POST', body, '/page'); }
+
+  async #request(method, payload, path = '/dialog') {
+    const response = await this.fetchImpl(payload ? this.url + path : this.url, {
       method,
       headers: { 'X-Agent-Token': this.token, Accept: 'application/json', ...this.run,
-        ...(dialog && { 'Content-Type': 'application/json' }) },
-      body: dialog && JSON.stringify(dialog),
-      signal: AbortSignal.timeout(dialog ? 8000 : 300_000)
+        ...(payload && { 'Content-Type': 'application/json' }) },
+      body: payload && JSON.stringify(payload),
+      signal: AbortSignal.timeout(path === '/page' || path === '/secret-v3' ? 55000 : payload ? 8000 : 300_000)
     });
-    const bytes = await readBounded(response, MAX_RESPONSE_BYTES);
-    if (!response.ok) throw new Error(startError(bytes) ?? `browser_backend_http_${response.status}`);
+    const bytes = await readBounded(response, path === '/page' ? 32 * 1024 * 1024 : MAX_RESPONSE_BYTES);
+    if (!response.ok) throw refusal(bytes) ?? new Error(`browser_backend_http_${response.status}`);
     if (response.status === 204 || bytes.length === 0) return null;
     try { return JSON.parse(new TextDecoder().decode(bytes)); }
     catch { throw new Error('browser_backend_invalid_json'); }
   }
 }
 
-function startError(bytes) {
+function refusal(bytes) {
   try {
-    const { code } = JSON.parse(new TextDecoder().decode(bytes));
-    return Object.hasOwn(START_ERRORS, code) ? code : undefined;
-  } catch { return undefined; }
+    const { code, site } = JSON.parse(new TextDecoder().decode(bytes));
+    if (Object.hasOwn(START_ERRORS, code)) return new Error(code);
+    if (Object.hasOwn(SECRET_ERRORS, code)) return Object.assign(new Error(code), typeof site === 'string' && { site });
+  } catch { /* Not one of the hub's answers. */ }
+  return undefined;
 }
 
 async function readBounded(response, limit) {

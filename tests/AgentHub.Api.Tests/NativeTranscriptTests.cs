@@ -39,6 +39,16 @@ public class NativeTranscriptTests
         """;
 
     [Fact]
+    public void CallIdsAreShortPlainIdentifiersOrAbsent()
+    {
+        foreach (var id in new[] { "", "not an id", "<tag>", new string('a', 129) })
+        {
+            var entries = NativeTranscript.Parse(CodexJsonl.Replace("c1", id));
+            Assert.All(entries, entry => Assert.Null(entry.CallId));
+        }
+    }
+
+    [Fact]
     public void Codex_MidTurnInputIsAUserEntryEvenWithinTheSameNativeTurn()
     {
         var entries = NativeTranscript.Parse("""
@@ -86,6 +96,7 @@ public class NativeTranscriptTests
     public void Claude_ReadsPeopleTurnsToolCallsAndResultsAndSkipsTheRest()
     {
         var entries = NativeTranscript.Parse(ClaudeJsonl);
+        Assert.Equal(["t1", "t1"], entries.Where(e => e.Role is "tool" or "result").Select(e => e.CallId));
 
         Assert.Equal(
         [
@@ -161,6 +172,7 @@ public class NativeTranscriptTests
     public void Codex_ReadsResponseItemsOnceAndDropsInjectedInstructions()
     {
         var entries = NativeTranscript.Parse(CodexJsonl);
+        Assert.Equal(["c1", "c1"], entries.Where(e => e.Role is "tool" or "result").Select(e => e.CallId));
 
         Assert.Equal(
         [
