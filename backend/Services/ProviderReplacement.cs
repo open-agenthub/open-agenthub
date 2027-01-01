@@ -539,7 +539,7 @@ public sealed partial class KubernetesSessionService
                 if (extra <= 500_000) retained.Add(entry);
                 continue;
             }
-            var size = JsonSerializer.Serialize(entry with { Generation = generation, Agent = agent.ToString() }).Length;
+            var size = JsonSerializer.Serialize(entry with { CallId = null, Generation = generation, Agent = agent.ToString() }).Length;
             if (rows >= 4998 || chars + size > 990_000) break;
             retained.Add(entry); chars += size; rows++;
         }

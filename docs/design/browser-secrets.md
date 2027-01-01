@@ -174,3 +174,12 @@ site, counts from the next request on. The session's messages are masked with th
 
 Not included. Rejected for now: time-based codes from a stored seed. Password and second factor in the same
 place would be one factor. The person enters the code in the browser pane.
+
+## Pairing calls with their results
+
+Parallel tool calls can finish out of order. The Workspace uses the provider's
+call ID where available to associate a confirmation with its call. Sealed
+history and provider handovers keep that ID in the optional Workspace data.
+Putting it in the transcript row would change the bytes counted against
+history limits during a rolling update. Older readers ignore the extra field
+and older rows without an ID still use the adjacent result.

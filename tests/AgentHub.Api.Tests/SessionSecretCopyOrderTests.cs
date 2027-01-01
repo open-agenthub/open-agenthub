@@ -140,15 +140,22 @@ public class SessionSecretCopyOrderTests
         await using var __ = rig;
         await rig.Service.SyncSessionSecretsAsync("owner");
         var value = rig.Copy(delivery)[Name];
-        rig.SecretReads = 0;
+        rig.SecretReads.Clear();
 
         var texts = await rig.Service.MaskSessionTextsAsync("sid", ["", "plain", $"a {value} b", value + value]);
 
         Assert.Equal(["", "plain", $"a [secret:{Name}] b", $"[secret:{Name}][secret:{Name}]"], texts);
-        Assert.Equal(3, rig.SecretReads);
+        // Browser-only values have no session copy, so the batch also needs the owner's store once.
+        var ownerStore = Assert.Single(rig.SecretReads, name => name.StartsWith("usersecrets-", StringComparison.Ordinal));
+        Assert.True(rig.HasSecret(ownerStore));
+        string[] sources = ["mcp-sid", "sessionenv-sid", "sessionsecrets-sid", ownerStore];
+        Assert.Equal(sources, rig.SecretReads.Order(StringComparer.Ordinal));
         Assert.Equal(texts[2], await rig.Service.MaskSessionSecretsAsync("sid", $"a {value} b"));
-        rig.SecretsUnreadable = true;
-        await Assert.ThrowsAnyAsync<Exception>(() => rig.Service.MaskSessionTextsAsync("sid", ["plain"]));
+        foreach (var source in sources)
+        {
+            rig.UnreadableSecret = source;
+            await Assert.ThrowsAnyAsync<Exception>(() => rig.Service.MaskSessionTextsAsync("sid", ["plain"]));
+        }
     }
 
     [Fact]
@@ -156,10 +163,10 @@ public class SessionSecretCopyOrderTests
     {
         var (rig, id) = await InteractiveAsync("env", grant: false);
         await using var _ = rig;
-        rig.SecretReads = 0;
+        rig.SecretReads.Clear();
         // Many messages at once, about sessions that hold the secret and others that do not.
         var masks = await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => rig.Service.OwnerMaskAsync("owner")));
-        Assert.Equal(1, rig.SecretReads);
+        Assert.Single(rig.SecretReads);
         Assert.All(masks, mask => Assert.Equal($"[secret:{Name}] old", mask($"{One} old")));
 
         await rig.Service.UpsertSessionSecretAsync("owner", new(Name, "env", "changed-value-1", null, id));
