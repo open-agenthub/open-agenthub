@@ -111,3 +111,78 @@ test('skill collection skips symlinks and reads the file whose size it checked',
   const reader = { ...fs, statSync: swapAfterCheck(fs.statSync), fstatSync: swapAfterCheck(fs.fstatSync) };
   assert.equal(collectLocalSkills(dir, { fs: reader })[0].content, 'original');
 });
+
+test('a created folder keeps its acknowledged base through edits and conflicts', async () => {
+  const HOME = tempHome();
+  const root = path.join(HOME, '.claude', 'skills');
+  const env = { HOME, AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 't' };
+  const send = async result => syncUp(env, { fetch: async () => ({ ok: true, json: async () => result }) });
+  writeSkill(root, 'deploy', '# local');
+  assert.equal(collectLocalSkills(root)[0].baseVersion, 0);
+  await send({ created: ['deploy'], unchanged: [], bases: [{ name: 'deploy', id: 'item', version: 1 }] });
+  writeSkill(root, 'deploy', '# edited');
+  await send({ conflicts: { deploy: "Skill 'deploy' is now v3, so use get_skill in another directory to compare before uploading." } });
+  const [copy] = collectLocalSkills(root);
+  assert.equal(copy.content, '# edited');
+  assert.equal(copy.baseVersion, 1);
+  assert.equal(copy.baseId, 'item');
+  fs.rmSync(HOME, { recursive: true, force: true });
+});
+
+test('a concurrent pull cannot drop the first import acknowledgement', async () => {
+  const HOME = tempHome();
+  const root = path.join(HOME, '.claude', 'skills');
+  const lock = path.join(HOME, '.claude', '.agenthub-skills-sync.lock');
+  writeSkill(root, 'deploy', '# local');
+  try {
+    await syncUp({ HOME, AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 't' }, {
+      fetch: async () => {
+        fs.mkdirSync(lock);
+        setTimeout(() => fs.rmSync(lock, { recursive: true, force: true }), 100);
+        return { ok: true, json: async () => ({
+          created: ['deploy'], unchanged: [], bases: [{ name: 'deploy', id: 'item', version: 1 }]
+        }) };
+      }
+    });
+    assert.equal(collectLocalSkills(root)[0].baseVersion, 1);
+  } finally {
+    fs.rmSync(HOME, { recursive: true, force: true });
+  }
+});
+
+test('a deleted session folder leaves no conflict notice on the next pull', async () => {
+  const HOME = tempHome();
+  const root = path.join(HOME, '.claude', 'skills');
+  writeSkill(root, 'deploy', '# local');
+  await syncUp({ HOME, AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 't' }, {
+    fetch: async () => ({ ok: true, json: async () => ({ conflicts: { deploy: 'now v3' } }) })
+  });
+  fs.rmSync(path.join(root, 'deploy'), { recursive: true });
+  materializeSkills({ skills: [] }, root);
+  assert.equal(require('../../common/skills').readManifest(root).bases.deploy, undefined);
+  fs.rmSync(HOME, { recursive: true, force: true });
+});
+
+test('an unchanged held edit skips repeated history reads until the local text changes', async () => {
+  const HOME = tempHome();
+  const root = path.join(HOME, '.claude', 'skills');
+  const env = { HOME, AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 't' };
+  const send = async result => syncUp(env, { fetch: async () => ({ ok: true, json: async () => result }) });
+  try {
+    writeSkill(root, 'deploy', '# two');
+    await send({ created: ['deploy'], unchanged: [], bases: [{ name: 'deploy', id: 'item', version: 2 }] });
+    writeSkill(root, 'deploy', '# one');
+    await send({ unchanged: ['deploy'], bases: [{ name: 'deploy', id: 'item', version: 2, earlierVersion: 1 }] });
+    assert.equal((await syncUp(env, { fetch: () => assert.fail('same historical match') })).sent, 0);
+    const { createProxy } = await import('../../skills/server.mjs');
+    const client = { rpc: async () => ({ result: { instructions: '' } }) };
+    const proxy = createProxy({ client, env });
+    const reply = await proxy.handle({ method: 'initialize' });
+    assert.match(reply.result.instructions, /matches v1.*v2.*upload_skill/);
+    writeSkill(root, 'deploy', '# next');
+    assert.equal((await send({})).sent, 1);
+    assert.equal(collectLocalSkills(root)[0].baseVersion, 2);
+  } finally {
+    fs.rmSync(HOME, { recursive: true, force: true });
+  }
+});

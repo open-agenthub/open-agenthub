@@ -38,7 +38,7 @@ Invoke-Docker @(
 Invoke-Docker @(
     "run", "--rm", "--entrypoint", "codex", $Image,
     "exec", "--sandbox", "danger-full-access", "--json",
-    "--dangerously-bypass-hook-trust", "resume", "--help"
+    "--dangerously-bypass-hook-trust", "--skip-git-repo-check", "resume", "--help"
 )
 
 $mount = "type=bind,source=$fixturePath,target=/fixtures,readonly"

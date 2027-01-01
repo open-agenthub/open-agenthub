@@ -111,3 +111,18 @@ within the usual time limits. Redirects keep the original navigation. A
 new navigation in that target needs its own eligible start. Replacing the document in place has no grace
 period. Waiting for the parent to render or load a new document would give
 unrelated frames too much time to claim an export.
+
+## Local PDF previews
+
+Some portals use a local object URL to show a PDF in a new tab. Chromium
+does not send a document response for the supervisor to turn into an
+attachment. For a popup opened by the counted click, the supervisor waits
+for a committed PDF with a blob URL on the clicked frame's exact origin.
+An initial blank page can precede it. The isolated click listener's document
+can ask Chromium to download that object once as `document.pdf`. The
+synthetic link does not count as a trusted click. The native transfer
+must match the object URL and frame. The preview stays open.
+
+An ordinary HTML document is left alone. A revoked URL can fail even
+though the tab already received the bytes. Reading the viewer's rendered
+text or printing it would change the original invoice.
