@@ -1,12 +1,12 @@
 <script setup>
-import ComposerIconButton from './ComposerIconButton.vue'
+import ComposerFilePicker from './ComposerFilePicker.vue'
 import ComposerSendButton from './ComposerSendButton.vue'
 import ComposerStopButton from './ComposerStopButton.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { addToDraft, beginSend, clearSent, endSend, failSend, heldQueues, openDraftAttachments, releaseQueue, sendErrors, sending, setQueue, setText, workspaceDrafts as drafts, workspaceQueues as queues } from '../../lib/session-drafts.js'
 import { completeCommand, leadingCommand, rankCommands, slashQuery } from '../../lib/slash-commands.js'
 import { api } from '../../api.js'
-import { terminalSafeFile } from '../../lib/attachments.js'
+import { composerFiles, pasteAttachments } from '../../lib/attachments.js'
 import VoiceInput from './VoiceInput.vue'
 import ConversationButton from './ConversationButton.vue'
 import ChatAttachments from '../ChatAttachments.vue'
@@ -54,7 +54,6 @@ const queued = computed(() => queues.get(props.sessionId) || [])
 const held = computed(() => heldQueues.get(props.sessionId))
 const accepting = computed(() => props.enabled || props.queueable)
 const sendLabel = computed(() => pending.value ? 'Sending…' : props.enabled ? 'Send' : 'Queue')
-const fileInput = ref(null)
 const attachmentVersion = ref(0)
 let { queue: attachments, leave: leaveAttachments } = openAttachments(props.sessionId)
 const attachmentItems = computed(() => { void attachmentVersion.value; return attachments.items.slice() })
@@ -203,20 +202,10 @@ async function submit() {
   return true
 }
 function addFiles(list, pasted = false) {
-  const files = Array.from(list || [])
-  if (!canAttach.value || !files.length) return
-  const now = new Date()
-  attachments.add(files.map((file, index) => terminalSafeFile(file, { pasted, now, index })))
+  if (canAttach.value && list?.length) attachments.add(composerFiles(list, pasted))
 }
-// Text wins over a file in the same paste, as in the terminal: a copied spreadsheet range or a
-// rich-text selection also carries a picture of itself, and the person meant the text.
 function pasteFiles(event) {
-  if (!props.attach || event.clipboardData?.getData('text/plain')) return
-  const files = event.clipboardData?.files
-  if (files?.length) {
-    event.preventDefault()
-    addFiles(files, true)
-  }
+  if (props.attach) pasteAttachments(event, addFiles)
 }
 async function stop() {
   try { await props.interrupt() } catch { error.value = 'Could not interrupt. Open the terminal to check the connection.' }
@@ -398,10 +387,7 @@ onBeforeUnmount(() => { generation += 1; leaveAttachments() })
       <!-- Always mounted (#703): a live region inserted together with its text is often not read. -->
       <span class="visually-hidden" role="status" data-suggestion-status>{{ ghost ? 'Suggestion available: Right Arrow or Tab accepts it.' : '' }}</span>
       <div class="composer-controls">
-        <input v-if="attach" ref="fileInput" class="file-input" type="file" multiple
-          @change="addFiles($event.target.files); $event.target.value = ''">
-        <ComposerIconButton v-if="attach" class="attach" data-composer-attach aria-label="Attach files" title="Attach files — or paste an image"
-          :disabled="!canAttach" @click="fileInput?.click()" />
+        <ComposerFilePicker v-if="attach" :disabled="!canAttach" @files="addFiles" />
         <!-- The session's own controls (#579): model picker and auto approve, at the place a chat app
              keeps them, so the bar above the conversation no longer needs a second line for them. -->
         <slot name="controls" />
@@ -479,7 +465,7 @@ button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
 .composer-queue { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: min(30dvh, 260px); overflow-y: auto; }
 .composer-queue li { flex: none; }
 .composer-queue li { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px dashed var(--border-2); border-radius: 12px; background: var(--panel-2); font-size: 12px; }
-.file-input { display: none; }
+
 .composer-attachments { margin-bottom: 10px; }
 .queued-files { color: var(--muted-3); }
 .queued-label { color: var(--muted-3); font-size: 10px; white-space: nowrap; }

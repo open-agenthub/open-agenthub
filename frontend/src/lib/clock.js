@@ -6,7 +6,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 let answer = null
 // The clock that has moved more since then: performance.now() does not notice when somebody sets the
 // computer's clock back, and the computer's clock goes on during sleep, when the other can stand still.
-const hubNow = () => answer ? answer.hub + Math.max(performance.now() - answer.page, Date.now() - answer.wall) : Date.now()
+export const hubNow = () => answer ? answer.hub + Math.max(performance.now() - answer.page, Date.now() - answer.wall) : Date.now()
 const now = ref(Date.now())
 let users = 0, timer
 const tick = () => { now.value = hubNow() }

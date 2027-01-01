@@ -147,7 +147,7 @@ export function createAttachmentQueue({ sessionId, api, onChange = () => {} }) {
       if (!item.upload) {
         const reserved = await api.reserveSessionFile(sessionId, {
           name: item.file.name,
-          mimeType: MIME_BY_EXTENSION[extension(item.file.name)] || 'application/octet-stream',
+          mimeType: attachmentType(item.file),
           size: item.file.size,
           batchId: item.batchId
         })
@@ -342,4 +342,28 @@ export async function terminalAttachmentPaths(api, sessionId, fileIds) {
   } catch (error) {
     throw new Error(TERMINAL_COPY[error?.status] || 'The attachments could not be handed to the agent.')
   }
+}
+
+export const attachmentType = file => MIME_BY_EXTENSION[extension(file.name)] || 'application/octet-stream'
+
+export function composerFiles(list, pasted = false) {
+  const now = new Date()
+  return Array.from(list || [], (file, index) => terminalSafeFile(file, { pasted, now, index }))
+}
+
+// A spreadsheet selection can carry a picture of itself. Prefer the selected text.
+export function pasteAttachments(event, add) {
+  if (event.clipboardData?.getData('text/plain')) return
+  const files = event.clipboardData?.files
+  if (files?.length) {
+    event.preventDefault()
+    add(files, true)
+  }
+}
+
+export function sizeLabel(bytes) {
+  if (!Number.isFinite(bytes)) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} KiB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`
 }

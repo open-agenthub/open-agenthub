@@ -66,6 +66,7 @@ function sharedLine(s) {
 // "Running" covers a session idle at its prompt, and the time is when somebody last used it (an
 // unattended run: when it started). Neither is agent activity, so neither is called that.
 function since(s) {
+  if (s.waitingForFiles) return ''
   const value = age(s.lastActivityAt)
   return value && `${s.phase === 'Pending' ? 'Requested' : s.mode === 'Interactive' ? 'Last used' : 'Started'} ${value}${value === 'just now' ? '' : ' ago'}`
 }

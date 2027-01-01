@@ -50,7 +50,7 @@ async function copy(label, text) {
   </section>
 </template>
 <style scoped>
-.connection-pane { max-width: 760px; padding: 26px 30px; min-width: 0; }
+.connection-pane { max-width: 760px; min-width: 0; }
 h3 { font-size: 22px; margin: 0 0 16px; }
 h4 { margin: 0 0 12px; }
 p { color: var(--muted); font-size: 13px; line-height: 1.6; }

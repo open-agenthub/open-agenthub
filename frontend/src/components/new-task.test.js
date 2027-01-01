@@ -768,3 +768,56 @@ describe('Cancel while a task starts (#946)', () => {
     } finally { vi.useRealTimers() }
   })
 })
+
+it('uses composer previews for local files and sends only the manifest at Start', async () => {
+  const wrapper = await page()
+  const file = new File(['abc'], 'first draft.txt', { type: 'text/plain' })
+  const image = new File(['img'], 'image.png', { type: 'image/png' })
+  await wrapper.get('.task-card').trigger('drop', { dataTransfer: { types: ['Files'], files: [file] } })
+  const prompt = wrapper.get('[data-new-task]')
+  await prompt.trigger('paste', { clipboardData: { files: [image], getData: () => 'copied text' } })
+  expect(wrapper.findAll('[data-attachment]')).toHaveLength(1)
+  await prompt.trigger('paste', { clipboardData: { files: [image], getData: () => '' } })
+  expect(wrapper.findAll('[data-attachment]')).toHaveLength(2)
+  expect(mocks.api.createSession).not.toHaveBeenCalled()
+  await prompt.setValue('Compare')
+  await submit(wrapper)
+  expect(mocks.api.createSession.mock.calls[0][1].files).toEqual([
+    { name: 'first-draft.txt', mimeType: 'text/plain', size: 3 },
+    { name: expect.stringMatching(/^pasted-image-.*\.png$/), mimeType: 'image/png', size: 3 }
+  ])
+  wrapper.unmount()
+})
+
+it('keeps the selected files when an older hub refuses the start', async () => {
+  const wrapper = await page()
+  mocks.api.createSession.mockRejectedValueOnce(Object.assign(new Error('missing'), { status: 404 }))
+  await wrapper.get('[data-new-task]').setValue('Read')
+  await wrapper.get('.task-card').trigger('drop', { dataTransfer: { types: ['Files'], files: [new File(['abc'], 'notes.txt')] } })
+  await submit(wrapper)
+  expect(wrapper.text()).toContain('Update the hub')
+  expect(wrapper.get('[data-attachment]').text()).toContain('notes.txt')
+  wrapper.unmount()
+})
+
+it('allows a start without browser storage and explains when Cancel is too late for the file transfer', async () => {
+  const wrapper = await page()
+  const file = new File(['abc'], 'notes.txt', { type: 'text/plain' })
+  await wrapper.get('.task-card').trigger('drop', { dataTransfer: { types: ['Files'], files: [file] } })
+  expect(wrapper.text()).toContain('Keep this page open')
+  let respond
+  mocks.api.createSession.mockImplementationOnce((_, options) => {
+    options.sending()
+    return new Promise(resolve => { respond = resolve })
+  })
+  await submit(wrapper)
+  await wrapper.get('[data-new-cancel]').trigger('click')
+  respond({ id: 's', waitingForFiles: { missing: 1, total: 1 } })
+  await flushPromises()
+  expect(wrapper.get('[data-start-note]').text()).toContain('check the file transfer')
+  expect(wrapper.emitted('started')).toHaveLength(1)
+  await wrapper.get('[data-open-started]').trigger('click')
+  expect(wrapper.emitted('created')[0][0].id).toBe('s')
+  expect(mocks.api.createSession).toHaveBeenCalledTimes(1)
+  wrapper.unmount()
+})
