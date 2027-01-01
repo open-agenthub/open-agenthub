@@ -8,7 +8,7 @@ const downloads = useDownloads()
 const selections = computed(() => downloads?.uploads?.value.filter(row => row.state !== 'pending') ?? [])
 const outcomes = {
   cancelled: 'Cancelled', approved: 'Approved, waiting for the agent', sending: 'Sending', uploaded: 'Uploaded', declined: 'Declined', expired: 'Expired',
-  page_changed: 'Page changed', changed: 'File changed', unconfirmed: 'Check the website before trying again'
+  full: 'Upload space full. Close finished tabs or reload the page.', page_changed: 'Page changed', changed: 'File changed', unconfirmed: 'Check the website before trying again'
 }
 const rows = computed(() => downloads?.items.value.filter(row => row.state !== 'armed' && row.state !== 'missed'
   && row.reason !== 'cancelled') ?? [])

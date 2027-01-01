@@ -5,7 +5,7 @@ import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { safeDisplayName, sensitiveWorkspacePath } from '../files/paths.mjs';
 
-const limit = 49 * 1024 * 1024;
+const limit = 50 * 1024 * 1024;
 const directory = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 
 // Pin each directory while opening its child. A path checked before an approval
@@ -57,6 +57,7 @@ const messages = {
   invalid: 'Use Files IDs or regular workspace files within the file limits. Hidden files and links are excluded.',
   busy: 'Another upload is waiting for the owner.',
   routine: 'This routine cannot request an upload.',
+  full: 'Browser upload space is full. Close finished tabs or reload the page before asking again.',
   changed: 'The file changed. Nothing was sent.',
   expired: 'The owner did not approve the request within 30 minutes.',
   cancelled: 'The upload was cancelled.',

@@ -128,7 +128,7 @@ register('browser_download_status', {
 });
 register('browser_upload', {
   description: 'Ask the session owner to send one selection to a file input, button or label in the latest snapshot. '
-    + 'Use a Files ID or an absolute workspace path for each file. Up to 10 files and 49 MiB total, or lower Files limits. '
+    + 'Use a Files ID or an absolute workspace path for each file. Up to 10 files and 50 MiB total, or lower Files limits. '
     + 'HTTPS only except loopback. The page can forward the files immediately. Returns an id. Call browser_upload_status with it to wait and send. Never repeat an uncertain upload.',
   inputSchema: z.object({
     ref: z.string().regex(/^e\d+-\d+$/).max(64),

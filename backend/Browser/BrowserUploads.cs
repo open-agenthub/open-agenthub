@@ -17,7 +17,7 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
     ISessionService sessions, SessionFileOptions options, IArtifactStore artifacts, IEnumerable<INotifier> notifiers,
     IBrowserSessionLock locks, IConfiguration configuration)
 {
-    public const long Limit = 49L * 1024 * 1024;
+    public const long Limit = 50L * 1024 * 1024;
 
     private static SessionFileActor Actor(SessionRecord session) =>
         new(session.Id, session.Owner, session.Owner, false, false);
@@ -100,13 +100,14 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
             var metadata = new
             {
                 target.ClientId, target.Site, target.Ticket,
-                Files = target.Files.Select(p => new { p.Name, p.Size, p.Sha256, MimeType = UploadMime(p.Name) })
+                Files = target.Files.Select(p => new { p.Name, p.Size, p.Sha256 })
             };
             UploadReply reply;
             try { reply = await runtime.UploadAsync(browser, lease, metadata, content, ct); }
             catch (Exception) when (content.SourceFailed) { return state = "changed"; }
             return state = reply.Uploaded ? "uploaded" : reply.Error switch
             {
+                "browser_upload_full" => "full",
                 "browser_upload_changed" => "changed",
                 "browser_upload_unconfirmed" => "unconfirmed",
                 _ => "page_changed"
@@ -115,18 +116,7 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
         finally { await store.FinishAsync(session, id, state, CancellationToken.None); }
     }
 
-    // Forms often check File.type before they accept a selection. Use the
-    // displayed extension, never a content type supplied by the tool caller.
-    private static string UploadMime(string name) => Path.GetExtension(name).ToLowerInvariant() switch
-    {
-        ".csv" => "text/csv",
-        ".json" => "application/json",
-        ".zip" => "application/zip",
-        _ => SessionFileValidator.MimeForName(name)
-    };
-
-    // Only the supervisor buffers a whole selection. It compares all digests
-    // before setting the field, including for files reopened on another replica.
+    // The supervisor verifies every digest before attaching the local paths.
     private sealed class Selection(ISessionFileService files, SessionFileActor actor, UploadPart[] parts,
         Stream workspace, CancellationToken cancellation) : HttpContent
     {

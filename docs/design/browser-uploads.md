@@ -40,7 +40,7 @@ as soon as the selection changes.
 Accept readable Files IDs from the session or regular workspace files.
 Reject hidden paths, credential files, links and special files. Pin each
 directory while opening the next component. Apply Files limits and a
-49 MiB total cap while reading. Record the ordered selection with sizes
+50 MiB total cap while reading. Record the ordered selection with sizes
 and SHA-256 digests. A decision expires after 30 minutes. Another replica
 can claim the approved selection once and recheck the files. Read again,
 count and hash the bytes during transfer and withhold the entire selection
@@ -64,11 +64,32 @@ because only the original process knows the workspace paths.
 
 Delivery has a separate two-minute deadline. Allow one more minute for
 the hub to record the outcome before reporting an interrupted transfer
-as uncertain. Never reopen a claimed selection. The browser library
-rejects in-memory files at 50 MiB combined, so the largest whole MiB
-limit we can promise is 49. Use the displayed name for the media type.
+as uncertain. Never reopen a claimed selection.
+
+## Browser storage
+
+The supervisor streams each selection to a private random folder under
+`/data/uploads`, hashing as it writes. Separate directories preserve order
+and allow repeated masked names. Directories use mode 0700 and files 0600.
+Only after all hashes match does the local browser connection pass paths
+to the original input handle. Chromium determines media types by name.
+
+A page can retain a File after its input changes. Keep each selection
+until the top document changes, the tab closes or the browser stops.
+A same-document navigation keeps the files. Clear leftovers on startup.
+
+The profile shares the disk-backed data volume, which has no size limit
+in the chart. Downloads have a separate 64 MiB memory volume. Reserve at
+most 100 MiB across 32 selections so two maximum selections fit and even
+empty files are bounded. Check free space first and leave 16 MiB of
+headroom. Refuse the next selection when full instead of removing files
+that a page might still need.
 
 ## Alternatives considered
+
+Passing in-memory data over the debugging connection makes large uploads
+CPU intensive and rejects 50 MiB. Increasing the timeout would leave
+both the memory cost and the size restriction in place.
 
 Keeping bytes in the hub during approval would tie delivery to one
 replica and reserve memory while a person is away. Checking just a path

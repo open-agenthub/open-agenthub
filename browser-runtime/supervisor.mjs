@@ -1,3 +1,5 @@
+import { BrowserUploads } from './uploads.mjs';
+import { join } from 'node:path';
 import { BrowserDownloads } from './downloads.mjs';
 import { BrowserPort, BrowserProcess } from './browser-process.mjs';
 import { PageText } from './page-text.mjs';
@@ -337,6 +339,7 @@ export class BrowserSupervisor {
     this.addCookiesSettleMs = options.addCookiesSettleMs ?? ADD_COOKIES_SETTLE_MS;
     this.clipboardBudgetMs = options.clipboardBudgetMs ?? CLIPBOARD_BUDGET_MS;
     this.pageText = new PageText();
+    this.uploads = new BrowserUploads(options.dataDirectory && join(options.dataDirectory, 'uploads'));
     this.downloads = new BrowserDownloads(this, options.downloadDirectory);
     this.pageTools = new PageTools(this.cdpUrl, this.pageText.read, this.downloads);
     this.preparationUrl = options.preparationUrl ?? (process.env.AGENTHUB_BROWSER_PREPARATION_URL ||
@@ -616,7 +619,9 @@ export class BrowserSupervisor {
   }
 
   async watchDialogPage(page) {
+    let topFrame;
     const clear = () => {
+      if (topFrame) this.uploads.release(topFrame);
       this.dialogOrigins.delete(page);
       for (const dialog of this.dialogs.keys())
         if (dialog.page() === page) this.dialogs.delete(dialog);
@@ -628,7 +633,14 @@ export class BrowserSupervisor {
     try {
       const session = await this.context.newCDPSession(page);
       const origins = new Map();
-      session.on('Page.frameNavigated', ({ frame }) => origins.set(frame.id, frame.securityOrigin));
+      session.on('Page.frameNavigated', ({ frame }) => {
+        origins.set(frame.id, frame.securityOrigin);
+        // Same-document history changes leave File objects readable.
+        if (!frame.parentId) {
+          topFrame = frame.id;
+          this.uploads.release(frame.id, frame.loaderId);
+        }
+      });
       session.on('Page.frameDetached', ({ frameId }) => origins.delete(frameId));
       session.on('Page.javascriptDialogOpening', event => {
         this.dialogOrigins.set(page, { site: dialogOrigin(event.url), origin: origins.get(event.frameId) });
@@ -639,7 +651,9 @@ export class BrowserSupervisor {
         if (!origins.has(frame.id)) origins.set(frame.id, frame.securityOrigin);
         childFrames?.forEach(remember);
       }
-      remember((await session.send('Page.getFrameTree')).frameTree);
+      const { frameTree } = await session.send('Page.getFrameTree');
+      topFrame ??= frameTree.frame.id;
+      remember(frameTree);
     } catch { this.dialogOrigins.delete(page); }
   }
 
@@ -724,16 +738,11 @@ export class BrowserSupervisor {
           if (!await this.prepareText()) return reply({ error: 'browser_text_unavailable' });
           return reply(await this.pageTools.prepareUpload(meta));
         }
-        const files = await readUpload(request, meta.files);
-        const field = await this.pageTools.takeUpload(meta, files.length);
-        // The page can start sending the file before its change handler returns.
-        // Never retry on a navigation or a lost response.
-        try {
-          await field.setInputFiles(files, { timeout: 15000 });
-          return reply({ uploaded: true });
-        } catch { return reply({ error: 'browser_upload_unconfirmed' }); }
+        return reply(await this.uploads.select(request, meta.files,
+          () => this.pageTools.takeUpload(meta, meta.files.length)));
       } catch (error) {
-        const known = ['browser_upload_changed', 'browser_upload_field', 'stale_browser_reference', 'browser_upload_https', 'browser_connection_lost'];
+        request.resume();
+        const known = ['browser_upload_full', 'browser_upload_changed', 'browser_upload_field', 'stale_browser_reference', 'browser_upload_https', 'browser_connection_lost'];
         return reply({ error: known.includes(error.message) ? error.message : 'browser_upload_failed' });
       }
     }
@@ -820,6 +829,7 @@ export class BrowserSupervisor {
     await this.checkpointTail;
     const cookies = await this.context.cookies();
     await this.process.stop();
+    await this.uploads.reset();
     await this.process.start();
     await this.attach(Date.now() + this.startBudgetMs);
     await this.context.addCookies(cookies);
@@ -832,6 +842,7 @@ export class BrowserSupervisor {
   }
 
   async start() {
+    await this.uploads.reset();
     const deadline = Date.now() + this.startBudgetMs;
     this.restricted = await this.process?.restricted() ?? false;
     await this.process?.start();
@@ -1007,38 +1018,8 @@ export class BrowserSupervisor {
     if (this.healthServer) await new Promise(resolve => this.healthServer.close(resolve));
     await this.browser?.close().catch(error => diagnostic('browser disconnect failed', error));
     await this.process?.stop();
+    await this.uploads.reset();
   }
-}
-
-// The hub sends the approved manifest and one concatenated stream. Do not
-// expose a partial selection to the page if any of the files has changed.
-async function readUpload(request, manifest) {
-  const changed = () => new Error('browser_upload_changed');
-  if (!Array.isArray(manifest) || !manifest.length || manifest.length > 10) throw changed();
-  let total = 0;
-  const files = manifest.map(({ name, size, mimeType = 'application/octet-stream' }) => {
-    if (typeof name !== 'string' || !name.trim() || name.length > 255 || /[\\/\x00-\x1f]/.test(name) ||
-        !Number.isSafeInteger(size) || size < 0 || (total += size) > 49 * 1024 * 1024) throw changed();
-    return { name, buffer: Buffer.alloc(size), mimeType };
-  });
-  let index = 0;
-  let offset = 0;
-  const hashes = files.map(() => createHash('sha256'));
-  for await (let chunk of request) {
-    while (chunk.length) {
-      const file = files[index];
-      if (!file) throw changed();
-      const length = Math.min(file.buffer.length - offset, chunk.length);
-      hashes[index].update(chunk.subarray(0, length));
-      chunk.copy(file.buffer, offset, 0, length);
-      offset += length;
-      chunk = chunk.subarray(length);
-      total -= length;
-      if (offset === file.buffer.length) { index++; offset = 0; }
-    }
-  }
-  if (total || hashes.some((hash, i) => hash.digest('hex') !== manifest[i].sha256)) throw changed();
-  return files;
 }
 
 async function readJsonRequestBounded(request, maxBytes, ErrorType = ViewportRequestError) {
@@ -1124,7 +1105,7 @@ async function main() {
   const [, , command, ...args] = process.argv;
   const launcher = command ? new BrowserProcess(command, args, process.env.AGENTHUB_BROWSER_DATA_DIR || '/data',
     () => process.exit(1)) : null;
-  const supervisor = new BrowserSupervisor({ launcher, compatibility: new BrowserPort() });
+  const supervisor = new BrowserSupervisor({ launcher, dataDirectory: process.env.AGENTHUB_BROWSER_DATA_DIR || '/data', compatibility: new BrowserPort() });
   delete process.env.AGENTHUB_BROWSER_LEASE_TOKEN;
   const terminate = async () => { await supervisor.shutdown(); process.exit(0); };
   process.once('SIGTERM', terminate);

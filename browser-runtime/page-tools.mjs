@@ -144,7 +144,8 @@ export class PageTools {
         this.clients.delete(id);
         oldest.session.drop();
       }
-      const session = new BrowserSession(this.backend, chromium);
+      const session = new BrowserSession(this.backend, chromium, (engine, endpoint) =>
+        engine.connectOverCDP(endpoint, { timeout: 30_000, noDefaults: true, isLocal: true }));
       client = { id: randomUUID(), session, pending: new Set(), failures: new Set() };
       session.onDialog = () => { for (const notify of client.pending) notify(); };
     }
