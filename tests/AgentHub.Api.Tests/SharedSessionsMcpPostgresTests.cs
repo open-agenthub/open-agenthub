@@ -77,10 +77,11 @@ public class SharedSessionsMcpPostgresTests
         Assert.IsType<BadRequestObjectResult>(await controller.SendMessage("a", new("b", "hello", Priority: true), default));
         Assert.IsType<BadRequestObjectResult>(await controller.SendMessage("a", new("b", "hello", Interrupt: true), default));
         await AssertManagementDenied(controller);
-        Assert.IsType<OkObjectResult>(await controller.SendMessage("a", new("b", "hello"), default));
+        Assert.IsType<OkObjectResult>(await controller.SendMessage("a", new("b", "hello value-of-a value-of-b"), default));
         var messages = new PostgresSessionMessageStore(db.Configuration);
         var message = Assert.Single(await messages.ListPageAsync("bob", "b", null, 10));
         Assert.Equal("alice", message.FromOwner);
+        Assert.Equal("hello [secret:SENDER] value-of-b", message.Body);
         Assert.Equal("a (owner: alice)", message.FromTitle);
         Assert.False(message.Priority);
         Assert.Equal(1L, await db.ScalarAsync<long>("SELECT count(*) FROM cross_owner_message_audit WHERE sender_owner='alice' AND recipient_owner='bob'"));
@@ -290,6 +291,7 @@ public class SharedSessionsMcpPostgresTests
         {
             nameof(ISessionService.ListSessionsAsync) => List((string)args![0]!),
             nameof(ISessionService.GetSessionAsync) when Store is not null => Get((string)args![0]!, (string)args[1]!),
+            nameof(ISessionService.MaskSessionTextsAsync) => Task.FromResult<IReadOnlyList<string>>(((IReadOnlyList<string>)args![1]!).Select(t => t.Replace($"value-of-{args[0]}", "[secret:SENDER]")).ToList()),
             _ => throw new InvalidOperationException($"Unexpected service operation: {method?.Name}")
         };
         private async Task<IReadOnlyList<SessionInfo>> List(string owner)
