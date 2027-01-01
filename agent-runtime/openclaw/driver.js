@@ -63,11 +63,19 @@ function savedChat(env) {
   try {
     const dir = path.join(env.OPENCLAW_STATE_DIR || path.join(env.HOME, '.openclaw'),
       'agents', agentId(env), 'sessions');
-    const index = JSON.parse(fs.readFileSync(path.join(dir, 'sessions.json'), 'utf8'));
+    const file = path.join(dir, 'sessions.json');
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })) return null;
+    const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!index || typeof index !== 'object' || Array.isArray(index)) throw new Error();
+    let found = false;
     const prefix = 'agent:' + agentId(env) + ':';
     let selected;
     for (const [key, row] of Object.entries(index)) {
-      if (!key.startsWith(prefix) || !/^[a-z0-9][a-z0-9_.-]*$/i.test(key.slice(prefix.length))) continue;
+      if (!key.startsWith(prefix) && key !== 'global') continue;
+      // /session accepts spaces, punctuation and Unicode. The full key is one CLI argument.
+      if (/^(?:subagent:|cron:|acp:|hook:|heartbeat$)/i.test(key.slice(prefix.length))) continue;
+      found = true;
+      if (/[\u0000-\u001f\u007f]/.test(key)) continue;
       const at = row?.lastInteractionAt ?? row?.updatedAt;
       if (!Number.isFinite(at) || !/^[a-z0-9_-]+$/i.test(row?.sessionId || '')) continue;
       // Use the local archive directory. A previous pod's absolute sessionFile need not exist here.
@@ -76,6 +84,7 @@ function savedChat(env) {
       if (!stat?.isFile() || !stat.size) continue;
       if (!selected || at > selected.at) selected = { key, at };
     }
+    if (!found) return null;
     if (selected) return selected.key;
   } catch { /* An unreadable index needs the same advice as a missing one. */ }
   const message = 'OpenClaw could not find a saved chat. Check the saved session before resuming.';
@@ -92,8 +101,8 @@ function buildCommand(env, allowResume) {
 
   if (mode === 'interactive') {
     const args = ['tui', '--local'];
-    if (restoredResume)
-      args.push('--session', savedChat(env));
+    const key = restoredResume && savedChat(env);
+    if (key) args.push('--session', key);
     // `--message <text>` is documented as "Send an initial message after connecting": the TUI
     // comes up and submits the task itself, so an API-created session is already working when a
     // person opens its terminal. OpenClaw has no positional prompt on `tui`, unlike the other
@@ -102,10 +111,12 @@ function buildCommand(env, allowResume) {
     // Never on a resume: the restored session already holds the task, and sending it again would
     // make the agent start its work from the top.
     if (prompt && !restoredResume) args.push('--message', prompt);
+    const notice = restoredResume && !key
+      ? { notice: 'There was no saved chat yet. Send a message to begin.' } : {};
     if (env.AGENTHUB_OPENCLAW_LOGIN === '1') {
-      return { cmd: 'bash', args: [path.join(__dirname, 'login.sh'), ...args] };
+      return { cmd: 'bash', args: [path.join(__dirname, 'login.sh'), ...args], ...notice };
     }
-    return { cmd: 'openclaw', args };
+    return { cmd: 'openclaw', args, ...notice };
   }
 
   const args = ['agent', '--local', '--agent', agentId(env)];

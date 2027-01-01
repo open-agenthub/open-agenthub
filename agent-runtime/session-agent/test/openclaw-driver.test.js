@@ -81,11 +81,25 @@ test('older sessions with two chats keep both and reopen the latest conversation
   assert.equal(driver.buildCommand(env, true).args.at(-1), 'agent:main:other');
   assert.equal(fs.readdirSync(dir).filter(name => name.endsWith('.jsonl')).length, 3);
   env.TERMINATION_MESSAGE_PATH = path.join(root, 'reason');
-  for (const broken of ['{}', '{']) {
+  for (const broken of ['{"agent:main:one":{"sessionId":"gone","updatedAt":1}}', '{', '[]']) {
     fs.writeFileSync(index, broken);
     assert.throws(() => driver.buildCommand(env, true), /saved chat/);
     assert.match(fs.readFileSync(env.TERMINATION_MESSAGE_PATH, 'utf8'), /saved chat/);
   }
+});
+
+test('a pause before the first chat opens a terminal without resending the task', t => {
+  const root = saved(t, { 'cron:job': { sessionId: 'other', updatedAt: 1 } });
+  const env = environment({ OPENCLAW_STATE_DIR: root, AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1',
+    AGENTHUB_PROMPT: 'original' });
+  for (const remove of [false, true]) {
+    if (remove) fs.unlinkSync(path.join(root, 'agents/main/sessions/sessions.json'));
+    const command = driver.buildCommand(env, true);
+    assert.deepEqual(command.args, ['tui', '--local']);
+    assert.match(command.notice, /no saved chat yet/);
+  }
+  env.OPENCLAW_STATE_DIR = saved(t, { 'über uns:mai': { sessionId: 'other', updatedAt: 2 } });
+  assert.equal(driver.buildCommand(env, true).args.at(-1), 'agent:main:über uns:mai');
 });
 
 test('OpenClaw interactive session starts on its prompt, except when resuming', t => {
