@@ -137,3 +137,26 @@ a local bare repository. It asserts exit 128 and Git's exact missing-branch erro
 script regression injects credential-bearing output and asserts that neither stdout nor the
 termination file contains those values. PostgreSQL tests exercise the actual migration, column
 projection and targeted update, including resume clearing the old failure.
+
+## What another agent can see
+
+The session tools use the existing access checks. For a visible start problem the hub selects
+a fixed sentence and action from the type of problem. It never quotes the diagnostic in the
+tool response or the parent notice. A clone error can contain both an address and arbitrary
+text supplied by a server. Masking known credentials alone would still leave that text.
+An unknown cause gets no retry recommendation.
+
+The database records the first observation of a continuous problem. This time can be
+later than the actual failure and is unknown for older failures. Directory reads use
+the same session projection as detail reads so looking up the advice costs no extra
+query per entry. Asking the cluster for events for every entry would slow down lists.
+
+## Parent inbox
+
+The recovery pass checks suspect pods even when the owner has no session page open.
+A failure qualifies immediately. A capacity wait must still be visible after two minutes
+to avoid reporting normal scheduling delays. One database statement claims the notice
+and writes the inbox entry, checking the parent and owner again. A failure during the
+same wait updates that entry. A parent that already read the wait gets no second alert.
+A healthy start clears the incident. A process-local flag would lose that distinction
+after a restart and could send duplicates from two replicas.

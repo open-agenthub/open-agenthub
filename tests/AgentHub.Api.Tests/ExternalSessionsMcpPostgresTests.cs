@@ -25,6 +25,23 @@ public class ExternalSessionsMcpPostgresTests
         Assert.DoesNotContain("private body", send);
     }
 
+    [PostgreSqlFact]
+    public async Task OwnerToolsDescribeTheFailureWithoutTheRepositoryDiagnostic()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("alice", "child");
+        await db.Sessions.SetFailureReasonAsync("child", "clone: https://alice:canary@example.com/repo", true);
+        var (remote, tools, _) = await Clients(db);
+        var entry = Assert.Single(await tools.ListAgents());
+        Assert.Equal("clone", entry.StartProblem!.Code);
+        var detail = await tools.GetSession("child");
+        Assert.Equal(entry.StartProblem, detail.StartProblem);
+        Assert.Equal(entry.StartProblem.Message, detail.FailureReason);
+        var external = Assert.IsType<SessionInfo>(Assert.IsType<OkObjectResult>((await remote.Get("child", default)).Result).Value);
+        Assert.Equal(detail.FailureReason, external.FailureReason);
+        Assert.DoesNotContain("example.com", external.FailureReason);
+    }
+
     [PostgreSqlTheory]
     [InlineData(ShareRole.Viewer)]
     [InlineData(ShareRole.Collaborator)]
@@ -183,7 +200,7 @@ public class ExternalSessionsMcpPostgresTests
         private static SessionInfo Info(SessionRecord r) => new()
         {
             Id = r.Id, Owner = r.Owner, Title = r.Title, Mode = r.Mode,
-            Phase = r.Status, ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId
+            FailureReason = r.FailureReason, Phase = r.Status, ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId
         };
     }
 }

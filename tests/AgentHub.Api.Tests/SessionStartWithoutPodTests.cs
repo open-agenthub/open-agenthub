@@ -42,6 +42,33 @@ public class SessionStartWithoutPodTests
         public async ValueTask DisposeAsync() { await Rig.DisposeAsync(); await Database.DisposeAsync(); }
     }
 
+    [PostgreSqlFact]
+    public async Task DirectoryOfTwoHundredUsesTheSameStartAdviceAsDetail()
+    {
+        await using var scene = await Scene.StartAsync("Pending");
+        await scene.SqlAsync("""
+            INSERT INTO sessions (id, agent_session_id, owner, title, mode, callback_token, status, failure_reason)
+            SELECT 'peer' || i, 'agent' || i, 'owner', 'Peer', 'Interactive', 'fixture' || i, 'Failed', 'clone: canary'
+            FROM generate_series(1,199) i
+            """);
+        scene.Rig.LivePod = true;
+        scene.Rig.AgentPod = new V1Pod
+        {
+            Metadata = new() { Name = "session-sid", Labels = new Dictionary<string, string> { ["agenthub.dev/session"] = "sid" } },
+            Status = new() { Phase = "Pending", Conditions = [new() { Type = "PodScheduled", Status = "False", Reason = "Unschedulable" }] }
+        };
+        var first = await scene.Service.GetSessionAsync("owner", "sid");
+        Assert.Equal("scheduling", first!.StartProblem!.Code);
+        var directory = await scene.Service.ListSessionsAsync("owner");
+        Assert.Equal(200, directory.Count);
+        Assert.All(directory.Where(s => s.Id != "sid"), s => Assert.Equal("clone", s.StartProblem!.Code));
+        var wait = directory.Single(s => s.Id == "sid").StartProblem;
+        Assert.NotNull(wait!.Since);
+        Assert.Equal(wait, (await scene.Service.GetSessionAsync("owner", "sid"))!.StartProblem);
+        scene.Rig.AgentPod = null;
+        Assert.Null((await scene.Service.GetSessionAsync("owner", "sid"))!.StartProblem);
+    }
+
     [PostgreSqlTheory]
     [InlineData("read first")]
     [InlineData("recovery first")]

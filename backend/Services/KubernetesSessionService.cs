@@ -4464,6 +4464,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var reason = failure?.Message;
         if (reason == record.FailureReason) return;
         await _store.SetFailureReasonAsync(record.Id, reason, failure?.Terminal == true, ct);
+        record.StartProblemAt = reason is null ? null : record.StartProblemAt ?? DateTime.UtcNow;
         record.FailureReason = reason;
         if (failure?.Terminal == true) record.Status = SessionStatus.Failed;
     }
@@ -4513,6 +4514,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         WaitingForFiles = r.StartFiles is { Released: null, Expired: false } start
             ? new(start.Files.Count(file => file.Id is null || file.Id == start.FailedId), start.Files.Length, start.Deadline, start.Confirmed, start.ReadFailed)
             : null,
+        StartProblem = StartProblem.Describe(phase, r.StartFiles?.Expired == true ? StartFiles.TimeoutReason : r.FailureReason, r.StartProblemAt),
         FailureReason = r.StartFiles?.Expired == true ? StartFiles.TimeoutReason : string.IsNullOrEmpty(r.FailureReason) ? null : SessionStartupFailure.Redact(r.FailureReason),
         Phase = phase, PodIp = podIp, CreatedAt = r.CreatedAt, Schedule = r.Schedule,
         TimeZone = r.Mode == SessionMode.Scheduled ? r.TimeZone : null,

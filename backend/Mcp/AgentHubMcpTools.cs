@@ -429,7 +429,7 @@ public sealed class AgentHubMcpTools(
     {
         var all = await external.ListAsync(Owner, ct);
         return all.Where(s => projectId is null || s.ProjectId == projectId)
-            .Select(s => new AgentSummary(s.Id, s.Title, s.Description, s.Phase, s.ProjectId, s.Owner, s.AccessRole ?? "Owner", s.CanWrite ?? true))
+            .Select(s => new AgentSummary(s.Id, s.Title, s.Description, s.Phase, s.ProjectId, s.Owner, s.AccessRole ?? "Owner", s.CanWrite ?? true, s.StartProblem))
             .ToList();
     }
 
@@ -577,7 +577,7 @@ public sealed class AgentHubMcpTools(
 }
 
 public record AgentSummary(string Id, string Title, string? Description, string Phase, string? ProjectId,
-    string? Owner = null, string? AccessRole = null, bool? CanWrite = null);
+    string? Owner = null, string? AccessRole = null, bool? CanWrite = null, StartProblem? StartProblem = null);
 
 public record AgentMessageResult(string Id, string To, string Title, string DeliveredVia = MessageDeliveryVia.Inbox,
     string? Reason = null);

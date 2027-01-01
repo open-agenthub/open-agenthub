@@ -846,6 +846,8 @@ public record RepositorySettingsReport(string[] LeftOut, string[] Present, strin
 public record SessionInfo
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StartProblem? StartProblem { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WaitingForFiles? WaitingForFiles { get; init; }
     public string[]? RoutineUploadSites { get; init; }
     /// <summary>Display only. Never used as the model to launch.</summary>

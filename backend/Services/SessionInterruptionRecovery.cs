@@ -84,7 +84,7 @@ public sealed class SessionInterruptionRecoveryService(
     ISessionExpiryLock locks,
     SessionInterruptionOptions options,
     ILogger<SessionInterruptionRecoveryService> logger,
-    TimeProvider? clock = null) : BackgroundService
+    TimeProvider? clock = null, StartProblemMonitor? problems = null) : BackgroundService
 {
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
     /// <summary>
@@ -100,7 +100,7 @@ public sealed class SessionInterruptionRecoveryService(
     {
         var ids = await interruptions.ListCandidateIdsAsync(ct);
         var starts = await interruptions.ListOldStartsAsync(ct: ct);
-        if (ids.Count == 0 && starts.Count == 0) return 0;
+        if (problems is null && ids.Count == 0 && starts.Count == 0) return 0;
         var pods = await runtime.ListAgentPodsAsync(ct);
         var rows = await interruptions.GetManyAsync(ids, ct);
         var acted = 0;
@@ -134,6 +134,7 @@ public sealed class SessionInterruptionRecoveryService(
                 logger.LogWarning(exception, "Checking the start of session {SessionId} failed; retrying next pass", id);
             }
         }
+        if (problems is not null) await problems.ObserveAsync(pods, ct);
         return acted;
     }
 

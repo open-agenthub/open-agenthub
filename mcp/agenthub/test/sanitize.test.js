@@ -104,3 +104,10 @@ test('sanitizeSession says whether and why the repository\'s own agent settings 
   const answer = { id: 's1', repositorySettings: false, repositorySettingsReason: 'The owner has not allowed them.' };
   assert.deepEqual(sanitizeSession(answer), answer);
 });
+
+test('a session and its directory entry retain start advice', async () => {
+  const startProblem = { code: 'clone', message: 'Clone failed.', since: null, retry: false, action: 'Check the address.' };
+  const entry = { id: 'child', startProblem };
+  assert.deepEqual(sanitizeSession({ ...entry, callbackToken: 'omit' }), entry);
+  assert.deepEqual(sanitizeSession([entry]), [entry]);
+});
