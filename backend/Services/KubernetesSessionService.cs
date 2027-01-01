@@ -3004,7 +3004,6 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             // and "replace" fails on a member that is not there.
             if (prompt is not null) operations.Add(new { op = "add", path = ScheduledTemplatePrompt.ValuePath(spec), value = prompt });
             if (browser is { } on) operations.AddRange(ScheduledTemplateBrowser.Operations(spec, on));
-            // An older runtime does not name its run, so the hub would refuse it the browser (BrowserRequestAuthorizer).
             if (record.UploadSitesEdited)
             {
                 const string path = "/spec/jobTemplate/spec/template/metadata/annotations";
@@ -3015,7 +3014,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 operations.Add(new { op = "add", path = path + "/" + RoutineUploadPolicy.Annotation,
                     value = string.Join(",", record.RoutineUploadSites.Values) });
             }
-            if ((browser == true || record.RoutineUploadSites.Count > 0) && string.IsNullOrWhiteSpace(record.Image))
+            // An older runtime cannot identify its run or select files from its own output.
+            if ((browser == true || (record.UploadSitesEdited && record.RoutineUploadSites.Count > 0)) && string.IsNullOrWhiteSpace(record.Image))
                 operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages)));
             try
             {

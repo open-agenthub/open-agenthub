@@ -71,7 +71,7 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
                 WHERE session_id=s.id AND owner=s.owner AND launch=s.model_launch AND site=@site
                     AND s.mode='Interactive' FOR SHARE
             ) g ON true
-            WHERE s.id=@session AND s.owner=@owner AND b.lease_id=@lease AND b.phase='Running' AND s.mode='Interactive' AND b.run_uid IS NULL
+            WHERE s.id=@session AND s.owner=@owner AND b.lease_id=@lease AND b.phase='Running' AND s.mode<>'Scheduled' AND b.run_uid IS NULL
             ON CONFLICT DO NOTHING
             """ : """
             WITH permitted AS (
