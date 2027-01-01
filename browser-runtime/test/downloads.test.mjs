@@ -1,5 +1,5 @@
 import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
-import { access, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { BrowserPort } from '../browser-process.mjs';
 import { tmpdir } from 'node:os';
@@ -241,6 +241,58 @@ test('one click captures only a file response', {
   });
 });
 
+test('cleanup retries a busy stage once per tick and stops when idle', async t => {
+  const downloads = new BrowserDownloads({}, '/unused');
+  t.after(() => downloads.shutdown());
+  const warning = t.mock.method(console, 'warn', () => {});
+  let attempts = 0;
+  t.mock.method(downloads, 'stageEntries', async () => {
+    if (++attempts < 3) throw Object.assign(new Error(), { code: 'EBUSY' });
+    return [];
+  });
+  await downloads.clearStage();
+  await t.waitFor(() => assert.equal(attempts, 3), { timeout: 5000 });
+  assert.equal(warning.mock.callCount(), 1);
+  assert.equal(downloads.timer, undefined);
+});
+
+test('a cleanup already listing the stage protects the current transfer', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cleanup-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = await mkdtemp(join(root, 'stage-'));
+  const downloads = new BrowserDownloads({}, directory);
+  const old = await mkdtemp(join(directory, 'click-'));
+  const current = await mkdtemp(join(directory, 'click-'));
+  const outside = join(root, 'keep');
+  await writeFile(outside, 'keep');
+  await symlink(outside, join(old, 'link'));
+  await symlink(root, join(directory, 'click-abcdef'));
+  const listed = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const list = downloads.stageEntries.bind(downloads);
+  const calls = t.mock.method(downloads, 'stageEntries', async () => {
+    const entries = await list();
+    listed.resolve();
+    await resume.promise;
+    return entries;
+  });
+  const sweep = downloads.clearStage();
+  await listed.promise;
+  await downloads.clearStage();
+  assert.equal(calls.mock.callCount(), 1);
+  // Reuse a listed name to exercise the decision at removal time.
+  await rm(current, { recursive: true });
+  await mkdir(current);
+  downloads.active = { capture: { folder: current } };
+  await writeFile(join(current, 'reading'), 'export');
+  resume.resolve();
+  await sweep;
+  assert.equal(await readFile(join(current, 'reading'), 'utf8'), 'export');
+  await access(outside);
+  await access(join(directory, 'click-abcdef'));
+  await assert.rejects(access(old), { code: 'ENOENT' });
+});
+
 test('the viewer and the agent share one slot and stream through the lease callback', {
   timeout: 90000, skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE
 }, async t => {
@@ -294,8 +346,10 @@ test('the viewer and the agent share one slot and stream through the lease callb
   await wait('/state/downloads/missed');
   const { clientId } = await call({ action: 'open' });
   const ref = (await call({ clientId, action: 'snapshot' })).value.elements[0].ref;
+  const seeded = await mkdtemp(join(directory, 'click-'));
   const transferId = 'a'.repeat(32);
   assert.equal((await call({ action: 'armDownload', transferId })).value?.transferId, transferId);
+  await assert.rejects(access(seeded), { code: 'ENOENT' });
   assert.equal((await call({ action: 'downloadClick', clientId, ref, transferId })).error, 'download_busy');
   assert.ok((await call({ action: 'cancelDownload', transferId })).value?.cancelled);
   await wait('/state/downloads/' + transferId + '/fail/cancelled');
@@ -333,6 +387,13 @@ test('the viewer and the agent share one slot and stream through the lease callb
     await checkIdle();
   }
 
+  const busy = join(directory, 'click-busy01');
+  const remove = supervisor.downloads.removeFolder.bind(supervisor.downloads);
+  const blocked = t.mock.method(supervisor.downloads, 'removeFolder', async folder => {
+    if (folder === busy) throw Object.assign(new Error(), { code: 'EBUSY' });
+    await remove(folder);
+  });
+  await mkdir(busy);
   const generated = 'e'.repeat(32);
   await page.evaluate(() => {
     const link = document.createElement('a');
@@ -345,11 +406,24 @@ test('the viewer and the agent share one slot and stream through the lease callb
   await page.getByText('Generated').click();
   assert.equal((await wait('/state/downloads/' + generated)).content, 'export');
   for (let i = 0; i < 100 && supervisor.downloads.active; i++) await new Promise(resolve => setTimeout(resolve, 20));
-  await mkdtemp(join(directory, 'click-'));
+  assert.equal(supervisor.downloads.active, undefined);
+  await access(busy);
+  blocked.mock.restore();
   const nextId = 'f'.repeat(32);
   await call({ action: 'armDownload', transferId: nextId });
-  assert.deepEqual(await readdir(directory), [basename(supervisor.downloads.active.capture.folder)]);
+  // The current folder must survive. Late work is gone within the cleanup window,
+  // even when there is no further arm to clear the stage.
+  const lateFile = async folder => {
+    const ready = await mkdtemp(join(home, 'ready-'));
+    await writeFile(join(ready, 'late'), 'export');
+    await rename(ready, folder);
+  };
+  const current = supervisor.downloads.active.capture.folder;
+  await lateFile(seeded);
+  await t.waitFor(async () => assert.deepEqual(await readdir(directory), [basename(current)]), { timeout: 5000 });
   await call({ action: 'cancelDownload', transferId: nextId });
+  await lateFile(current);
+  await t.waitFor(async () => assert.deepEqual(await readdir(directory), []), { timeout: 5000 });
 });
 
 test('a viewer chooses an export in a portal hosted on a different site', {
