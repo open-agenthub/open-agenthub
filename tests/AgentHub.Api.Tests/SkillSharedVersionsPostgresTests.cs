@@ -135,6 +135,65 @@ public class SkillSharedVersionsPostgresTests
         await rig.ReadsAsync("bob", 2, 3, 4);
     }
 
+    [PostgreSqlFact]
+    public async Task Everybody_added_by_one_save_of_the_list_begins_with_the_same_version()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var held = await rig.HoldShareWithDaveAsync();
+        // Bob is written, then the save waits for dave's row, with carol still to come.
+        var list = rig.Db.Shares.SetSharesAsync(LibraryItemTypes.Skill, rig.Id, false, ["bob", "dave", "carol"], null, "alice");
+        await held.WaitingAsync(1);
+
+        var save = rig.SaveUpToAsync(2);
+        await held.WaitingAsync(2, unless: save);
+        await held.ReleaseAsync();
+        await Task.WhenAll(list, save);
+
+        await rig.ReadsAsync("bob", 1, 2);
+        await rig.ReadsAsync("dave", 1, 2);
+        await rig.ReadsAsync("carol", 1, 2);
+    }
+
+    [PostgreSqlFact]
+    public async Task Of_two_saves_of_the_list_at_the_same_time_the_later_one_stays()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var held = await rig.HoldShareWithDaveAsync();
+        var first = rig.Db.Shares.SetSharesAsync(LibraryItemTypes.Skill, rig.Id, false, ["bob", "dave"], null, "alice");
+        await held.WaitingAsync(1);
+        var second = rig.Db.Shares.SetSharesAsync(LibraryItemTypes.Skill, rig.Id, false, ["carol", "dave"], null, "alice");
+        await held.WaitingAsync(2);
+        await held.ReleaseAsync();
+        await Task.WhenAll(first, second);
+
+        Assert.Equal(["carol", "dave"], (await rig.Db.Shares.GetSharesAsync(LibraryItemTypes.Skill, rig.Id)).Users);
+    }
+
+    /// <summary>An open transaction that has written dave's share, so that a save of the list stops at that row.</summary>
+    private sealed class Held(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema) : IAsyncDisposable
+    {
+        public Task ReleaseAsync() => transaction.RollbackAsync();
+
+        /// <summary>Until this many statements on this test's tables wait for a lock, or the other task is done.</summary>
+        public async Task WaitingAsync(int statements, Task? unless = null)
+        {
+            for (var i = 0; i < 400 && unless?.IsCompleted != true; i++)
+            {
+                await using var ask = new NpgsqlCommand("""
+                    SELECT count(DISTINCT w.pid)::int FROM pg_locks w WHERE NOT w.granted AND EXISTS (
+                        SELECT 1 FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+                        JOIN pg_namespace n ON n.oid = c.relnamespace WHERE l.pid = w.pid AND n.nspname = @schema)
+                    """, connection, transaction);
+                ask.Parameters.AddWithValue("schema", schema);
+                if ((int)(await ask.ExecuteScalarAsync())! >= statements) return;
+                await Task.Delay(25);
+            }
+            Assert.True(unless?.IsCompleted, $"{statements} waiting statements never came.");
+        }
+
+        public async ValueTask DisposeAsync() { await transaction.DisposeAsync(); await connection.DisposeAsync(); }
+    }
+
     private sealed class Rig : IAsyncDisposable
     {
         public required PostgresLibraryDatabase Db { get; init; }
@@ -146,7 +205,7 @@ public class SkillSharedVersionsPostgresTests
         public static async Task<Rig> CreateAsync()
         {
             var db = await PostgresLibraryDatabase.CreateAsync();
-            foreach (var user in new[] { "alice", "bob", "carol" }) await db.EnsureUserAsync(user);
+            foreach (var user in new[] { "alice", "bob", "carol", "dave" }) await db.EnsureUserAsync(user);
             await db.Groups.ReplaceGroupsAsync("bob", ["devs"]);
             var skill = await db.Skills.CreateAsync("alice", Text(1));
             return new Rig { Db = db, Id = skill.Id, _saved = 1 };
@@ -162,6 +221,17 @@ public class SkillSharedVersionsPostgresTests
 
         public Task ShareAsync(string how) => Db.Shares.SetSharesAsync(LibraryItemTypes.Skill, Id,
             how == "all", how == "user" ? ["bob"] : [], how == "group" ? ["devs"] : [], "alice");
+
+        public async Task<Held> HoldShareWithDaveAsync()
+        {
+            var connection = await Db.OpenAsync();
+            var transaction = await connection.BeginTransactionAsync();
+            await using var write = new NpgsqlCommand("INSERT INTO library_shares (item_type, item_id, subject_type, subject, created_by) VALUES ('skill', @id, 'user', 'dave', 'alice')", connection, transaction);
+            write.Parameters.AddWithValue("id", Id);
+            await write.ExecuteNonQueryAsync();
+            await using var schema = new NpgsqlCommand("SELECT current_schema()", connection, transaction);
+            return new Held(connection, transaction, (string)(await schema.ExecuteScalarAsync())!);
+        }
 
         public Task ExecAsync(string sql) => Db.ScalarAsync<object>(sql, Array.Empty<NpgsqlParameter>());
 

@@ -101,6 +101,18 @@ public sealed class LibraryShareStore : ILibraryShareStore
         await using var connection = await _db.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
 
+        // Everybody added by one save begins with the same version, so it is read once, and the skill cannot be
+        // saved until the list is. The lock also lets two saves of a list follow each other: side by side they
+        // would leave a mix of both. A save of the skill takes this row first, too.
+        int? sinceVersion = null;
+        if (itemType == LibraryItemTypes.Skill)
+        {
+            await using var current = new NpgsqlCommand(
+                "SELECT version FROM skills WHERE id = @id FOR UPDATE", connection, transaction);
+            current.Parameters.AddWithValue("id", itemId);
+            sinceVersion = await current.ExecuteScalarAsync(ct) as int?;
+        }
+
         await EnsureUsersExistAsync(connection, transaction, normalizedUsers, ct);
         await EnsureGroupsExistAsync(connection, transaction, normalizedGroups, ct);
 
@@ -124,8 +136,7 @@ public sealed class LibraryShareStore : ILibraryShareStore
         {
             await using var insert = new NpgsqlCommand("""
                 INSERT INTO library_shares AS s (item_type, item_id, subject_type, subject, created_by, since_version)
-                VALUES (@type, @id, @subjectType, @subject, @createdBy,
-                    (SELECT version FROM skills WHERE @type = 'skill' AND id = @id))
+                VALUES (@type, @id, @subjectType, @subject, @createdBy, @sinceVersion)
                 ON CONFLICT (item_type, item_id, subject_type, subject)
                     DO UPDATE SET since_version = coalesce(s.since_version, excluded.since_version)
                 """, connection, transaction);
@@ -134,6 +145,7 @@ public sealed class LibraryShareStore : ILibraryShareStore
             insert.Parameters.AddWithValue("subjectType", subjectType);
             insert.Parameters.AddWithValue("subject", subject);
             insert.Parameters.AddWithValue("createdBy", createdBy);
+            insert.Parameters.Add(new("sinceVersion", NpgsqlTypes.NpgsqlDbType.Integer) { Value = (object?)sinceVersion ?? DBNull.Value });
             await insert.ExecuteNonQueryAsync(ct);
         }
 

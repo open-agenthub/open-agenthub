@@ -10,6 +10,8 @@ one place that answers from it. New code that lists or returns anything but the 
 - **A version number, not a time.** Versions are counted without gaps, so nothing has to be compared across clocks.
   `library_shares.created_at` could not serve: each save of the share list wrote every row anew, so it held the last
   change of the list. The list is now changed in place, and who stays on it keeps their start.
+- **One save of the list, one version.** The skill's row is locked while the list is saved and its version read once.
+  *Rejected: reading it for each row*: a version saved in between gave two people added together different starts.
 - **Removing and adding again starts anew.** Taking someone off the list ends what they were given.
 - **Several shares: the oldest counts**, for as long as it lasts.
 - **A group is the subject, not its members.** Who joins later sees what the group sees. *Rejected: a start per member.*
