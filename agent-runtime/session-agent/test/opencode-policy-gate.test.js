@@ -14,6 +14,12 @@ const ENV = {
   AGENTHUB_CALLBACK_TOKEN: 'tok', AGENTHUB_APPROVAL_INTERVAL_MS: '10', AGENTHUB_APPROVAL_POLLS: '3'
 };
 
+// The hub files a request once per nonce, so every request needs one of its own.
+function withoutNonce({ nonce, ...body }) {
+  assert.match(nonce, /^[0-9a-f-]{36}$/);
+  return body;
+}
+
 function hub(routes) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
@@ -88,7 +94,7 @@ test('"ask" goes to the permission endpoint and an approval is rechecked', async
   });
   await run('edit', { filePath: 'a' });
   assert.deepEqual(h.calls.map(call => call.pathname), ['/agent-policy', '/permission', '/agent-policy']);
-  assert.deepEqual(h.calls[1].body, { tool: 'Edit', input: 'File change request' });
+  assert.deepEqual(withoutNonce(h.calls[1].body), { tool: 'Edit', input: 'File change request' });
 });
 
 test('an approval loses to a sharing policy that now denies', async () => {
@@ -133,6 +139,28 @@ test('an unreachable hub fails closed in every mode', async () => {
   await assert.rejects(run('read', {}), /could not be reached/);
 });
 
+test('a hub that is away is asked again, and a lost request stays one request', async () => {
+  const { createGate } = await gateModule;
+  const answers = { '/agent-policy': [503, null, { decision: 'ask' }, { decision: 'ask' }], '/permission': [504, { decision: 'allow' }] };
+  const bodies = [], waits = [], slept = [];
+  const fetchImpl = async (url, init) => {
+    const { pathname, port } = new URL(url), body = init.body && JSON.parse(init.body);
+    if (port) { waits.push([pathname, body]); return { ok: true }; }
+    const answer = answers[pathname.replace('/internal/sessions/s1', '')].shift();
+    if (pathname.endsWith('/permission')) bodies.push(body);
+    if (answer === null) throw new TypeError('fetch failed');
+    return typeof answer === 'number' ? { ok: false, status: answer } : { ok: true, text: async () => JSON.stringify(answer) };
+  };
+  await createGate({ env: { ...ENV, AGENTHUB_PORT: '7000' }, fetchImpl, sleep: async ms => { slept.push(ms); }, servers: [] })('bash', { command: 'ls' });
+  assert.deepEqual(slept, [1000, 2000, 1000]);
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[1], bodies[0]);
+  // One start and one end for each wait, for the pod log.
+  assert.deepEqual(waits.map(([pathname, body]) => [pathname, body.event, body.waiting]), [
+    ['/agenthub/turn', 'permission-retry', true], ['/agenthub/turn', 'permission-retry', false],
+    ['/agenthub/turn', 'permission-retry', true], ['/agenthub/turn', 'permission-retry', false]]);
+});
+
 test('bookkeeping tools are not put in front of an approver', async () => {
   const { h, run } = await gate({});
   await run('todowrite', { todos: [] });
@@ -146,7 +174,7 @@ test('an approval request names the server of a resource tool, and of no other t
   await run('read_mcp_resource', { server: 'docs', uri: 'docs://1' });
   await run('list_mcp_resources', {});
   await run('docs_search', { server: 'other' });
-  assert.deepEqual(h.calls.filter(c => c.pathname === '/permission').map(c => c.body), [
+  assert.deepEqual(h.calls.filter(c => c.pathname === '/permission').map(c => withoutNonce(c.body)), [
     { tool: 'read_mcp_resource', input: 'Tool request', server: 'docs' },
     { tool: 'list_mcp_resources', input: 'Tool request' },
     { tool: 'mcp__docs__search', input: 'MCP tool request' }
