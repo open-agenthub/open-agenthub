@@ -1,7 +1,7 @@
 # Cursor built-in tools
 
-Install the dependencies in `agent-runtime/session-agent`. Use the CLI from the
-Cursor image installer and record its version. From the repository root run
+Install the dependencies in `agent-runtime/session-agent`. Use the CLI of the
+version in the Cursor Dockerfile. From the repository root run
 
 ```sh
 CURSOR_CLI=/path/to/agent node tests/CursorToolsProof/check.cjs

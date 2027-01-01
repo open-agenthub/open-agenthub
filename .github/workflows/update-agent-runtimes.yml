@@ -15,6 +15,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 jobs:
   bump:
@@ -31,6 +32,7 @@ jobs:
             echo "codex=$(npm view @openai/codex version)"
             echo "openclaw=$(npm view openclaw version)"
             echo "opencode=$(npm view opencode-ai version)"
+            echo "cursor=$(agent-runtime/cursor/latest.sh | sed -n 's/^ARG CURSOR_AGENT_VERSION=//p')"
             echo "gh=$(gh api repos/cli/cli/releases/latest --jq .tag_name | sed 's/^v//')"
             echo "glab=$(curl -fsSL https://gitlab.com/api/v4/projects/34675721/releases \
               | jq -r '.[0].tag_name' | sed 's/^v//')"
@@ -53,8 +55,7 @@ jobs:
           R=agent-runtime
           bump $R/claude/Dockerfile   CLAUDE_CODE_VERSION   "${{ steps.latest.outputs.claude }}"
           bump $R/codex/Dockerfile    CODEX_VERSION         "${{ steps.latest.outputs.codex }}"
-          # cursor has no pin to bump — its installer always serves latest, so every image
-          # build picks the newest CLI up by itself.
+          # cursor is excluded because its checks need a person (docs/agent-runtime-updates.md).
           # openclaw is deliberately excluded: sync-auth-profiles.js depends on the auth
           # store layout of the pinned version. Report it instead of rewriting it.
           # opencode is excluded for the same kind of reason: the policy plugin relies on
@@ -65,17 +66,16 @@ jobs:
             bump $R/$f/Dockerfile GLAB_VERSION "${{ steps.latest.outputs.glab }}"
           done
 
-          current_openclaw="$(sed -n 's/^ARG OPENCLAW_VERSION=//p' $R/openclaw/Dockerfile | head -1)"
-          if [ "$current_openclaw" != "${{ steps.latest.outputs.openclaw }}" ]; then
-            echo "" >> "$RUNNER_TEMP/bump-notes.md"
-            echo "openclaw ${current_openclaw} → **${{ steps.latest.outputs.openclaw }}** is available but was **not** applied: \`sync-auth-profiles.js\` reads the agent's auth-profile store directly, so the bump needs a manual check of that store's layout." >> "$RUNNER_TEMP/bump-notes.md"
-          fi
-
-          current_opencode="$(sed -n 's/^ARG OPENCODE_VERSION=//p' $R/opencode/Dockerfile | head -1)"
-          if [ "$current_opencode" != "${{ steps.latest.outputs.opencode }}" ]; then
-            echo "" >> "$RUNNER_TEMP/bump-notes.md"
-            echo "opencode ${current_opencode} → **${{ steps.latest.outputs.opencode }}** is available but was **not** applied: the policy plugin depends on \`tool.execute.before\` gating every tool call, so the bump needs the check in \`docs/agent-runtime-updates.md\`." >> "$RUNNER_TEMP/bump-notes.md"
-          fi
+          # Not applied, only reported. In a file of its own: on most nights there is no pull request to carry it.
+          held="$RUNNER_TEMP/held-back.md"
+          hold() { # <file> <arg-name> <newest> <what to check>
+            local old; old="$(sed -n "s/^ARG ${2}=//p" "$1" | head -1)"
+            if [ -z "$3" ]; then echo "- **${2}** ${old}: the newest version could not be looked up" >> "$held"
+            elif [ "$old" != "$3" ]; then echo "- **${2}** ${old} → **${3}**: ${4}" >> "$held"; fi
+          }
+          hold $R/openclaw/Dockerfile OPENCLAW_VERSION "${{ steps.latest.outputs.openclaw }}" "\`sync-auth-profiles.js\` reads the agent's auth-profile store directly, so its layout needs a manual check."
+          hold $R/opencode/Dockerfile OPENCODE_VERSION "${{ steps.latest.outputs.opencode }}" "the policy plugin depends on \`tool.execute.before\` gating every tool call."
+          hold $R/cursor/Dockerfile CURSOR_AGENT_VERSION "${{ steps.latest.outputs.cursor }}" "\`agent-runtime/cursor/latest.sh\` prints the new lines for the Dockerfile."
 
           if git diff --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -83,6 +83,23 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
             echo "runtimes=$(git diff --name-only | sed 's|agent-runtime/\([^/]*\)/Dockerfile|\1|' | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
           fi
+
+      # One open issue that always says what is newer. Opening it sends a message; while it is open, only its text changes.
+      - name: Report newer versions that are not applied
+        run: |
+          set -euo pipefail
+          title="Newer agent CLI versions to check by hand"
+          issue="$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
+          if [ ! -s "$RUNNER_TEMP/held-back.md" ]; then
+            [ -z "$issue" ] || gh issue close "$issue" --comment "All of them are in use now."
+            exit 0
+          fi
+          body="$(printf 'The nightly check does not apply these. What to run first: [agent-runtime-updates.md](%s/blob/main/docs/agent-runtime-updates.md#how-the-pins-work).\n\n%s\n' \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$(cat "$RUNNER_TEMP/held-back.md")")"
+          if [ -n "$issue" ]; then gh issue edit "$issue" --body "$body"; else gh issue create --title "$title" --body "$body"; fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and smoke the changed runtimes
         if: steps.bump.outputs.changed == 'true'

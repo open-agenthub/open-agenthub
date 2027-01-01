@@ -109,4 +109,4 @@ trailing commas is not checked, although Cursor may still find an entry in it.
 Measured with CLI 2026.12.29: Cursor reads the file at the root of the Git repository that the agent starts in, or in the
 start directory outside of one. It reads neither a parent outside the repository nor a repository further down. A session with
 several repositories starts above them, so their files are not read. With `--trust`, and with `--force --trust`, a run does not
-start the project's server. `tests/CursorProjectMcpProof` repeats this, because the CLI is not pinned.
+start the project's server. `tests/CursorProjectMcpProof` repeats this for a new version.

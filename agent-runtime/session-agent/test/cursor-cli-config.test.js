@@ -16,6 +16,8 @@ test('cli-config maps allowedTools and MCP tools into permissions.allow for auto
   // Official schema: approvalMode is top-level (not under permissions).
   assert.equal(parsed.approvalMode, 'allowlist');
   assert.equal(parsed.sandbox.mode, 'disabled');
+  // The updater is off for every start of the CLI, not only for the driver's.
+  assert.equal(parsed.channel, 'static');
   assert.ok(parsed.permissions.allow.includes('Shell(git status)'));
   assert.ok(parsed.permissions.allow.includes('Read(**)'));
   assert.ok(parsed.permissions.allow.includes('Mcp(docs:search)'));
