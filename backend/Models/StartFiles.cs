@@ -30,6 +30,10 @@ public sealed record StartFiles(StartFile[] Files, DateTime Deadline, Guid Revis
         }
         return null;
     }
+    // A paused or finished session can have a release without a delivery report.
+    // Only the polling runtime knows that such a release is still unused.
+    public bool CanExpire(DateTime now) => Released is null && Due(now);
+
     // A committed confirmation may never have reached the runtime. Only a
     // report from this launch retires the deadline for the current delivery.
     public bool Due(DateTime now) => Expired || (Released is null || StartedLaunch != Released)

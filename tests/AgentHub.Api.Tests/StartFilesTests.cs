@@ -59,7 +59,8 @@ public class StartFilesTests
         var retry = await store.ChangeAsync("alice", "s", (s, now) => s.Retry(missing.Revision, now), default);
         Assert.Equal("next", (await Ack(retry!.Revision))!.Released);
         await store.ChangeAsync("alice", "s", (s, now) => s with { Deadline = now.AddMinutes(-1) }, default);
-        Assert.Single(await store.DueAsync(default));
+        Assert.Empty(await store.DueAsync(default));
+        Assert.False((await db.Sessions.GetByIdAsync("s"))!.StartFiles!.CanExpire(DateTime.UtcNow.AddHours(3)));
         await db.Sessions.SetAgentWorkingAsync("s", "fixture", launch: "next", firstTurn: true);
         Assert.Empty(await store.DueAsync(default));
         Assert.Null(await Ack(retry.Revision, "ready"));

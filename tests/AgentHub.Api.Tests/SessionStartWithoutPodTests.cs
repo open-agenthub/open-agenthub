@@ -164,12 +164,19 @@ public class SessionStartWithoutPodTests
         Assert.Equal("new", (await Ack("new", ready.Revision))!.Released);
         Assert.Null((await scene.Service.FindCreatedAsync("owner", key))!.WaitingForFiles);
 
-        // The pod disappeared after confirming its local copy but before writing a turn.
-        await scene.SqlAsync($"UPDATE sessions SET status='Paused' WHERE id='{id}'");
+        // A long sign-in followed by a pause must leave the original task recoverable.
+        await a.ChangeAsync("owner", id, (s, now) => s with { Deadline = now.AddMinutes(-90) }, default);
+        await scene.Service.PauseSessionAsync("owner", id);
+        await scene.Service.ExpireFileStartsAsync(a, default);
+        Assert.Equal("Paused", (await scene.RowAsync(id)).Status);
+        var before = DateTime.UtcNow;
         var resumed = await scene.Service.ResumeSessionAsync("owner", id);
         Assert.NotNull(resumed.WaitingForFiles);
         var again = (await scene.RowAsync(id)).StartFiles!;
         Assert.True(again.Confirmed);
+        Assert.True(again.Deadline >= before.AddMinutes(29));
+        Assert.Equal("Do it", (await scene.RowAsync(id)).Prompt);
+        Assert.Equal("chart.png", Assert.Single(again.Files).Spec.Name);
         Assert.Null(again.Released);
         Assert.Equal("file", Assert.Single(again.Files).Id);
         Assert.NotEqual(ready.Revision, again.Revision);
@@ -277,7 +284,7 @@ public class SessionStartWithoutPodTests
     [InlineData("sign-in")]
     [InlineData("hub-restarted")]
     [InlineData("still-waiting")]
-    [InlineData("pod-gone")]
+    [InlineData("finished")]
     public async Task StartFilesProtectLiveReleasesWhenWorkReportsAreMissing(string scenario)
     {
         await using var scene = await Scene.StartAsync("Running");
@@ -294,11 +301,13 @@ public class SessionStartWithoutPodTests
         seed.Parameters.AddWithValue(System.Text.Json.JsonSerializer.Serialize(state));
         await seed.ExecuteNonQueryAsync();
         await store.BeginModelLaunchAsync("sid", token, "launch");
-        scene.Rig.LivePod = scenario != "pod-gone";
+        scene.Rig.LivePod = scenario != "finished";
+        if (scenario == "finished") await store.UpdateStatusAsync("sid", "Succeeded");
+        Assert.Empty(await db.DueAsync(default));
         await scene.Service.ExpireFileStartsAsync(db, default);
-        if (scenario == "pod-gone")
+        if (scenario == "finished")
         {
-            Assert.True((await scene.RowAsync()).StartFiles!.Collected);
+            Assert.Equal("Succeeded", (await scene.RowAsync()).Status);
             return;
         }
         Assert.False((await scene.RowAsync()).StartFiles!.Expired);
@@ -359,6 +368,9 @@ public class SessionStartWithoutPodTests
         Assert.True(row.StartFiles!.Expired);
         Assert.Equal("Failed", row.Status);
         Assert.Equal(StartFiles.TimeoutReason, row.FailureReason);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            scene.Service.ResumeSessionAsync("owner", created.Id));
+        Assert.Equal(StartFiles.TimeoutReason, failure.Message);
         Assert.Null(await db.ChangeAsync("owner", created.Id, (s, now) => s.Confirm(s.Revision, now), default));
     }
 
