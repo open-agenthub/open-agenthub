@@ -20,7 +20,9 @@ const TUI_FLAGS = ['--no-alt-screen', '--no-daemon', '--sandbox', 'danger-full-a
   '--ask-for-approval', 'never'];
 // Session pods already isolate the process and forbid the namespaces bubblewrap needs.
 // Keep managed hooks active: they enforce policy and route unattended approvals before tools run.
-const EXEC_FLAGS = ['--sandbox', 'danger-full-access', '--json', '--dangerously-bypass-hook-trust'];
+// Without --skip-git-repo-check, exec refuses a start folder that is not in a Git repository. A session with
+// several repositories starts above them, and one without a repository has none; the TUI takes both.
+const EXEC_FLAGS = ['--sandbox', 'danger-full-access', '--json', '--dangerously-bypass-hook-trust', '--skip-git-repo-check'];
 // Where the id of this session's Codex thread is kept, inside the state directory so the
 // archive a pause uploads carries it to the next resume.
 const THREAD_ID_FILE = 'agenthub-thread-id';
@@ -120,11 +122,10 @@ function isResumeCommand(command) {
   }
   if (command.cmd !== 'codex') return false;
   if (args[0] !== 'exec') return isTuiResume(args);
-  const withModel = args[7] === '--model' && typeof args[8] === 'string' && args[8].length > 0;
-  return args.length === (withModel ? 10 : 8) && args[0] === 'exec' && args[1] === '--sandbox' &&
-    args[2] === 'danger-full-access' && args[3] === '--json' &&
-    args[4] === '--dangerously-bypass-hook-trust' && args[5] === 'resume' &&
-    isResumeArgument(args[6]);
+  const at = EXEC_FLAGS.length + 1;
+  const withModel = args[at + 2] === '--model' && typeof args[at + 3] === 'string' && args[at + 3].length > 0;
+  return args.length === at + (withModel ? 5 : 3) && EXEC_FLAGS.every((flag, index) => args[index + 1] === flag) &&
+    args[at] === 'resume' && isResumeArgument(args[at + 1]);
 }
 
 function isTuiResume(args) {

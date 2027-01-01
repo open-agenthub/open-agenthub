@@ -152,4 +152,5 @@ public sealed record SkillSearchHit(
 
 /// <summary>A skill as delivered to an agent pod (name + SKILL.md content
 /// + extra files such as scripts).</summary>
-public sealed record SkillPayload(string Name, string Content, IReadOnlyList<SkillFile> Files);
+public sealed record SkillPayload(string Name, string Content, IReadOnlyList<SkillFile> Files,
+    string Id, int Version);

@@ -154,3 +154,77 @@ concurrent save substitute another file between the size check and the read.
 The reader probes one byte beyond the checked size and skips a growing file so
 an append cannot turn a small import into an unbounded read. The next sync can
 pick up the finished version.
+
+## Why session copies carry a version (#1050)
+
+A name alone identifies neither the library nor the revision that was edited.
+The manifest keeps the skill ID and version beside the hash. A download into
+the managed folder pins the bundle to that read. A pull that keeps an edit
+also keeps its original base. The proxy supplies that base on upload. Reading
+the current version in a comparison folder must leave the edited folder's
+base alone. An intentional replacement can bypass the version check, but
+cannot redirect an edit to a different skill after deletion or a scope change.
+
+A session-created directory stays eligible for automatic import. Zero means
+the folder has no recorded origin, for example after restoring old state.
+Only a new name can be created that way. A match in history rejoins managed
+sync and a different copy stays local for comparison. Missing version fields
+mean a legacy runtime, which still needs to save changes to its own folders.
+Comparing only the head let an untouched old copy publish itself again.
+Comparing just SKILL.md would discard legitimate file changes, including renames.
+
+History is immutable. The conditional head update validates the compared
+history and inserts the version and files in one statement across replicas.
+A process-local lock would miss other replicas. A row lock during object writes
+would make every writer wait for storage. Instead each candidate has a unique
+object prefix recorded on the version row. Existing versions keep their old
+keys. A refused write removes only its own objects. No second history table
+or mutable object pointer is needed.
+
+### Upgrading and rolling back
+
+Only the committed writer also copies each version to the older hub's
+versioned object keys. This keeps both instructions and helpers readable
+during a rolling upgrade and after rollback. A mutable head copy could
+finish out of order. The extra storage is temporary compatibility overhead
+that can be removed once those hubs are no longer supported. The unique
+objects stay authoritative because the compatibility copy runs after commit
+and may fail. An older reader can see stale text or missing files until
+the copy finishes or if the hub logs a mirror failure.
+
+Deletion first locks the head, then reads the rows to delete in a fresh
+statement so a save it waited for is visible. Object removal happens after
+commit. A mirror that completes after deletion checks the head and removes
+the keys it may have recreated.
+
+The runtime waits briefly for a pull that holds the manifest lock when a
+save finishes. If it exits before acknowledging its first import, a retry
+recognizes the same session's import in the version history. Merely matching
+the head cannot establish this origin, since a downloaded library copy also
+matches and must remain managed. Until the session has the new runtime,
+an edited folder with previously unseen content can still be saved without
+a version check. Only exact history matches can be recognized reliably then.
+
+An import matching an earlier version keeps the starting version of a
+known edit. Recording the matched revision as its base would turn the
+next edit into a spurious conflict. The runtime tells the agent how to
+publish the undo explicitly with `upload_skill`. It remembers the hash
+of a held edit so an unchanged folder need not scan object storage again
+on every upward sync. A new local edit triggers a new comparison.
+
+### Which copy an upload edits
+
+An external download records its real directory, device, inode, content
+hash and starting revision in the session manifest. The nearest enclosing
+copy also identifies a single helper. Using the most recent read or the
+managed folder for every path would let a comparison silently advance an
+older edit. The last 64 external copies survive proxy restarts. An unknown
+path or ambiguous inline edit sends zero so an existing name requires an
+explicit version or replacement. Omitting the field remains compatible with
+old proxies. A new name still works without a version.
+
+Extracting in place would retain renamed files and overwrite edits. Stage
+the bundle separately and replace only empty or verified unchanged targets.
+A session-created skill follows library changes while its files match its
+last acknowledged upload. Keeping that hash separate from managed hashes
+preserves automatic uploads for subsequent edits.

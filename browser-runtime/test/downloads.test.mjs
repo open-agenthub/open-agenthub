@@ -1,5 +1,5 @@
 import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
-import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { BrowserPort } from '../browser-process.mjs';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
 import { launchBrowser } from './launch-browser.mjs';
 import { PageText } from '../page-text.mjs';
-import { Download, filename } from '../downloads.mjs';
+import { BrowserDownloads, Download, filename } from '../downloads.mjs';
 
 test('download labels are prepared before shortening', () => {
   for (const value of ['correct:horse?9', 'correct/horse-9', 'x'.repeat(130)]) {
@@ -517,7 +517,7 @@ test('a portal can target an existing frame during a download', {
   }
 });
 
-test('a large generated file releases its staging directory before another arm', {
+test('a large generated file leaves no bytes and the next arm clears its directory', {
   timeout: 30000, skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE
 }, async t => {
   const clean = [];
@@ -545,8 +545,20 @@ test('a large generated file releases its staging directory before another arm',
   assert.equal(await done.promise, 'too_large');
   await transfer.close();
   await new Promise(resolve => setTimeout(resolve, 3000));
-  const files = await readdir(directory, { recursive: true });
-  assert.deepEqual(files, []);
+  // Chromium can recreate the empty directory after cancellation. No bytes
+  // may survive, and the next arm must remove even a late directory.
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    assert.equal(entry.name, basename(transfer.folder));
+    assert.ok(entry.isDirectory());
+    assert.deepEqual(await readdir(transfer.folder), []);
+  }
+  await mkdir(transfer.folder, { recursive: true });
+  await new BrowserDownloads({}, directory).clearStage();
+  const next = new Download({ directory });
+  try {
+    await next.arm(endpoint, page, assert.fail, assert.fail);
+    assert.deepEqual(await readdir(directory), [basename(next.folder)]);
+  } finally { await next.close(); }
 });
 
 test('a closing export dialog starts a download in its parent', {
@@ -618,5 +630,67 @@ test('a closing export dialog starts a download in its parent', {
       await page.frameLocator('#dialog').getByText('Export').click({ noWaitAfter: true });
       assert.equal(await done.promise, mode === 'replace' ? 'download_not_started' : 'orders.csv');
     } finally { await transfer.close(); }
+  });
+});
+
+test('a PDF opened by a page in a separate tab', {
+  timeout: 60000, skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE
+}, async t => {
+  const clean = [];
+  t.after(async () => { for (const fn of clean.reverse()) await fn(); });
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(`<button>Open</button><button>Menu</button><script>
+      document.querySelector('button').onclick = () => {
+        const mode = location.pathname;
+        const url = URL.createObjectURL(new Blob(['%PDF-1.6\\n%%EOF'], {
+          type: mode === '/html' ? 'text/html' : 'application/pdf'
+        }));
+        if (mode === '/delayed' || mode === '/later') {
+          const tab = window.open('about:blank');
+          setTimeout(() => { tab.location.href = url; }, mode === '/later' ? 1000 : 250);
+        } else window.open(url);
+        if (mode === '/revoked') URL.revokeObjectURL(url);
+      };
+    </script>`);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  clean.push(() => { server.closeAllConnections(); server.close(); });
+  const endpoint = await launchBrowser(t, clean);
+  const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+  clean.push(() => browser.close());
+  const page = browser.contexts()[0].pages()[0];
+  if (!await page.evaluate(() => navigator.pdfViewerEnabled)) return t.skip('requires the built-in PDF viewer');
+  for (const mode of ['ordinary', 'armed', 'delayed', 'html', 'revoked', 'later']) await t.test(mode, async () => {
+    await page.bringToFront();
+    await page.goto('http://127.0.0.1:' + server.address().port + '/' + mode);
+    const done = Promise.withResolvers();
+    const transfer = new Download({ directory: tmpdir(), startMs: 4000 });
+    transfer.viewer = mode === 'later';
+    try {
+      if (mode !== 'ordinary') {
+        await transfer.arm(endpoint, page, async (file, stream) => {
+          const chunks = [];
+          for await (const chunk of stream) chunks.push(chunk);
+          done.resolve({ name: file.name, bytes: Buffer.concat(chunks).toString(), discarded: file.discarded });
+        }, error => done.resolve({ error: error.message }));
+      }
+      await page.getByText('Open').click({ noWaitAfter: true });
+      if (mode === 'later') {
+        await page.bringToFront();
+        await page.getByText('Menu').click();
+      }
+      if (mode === 'ordinary') {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        assert.ok(browser.contexts()[0].pages().some(tab => tab.url().startsWith('blob:')));
+      } else {
+        const result = await done.promise;
+        if (mode === 'html' || mode === 'later') assert.equal(result.error, 'download_not_started');
+        else if (mode === 'revoked') assert.equal(result.error, 'page_generated_file');
+        else assert.deepEqual(result, { name: 'document.pdf', bytes: '%PDF-1.6\n%%EOF', discarded: 0 });
+      }
+      assert.ok(browser.isConnected());
+    } finally { if (mode !== 'ordinary') await transfer.close(); }
   });
 });
