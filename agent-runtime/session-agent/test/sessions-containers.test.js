@@ -53,11 +53,9 @@ test('a refusal keeps the stable code as message and carries the backend\'s sent
   await assert.rejects(() => plain.containerList(), error => error.message === 'sessions_backend_http_500' && !error.detail);
 });
 
-test('codex forwards the containers flag to agenthub_sessions, whose environment it clears', () => {
-  const { builtinToml } = require('../../codex/mcp-config.js');
-  const toml = builtinToml({ AGENTHUB_SPAWN_MCP_ENABLED: '1' }, '/usr/local/bin/node');
-  const block = toml.slice(toml.indexOf('[mcp_servers.agenthub_sessions]'));
-  assert.match(block.split('\n\n')[0], /env_vars = \[[^\]]*"AGENTHUB_CONTAINERS_ENABLED"/);
+test('the built-in servers get the containers flag, although they start with an empty environment', () => {
+  const { builtinEnvironment } = require('../../common/builtin-servers');
+  assert.deepEqual(builtinEnvironment({ AGENTHUB_CONTAINERS_ENABLED: '1' }), { AGENTHUB_CONTAINERS_ENABLED: '1' });
 });
 
 // The real server.mjs over a real stdio MCP connection, against a local HTTP stand-in for the

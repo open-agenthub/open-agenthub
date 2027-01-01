@@ -47,18 +47,13 @@ test('the proxy can be switched off and the plain HTTP entry stays', async () =>
   assert.deepEqual(merged.mcpServers['skill-library'], hubEntry);
 });
 
-test('codex renders the proxy as a stdio server with the callback variables forwarded', () => {
+test('codex renders the proxy as a stdio server behind the launcher', () => {
   const { convertMcp } = require('../../codex/mcp-config.js');
   const toml = convertMcp({ mcpServers: { 'skill-library': hubEntry } }, [],
     { AGENTHUB_SKILLS_MCP_ENABLED: '1', RUNTIME: '/opt/session-agent' }, '/usr/bin/node');
 
   assert.match(toml, /\[mcp_servers\.skill-library\]/);
-  assert.match(toml, /command = "\/usr\/bin\/node"/);
-  assert.match(toml, /args = \["\/opt\/session-agent\/skills\/server\.mjs"\]/);
-  // Codex clears the environment for MCP subprocesses; without these the proxy cannot
-  // reach the hub and dies before initialize.
-  assert.match(toml, /AGENTHUB_CALLBACK_URL/);
-  assert.match(toml, /AGENTHUB_CALLBACK_TOKEN/);
+  assert.match(toml, /args = \["-i", "\/usr\/bin\/node", "\/opt\/session-agent\/common\/builtin-server\.mjs", "skills"\]/);
   assert.doesNotMatch(toml, /url = /);
 });
 

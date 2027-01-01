@@ -34,6 +34,7 @@ export class Download {
   next = 0;
   targets = new Map();
   downloadPopups = new Set();
+  previewTabs = new Set();
   frames = new Map();
   children = new Map();
   closingUntil = 0;
@@ -142,13 +143,41 @@ export class Download {
     // Listen in the frame that receives the trusted click, including embedded portals.
     const { executionContextId } = await this.send('Page.createIsolatedWorld',
       { frameId, worldName: 'agenthub-download' }, sessionId);
-    this.frames.set(frameId, { sessionId, executionContextId });
+    const frame = { sessionId, executionContextId };
+    this.frames.set(frameId, frame);
     await this.send('Runtime.addBinding', { name: this.binding, executionContextId }, sessionId);
-    const { exceptionDetails } = await this.send('Runtime.evaluate', {
+    const { exceptionDetails, result } = await this.send('Runtime.evaluate', {
       contextId: executionContextId,
-      expression: `addEventListener('click', event => { if (event.isTrusted) ${this.binding}(location.origin); }, { capture: true, signal: AbortSignal.timeout(60000) })`
+      expression: `addEventListener('click', event => { if (event.isTrusted) ${this.binding}(location.origin); }, { capture: true, signal: AbortSignal.timeout(60000) }); navigator.pdfViewerEnabled`
     }, sessionId);
     if (exceptionDetails) throw new Error('interrupted');
+    frame.viewer = result.value === true;
+  }
+
+  async savePreview(frame) {
+    // Only the committed document identifies the PDF the viewer actually opened.
+    if (this.claimed || this.preview || !this.clicked || !this.children.has(frame.id)) return;
+    if (frame.url === 'about:blank' || !this.previewTabs.delete(frame.id)) return;
+    if (frame.unreachableUrl?.startsWith('blob:')) return this.abort('page_generated_file');
+    if (!frame.url.startsWith('blob:') || frame.mimeType !== 'application/pdf') return;
+    const source = this.frames.get(this.clicked);
+    if (!source || !/^https?:/.test(this.clickSite) || new URL(frame.url).origin !== this.clickSite)
+      return this.abort('page_generated_file');
+    this.preview = frame.url;
+    // The URL belongs to the opener's browser context. Let Chromium open that
+    // exact object as a download, without passing its bytes through page script.
+    const { exceptionDetails } = await this.send('Runtime.callFunctionOn', {
+      executionContextId: source.executionContextId,
+      functionDeclaration: `function(url) {
+        const link = document.createElement('a');
+        link.download = 'document.pdf';
+        link.href = url;
+        link.click();
+      }`,
+      arguments: [{ value: frame.url }]
+    }, source.sessionId);
+    if (exceptionDetails) return this.abort('page_generated_file');
+    if (!this.claimed) this.deadline(3000, 'page_generated_file');
   }
 
   async event({ id, result, error, method, params, sessionId }) {
@@ -161,12 +190,16 @@ export class Download {
     else if (method === 'Runtime.bindingCalled' && params.name === this.binding) {
       const match = [...this.frames].find(([, frame]) => frame.sessionId === sessionId &&
         frame.executionContextId === params.executionContextId);
-      if (!match || this.claimed) return;
+      if (!match || this.claimed || this.preview) return;
       if (this.clicked && !this.viewer) return this.abort('download_not_started');
       this.clicked = match[0];
       this.closingUntil = 0;
       this.clickSite = /^https?:/.test(params.payload) ? new URL(params.payload).origin : this.site;
       this.children.clear();
+    } else if (method.startsWith('Page.') && this.targets.get(sessionId) !== this.source && !this.portals.has(sessionId)) {
+      // Popup events never extend a later click's set of eligible frames.
+      if (method === 'Page.frameNavigated' && params.frame.id === this.targets.get(sessionId))
+        await this.savePreview(params.frame);
     } else if (method === 'Page.frameStartedNavigating' && !this.claimed) {
       // A replacement in the same target starts a new loader. Redirects of
       // the original navigation can still deliver its file after the dialog closes.
@@ -210,10 +243,14 @@ export class Download {
           const patterns = [{ resourceType: 'Document', requestStage: 'Response' }];
           // A popup can still be waiting for its first response when the user cancels.
           if (!source) {
+            if (this.frames.get(this.clicked)?.viewer) this.previewTabs.add(targetInfo.targetId);
             this.children.set(targetInfo.targetId, null);
             patterns.push({ resourceType: 'Document', requestStage: 'Request' });
           }
           await this.send('Fetch.enable', { patterns }, child);
+          // A new tab can defer Page.enable until the debugger releases it.
+          if (this.previewTabs.has(targetInfo.targetId))
+            void this.send('Page.enable', {}, child).catch(() => this.previewTabs.delete(targetInfo.targetId));
           if (source) {
             this.binding = 'click_' + randomUUID().replaceAll('-', '');
             await this.observePortal(child);
@@ -226,7 +263,7 @@ export class Download {
       }
     } else if (method === 'Fetch.requestPaused') {
       const { requestId, frameId } = params;
-      const allowed = !!this.clicked && this.clicked === frameId || this.children.has(frameId);
+      const allowed = !this.preview && (this.clicked === frameId || this.children.has(frameId));
       const file = allowed && this.targets.has(sessionId) && documentFile(params, this.mask);
       if (!file && params.responseStatusCode >= 200 && params.responseStatusCode < 300 &&
           (this.portals.has(sessionId) || frameId !== this.targets.get(sessionId)))
@@ -250,6 +287,8 @@ export class Download {
       const { frameId, guid, suggestedFilename, url } = params;
       const site = /^https?:/.test(url) ? new URL(url).origin : this.clickSite;
       const expected = this.expected;
+      if (this.preview && (url !== this.preview || frameId !== this.clicked))
+        return this.send('Browser.cancelDownload', { guid });
       const file = expected?.file ?? { name: filename(suggestedFilename, 'download', text => this.mask(text, site)), site };
       if ((!this.clicked && !this.children.has(frameId)) || !/^[a-f0-9-]{36}$/i.test(guid) || (expected
         ? expected.frameId !== frameId || expected.url !== url || this.guid
@@ -266,7 +305,7 @@ export class Download {
         this.started = true;
         this.deadline(this.transferMs, 'download_timeout');
       }
-      if (params.state === 'canceled') return this.abort('interrupted');
+      if (params.state === 'canceled') return this.abort(this.preview ? 'page_generated_file' : 'interrupted');
       if (params.state !== 'completed') return;
       // A compatibility client may have changed the download folder. Only the
       // browser-generated ID inside this click's private folder is eligible.
