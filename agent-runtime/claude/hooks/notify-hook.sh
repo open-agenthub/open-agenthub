@@ -6,6 +6,7 @@
 # to approve tools at all — only real questions may reach the messengers.
 payload="$(cat)"
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 NODE_BIN="${AGENTHUB_NODE_BIN:-node}"
 if [ "$NODE_BIN" = "node" ] && [ -x "/mnt/c/Program Files/nodejs/node.exe" ]; then NODE_BIN="/mnt/c/Program Files/nodejs/node.exe"; fi
 CURL_BIN="${AGENTHUB_CURL_BIN:-curl}"
@@ -49,12 +50,23 @@ body="$(printf '%s' "$payload" | "$NODE_BIN" -e '
         }
       }
     } catch {}
+    // After the skill reminder the last text is the reply to the reminder. The person gets the
+    // answer before it, and with it what else was asked or answered since (#1090).
+    let earlier = {};
+    if (kind === "idle_prompt") {
+      try {
+        const reminderTurn = require(process.argv[1]);
+        const notice = reminderTurn.idleMessage(p);
+        if (notice) { msg = notice.message; if (notice.earlier) earlier = { earlier: notice.earlier }; }
+        reminderTurn.forget();
+      } catch {}
+    }
     // idle_prompt: Claude sits at its prompt a minute after answering. The relays still need the
     // event to open their thread; the hub must not take it for an open question (#343).
     const idle = kind === "idle_prompt" ? { idle: true } : {};
-    process.stdout.write(JSON.stringify({ message: msg.slice(0, 12000).replace(/[\uD800-\uDBFF]$/, ""), event: "question", ...idle }));
+    process.stdout.write(JSON.stringify({ message: msg.slice(0, 12000).replace(/[\uD800-\uDBFF]$/, ""), event: "question", ...idle, ...earlier }));
   });
-')"
+' "$SCRIPT_DIR/../../common/reminder-turn.js")"
 
 # Empty body = filtered out (permission notification) — nothing to forward.
 [ -z "$body" ] && exit 0

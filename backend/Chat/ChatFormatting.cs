@@ -249,6 +249,30 @@ public static class ChatFormatting
         }).ToList();
     }
 
+    /// <summary>Below the shortest part any chat sends at once, headers included, so that both answers stay in one message.</summary>
+    public const int MaxJoinedAnswers = 3400;
+    private const string Shortened = "… (full answer in the session)";
+
+    /// <summary>
+    /// Two answers as one text, the earlier first (#1090). Only the earlier one is shortened: the later is what the
+    /// person has not seen yet, and a chat that refuses a second part must not be the reason it is missing. A later
+    /// answer that fills the message on its own leaves only the hint of the earlier.
+    /// </summary>
+    public static string WithEarlier(string earlier, string later)
+    {
+        earlier = earlier.Trim();
+        later = later.Trim();
+        var room = MaxJoinedAnswers - later.Length - 2;
+        if (earlier.Length > room)
+        {
+            var cut = Math.Max(0, room - Shortened.Length - 1);
+            if (cut < 80) cut = 0; // A few words say less than the hint alone.
+            if (cut > 0 && char.IsHighSurrogate(earlier[cut - 1])) cut--;
+            earlier = (earlier[..cut].TrimEnd() + " " + Shortened).TrimStart();
+        }
+        return earlier + "\n\n" + later;
+    }
+
     /// <summary>Answers a reply that was not typed because of a dialog (docs/chat-relay.md).</summary>
     public static string DialogAnswer(AgentDialogOpenException.Reply takes, string? link) => "Your reply was not sent — " + takes switch
     {

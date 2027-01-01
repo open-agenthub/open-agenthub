@@ -26,6 +26,7 @@ const { createContextClear } = require('./context-clear');
 const { createLimitDetector, stripAnsi, toIso } = require('./limit-detector');
 const { signatureScript, archiveScript, uploadArgs, stateExcludes } = require('./state-archive');
 const { createSecretMask } = require('./secret-mask');
+const reminderTurn = require('./reminder-turn');
 const { normalizeApproval, maskApproval } = require('./agent-approvals');
 const { normalizeQuestions, maskQuestions } = require('./agent-questions');
 const { createSignInPrivacy } = require('./sign-in-privacy');
@@ -1489,6 +1490,8 @@ function createCommonServer(options = {}) {
   // answers included: the pod waits for the last one before it exits. A repeated report has no second effect.
   // Once it reports its end, no "Running" may follow: neither a repeated one nor one the hub still works on.
   let ending = false;
+  // The answer of an unattended run whose transcript ends with the skill reminder's turn (#1090).
+  let runSummary = null;
   let runningReport = Promise.resolve();
   function postStatus(status, done, reason, deadline = now() + 60_000) {
     if (!callback) return done && done();
@@ -1509,7 +1512,7 @@ function createCommonServer(options = {}) {
       headers: { 'Content-Type': 'application/json', ...hubHeaders },
       // The stored transcript can still belong to yesterday's scheduled run.
       body: JSON.stringify({ status, reason, ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
-        ? { hasTranscript: false } : {}) }),
+        ? { hasTranscript: false } : {}), ...(status === 'Succeeded' && runSummary ? { summary: runSummary } : {}) }),
       ...(run ? { signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - now()))) } : {})
     }).catch(() => null).then(response => {
       const lost = !response || [502, 503, 504].includes(response.status);
@@ -1641,6 +1644,9 @@ function createCommonServer(options = {}) {
     beforeExit(() => {
       if (shuttingDown) return;
       let failureReason;
+      // Read once: a repeated report says the same, and the note goes away with the first.
+      if (exitCode === 0 && mode !== 'interactive') runSummary = reminderTurn.runSummary(env, fs);
+      reminderTurn.forget(env, fs);
       const report = () => postStatus(exitCode === 0 ? 'Succeeded' : 'Failed', () =>
         setTimeoutImpl(() => processLike.exit(exitCode || 0), mode === 'interactive' ? 1500 : 200), failureReason);
       if (exitCode === 0) return report();

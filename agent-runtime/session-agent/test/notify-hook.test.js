@@ -170,6 +170,40 @@ test('replaces the generic message with the last assistant text from transcript_
   }
 });
 
+test('the idle notice after the skill reminder carries the answer before it', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { remember, REMINDER } = require('../../common/reminder-turn');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agenthub-notify-reminder-'));
+  const transcript = path.join(dir, 'session.jsonl');
+  const row = value => fs.appendFileSync(transcript, JSON.stringify(value) + '\n');
+  const answer = text => row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const server = await startCallbackServer();
+  const env = { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_CALLBACK_TOKEN: 'tok', HOME: dir, TMPDIR: dir };
+  const payload = { session_id: 's', prompt_id: 'p', transcript_path: transcript, message: 'Claude is waiting for your input', notification_type: 'idle_prompt' };
+  try {
+    for (const meanwhile of [false, true]) {
+      answer('The real answer.');
+      remember(payload, 'The real answer.', env);
+      row({ type: 'user', isMeta: true, message: { role: 'user', content: 'Stop hook feedback:\n' + REMINDER } });
+      if (meanwhile) row({ type: 'attachment', attachment: { type: 'queued_command', prompt: 'And the tests?' } });
+      answer(meanwhile ? 'The tests pass.' : 'Nothing new.');
+      await runHook(payload, env);
+      assert.deepEqual(fs.readdirSync(dir), ['session.jsonl'], 'the note is used up');
+    }
+    // Without a note, as with a turn that had no reminder: the last text, as ever.
+    await runHook(payload, env);
+    assert.deepEqual(server.requests.map(request => request.body), [
+      { message: 'The real answer.', event: 'question', idle: true },
+      { message: 'The tests pass.', event: 'question', idle: true, earlier: 'The real answer.' },
+      { message: 'The tests pass.', event: 'question', idle: true }
+    ]);
+  } finally {
+    await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('keeps the notification message when transcript_path cannot be read', async () => {
   const server = await startCallbackServer();
   try {

@@ -89,10 +89,38 @@ test('exec, autonomous and scheduled sessions send nothing: "finished" follows t
   assert.ok(decide(codexStop, {}));
 });
 
-test('the continuation a Stop hook caused is not a second question', async () => {
-  const { decide } = await import('../../common/turn-notify-hook.mjs');
-  assert.equal(decide({ ...codexStop, stop_hook_active: true }, interactive), null);
-  assert.equal(decide({ ...cursorStop, loop_count: 1 }, interactive), null);
+test('only the reminder\'s own continuation is left out; one that answered someone is sent', async () => {
+  const { remember, REMINDER } = require('../../common/reminder-turn');
+  const dir = tempDir();
+  const transcript = path.join(dir, 'rollout.jsonl');
+  fs.writeFileSync(transcript, rolloutLine('assistant', 'The real answer.') + '\n');
+  const server = await startCallbackServer();
+  const env = { ...interactive, HOME: dir, TMPDIR: dir, CODEX_HOME: dir, AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_CALLBACK_TOKEN: 'tok' };
+  const stop = { ...codexStop, transcript_path: transcript, last_assistant_message: 'The real answer.' };
+  const say = (...rows) => fs.appendFileSync(transcript, rows.join('\n') + '\n');
+  try {
+    remember(stop, 'The real answer.', env);
+    say(rolloutLine('user', `<hook_prompt hook_run_id="stop:1">${REMINDER}</hook_prompt>`, 'input_text'), rolloutLine('assistant', 'Nothing new.'));
+    await runHook(codexWrapper, { ...stop, stop_hook_active: true, last_assistant_message: 'Nothing new.' }, env);
+    assert.equal(server.requests.length, 0);
+    assert.deepEqual(fs.readdirSync(dir), ['rollout.jsonl'], 'the note is used up');
+    // The next continuation of the same turn answers another agent.
+    say(rolloutLine('user', '<hook_prompt hook_run_id="stop:2">A peer asks</hook_prompt>', 'input_text'), rolloutLine('assistant', 'For the peer.'));
+    await runHook(codexWrapper, { ...stop, stop_hook_active: true, last_assistant_message: 'For the peer.' }, env);
+    assert.deepEqual(server.requests.map(request => request.body), [{ event: 'question', message: 'For the peer.', idle: true }]);
+  } finally {
+    await server.close();
+  }
+});
+
+test('the first stop of a turn leaves the note the reminder hook writes beside it', async () => {
+  const { remember } = require('../../common/reminder-turn');
+  const dir = tempDir();
+  const env = { ...interactive, HOME: dir, TMPDIR: dir };
+  remember(codexStop, 'answer', env);
+  const before = fs.readdirSync(dir);
+  await runHook(codexWrapper, codexStop, env);
+  assert.deepEqual(fs.readdirSync(dir), before);
 });
 
 test('the TUI\'s title-generation helper thread is not the user\'s turn', async () => {

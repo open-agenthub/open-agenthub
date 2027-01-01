@@ -49,6 +49,12 @@ const hub = http.createServer(async (request, response) => {
     return response.end('{"messages":[]}')
   }
   calls.push({ url: request.url, data })
+  // FORWARD: the real backend of hub.mjs gets the same call and decides what reaches the chats.
+  if (process.env.FORWARD && request.url === '/notify') {
+    const answer = await fetch(`${process.env.FORWARD}/internal/sessions/s-claude/notify`, { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-agent-token': request.headers['x-agent-token'] }, body: raw })
+    log('real hub answered', answer.status)
+  }
   log('hub  ', request.url, raw)
   // The session agent's answer to a Stop: waiting messages become the continuation.
   if (request.url === '/agenthub/turn' && data.event === 'stop') {
@@ -117,6 +123,8 @@ const tmp = path.join(home, 'tmp')
 fs.mkdirSync(work); fs.mkdirSync(tmp)
 const key = 'sk-ant-api03-' + 'x'.repeat(80)
 fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark',
+  // The CLI's own setting; a minute by default.
+  messageIdleNotifThresholdMs: Number(process.env.IDLE_MS || 60000),
   customApiKeyResponses: { approved: [key.slice(-20)], rejected: [] },
   projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }))
 
@@ -138,11 +146,16 @@ const settingsFile = path.join(home, 'runtime-settings.json')
 fs.writeFileSync(settingsFile, JSON.stringify(settings))
 
 const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CLAUDE|AGENTHUB|ANTHROPIC)/.test(name)))
-const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${process.env.CLAUDE_BIN || 'claude'} --settings ${settingsFile} --plugin-dir ${mod} --allowedTools Bash${scenario === 'unattended' ? " -p 'please do the work'" : ''}`, '/dev/null'], {
+// An unattended run reports its end through the real session agent, straight to the real backend.
+const job = scenario === 'unattended' && process.env.FORWARD
+const sessionId = crypto.randomUUID()
+const launcher = job ? `node ${path.join(import.meta.dirname, 'run.cjs')} claude --session-id ${sessionId}` : process.env.CLAUDE_BIN || 'claude'
+const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} --settings ${settingsFile} --plugin-dir ${mod} --allowedTools Bash${scenario === 'unattended' ? " -p 'please do the work'" : ''}`, '/dev/null'], {
   cwd: work, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
   env: { ...inherited, HOME: home, CLAUDE_CONFIG_DIR: home, TMPDIR: tmp, TERM: 'xterm-256color', ANTHROPIC_API_KEY: key,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, AGENTHUB_MODE: scenario === 'unattended' ? 'autonomous' : 'interactive', AGENTHUB_MOD_TOKEN: 'mod', AGENTHUB_PORT: String(hubPort),
-    AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof' } })
+    AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof-token-claude',
+    ...(job ? { AGENTHUB_CALLBACK_URL: process.env.FORWARD + '/internal/sessions/job-claude', AGENTHUB_CALLBACK_TOKEN: 'job-token-claude', AGENTHUB_CLAUDE_SESSION_ID: sessionId } : {}) } })
 let screen = ''
 cli.stdout.on('data', data => { screen += data })
 const type = async text => { cli.stdin.write(text); await wait(400); cli.stdin.write('\r') }

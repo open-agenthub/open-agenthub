@@ -39,6 +39,12 @@ const hub = http.createServer(async (request, response) => {
     return response.end('{}')
   }
   calls.push({ url: request.url, data })
+  // FORWARD: the real backend of hub.mjs gets the same call and decides what reaches the chats.
+  if (process.env.FORWARD && request.url === '/notify') {
+    const answer = await fetch(`${process.env.FORWARD}/internal/sessions/s-codex/notify`, { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-agent-token': request.headers['x-agent-token'] }, body: raw })
+    log('real hub answered', answer.status)
+  }
   log('hub  ', request.url, raw)
   if (request.url === '/agenthub/turn' && data.event === 'stop') {
     stops++
@@ -124,10 +130,13 @@ const inherited = Object.fromEntries(Object.entries(process.env).filter(([name])
 const unattended = scenario === 'unattended'
 const flags = unattended ? "exec --sandbox danger-full-access --json --dangerously-bypass-hook-trust --skip-git-repo-check -- 'please do the work'"
   : '--no-alt-screen --no-daemon --sandbox danger-full-access --ask-for-approval never --dangerously-bypass-hook-trust'
-const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${process.env.CODEX_BIN || 'codex'} ${flags}`, '/dev/null'], {
+const job = unattended && process.env.FORWARD
+const launcher = job ? `node ${path.join(import.meta.dirname, 'run.cjs')} codex` : process.env.CODEX_BIN || 'codex'
+const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} ${flags}`, '/dev/null'], {
   cwd: work, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
   env: { ...inherited, HOME: home, CODEX_HOME: codexHome, TMPDIR: tmp, TERM: 'xterm-256color', CODEX_API_KEY: 'synthetic',
-    AGENTHUB_MODE: unattended ? 'autonomous' : 'interactive', AGENTHUB_PORT: String(hubPort), AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof' } })
+    AGENTHUB_MODE: unattended ? 'autonomous' : 'interactive', AGENTHUB_PORT: String(hubPort), AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof-token-codex',
+    ...(job ? { AGENTHUB_CALLBACK_URL: process.env.FORWARD + '/internal/sessions/job-codex', AGENTHUB_CALLBACK_TOKEN: 'job-token-codex' } : {}) } })
 let screen = ''
 cli.stdout.on('data', data => {
   screen += data
@@ -141,12 +150,13 @@ const userStops = () => events.filter(event => event.hook_event_name === 'Stop' 
 try {
   if (unattended) await new Promise(resolve => cli.on('exit', resolve))
   else {
-  await wait(8000)
+  await until(() => /Ask Codex to do anything|Use existing model/.test(screen), 15000)
+  await wait(1500)
   if (/Use existing model/.test(screen)) { cli.stdin.write('2'); await wait(1500) }
   await type('please do the work')
   await until(() => reminderRequested || userStops().length >= 2, 40000)
   if (scenario.startsWith('person')) { await wait(500); log('person types'); await type('PERSON has a question'); await wait(1500); releaseReminder() }
-  await wait(12000)
+  await wait(scenario === 'personmid' ? 7000 : 3000)
   }
 } finally {
   try { process.kill(-cli.pid, 'SIGKILL') } catch {}
