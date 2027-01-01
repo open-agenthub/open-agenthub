@@ -18,7 +18,7 @@ never changes, a new version is a new file, so this is the time of its last chan
 zone and language. The newest file comes first, and it is also the one that opens.
 
 The list beside a preview leaves about 100 px for this line. So a file from today shows its time, one from the last half
-year day and time, and an older one the date with its year. The size gives way when both do not fit. The exact time is
+year day and time, and an older one the date with its year. When both do not fit, the size goes, and when the time alone does not fit, it wraps. It is never cut off. The exact time is
 a tooltip for a mouse. With the keyboard it takes the place of the short one on the focused row. Touch has neither; a
 tap opens the file and shows it there.
 

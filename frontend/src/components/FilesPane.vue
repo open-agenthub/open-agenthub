@@ -1,6 +1,6 @@
 <script setup>
 import { computed, inject, nextTick, ref, watch, onBeforeUnmount } from 'vue'
-import { fileIcon, fileSize, saveBlob, savedExact, savedShort } from '../lib/files.js'
+import { fileIcon, fileSize, hasTime, saveBlob, savedExact, savedShort } from '../lib/files.js'
 import { createAttachmentQueue } from '../lib/attachments.js'
 import { api, getSessionFileContent, getSharedSessionFileContent } from '../api.js'
 import FilePreview from './FilePreview.vue'
@@ -254,7 +254,7 @@ async function download(file) {
           <span class="file-name"><strong>{{ file.name }}</strong><small class="file-facts"><!--
             The exact time is a tooltip for a mouse and takes the place of the short one for the keyboard. Touch has
             neither: a tap opens the file, and the line above its preview says it.
-            --><time v-if="file.savedAt" :datetime="file.savedAt" :title="`Saved ${savedExact(file.savedAt)}`" data-file-saved><span class="visually-hidden">Saved {{ savedExact(file.savedAt) }}</span><span class="short" aria-hidden="true">{{ savedShort(file.savedAt) }}</span><span class="exact" aria-hidden="true">{{ savedExact(file.savedAt) }}</span></time><span class="file-size">{{ fileSize(file.size) }}</span></small></span>
+            --><time v-if="hasTime(file)" :datetime="file.savedAt" :title="`Saved ${savedExact(file.savedAt)}`" data-file-saved><span class="visually-hidden">Saved {{ savedExact(file.savedAt) }}</span><span class="short" aria-hidden="true">{{ savedShort(file.savedAt) }}</span><span class="exact" aria-hidden="true">{{ savedExact(file.savedAt) }}</span></time><span class="file-size">{{ fileSize(file.size) }}</span></small></span>
         </button>
         <span class="row-actions">
           <button v-if="file.state !== 'Expired'" type="button" class="file-download" :data-file-download="file.id"
@@ -284,7 +284,7 @@ async function download(file) {
       <header class="file-toolbar">
         <button ref="backButton" type="button" class="to-list" aria-label="All files" data-files-back @click="backToList"><span aria-hidden="true">‹</span></button>
         <span class="toolbar-title" :title="selected?.name">{{ selected?.name || 'Preview' }}</span>
-        <small v-if="selected?.savedAt" class="saved" data-files-saved>Saved <time :datetime="selected.savedAt">{{ savedExact(selected.savedAt) }}</time></small>
+        <small v-if="hasTime(selected)" class="saved" data-files-saved>Saved <time :datetime="selected.savedAt">{{ savedExact(selected.savedAt) }}</time></small>
         <small v-if="outsideSearch" class="outside" data-files-outside>Outside search results</small>
         <span class="toolbar-actions">
           <button v-if="selected && selected.state !== 'Expired'" type="button" data-files-download
@@ -349,12 +349,14 @@ async function download(file) {
 .file-name { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .file-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 500; }
 .file-name small { color: var(--pane-muted); font-size: 12px; }
-/* One line. Beside the preview there is not always room for both, and then the size is the one to go. */
-.file-facts { display: flex; flex-wrap: wrap; gap: 0 8px; height: 1.3em; overflow: hidden; line-height: 1.3; white-space: nowrap; }
+/* Beside the preview there is not always room for both, and then the size goes: it adds no height, so on a second line
+   it lies below the box, which cuts it off. The time is never cut; if it does not fit alone, it wraps. */
+.file-facts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0 8px; min-height: 1.3em; overflow: hidden; line-height: 1.3; }
+.file-facts time { min-width: 0; }
+.file-size { height: 0; white-space: nowrap; }
 .file-facts .exact { display: none; }
 /* Inside the row: the list scrolls, and cuts off what is drawn outside its left and upper edge. */
 .file-select:focus-visible { outline-offset: -2px; border-radius: 10px; }
-.file-select:focus-visible .file-facts { height: auto; white-space: normal; }
 .file-select:focus-visible .short { display: none; }
 .file-select:focus-visible .exact { display: inline; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -72,8 +72,12 @@ export function saveBlob(blob, name) {
 /** The last saved file first. Files of a hub that sends no time keep their place at the end. */
 export function newestFirst(files) {
   const time = file => Date.parse(file.savedAt) || 0
-  return [...files].sort((a, b) => time(b) - time(a))
+  // The hub's time is finer than a millisecond, which is where Date stops.
+  return [...files].sort((a, b) => time(b) - time(a) || (a.savedAt < b.savedAt) - (a.savedAt > b.savedAt))
 }
+
+/** Whether the hub said when the file was saved; one from before #1115 does not. */
+export const hasTime = file => Number.isFinite(Date.parse(file?.savedAt))
 
 /**
  * When a file was saved, in the viewer's zone and language, short enough for the narrow list: the time today, day and

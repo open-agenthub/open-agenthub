@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { newestFirst, previewKind, savedExact, savedShort } from './files.js'
+import { hasTime, newestFirst, previewKind, savedExact, savedShort } from './files.js'
 
 const ready = (mimeType, extra = {}) => ({ id: 'f1', name: 'file', mimeType, state: 'Ready', ...extra })
 
@@ -59,5 +59,8 @@ describe('when a file was saved', () => {
     expect(savedExact(files[0].savedAt)).not.toBe(savedExact(files[2].savedAt))
     expect(newestFirst(files).map(f => f.id)).toEqual(['b', 'a', 'old hub'])
     expect(files[0].id).toBe('a')
+    const close = [{ id: 'first', savedAt: '2027-01-01T12:30:05.0001Z' }, { id: 'second', savedAt: '2027-01-01T12:30:05.0009Z' }, { id: 'same', savedAt: '2027-01-01T12:30:05.0009Z' }]
+    expect(newestFirst(close).map(f => f.id)).toEqual(['second', 'same', 'first'])
+    expect([files[0], files[1], { savedAt: 'bad' }, { savedAt: null }, null].map(hasTime)).toEqual([true, false, false, false, false])
   })
 })
