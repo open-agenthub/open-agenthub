@@ -445,7 +445,10 @@ async function submit() {
     }))
     if (request.repos.length && !remember) {
       await settingsChoicesReady()
-      request.repositorySettings = usedByDefault(request.repos, settingsChoices.value, listedRepos.value)
+      // Cancelled while it waited: nothing has been created yet, and nothing should be.
+      if (mine.cancelled) return
+      // What stood next to the button at the click is the limit. A late answer can leave them out, never bring them in.
+      request.repositorySettings &&= usedByDefault(request.repos, settingsChoices.value, listedRepos.value)
     }
     if (creatingProject.value) {
       const project = await api.createProject({ name: newProjectName.value.trim(), color: null })

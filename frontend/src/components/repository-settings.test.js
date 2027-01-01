@@ -7,6 +7,8 @@ const progress = vi.hoisted(() => ({ confirm: vi.fn(), saveBefore: vi.fn() }))
 vi.mock('../api.js', () => ({ api }))
 vi.mock('../lib/progress-warning.js', () => ({ useProgressWarnings: () => progress }))
 import { toasts } from '../lib/toasts.js'
+// The hub's tests read the same file.
+import keys from '../lib/fixtures/repository-keys.json'
 import RepositorySettings from './RepositorySettings.vue'
 import RepositorySettingsNote from './RepositorySettingsNote.vue'
 import { couldNotLeaveOut, fileList, repositoryKey, repositorySettingsState, usedByDefault, useRepositoryChoices } from '../lib/repository-settings.js'
@@ -19,11 +21,8 @@ const report = (leftOut = [], present = [], own = []) => ({ leftOut, present, ow
 
 describe('the value before somebody chooses', () => {
   it('has one name for the addresses of a repository, as the hub has', () => {
-    for (const [url, key] of [
-      ['https://Git.Example.com/Team/Repo.git', 'git.example.com/Team/Repo'], ['https://user:secret@git.example.com/Team/Repo/', 'git.example.com/Team/Repo'],
-      ['git@git.example.com:Team/Repo.git', 'git.example.com/Team/Repo'], ['ssh://git@git.example.com/Team/Repo', 'git.example.com/Team/Repo'],
-      ['https://git.example.com:8443/a/b?token=x#y', 'git.example.com:8443/a/b'], ['https://git.example.com', ''], ['nonsense', ''], [null, '']
-    ]) expect(repositoryKey(url), String(url)).toBe(key)
+    expect(keys.length).toBeGreaterThan(20)
+    expect(keys.map(([url]) => [url, repositoryKey(url)])).toEqual(keys)
   })
   it('uses them for a listed repository, leaves them out for any other, and the last choice wins', () => {
     const listed = { ...repo, providerId: 'p' }

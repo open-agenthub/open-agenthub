@@ -245,7 +245,11 @@ async function save() {
     // Off has to be said as 0: null would mean "leave the stored deadline alone".
     const expiry = autoDeletePayload(autoDelete.value, { off: 0 })
     if (scheduled.value && props.session.schedule && !f.value.schedule.trim()) { error.value = 'Choose when this routine runs before you save it.'; busy.value = false; return }
+    // What the page showed at the click is the limit: a late answer can leave the settings out, never bring them in, and
+    // it must not add a restart that nobody was offered.
+    const shown = useSettings.value, restart = offerRestart.value && restartNow.value
     if (settingsChoice.value === null && storedSettings.value && addedRepos.value.length) await settingsChoicesReady()
+    const newSettings = shown && useSettings.value
     const payload = scheduled.value
       // Auto approve and the auto-delete deadline are not part of the pod spec, so they are
       // safe to change for a scheduled session. Its schedule patches the CronJob itself;
@@ -273,7 +277,7 @@ async function save() {
           ...(ephemeralApiSources.length ? { ephemeralApiSources } : {}),
           projectId: f.value.projectId || null
         }
-    if (repositorySettingsDirty.value) payload.repositorySettings = useSettings.value
+    if (newSettings !== storedSettings.value) payload.repositorySettings = newSettings
     if (!scheduled.value && f.value.authMode !== 'Auto') {
       Object.assign(payload, agentPayload(f.value))
     }
@@ -292,7 +296,6 @@ async function save() {
     }
     if (f.value.autoUpdateRuntimeImages !== (props.session.autoUpdateRuntimeImages ?? 'default'))
       payload.autoUpdateRuntimeImages = f.value.autoUpdateRuntimeImages === 'default' ? null : f.value.autoUpdateRuntimeImages
-    const restart = offerRestart.value && restartNow.value
     if (restart && !await progress.confirm(props.session.id, 'Restart')) return
     let updated = await api.updateSession(props.session.id, payload)
     if (payload.repositorySettings !== undefined && settingsChoice.value !== null) void api.rememberRepositorySettings(repos.value.map(repo => repo.url), payload.repositorySettings).catch(() => {})

@@ -3020,6 +3020,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             }
             // An image of its own stays. The runtime that the pod copies into it is the hub's.
             else if (repositorySettings == false) operations.AddRange(ScheduledTemplateUpdate.CopiedRuntimeOperations(spec, runtime));
+            // A template of an older hub does not name its runs, and the runtime's answer would be ignored. The browser's
+            // operations bring the same variables.
+            if (repositorySettings == false && browser is null) operations.AddRange(ScheduledTemplateUpdate.Operations(spec));
             try
             {
                 await _k8s.BatchV1.PatchNamespacedCronJobAsync(new V1Patch(KubernetesJson.Serialize(operations), V1Patch.PatchType.JsonPatch),

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Npgsql;
 
 namespace AgentHub.Api.Persistence;
@@ -6,7 +7,7 @@ namespace AgentHub.Api.Persistence;
 /// What a person last chose for a repository's own agent settings (docs/project-agent-settings.md), so that the
 /// same box need not be set again for every session. It is only the next default: a session has its own value.
 /// </summary>
-public sealed class RepositorySettingsChoices(IConfiguration configuration)
+public sealed partial class RepositorySettingsChoices(IConfiguration configuration)
 {
     private readonly NpgsqlDataSource _db = PostgresDataSources.Shared(configuration);
     private const int MaxLength = 2048;
@@ -36,20 +37,32 @@ public sealed class RepositorySettingsChoices(IConfiguration configuration)
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>One name for the addresses of a repository: "host/path" without user, scheme and ".git". Never a
-    /// credential somebody pasted into the address. Kept in step with frontend/src/lib/repository-settings.js.</summary>
-    public static string Key(string? url)
+    private static readonly Dictionary<string, int> Ports = new() { ["http"] = 80, ["https"] = 443, ["ssh"] = 22, ["git"] = 9418 };
+
+    /// <summary>One name for the addresses of a repository: "host/path" in one spelling, without user, scheme and ".git". Never a
+    /// credential somebody pasted into the address. frontend/src/lib/repository-settings.js does the same step by step,
+    /// and the tests of both read lib/fixtures/repository-keys.json.</summary>
+    public static string Key(string? address)
     {
-        var text = (url ?? "").Trim();
-        if (text.Length == 0) return "";
-        string host, path;
-        if (Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Host.Length > 0)
-            (host, path) = (uri.IsDefaultPort || uri.Port < 0 ? uri.Host : $"{uri.Host}:{uri.Port}", uri.AbsolutePath);
-        else if (text.IndexOf(':') is > 0 and var colon && !text.Contains("://"))
-            (host, path) = (text[(text.LastIndexOf('@', colon) + 1)..colon], text[(colon + 1)..]);
-        else return "";
-        path = path.Trim('/');
+        var text = (address ?? "").Trim();
+        var full = Full().Match(text);
+        var colon = text.IndexOf(':');
+        if (!full.Success && colon < 1) return "";
+        var scheme = full.Success ? full.Groups[1].Value.ToLowerInvariant() : "ssh";
+        // Read as https in any case: for other schemes the two sides treat the host differently.
+        if (!Uri.TryCreate("https://" + (full.Success ? full.Groups[2].Value : $"{text[..colon]}/{text[(colon + 1)..]}"), UriKind.Absolute, out var url)
+            || url.Host.Length == 0) return "";
+        var host = url.IdnHost.ToLowerInvariant() + (url.IsDefaultPort || Ports.GetValueOrDefault(scheme) == url.Port ? "" : $":{url.Port}");
+        var path = url.AbsolutePath.Trim('/');
         if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) path = path[..^4];
-        return path.Length == 0 ? "" : $"{host.ToLowerInvariant()}/{path}";
+        // Uri escapes a stray percent sign itself, so it is looked for in what was typed.
+        if (path.Length == 0 || StrayPercent().IsMatch(text.Split('?', '#')[0])) return "";
+        return $"{host}/{string.Join('/', path.Split('/').Select(part => Uri.EscapeDataString(Uri.UnescapeDataString(part))))}";
     }
+
+    [GeneratedRegex("^([a-z][a-z0-9+.-]*)://(.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex Full();
+
+    [GeneratedRegex("%(?![0-9A-Fa-f]{2})")]
+    private static partial Regex StrayPercent();
 }

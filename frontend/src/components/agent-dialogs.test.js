@@ -256,6 +256,28 @@ describe('agent-aware session dialogs', () => {
     }
   })
 
+  it('never turns the repository box on after Save was clicked, and restarts nothing that was not offered', async () => {
+    const own = { url: 'https://example.com/a.git', providerId: 'p' }, other = { url: 'https://elsewhere.example.com/c/d.git' }, known = { url: 'https://example.com/e.git', providerId: 'p' }
+    const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue', 'listed'], template: '<div />' }
+    for (const [added, choices, listed, shown, expected] of [[other, { 'elsewhere.example.com/c/d': true }, null, false, false], [other, {}, 'elsewhere.example.com/c/d', false, false],
+      [known, { 'example.com/e': false }, null, true, false]]) {
+      let answer
+      Object.assign(mocks.api, { repositorySettings: vi.fn(() => new Promise(resolve => { answer = resolve })), rememberRepositorySettings: vi.fn().mockResolvedValue(), applySessionResources: vi.fn() })
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, phase: 'Running', repos: [own], repositorySettings: true }, projects: [] }, ...mountOptions, global: { ...mountOptions.global, stubs: { ...mountOptions.global?.stubs, RepoPicker } } })
+      const picker = edit.findComponent(RepoPicker)
+      picker.vm.$emit('update:modelValue', [own, added]); await flushPromises()
+      expect(edit.get('[data-repository-settings]').element.checked).toBe(shown)
+      await edit.find('[data-resources-restart] input').exists() && await edit.get('[data-resources-restart] input').setValue(false)
+      mocks.api.updateSession.mockClear()
+      await edit.get('[data-submit]').trigger('click')
+      if (listed) picker.vm.$emit('listed', listed)
+      answer(choices); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1].repositorySettings, JSON.stringify(choices) + listed).toBe(expected)
+      expect(mocks.api.applySessionResources).not.toHaveBeenCalled()
+      edit.unmount()
+    }
+  })
+
   it('hides shell command prefixes when editing or duplicating a Cursor session', async () => {
     const cursorSession = {
       ...baseSession,

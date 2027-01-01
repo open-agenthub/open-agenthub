@@ -63,7 +63,8 @@ async function create() {
       repositorySettings: repositorySettings.value
     })
     copiedUrl.value = false; copiedSecret.value = false
-    name.value = ''; repoFilter.value = ''
+    // The next trigger may be for other repositories, so this answer does not carry over.
+    name.value = ''; repoFilter.value = ''; repositorySettings.value = false
     await load()
   } catch (e) { error.value = String(e.message || e) }
   finally { creating.value = false }

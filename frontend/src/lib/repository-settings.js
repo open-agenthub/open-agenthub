@@ -1,20 +1,23 @@
 // Whether a repository's own agent settings start with a session (docs/project-agent-settings.md).
 import { ref } from 'vue'
 
-/** One name for the addresses of a repository: "host/path". Kept in step with RepositorySettingsChoices.Key. */
-export function repositoryKey(url) {
-  const text = String(url || '').trim()
-  let host = '', path = ''
-  if (text.includes('://')) {
-    try { const parsed = new URL(text); host = parsed.host; path = parsed.pathname } catch { return '' }
-  } else {
-    const colon = text.indexOf(':')
-    if (colon < 1) return ''
-    host = text.slice(text.lastIndexOf('@', colon) + 1, colon)
-    path = text.slice(colon + 1)
-  }
-  path = path.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '')
-  return path ? `${host.toLowerCase()}/${path}` : ''
+const PORTS = { http: '80', https: '443', ssh: '22', git: '9418' }
+
+/**
+ * One name for the addresses of a repository: "host/path" in one spelling. RepositorySettingsChoices.Key in the hub does
+ * the same step by step, and the tests of both read lib/fixtures/repository-keys.json.
+ */
+export function repositoryKey(address) {
+  const text = String(address || '').trim(), full = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/is.exec(text), colon = text.indexOf(':')
+  if (!full && colon < 1) return ''
+  const scheme = full ? full[1].toLowerCase() : 'ssh'
+  // Read as https in any case: for other schemes the two sides treat the host differently.
+  let url
+  try { url = new URL('https://' + (full ? full[2] : text.slice(0, colon) + '/' + text.slice(colon + 1))) } catch { return '' }
+  const host = url.hostname + (url.port && url.port !== PORTS[scheme] ? ':' + url.port : '')
+  let path = url.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '')
+  try { path = path.split('/').map(part => encodeURIComponent(decodeURIComponent(part)).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase())).join('/') } catch { return '' }
+  return path ? `${host}/${path}` : ''
 }
 
 /**

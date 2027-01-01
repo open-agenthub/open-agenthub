@@ -108,6 +108,22 @@ public class RepositorySettingsTests
         Assert.Empty(ScheduledTemplateUpdate.CopiedRuntimeOperations(new V1PodSpec { Containers = [] }, "x"));
     }
 
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(null, true)]
+    [InlineData("example.com/own:1", null)]
+    [InlineData("example.com/own:1", true)]
+    public async Task ARoutineOfAnOlderHub_NamesItsRuns_SoThatTheAnswerCounts(string? own, bool? browser)
+    {
+        // Without AGENTHUB_RUN_UID the hub cannot tell which run an answer is from, and ignores it.
+        await using var rig = await ScheduleClusterRig.Start();
+        rig.Record.Image = own;
+        Assert.DoesNotContain("AGENTHUB_RUN_UID", rig.TemplateEnvNames);
+        await rig.Service.UpdateSessionAsync("owner", "sid", new() { RepositorySettings = false, ScheduledBrowser = browser });
+        foreach (var name in new[] { Variable, "AGENTHUB_RUN_UID", "AGENTHUB_POD_UID" }) Assert.Single(rig.TemplateEnvNames, name);
+        Assert.Equal("0", rig.TemplateEnvValue(Variable));
+    }
+
     [Fact]
     public async Task AnEditWithoutTheField_ChangesNeitherTheValueNorTheTemplate()
     {
@@ -120,17 +136,14 @@ public class RepositorySettingsTests
         Assert.Equal(version, await VersionAsync(rig));
     }
 
-    [Theory]
-    [InlineData("https://Git.Example.com/Team/Repo.git", "git.example.com/Team/Repo")]
-    [InlineData("https://user:secret@git.example.com/Team/Repo/", "git.example.com/Team/Repo")]
-    [InlineData("git@git.example.com:Team/Repo.git", "git.example.com/Team/Repo")]
-    [InlineData("ssh://git@git.example.com/Team/Repo", "git.example.com/Team/Repo")]
-    [InlineData("https://git.example.com:8443/a/b?token=x#y", "git.example.com:8443/a/b")]
-    [InlineData("https://git.example.com", "")]
-    [InlineData("nonsense", "")]
-    [InlineData(null, "")]
-    public void ARepositoryHasOneName_WithoutCredentials(string? url, string key) =>
-        Assert.Equal(key, RepositorySettingsChoices.Key(url));
+    [Fact]
+    public void ARepositoryHasOneName_TheSameAsOnThePage()
+    {
+        // The page reads the same file (repository-settings.test.js), so that the two cannot drift apart.
+        var table = JsonSerializer.Deserialize<string?[][]>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "repository-keys.json")))!;
+        Assert.True(table.Length > 20);
+        Assert.Equal(table.Select(row => (row[0], row[1])), table.Select(row => (row[0], (string?)RepositorySettingsChoices.Key(row[0]))));
+    }
 
     [PostgreSqlFact]
     public async Task TheLastChoiceIsRememberedPerPersonAndRepository()

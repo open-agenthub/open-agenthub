@@ -81,6 +81,44 @@ describe('a repository’s own agent settings (#1028)', () => {
       page.unmount()
     }
   })
+  it('never turns the box on after the click: what was shown is the limit', async () => {
+    for (const late of ['stored on', 'listed']) {
+      let answer
+      const wrapper = await open([{ url }])
+      wrapper.unmount()
+      mocks.api.repositorySettings = vi.fn(() => new Promise(resolve => { answer = resolve }))
+      const page = mount(NewSessionDialog, { props: { projects: [], embedded: true }, attachTo: document.body, global: { stubs: { RepoPicker: picker([{ url }]), AgentDecisionCard: true } } })
+      await flushPromises()
+      await page.get('[data-new-task]').setValue('Fix the build')
+      await page.get('[data-pick-repo]').trigger('click')
+      expect(box(page).element.checked).toBe(false)
+      await page.get('[data-submit]').trigger('click')
+      if (late === 'listed') await page.get('[data-listed]').trigger('click')
+      answer(late === 'listed' ? {} : { 'example.com/a': true })
+      await flushPromises()
+      expect(sent().repositorySettings, late).toBe(false)
+      page.unmount()
+    }
+  })
+  it('creates no project when the start was cancelled while it waited', async () => {
+    let answer
+    const wrapper = await open([{ url }])
+    wrapper.unmount()
+    Object.assign(mocks.api, { repositorySettings: vi.fn(() => new Promise(resolve => { answer = resolve })), createProject: vi.fn().mockResolvedValue({ id: 'p9', name: 'Shop' }) })
+    const page = mount(NewSessionDialog, { props: { projects: [], embedded: true }, attachTo: document.body, global: { stubs: { RepoPicker: picker([{ url }]), AgentDecisionCard: true } } })
+    await flushPromises()
+    await page.get('[data-new-task]').setValue('Fix the build')
+    await page.get('[data-pick-repo]').trigger('click')
+    await page.findAll('select').find(select => select.html().includes('__new__')).setValue('__new__')
+    await page.get('input[id="new-project-name"]').setValue('Shop')
+    mocks.api.createSession.mockClear()
+    await page.get('[data-submit]').trigger('click')
+    await page.get('[data-new-cancel]').trigger('click')
+    answer({}); await flushPromises()
+    expect(mocks.api.createProject).not.toHaveBeenCalled()
+    expect(mocks.api.createSession).not.toHaveBeenCalled()
+    page.unmount()
+  })
   it('counts a pasted address that the connected account lists, and works without the stored choices', async () => {
     const wrapper = await open([{ url }])
     mocks.api.repositorySettings.mockRejectedValue(new Error('offline'))
