@@ -226,7 +226,7 @@ public class SkillBrowserPostgresTests
         public static ISkillStore On(ISkillStore inner, string method, Func<Task> first)
         {
             var proxy = Create<ISkillStore, BeforeCall>();
-            var self = (BeforeCall)(object)proxy;
+            var self = (BeforeCall)proxy;
             (self._inner, self._method, self._first) = (inner, method, first);
             return proxy;
         }

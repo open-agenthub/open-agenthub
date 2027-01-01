@@ -7,6 +7,7 @@ namespace AgentHub.Api.Library;
 /// Name and SessionId are null for a session the reader cannot open, and for one that is gone.</summary>
 public sealed record SkillSaver(string Kind, string? Name = null, string? SessionId = null);
 
+/// <summary>One skill as a row of the page, with the save of its version.</summary>
 /// <param name="Library">The library the skill lives in, a <see cref="SkillLibraryInfo.Key"/>.</param>
 /// <param name="Comment">Why the newest version was saved; empty when nobody wrote it down.</param>
 public sealed record SkillBrowseItem(
@@ -14,6 +15,7 @@ public sealed record SkillBrowseItem(
     string Library, bool SharedWithEveryone, int Version, int FileCount,
     SkillSaver SavedBy, string Comment, DateTime CreatedAt, DateTime UpdatedAt);
 
+/// <summary>One library and how much is in it.</summary>
 /// <param name="Key"><c>personal</c>, <c>project:{id}</c>, <c>everyone</c> or <c>shared</c>.</param>
 /// <param name="Name">The project's name; null for the others, and for a project that was deleted.</param>
 /// <param name="Recent">How many of them are new or changed since <see cref="SkillBrowser.RecentDays"/> days.</param>
@@ -25,10 +27,12 @@ public sealed record SkillLibraries(
 /// <summary>What a session can use and what it saved, of the skills the reader may read.</summary>
 public sealed record SessionSkillCounts(string Id, string Title, int Usable, int Saved);
 
+/// <summary>One page of skills, and how many there are in all.</summary>
 /// <param name="NextOffset">Where the next page starts; null on the last one.</param>
 public sealed record SkillPage(
     IReadOnlyList<SkillBrowseItem> Items, int Total, int? NextOffset, SessionSkillCounts? Session = null);
 
+/// <summary>What to show: every field narrows it further.</summary>
 /// <param name="Library">One library, or null for all of them.</param>
 /// <param name="Session">Only the skills this session can use, or with <paramref name="Saved"/> those it saved.</param>
 public sealed record SkillBrowseQuery(
