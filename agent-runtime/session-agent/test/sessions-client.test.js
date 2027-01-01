@@ -156,3 +156,18 @@ test('collections accept large lists and JSON-escaped inbox batches while retain
     await assert.rejects(() => oversized[method](), /sessions_backend_response_too_large/);
   }
 });
+
+test('pause and resume use peer routes and preserve the decision id', async () => {
+  const { SessionsBackendClient } = await import('../../sessions/client.mjs');
+  const calls = [];
+  const client = new SessionsBackendClient(env(), async (url, init) => {
+    calls.push([init.method, new URL(url).pathname, JSON.parse(init.body)]);
+    return Response.json({ status: 'refused' });
+  });
+  for (const op of ['pause', 'resume']) {
+    const request = { requestId: '00000000-0000-4000-8000-000000000002', reason: 'Maintenance',
+      ...(op === 'resume' ? { decisionId: 'choice' } : {}) };
+    await client.control('target', op, request);
+    assert.deepEqual(calls.at(-1), ['POST', '/internal/sessions/session-1/peer/target/control/' + op, request]);
+  }
+});

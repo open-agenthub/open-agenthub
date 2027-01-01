@@ -284,7 +284,8 @@ public interface ISessionStore
     /// </summary>
     Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null, bool firstTurn = false) => Task.CompletedTask;
     Task ReopenStartFilesAsync(string owner, string id, CancellationToken ct, bool saved = false) => throw new NotSupportedException();
-    Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default) => Task.CompletedTask;
+    Task NoteUnstartedAsync(string id, string launch, CancellationToken ct) => Task.CompletedTask;
+    Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default, bool first = false) => Task.CompletedTask;
     Task SetRuntimeMcpProblemsAsync(string id, string callbackToken, string? run, string launch, RuntimeMcpProblem[] problems, CancellationToken ct = default) => Task.CompletedTask;
     Task SetRepositorySettingsReportAsync(string id, string callbackToken, string? run, string launch, RepositorySettingsReport report, CancellationToken ct = default) => Task.CompletedTask;
     Task SetReportedModelAsync(string id, string callbackToken, string? run, string? launch, string? model, CancellationToken ct = default) => Task.CompletedTask;
@@ -1096,14 +1097,26 @@ public sealed class PostgresSessionStore : ISessionStore
         if (await cmd.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("The task changed. Refresh and retry.");
     }
 
-    public async Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default)
+    public async Task NoteUnstartedAsync(string id, string launch, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE sessions SET control_never_started = true WHERE id = $1 AND control_first_launch = $2
+                AND model_launch = $2 AND status IN ('Pending','Failed') AND NOT control_never_started
+            """);
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(launch);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default, bool first = false)
     {
         // The callback token survives an ordinary resume. Only the new pod may report its model.
         await using var cmd = _db.CreateCommand(
-            "UPDATE sessions SET model_launch = $1, reported_model = NULL, runtime_mcp_problems = NULL, repository_settings_report = NULL, memory_sample = NULL, memory_sample_at = NULL WHERE id = $2 AND callback_token = $3");
+            "UPDATE sessions SET model_launch = $1, control_first_launch = CASE WHEN $4 AND model_launch IS NULL THEN $1 END, reported_model = NULL, runtime_mcp_problems = NULL, repository_settings_report = NULL, memory_sample = NULL, memory_sample_at = NULL WHERE id = $2 AND callback_token = $3");
         cmd.Parameters.AddWithValue(launch);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(callbackToken);
+        cmd.Parameters.AddWithValue(first);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

@@ -1196,6 +1196,16 @@ public sealed class InternalController : AgentResponseController
     }
 
     /// <summary>Reads owned fleet status or sanitized status granted by named sharing.</summary>
+    [HttpPost("peer/{childId}/control/{operation}")]
+    public async Task<IActionResult> Control(string id, string childId, string operation, ControlRequest request,
+        [FromServices] AgentControls controls, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } caller) return Unauthorized();
+        if (operation is not ("resume" or "pause")) return NotFound();
+        return Ok(await controls.ActAsync(new(caller.Owner, $"Session {caller.Id}", caller), childId,
+            operation == "resume", request, ct));
+    }
+
     [HttpGet("peer/{childId}")]
     public async Task<IActionResult> GetPeer(string id, string childId, CancellationToken ct)
     {

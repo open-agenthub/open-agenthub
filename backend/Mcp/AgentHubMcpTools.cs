@@ -222,6 +222,28 @@ public sealed class AgentHubMcpTools(
         catch (HttpRequestException e) { throw new McpException("pod_refused: " + e.Message); }
     }
 
+    [McpServerTool(Name = "session_pause")]
+    [Description("Save and pause an owned running session. Wait for idle unless the owner explicitly requested interruption. Reuse the same request ID on a retry.")]
+    public Task<ControlReply> PauseSession(string id, string reason, Guid requestId, bool interrupt = false, CancellationToken ct = default)
+        => ControlAsync(id, false, new(reason, requestId, interrupt), ct);
+
+    [McpServerTool(Name = "session_resume")]
+    [Description("Resume an owned paused or failed session with its saved conversation. A person’s pause requires the owner to resume in AgentHub. Reuse the same request ID on a retry.")]
+    public Task<ControlReply> ResumeSession(string id, string reason, Guid requestId, CancellationToken ct = default)
+        => ControlAsync(id, true, new(reason, requestId), ct);
+
+    private async Task<ControlReply> ControlAsync(string id, bool resume, ControlRequest request, CancellationToken ct)
+    {
+        var context = http.HttpContext ?? throw new McpException("unauthenticated");
+        var clientId = context.User.FindFirstValue("client_id") ?? context.User.FindFirstValue("azp");
+        var clients = context.RequestServices.GetRequiredService<McpClientStore>();
+        if (clientId is null || !await clients.IsApprovedByAsync(clientId, Owner, ct))
+            throw new McpException("client_not_approved");
+        var name = (await clients.ListAsync(ct)).Single(c => c.ClientId == clientId).DisplayName;
+        return await context.RequestServices.GetRequiredService<AgentControls>().ActAsync(
+            new(Owner, $"via MCP client {name}"), id, resume, request, ct);
+    }
+
     [McpServerTool(Name = "session_get")]
     [Description("Get one of your sessions by id.")]
     public async Task<SessionInfo> GetSession([Description("Session id.")] string id, CancellationToken ct = default)

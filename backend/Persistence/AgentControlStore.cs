@@ -2,7 +2,7 @@ using Npgsql;
 
 namespace AgentHub.Api.Persistence;
 
-public sealed record ControlState(Guid Epoch, DateTime? PausedAt, string? Actor, bool AgentPaused);
+public sealed record ControlState(Guid Epoch, DateTime? PausedAt, string? Actor, bool AgentPaused, string? FirstLaunch = null, bool NeverStarted = false);
 public sealed record ControlAttempt(Guid Id, string Operation, string Actor, string Reason, DateTime At, string Outcome);
 
 /// <summary>Separate history so a session edit cannot restore a permission or a previous attempt count.</summary>
@@ -14,6 +14,8 @@ public sealed class AgentControlStore(IConfiguration configuration)
         SchemaScript.ApplyAsync(db, "AgentControls", """
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS control_epoch uuid NOT NULL DEFAULT gen_random_uuid();
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS control_paused_at timestamptz;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS control_first_launch text;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS control_never_started boolean NOT NULL DEFAULT false;
             CREATE TABLE IF NOT EXISTS session_controls (
                 id uuid PRIMARY KEY,
                 session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -34,10 +36,15 @@ public sealed class AgentControlStore(IConfiguration configuration)
             BEGIN
               IF OLD.owner IS DISTINCT FROM NEW.owner OR OLD.project_id IS DISTINCT FROM NEW.project_id
                 OR OLD.callback_token IS DISTINCT FROM NEW.callback_token OR OLD.model_launch IS DISTINCT FROM NEW.model_launch
-                OR OLD.status IS DISTINCT FROM NEW.status THEN
+                OR OLD.status IS DISTINCT FROM NEW.status OR NEW.status = 'Paused' THEN
                 NEW.control_epoch := gen_random_uuid();
               END IF;
-              IF OLD.status IS DISTINCT FROM NEW.status THEN
+              IF NEW.status = 'Running' OR NEW.model_launch IS DISTINCT FROM NEW.control_first_launch
+                 OR OLD.owner IS DISTINCT FROM NEW.owner THEN
+                NEW.control_first_launch := NULL;
+                NEW.control_never_started := false;
+              END IF;
+              IF OLD.status IS DISTINCT FROM NEW.status OR NEW.status = 'Paused' THEN
                 NEW.control_paused_at := CASE WHEN NEW.status = 'Paused' THEN clock_timestamp() END;
               END IF;
               IF OLD.owner IS DISTINCT FROM NEW.owner THEN
@@ -53,7 +60,7 @@ public sealed class AgentControlStore(IConfiguration configuration)
     public async Task<ControlState> ReadAsync(string owner, string id, CancellationToken ct)
     {
         await using var cmd = _db.CreateCommand("""
-            SELECT s.control_epoch,s.control_paused_at,c.actor,c.operation = 'pause'
+            SELECT s.control_epoch,s.control_paused_at,c.actor,c.operation = 'pause',s.control_first_launch,s.control_never_started
             FROM sessions s LEFT JOIN session_controls c ON c.session_id = s.id AND c.owner = s.owner
                 AND c.result_epoch = s.control_epoch AND c.outcome = 'paused'
             WHERE s.id = $1 AND s.owner = $2
@@ -63,7 +70,7 @@ public sealed class AgentControlStore(IConfiguration configuration)
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) throw new KeyNotFoundException();
         return new(r.GetGuid(0), r.IsDBNull(1) ? null : r.GetDateTime(1), r.IsDBNull(2) ? null : r.GetString(2),
-            !r.IsDBNull(3) && r.GetBoolean(3));
+            !r.IsDBNull(3) && r.GetBoolean(3), r.IsDBNull(4) ? null : r.GetString(4), r.GetBoolean(5));
     }
 
     public async Task<IReadOnlyList<ControlAttempt>> HistoryAsync(string owner, string id, CancellationToken ct)
@@ -147,6 +154,22 @@ public sealed class AgentControlStore(IConfiguration configuration)
         if (await insert.ExecuteNonQueryAsync(ct) != 1)
             throw new InvalidOperationException("This request or approval was already used. Check the session.");
         await tx.CommitAsync(ct);
+    }
+
+    public async Task RecordScriptAsync(string owner, string id, string actor, bool pause, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("""
+            INSERT INTO session_controls (id, session_id, owner, actor, operation, reason, outcome, result_epoch)
+            SELECT gen_random_uuid(), id, owner, $3, $4, 'Requested through the API', $5, control_epoch
+              FROM sessions WHERE id = $1 AND owner = $2 AND (NOT $6 OR status = 'Paused')
+            """);
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(owner);
+        cmd.Parameters.AddWithValue(actor);
+        cmd.Parameters.AddWithValue(pause ? "api-pause" : "api-resume");
+        cmd.Parameters.AddWithValue(pause ? "paused" : "resumed");
+        cmd.Parameters.AddWithValue(pause);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public async Task FinishAsync(Guid id, string outcome, CancellationToken ct)

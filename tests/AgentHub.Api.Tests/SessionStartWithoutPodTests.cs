@@ -225,6 +225,38 @@ public class SessionStartWithoutPodTests
         Assert.Null((await scene.RowAsync()).FailureReason);
     }
 
+    [PostgreSqlTheory]
+    [InlineData(403, true)]
+    [InlineData(422, true)]
+    [InlineData(503, false)]
+    [InlineData(409, false)]
+    public async Task AgentControlsRequireProofWhenThereIsNoArchive(int status, bool allowed)
+    {
+        await using var scene = await Scene.StartAsync();
+        var db = scene.Database;
+        var store = new AgentControlStore(db.Configuration);
+        var controls = new AgentControls(new AgentControlPolicy(db.Sessions, new PostgresProjectStore(db.Configuration)),
+            store, scene.Locks, scene.Service, null!);
+        scene.Rig.CreateStatus = status;
+        var info = await scene.Service.CreateSessionAsync("owner", new CreateSessionRequest
+            { Title = "new", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Interactive });
+        Assert.Equal("Failed", info.Phase);
+        Assert.Equal(allowed, (await store.ReadAsync("owner", info.Id, default)).NeverStarted);
+        scene.Rig.CreateStatus = null;
+        var result = await controls.ActAsync(new("owner", "via API token desk"), info.Id, true,
+            new("Try again", Guid.NewGuid()), default);
+        Assert.Equal(allowed ? "resumed" : "refused", result.Status);
+        Assert.Equal(allowed ? "Pending" : "Failed", (await scene.RowAsync(info.Id)).Status);
+        if (!allowed) Assert.Contains("saved conversation", result.Message);
+        if (allowed)
+        {
+            var row = Assert.Single(await store.HistoryAsync("owner", info.Id, default));
+            Assert.Equal("resumed", row.Outcome);
+            Assert.Equal("via API token desk", row.Actor);
+            Assert.Null((await store.ReadAsync("owner", info.Id, default)).FirstLaunch);
+        }
+    }
+
     [PostgreSqlFact]
     public async Task ANewSessionTheClusterDoesNotStart_IsKeptAndFailedWithTheReason()
     {
