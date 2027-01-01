@@ -1420,7 +1420,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         for (var turn = 0; turn < 5; turn++)
         {
             try { return await attempt(); }
-            catch (SessionCreationMovedException) { }
+            catch (SessionCreationMovedException)
+            {
+                // Nothing to undo: the next turn reads the key again and answers with what it says.
+            }
         }
         throw Unsettled();
     }
