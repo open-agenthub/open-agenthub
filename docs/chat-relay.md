@@ -300,8 +300,9 @@ which refused every action on the session for up to three minutes. Re-read persi
 
 An owner handover does not look at the delivery. It refuses a session with a live pod, and one that lost its pod it
 moves as paused and with a new callback token. The session is read once more right before the message is sent; a
-message that leaves even later carries the old token, which a pod of the new owner refuses. What was noted for the
-old owner's chat is never answered by the new owner's turns.
+message that leaves even later carries the old token, which a pod of the new owner refuses. A message is noted for an
+answer only while the session belongs to its owner, in one statement that holds the session's row. Otherwise a late
+message of the old owner would take the row of the new owner's chat, and an answer waiting there would be lost.
 
 Do not retry ambiguous submissions or inject into an unready prompt. The CLI
 resume command deliberately omits the original prompt, so passing a new initial

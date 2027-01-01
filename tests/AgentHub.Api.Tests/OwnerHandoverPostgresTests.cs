@@ -776,7 +776,11 @@ public class OwnerHandoverPostgresTests
             ConvertedFrom = AgentHub.Api.Models.SessionMode.Autonomous }, "telegram", "secret of the old owner", async _ =>
             {
                 // The second check comes after the session was read and right before the send.
-                if (++checks == 2 && beforeTheSend) await HandOverAsync();
+                if (++checks != 2 || !beforeTheSend) return true;
+                await HandOverAsync();
+                // The new owner writes from a chat at once, and an answer waits to be sent.
+                Assert.True(await completions.BeginAsync("s1", To, "telegram", default, "new task"));
+                await completions.QueueAsync((await sessions.GetByIdAsync("s1"))!, "telegram", "new reply", default, new("new", false));
                 return true;
             }, (text, _) => { said.TrySetResult(text); return Task.CompletedTask; }, default);
 
@@ -787,11 +791,16 @@ public class OwnerHandoverPostgresTests
         Assert.Equal(beforeTheSend ? [] : ["t1"], sent);
         Assert.NotEqual("t1", moved.CallbackToken);
 
-        // The message was noted for the old chat. The new owner's turn is not its answer.
-        Assert.Equal(1, await db.ScalarAsync("SELECT count(*) FROM chat_completions WHERE session_id = 's1' AND owner = 'admin'"));
-        await completions.QueueAsync(moved, "telegram", "the new owner's answer", default, new("t", false));
         await db.ExecuteAsync("UPDATE chat_completions SET due = now() WHERE due IS NOT NULL");
-        Assert.Null(await completions.ClaimAsync(default));
+        if (beforeTheSend) Assert.Equal("new reply", (await completions.ClaimAsync(default))?.Text);
+        else
+        {
+            // Noted for the old chat, and no answer of the new owner's turns.
+            Assert.Equal(1, await db.ScalarAsync("SELECT count(*) FROM chat_completions WHERE session_id = 's1' AND owner = 'admin'"));
+            await completions.QueueAsync(moved, "telegram", "the new owner's answer", default, new("t", false));
+            await db.ExecuteAsync("UPDATE chat_completions SET due = now() WHERE due IS NOT NULL");
+            Assert.Null(await completions.ClaimAsync(default));
+        }
         await followUps.StopAsync(default);
     }
 

@@ -327,7 +327,7 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
                 if (text.Length > AgentMessaging.MaxBodyChars) return "Files uploaded. Please shorten the caption.";
                 if (!await allowed(ct)) return "Delivery refused. Check your account and write access.";
             }
-            await completions.BeginAsync(id, source.Owner, platform, ct, text, again: noted);
+            if (!await completions.BeginAsync(id, source.Owner, platform, ct, text, again: noted)) continue;
             noted = true;
             // With the database away for a moment, another replica can have the lock and be delivering a later reply.
             await locks.EnsureKeptAsync(SessionLease.ChatDelivery(source.Id), ct);
