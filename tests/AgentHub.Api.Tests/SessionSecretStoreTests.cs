@@ -79,6 +79,7 @@ public class SessionSecretStoreTests
     [InlineData("AGENTHUB_ANYTHING")]
     [InlineData("LD_PRELOAD")]
     [InlineData("NODE_OPTIONS")]
+    [InlineData("BUN_OPTIONS")]
     [InlineData("BASH_ENV")]
     [InlineData("GIT_SSH_COMMAND")]
     [InlineData("ANTHROPIC_API_KEY")]

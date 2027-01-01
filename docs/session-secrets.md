@@ -81,7 +81,7 @@ refused at the edge:
 |---|---|
 | `AGENTHUB_*` | everything the runtime itself sets: callback token, presigned upload urls, mode, policy |
 | `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `PWD`, `OLDPWD`, `HOSTNAME`, `SHLVL`, `TMPDIR`, `TMP`, `TEMP`, `LANG`, `LANGUAGE`, `TZ`, `LC_*`, `XDG_*` | the process environment the runtime and the CLIs rely on; `TMPDIR` points at a directory the agent owns on purpose (CLAUDE.md) |
-| `LD_*`, `DYLD_*`, `NODE_*`, `NPM_CONFIG_*`, `GIT_*`, `SSH_*`, `IFS`, `ENV`, `BASH_ENV`, `CDPATH`, `PROMPT_COMMAND`, `PS1`–`PS4` | they change which code a process loads. The session agent (PID 1, holding the callback token) and the approval hooks are such processes, and the hooks are what an interactive session's tool approvals rest on |
+| `LD_*`, `DYLD_*`, `NODE_*`, `BUN_*`, `NPM_CONFIG_*`, `GIT_*`, `SSH_*`, `IFS`, `ENV`, `BASH_ENV`, `CDPATH`, `PROMPT_COMMAND`, `PS1`–`PS4` | they change which code a process loads. The session agent (PID 1, holding the callback token) and the approval hooks are such processes, and the hooks are what an interactive session's tool approvals rest on |
 | `ANTHROPIC_*`, `OPENAI_*`, `CLAUDE_*`, `CODEX_*`, `CURSOR_*`, `OPENCODE_*`, `OPENCLAW_*` | the runtime sets the API keys among them; the rest configure the CLIs, and a variable such as `ANTHROPIC_BASE_URL` redirects where the CLI sends the login it was given. A secret request is exactly where an agent could ask for one |
 | `OTEL_*`, `KUBERNETES_*` | telemetry the runtime configures; service discovery variables |
 

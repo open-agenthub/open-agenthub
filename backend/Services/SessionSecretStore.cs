@@ -68,7 +68,7 @@ public static class SessionSecretStore
     /// given, and a secret request is exactly the place an agent could ask for one.</summary>
     public static readonly IReadOnlyList<string> ReservedEnvPrefixes =
     [
-        "AGENTHUB_", "LD_", "DYLD_", "NODE_", "NPM_CONFIG_", "GIT_", "SSH_", "LC_", "XDG_",
+        "AGENTHUB_", "LD_", "DYLD_", "NODE_", "BUN_", "NPM_CONFIG_", "GIT_", "SSH_", "LC_", "XDG_",
         "KUBERNETES_", "OTEL_", "ANTHROPIC_", "CLAUDE_", "CODEX_", "OPENAI_", "CURSOR_",
         "OPENCODE_", "OPENCLAW_"
     ];
