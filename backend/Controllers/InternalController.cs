@@ -313,7 +313,7 @@ public sealed class InternalController : AgentResponseController
         if (rec.Mode != SessionMode.Scheduled || _runs is null) return null;
         try
         {
-            _run = await _runs.EnterAsync(rec.Id, Run, ct);
+            _run = await _runs.EnterAsync(rec.Id, Run, _completions is not null, ct);
             return _run.Counts ? null : NoContent();
         }
         catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
