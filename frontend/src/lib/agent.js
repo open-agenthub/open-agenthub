@@ -1,4 +1,5 @@
 import { supportsModelChoice } from './model-catalog.js'
+import { isRefusedToken, setupTokenNote } from './setup-token.js'
 export const agentOptions = [
   { value: 'Claude', label: 'Claude', hint: 'Claude agent runtime' },
   { value: 'Codex', label: 'Codex', hint: 'Codex agent runtime' },
@@ -180,13 +181,15 @@ export function accountsFor(accounts, agent) {
 /** The account a session without an explicit choice runs on: the default, else the first. */
 export function defaultAccountId(list) {
   const accounts = Array.isArray(list) ? list : []
-  return (accounts.find(account => account?.isDefault) || accounts[0])?.id || ''
+  const byDefault = accounts.find(account => account?.isDefault) || accounts[0]
+  // As the hub does: a token that Claude refuses is passed over while there is another account.
+  return (isRefusedToken(byDefault) && accounts.find(account => !isRefusedToken(account)) || byDefault)?.id || ''
 }
 
 /** "Work — me@example.com · Example Org": the label plus whatever identity the login carried. */
 export function accountOptionLabel(account) {
   if (!account) return ''
-  const identity = [account.email, account.organization].filter(Boolean).join(' · ')
+  const identity = [account.email, account.organization, setupTokenNote(account)].filter(Boolean).join(' · ')
   return identity ? `${account.label} — ${identity}` : account.label
 }
 
@@ -221,7 +224,7 @@ export function accountLimitLabel(account) {
 
 /** The accounts of a list a session could be moved to: not the current one, not exhausted. */
 export function availableAlternatives(list, currentId) {
-  return (Array.isArray(list) ? list : []).filter(account => account?.id !== currentId && !isAccountExhausted(account))
+  return (Array.isArray(list) ? list : []).filter(account => account?.id !== currentId && !isAccountExhausted(account) && !isRefusedToken(account))
 }
 
 /** The stored git PATs ({id, kind, host, label, isDefault, …}) out of the credential status; never a token. */

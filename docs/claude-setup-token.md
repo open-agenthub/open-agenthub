@@ -45,7 +45,7 @@ tick as a sign-in (`docs/apikey-handover.md`). The new owner can then use that p
 
 An organisation can forbid extensions of Claude Code, and a setup token may not be allowed to ask for that policy. Our extension
 (`docs/claude-code-mods.md`) reports limits and delivers messages. If it has not answered 60 seconds after the start, the session
-says so once, limits are read from the screen and messages arrive at the end of a turn.
+says once what changes for the person, limits are read from the screen and messages arrive at the end of a turn.
 
 ## Older hubs
 
