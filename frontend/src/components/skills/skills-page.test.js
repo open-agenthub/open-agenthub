@@ -217,16 +217,18 @@ describe('an open skill', () => {
   })
 
   it('restores an older version after a question, and only for the owner', async () => {
+    api.restoreSkillVersion.mockResolvedValue({ version: 4 })
     const page = await open('/skills/a')
     await page.get('[data-skill-changes]').trigger('click'); await flushPromises()
     expect(page.find('[data-skill-restore]').exists()).toBe(false)
     await page.get('[data-skill-version="1"]').trigger('click')
     await page.get('[data-skill-restore]').trigger('click')
     expect(api.restoreSkillVersion).not.toHaveBeenCalled()
+    api.skill.mockResolvedValue(full(4, '# one'))
     await page.get('[data-skill-restore-yes]').trigger('click'); await flushPromises()
     expect(api.restoreSkillVersion).toHaveBeenCalledWith('a', 1)
     expect(api.skill).toHaveBeenCalledTimes(2)
-    expect(page.get('[data-skill-restore-done]').text()).toBe('Version 1 was restored. It is now version 3, and in use.')
+    expect(page.get('[data-skill-restore-done]').text()).toBe('Version 1 was restored as version 4, and is in use.')
     wrapper.unmount()
 
     api.skill.mockResolvedValue(full(3, '# three', { mine: false, owner: 'alice' }))
@@ -256,6 +258,22 @@ describe('an open skill', () => {
     await page.get('[data-skill-read]').trigger('click')
     fail(new Error('The skill changed concurrently')); await flushPromises()
     expect(page.get('[data-skill-restore-error]').text()).toContain('Version 1 was not restored.')
+  })
+
+  it.each([
+    ['the page could not be loaded after it', () => api.skill.mockRejectedValue(new Error('offline')), 'Version 1 was restored as version 4.', true],
+    ['an agent saved once more', () => api.skill.mockResolvedValue(full(5, '# five')), 'Version 1 was restored as version 4. Version 5 was saved after it and is in use.', false]
+  ])('tells the right version when %s', async (_, then, words, failed) => {
+    api.restoreSkillVersion.mockResolvedValue({ version: 4 })
+    const page = await open('/skills/a')
+    await page.get('[data-skill-changes]').trigger('click'); await flushPromises()
+    await page.get('[data-skill-version="1"]').trigger('click'); await page.get('[data-skill-restore]').trigger('click')
+    then()
+    await page.get('[data-skill-restore-yes]').trigger('click'); await flushPromises()
+    expect(page.get('[data-skill-restore-done]').text()).toBe(words)
+    expect(page.find('[data-skill-error]').exists()).toBe(failed)
+    expect(document.activeElement.closest(failed ? '[data-skill-error]' : '.versions')).toBeTruthy()
+    expect(page.find('[data-skill-restore-error]').exists()).toBe(false)
   })
 
   it('refreshes the list also when the person has left before the restore was done', async () => {

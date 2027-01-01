@@ -21,6 +21,7 @@ const tab = ref('read')
 const path = ref('SKILL.md')
 const heading = ref(null), text = ref(null)
 let asked = 0
+/** True when what is on screen is what the hub has now. */
 async function load() {
   const mine = ++asked
   error.value = ''
@@ -32,6 +33,7 @@ async function load() {
     versions.value = history
     if (!files.value.some(f => f.path === path.value)) path.value = 'SKILL.md'
     await pick(full.version)
+    return mine === asked
   } catch (e) { if (mine === asked) error.value = e.status === 404 ? GONE : readableError(e) }
 }
 async function open() { await load(); await nextTick(); heading.value?.focus() }
@@ -93,12 +95,14 @@ async function restore() {
   const version = picked.value
   restoring.value = true; restoreError.value = ''
   try {
-    await api.restoreSkillVersion(props.id, version)
+    const { version: made } = await api.restoreSkillVersion(props.id, version)
     props.restored()
-    await load()
+    const loaded = await load(), inUse = skill.value?.version
     restoring.value = false
-    restoreDone.value = `Version ${version} was restored. It is now version ${skill.value?.version}, and in use.`
-    await focusOn('.versions .on')
+    // The restore is done, whatever the page knows by now: loading can fail, and an agent can save again in between.
+    restoreDone.value = `Version ${version} was restored ` + (!loaded ? `as version ${made}.`
+      : inUse === made ? `as version ${made}, and is in use.` : `as version ${made}. Version ${inUse} was saved after it and is in use.`)
+    await focusOn(loaded ? '.versions .on' : '[data-skill-error] button')
   } catch (e) {
     restoring.value = false
     restoreError.value = `Version ${version} was not restored. ${e.status === 404 ? GONE : readableError(e)}`
@@ -110,6 +114,9 @@ async function restore() {
 <template>
   <article ref="reader" class="reader" data-skill-reader>
     <button type="button" class="back" data-skill-back @click="emit('back')"><span aria-hidden="true">‹</span> All skills</button>
+    <!-- Above everything a click or a load replaces. The first one stays in the page, so that its text is read out. -->
+    <p class="done" :class="{ none: !restoreDone }" role="status" data-skill-restore-done>{{ restoreDone }}</p>
+    <p v-if="restoreError" class="err failed" role="alert" data-skill-restore-error>{{ restoreError }}</p>
     <div v-if="error" class="state" role="alert" data-skill-error><strong>This skill could not be opened.</strong><span>{{ error }}</span><button type="button" @click="open">Try again</button></div>
     <p v-else-if="!skill" class="meta" role="status">Loading the skill…</p>
     <template v-else>
@@ -125,9 +132,6 @@ async function restore() {
         </div>
         <button v-if="skill.mine" type="button" class="ghost edit" data-skill-settings @click="openSettings('skills', skill.id)">Edit<span> in Settings</span></button>
       </div>
-      <!-- Above both tabs: the answer may come when something else is open. The element stays, so that it is read out. -->
-      <p class="done" :class="{ none: !restoreDone }" role="status" data-skill-restore-done>{{ restoreDone }}</p>
-      <p v-if="restoreError" class="err failed" role="alert" data-skill-restore-error>{{ restoreError }}</p>
       <div v-if="tab === 'read'" class="split" :class="{ alone: files.length === 1 }">
         <nav v-if="files.length > 1" class="rail" aria-label="Files of this skill">
           <button v-for="f in files" :key="f.path" type="button" :class="{ on: f.path === file.path }" :aria-current="f.path === file.path ? 'true' : null" :data-skill-file="f.path" @click="path = f.path"><template v-if="f.path === 'SKILL.md'">Guide <small>SKILL.md</small></template><template v-else>{{ f.path }}</template></button>
