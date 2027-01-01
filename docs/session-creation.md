@@ -209,7 +209,13 @@ a second selection cannot replace its original bytes. After a reload the
 browser looks up the session for that key before uploading any missing
 slots. A retry never needs a second session. Once the owner explicitly
 chooses a replacement for a known slot, the browser updates that slot before
-sending it. A name and size cannot distinguish two files on retry. Where
+sending it. A name and size cannot distinguish two files on retry. Clearing
+the old slot and saving the replacement in one transaction would restore
+the old bytes if the write failed. The browser commits the empty slot first
+so a reload asks for that file again and keeps the others. A separate marker
+in local storage, falling back to session storage, covers a failed invalidation.
+If the browser refuses all three writes, only this open tab remembers the
+choice. Closing it can make the original eligible again. Where
 there is no local draft, the owner must select the file again after a failure.
 
 The upload countdown and reservations follow the hub clock. A regular list

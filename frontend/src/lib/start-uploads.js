@@ -104,7 +104,7 @@ export function startUploads(sessions, api, auth, refresh) {
       transfer.unsaved = local?.unsaved
       if (state.released || state.confirmed || state.readFailed && !replacement) return
       const matches = local?.files.length === state.files.length && state.files.every(({ spec }, i) =>
-        spec.name === local.files[i].name && spec.size === local.files[i].size)
+        local.files[i] === null || (spec.name === local.files[i].name && spec.size === local.files[i].size))
       for (const [index, slot] of state.files.entries()) {
         if (slot.id && slot.id !== state.failedId) continue
         // Only background attempts defer to the timestamp. On Retry the hub

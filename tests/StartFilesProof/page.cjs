@@ -39,6 +39,44 @@ async function signOutDuringSave(browser) {
   await context.close();
 }
 
+// An aborted write rolls back the transaction. Reopen the database in a
+// fresh document to verify that recovery does not depend on a tab's memory.
+async function abortedReplacement(browser, invalidation) {
+  const page = await browser.newPage();
+  await page.route('**/blank', route => route.fulfill({ contentType: 'text/html', body: 'ok' }));
+  await page.goto(process.env.UI + '/blank');
+  const aborted = await page.evaluate(async invalidation => {
+    const { keepStart, replaceStartFile } = await import('/src/lib/start-blobs.js');
+    const original = new File(['A'], 'a.txt');
+    const other = new File(['C'], 'c.txt');
+    await keepStart('one', 'k', [original, other]);
+    const target = invalidation ? IDBCursor.prototype : IDBObjectStore.prototype;
+    const method = invalidation ? 'update' : 'put';
+    const originalWrite = target[method];
+    target[method] = function (...args) {
+      const result = originalWrite.apply(this, args);
+      (invalidation ? this.source : this).transaction.abort();
+      return result;
+    };
+    try { await replaceStartFile('one', 'k', 0, new File(['B'], 'a.txt')); }
+    catch { return true; }
+    finally { target[method] = originalWrite; }
+    return false;
+  }, invalidation);
+  assert.ok(aborted);
+  await page.reload();
+  const recovered = await page.evaluate(async () => {
+    const { findStart, replaceStartFile } = await import('/src/lib/start-blobs.js');
+    const api = { createdSession: async () => ({ id: 's', waitingForFiles: {} }) };
+    const read = async () => Promise.all((await findStart('one', 's', api)).files.map(file => file?.text() ?? null));
+    const before = await read();
+    await replaceStartFile('one', 'k', 0, new File(['B'], 'a.txt'));
+    return [before, await read()];
+  });
+  assert.deepEqual(recovered, [[null, 'C'], ['B', 'C']]);
+  await page.close();
+}
+
 async function run(browser, width, colorScheme) {
   const height = width === 390 ? 844 : 900;
   const context = await browser.newContext({ viewport: { width, height }, colorScheme, hasTouch: width === 390 });
@@ -179,7 +217,11 @@ async function run(browser, width, colorScheme) {
   await mkdir(out, { recursive: true });
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
   try {
-    if (stage === 'after') await signOutDuringSave(browser);
+    if (stage === 'after') {
+      await signOutDuringSave(browser);
+      await abortedReplacement(browser, false);
+      await abortedReplacement(browser, true);
+    }
     for (const width of selected ? [Number(selected)] : [390, 1440]) for (const theme of ['light', 'dark']) await run(browser, width, theme);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

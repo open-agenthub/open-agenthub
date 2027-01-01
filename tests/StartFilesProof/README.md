@@ -69,3 +69,7 @@ real file service.
 Before the new page screenshots, the proof holds the first IndexedDB open
 callback during a save. A second tab clears the same account. Releasing
 the callback must leave no recoverable file in memory or on disk.
+
+The proof separately aborts the invalidation and the replacement write for
+the first of two files. After a reload, the first slot must be empty and the second file
+unchanged. Choosing the replacement again must restore just that slot.

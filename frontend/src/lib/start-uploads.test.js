@@ -228,3 +228,20 @@ it('lets the hub decide an explicit Retry even when the device sees a future res
   expect(api.uploadStartFile).toHaveBeenCalledOnce()
   await clearStarts('slow')
 })
+
+it('recovers the remaining files when a replacement left an empty slot', async () => {
+  const session = { id: 's', phase: 'Running', waitingForFiles: { missing: 2 } }
+  const other = new File(['C'], 'c.txt')
+  await keepStart('partial', 'key', [null, other])
+  const api = {
+    createdSession: async () => session,
+    startFiles: async () => ({ files: ['a.txt', 'c.txt'].map(name => ({ spec: { name, size: 1 } })) }),
+    uploadStartFile: vi.fn()
+  }
+  const { transfers } = startUploads(ref([session]), api, { startOwner: 'partial' }, vi.fn())
+  await flushPromises()
+  expect(api.uploadStartFile).toHaveBeenCalledOnce()
+  expect(api.uploadStartFile).toHaveBeenCalledWith('s', 1, other)
+  expect(transfers.get('s').error).toContain('Choose each missing file')
+  await clearStarts('partial')
+})

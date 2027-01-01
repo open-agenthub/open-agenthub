@@ -119,6 +119,33 @@ export async function keepStart(owner, key, files) {
   }
 }
 
+// A failed invalidation can leave the old IndexedDB row intact. Mark the
+// random creation key and slot separately before touching the database.
+// No names or bytes go into the marker. In a tab that cannot write either
+// storage area the in-memory marker still survives a list refresh.
+const blocked = new Set()
+const marker = (key, index) => 'agenthub-reselect:' + key + ':' + index
+
+function blockSlot(name) {
+  blocked.add(name)
+  try { localStorage.setItem(name, '1') }
+  catch {
+    try { sessionStorage.setItem(name, '1') } catch { /* Memory only. */ }
+  }
+}
+
+function clearBlock(name) {
+  blocked.delete(name)
+  try { localStorage.removeItem(name) } catch { /* Storage may be disabled. */ }
+  try { sessionStorage.removeItem(name) } catch { /* Storage may be disabled. */ }
+}
+
+function needsSelection(name) {
+  if (blocked.has(name)) return true
+  try { if (localStorage.getItem(name)) return true } catch { /* Check this tab too. */ }
+  try { return Boolean(sessionStorage.getItem(name)) } catch { return false }
+}
+
 // Retry in any tab must see the selected bytes, even if the PUT never arrived.
 // Update an existing row only, so logout or expiry cannot resurrect a draft.
 export async function replaceStartFile(owner, key, index, file) {
@@ -128,6 +155,21 @@ export async function replaceStartFile(owner, key, index, file) {
     local.files[index] = file
     return true
   }
+  const name = marker(key, index)
+  blockSlot(name)
+  // Commit the empty slot separately. If saving the replacement aborts,
+  // even a new tab must ask for that file instead of retrying the old bytes.
+  await transact(store => {
+    const read = store.openCursor(id)
+    read.onsuccess = () => {
+      const cursor = read.result
+      if (!cursor?.value.files[index]) return
+      const row = cursor.value
+      row.files[index] = null
+      cursor.update(row)
+    }
+  })
+  clearBlock(name)
   const saved = await transact(store => {
     const read = store.get(id)
     read.onsuccess = () => {
@@ -170,6 +212,9 @@ export async function findStart(owner, sessionId, api, pending) {
     }
     if (session.id !== sessionId) continue
     const row = memory.get(id) || await transact(store => store.get(id)).catch(() => null)
-    if (row?.expires > Date.now()) return { key, files: row.files, unsaved: row.unsaved }
+    if (row?.expires > Date.now()) {
+      const files = row.files.map((file, index) => needsSelection(marker(key, index)) ? null : file)
+      return { key, files, unsaved: row.unsaved }
+    }
   }
 }
