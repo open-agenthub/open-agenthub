@@ -290,12 +290,18 @@ cannot take everybody's places; over the bounds the answer says so. Whoever wait
 told once.
 
 Two locks per session, always in this order: the **chat delivery**, held until the message is in, and the
-**lifecycle lock**, held only while the session is converted and started (#903). The first keeps the order of replies
-across replicas and lets a burst restart the session once. Pause and the settings need only the second, so they work
+**lifecycle lock**, held only while the session is converted and started (#903). The first lets one reply at a time into
+the session, across replicas, and lets a burst restart it once. Replies keep their order within a replica. Between
+replicas they do not: each has a queue of its own, and whoever gets the lock first goes first. Pause and the settings need only the second, so they work
 while a message waits; a pause ends the wait, and the chat says that the message was not delivered. The expiry
 sweep tries both in the same order and leaves the session for its next pass when one is taken. Nobody who holds the
 lifecycle lock asks for the delivery, so the two cannot wait for each other. Rejected: one lock through the delivery,
 which refused every action on the session for up to three minutes. Re-read persisted state under the lifecycle lock.
+
+An owner handover does not look at the delivery. It refuses a session with a live pod, and one that lost its pod it
+moves as paused and with a new callback token. The session is read once more right before the message is sent; a
+message that leaves even later carries the old token, which a pod of the new owner refuses. What was noted for the
+old owner's chat is never answered by the new owner's turns.
 
 Do not retry ambiguous submissions or inject into an unready prompt. The CLI
 resume command deliberately omits the original prompt, so passing a new initial
@@ -306,7 +312,8 @@ A schedule has no single conversation to resume. Start an interactive copy with
 automatic approval off and reuse it for three minutes to group quick replies.
 Converting the schedule would remove future runs.
 
-The queue is in memory. When the hub shuts down, whoever still waits is told that the message was not delivered. One that
+The queue is in memory. When the hub shuts down, whoever still waits is told that the message was not delivered,
+all at the same time and once per person and chat for several messages. One that
 is just being handed over gets ten seconds to finish, because "not delivered" would be a guess. A crash loses the
 queue without a word. Check the conversation before retrying a message whose delivery is uncertain.
 

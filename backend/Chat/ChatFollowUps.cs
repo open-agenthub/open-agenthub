@@ -29,10 +29,12 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
     public TimeSpan FinishWithin { get; set; } = TimeSpan.FromSeconds(10);
     public TimeSpan NoticeWithin { get; set; } = TimeSpan.FromSeconds(5);
 
-    private const string NotDelivered = "Your message was not delivered, because AgentHub is restarting. Please send it again in a minute.";
+    private static string NotDelivered(int messages = 1) => messages == 1
+        ? "Your message was not delivered, because AgentHub is restarting. Please send it again in a minute."
+        : $"{messages} messages were not delivered, because AgentHub is restarting. Please send them again in a minute.";
 
     private sealed record Work(SessionInfo Session, string Platform, string Text,
-        Func<CancellationToken, Task<bool>> Allowed, Func<string, CancellationToken, Task> Notice, ChatAttachments? Attachments)
+        Func<CancellationToken, Task<bool>> Allowed, Func<string, CancellationToken, Task> Notice, ChatAttachments? Attachments, string? Person)
     {
         /// <summary>The message may have reached the agent. From here on "not delivered" would be a guess.</summary>
         public bool Submitted;
@@ -47,6 +49,10 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
     // The first ends every wait, the second also a message that is just being handed over.
     private readonly CancellationTokenSource _stop = new(), _abort = new();
     private int _total;
+
+    /// <summary>Messages and owners that hold a place now.</summary>
+    public (int Messages, int Owners) Counts { get { lock (_waiting) return (_total, _ofOwner.Count); } }
+
     private Task? _ending;
 
     public static bool Qualifies(SessionInfo session) =>
@@ -54,22 +60,25 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
         || session.Mode == SessionMode.Interactive && session.ConvertedFrom == SessionMode.Autonomous
             && session.Phase is "Pending" or "Running";
 
+    /// <param name="person">Who hears <paramref name="notice"/>, when not everybody in the chat does. Several notices to one
+    /// person can become one.</param>
     public async Task EnqueueAsync(SessionInfo session, string platform, string text,
-        Func<CancellationToken, Task<bool>> allowed, Func<string, CancellationToken, Task> notice, CancellationToken ct, ChatAttachments? attachments = null)
+        Func<CancellationToken, Task<bool>> allowed, Func<string, CancellationToken, Task> notice, CancellationToken ct, ChatAttachments? attachments = null,
+        string? person = null)
     {
         if (text.Length > AgentMessaging.MaxBodyChars)
         {
             await notice($"Please shorten the message to {AgentMessaging.MaxBodyChars} characters.", ct);
             return;
         }
-        if (Take(new Work(session, platform, text, allowed, notice, attachments)) is { } refusal) await notice(refusal, ct);
+        if (Take(new Work(session, platform, text, allowed, notice, attachments, person)) is { } refusal) await notice(refusal, ct);
     }
 
     private string? Take(Work work)
     {
         lock (_waiting)
         {
-            if (_ending is not null) return NotDelivered;
+            if (_ending is not null) return NotDelivered();
             var (id, owner) = (work.Session.Id, work.Session.Owner);
             var own = _ofOwner.GetValueOrDefault(owner);
             if (own >= MaxPerOwner) return $"Not delivered: {MaxPerOwner} messages to your sessions are already waiting, and that is the most. Send it again when one of them has arrived.";
@@ -100,13 +109,15 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
             finally
             {
                 await work.Heard.CancelAsync();
-                lock (_waiting)
-                {
-                    _total--;
-                    if (--_ofOwner[work.Session.Owner] == 0) _ofOwner.Remove(work.Session.Owner);
-                }
+                lock (_waiting) Leave(work);
             }
         }
+    }
+
+    private void Leave(Work work)
+    {
+        _total--;
+        if (--_ofOwner[work.Session.Owner] == 0) _ofOwner.Remove(work.Session.Owner);
     }
 
     /// <summary>Somebody who hears nothing for a few seconds sends the message again.</summary>
@@ -135,7 +146,7 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
         catch (UsageLimitExceededException) { refusal = "Usage limit reached. Check your usage before trying again."; }
         catch (Exception) when (_stop.IsCancellationRequested)
         {
-            refusal = work.Submitted ? "AgentHub is restarting and could not confirm your message. Check the session before you send it again." : NotDelivered;
+            refusal = work.Submitted ? "AgentHub is restarting and could not confirm your message. Check the session before you send it again." : NotDelivered();
         }
         catch (OperationCanceledException) { refusal = "Session startup timed out. Check the session before sending again."; }
         catch (Exception ex)
@@ -165,15 +176,32 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
 
     private Task EndAsync()
     {
-        lock (_waiting) return _ending ??= Task.Run(async () =>
+        lock (_waiting)
         {
-            Task all;
-            lock (_waiting) all = Task.WhenAll(_running);
-            _abort.CancelAfter(FinishWithin);
-            await _stop.CancelAsync();
-            try { await all.WaitAsync(FinishWithin + NoticeWithin); }
-            catch (TimeoutException) { log.LogWarning("The hub shut down before everybody was told about their waiting messages"); }
-        });
+            if (_ending is not null) return _ending;
+            // What nobody has begun is taken out here. Told one after the other, behind a message that is still being handed
+            // over, the last ones of a session would not hear it in time.
+            var left = _waiting.Values.SelectMany(queue => queue).ToList();
+            foreach (var queue in _waiting.Values) queue.Clear();
+            foreach (var work in left) Leave(work);
+            var active = _running.ToList();
+            return _ending = Task.Run(() => EndOnceAsync(left, active));
+        }
+    }
+
+    private async Task EndOnceAsync(List<Work> left, List<Task> active)
+    {
+        _abort.CancelAfter(FinishWithin);
+        foreach (var work in left) await work.Heard.CancelAsync();
+        await _stop.CancelAsync();
+        var within = FinishWithin + NoticeWithin;
+        using var limit = new CancellationTokenSource(within);
+        // At the same time, and one notice for all messages of a person in a chat: the chats limit how many they take.
+        var told = left.GroupBy(work => (work.Session.Id, work.Platform, work.Person))
+            .Select(group => SayAsync(group.First(), NotDelivered(group.Count()), limit.Token)).ToList();
+        // A little more than the limits themselves, which end the work cleanly.
+        try { await Task.WhenAll([.. active, .. told]).WaitAsync(within + TimeSpan.FromSeconds(1)); }
+        catch (TimeoutException) { log.LogWarning("The hub shut down before everybody was told about their waiting messages"); }
     }
 
     public void Dispose()
@@ -184,10 +212,10 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
 
     private async Task<string?> DeliverAsync(Work work, CancellationToken ct)
     {
-        // Queued behind another one when the hub began to shut down.
+        // Taken from the queue at the moment the hub began to shut down.
         ct.ThrowIfCancellationRequested();
-        // Held to the end, across replicas: it keeps the order of the replies, lets a burst restart the session once, and
-        // keeps the expiry sweep away. Pause and the settings do not ask for it, only for the lifecycle lock (#903).
+        // Held to the end, across replicas: one reply at a time, a burst restarts the session once, and the expiry sweep
+        // stays away. The order is that of this replica's queue; between replicas it is whoever gets the lock first. Pause and the settings do not ask for it, only for the lifecycle lock (#903).
         await using var delivery = await WaitForAsync(() => locks.TryAcquireAsync(SessionLease.ChatDelivery(work.Session.Id), ct), ct);
         if (!await work.Allowed(ct)) return "Restart refused. Check your account and write access.";
         var (id, said, refusal) = await PrepareAsync(work, ct);
@@ -271,8 +299,10 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
 
     private async Task<string?> HandOverAsync(Work work, string id, CancellationToken ct)
     {
-        var (source, platform, text, allowed, _, attachments) = work;
-        for (var again = false; ; again = true, await Task.Delay(1000, ct))
+        var (source, platform, text, allowed, _, attachments, _) = work;
+        // Only once it is really noted. Passes before that wait for the pod, and an earlier prompt can have the same text.
+        var noted = false;
+        for (; ; await Task.Delay(1000, ct))
         {
             var current = await store.GetAsync(source.Owner, id, ct);
             if (current is null || current.Mode != SessionMode.Interactive || current.Status is "Failed" or "Paused" or "Succeeded")
@@ -297,9 +327,13 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
                 if (text.Length > AgentMessaging.MaxBodyChars) return "Files uploaded. Please shorten the caption.";
                 if (!await allowed(ct)) return "Delivery refused. Check your account and write access.";
             }
-            await completions.BeginAsync(id, source.Owner, platform, ct, text, again);
+            await completions.BeginAsync(id, source.Owner, platform, ct, text, again: noted);
+            noted = true;
             // With the database away for a moment, another replica can have the lock and be delivering a later reply.
             await locks.EnsureKeptAsync(SessionLease.ChatDelivery(source.Id), ct);
+            // An owner handover does not look at the delivery. It gives every session it moves a new token, so what is sent
+            // after this line with the old one is refused by any pod the new owner starts.
+            if ((await store.GetAsync(source.Owner, id, ct))?.CallbackToken != current.CallbackToken) continue;
             using var request = new HttpRequestMessage(HttpMethod.Post,
                 new UriBuilder("http", ip, cfg.GetValue("AgentHub:AgentPort", 7681), "agenthub/messages").Uri);
             request.Headers.Add("X-Agent-Token", current.CallbackToken);

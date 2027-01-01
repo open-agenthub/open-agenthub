@@ -227,9 +227,12 @@ public class ChatFollowUpTests
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { delivered = "pty" }) };
         }
 
-        public Task SendAsync(string id, string text) => FollowUps.EnqueueAsync(
+        public TimeSpan NoticeTakes { get; set; }
+        /// <summary>A message is out of its queue and asks for the session.</summary>
+        public bool Begun => !_locks.IsEmpty;
+        public Task SendAsync(string id, string text, string? person = null) => FollowUps.EnqueueAsync(
             new() { Id = id, Owner = id.Split('-')[0], Title = "T", Mode = SessionMode.Interactive, Phase = "Pending", ConvertedFrom = SessionMode.Autonomous }, "telegram", text,
-            _ => Task.FromResult(true), (notice, _) => { Said.Enqueue((id, notice)); return Task.CompletedTask; }, default);
+            _ => Task.FromResult(true), async (notice, ct) => { await Task.Delay(NoticeTakes, ct); Said.Enqueue((id, notice)); }, default, person: person);
 
         public async ValueTask DisposeAsync() => await FollowUps.StopAsync(default);
     }
@@ -282,6 +285,22 @@ public class ChatFollowUpTests
     }
 
     [PostgreSqlFact]
+    public async Task AReplyThatWaitedForThePod_DoesNotTakeThePlaceOfAnOpenPromptWithTheSameText()
+    {
+        var (db, chats) = await ChatsAsync("bob-s");
+        await using var _ = db;
+        await using var __ = chats;
+        await new ChatCompletions(db.Configuration).BeginAsync("bob-s", "bob", "telegram", default, "ok");
+        await chats.SendAsync("bob-s", "ok");
+        // Some passes without a pod.
+        await Task.Delay(1500);
+        Assert.Empty(chats.Delivered);
+        chats.Ready["bob-s"] = true;
+        await UntilAsync(() => chats.Delivered.Count == 1, "the reply did not arrive");
+        Assert.Equal(2L, await db.ScalarAsync<long>("SELECT cardinality(open)::bigint FROM chat_completions"));
+    }
+
+    [PostgreSqlFact]
     public async Task OnePersonsWaitingReplies_LeaveRoomForOthers()
     {
         var (db, chats) = await ChatsAsync([.. Enumerable.Range(0, 5).Select(i => $"o{i}-s"), "bob-s"]);
@@ -319,15 +338,35 @@ public class ChatFollowUpTests
         await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         var stop = chats.FollowUps.StopAsync(default);
-        await UntilAsync(() => chats.Said.Count == 2, "the waiting were not told");
+        // Also the one behind the message that is still on its way.
+        await UntilAsync(() => chats.Said.Count == 3, "the waiting were not told");
         release.SetResult();
         await stop;
         const string told = "Your message was not delivered, because AgentHub is restarting. Please send it again in a minute.";
-        Assert.Equal([("alice-stuck", told), ("alice-stuck", told), ("bob-s", told)], chats.Said);
+        Assert.Equal([("alice-stuck", told), ("alice-stuck", told), ("bob-s", told)], chats.Said.Order());
         Assert.Equal([("bob-s", "on its way")], chats.Delivered);
         // Too late for this replica.
         await chats.SendAsync("bob-s", "late");
         Assert.Equal(("bob-s", told), chats.Said.Last());
+    }
+
+    /// <summary>The bounds are tight on purpose: told one after the other, three of eight heard it.</summary>
+    [PostgreSqlTheory]
+    [InlineData(true), InlineData(false)]
+    public async Task AShutdown_TellsEverybodyOfOneSession_InTime(bool onePerson)
+    {
+        var (db, chats) = await ChatsAsync("bob-s");
+        await using var _ = db;
+        for (var i = 0; i < 8; i++) await chats.SendAsync("bob-s", "waits", onePerson ? null : "person" + i);
+        await UntilAsync(() => chats.Begun, "nothing was begun");
+        (chats.FollowUps.FinishWithin, chats.FollowUps.NoticeWithin, chats.NoticeTakes) = (TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(1000), TimeSpan.FromMilliseconds(400));
+        await chats.FollowUps.StopAsync(default);
+
+        // The first is not in the queue any more and is told on its own.
+        if (onePerson) Assert.Equal(["7 messages were not delivered", "Your message was not delivered"], chats.Said.Select(s => s.Text.Split(',')[0]).Order());
+        else Assert.Equal(Enumerable.Repeat("Your message was not delivered", 8), chats.Said.Select(s => s.Text.Split(',')[0]));
+        // Nobody hears "queued" afterwards, and no place stays taken.
+        Assert.Equal((0, 0), chats.FollowUps.Counts);
     }
 
     [PostgreSqlFact]
