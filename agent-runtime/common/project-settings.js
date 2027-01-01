@@ -218,6 +218,17 @@ function projectSettingsText(report = reportFile(process.env)) {
   ].join('\n');
 }
 
+/** For the hub, whenever the session is to run without them. No file says that there was nothing to leave out; one that
+ * cannot be read says nothing, and the person is told that no answer came. */
+function startReport(env = process.env) {
+  if (env.AGENTHUB_PROJECT_SETTINGS !== '0') return null;
+  let result = {};
+  try { result = JSON.parse(fs.readFileSync(reportFile(env), 'utf8')); } catch (error) { if (error.code !== 'ENOENT') return null; }
+  if (!result || !['leftOut', 'present', 'own'].every(key => result[key] === undefined || Array.isArray(result[key]))) return null;
+  const clip = files => (files || []).filter(file => typeof file === 'string').map(file => plain(file, 200)).filter(Boolean).slice(0, 50);
+  return { leftOut: clip(result.leftOut), present: clip(result.present), own: clip(result.own) };
+}
+
 // The session list shows this and nothing else of a start that failed here.
 const FAILED = 'The session did not start, because the agent settings of the repository could not be left out. '
   + 'Start it again, or edit the session and allow the repository\'s agent settings.';
@@ -241,4 +252,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { HIDE, KEEP, apply, projectSettingsText, repositoriesOf, bringBack, covered, leaveOut, leftOutFiles };
+module.exports = { HIDE, KEEP, apply, projectSettingsText, startReport, repositoriesOf, bringBack, covered, leaveOut, leftOutFiles };

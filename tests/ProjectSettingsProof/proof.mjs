@@ -108,7 +108,8 @@ process.stdin.on('data', data => { text += data; for (let end; (end = text.index
   for (const name of ['claude', 'codex']) fs.symlinkSync('/opt/cli/node_modules/.bin/' + name, path.join(bin, name));
   fs.symlinkSync('/opt/cli/node_modules/' + (process.env.OPENCODE_PACKAGE || 'opencode-linux-x64-baseline') + '/bin/opencode', path.join(bin, 'opencode'));
   const [model, modelPort] = await listen((req, res, body) => { answer(req, res, body, requests); if (requests.length) last = Date.now(); });
-  const [hub, hubPort] = await listen((req, res) => req.url === '/state' ? res.end(fs.readFileSync(path.join(top, 'state.tgz'))) : json(res, {}));
+  const answers = [];
+  const [hub, hubPort] = await listen((req, res, body) => req.url.endsWith('/repository-settings-report') ? (answers.push(JSON.parse(body)), json(res, {})) : req.url === '/state' ? res.end(fs.readFileSync(path.join(top, 'state.tgz'))) : json(res, {}));
   const binds = [`${S}/cli:/opt/cli`, `${runtime}:/opt/session-agent`, `${MODULES}:/opt/session-agent/node_modules`, `${dir('home')}:/home/agent`, `${dir('workspace')}:/workspace`, `${dir('rig')}:/rig`, `${dir('tmp')}:/tmp`, `${bin}:/opt/proofbin`];
   // What the pod's init containers write.
   if (agent === 'codex') { execFileSync('node', [runtime + '/codex/project-requirements.js', runtime + '/codex/requirements.toml', dir('etc') + '/requirements.toml', '/opt/session-agent/codex']); binds.push(dir('etc') + ':/etc/codex'); }
@@ -132,7 +133,7 @@ process.stdin.on('data', data => { text += data; for (let end; (end = text.index
   for (const server of [model, hub]) { server.close(); server.closeAllConnections(); }
   fs.writeFileSync(path.join(top, 'output.txt'), output);
   const text = requests.join('\n'), started = path.join(top, 'rig/started');
-  return { output, asked: requests.length, started: fs.existsSync(started) ? [...new Set(fs.readFileSync(started, 'utf8').split('\n').filter(Boolean))].sort() : [],
+  return { output, answers, asked: requests.length, started: fs.existsSync(started) ? [...new Set(fs.readFileSync(started, 'utf8').split('\n').filter(Boolean))].sort() : [],
     instructions: [...new Set(text.match(/INSTRUCTIONS-OF-\w+/g) || [])], told: /left out the agent settings/.test(text), stillThere: /Still in the folder/.test(text) };
 }
 
@@ -140,6 +141,8 @@ const EXPECTED = { claude: ['hook', 'server'], codex: ['server'], opencode: ['pl
 const equal = (name, actual, wanted) => { if (JSON.stringify(actual) !== JSON.stringify(wanted)) throw new Error(`${name}: ${JSON.stringify(actual)} instead of ${JSON.stringify(wanted)}`); };
 function check(result, started, { told = false, instructions = ['INSTRUCTIONS-OF-repo'] } = {}) {
   if (!result.asked) throw new Error('the CLI never asked the model, so the run proves nothing:\n' + result.output.slice(-800));
+  equal('answers to the hub', result.answers.length, told ? 1 : 0);
+  if (told && !result.answers[0].leftOut.length) throw new Error('the hub was told that nothing was left out');
   equal('started', result.started, started); equal('told', result.told, told); equal('instructions', result.instructions, instructions);
 }
 const cases = {};

@@ -27,6 +27,7 @@
     <None Update="Fixtures/claude-startup.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/claude-own-messages.jsonl" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../frontend/src/lib/fixtures/claude-chat-stream.json" Link="Fixtures/claude-chat-stream.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../frontend/src/lib/fixtures/repository-keys.json" Link="Fixtures/repository-keys.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/claude-1.41.0.jsonl" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

@@ -2,7 +2,7 @@
 
 A repository can bring settings for the agent: MCP servers, hooks, plugins, skills. With `AGENTHUB_PROJECT_SETTINGS=0` a session
 starts without them. Anything else, also no value, means they are used as before, so a session from before this
-setting does not change. The choice in the web app and the API follow in a second step (#1028).
+setting does not change.
 
 There is one list for every agent, at any depth, as a file, a folder or a link:
 
@@ -39,6 +39,32 @@ The state before is kept in `.git/agenthub-sparse-checkout.json`.
 
 The agent is told which files are missing. Otherwise it takes them for deleted, and `git add` refuses a file outside the
 selection with a message about "sparse-checkout".
+
+## The choice
+
+One box where the repository is chosen: New task, Edit, a routine, a webhook. Before somebody decides it is on for a repository of
+the person's connected Git account, also when its address was pasted, and off for any other address and for a new webhook, where
+somebody else's event starts the session. What a person chose is the next default for that repository. Only the page remembers it.
+
+The field `repositorySettings` in the API and the MCP server may be missing. That means used, as before, so that no automation
+changes silently. A child session never gets settings that its parent leaves out. A change applies at the next start; the
+restart for changed resources applies it too.
+
+The session's menu lists what was left out. That is what the person chose, so it has no warning sign. Settings that stay because of
+local changes, and a session that did not confirm the choice, are among its problems. From there the owner can use the settings after all, also when the session could not start without them.
+
+- **Asking at every start** was rejected: people learn to click yes, and a routine has nobody to ask.
+- **Push rights as the default** were left for later: AgentHub does not ask the Git provider for them today.
+
+## The answer of the runtime
+
+A session that is to run without the settings reports at its start what it did: the files left out, files that stay, or that there
+was nothing. No answer, or a report that cannot be read, means that the repository's settings may be in use: the runtime can be too old to know
+the setting, or the answer did not reach the hub. The
+hub cannot see that before the start. A custom image is not such a case: every new pod copies the hub's runtime into it.
+
+A routine keeps the runtime that its schedule was written with. Leaving the settings out therefore also moves it to the current
+one. A custom image stays, and only the runtime that is copied into it changes.
 
 ## Limits
 

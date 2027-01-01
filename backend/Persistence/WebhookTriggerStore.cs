@@ -53,6 +53,7 @@ public sealed class PostgresWebhookTriggerStore : IWebhookTriggerStore
                 created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
                 last_triggered_at TIMESTAMPTZ
             );
+            ALTER TABLE webhook_triggers ADD COLUMN IF NOT EXISTS repository_settings BOOLEAN;
             CREATE INDEX IF NOT EXISTS idx_webhook_triggers_owner ON webhook_triggers(owner);
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresWebhookTriggerStore), ddl, ct);
@@ -60,7 +61,7 @@ public sealed class PostgresWebhookTriggerStore : IWebhookTriggerStore
 
     private const string Columns =
         "id, name, provider_id, events, repo_filter, prompt_template, project_id, agent, " +
-        "auto_approve, created_at, last_triggered_at";
+        "auto_approve, created_at, last_triggered_at, repository_settings";
 
     public async Task<IReadOnlyList<WebhookTriggerInfo>> ListAsync(string owner, CancellationToken ct = default)
     {
@@ -82,8 +83,8 @@ public sealed class PostgresWebhookTriggerStore : IWebhookTriggerStore
         if (!await reader.ReadAsync(ct)) return null;
         return new WebhookTriggerRecord
         {
-            Owner = reader.GetString(11),
-            SecretProtected = reader.GetString(12),
+            Owner = reader.GetString(12),
+            SecretProtected = reader.GetString(13),
             Info = MapInfo(reader)
         };
     }
@@ -95,9 +96,9 @@ public sealed class PostgresWebhookTriggerStore : IWebhookTriggerStore
         await using var cmd = _db.CreateCommand($"""
             INSERT INTO webhook_triggers
                 (id, owner, name, provider_id, secret, events, repo_filter, prompt_template,
-                 project_id, agent, auto_approve)
+                 project_id, agent, auto_approve, repository_settings)
             VALUES (@id, @owner, @name, @providerId, @secret, @events, @repoFilter, @promptTemplate,
-                 @projectId, @agent, @autoApprove)
+                 @projectId, @agent, @autoApprove, @repositorySettings)
             RETURNING {Columns}
             """);
         cmd.Parameters.AddWithValue("id", id);
@@ -111,6 +112,7 @@ public sealed class PostgresWebhookTriggerStore : IWebhookTriggerStore
         cmd.Parameters.AddWithValue("projectId", (object?)request.ProjectId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("agent", request.Agent.ToString());
         cmd.Parameters.AddWithValue("autoApprove", request.AutoApprove);
+        cmd.Parameters.AddWithValue("repositorySettings", request.RepositorySettings);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
         return MapInfo(reader);
@@ -145,7 +147,8 @@ public sealed class PostgresWebhookTriggerStore : IWebhookTriggerStore
         Agent = Enum.TryParse<AgentKind>(reader.GetString(7), out var agent) ? agent : AgentKind.Claude,
         AutoApprove = reader.GetBoolean(8),
         CreatedAt = reader.GetDateTime(9),
-        LastTriggeredAt = reader.IsDBNull(10) ? null : reader.GetDateTime(10)
+        LastTriggeredAt = reader.IsDBNull(10) ? null : reader.GetDateTime(10),
+        RepositorySettings = reader.IsDBNull(11) ? null : reader.GetBoolean(11)
     };
 
     private static IReadOnlyList<string> DeserializeEvents(string json)

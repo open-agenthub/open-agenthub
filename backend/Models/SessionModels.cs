@@ -450,6 +450,9 @@ public record CreateSessionRequest
     public string? Image { get; init; }
 
     public bool? CommitTrailer { get; init; }
+    /// <summary>Whether the repository's own agent settings start with the session
+    /// (docs/project-agent-settings.md): false leaves them out, null is "as before", which uses them.</summary>
+    public bool? RepositorySettings { get; init; }
 
     /// <summary>Run as root inside the container so tools can be installed (apt, npm -g, …).
     /// The pod stays unprivileged (no privileged mode, no hostPath, NetworkPolicies apply).</summary>
@@ -567,6 +570,9 @@ public record UpdateSessionRequest
     /// <summary>Custom container image; empty string resets to the default agent image.</summary>
     public string? Image { get; init; }
     public bool? CommitTrailer { get; init; }
+    /// <summary>Whether the repository's own agent settings start with the session
+    /// (docs/project-agent-settings.md): false leaves them out, null is "as before", which uses them.</summary>
+    public bool? RepositorySettings { get; init; }
     public bool? RunAsRoot { get; init; }
     /// <summary>Auto-approve tool permissions. Unlike the other fields this takes effect
     /// immediately — the backend evaluates it per permission request, so it can be flipped
@@ -782,7 +788,7 @@ public static class SessionDuplication
             // supersedes legacy AllowedTools instead of rehydrating it later.
             AllowedTools = request.Policy is null ? Deserialize<List<string>>(source.AllowedToolsJson) : new List<string>(),
             Image = source.Image,
-            CommitTrailer = source.CommitTrailer, RunAsRoot = source.RunAsRoot,
+            CommitTrailer = source.CommitTrailer, RepositorySettings = source.RepositorySettings, RunAsRoot = source.RunAsRoot,
             AutoApprove = source.AutoApprove,
             Cpu = request.Cpu ?? source.Cpu,
             Memory = request.Memory ?? source.Memory,
@@ -826,11 +832,17 @@ public sealed record SessionInterruptionInfo(string State, int Attempts, DateTim
 
 public record RuntimeMcpProblem(string Name, string Reason);
 
+/// <summary>What the runtime did with the repository's agent settings at this start: files it left out, files that stay
+/// because of local changes, and files that are not from the repository. Empty lists mean there was nothing.</summary>
+public record RepositorySettingsReport(string[] LeftOut, string[] Present, string[] Own);
+
 public record SessionInfo
 {
     /// <summary>Display only. Never used as the model to launch.</summary>
     public string? ReportedModel { get; init; }
     public RuntimeMcpProblem[] RuntimeMcpProblems { get; init; } = [];
+    /// <summary>Null until the runtime of this start has answered. One that does not know the setting never does.</summary>
+    public RepositorySettingsReport? RepositorySettingsReport { get; init; }
     public SessionInterruptionInfo? Interruption { get; init; }
     public long ExecutionGeneration { get; init; }
     public bool ProviderSwitchPending { get; init; }
@@ -919,6 +931,9 @@ public record SessionInfo
     /// <summary>Custom image of the session (null = default agent image).</summary>
     public string? Image { get; init; }
     public bool? CommitTrailer { get; init; }
+    /// <summary>Whether the repository's own agent settings start with the session
+    /// (docs/project-agent-settings.md): false leaves them out, null is "as before", which uses them.</summary>
+    public bool? RepositorySettings { get; init; }
     public bool RunAsRoot { get; init; }
     /// <summary>Runs of this scheduled session may use the integrated browser.</summary>
     public bool ScheduledBrowser { get; init; }
@@ -935,6 +950,10 @@ public record SessionInfo
     /// <summary>The running pod was started with other resources than <see cref="Resources"/>;
     /// they apply at its next start, or now through apply-resources.</summary>
     public bool ResourcesPendingRestart { get; init; }
+    /// <summary>The choice about the repository's agent settings was changed and applies at the next start.</summary>
+    public bool RepositorySettingsPendingRestart { get; init; }
+    /// <summary>They were to be left out, and the runtime never said that it did: it may not know the choice.</summary>
+    public bool RepositorySettingsUnanswered { get; init; }
     /// <summary>The running pod started with other secret variables than the session has now
     /// (a grant, a revoke, a new value or a rename since its start): they reach the agent at its
     /// next start, or now through apply-resources. Files are not counted; they update live (#255).</summary>
