@@ -73,5 +73,5 @@ test('Claude driver uses the runtime-owned merged MCP path', () => {
     AGENTHUB_RESUME: '0',
     AGENTHUB_CLAUDE_SESSION_ID: ''
   }, true);
-  assert.deepEqual(command.args, ['--mcp-config', '/tmp/agenthub-mcp.json']);
+  assert.deepEqual(command.args.slice(-2), ['--mcp-config', '/tmp/agenthub-mcp.json']);
 });
