@@ -938,6 +938,36 @@ public class AgentPodSpecFactoryTests
         finally { Directory.Delete(scratch, recursive: true); }
     }
 
+    [Fact]
+    public async Task CloneScript_TakesTheRepositoryAddressAsAnAddress()
+    {
+        // The real git, not the stand-in of the other tests: whether an address that begins with a
+        // dash is read as an option is git's decision.
+        if (OperatingSystem.IsWindows()) return;
+        var scratch = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var pod = Build(AgentKind.Claude, AgentAuthMode.Subscription, request => request with { RepoUrl = "https://example.com/repo" });
+            var clone = Assert.Single(pod.InitContainers, c => c.Name == "git-clone");
+            var marker = Path.Join(scratch, "marker");
+            Directory.CreateDirectory(Path.Join(scratch, "workspace"));
+            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = scratch };
+            start.ArgumentList.Add("-c"); start.ArgumentList.Add(clone.Command[2].Replace("/workspace/", scratch + "/workspace/"));
+            start.Environment["HOME"] = scratch;
+            start.Environment["REPOS"] = $"repo\t\t--upload-pack=touch {marker};git-upload-pack";
+            start.Environment["TERMINATION_MESSAGE_PATH"] = Path.Join(scratch, "termination");
+            start.Environment["CLONE_RETRY_DELAYS"] = "";
+            using var process = System.Diagnostics.Process.Start(start)!;
+            var output = process.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            Assert.NotEqual(0, process.ExitCode);
+            Assert.Contains("repository '--upload-pack=", await output + await error);
+            Assert.False(File.Exists(marker));
+        }
+        finally { Directory.Delete(scratch, recursive: true); }
+    }
+
     [Theory]
     [InlineData("fatal: unable to access 'https://user:private-value@example.com/repo/': Could not resolve host: example.com")]
     [InlineData("fatal: unable to access 'https://example.com/repo/': Failed to connect to example.com port 443 after 3 ms: Couldn't connect to server")]
