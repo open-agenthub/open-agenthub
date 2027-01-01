@@ -128,3 +128,39 @@ or size would allow different bytes under the same name. Sending files
 one at a time would replace earlier selections. Replaying a selector
 after a navigation could target a different form. Requiring a visible
 file input would exclude sites that hide it behind a button or drop area.
+
+## B2. Routine ownership and run boundaries
+
+Only the owner can edit the routine's list in AgentHub. Start empty,
+including for copies. Allow exact HTTPS origins only. Neither a session
+token nor an agent tool can edit it. The editor warns before saving that
+switching off the browser clears the list. General tool approval and the
+browser switch are separate from permission to send files.
+
+Give each allowed origin a fresh ID. Keep the current IDs in PostgreSQL
+and put their snapshot in the scheduled Job template. Read the actual
+Job from the cluster when verifying the caller. The intersection with
+the current IDs is the run's authority. A new Job sees additions. An
+existing Job cannot gain a site, even after removal and re-addition.
+Using the time of the first upload would extend a new permission to a
+run that was already working. Comparing clocks on two servers would make
+the boundary depend on clock skew.
+
+Require the listed live Job, its unique running pod and that pod's own
+running browser lease. Bind the receipt and claim to the session, owner,
+run UID, pod UID, lease and permission ID. Recheck at claim. Reject late
+calls and replacements without using the next run's browser. Keep the
+same field, origin, digest and size checks as interactive delivery.
+Missing approval means immediate refusal. Never queue a question for an
+unattended run.
+
+Give the run a fresh output directory. Apply the same pinned directory
+walk at request and delivery, reject links (including hard links), and
+exclude Files IDs. This is a selection rule. A run can copy data that it
+can already read. The editor must explain what the owner is allowing.
+
+Keep masked file names, sizes, website and outcome on each run's receipts
+in the conversation. Summarize counts by website and refusals for that
+run in its report and any owner completion messages. Unconfirmed delivery
+stays distinct from success. A refusal does not choose the run status.
+The agent decides whether it can still finish the task.
