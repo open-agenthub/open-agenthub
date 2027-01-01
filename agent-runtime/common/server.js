@@ -26,8 +26,9 @@ const { createContextClear } = require('./context-clear');
 const { createLimitDetector, stripAnsi, toIso } = require('./limit-detector');
 const { signatureScript, archiveScript, uploadArgs, stateExcludes } = require('./state-archive');
 const { createSecretMask } = require('./secret-mask');
+const reminderTurn = require('./reminder-turn');
 const { normalizeApproval, maskApproval } = require('./agent-approvals');
-const { normalizeQuestions, maskQuestions } = require('./agent-questions');
+const { normalizeQuestions, wholeQuestions, maskQuestions } = require('./agent-questions');
 const { createSignInPrivacy } = require('./sign-in-privacy');
 const gitIdentity = require('./git-identity');
 
@@ -49,8 +50,9 @@ function historyMaxBytes(value) {
 // How long a model switch waits for the safe point it was found at to be taken (#478).
 const MODEL_SWITCH_START_MS = 5_000;
 // The question an open dialog shows in the sidebar's tooltip (#361): one line, not the whole
-// question tool input, which the session list would carry on every poll.
-const DIALOG_TITLE_MAX = 200;
+// question tool input, which the session list would carry on every poll. The hub shortens it
+// further, to 200 characters.
+const DIALOG_TITLE_MAX = 4000;
 // How long a stopped agent gets to exit on its own before the restart forces it; long enough
 // for a CLI to flush its session file, short enough that a wedged one does not stall the swap.
 const RESTART_KILL_GRACE_MS = 8_000;
@@ -81,6 +83,8 @@ const MAX_MOD_ACK_BYTES = 16 * 1024;
 const MAX_TURN_REPORT_BYTES = 256 * 1024;
 // Approvals waiting at once: parallel subagents each hold one, and every frame carries them all.
 const MAX_PENDING_APPROVALS = 8;
+// A waiting hook looks at least once a minute and says so each time the hub is still away.
+const APPROVAL_WATCH_MS = 150_000;
 // How long a restarted TUI gets to draw its prompt box before a message held back during the
 // restart is typed into it. Text written earlier lands in a terminal nothing reads yet.
 const RESTART_INPUT_DELAY_MS = 3_000;
@@ -140,7 +144,7 @@ function scrubExitText(text) {
  * have read in the terminal: masked like the scrollback, control sequences removed, bounded.
  */
 function exitReason(name, code, signal, output, mask = text => text) {
-  const lines = scrubExitText(mask(stripAnsi(String(output || '').slice(-EXIT_TAIL_CHARS))))
+  const lines = scrubExitText(mask(stripAnsi(String(output || ''))).slice(-EXIT_TAIL_CHARS))
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '\n')
     .split('\n').map(line => line.trim()).filter(Boolean)
     // A line shaped like NAME=value is an environment dump, never the reason a CLI gives.
@@ -593,6 +597,11 @@ function createCommonServer(options = {}) {
   // of tool calls or keystrokes. Keep watching until the turn ends: the dialog can
   // appear late or come back after the person closes the transcript view.
   let watchingApproval = false, missingScreens = 0;
+  // The hooks that wait beside an open question for a hub that was away (#1089): the turn each belongs to,
+  // and until when its "still trying" counts. One that was killed cannot take it back, and it looks once a minute.
+  const approvalWatches = new Map();
+  let approvalWatch = 0, approvalTurn = 0;
+  const hubAway = () => [...approvalWatches.values()].some(entry => entry.turn === approvalTurn && entry.waitingUntil > now());
   function checkApprovalScreen() {
     if (!watchingApproval || !terminalScreen) return;
     if (driver.terminalApprovals(detectMenu(terminalRows()))) {
@@ -686,10 +695,10 @@ function createCommonServer(options = {}) {
     hubQuestionOpen = true;
     const text = questions.map(entry => [(entry.header ? entry.header + ': ' : '') + entry.question,
       ...entry.options.map((option, index) => `${index + 1}. ${option.label}${option.description ? ' — ' + option.description : ''}`)].join('\n')).join('\n\n');
-    const message = secretMask.mask(text || 'The agent is asking a question.').slice(0, 12000).replace(/[\uD800-\uDBFF]$/, '');
+    const message = secretMask.mask(text || 'The agent is asking a question.');
     // One Enter cannot finish a multi-select or advance through a whole questionnaire.
     const singleReply = questions.length === 1 && !questions[0].multiSelect;
-    void hubCall('/notify', { event: 'question', message, singleReply, questionNumber });
+    void hubCall('/notify', { event: 'question', message: reminderTurn.whole(message), singleReply, questionNumber });
   }
   function closeHubQuestion() {
     reportQuestionDialog(null);
@@ -879,6 +888,7 @@ function createCommonServer(options = {}) {
     const ready = agentReady && Boolean(term) && !exited && restartReason === null && !runtimeDraining;
     const stalled = stallWatch && stallBusy() ? stallWatch.stalled() : null;
     return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, guard: questionNumber, launch: env.AGENTHUB_MODEL_LAUNCH, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
+      ...(reason === 'approval' && hubAway() ? { hubAway: true } : {}),
       ...(approval ? { approval } : {}), ...(approvals.length ? { approvals } : {}),
       ...(stalled ? { stalled } : {}) });
   }
@@ -1500,6 +1510,8 @@ function createCommonServer(options = {}) {
   // answers included: the pod waits for the last one before it exits. A repeated report has no second effect.
   // Once it reports its end, no "Running" may follow: neither a repeated one nor one the hub still works on.
   let ending = false;
+  // The answer of an unattended run whose transcript ends with the skill reminder's turn (#1090).
+  let runSummary = null;
   let runningReport = Promise.resolve();
   function postStatus(status, done, reason, deadline = now() + 60_000) {
     if (!callback) return done && done();
@@ -1520,7 +1532,7 @@ function createCommonServer(options = {}) {
       headers: { 'Content-Type': 'application/json', ...hubHeaders },
       // The stored transcript can still belong to yesterday's scheduled run.
       body: JSON.stringify({ status, reason, ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
-        ? { hasTranscript: false } : {}) }),
+        ? { hasTranscript: false } : {}), ...(status === 'Succeeded' && runSummary ? { summary: runSummary } : {}) }),
       ...(run ? { signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - now()))) } : {})
     }).catch(() => null).then(response => {
       const lost = !response || [502, 503, 504].includes(response.status);
@@ -1652,6 +1664,9 @@ function createCommonServer(options = {}) {
     beforeExit(() => {
       if (shuttingDown) return;
       let failureReason;
+      // Read once: a repeated report says the same, and the note goes away with the first.
+      if (exitCode === 0 && mode !== 'interactive') runSummary = reminderTurn.runSummary(env, fs);
+      reminderTurn.forget(env, fs);
       const report = () => postStatus(exitCode === 0 ? 'Succeeded' : 'Failed', () =>
         setTimeoutImpl(() => processLike.exit(exitCode || 0), mode === 'interactive' ? 1500 : 200), failureReason);
       if (exitCode === 0) return report();
@@ -1798,6 +1813,11 @@ function createCommonServer(options = {}) {
     assertTaskIsText(driver, env, allowResume);
     const command = driver.buildCommand(env, allowResume);
     attemptedResume = driver.isResumeCommand(command);
+    if (command.notice) {
+      const line = '\r\n[agent] ' + command.notice + '\r\n';
+      remember(line);
+      broadcast(line);
+    }
     attemptOutput = '';
     limitDetector.reset();
     forwardedLimits.clear();
@@ -2540,6 +2560,15 @@ function createCommonServer(options = {}) {
       publishActivity();
       return sendJson(response, 200, {});
     }
+    if (event === 'approval-watch') {
+      const watch = body.watch ?? ++approvalWatch;
+      if (body.watch === undefined) approvalWatches.set(watch, { turn: approvalTurn, waitingUntil: 0 });
+      const entry = approvalWatches.get(watch);
+      if (!entry) return sendJson(response, 200, { watch, current: false });
+      if (typeof body.waiting === 'boolean') { entry.waitingUntil = body.waiting ? now() + APPROVAL_WATCH_MS : 0; publishActivity(); }
+      return sendJson(response, 200, { watch, current: entry.turn === approvalTurn, screen: Boolean(driver.terminalApprovals && terminalScreen),
+        open: Boolean(terminalScreen && driver.terminalApprovals?.(detectMenu(terminalRows()))) });
+    }
     if (!['prompt', 'permission', 'question', 'answered', 'stop', 'idle'].includes(event)) return fileError(response, 400, 'invalid_event');
     stallWatch?.progress();
     turnEvents++;
@@ -2558,6 +2587,8 @@ function createCommonServer(options = {}) {
         await hubCall('/turn-started');
       }
     }
+    // No question outlives its turn.
+    if (['prompt', 'stop', 'idle'].includes(event)) { approvalTurn += 1; approvalWatches.clear(); }
     if (event === 'permission' && driver.terminalApprovals) {
       watchingApproval = true;
       missingScreens = 0;
@@ -2567,10 +2598,12 @@ function createCommonServer(options = {}) {
     if (['prompt', 'stop', 'idle', 'question'].includes(event)) closeTerminalWaits();
     activityIdleOverride = event === 'idle';
     activityWaitingFor = event === 'permission' ? (driver.terminalApprovals && !terminalWaits.size ? null : 'approval') : event === 'question' ? 'answer' : null;
-    activityQuestions = event === 'question' ? normalizeQuestions(body.questions) : [];
+    const asked = event === 'question' ? wholeQuestions(body.questions) : [];
+    if (asked.length) secretMask.refresh();
+    activityQuestions = normalizeQuestions(maskQuestions(asked, text => secretMask.mask(text)));
     activityApproval = event === 'permission' ? normalizeApproval(body.approval) : null;
     if (['prompt', 'stop', 'idle'].includes(event)) pendingApprovals = [];
-    if (event === 'question') { questionNumber += 1; openHubQuestion(activityQuestions); }
+    if (event === 'question') { questionNumber += 1; openHubQuestion(asked); }
     else if (event !== 'prompt') closeHubQuestion();
     const text = event === 'idle' || (runtimeDraining && !providerTargetRequest && !providerSourceRequest) || restartReason !== null ? null : await nextTurn.turnEvent(event);
     publishActivity();

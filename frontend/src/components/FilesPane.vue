@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, watch, onBeforeUnmount } from 'vue'
+import { computed, inject, nextTick, ref, watch, onBeforeUnmount } from 'vue'
 import { fileIcon, fileSize, saveBlob } from '../lib/files.js'
 import { createAttachmentQueue } from '../lib/attachments.js'
 import { api, getSessionFileContent, getSharedSessionFileContent } from '../api.js'
@@ -28,6 +28,19 @@ const shown = computed(() => props.files.filter(file => words.value.every(word =
 const count = computed(() => words.value.length ? `${shown.value.length} of ${props.files.length}` : `${props.files.length} ${props.files.length === 1 ? 'file' : 'files'}`)
 function clearSearch() { query.value = ''; search.value?.focus() }
 watch(() => props.sessionId, () => { query.value = '' })
+
+// One line about the session's skills, leading to their page. Nothing while it loads, when it fails, and in a
+// view opened by a share link, where nobody is signed in to read skills.
+const openSkills = inject('openSkills', null)
+const skills = ref(null)
+watch(() => props.sessionId, async id => {
+  skills.value = null
+  if (!openSkills || props.sharedToken) return
+  try {
+    const { session } = await api.browseSkills({ session: id, limit: 1 })
+    if (id === props.sessionId) skills.value = session
+  } catch { /* An older hub, or a session that is gone. */ }
+}, { immediate: true })
 
 // In a narrow pane the list and the preview take turns at the full width (#826); side by side the list
 // had 146 px of a phone. Opening Files shows the list although a file is selected already. A file the
@@ -262,6 +275,7 @@ async function download(file) {
           </span>
         </div>
       </div>
+      <button v-if="skills" type="button" class="session-skills" data-session-skills @click="openSkills(sessionId)">{{ skills.usable }} {{ skills.usable === 1 ? 'skill' : 'skills' }}, {{ skills.saved }} saved here <span aria-hidden="true">›</span></button>
     </aside>
     <div class="file-main">
       <header class="file-toolbar">
@@ -294,6 +308,9 @@ async function download(file) {
 .clear-done:hover { color: var(--accent); }
 .file-rail { min-width: 0; overflow-y: auto; }
 
+/* At the foot, so that the files do not move when it arrives. */
+.session-skills { position: sticky; bottom: 0; width: 100%; min-height: 36px; margin-top: 6px; padding: 4px 10px; border: 0; border-radius: 0; background: var(--panel-2); color: var(--pane-muted); font-size: 13px; font-weight: 500; text-align: left; }
+.session-skills:hover { background: var(--panel-2); color: var(--accent); }
 .file-rail > header strong { white-space: nowrap; }
 .file-rail > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 0 6px 10px; background: var(--panel-2); font-size: 16px; }
 .file-search { position: relative; flex: 1 1 100%; margin: 4px 0 2px -10px; }

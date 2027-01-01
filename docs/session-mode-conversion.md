@@ -65,17 +65,11 @@ to `canResume`, from the same `SessionStatus` predicate so the two cannot disagr
 | Claude | **same conversation** (terminal or chat) | The hub fixes the session id: the autonomous run is `claude -p <task> --session-id <id>`, the interactive resume `claude --resume <id>`. Same file under `~/.claude/projects/`, same id, no prompt re-submitted. |
 | Codex | **same conversation** | The driver records the thread id in `$CODEX_HOME/agenthub-thread-id`, inside the state archive. `codex exec … resume <id>` and the TUI's `codex resume <id>` name the same thread. |
 | Cursor | new conversation, same workspace | Cursor names its chats itself and the hub never learns the name. The id the hub passes to `--resume` is its own, so the CLI reports the chat as missing and the driver falls back to a fresh start — the existing resume behaviour, not something conversion adds. |
-| OpenClaw | new conversation, same workspace | Same: `--session`/`--session-id` are only honoured for an id the CLI itself issued. |
+| OpenClaw | keeps the conversation | The terminal uses the most recently active saved chat key. See [OpenClaw resume](openclaw-resume.md). |
 | OpenCode | **same conversation** | OpenCode issues its own ids (`ses_…`) and takes none up front, so the driver does not name one: the run is `opencode run <task>`, the interactive resume `opencode --continue`, and `--continue` opens the most recently updated session without a `parentID` (a `task` subagent has one) from the database restored with `~/.opencode`. Verified on 1.18.35: after `run "AUTONOMOUS-TASK-ONE"`, `run --continue` sent the model that user turn and its answer before the new prompt; the TUI applies the same rule (read from the binary — the TUI cannot be driven without a terminal). It is the newest session, not a recorded one: an `opencode` the person starts in a shell tab of the same pod becomes newer and is what a later resume opens. |
 
-Reading the last-used chat id out of Cursor's or OpenClaw's state directory was considered and
-deliberately not done. Neither CLI documents its on-disk session store, and this repository has
-not verified the layout against the pinned versions. A guessed path either resumes the wrong
-conversation silently — a shell-tab `agent` the person ran in the same pod — or fails on every
-start and takes the fallback anyway. The honest version is to say so: the web card's hint line
-is per agent ("keeps the conversation" / "starts a new conversation in the same workspace"), and
-the README table says the same. If a verified reader for either store is added later, it belongs
-in the driver's `buildCommand`, where Codex's `rememberedThreadId` already lives.
+The OpenClaw index was verified using the pinned CLI. Cursor still lacks a verified
+reader for its saved chat key. Guessing one could open an unrelated conversation.
 
 **The one case Claude, Codex and OpenCode lose, too:** a session that failed before its first state upload
 has no archive. The resume then takes the fresh-start branch, in which the drivers *do* pass the

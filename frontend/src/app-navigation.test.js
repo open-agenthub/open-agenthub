@@ -26,6 +26,7 @@ const stubs = {
     props: ['initialTab'], emits: ['navigate', 'close'],
     template: '<div><div class="settings-tab">{{ initialTab }}</div><button data-go-skills @click="$emit(\'navigate\', \'skills\')">skills</button><button data-close-settings @click="$emit(\'close\')">close</button></div>'
   },
+  SkillsPage: { inject: ['openSkills'], template: '<div class="skills-page"><button data-of-session @click="openSkills(\'s1\')">x</button></div>' },
   AdminView: true, NewSessionDialog: true, EditSessionDialog: true,
   DuplicateSessionDialog: true, ShareSessionDialog: true, SharedSessionView: true
 }
@@ -56,6 +57,20 @@ describe('application navigation', () => {
   it('writes selected sessions to the deep-link path', async () => {
     const wrapper = mount(App, { global: { stubs } })
     await flushPromises()
+    await wrapper.get('[data-select]').trigger('click')
+    expect(location.pathname).toBe('/s/s1')
+  })
+
+  it('keeps the address of an open skill on reload, and returns to the list from the sidebar', async () => {
+    history.replaceState({}, '', '/skills/abc?session=s1')
+    const wrapper = mount(App, { global: { stubs } })
+    await flushPromises()
+    expect(wrapper.find('.skills-page').exists()).toBe(true)
+    expect(location.pathname + location.search).toBe('/skills/abc?session=s1')
+    await wrapper.get('[data-nav="skills"]').trigger('click'); await flushPromises()
+    expect(location.pathname + location.search).toBe('/skills')
+    await wrapper.get('[data-of-session]').trigger('click'); await flushPromises()
+    expect(location.pathname + location.search).toBe('/skills?session=s1')
     await wrapper.get('[data-select]').trigger('click')
     expect(location.pathname).toBe('/s/s1')
   })

@@ -47,10 +47,23 @@ for (const agent of AGENTS) {
     }
   });
 
-  test(`${agent}: a first message never makes a fresh session look resumed`, () => {
+  test(`${agent}: a first message never makes a fresh session look resumed`, t => {
+    // An empty OpenClaw home is a pause before the first chat, even on a restored pod.
+    const state = {};
+    if (agent === 'openclaw') {
+      const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'prompt-chat-'));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const dir = path.join(root, 'agents/main/sessions');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'sessions.json'), JSON.stringify({
+        'agent:main:main': { sessionId: 'native', updatedAt: 1 }
+      }));
+      fs.writeFileSync(path.join(dir, 'native.jsonl'), '{}\n');
+      state.OPENCLAW_STATE_DIR = root;
+    }
     for (const task of TASKS) {
       for (const env of environments(task)) {
-        assert.equal(driver.isResumeCommand(driver.buildCommand({ ...env }, true)), env.AGENTHUB_RESUME === '1',
+        assert.equal(driver.isResumeCommand(driver.buildCommand({ ...env, ...state }, true)), env.AGENTHUB_RESUME === '1',
           `${env.AGENTHUB_MODE} ${JSON.stringify(task)}`);
       }
     }

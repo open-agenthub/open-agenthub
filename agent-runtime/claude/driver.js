@@ -243,11 +243,12 @@ function transcriptElsewhere(home, sessionId, fileSystem) {
 // @anthropic-ai/claude-code 2.1.285 ("You've hit your limit", "You've hit your usage limit",
 // "Usage limit reached", "You're out of extra usage"; the runtime pins 2.1.287). Fallback
 // only: with the agenthub-fleet mod alive the session agent ignores these, because the mod
-// reports the rate-limit windows themselves (docs/account-limits.md). The reset is read off
+// reports the rate-limit windows themselves (docs/account-limits.md). 2.1.358 names the window:
+// "5-hour limit" with a hyphen, "weekly limit", "Opus limit". The reset is read off
 // the CLI's own "resets at 3pm" / "resets in 2h" suffix when it prints one.
 const RESET_SUFFIX = /resets?\s+(?:at|in)\s+([^.\n\r)]{1,40})/i;
 const limitPatterns = [
-  { pattern: /You've hit your (?:\w+ )?(?:usage )?limit/i, resetsAt: (match, text) => resetFromText(text, match.index) },
+  { pattern: /You've hit your (?:(?:\w+|\d+-hour) )?(?:usage )?limit/i, resetsAt: (match, text) => resetFromText(text, match.index) },
   { pattern: /\bUsage limit reached\b/, resetsAt: (match, text) => resetFromText(text, match.index) },
   { pattern: /You're out of extra usage/, resetsAt: (match, text) => resetFromText(text, match.index) }
 ];

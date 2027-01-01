@@ -198,6 +198,9 @@ describe('integrated workspace', () => {
     terminal.vm.$emit('activity', { state: 'waiting', source: 'hooks', reason: 'approval' })
     await wrapper.vm.$nextTick()
     expect(wrapper.get('[data-workspace-activity]').text()).toBe('Waiting for your approval…')
+    terminal.vm.$emit('activity', { state: 'waiting', source: 'hooks', reason: 'approval', hubAway: true })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('[data-workspace-activity]').text()).toBe('Waiting for your approval… AgentHub could not be reached. Still trying.')
     // #252: a question the CLI shows in its permission flow is not an approval.
     terminal.vm.$emit('activity', { state: 'waiting', source: 'hooks', reason: 'answer' })
     await wrapper.vm.$nextTick()

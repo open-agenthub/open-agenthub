@@ -269,6 +269,11 @@ hook, and a `Stop` hook's `{"decision":"block","reason"}` becoming the model's n
 is how a plain fleet message reaches a busy Codex agent (`docs/priority-messages.md`); if a bump
 breaks it, messages silently wait for `agent_inbox` again.
 
+`common/reminder-turn.js` lists the kinds of transcript rows that carry no input, for Claude Code and
+Codex, and counts every other kind as input (`docs/chat-relay.md`). At every bump of either, compare the
+lists with a real transcript of the new version (`tests/ReminderTurnProof`). A kind that is missing
+sends a message too many. A kind that now carries input must leave the list, or an answer gets lost.
+
 OpenCode's half has no smoke test: `opencode/next-turn.mjs` relies on `session.idle` reaching the
 plugin, on `client.session.promptAsync`, and on an assistant message that ended on its own
 carrying `time.completed` (an interrupted one has no completion time when `session.idle` fires on

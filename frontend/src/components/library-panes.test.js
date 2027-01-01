@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import McpServersPane from './McpServersPane.vue'
+import { ref } from 'vue'
 import SkillsPane from './SkillsPane.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -384,6 +385,21 @@ const skills = [
 ]
 
 describe('SkillsPane', () => {
+  it('opens the form of the skill another page asked for, once', async () => {
+    mocks.api.skills.mockResolvedValue([])
+    mocks.api.skill.mockResolvedValue({ id: 'k1', name: 'checkout', description: '', content: '# text', files: [], version: 2 })
+    const skillToEdit = ref('k1')
+    const pane = () => mount(SkillsPane, { props: { isAdmin: false }, global: { provide: { skillToEdit } } })
+    const first = pane()
+    await flushPromises()
+    expect(first.get('[data-skill-name]').element.value).toBe('checkout')
+    expect(skillToEdit.value).toBe(null)
+    first.unmount()
+    const second = pane()
+    await flushPromises()
+    expect(second.find('[data-skill-form]').exists()).toBe(false)
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.api.skills.mockResolvedValue(skills)
