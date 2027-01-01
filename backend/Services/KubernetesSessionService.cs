@@ -1084,6 +1084,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var file = ClaudeSetupToken.Create(req.Token, req.ExpiresAt, DateOnly.FromDateTime(now));
         var label = id is null || req.Label is not null ? ProviderAccountSecret.NormalizeLabel(req.Label) : null;
         var account = await MutateProviderAccountsAsync(owner, AgentKind.Claude, set => ProviderAccountSecret.StoreToken(set, id, label, file, now), ct);
+        _ownerMasks.Forget(owner);
         _log.LogInformation("Stored a Claude setup token for {Owner} in account {Account} ({Outcome})", owner, account.Id, id is null ? "new" : "replaced");
         int restarted = 0, failed = 0;
         if (id is not null && _credentialPusher is not null)

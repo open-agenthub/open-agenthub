@@ -154,6 +154,8 @@ public sealed class ClaudeSetupTokenTests
         var renamed = await rig.Service.UpdateProviderAccountAsync("owner", AgentKind.Claude, listed.Id, new UpdateProviderAccountRequest { Label = "Office" });
         Assert.Equal("setup-token", renamed!.Kind);
         await rig.Service.StoreSetupTokenAsync("owner", listed.Id, new(Token('b')));
+        // The mask is kept for a minute; a token stored in that time must not wait for it.
+        Assert.DoesNotContain(Token('b'), (await rig.Service.OwnerMaskAsync("owner"))("it is " + Token('b')));
         var after = (await rig.Service.ListProviderAccountsAsync("owner"))["Claude"].Single();
         Assert.Equal(("Office", false, (DateOnly?)null), (after.Label, after.NeedsLogin, after.ExpiresAt));
     }
