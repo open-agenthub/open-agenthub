@@ -21,6 +21,8 @@ public static class ProviderCredentialValidator
             if (root.ValueKind != JsonValueKind.Object)
                 return false;
 
+            // Only a person stores a setup token, in the settings; a login file that carries its mark is refused.
+            if (ClaudeSetupToken.HasMark(root)) return false;
             return agent switch
             {
                 // Pinned from Claude Code 2.1.287: a non-empty accessToken, and a refreshToken that is

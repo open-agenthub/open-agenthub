@@ -858,6 +858,8 @@ public record SessionInfo
     /// <summary>Display only. Never used as the model to launch.</summary>
     public string? ReportedModel { get; init; }
     public RuntimeMcpProblem[] RuntimeMcpProblems { get; init; } = [];
+    /// <summary>"extension-missing", "setup-token-refused": what this start has to tell (docs/claude-setup-token.md).</summary>
+    public string[] RuntimeNotices { get; init; } = [];
     /// <summary>Null until the runtime of this start has answered. One that does not know the setting never does.</summary>
     public RepositorySettingsReport? RepositorySettingsReport { get; init; }
     public SessionInterruptionInfo? Interruption { get; init; }

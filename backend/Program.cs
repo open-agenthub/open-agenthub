@@ -392,6 +392,7 @@ builder.Services.AddSingleton(claudeLoginRefresh);
 builder.Services.AddSingleton<IProviderLoginRepository>(sp => (KubernetesSessionService)sp.GetRequiredService<ISessionService>());
 builder.Services.AddSingleton<IProviderLoginLock, PostgresProviderLoginLock>();
 builder.Services.AddHttpClient<IClaudeTokenEndpoint, ClaudeTokenEndpoint>().RemoveAllLoggers();
+builder.Services.AddSingleton<ClaudeSetupTokenExpiry>();
 builder.Services.AddSingleton<ClaudeLoginRefresher>();
 builder.Services.AddSingleton<IClaudeLoginSync>(sp => sp.GetRequiredService<ClaudeLoginRefresher>());
 builder.Services.AddHostedService<ClaudeLoginRefreshService>();
