@@ -37,6 +37,7 @@ export class Download {
   previewTabs = new Set();
   frames = new Map();
   children = new Set();
+  closingUntil = 0;
   portals = new Map();
   discarded = 0;
   ready = Promise.withResolvers();
@@ -115,10 +116,13 @@ export class Download {
     return pending.promise;
   }
 
-  forgetClick(frameId) {
+  forgetClick(frameId, removed = false) {
     if (this.clicked !== frameId || this.claimed) return;
     this.clicked = undefined;
-    this.children.clear();
+    // A closing dialog can remove itself just before the parent starts the
+    // export. Keep already started navigations, regardless of response time.
+    this.closingUntil = removed ? performance.now() + 250 : 0;
+    if (!removed) this.children.clear();
   }
 
   async observePortal(sessionId) {
@@ -189,13 +193,15 @@ export class Download {
       if (!match || this.claimed || this.preview) return;
       if (this.clicked && !this.viewer) return this.abort('download_not_started');
       this.clicked = match[0];
+      this.closingUntil = 0;
       this.clickSite = /^https?:/.test(params.payload) ? new URL(params.payload).origin : this.site;
       this.children.clear();
     } else if (method.startsWith('Page.') && this.targets.get(sessionId) !== this.source && !this.portals.has(sessionId)) {
       // Popup events never extend a later click's set of eligible frames.
       if (method === 'Page.frameNavigated' && params.frame.id === this.targets.get(sessionId))
         await this.savePreview(params.frame);
-    } else if (method === 'Page.frameStartedNavigating' && this.clicked && !this.claimed) {
+    } else if (method === 'Page.frameStartedNavigating' && !this.claimed &&
+        (this.clicked || performance.now() < this.closingUntil)) {
       // The target of a link or form can be an existing named frame or the top page.
       this.children.add(params.frameId);
     } else if (method === 'Page.frameNavigated' && (params.frame.parentId || this.portals.has(sessionId)) && this.binding) {
@@ -209,7 +215,7 @@ export class Download {
     } else if (method === 'Page.frameDetached') {
       // A process swap can keep the same frame through an attachment response.
       if (params.reason !== 'swap') {
-        this.forgetClick(params.frameId);
+        this.forgetClick(params.frameId, true);
         this.children.delete(params.frameId);
       }
       if (this.frames.get(params.frameId)?.sessionId === sessionId) this.frames.delete(params.frameId);
@@ -240,7 +246,9 @@ export class Download {
             patterns.push({ resourceType: 'Document', requestStage: 'Request' });
           }
           await this.send('Fetch.enable', { patterns }, child);
-          if (this.previewTabs.has(targetInfo.targetId)) await this.send('Page.enable', {}, child);
+          // A new tab can defer Page.enable until the debugger releases it.
+          if (this.previewTabs.has(targetInfo.targetId))
+            void this.send('Page.enable', {}, child).catch(() => this.previewTabs.delete(targetInfo.targetId));
           if (source) {
             this.binding = 'click_' + randomUUID().replaceAll('-', '');
             await this.observePortal(child);
@@ -253,7 +261,7 @@ export class Download {
       }
     } else if (method === 'Fetch.requestPaused') {
       const { requestId, frameId } = params;
-      const allowed = this.clicked && !this.preview && (this.clicked === frameId || this.children.has(frameId));
+      const allowed = !this.preview && (this.clicked === frameId || this.children.has(frameId));
       const file = allowed && this.targets.has(sessionId) && documentFile(params, this.mask);
       if (!file && params.responseStatusCode >= 200 && params.responseStatusCode < 300 &&
           (this.portals.has(sessionId) || frameId !== this.targets.get(sessionId)))
@@ -280,7 +288,7 @@ export class Download {
       if (this.preview && (url !== this.preview || frameId !== this.clicked))
         return this.send('Browser.cancelDownload', { guid });
       const file = expected?.file ?? { name: filename(suggestedFilename, 'download', text => this.mask(text, site)), site };
-      if (!this.clicked || !/^[a-f0-9-]{36}$/i.test(guid) || (expected
+      if ((!this.clicked && !this.children.has(frameId)) || !/^[a-f0-9-]{36}$/i.test(guid) || (expected
         ? expected.frameId !== frameId || expected.url !== url || this.guid
         : (this.clicked !== frameId && !this.children.has(frameId)) || !this.claim(file))) {
         if (expected && this.guid) this.discarded++;
