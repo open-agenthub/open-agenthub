@@ -4,7 +4,7 @@
 // session list the app already polls, so they are derived here instead of being listed twice.
 
 const URGENCY_RANK = { high: 0, normal: 1, low: 2 }
-const KIND_RANK = { approval: 0, decision: 1, question: 2, failure: 3, waiting: 4 }
+const KIND_RANK = { approval: 0, upload: 0, decision: 1, question: 2, failure: 3, waiting: 4 }
 
 function sessionTitle(sessions, id, fallback) {
   return sessions.find(s => s.id === id)?.title || fallback || id
@@ -14,9 +14,14 @@ function sessionTitle(sessions, id, fallback) {
  * The inbox items, most pressing first: high urgency, then the kinds that block an agent right
  * now (an approval stops a tool call mid-turn), then the one waiting longest.
  */
-export function inboxItems({ sessions = [], decisions = [], approvals = [] } = {}) {
+export function inboxItems({ sessions = [], decisions = [], approvals = [], uploads = [] } = {}) {
   const items = []
   const covered = new Set()
+  for (const upload of uploads) {
+    covered.add(upload.sessionId)
+    items.push({ ...upload, key: `upload:${upload.id}`, kind: 'upload', urgency: 'high',
+      canAnswer: true, sessionTitle: sessionTitle(sessions, upload.sessionId) })
+  }
   for (const d of decisions) {
     covered.add(d.sessionId)
     items.push({

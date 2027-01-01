@@ -164,6 +164,8 @@ export const api = {
   reserveSessionFile: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/files/reserve`, data),
   uploadSessionFile,
   completeSessionFile: (id, fileId) => req('POST', `/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}/complete`),
+  browserUploads: id => req('GET', `/browser-uploads?sessionId=${encodeURIComponent(id)}`),
+  decideBrowserUpload: (id, allow) => req('POST', `/browser-uploads/${encodeURIComponent(id)}`, { allow }),
   browserDownloads: id => req('GET', `/sessions/${encodeURIComponent(id)}/browser/downloads`),
   armBrowserDownload: (id, transferId) => transferId
     ? req('DELETE', `/sessions/${encodeURIComponent(id)}/browser/downloads/${encodeURIComponent(transferId)}`)

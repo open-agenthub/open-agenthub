@@ -46,10 +46,23 @@ try
     services.AddSingleton<IArtifactStore, Objects>();
     services.AddSingleton<ISessionFileService, SessionFileService>();
     services.AddSingleton<BrowserDownloads>();
+    services.AddSingleton<BrowserUploadStore>();
+    services.AddSingleton<IBrowserSessionLock, PostgresBrowserSessionLock>();
+    services.AddTransient<BrowserUploads>();
+    services.AddAuthorization();
     services.AddHttpClient<IBrowserRuntimeClient, BrowserRuntimeClient>();
     services.AddControllers().AddApplicationPart(typeof(BrowserController).Assembly)
         .ConfigureApplicationPartManager(manager => manager.FeatureProviders.Add(new Controllers()));
     await using var app = builder.Build();
+    app.Use(async (context, next) =>
+    {
+        if (context.Request.Headers["X-Fixture-User"].FirstOrDefault() is { } user)
+            context.User = new(new System.Security.Claims.ClaimsIdentity(
+                [new System.Security.Claims.Claim("preferred_username", user)], "fixture"));
+        await next();
+    });
+    app.UseAuthorization();
+    app.MapDelete("/fixture/files", (IArtifactStore objects) => ((Objects)objects).Clear());
     app.MapControllers();
     await app.StartAsync();
     Console.WriteLine(app.Urls.Single());
@@ -65,7 +78,7 @@ finally
 sealed class Controllers : Microsoft.AspNetCore.Mvc.Controllers.ControllerFeatureProvider
 {
     protected override bool IsController(TypeInfo type) => type == typeof(BrowserController)
-        || type == typeof(BrowserLeaseController) || type == typeof(InternalSessionFilesController);
+        || type == typeof(BrowserUploadsController) || type == typeof(BrowserLeaseController) || type == typeof(InternalSessionFilesController);
 }
 
 // The two pods run as local processes. Keep the actual lease headers and HTTP routes.
@@ -83,6 +96,8 @@ public class Local : DispatchProxy, IBrowserRequestAuthorizer, IAgentCallbackAut
     {
         "EnsureAsync" or "GetConnectionAsync" => Task.FromResult(Connection),
         "LeaseSessionAsync" => Task.FromResult(args![0] is "one" && args[1] is "fixture-browser" ? Session : null),
+        "MaskSessionTextsAsync" => Task.FromResult<IReadOnlyList<string>>(((IReadOnlyList<string>)args![1]!)
+            .Select(text => text.Replace("sample-private", "[masked]")).ToList()),
         "PrepareBrowserAsync" => Task.FromResult<(bool, IReadOnlyList<BrowserSecret>)>((false, [])),
         _ => throw new NotSupportedException(method?.Name)
     };
@@ -91,6 +106,7 @@ public class Local : DispatchProxy, IBrowserRequestAuthorizer, IAgentCallbackAut
 sealed class Objects : IArtifactStore
 {
     private readonly ConcurrentDictionary<string, (byte[] Content, string? Mime)> entries = new();
+    public void Clear() => entries.Clear();
     public string PresignPut(string key, TimeSpan ttl) => throw new NotSupportedException();
     public string PresignGet(string key, TimeSpan ttl) => "https://example.com/unused";
     public Task<string?> GetTextAsync(string key, CancellationToken ct = default) => throw new NotSupportedException();
@@ -103,7 +119,7 @@ sealed class Objects : IArtifactStore
         return true;
     }
     public Task<Stream?> OpenReadAsync(string key, CancellationToken ct = default) =>
-        Task.FromResult<Stream?>(new MemoryStream(entries[key].Content));
+        Task.FromResult<Stream?>(entries.TryGetValue(key, out var item) ? new MemoryStream(item.Content) : null);
     public Task<ArtifactObjectInfo?> HeadAsync(string key, CancellationToken ct = default) =>
-        Task.FromResult<ArtifactObjectInfo?>(new(entries[key].Content.Length, entries[key].Mime));
+        Task.FromResult<ArtifactObjectInfo?>(entries.TryGetValue(key, out var item) ? new(item.Content.Length, item.Mime) : null);
 }

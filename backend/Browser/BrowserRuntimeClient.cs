@@ -10,6 +10,9 @@ public interface IBrowserRuntimeClient
     /// one can have the address.</summary>
     Task<BrowserDialogState?> DialogAsync(BrowserTarget target, string leaseId, BrowserDialogRequest request, CancellationToken ct);
 
+    Task<UploadReply> UploadAsync(BrowserTarget target, string leaseId, object metadata, HttpContent? bytes, CancellationToken ct)
+        => throw new NotSupportedException();
+
     Task<byte[]> PageAsync(BrowserTarget target, string leaseId, JsonElement request, CancellationToken ct)
         => throw new NotSupportedException();
 
@@ -118,6 +121,22 @@ public sealed class BrowserRuntimeClient(HttpClient client) : IBrowserRuntimeCli
         response.EnsureSuccessStatusCode();
         await response.Content.LoadIntoBufferAsync(32 * 1024 * 1024, timeout.Token);
         return await response.Content.ReadAsByteArrayAsync(timeout.Token);
+    }
+
+    public async Task<UploadReply> UploadAsync(BrowserTarget target, string leaseId, object metadata,
+        HttpContent? bytes, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        using var message = Request(target, HttpMethod.Post, bytes is null ? "upload/field" : "upload/file", null);
+        message.Headers.Add("X-Browser-Lease", leaseId);
+        message.Headers.Add("X-Browser-Upload", Convert.ToBase64String(
+            JsonSerializer.SerializeToUtf8Bytes(metadata, JsonSerializerOptions.Web)));
+        message.Content = bytes;
+        using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(65536, timeout.Token);
+        return await response.Content.ReadFromJsonAsync<UploadReply>(timeout.Token) ?? throw new InvalidDataException();
     }
 
     private static HttpRequestMessage Request(BrowserTarget target, HttpMethod method, string path, object? body)

@@ -7,7 +7,7 @@ const [stage, out] = process.argv.slice(2)
 await mkdir(out, { recursive: true })
 const browser = await chromium.launch({ executablePath: process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, headless: false })
 try {
-  const panelFilter = ['return', 'navigation', 'errors'].find(name => process.argv.includes('--' + name))
+  const panelFilter = ['return', 'navigation', 'errors', 'upload'].find(name => process.argv.includes('--' + name))
   for (const width of [390, 1440]) {
     const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 900 }, hasTouch: width === 390 })
     page.setDefaultTimeout(10000)
@@ -51,6 +51,19 @@ try {
           const { height, width: target, y } = await button.boundingBox()
           const min = width === 390 ? 44 : 24
           assert.ok(height >= min && target >= min && y + height <= inner(page))
+        }
+        if (panel === 'upload' && stage === 'after') {
+          const card = page.locator('[data-upload-card]')
+          await card.waitFor()
+          const buttons = card.getByRole('button')
+          for (const button of await buttons.all()) {
+            const box = await button.boundingBox()
+            const min = width === 390 ? 44 : 24
+            assert.ok(box.width >= min && box.height >= min && box.y >= 0 && box.y + box.height <= inner(page))
+          }
+          await buttons.first().focus()
+          await page.keyboard.press('Tab')
+          assert.ok(await buttons.last().evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'))
         }
         if (panel === 'navigation') await page.getByText('No download started', { exact: false }).waitFor()
         if (panel === 'errors') await page.locator('.downloads summary').click()

@@ -66,13 +66,25 @@ export class BrowserBackendClient {
     return this.#request('GET', undefined, id ? '/downloads?transferId=' + encodeURIComponent(id) : '/downloads');
   }
 
-  async #request(method, payload, path = '') {
+  requestUpload(metadata, signal) { return this.#request('POST', metadata, '/uploads', signal); }
+  uploadStatus(id, signal) { return this.#request('GET', undefined, '/uploads/' + encodeURIComponent(id), signal); }
+  cancelUpload(id) { return this.#request('DELETE', undefined, '/uploads/' + encodeURIComponent(id)); }
+  deliverUpload(id, bytes, signal) {
+    // A missing file and a readable zero-byte file must have different outcomes.
+    return this.#request('POST', bytes ?? Buffer.alloc(0), '/uploads/' + encodeURIComponent(id) +
+      (bytes === null ? '?changed=true' : ''), signal);
+  }
+
+  async #request(method, payload, path = '', signal) {
+    const binary = Buffer.isBuffer(payload);
+    const timeout = AbortSignal.timeout(binary ? 125000 : path.startsWith('/uploads/') ? 8000 :
+      ['/page', '/secret-v3', '/downloads', '/uploads'].includes(path) ? 55000 : payload ? 8000 : 300_000);
     const response = await this.fetchImpl(this.url + path, {
       method,
       headers: { 'X-Agent-Token': this.token, Accept: 'application/json', ...this.run,
-        ...(payload && { 'Content-Type': 'application/json' }) },
-      body: payload && JSON.stringify(payload),
-      signal: AbortSignal.timeout(path === '/page' || path === '/secret-v3' || path === '/downloads' ? 55000 : payload ? 8000 : 300_000)
+        ...(payload && { 'Content-Type': binary ? 'application/octet-stream' : 'application/json' }) },
+      body: binary ? payload : payload && JSON.stringify(payload),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     });
     const bytes = await readBounded(response, path === '/page' ? 32 * 1024 * 1024 : MAX_RESPONSE_BYTES);
     if (!response.ok) throw refusal(bytes) ?? new Error(`browser_backend_http_${response.status}`);

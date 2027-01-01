@@ -35,6 +35,7 @@ public static class SchemaScript
         "ApiTokenStore",
         "BrowserUses",
         "BrowserDownloads",
+        "BrowserUploads",
         "ChatBindingStore",
         "ChatCompletions",
         "ChatLinkCodeStore",

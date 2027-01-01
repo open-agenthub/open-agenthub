@@ -7,17 +7,24 @@ export const useDownloads = () => inject(key, null)
 // The chat, viewer and return bar share one list, even when the browser is in a separate window.
 export function provideDownloads(props, open) {
   const items = ref([])
+  const uploads = ref([])
   const pending = ref(false)
   const error = ref('')
   const active = computed(() => items.value.find(row => row.viewer && row.state === 'armed'))
   let timer, revision = 0
 
   async function refresh() {
+    if (pending.value) return
     const current = ++revision
     clearTimeout(timer)
-    if (props.sharedToken || !props.session.browser || pending.value) return
+    if (props.sharedToken || !props.session.browser) return
     try {
-      const rows = await api.browserDownloads(props.session.id)
+      const id = props.session.id
+      const [rows, selections] = await Promise.all([
+        api.browserDownloads(id),
+        props.canWrite && !props.session.sharedBy && api.browserUploads ? api.browserUploads(id).catch(() => []) : []
+      ])
+      if (current === revision) uploads.value = Array.isArray(selections) ? selections : []
       if (current === revision) items.value = Array.isArray(rows) ? rows : []
     } catch { /* Older hubs have no transfer history. */ }
     if (current !== revision || props.session.browser?.phase !== 'Running') return
@@ -47,11 +54,12 @@ export function provideDownloads(props, open) {
 
   watch([() => props.session.id, () => props.sharedToken, () => props.session.browser?.phase], () => {
     items.value = []
+    uploads.value = []
     error.value = ''
     pending.value = false
     void refresh()
   }, { immediate: true, flush: 'sync' })
   onBeforeUnmount(() => { revision++; clearTimeout(timer) })
-  provide(key, { items, active, pending, error, toggle, open })
-  return error
+  provide(key, { items, uploads, active, pending, error, toggle, open })
+  return { error, uploads, refresh }
 }

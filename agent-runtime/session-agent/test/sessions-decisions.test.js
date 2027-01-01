@@ -98,7 +98,7 @@ test('Codex gets a tool timeout on agenthub_sessions long enough for the longest
   const seconds = Number(/tool_timeout_sec = (\d+)/.exec(sessions)[1]);
   assert.ok(seconds > 30 * 60, `${seconds}s must exceed the 30-minute wait`);
   const browser = toml.split('\n\n').find(block => block.includes('[mcp_servers.agenthub_browser]'));
-  assert.doesNotMatch(browser, /tool_timeout_sec/);
+  assert.match(browser, /tool_timeout_sec = 1860/);
 });
 
 test('the requesting runtime supplies labels and the original question across waits', async () => {
