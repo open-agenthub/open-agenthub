@@ -94,7 +94,7 @@ public class SessionMetadataDeletionPathsPostgresTests
         var notifier = new SlackNotifier(options, new EnabledLicense(),
             new SlackClient(factory, options, NullLogger<SlackClient>.Instance), threads,
             RuntimeProofProxy.Make<ISlackTargetResolver>((_, _) => Task.FromResult("channel")), new WorkingIndicator(), db.Configuration,
-            NullLogger<SlackNotifier>.Instance);
+            NullLogger<SlackNotifier>.Instance, new AgentHub.Api.Chat.ChatTitles(() => new SecretRequestFlowTests.Sessions()));
         var tokens = new ApiTokenStore(db.Configuration);
         await tokens.InitializeAsync();
         await tokens.CreateAsync("owner", "proof", "oah_proof_delete_token");

@@ -193,3 +193,61 @@ Workspace upload service and ask the runtime to materialize the completed IDs.
 Hard-coded paths would miss object storage and provider-specific paste paths.
 Keep the resulting paths across prompt-readiness retries so a delayed CLI does
 not cause a second upload. No relay spool or archive extraction is needed.
+
+## Session titles
+
+A chat message names its session with a `ChatTitle`, not with the session's title. The shared text helpers take
+only that type, so a new relay cannot pass the title by mistake. `ChatTitles` prepares it like the agent's
+messages, with the owner's secret store.
+
+- One read of the store serves all sessions of an owner, also deleted ones, and is kept for 60 seconds. A
+  change of a secret forgets it at once on the same replica. Several messages at once share one read, and a
+  list asks once. At most 500 owners are kept; the one read first makes room, so sharing and the pause below
+  always apply.
+- Without the store the message goes out with the short session id, and the next read waits 30 seconds.
+- Credentials of MCP servers and the session's own token are not part of the owner's store and are not
+  looked for in titles.
+- *Rejected: the copies of each session, as for messages.* A list of 15 sessions would take 45 reads, and a
+  deleted session has none.
+
+## Copies for direct Collaborators
+
+On Enterprise, an enabled private Telegram chat can receive results, failures
+and decisions from a session shared directly with its account as Collaborator.
+A command approval notice names the owner and offers no approval action.
+See [session sharing](session-sharing.md) for eligibility and removal.
+
+Send the owner's notifications before scheduling copies. An interactive hook
+can give up after three seconds, less than the time Telegram needs for a long
+answer. Sharing the request deadline would lose copies or the owner's message.
+The hub limits background work to 128 outstanding events. Each recipient has
+45 seconds and runs independently. Access and the current chat are checked
+again for each chunk, retry and edit. Decision replies use a delivery receipt
+and the same conditional update as a web answer.
+
+The queue is in memory. A restart or a full queue can drop a copy. We chose
+this over replay across restarts because the bot may already have accepted a
+message when the hub stops. Replaying could send it twice.
+
+## Replies to a dialog
+
+A terminal reply has two possible destinations, the ordinary prompt and the current
+question. The hub reads activity on the same connection it uses to write. For one
+single-choice question in Codex or OpenCode, it maps a unique number or exact label
+to one digit. Those CLIs submit on the digit. A final Enter is unnecessary. For one
+single-choice Claude Code question the existing text path remains available.
+A dialog the chat cannot answer gets a link to the session when a public address is
+configured. Missing activity leaves the reply unsent. An unknown first turn counts as
+a prompt only when the runtime reports it ready.
+
+The runtime counts questions within a launch. A write specifies either the ordinary
+prompt or the observed question number. The runtime drains pending screen updates,
+checks the current dialog and writes in the same event-loop turn. It repeats this
+for each key, including delayed Enter and interrupt keys. A refused write is not
+retried automatically. An older image supplies only activity reports, so it cannot
+perform the final check. Update the session runtime for that check.
+
+We rejected a single check in the hub because another dialog can appear during
+delivery. Matching labels by substring or picking the first match also fails for
+overlapping or repeated labels. The raw terminal remains available to the person
+operating the session.

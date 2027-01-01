@@ -8,7 +8,7 @@ import { createRequire } from 'node:module'
 const { WebSocketServer } = createRequire(new URL('../../agent-runtime/session-agent/package.json', import.meta.url))('ws')
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' }
 
-export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', dictation = 'http://127.0.0.1:8080', uiMode = 'terminal' }) {
+export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', dictationSources = dictationMode === 'off' ? [] : [dictationMode], dictation = 'http://127.0.0.1:8080', uiMode = 'terminal' }) {
   const hub = { sent: [], transcribed: 0, entries: [], permissions: [], decisions: [], secrets: [], interrupted: 0, decided: [], answer: 'Fertig.', workMs: 900, state: 'idle' }
   const session = { id: 's1', title: 'Release check', agent, phase: 'Running', status: 'Running', mode: 'Interactive', uiMode, accessRole: 'Owner', createdAt: new Date().toISOString(), repos: [] }
   const sockets = new Set()
@@ -25,7 +25,7 @@ export async function startHub({ dist, agent = 'Claude', dictationMode = 'hub', 
     const url = req.url.split('?')[0], query = new URL(req.url, 'http://x').searchParams
     const json = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)) }
     const body = []; for await (const chunk of req) body.push(chunk)
-    if (url === '/api/config') return json({ authority: '', dictationMode })
+    if (url === '/api/config') return json({ authority: '', dictationMode, dictationSources })
     if (url === '/api/dictation') {
       const cookie = await (login ||= signIn())
       const answer = await fetch(dictation + req.url, { method: 'POST', headers: { cookie, 'content-type': req.headers['content-type'] }, body: Buffer.concat(body) })

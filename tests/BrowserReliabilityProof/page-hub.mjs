@@ -35,7 +35,7 @@ async function connect() {
 }
 async function start() {
   const cdpUrl = await launchBrowser({ diagnostic: console.log }, cleanup);
-  const supervisor = new BrowserSupervisor({ cdpUrl, leaseId: 'first' });
+  const supervisor = new BrowserSupervisor({ cdpUrl, token: 'fixture', leaseId: 'first' });
   await supervisor.start();
   cleanup.push(() => supervisor.shutdown());
   return supervisor;

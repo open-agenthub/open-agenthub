@@ -41,6 +41,7 @@ function world(options = {}) {
     token: 'tok',
     wait: async ms => { clock += ms; if (options.duringPause) options.duringPause(delivery); },
     log: () => {},
+    guard: options.guard,
     interruptKeys: options.interruptKeys,
     Terminal: () => Terminal,
     fetchImpl: async (url, init) => {
@@ -411,6 +412,17 @@ test('a priority message the CLI does not take leaves a draft the idle path does
   w.delivery.accept();
   assert.equal(await w.deliver(), false);
   assert.equal(w.terminal.writes.length, 4);
+});
+
+test('a dialog leaves both plain and priority messages for the next turn', async () => {
+  const w = await idleWorld({ guard: () => false });
+  w.hub.waiting.push(message('p-1', 'PRIORITY'), message('m-2', 'plain'));
+  assert.equal(await w.delivery.typeMessage(w.terminal, 'PRIORITY', () => '', SIZE, { id: 'p-1', interrupt: true }), false);
+  assert.deepEqual(w.terminal.writes, []);
+  const text = await w.delivery.turnEvent('stop');
+  assert.ok(text.includes('PRIORITY'));
+  assert.ok(text.includes('plain'));
+  assert.equal(await w.delivery.turnEvent('stop'), null);
 });
 
 test('the Stop of the turn a priority message started does not take that message from the inbox again', async () => {

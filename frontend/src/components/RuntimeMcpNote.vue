@@ -1,0 +1,27 @@
+<script setup>
+defineProps({ problems: { type: Array, required: true } })
+
+const reasons = {
+  name: 'Use only letters, numbers, underscores and hyphens in the server name.',
+  shape: 'Check the entry and the types of its fields.',
+  fields: 'This agent does not support one or more fields.',
+  both: 'Choose either a command or a URL.',
+  transport: 'This agent does not support that connection type.',
+  empty: 'A required value is empty.',
+  variable: 'Check the variable name.',
+  header: 'A header name is invalid or repeated.',
+  token: 'Use Bearer ${NAME} in Authorization and set NAME as a session variable.',
+  url: 'Use an HTTP or HTTPS URL without embedded credentials.'
+}
+</script>
+
+<template>
+  <div class="menu-info" data-runtime-mcp>
+    <strong>MCP servers at startup</strong>
+    <span v-for="({ name, reason }, index) in problems" :key="index">
+      <b>{{ name }}</b>
+      <template v-if="reason === 'approval'"> — Automatic approvals ignored. Session approval settings apply.</template>
+      <template v-else> — Skipped. {{ reasons[reason] || 'This agent could not read the entry.' }}</template>
+    </span>
+  </div>
+</template>

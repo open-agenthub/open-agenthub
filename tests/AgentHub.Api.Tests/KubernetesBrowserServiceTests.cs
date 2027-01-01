@@ -318,17 +318,17 @@ public sealed partial class KubernetesBrowserServiceTests
         public string? PodIp { get; private set; }
         public BrowserViewport? Viewport { get; private set; }
         public Exception? Error { get; init; }
-        public Task ResizeAsync(string podIp, BrowserViewport viewport, CancellationToken ct = default)
+        public Task ResizeAsync(BrowserTarget target, BrowserViewport viewport, CancellationToken ct = default)
         {
-            PodIp = podIp;
+            PodIp = target.PodIp;
             Viewport = viewport;
             return Error is null ? Task.CompletedTask : Task.FromException(Error);
         }
-        public Task PasteAsync(string podIp, string text, CancellationToken ct = default) =>
+        public Task PasteAsync(BrowserTarget target, string text, CancellationToken ct = default) =>
             throw new NotSupportedException();
-        public Task<BrowserDialogState?> DialogAsync(string podIp, string leaseId, BrowserDialogRequest request, CancellationToken ct) =>
+        public Task<BrowserDialogState?> DialogAsync(BrowserTarget target, string leaseId, BrowserDialogRequest request, CancellationToken ct) =>
             throw new NotSupportedException();
-        public Task<string> CopyAsync(string podIp, bool cut, CancellationToken ct = default) =>
+        public Task<string> CopyAsync(BrowserTarget target, bool cut, CancellationToken ct = default) =>
             throw new NotSupportedException();
     }
 

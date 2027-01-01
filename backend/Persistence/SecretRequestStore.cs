@@ -140,6 +140,8 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
             ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
             ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS undo TEXT;
             ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS gave_up BOOLEAN NOT NULL DEFAULT false;
+            -- False for rows of a version that did not prepare the purpose; they are read without one.
+            ALTER TABLE secret_requests ADD COLUMN IF NOT EXISTS purpose_prepared BOOLEAN NOT NULL DEFAULT false;
             CREATE INDEX IF NOT EXISTS idx_secret_requests_claimed ON secret_requests(claimed_at) WHERE status = 'providing';
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSecretRequestStore), ddl, ct);
@@ -149,8 +151,8 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
     {
         // The session's owner now: the caller read it earlier, and a handover may have moved the session since.
         await using var cmd = _db.CreateCommand("""
-            INSERT INTO secret_requests (id, session_id, owner, name, delivery, purpose, status, created_at)
-            VALUES (@id, @session, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @session FOR SHARE), @owner), @name, @delivery, @purpose, @status, @created)
+            INSERT INTO secret_requests (id, session_id, owner, name, delivery, purpose, status, created_at, purpose_prepared)
+            VALUES (@id, @session, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @session FOR SHARE), @owner), @name, @delivery, @purpose, @status, @created, TRUE)
             """);
         cmd.Parameters.AddWithValue("id", r.Id);
         cmd.Parameters.AddWithValue("session", r.SessionId);
@@ -320,7 +322,7 @@ public sealed class PostgresSecretRequestStore(IConfiguration cfg) : ISecretRequ
     }
 
     private const string Columns =
-        "id, session_id, owner, name, delivery, purpose, status, secret_id, created_at, resolved_at, answered_by, undo, claim, claimed_at, gave_up";
+        "id, session_id, owner, name, delivery, CASE WHEN purpose_prepared THEN purpose END, status, secret_id, created_at, resolved_at, answered_by, undo, claim, claimed_at, gave_up";
     private const string Select = $"SELECT {Columns} FROM secret_requests";
 
     private static SecretRequest Map(NpgsqlDataReader r) => new()

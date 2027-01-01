@@ -69,13 +69,13 @@ public sealed class BrowserController(
             action.ValueKind != JsonValueKind.String ||
             action.GetString() is not ("open" or "navigate" or "snapshot" or "click" or "type" or "tabs" or "screenshot"))
             return BadRequest();
-        (string Ip, string Lease)? browser = lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (address, lease.LeaseId) : null;
+        (BrowserTarget Target, string Lease)? browser = lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (new BrowserTarget(address, lease.TokenHash), lease.LeaseId) : null;
         if (caller.Run is null && await browsers.GetConnectionAsync(id, ct) is { } connection)
-            browser = (connection.PodIp, connection.LeaseId);
+            browser = (connection.Target, connection.LeaseId);
         if (browser is not { } target) return Conflict();
         try
         {
-            return File(await runtime.PageAsync(target.Ip, target.Lease, request, ct), "application/json");
+            return File(await runtime.PageAsync(target.Target, target.Lease, request, ct), "application/json");
         }
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound && action.GetString() == "open")
         {
@@ -90,9 +90,9 @@ public sealed class BrowserController(
     public Task<IActionResult> Dialog(string id, [FromBody] BrowserDialogRequest request,
         [FromServices] IBrowserRuntimeClient runtime, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
     {
-        (string, string)? browser = lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (address, lease.LeaseId) : null;
+        (BrowserTarget, string)? browser = lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (new BrowserTarget(address, lease.TokenHash), lease.LeaseId) : null;
         if (caller.Run is null && await browsers.GetConnectionAsync(id, ct) is { } connection)
-            browser = (connection.PodIp, connection.LeaseId);
+            browser = (connection.Target, connection.LeaseId);
         return await BrowserDialogApi.RunAsync(this, browser, request, runtime, ct);
     }, ct);
 

@@ -163,6 +163,11 @@ describe('pending queue below the conversation', () => {
     expect(mocks.api.pushSessionMessage).toHaveBeenCalledWith('s1', 'm1', { interrupt: true })
     expect(wrapper.get('[data-pending-message]').text()).toContain('keeps waiting')
 
+    mocks.api.pushSessionMessage.mockResolvedValue({ deliveredVia: 'inbox', reason: 'dialog_open' })
+    await wrapper.get('[data-pending-message] [data-pending-interrupt]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-pending-message]').text()).toContain('Answer the open dialog in the session first.')
+
     // Delivered, the entry leaves with the refresh that follows the push.
     mocks.api.pushSessionMessage.mockResolvedValue({ id: 'm1', to: 's1', deliveredVia: 'injected' })
     mocks.api.listSessionMessages.mockResolvedValue([{ ...waiting, deliveredAt: '2026-10-18T10:00:05Z', deliveredVia: 'injected' }])

@@ -1,3 +1,4 @@
+import { viewerToken } from '../supervisor.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
@@ -743,6 +744,7 @@ async function invokeViewport(supervisor, body) {
     writeHead(status) { this.status = status; },
     end() {},
   };
+  request.headers = { 'x-browser-viewer': viewerToken('lease-secret') };
   await supervisor.handleRequest(request, response);
   return response;
 }
@@ -794,6 +796,7 @@ async function invokeClipboard(supervisor, url, body) {
     writeHead(status, headers = {}) { this.status = status; this.headers = headers; },
     end(chunk = '') { this.body = String(chunk); },
   };
+  request.headers = { 'x-browser-viewer': viewerToken('lease-secret') };
   await supervisor.handleRequest(request, response);
   return response;
 }
@@ -925,4 +928,20 @@ test('dialog origin uses the initiating URL without credentials or page details'
     'https://example.com:8443');
   for (const url of ['about:srcdoc', 'data:text/plain,hello', 'invalid', undefined])
     assert.equal(supervisorModule.dialogOrigin(url), null);
+});
+
+test('viewer header is required except for health checks and Origin is refused', async () => {
+  const supervisor = makeSupervisor();
+  const valid = { 'x-browser-viewer': viewerToken('lease-secret') };
+  for (const [url, headers, expected] of [
+    ['/healthz', {}, 200], ['/healthz', { origin: '' }, 403], ['/viewport', {}, 403],
+    ['/viewport', { 'x-browser-viewer': '0'.repeat(64) }, 403],
+    ['/viewport', { ...valid, origin: 'https://example.com' }, 403], ['/viewport', valid, 404],
+  ]) {
+    let status;
+    await supervisor.handleRequest({ method: 'GET', url, headers }, {
+      writeHead(code) { status = code; }, end() {},
+    });
+    assert.equal(status, expected);
+  }
 });

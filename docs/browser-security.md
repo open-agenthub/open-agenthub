@@ -47,6 +47,13 @@ agent/browser pair:
 - Browser egress is limited to DNS, HTTP, HTTPS, the backend cookie-checkpoint endpoint,
   and explicitly configured extra ports.
 
+The hub and browser derive a viewer token for each start using HMAC-SHA256 with the
+lease hash and a fixed viewer label. This keeps the viewer connection independent of
+the callback credential without storing another secret. The hub supplies the token in
+a header for both viewer modes and supervisor operations. Only the health check is
+exempt. Both services refuse requests with an Origin header. The viewer connects to
+the display through private Unix sockets.
+
 A **run of a scheduled session** has no pod of that name. It is accepted when the CronJob lists exactly
 one live Job, that Job has exactly one running agent pod, and the pod has the request's address and
 this session's token. Its policies select the pod by the Job's UID instead of an address, because

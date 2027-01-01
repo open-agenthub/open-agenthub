@@ -21,9 +21,21 @@ public sealed record BrowserSummary(
 public sealed record BrowserConnection(
     BrowserSummary Browser,
     string CdpEndpoint,
-    string PodIp,
+    [property: System.Text.Json.Serialization.JsonIgnore] BrowserTarget Target,
     // For the hub's own requests to the browser; the agent has no use for it.
-    [property: System.Text.Json.Serialization.JsonIgnore] string LeaseId);
+    [property: System.Text.Json.Serialization.JsonIgnore] string LeaseId)
+{
+    public string PodIp => Target.PodIp;
+}
+
+// Keep credentials out of the connection's JSON and generated record formatting.
+public sealed class BrowserTarget(string podIp, byte[] tokenHash)
+{
+    public string PodIp => podIp;
+    internal const string Header = "X-Browser-Viewer";
+    internal string ViewerToken => Convert.ToHexStringLower(
+        System.Security.Cryptography.HMACSHA256.HashData(tokenHash, "browser-viewer-v1"u8));
+}
 
 public sealed record BrowserStateUrls(string GetUrl, string PutUrl);
 

@@ -16,6 +16,7 @@ public sealed class TelegramUpdateService : BackgroundService
     private const int MaxLinkAttempts = 5;
     private static readonly TimeSpan LinkThrottleWindow = TimeSpan.FromMinutes(10);
 
+    private readonly Ee.Sharing.SharedTelegramRelay? _shared;
     private readonly TelegramOptions _opts;
     private readonly TelegramClient _tg;
     private readonly ChatBindingStore _bindings;
@@ -40,13 +41,18 @@ public sealed class TelegramUpdateService : BackgroundService
     private sealed record ThrottleBucket(int Count, DateTime WindowStart, bool Warned);
     private readonly ConcurrentDictionary<string, ThrottleBucket> _linkAttempts = new();
 
+    private readonly ChatTitles _titles;
+
     public TelegramUpdateService(TelegramOptions opts, TelegramClient tg, ChatBindingStore bindings,
         ChatLinkCodeStore codes, UserDirectory users, PermissionStore permissions,
         ISessionService sessions, TelegramConversationFactory conversations, ChatRepoService repos,
         WorkingIndicator indicator, IAgentPodRequests pods, IConfiguration cfg, ILogger<TelegramUpdateService> log,
-        DecisionRequestService? decisions = null, IDecisionRequestStore? decisionRequests = null, ChatCompletions? completions = null, ChatFollowUps? followUps = null)
+        DecisionRequestService? decisions = null, IDecisionRequestStore? decisionRequests = null, ChatCompletions? completions = null, ChatFollowUps? followUps = null,
+        Ee.Sharing.SharedTelegramRelay? shared = null)
     {
+        _shared = shared;
         _followUps = followUps;
+        _titles = new(() => sessions);
         _completions = completions;
         _decisions = decisions; _decisionRequests = decisionRequests;
         _pods = pods;
@@ -118,7 +124,11 @@ public sealed class TelegramUpdateService : BackgroundService
     }
 
     private Task DispatchAsync(TelegramUpdate u, CancellationToken ct)
-        => u.Kind == TelegramUpdateKind.Callback ? HandleCallbackAsync(u, ct) : HandleMessageAsync(u, ct);
+    {
+        if (u.SharedReply || u.CallbackData?.StartsWith(Ee.Sharing.SharedTelegramRelay.Action, StringComparison.Ordinal) == true)
+            return _shared is not null && _decisions is not null ? _shared.HandleAsync(u, _decisions, ct) : Task.CompletedTask;
+        return u.Kind == TelegramUpdateKind.Callback ? HandleCallbackAsync(u, ct) : HandleMessageAsync(u, ct);
+    }
 
     // ------------------------------------------------------------------ callbacks
 
@@ -170,7 +180,7 @@ public sealed class TelegramUpdateService : BackgroundService
         if (resolved is null)
         {
             var origin = ChatFormatting.SessionLabel(existing.SessionId,
-                (await _sessions.GetSessionAsync(existing.Owner, existing.SessionId, ct))?.Title) + "\n";
+                await _titles.ForChatAsync(existing.Owner, (await _sessions.GetSessionAsync(existing.Owner, existing.SessionId, ct))?.Title, ct)) + "\n";
             await _tg.AnswerCallbackAsync(u.CallbackId!, origin + (
                 existing.Decision == "expired"
                     ? "Expired — answer in the web terminal"
@@ -182,14 +192,14 @@ public sealed class TelegramUpdateService : BackgroundService
         if (u.MessageId is not null && await _users.IsTelegramTargetAsync(resolved.Owner, u.ChatId, ct))
         {
             var origin = ChatFormatting.Header(resolved.SessionId,
-                (await _sessions.GetSessionAsync(resolved.Owner, resolved.SessionId, ct))?.Title);
+                await _titles.ForChatAsync(resolved.Owner, (await _sessions.GetSessionAsync(resolved.Owner, resolved.SessionId, ct))?.Title, ct));
             var verb = resolved.Decision == "deny" ? "⛔ Denied" : "✅ Allowed";
             var suffix = resolved.Decision == "allowAlways" ? " (won't ask again this run)" : "";
             var by = u.FromUsername is not null ? $" · by @{u.FromUsername}" : "";
             await _tg.EditMessageTextAsync(u.ChatId, u.MessageId, $"{origin}\n{verb} — {resolved.Tool}{suffix}{by}", null, ct);
         }
         await _tg.AnswerCallbackAsync(u.CallbackId!,
-            ChatFormatting.SessionLabel(resolved.SessionId, (await _sessions.GetSessionAsync(resolved.Owner, resolved.SessionId, ct))?.Title) + "\nDone", ct);
+            ChatFormatting.SessionLabel(resolved.SessionId, await _titles.ForChatAsync(resolved.Owner, (await _sessions.GetSessionAsync(resolved.Owner, resolved.SessionId, ct))?.Title, ct)) + "\nDone", ct);
     }
 
     // ------------------------------------------------------------------- messages
@@ -305,8 +315,9 @@ public sealed class TelegramUpdateService : BackgroundService
         // One listing instead of a lookup per binding; a session missing from it was deleted
         // and is left out rather than shown as "Unknown".
         var live = (await _sessions.ListSessionsAsync(linked.Owner, ct)).ToDictionary(s => s.Id);
+        var title = await _titles.ForOwnerAsync(linked.Owner, ct);
         var rows = bindings.Where(b => live.ContainsKey(b.SessionId))
-            .Select(b => new ChatSessionRow(b.SessionId, live[b.SessionId].Title, live[b.SessionId].Phase,
+            .Select(b => new ChatSessionRow(b.SessionId, title(live[b.SessionId].Title), live[b.SessionId].Phase,
                 live[b.SessionId].LastActivityAt, b.Active))
             .ToList();
         if (rows.Count == 0)
@@ -352,7 +363,7 @@ public sealed class TelegramUpdateService : BackgroundService
         }
 
         await _bindings.PinAsync("telegram", u.ChatId, match!.SessionId, linked.Owner, ct);
-        await ReplyAsync(u, ChatFormatting.PinnedAnswer(match.SessionId, live.Title, "/"), ct);
+        await ReplyAsync(u, ChatFormatting.PinnedAnswer(match.SessionId, await _titles.ForChatAsync(linked.Owner, live.Title, ct), "/"), ct);
     }
 
     /// <summary>"/unpin" or "/use auto": plain replies follow the newest session again.</summary>
@@ -432,7 +443,7 @@ public sealed class TelegramUpdateService : BackgroundService
 
         // Open the session's conversation right away (instead of waiting for its first
         // question) and point the chat's plain replies at it.
-        var binding = await _conversations.CreateBindingAsync(info.Id, info.Title, linked.Owner, info.Mode, ct);
+        var binding = await _conversations.CreateBindingAsync(info.Id, await _titles.ForChatAsync(linked.Owner, info.Title, ct), linked.Owner, info.Mode, ct);
         if (binding is not null)
         {
             await _bindings.ChooseAsync("telegram", binding.ChatId, info.Id, ct);
@@ -440,7 +451,7 @@ public sealed class TelegramUpdateService : BackgroundService
         else
         {
             var link = _frontendOrigin.Length == 0 ? "" : $"\n{_frontendOrigin}/s/{info.Id}";
-            await ReplyAsync(u, $"✅ Session {ChatFormatting.SessionLabel(info.Id, info.Title)} started.{link}", ct);
+            await ReplyAsync(u, $"✅ Session {ChatFormatting.SessionLabel(info.Id, await _titles.ForChatAsync(linked.Owner, info.Title, ct))} started.{link}", ct);
         }
     }
 
@@ -464,11 +475,14 @@ public sealed class TelegramUpdateService : BackgroundService
         }
 
         var live = await _sessions.GetSessionAsync(binding.Owner, binding.SessionId, ct);
+        var title = await _titles.ForChatAsync(binding.Owner, live?.Title, ct);
         var pendingTool = await _permissions.GetPendingBySessionAsync(binding.SessionId, ct);
-        var link = _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{binding.SessionId}";
-        await ReplySessionAsync(u, binding.SessionId, live?.Title, ChatFormatting.StatusText(
+        var link = SessionLink(binding.SessionId);
+        await ReplySessionAsync(u, binding.SessionId, title, ChatFormatting.StatusText(
             live?.Phase ?? "Unknown", live?.QuestionPending ?? false, pendingTool, link, live?.Agent), ct);
     }
+
+    private string? SessionLink(string sessionId) => _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{sessionId}";
 
     /// <summary>Plain reply: routed to a session and typed into its terminal.</summary>
     private async Task HandlePlainAsync(TelegramUpdate u, string text, CancellationToken ct)
@@ -507,37 +521,43 @@ public sealed class TelegramUpdateService : BackgroundService
         }
 
         var info = await _sessions.GetSessionAsync(binding.Owner, binding.SessionId, ct);
+        var title = await _titles.ForChatAsync(binding.Owner, info?.Title, ct);
         if (info is not null && _followUps is not null && (u.File is not null || ChatFollowUps.Qualifies(info)))
         {
             // A group link identifies the conversation. Only the private sender id
             // identifies the account that can authorise a new process.
             if (u.PrivateSender != binding.ChatId)
             {
-                await ReplySessionAsync(u, binding.SessionId, info.Title,
+                await ReplySessionAsync(u, binding.SessionId, title,
                     "Please use a private chat with the bot or the web app.", ct);
                 return;
             }
             await _followUps.EnqueueAsync(info, "telegram", text,
                 async token => (await _users.GetByTelegramChatAsync(u.ChatId, token))?.Owner == binding.Owner,
-                (message, token) => ReplySessionAsync(u, binding.SessionId, info.Title, message, token), ct,
+                (message, token) => ReplySessionAsync(u, binding.SessionId, title, message, token), ct,
                 u.File is { } file ? new ChatAttachments(binding.Owner, [token => _tg.ResolveFileAsync(file, token)]) : null);
             return;
         }
         if (u.File is not null || info?.PodIp is not { Length: > 0 } podIp || info.Phase != "Running")
         {
-            await ReplySessionAsync(u, binding.SessionId, info?.Title, "⚠️ Session is not running — cannot deliver the reply.", ct);
+            await ReplySessionAsync(u, binding.SessionId, title, "⚠️ Session is not running — cannot deliver the reply.", ct);
             return;
         }
 
         try
         {
-            await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, text, ct,
+            await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, info.Agent, text, ct,
                 _completions is null ? null : () => _completions.BeginAsync(binding.SessionId, binding.Owner, "telegram", ct));
         }
         catch (AgentPodNotConfirmedException)
         {
             // The stored address is no longer this session's pod (#229); the reply goes nowhere.
-            await ReplySessionAsync(u, binding.SessionId, info.Title, "⚠️ Session is not running — cannot deliver the reply.", ct);
+            await ReplySessionAsync(u, binding.SessionId, title, "⚠️ Session is not running — cannot deliver the reply.", ct);
+            return;
+        }
+        catch (AgentDialogOpenException e)
+        {
+            await ReplySessionAsync(u, binding.SessionId, title, ChatFormatting.DialogAnswer(e.Takes, SessionLink(binding.SessionId)), ct);
             return;
         }
         await _sessions.TouchActivityAsync(binding.Owner, binding.SessionId, ct);
@@ -549,7 +569,7 @@ public sealed class TelegramUpdateService : BackgroundService
 
         // Show a lightweight "working…" indicator until the session's next event.
         var frames = WorkingIndicator.FramesFor(info.Agent)
-            .Select(frame => ChatFormatting.Header(binding.SessionId, info.Title) + "\n" + frame).ToArray();
+            .Select(frame => ChatFormatting.Header(binding.SessionId, title) + "\n" + frame).ToArray();
         var statusId = await _tg.SendMessageAsync(binding.ChatId, frames[0], binding.ThreadId, null, ct);
         if (statusId is not null)
         {
@@ -625,15 +645,15 @@ public sealed class TelegramUpdateService : BackgroundService
         if (u.ReplyToMessageId is not null && u.ThreadId is null) return null;
         if (u.ThreadId is null && await _bindings.GetPinAsync("telegram", u.ChatId, ct) is { } pin && pin.Owner == owner)
             return ChatFormatting.PinnedSessionGoneAnswer(pin.SessionId,
-                (await _bindings.GetDeletedAsync("telegram", pin.SessionId, ct))?.Title, "/");
+                await _titles.ForChatAsync(owner, (await _bindings.GetDeletedAsync("telegram", pin.SessionId, ct))?.Title, ct), "/");
         var gone = u.ThreadId is not null
             ? await _bindings.GetDeletedByThreadAsync("telegram", u.ChatId, u.ThreadId, ct)
             : await _bindings.GetDeletedActiveAsync("telegram", u.ChatId, ct);
         return gone is null || gone.Owner != owner ? null
-            : ChatFormatting.DeletedSessionAnswer(gone.SessionId, gone.Title, u.ThreadId is not null, "/");
+            : ChatFormatting.DeletedSessionAnswer(gone.SessionId, await _titles.ForChatAsync(owner, gone.Title, ct), u.ThreadId is not null, "/");
     }
 
-    private async Task ReplySessionAsync(TelegramUpdate u, string sessionId, string? title, string text, CancellationToken ct)
+    private async Task ReplySessionAsync(TelegramUpdate u, string sessionId, ChatTitle title, string text, CancellationToken ct)
     {
         foreach (var chunk in ChatFormatting.SessionMessages(sessionId, title, text))
             await _tg.SendMessageAsync(u.ChatId, chunk, u.ThreadId, null, ct);

@@ -281,7 +281,7 @@ would be recorded for good.
    replica while the owner answers through another).
 2. Opening it is the pending-question path. The session is flagged as waiting, which is the badge,
    and every chat relay posts it as a `question` with a link to
-   `<FrontendOrigin>/settings/secrets?request=<id>`. The agent's purpose text goes into that message
+   `<FrontendOrigin>/settings/secrets?request=<id>`. The agent's purpose text, prepared once before it is stored, goes into that message
    as one bounded line, so it cannot add lines that look like the hub's own. In the web app the
    session shows the request next to its permission prompts.
 3. The owner opens the link. The form is pre-filled with the name, delivery and purpose, or opens the

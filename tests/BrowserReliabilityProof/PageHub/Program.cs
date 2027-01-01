@@ -35,7 +35,7 @@ public class Fixture : DispatchProxy
         if (method.Name is "EnsureAsync" or "GetConnectionAsync")
         {
             var id = args![0] is BrowserCaller caller ? caller.Session.Id : (string)args[0]!;
-            return Task.FromResult(new BrowserConnection(new(BrowserPhase.Running), "", "127.0.0.1", id));
+            return Task.FromResult(new BrowserConnection(new(BrowserPhase.Running), "", new BrowserTarget("127.0.0.1", System.Security.Cryptography.SHA256.HashData("fixture"u8)), id));
         }
         throw new NotSupportedException(method.Name);
     }

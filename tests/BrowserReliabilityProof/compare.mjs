@@ -6,7 +6,7 @@ import { BrowserSupervisor } from '../../browser-runtime/supervisor.mjs';
 const cleanup = [];
 try {
   const cdpUrl = await launchBrowser({ diagnostic: console.log }, cleanup);
-  const supervisor = new BrowserSupervisor({ cdpUrl, leaseId: 'proof', healthPort: 0 });
+  const supervisor = new BrowserSupervisor({ cdpUrl, token: 'fixture', leaseId: 'proof', healthPort: 0 });
   await supervisor.start();
   cleanup.push(() => supervisor.shutdown());
   const child = spawn(process.execPath, ['tests/BrowserReliabilityProof/mcp-click.mjs',

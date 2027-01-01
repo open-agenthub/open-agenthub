@@ -18,10 +18,10 @@ public static class BrowserDialogApi
         if (!SessionAccessRules.CanWriteTerminal(access.Level))
             return controller.StatusCode(StatusCodes.Status403Forbidden);
         var browser = await browsers.GetConnectionAsync(access.Session.Id, ct);
-        return await RunAsync(controller, browser is null ? null : (browser.PodIp, browser.LeaseId), request, runtime, ct);
+        return await RunAsync(controller, browser is null ? null : (browser.Target, browser.LeaseId), request, runtime, ct);
     }
 
-    public static async Task<IActionResult> RunAsync(ControllerBase controller, (string PodIp, string LeaseId)? browser,
+    public static async Task<IActionResult> RunAsync(ControllerBase controller, (BrowserTarget Runtime, string LeaseId)? browser,
         BrowserDialogRequest request, IBrowserRuntimeClient runtime, CancellationToken ct)
     {
         controller.Response.Headers.CacheControl = "no-store";
@@ -30,7 +30,7 @@ public static class BrowserDialogApi
         if (browser is not { } target) return controller.Conflict();
         try
         {
-            var state = await runtime.DialogAsync(target.PodIp, target.LeaseId, request, ct);
+            var state = await runtime.DialogAsync(target.Runtime, target.LeaseId, request, ct);
             return state is null ? controller.NoContent() : controller.Ok(state);
         }
         catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.Conflict)

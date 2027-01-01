@@ -57,9 +57,15 @@ ingress:
 trustedCa:
   pem: ""
 
-# A configured endpoint takes precedence. Browser speech recognition may send audio
-# to the browser vendor and is never used as a fallback on service errors.
+# Browser speech recognition may send audio to the browser vendor. It is never used as a fallback
+# when the server fails.
 dictation:
+  # Where speech is recognised, tried in this order: "browser", "server" or "browser,server".
+  # "server" is endpoint or bundled below. "browser,server" uses the browser's own recognition and
+  # switches to the server when the browser has none or it fails; the notice names both places.
+  # "server,browser" is refused: audio meant for your service would go to the browser vendor.
+  # Empty: the server when one is configured, else the browser if browserSpeechRecognition is true.
+  order: ""
   browserSpeechRecognition: false
   endpoint: ""
   model: "whisper-1"

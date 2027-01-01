@@ -64,7 +64,8 @@ builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserSessionLock, AgentHub
 builder.Services.AddSingleton<AgentHub.Api.Browser.IAgentPodIdentityResolver, AgentHub.Api.Browser.KubernetesAgentPodIdentityResolver>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserRequestAuthorizer, AgentHub.Api.Browser.BrowserRequestAuthorizer>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserClusterClient, AgentHub.Api.Browser.KubernetesBrowserClusterClient>();
-builder.Services.AddHttpClient<AgentHub.Api.Browser.IBrowserRuntimeClient, AgentHub.Api.Browser.BrowserRuntimeClient>();
+builder.Services.AddHttpClient<AgentHub.Api.Browser.IBrowserRuntimeClient, AgentHub.Api.Browser.BrowserRuntimeClient>()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserService, AgentHub.Api.Browser.KubernetesBrowserService>();
 builder.Services.AddHostedService<AgentHub.Api.Browser.BrowserReconcileService>();
 // One instance serves both roles: the hosted service owns the LISTEN connection that the
@@ -123,6 +124,13 @@ builder.Services.AddSingleton<ISessionAccessStore>(sp => sp.GetRequiredService<S
 builder.Services.AddSingleton<ISessionMcpPolicyReader>(sp => sp.GetRequiredService<SessionShareStore>());
 builder.Services.AddSingleton<ISessionShareStatus>(sp => sp.GetRequiredService<SessionShareStore>());
 builder.Services.AddSingleton<ISessionAccessService, SessionAccessService>();
+builder.Services.AddSingleton<SharedChatStore>();
+// The relay observes decisions, so resolve the service only when a delivery finishes late.
+builder.Services.AddSingleton<Func<AgentHub.Api.Services.DecisionRequestService>>(sp =>
+    () => sp.GetRequiredService<AgentHub.Api.Services.DecisionRequestService>());
+builder.Services.AddSingleton<SharedTelegramRelay>();
+builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier>(sp => sp.GetRequiredService<SharedTelegramRelay>());
+builder.Services.AddSingleton<IDecisionObserver>(sp => sp.GetRequiredService<SharedTelegramRelay>());
 builder.Services.AddSingleton<ISharedSessionHistory, SharedSessionHistory>();
 builder.Services.AddSingleton<ExternalShareLinkService>();
 // Every sharing surface (web, token API, MCP) goes through this one service, which holds the
@@ -194,6 +202,8 @@ builder.Services.AddHostedService<AgentHub.Api.Files.SessionFilePreviewWorker>()
 builder.Services.AddHttpClient<AgentHub.Api.Notifications.INotifier, AgentHub.Api.Notifications.N8nNotifier>();
 builder.Services.AddHttpClient();
 AgentHub.Api.Controllers.Dictation.Register(builder.Services);
+// A wrong order stops the start instead of sending audio somewhere nobody chose.
+var dictationSources = AgentHub.Api.Controllers.Dictation.Sources(builder.Configuration);
 // Connected-provider tokens: renewed before they expire, one renewal per owner and provider across
 // replicas, and handed to running sessions as they change (docs/git-credentials.md, issue #289).
 var gitOAuthRefresh = builder.Configuration.GetSection("AgentHub:GitOAuthRefresh")
@@ -289,6 +299,7 @@ var signalOpts = builder.Configuration.GetSection("Chat:Signal").Get<AgentHub.Ap
 builder.Services.AddSingleton(signalOpts);
 builder.Services.AddSingleton<AgentHub.Api.Chat.Signal.SignalClient>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatLinkCodeStore>();
+builder.Services.AddSingleton(sp => new AgentHub.Api.Chat.ChatTitles(sp.GetRequiredService<ISessionService>));
 builder.Services.AddSingleton<AgentHub.Api.Chat.Telegram.TelegramConversationFactory>();
 builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier, AgentHub.Api.Chat.Telegram.TelegramNotifier>();
 
@@ -871,7 +882,9 @@ app.MapGet("/api/config", (IGitAuthService git, AgentHub.Api.Ee.Slack.SlackOptio
     scope = oidc["Scope"] ?? "openid profile email",
     // Lets the UI show the "Connect GitHub/GitLab" account section only when configured.
     gitEnabled = git.AnyConfigured,
-    dictationMode = AgentHub.Api.Controllers.Dictation.Mode(app.Configuration),
+    // The first source, for a page loaded before the update that knows only one.
+    dictationMode = dictationSources.FirstOrDefault() ?? "off",
+    dictationSources,
     // Use the configured issuer so copied client URLs agree with token audiences behind ingress.
     mcpEnabled = mcpOptions.IsConfigured,
     mcpUrl = mcpOptions.IsConfigured ? mcpOptions.McpResource : "",

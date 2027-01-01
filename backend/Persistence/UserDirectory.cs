@@ -45,6 +45,7 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
             ALTER TABLE app_users ADD COLUMN IF NOT EXISTS licensed BOOLEAN NOT NULL DEFAULT TRUE;
             -- Community chat integrations: per-user Telegram/Signal routing preferences.
             ALTER TABLE app_users ADD COLUMN IF NOT EXISTS telegram_chat_id TEXT;
+            ALTER TABLE app_users ADD COLUMN IF NOT EXISTS telegram_link_id uuid NOT NULL DEFAULT gen_random_uuid();
             ALTER TABLE app_users ADD COLUMN IF NOT EXISTS telegram_forum BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE app_users ADD COLUMN IF NOT EXISTS telegram_enabled BOOLEAN NOT NULL DEFAULT TRUE;
             ALTER TABLE app_users ADD COLUMN IF NOT EXISTS signal_number TEXT;
@@ -281,6 +282,7 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
             VALUES (@o, @c, @f)
             ON CONFLICT (owner) DO UPDATE SET
                 telegram_chat_id = EXCLUDED.telegram_chat_id,
+                telegram_link_id = CASE WHEN app_users.telegram_chat_id IS DISTINCT FROM EXCLUDED.telegram_chat_id THEN gen_random_uuid() ELSE app_users.telegram_link_id END,
                 telegram_forum = EXCLUDED.telegram_forum,
                 updated_at = now();
             """;
