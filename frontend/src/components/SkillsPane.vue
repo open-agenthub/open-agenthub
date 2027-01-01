@@ -238,6 +238,8 @@ async function save() {
   }
   // The fields are read-only from here: whatever was typed after this point would not be in what is saved.
   saving.value = true
+  // A save cannot be taken back, so nothing else opens, or asks to discard the text, before it has an answer.
+  asked++
   const mine = form.value, id = editingId.value
   const stillHere = () => formOpen.value && form.value === mine
   try {
@@ -427,7 +429,7 @@ function scopeLabel(item) {
               <button data-skill-history-toggle @click="toggleHistory(item)">History {{ historyOpenId === item.id ? '▾' : '▸' }}</button>
               <template v-if="item.mine">
                 <button v-if="isAdmin" data-skill-share-toggle @click="toggleShare(item)">Sharing {{ shareOpenId === item.id ? '▾' : '▸' }}</button>
-                <button data-skill-edit @click="openEdit(item)">Edit</button>
+                <button data-skill-edit :disabled="saving" @click="openEdit(item)">Edit</button>
                 <button class="danger" data-skill-delete @click="remove(item)">Delete</button>
               </template>
             </div>

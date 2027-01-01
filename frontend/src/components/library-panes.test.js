@@ -685,6 +685,24 @@ describe('SkillsPane', () => {
       await openRow()
       expect(question().exists()).toBe(true)
     })
+    it('opens nothing and asks nothing while a save is running', async () => {
+      for (const editFirst of [false, true]) {
+        const wrapper = await edit(), button = () => wrapper.get('[data-skill-edit]')
+        let saved, load
+        mocks.api.updateSkill.mockReset().mockImplementation(() => new Promise(resolve => { saved = resolve }))
+        mocks.api.skill.mockReset().mockImplementation(() => new Promise(resolve => { load = resolve }))
+        if (editFirst) await button().trigger('click')
+        await wrapper.get('[data-skill-save]').trigger('click')
+        if (editFirst) load(newer)
+        else await button().trigger('click')
+        await flushPromises()
+        expect(mocks.api.skill).toHaveBeenCalledTimes(editFirst ? 1 : 0)
+        expect([button().element.disabled, wrapper.get('[data-skill-cancel]').element.disabled, wrapper.find('[data-skill-discard-question]').exists(), text(wrapper)]).toEqual([true, false, false, '# mine'])
+        saved({}); await flushPromises()
+        expect([button().element.disabled, wrapper.find('[data-skill-form]').exists()]).toEqual([false, false])
+        wrapper.unmount()
+      }
+    })
     it('keeps the focus in the form when a notice comes and goes', async () => {
       const host = document.body.appendChild(document.createElement('div'))
       const focused = () => document.activeElement.getAttributeNames().find(name => name.startsWith('data-skill-'))
