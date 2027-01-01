@@ -33,8 +33,9 @@ const { beforeStart } = require('./project-permissions');
 const OWN_PERMISSIONS = '--disable-project-configs';
 
 /** Also for a start of the CLI alone, after a change of the account for example: a pull can have brought a file since. */
-function buildCommand(env, allowResume) {
-  const { notice, problem } = beforeStart(env);
+// `trial`: the command is only looked at, not started (prompt-argument.js). A file renamed then would be one the start says nothing about.
+function buildCommand(env, allowResume, { trial = false } = {}) {
+  const { notice, problem } = trial ? {} : beforeStart(env);
   if (problem) return { cmd: 'bash', args: ['-c', 'echo "$1" >&2; exit 1', 'agent', problem] };
   return { ...command(env, allowResume), ...(notice ? { notice } : {}) };
 }

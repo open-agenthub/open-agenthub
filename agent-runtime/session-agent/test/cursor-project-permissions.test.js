@@ -8,6 +8,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { apply, leftOutFiles, projectSettingsText, startReport } = require('../../common/project-settings');
 const driver = require('../../cursor/driver');
+const { assertTaskIsText } = require('../../common/prompt-argument');
 const { inspect } = require('../../common/repository-checkpoint');
 const { denied } = require('../../cursor/project-permissions');
 
@@ -323,6 +324,7 @@ test('every start of the CLI looks again, and adds new refusals to the list', t 
   assert.ok(!has(CLAUDE));
   assert.deepEqual(JSON.parse(text(top, 'cli-config.json')).permissions, { allow: ['Shell(own)'], deny: ['Shell(rm)'] });
   put(CLAUDE, list(['Bash(y)'], []));
+  assertTaskIsText(driver, start, true); // as the server does before every start
   assert.match(driver.buildCommand(start, true).notice, /It was renamed\. To undo that for another agent: mv -i -- \.claude\/settings\.json\.agenthub-set-aside/);
   assert.ok(!has(CLAUDE));
 });
