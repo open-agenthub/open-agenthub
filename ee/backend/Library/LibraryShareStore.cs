@@ -48,6 +48,11 @@ public sealed class LibraryShareStore : ILibraryShareStore
             ALTER TABLE library_shares DROP CONSTRAINT IF EXISTS library_shares_item_type_check;
             ALTER TABLE library_shares ADD CONSTRAINT library_shares_item_type_check
                 CHECK (item_type IN ('mcp', 'skill'));
+            -- The version that was current when the sharing began. created_at cannot say it for older rows: every
+            -- save of the share list used to write all of them anew. Those begin with the version of today.
+            ALTER TABLE library_shares ADD COLUMN IF NOT EXISTS since_version INT;
+            UPDATE library_shares s SET since_version = k.version FROM skills k
+                WHERE s.item_type = 'skill' AND k.id = s.item_id AND s.since_version IS NULL;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(LibraryShareStore), ddl, ct);
     }
@@ -99,20 +104,30 @@ public sealed class LibraryShareStore : ILibraryShareStore
         await EnsureUsersExistAsync(connection, transaction, normalizedUsers, ct);
         await EnsureGroupsExistAsync(connection, transaction, normalizedGroups, ct);
 
-        await using (var clear = new NpgsqlCommand(
-            "DELETE FROM library_shares WHERE item_type = @type AND item_id = @id",
-            connection, transaction))
+        // Only what was taken out is deleted: a share that stays keeps the version it began with.
+        await using (var clear = new NpgsqlCommand("""
+            DELETE FROM library_shares WHERE item_type = @type AND item_id = @id AND NOT (
+                (subject_type = 'all' AND @all)
+                OR (subject_type = 'user' AND subject = ANY(@users))
+                OR (subject_type = 'group' AND subject = ANY(@groups)))
+            """, connection, transaction))
         {
             clear.Parameters.AddWithValue("type", itemType);
             clear.Parameters.AddWithValue("id", itemId);
+            clear.Parameters.AddWithValue("all", all);
+            clear.Parameters.AddWithValue("users", normalizedUsers.ToArray());
+            clear.Parameters.AddWithValue("groups", normalizedGroups.ToArray());
             await clear.ExecuteNonQueryAsync(ct);
         }
 
         async Task InsertAsync(string subjectType, string subject)
         {
             await using var insert = new NpgsqlCommand("""
-                INSERT INTO library_shares (item_type, item_id, subject_type, subject, created_by)
-                VALUES (@type, @id, @subjectType, @subject, @createdBy)
+                INSERT INTO library_shares AS s (item_type, item_id, subject_type, subject, created_by, since_version)
+                VALUES (@type, @id, @subjectType, @subject, @createdBy,
+                    (SELECT version FROM skills WHERE @type = 'skill' AND id = @id))
+                ON CONFLICT (item_type, item_id, subject_type, subject)
+                    DO UPDATE SET since_version = coalesce(s.since_version, excluded.since_version)
                 """, connection, transaction);
             insert.Parameters.AddWithValue("type", itemType);
             insert.Parameters.AddWithValue("id", itemId);
@@ -161,6 +176,26 @@ public sealed class LibraryShareStore : ILibraryShareStore
         while (await reader.ReadAsync(ct))
             ids.Add(reader.GetString(0));
         return ids;
+    }
+
+    public async Task<int?> SkillSharedSinceVersionAsync(
+        string skillId, string owner, CancellationToken ct = default)
+    {
+        // An older hub beside this one, during an update, writes rows without a start. Such a row begins with
+        // the version of now, stored once: read as "the newest" each time, its start would move with every save.
+        await using var cmd = _db.CreateCommand("""
+            UPDATE library_shares s SET since_version = k.version FROM skills k
+            WHERE s.item_type = 'skill' AND s.item_id = @id AND k.id = s.item_id AND s.since_version IS NULL;
+            SELECT min(s.since_version) FROM library_shares s
+            WHERE s.item_type = 'skill' AND s.item_id = @id AND (
+                s.subject_type = 'all'
+                OR (s.subject_type = 'user' AND s.subject = @owner)
+                OR (s.subject_type = 'group' AND s.subject IN (
+                    SELECT group_name FROM group_memberships WHERE owner = @owner)))
+            """);
+        cmd.Parameters.AddWithValue("id", skillId);
+        cmd.Parameters.AddWithValue("owner", owner);
+        return await cmd.ExecuteScalarAsync(ct) as int?;
     }
 
     public async Task<bool> GetUserSkillPublishingAsync(CancellationToken ct = default)
