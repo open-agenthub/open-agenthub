@@ -1,7 +1,7 @@
 // Whether a repository's own agent settings start with a session (docs/project-agent-settings.md).
 import { ref } from 'vue'
 
-const PORTS = { http: '80', https: '443', ssh: '22', git: '9418' }
+const PORTS = { http: 80, https: 443, ssh: 22, git: 9418 }
 
 /**
  * One name for the addresses of a repository: "host/path" in one spelling. RepositorySettingsChoices.Key in the hub does
@@ -12,11 +12,19 @@ export function repositoryKey(address) {
   if (!full && colon < 1) return ''
   const scheme = full ? full[1].toLowerCase() : 'ssh'
   // Read as https in any case: for other schemes the two sides treat the host differently.
+  const rest = full ? full[2] : text.slice(0, colon) + '/' + text.slice(colon + 1)
+  const authority = rest.split(/[/\\?#]/, 1)[0]
+  // The hub does not read a host with an escape in it either.
+  if (authority.slice(authority.lastIndexOf('@') + 1).includes('%')) return ''
   let url
-  try { url = new URL('https://' + (full ? full[2] : text.slice(0, colon) + '/' + text.slice(colon + 1))) } catch { return '' }
-  const host = url.hostname + (url.port && url.port !== PORTS[scheme] ? ':' + url.port : '')
-  let path = url.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '')
+  try { url = new URL('https://' + rest) } catch { return '' }
+  // From the text: the parser drops 443, which is a port of its own for any other scheme.
+  const port = Number(/:(\d+)$/.exec(authority)?.[1] || PORTS[scheme])
+  const host = url.hostname + (port === PORTS[scheme] || !port ? '' : ':' + port)
+  let path = url.pathname.replace(/^\/+|\/+$/g, '')
   try { path = path.split('/').map(part => encodeURIComponent(decodeURIComponent(part)).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase())).join('/') } catch { return '' }
+  // Last, when an escaped dot has become one.
+  path = path.replace(/\.git$/i, '')
   return path ? `${host}/${path}` : ''
 }
 

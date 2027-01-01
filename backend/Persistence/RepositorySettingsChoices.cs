@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Npgsql;
 
@@ -50,18 +51,27 @@ public sealed partial class RepositorySettingsChoices(IConfiguration configurati
         if (!full.Success && colon < 1) return "";
         var scheme = full.Success ? full.Groups[1].Value.ToLowerInvariant() : "ssh";
         // Read as https in any case: for other schemes the two sides treat the host differently.
-        if (!Uri.TryCreate("https://" + (full.Success ? full.Groups[2].Value : $"{text[..colon]}/{text[(colon + 1)..]}"), UriKind.Absolute, out var url)
-            || url.Host.Length == 0) return "";
-        var host = url.IdnHost.ToLowerInvariant() + (url.IsDefaultPort || Ports.GetValueOrDefault(scheme) == url.Port ? "" : $":{url.Port}");
+        var rest = full.Success ? full.Groups[2].Value : $"{text[..colon]}/{text[(colon + 1)..]}";
+        if (!Uri.TryCreate("https://" + rest, UriKind.Absolute, out var url) || url.Host.Length == 0) return "";
+        // From the text: 443 is a port of its own for any other scheme than the one it is read as.
+        var port = Ports.GetValueOrDefault(scheme);
+        if (Port().Match(rest.Split('/', '\\', '?', '#')[0]) is { Success: true } written) port = int.Parse(written.Groups[1].Value, CultureInfo.InvariantCulture);
+        var host = (url.HostNameType == UriHostNameType.IPv6 ? $"[{url.IdnHost.Trim('[', ']')}]" : url.IdnHost).ToLowerInvariant()
+            + (port == Ports.GetValueOrDefault(scheme) ? "" : $":{port}");
         var path = url.AbsolutePath.Trim('/');
-        if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) path = path[..^4];
         // Uri escapes a stray percent sign itself, so it is looked for in what was typed.
         if (path.Length == 0 || StrayPercent().IsMatch(text.Split('?', '#')[0])) return "";
-        return $"{host}/{string.Join('/', path.Split('/').Select(part => Uri.EscapeDataString(Uri.UnescapeDataString(part))))}";
+        path = string.Join('/', path.Split('/').Select(part => Uri.EscapeDataString(Uri.UnescapeDataString(part))));
+        // Last, when an escaped dot has become one.
+        if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) path = path[..^4];
+        return path.Length == 0 ? "" : $"{host}/{path}";
     }
 
     [GeneratedRegex("^([a-z][a-z0-9+.-]*)://(.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex Full();
+
+    [GeneratedRegex(":([0-9]+)$")]
+    private static partial Regex Port();
 
     [GeneratedRegex("%(?![0-9A-Fa-f]{2})")]
     private static partial Regex StrayPercent();
