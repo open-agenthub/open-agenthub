@@ -140,10 +140,11 @@ public sealed class ChatCompletions(IConfiguration cfg)
     /// <summary>Which turn a notice reports, and whether it comes on top of what that turn already reported (#1105).</summary>
     public readonly record struct Report(string? Turn, bool Added);
 
-    /// <param name="report">A waiting answer belongs to its turn: once the row names one, a notice of another turn changes
-    /// nothing. An addition is sent although its turn was already reported, and joins that notice while it still waits.
-    /// The same text of the same turn again changes nothing. When one side names no turn, an addition can only join a
-    /// waiting notice, and every other notice replaces a waiting one and is dropped after it.</param>
+    /// <param name="report">While a notice waits, every notice that names its turn joins it, so that neither the end of one
+    /// turn nor the answer of the next is lost; the row then names the later turn. After it was sent, only an addition of
+    /// the turn it names is sent as well. The same text of the same turn again changes nothing. When one side names no
+    /// turn, an addition can only join a waiting notice, and every other notice replaces a waiting one and is dropped
+    /// after it.</param>
     public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct, Report report = default)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
@@ -154,14 +155,13 @@ public sealed class ChatCompletions(IConfiguration cfg)
     {
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO chat_completions AS c (session_id,platform,owner,notice,due,turn,reported)
-            SELECT $1,$2,$3,$4,now()+interval '3 seconds',$6,ARRAY[md5($4)]
+            SELECT $1,$2,$3,$4,now()+interval '3 seconds',$6,ARRAY[md5(COALESCE($6,'') || ' ' || $4)]
             WHERE $5 OR EXISTS(SELECT FROM chat_completions WHERE session_id=$1 AND platform=$2 AND owner=$3)
             ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false, turn=COALESCE(excluded.turn, CASE WHEN $7 THEN c.turn END),
-                notice=CASE WHEN $7 THEN COALESCE(c.notice || E'\n\n', '') ELSE '' END || $4,
-                reported=CASE WHEN $7 THEN COALESCE(c.reported, '{}') ELSE '{}' END || excluded.reported
-            WHERE c.owner=$3 AND COALESCE(c.turn=$6, true)
-                AND (NOT c.answered OR $7 AND COALESCE(c.turn=$6, false))
-                AND NOT (($7 OR COALESCE(c.turn=$6, false)) AND md5($4)=ANY(COALESCE(c.reported, '{}')))
+                notice=CASE WHEN $7 OR c.turn IS NOT NULL AND $6 IS NOT NULL THEN COALESCE(c.notice || E'\n\n', '') ELSE '' END || $4,
+                reported=CASE WHEN $7 OR c.turn IS NOT NULL AND $6 IS NOT NULL THEN COALESCE(c.reported, '{}') ELSE '{}' END || excluded.reported
+            WHERE c.owner=$3 AND (NOT c.answered OR $7 AND COALESCE(c.turn=$6, false))
+                AND NOT (($7 OR $6 IS NOT NULL) AND excluded.reported[1]=ANY(COALESCE(c.reported, '{}')))
             """, conn, tx);
         cmd.Parameters.AddWithValue(session.Id);
         cmd.Parameters.AddWithValue(platform);

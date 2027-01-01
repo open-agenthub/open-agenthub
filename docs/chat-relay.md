@@ -104,9 +104,9 @@ next prompt. It lies in `TMPDIR`, outside the state directory a pause saves.
 A message that came from chat gets its answer as a short "done" notice and counts as answered from then
 on, so that a late idle notice cannot post a second time. A text given later in the same turn is no such
 repeat (#1105). An addition belongs to the turn it was made in: the hooks mark it `continued` and name the
-turn by a hash, and the hub adds it only to the notice of that turn, once. A waiting answer belongs to its
-turn as well, and a notice of another turn does not replace it. It joins the notice while that still
-waits for its three seconds, and is a notice of its own afterwards. Treating it like any other notice
+turn by a hash, and the hub adds it only to the notice of that turn, once. It joins the notice while that
+still waits for its three seconds, and is a notice of its own afterwards. While a notice waits, one of another
+turn joins it too: either can be the answer a person waits for. Treating it like any other notice
 dropped a question after "done", and before it replaced the answer. We did not reopen the message for
 every idle notice, because the plain ones repeat what was sent.
 
