@@ -178,7 +178,7 @@ distribution as a precaution.* Its `fd` 8.6 lacks an option OpenClaw uses (`--no
 **OpenCode is held back for the same kind of reason.** Its approval gate is a plugin hooked into
 `tool.execute.before`, and the credential watcher reads `auth.json` in the 1.18.x layout. A newer
 CLI that still installs and prints its version proves neither. Before raising
-`OPENCODE_VERSION`, check six things against the new release:
+`OPENCODE_VERSION`, check seven things against the new release:
 
 1. **The gate still fires and still blocks.** Run `opencode run` against a fake OpenAI-compatible
    endpoint that answers with one `bash` tool call, with the managed config pointing at
@@ -207,6 +207,17 @@ CLI that still installs and prints its version proves neither. Before raising
    small.** The image build checks the first and stops when it is no longer true. The second needs
    `tests/OpenCodeInstallProof`: memory and time until the first model request, with an
    `.opencode` folder in the repository. See "OpenCode installs in a repository (#1034)" below.
+7. **The tools stay off until the plugin has loaded.** The managed config starts OpenCode with
+   `enabled_providers: []`, and the plugin's `config` hook takes that back
+   (`opencode/provider-list.mjs`). With the real plugin a turn runs, a call the hub denies is
+   refused, and `opencode auth login` and `opencode models` still list providers. With a plugin file
+   that throws in its first line there must be no model request at all, also when the
+   repository's `opencode.json` allows `bash` for the `build` agent. The hook reads the person's and
+   the repository's own `enabled_providers` again, in OpenCode's file order: compare it with
+   `opencode debug config`, started without the managed config. *Rejected: a managed `permission: "deny"` that the
+   plugin takes back.* An agent definition's permissions are applied after it and win. *Not
+   covered:* a list that comes from an organisation's remote configuration is not read again, and a
+   `{env:…}` placeholder whose value only that configuration supplies is empty.
 
 The image also chooses the OpenCode binary itself rather than leaving it to the package's
 `postinstall`. That script probes the *build* machine for AVX2. On a runner that has AVX2 it

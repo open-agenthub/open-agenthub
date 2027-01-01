@@ -8,11 +8,12 @@ import { createQuestionRelay } from './question-activity.mjs';
 import { createTranscriptRecorder } from './native-transcript.mjs';
 import { installSkillRefresher } from './skill-refresh.mjs';
 import { restoreSessionServers } from './session-servers.mjs';
+import { restoreProviderList } from './provider-list.mjs';
 
 // OpenCode treats every function this module exports as a plugin and calls it at startup, so
 // this file exports the plugin and nothing else; the logic lives in policy-gate.mjs,
-// turn-notify.mjs, next-turn.mjs, question-activity.mjs, native-transcript.mjs, limit-notice.mjs, skill-refresh.mjs
-// and session-servers.mjs.
+// turn-notify.mjs, next-turn.mjs, question-activity.mjs, native-transcript.mjs, limit-notice.mjs, skill-refresh.mjs,
+// session-servers.mjs and provider-list.mjs.
 export const AgentHubPolicy = async (input) => {
   const inputClient = input && input.client;
   const recordTranscript = createTranscriptRecorder({ client: inputClient });
@@ -23,7 +24,11 @@ export const AgentHubPolicy = async (input) => {
   const limitNotice = createLimitNotice();
   const skills = installSkillRefresher({ client: input && input.client });
   return {
-    config: async config => { restoreSessionServers(config); },
+    config: async config => {
+      restoreSessionServers(config);
+      // Last: a failure above leaves the session without a model instead of without this plugin.
+      restoreProviderList(config, { directory: input?.directory, worktree: input?.worktree });
+    },
     // The CLI creates its own session IDs; recording the submitted conversation prevents
     // --continue from selecting a shell-tab session when this pod resumes.
     'chat.message': async (input, output) => {
