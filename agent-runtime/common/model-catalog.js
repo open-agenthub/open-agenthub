@@ -25,7 +25,7 @@ const EFFORT = /^[a-z][a-z0-9_-]{0,23}$/;
 
 // Environment variables that hold a provider credential in some runtime. Their values are masked
 // in any error text and feed the credential fingerprint.
-const CREDENTIAL_ENV = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CODEX_API_KEY', 'OPENAI_API_KEY',
+const CREDENTIAL_ENV = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_API_KEY', 'OPENAI_API_KEY',
   'CURSOR_API_KEY', 'CURSOR_AUTH_TOKEN', 'OPENCODE_API_KEY', 'AGENTHUB_MODEL_API_KEY'];
 // Token shapes a service may echo back although they are not in the environment: a refreshed
 // access token, a key quoted in a 401 body.
@@ -201,8 +201,10 @@ function createModelCatalog({ driver, env, home, cwd, fs = require('node:fs'), f
   let inflight = null;
   const support = driver && driver.modelCatalog;
   const endpointMode = () => env.AGENTHUB_AUTH_MODE === 'customendpoint';
-  const ctx = () => ({ env, home, cwd, fs, fetch: fetchImpl,
-    run: options => runCli({ env, cwd: home, spawn, ...options }) });
+  // A driver can hold a credential that changes while the server runs.
+  const cliEnv = () => typeof driver.startEnv === 'function' ? driver.startEnv(env) : env;
+  const ctx = () => ({ env: cliEnv(), home, cwd, fs, fetch: fetchImpl,
+    run: options => runCli({ env: cliEnv(), cwd: home, spawn, ...options }) });
 
   // The login file the credential switch rewrites (PUT /agenthub/credentials), wherever the
   // runtime keeps it.
@@ -212,7 +214,7 @@ function createModelCatalog({ driver, env, home, cwd, fs = require('node:fs'), f
       file = typeof driver.credentialPath === 'function' ? driver.credentialPath(env)
         : require('node:path').join(home, driver.stateDir, driver.authFilename);
     } catch {}
-    return credentialFingerprint({ env, files: file ? [file] : [], fs });
+    return credentialFingerprint({ env: cliEnv(), files: file ? [file] : [], fs });
   }
 
   async function probe() {
@@ -236,7 +238,7 @@ function createModelCatalog({ driver, env, home, cwd, fs = require('node:fs'), f
     if (version) out.cliVersion = version;
     if (result.error) {
       out.error = { code: /^[a-z_]{1,40}$/.test(result.error.code || '') ? result.error.code : 'probe_failed',
-        message: redact(result.error.message, env, secretMask) };
+        message: redact(result.error.message, cliEnv(), secretMask) };
     }
     if (out.state === 'ok' && out.models.length === 0 && !result.allowEmpty) {
       out.state = 'error';

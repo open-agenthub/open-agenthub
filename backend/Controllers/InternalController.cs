@@ -131,11 +131,11 @@ public sealed class InternalController : AgentResponseController
         { return StatusCode(StatusCodes.Status502BadGateway, "context_clear_unavailable"); }
     }
 
-    private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
+    private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct, ChatCompletions.Report report = default)
     {
         if (_completions is null) return;
         foreach (var (platform, text) in await CompletionNoticesAsync(session, outcome, summary, reason, ct))
-            await _completions.QueueAsync(session, platform, text, ct);
+            await _completions.QueueAsync(session, platform, text, ct, report);
     }
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> CompletionNoticesAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
@@ -173,7 +173,11 @@ public sealed class InternalController : AgentResponseController
     /// <param name="Idle">The turn ended without a question of its own (Claude Code's
     /// <c>idle_prompt</c>, the Codex and OpenCode turn ends), so it does not mark the session pending.</param>
     /// <param name="Earlier">The answer the same turn gave before <paramref name="Message"/>, not yet relayed (#1090).</param>
-    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null, string? Earlier = null);
+    /// <param name="Continued">The turn already reported an answer, and <paramref name="Message"/> comes on top of it (#1105).</param>
+    /// <param name="Turn">Names the turn, the same in every report of it. Runtimes without it have no additions.</param>
+    /// <param name="Failed"><paramref name="Message"/> is the CLI's report of a failed model call.</param>
+    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null, string? Earlier = null,
+        bool Continued = false, bool Failed = false, string? Turn = null);
 
     [HttpGet("commit-trailer"), ResponseCache(NoStore = true)]
     public async Task<IActionResult> CommitTrailer(string id, [FromServices] SessionDefaultsStore defaults, CancellationToken ct)
@@ -325,7 +329,8 @@ public sealed class InternalController : AgentResponseController
         var completion = rec.Mode == SessionMode.Interactive && _completions is not null && (stop || body.Idle == true || rec.Agent == AgentKind.Cursor)
             && await _completions.TrackedAsync(id, ct);
         if (completion)
-            await CompleteAsync(rec, body.Message.TrimEnd().EndsWith('?') ? "waiting for you" : "done", body.Message, null, ct);
+            await CompleteAsync(rec, body.Failed ? "stopped with an error" : body.Message.TrimEnd() is [.., '?' or '？'] ? "waiting for you" : "done",
+                body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued));
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();
@@ -388,6 +393,27 @@ public sealed class InternalController : AgentResponseController
         var launch = Request.Headers["X-Agent-Launch"].ToString();
         if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
         await _store.SetRuntimeMcpProblemsAsync(id, session.CallbackToken, _run.Recorded, launch, body.Servers, ct);
+        return NoContent();
+    }
+
+    public record RuntimeNoticeReport(string[]? Notices);
+
+    /// <summary>What a person should know about this start, as words the web app has a sentence for. Each report replaces the one before.</summary>
+    [HttpPost("runtime-notices")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> ReportNotices(string id, [FromBody] RuntimeNoticeReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (body.Notices is not { Length: <= 5 } || body.Notices.Any(n => n is not ("extension-missing" or "setup-token-refused"))) return BadRequest();
+        if (session.Mode == SessionMode.Scheduled)
+        {
+            if (_runs is null || Run is null) return NoContent();
+            if (await OtherRunAsync(session, ct) is { } other) return other;
+            if (_run.Unrecorded) return NoContent();
+        }
+        var launch = Request.Headers["X-Agent-Launch"].ToString();
+        if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
+        await _store.SetRuntimeNoticesAsync(id, session.CallbackToken, _run.Recorded, launch, body.Notices, ct);
         return NoContent();
     }
 
@@ -593,6 +619,19 @@ public sealed class InternalController : AgentResponseController
         if (body.Source is not ("mod" or "output")) return BadRequest("source must be mod or output");
         if (_accountFailover is null) return Ok(new AccountFailoverOutcome(null, null, AccountFailoverOutcome.Ignored));
         return Ok(await _accountFailover.HandleAsync(rec, body, ct));
+    }
+
+    /// <summary>Claude refused the setup token this session runs on. The account is marked and nobody is moved: a broken
+    /// account must stay visible (docs/claude-setup-token.md).</summary>
+    [HttpPost("setup-token-refused")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> SetupTokenRefused(string id, [FromBody] SetupTokenRefusedReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } rec) return Unauthorized();
+        if (body.Fingerprint is not { Length: 64 }) return BadRequest();
+        if (await _svc.MarkSetupTokenRefusedAsync(rec, body.Fingerprint, ct) is { } label)
+            await NotifyAllAsync(rec, "account-refused", $"Claude no longer accepts the setup token \"{label}\". Replace it in the settings, or switch the session to another account.", ct);
+        return NoContent();
     }
 
     /// <summary>Persists a subscription credential file uploaded by the matching provider agent.</summary>

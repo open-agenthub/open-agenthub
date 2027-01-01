@@ -35,6 +35,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 notice text,
                 PRIMARY KEY(session_id, platform)
             );
+            ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS turn text, ADD COLUMN IF NOT EXISTS reported text[];
             CREATE INDEX IF NOT EXISTS chat_completions_due ON chat_completions(due) WHERE due IS NOT NULL;
             """, ct);
     }
@@ -65,7 +66,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
     {
         await using var cmd = _db.CreateCommand("""
             INSERT INTO chat_completions(session_id, platform, owner) VALUES ($1,$2,$3)
-            ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, answered=false, due=NULL, notice=NULL
+            ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, answered=false, due=NULL, notice=NULL, turn=NULL, reported=NULL
             """);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(platform);
@@ -112,26 +113,39 @@ public sealed class ChatCompletions(IConfiguration cfg)
         return (bool)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
-    public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct)
+    /// <summary>Which turn a notice reports, and whether it comes on top of what that turn already reported (#1105).</summary>
+    public readonly record struct Report(string? Turn, bool Added);
+
+    /// <param name="report">While a notice waits, every notice that names its turn joins it, so that neither the end of one
+    /// turn nor the answer of the next is lost; the row then names the later turn. After it was sent, only an addition of
+    /// the turn it names is sent as well. The same text of the same turn again changes nothing. When one side names no
+    /// turn, an addition can only join a waiting notice, and every other notice replaces a waiting one and is dropped
+    /// after it.</param>
+    public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct, Report report = default)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
-        await QueueAsync(conn, null, session, platform, notice, ct);
+        await QueueAsync(conn, null, session, platform, notice, ct, report);
     }
 
-    internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct)
+    internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct, Report report = default)
     {
         await using var cmd = new NpgsqlCommand("""
-            INSERT INTO chat_completions(session_id,platform,owner,notice,due)
-            SELECT $1,$2,$3,$4,now()+interval '3 seconds'
+            INSERT INTO chat_completions AS c (session_id,platform,owner,notice,due,turn,reported)
+            SELECT $1,$2,$3,$4,now()+interval '3 seconds',$6,ARRAY[md5(COALESCE($6,'') || ' ' || $4)]
             WHERE $5 OR EXISTS(SELECT FROM chat_completions WHERE session_id=$1 AND platform=$2 AND owner=$3)
-            ON CONFLICT(session_id,platform) DO UPDATE SET notice=$4, due=excluded.due
-            WHERE NOT chat_completions.answered AND chat_completions.owner=$3
+            ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false, turn=COALESCE(excluded.turn, CASE WHEN $7 THEN c.turn END),
+                notice=CASE WHEN $7 OR c.turn IS NOT NULL AND $6 IS NOT NULL THEN COALESCE(c.notice || E'\n\n', '') ELSE '' END || $4,
+                reported=CASE WHEN $7 OR c.turn IS NOT NULL AND $6 IS NOT NULL THEN COALESCE(c.reported, '{}') ELSE '{}' END || excluded.reported
+            WHERE c.owner=$3 AND (NOT c.answered OR $7 AND COALESCE(c.turn=$6, false))
+                AND NOT (($7 OR $6 IS NOT NULL) AND excluded.reported[1]=ANY(COALESCE(c.reported, '{}')))
             """, conn, tx);
         cmd.Parameters.AddWithValue(session.Id);
         cmd.Parameters.AddWithValue(platform);
         cmd.Parameters.AddWithValue(session.Owner);
         cmd.Parameters.AddWithValue(notice);
         cmd.Parameters.AddWithValue(session.Mode != SessionMode.Interactive);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)report.Turn ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(report.Added);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

@@ -74,7 +74,7 @@ user name.
 
 ### Stored credentials: a separate opt-in
 
-Provider logins and API keys, Git PATs, connected Git providers, stored secrets, the SSH key and
+Provider logins, Claude setup tokens and API keys, Git PATs, connected Git providers, stored secrets, the SSH key and
 Git name/e-mail only move when the admin ticks *Also hand over stored credentials*. Unticked is
 the default: these are someone's subscription and Git identity, and the admin handing over
 sessions does not know that the key holder and the target are the same person. Without the tick

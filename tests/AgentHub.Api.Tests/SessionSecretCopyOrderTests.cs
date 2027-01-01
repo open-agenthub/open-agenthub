@@ -205,7 +205,9 @@ public class SessionSecretCopyOrderTests
         rig.SecretReads.Clear();
         // Many messages at once, about sessions that hold the secret and others that do not.
         var masks = await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => rig.Service.OwnerMaskAsync("owner")));
-        Assert.Single(rig.SecretReads);
+        // The person's secrets and their Claude accounts, which can hold a setup token.
+        Assert.Equal(2, rig.SecretReads.Count);
+        Assert.Equal(2, rig.SecretReads.Distinct().Count());
         Assert.All(masks, mask => Assert.Equal($"[secret:{Name}] old", mask($"{One} old")));
 
         await rig.Service.UpsertSessionSecretAsync("owner", new(Name, "env", "changed-value-1", null, id));
