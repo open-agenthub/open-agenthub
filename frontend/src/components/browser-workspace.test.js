@@ -386,7 +386,19 @@ it.each(['uploaded', 'sending', 'unconfirmed', 'cancelled', 'changed', 'page_cha
   'describes a %s transfer under website permission', state => {
     const row = { state, site: 'https://example.com', items: [], byPermission: true }
     const wrapper = mount(UploadLine, { props: { row } })
-    expect(wrapper.text()).toContain(['uploaded', 'sending', 'unconfirmed'].includes(state)
+    expect(wrapper.text()).toContain(state === 'uploaded'
       ? 'Sent without asking' : 'Allowed without asking')
     wrapper.unmount()
   })
+
+it('refreshes known sites after a session restart without a browser summary', async () => {
+  api.browserUploads.mockResolvedValueOnce(granted).mockResolvedValueOnce({ uploads: [], sites: [] })
+  const wrapper = mount(SessionWorkspace, { props: { session: stopped, canWrite: true } })
+  try {
+    await flushPromises()
+    expect(wrapper.get('[data-upload-sites]').text()).toContain('Remove')
+    await wrapper.setProps({ session: { id: 's1', phase: 'Pending' } })
+    await flushPromises()
+    expect(wrapper.find('[data-upload-sites]').exists()).toBe(false)
+  } finally { wrapper.unmount() }
+})

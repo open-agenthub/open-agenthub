@@ -18,6 +18,6 @@ const outcomes = {
       · <bdi>{{ visibleText(file.name) }}</bdi> · {{ fileSize(file.size) }}
       <button v-if="file.fileId" type="button" @click="downloads.open(file.fileId)">Open in Files</button>
     </span>
-    <span v-if="row.byPermission"> · {{ ['uploaded', 'sending', 'unconfirmed'].includes(row.state) ? 'Sent without asking' : 'Allowed without asking' }}</span>
+    <span v-if="row.byPermission"> · {{ row.state === 'uploaded' ? 'Sent without asking' : 'Allowed without asking' }}</span>
   </p>
 </template>

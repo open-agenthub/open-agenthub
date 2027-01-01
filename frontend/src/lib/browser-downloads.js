@@ -31,7 +31,11 @@ export function provideDownloads(props, open) {
     if (pending.value) return
     const current = ++revision
     clearTimeout(timer)
-    if (props.sharedToken || !props.session.browser) return
+    if (props.sharedToken) return
+    if (!props.session.browser) {
+      if (sites.value.length) await readSites(props.session.id, current)
+      return
+    }
     const id = props.session.id
     // A missing download history must not hide a successful permission read.
     const siteRead = readSites(id, current)
