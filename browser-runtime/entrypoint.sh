@@ -84,14 +84,20 @@ start_child node /opt/browser/supervisor.mjs chromium \
   --disable-sync \
   --enable-unsafe-swiftshader
 SUPERVISOR_PID=$CHILD_PID
-unset AGENTHUB_BROWSER_LEASE_TOKEN lease_token
+unset AGENTHUB_BROWSER_LEASE_TOKEN
 # -nosel: x11vnc would otherwise push every copy made in Chromium to all connected viewers,
 # view-only ones included. The clipboard goes through the supervisor instead, per request and
 # only for a viewer allowed to control the browser.
-start_child x11vnc -display :99 -localhost -forever -shared -nosel -xrandr resize -nopw -rfbport 5900
-start_child x11vnc -display :99 -localhost -forever -shared -nosel -viewonly -xrandr resize -nopw -rfbport 5901
-start_child websockify 0.0.0.0:6080 127.0.0.1:5900
-start_child websockify 0.0.0.0:6082 127.0.0.1:5901
+# A fresh directory keeps socket names private and independent across restarts.
+sockets=$(mktemp -d)
+start_child x11vnc -display :99 -no6 -forever -shared -nosel -xrandr resize -nopw -rfbport 0 -rfbportv6 0 -unixsock "$sockets/control"
+start_child x11vnc -display :99 -no6 -forever -shared -nosel -viewonly -xrandr resize -nopw -rfbport 0 -rfbportv6 0 -unixsock "$sockets/view"
+AGENTHUB_BROWSER_VIEWER_TOKEN=$(printf '%s' "$lease_token" | python3 "$(dirname "$0")/viewer_auth.py")
+unset lease_token
+export AGENTHUB_BROWSER_VIEWER_TOKEN
+start_child env PYTHONPATH="$(dirname "$0")${PYTHONPATH:+:$PYTHONPATH}" websockify --auth-plugin viewer_auth.ViewerAuth --unix-target "$sockets/control" 0.0.0.0:6080
+start_child env PYTHONPATH="$(dirname "$0")${PYTHONPATH:+:$PYTHONPATH}" websockify --auth-plugin viewer_auth.ViewerAuth --unix-target "$sockets/view" 0.0.0.0:6082
+unset AGENTHUB_BROWSER_VIEWER_TOKEN
 while :; do
   for pid in $PIDS; do
     if ! kill -0 "$pid" 2>/dev/null; then

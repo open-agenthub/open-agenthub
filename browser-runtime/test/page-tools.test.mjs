@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BrowserSupervisor } from '../supervisor.mjs';
-import { launchBrowser } from './launch-browser.mjs';
+import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
+import { emptyBrowserState, launchBrowser } from './launch-browser.mjs';
 
 test('page tools keep tabs and references per client on the selected browser lease', {
   skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 90000
@@ -9,11 +9,11 @@ test('page tools keep tabs and references per client on the selected browser lea
   const cleanup = [];
   t.after(async () => { for (const step of cleanup.reverse()) await step(); });
   const cdpUrl = await launchBrowser(t, cleanup);
-  const supervisor = new BrowserSupervisor({ cdpUrl, leaseId: 'running', healthPort: 0 });
+  const supervisor = new BrowserSupervisor({ cdpUrl, ...emptyBrowserState, leaseId: 'running', healthPort: 0 });
   await supervisor.start();
   cleanup.push(() => supervisor.shutdown());
   const request = (body, lease = 'running') => fetch('http://127.0.0.1:' + supervisor.healthServer.address().port + '/page', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Browser-Lease': lease },
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Browser-Viewer': viewerToken('fixture'), 'X-Browser-Lease': lease },
     body: JSON.stringify(body)
   });
   const page = async body => (await request(body)).json();

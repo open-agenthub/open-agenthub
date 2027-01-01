@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BrowserSupervisor } from '../supervisor.mjs';
+import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
 import { launchBrowser } from './launch-browser.mjs';
 
 test('a fresh browser keeps sign-in cookies and waits for page preparation', {
@@ -48,7 +48,7 @@ test('a fresh browser keeps sign-in cookies and waits for page preparation', {
   await page.setContent('<title>' + text + '</title><button aria-label="' + text + '">Open</button>');
   const call = async (body, route = '/page') => {
     const result = await fetch('http://127.0.0.1:' + second.healthServer.address().port + route, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Browser-Lease': 'running' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-browser-viewer': viewerToken('browser'), 'X-Browser-Lease': 'running' },
       body: JSON.stringify(body)
     });
     return result.json();

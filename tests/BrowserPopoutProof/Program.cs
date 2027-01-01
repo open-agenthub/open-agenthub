@@ -34,7 +34,7 @@ app.Use(async (context, next) => {
 });
 app.UseAuthorization();
 app.MapGet("/api/config", () => new { authMode = "apiKey" });
-app.Map("/ws/sessions/popout/browser", context => BrowserProxy.HandleAsync(context, "popout", true, browsers, app.Services.GetRequiredService<ILoggerFactory>()));
+app.Map("/ws/sessions/popout/browser", context => BrowserProxy.HandleAsync(context, "popout", !context.Request.Query.ContainsKey("view"), browsers, app.Services.GetRequiredService<ILoggerFactory>()));
 app.MapControllers();
 app.Run();
 
@@ -47,10 +47,11 @@ public class ProofProxy : DispatchProxy {
 }
 // Provisioning is outside this UI proof: the actual runtime is started by entrypoint.sh.
 public class ProofBrowser(IBrowserRuntimeClient runtime) : IBrowserService {
-    static readonly BrowserConnection Connection = new(new(BrowserPhase.Running), "http://127.0.0.1:9223", "127.0.0.1", "");
+    static readonly BrowserConnection Connection = new(new(BrowserPhase.Running), "http://127.0.0.1:9223",
+        new("127.0.0.1", System.Security.Cryptography.SHA256.HashData("fixture"u8)), "fixture");
     public Task<BrowserConnection?> GetConnectionAsync(string id, CancellationToken ct = default) => Task.FromResult<BrowserConnection?>(Connection);
     public Task<BrowserSummary> GetSummaryAsync(string id, CancellationToken ct = default) => Task.FromResult(Connection.Browser);
-    public Task ResizeAsync(string id, BrowserViewport viewport, CancellationToken ct = default) => runtime.ResizeAsync(Connection.PodIp, viewport, ct);
+    public Task ResizeAsync(string id, BrowserViewport viewport, CancellationToken ct = default) => runtime.ResizeAsync(Connection.Target, viewport, ct);
     public Task<BrowserConnection> EnsureAsync(BrowserCaller caller, System.Net.IPAddress ip, CancellationToken ct = default) => Task.FromResult(Connection);
     public Task<IReadOnlyDictionary<string, BrowserSummary>> GetSummariesAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) => throw new NotSupportedException();
     public Task StopAsync(string id, CancellationToken ct = default) => throw new NotSupportedException();

@@ -344,12 +344,14 @@ public sealed class SignalReceiveService : BackgroundService
 
         var live = await _sessions.GetSessionAsync(binding.Owner, binding.SessionId, ct);
         var pendingTool = await _permissions.GetPendingBySessionAsync(binding.SessionId, ct);
-        var link = _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{binding.SessionId}";
+        var link = SessionLink(binding.SessionId);
         await _signal.SendAsync(e.Sender, ChatFormatting.StatusText(
             live?.Phase ?? "Unknown", live?.QuestionPending ?? false, pendingTool, link, live?.Agent), ct);
     }
 
     // ---------------------------------------------------------------- plain input
+
+    private string? SessionLink(string sessionId) => _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{sessionId}";
 
     /// <summary>Plain reply: routed to a session and typed into its terminal.</summary>
     private async Task HandlePlainAsync(SignalEnvelope e, AppUser user, string text, CancellationToken ct)
@@ -378,12 +380,17 @@ public sealed class SignalReceiveService : BackgroundService
 
         try
         {
-            await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, text, ct);
+            await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, info.Agent, text, ct);
         }
         catch (AgentPodNotConfirmedException)
         {
             // The stored address is no longer this session's pod (#229); the reply goes nowhere.
             await _signal.SendAsync(e.Sender, "⚠️ Session is not running — cannot deliver the reply.", ct);
+            return;
+        }
+        catch (AgentDialogOpenException ex)
+        {
+            await _signal.SendAsync(e.Sender, ChatFormatting.DialogAnswer(ex.Takes, SessionLink(binding.SessionId)), ct);
             return;
         }
         await _sessions.TouchActivityAsync(binding.Owner, binding.SessionId, ct);

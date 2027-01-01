@@ -1,4 +1,5 @@
 using AgentHub.Api.Models;
+using AgentHub.Api.Services;
 
 namespace AgentHub.Api.Chat;
 
@@ -247,6 +248,14 @@ public static class ChatFormatting
             return label + c;
         }).ToList();
     }
+
+    /// <summary>Answers a reply that was not typed because of a dialog (docs/chat-relay.md).</summary>
+    public static string DialogAnswer(AgentDialogOpenException.Reply takes, string? link) => "Your reply was not sent — " + takes switch
+    {
+        AgentDialogOpenException.Reply.Number => "reply with the number or exact text of one option, or open the session",
+        AgentDialogOpenException.Reply.Unknown => "open the session to check what the agent is waiting for",
+        _ => "answer this dialog in the session"
+    } + (link is null ? "." : $": {link}");
 
     /// <summary>
     /// How a session's agent is named in chat text. Null (session gone) reads as "The agent":

@@ -259,6 +259,12 @@ public static class PinnedSessionScenario
                     break;
                 }
                 using var json = JsonDocument.Parse(buffer.AsMemory(0, frame.Count));
+                if (json.RootElement.GetProperty("type").GetString() == "subscribe")
+                {
+                    var idle = """{"type":"agenthub","subtype":"activity","state":"idle","source":"hooks"}"""u8.ToArray();
+                    await socket.SendAsync(idle, WebSocketMessageType.Text, true, stop);
+                    continue;
+                }
                 lock (typed) typed.Add(json.RootElement.GetProperty("data").GetString()!);
             }
         }

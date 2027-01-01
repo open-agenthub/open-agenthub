@@ -203,7 +203,7 @@ public sealed class BrowserSecretTests
         using var http = new HttpClient(handler);
         var client = new BrowserRuntimeClient(http);
 
-        var answer = await client.TypeSecretAsync("10.0.0.9", "lease-1", Secret());
+        var answer = await client.TypeSecretAsync(new BrowserTarget("10.0.0.9", System.Security.Cryptography.SHA256.HashData("fixture"u8)), "lease-1", Secret());
 
         Assert.Equal(new(true, null, "https://signin.example"), answer);
         Assert.Equal("http://10.0.0.9:6081/secret/type-v3", handler.Uri);
@@ -316,7 +316,7 @@ public sealed class BrowserSecretTests
         ((Sessions)sessions).OnRead = onRead;
         var controller = new SecretsController(sessions) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
         return Assert.IsAssignableFrom<ObjectResult>(await BrowserSecretApi.RunAsync(controller,
-            new SessionRecord { Id = "session-1", Owner = "alice", CallbackToken = "t" }, running ? ("10.0.0.9", "lease-1") : null, "shop-login", sessions, runtime, log, default));
+            new SessionRecord { Id = "session-1", Owner = "alice", CallbackToken = "t" }, running ? (new BrowserTarget("10.0.0.9", System.Security.Cryptography.SHA256.HashData("fixture"u8)), "lease-1") : null, "shop-login", sessions, runtime, log, default));
     }
 
     public class Sessions : DispatchProxy

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BrowserSupervisor } from '../supervisor.mjs';
+import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
 import { PageClient } from '../../agent-runtime/browser/page-client.mjs';
-import { launchBrowser } from './launch-browser.mjs';
+import { emptyBrowserState, launchBrowser } from './launch-browser.mjs';
 
 // The agent runtime's own Playwright, as in clipboard-real.test.mjs.
 const agentPlaywright = new URL('../../agent-runtime/session-agent/node_modules/playwright-core/index.mjs', import.meta.url);
@@ -19,7 +19,7 @@ test('real browser: the agent types a secret by its name and never sees the valu
     }
   });
   const cdpEndpoint = await launchBrowser(t, cleanup);
-  const supervisor = new BrowserSupervisor({ cdpUrl: cdpEndpoint, leaseId: 'lease' });
+  const supervisor = new BrowserSupervisor({ cdpUrl: cdpEndpoint, ...emptyBrowserState, leaseId: 'lease' });
   cleanup.push(() => supervisor.shutdown());
   await supervisor.start();
   await supervisor.context.route('https://**/*', route => route.fulfill({ contentType: 'text/html', body: `
@@ -35,7 +35,7 @@ test('real browser: the agent types a secret by its name and never sees the valu
       assert.equal(name, 'shop-login');
       const { text, anyField } = secret;
       const response = await fetch('http://127.0.0.1:6081/secret/type-v3', {
-        method: 'POST', headers: { 'X-Browser-Lease': 'lease' }, body: JSON.stringify({ text, anyField, sites: [SITE] }),
+        method: 'POST', headers: { 'x-browser-viewer': viewerToken('fixture'), 'X-Browser-Lease': 'lease' }, body: JSON.stringify({ text, anyField, sites: [SITE] }),
       });
       assert.equal(response.status, 200);
       const { typed, site, refused } = await response.json();

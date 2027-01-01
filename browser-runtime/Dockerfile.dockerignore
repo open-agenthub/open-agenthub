@@ -4,7 +4,9 @@
 !browser-runtime/entrypoint.sh
 !browser-runtime/supervisor.mjs
 !browser-runtime/page-tools.mjs
+!browser-runtime/viewer_auth.py
 !agent-runtime/browser/connection.mjs
 !agent-runtime/browser/session.mjs
 !agent-runtime/browser/snapshot.mjs
 !browser-runtime/page-text.mjs
+!browser-runtime/browser-process.mjs

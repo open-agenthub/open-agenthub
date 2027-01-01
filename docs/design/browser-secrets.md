@@ -96,7 +96,10 @@ password. Rejected: masking on the agent's side, which would need the value ther
 ## Browser access
 
 The supervisor launches Chromium with a fresh profile and keeps the browser
-lease token out of the child environment. Chromium listens on loopback.
+lease token out of the child environment. The launcher passes only a derived
+viewer token to the two display processes. Giving them the lease itself
+would give a viewer process credentials for more than display access.
+Chromium listens on loopback.
 The supervisor opens the compatibility port only after the hub confirms that
 this session has neither a browser grant nor a recorded use. A routine gets
 the access mode without stored values or cookie access.

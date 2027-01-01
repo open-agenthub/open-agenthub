@@ -12,22 +12,26 @@ const ESCAPE = String.fromCharCode(27);
 
 /**
  * Types `text` into a PTY the way a person would, optionally pressing Escape first to stop the
- * agent's current turn. Resolves once Enter has been written. `wait` is injectable so tests run
- * without real pauses.
+ * agent's current turn. Each write checks the dialog again because the screen can change
+ * during a pause (#1032). Resolves true once Enter has been
+ * written, false when the guard refused. `wait` is injectable so tests run without real pauses.
  */
-function injectTerminalInput(term, text, options = {}) {
+async function injectTerminalInput(term, text, options = {}) {
   const wait = options.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
-  const steps = [];
+  const guard = options.guard || (() => true);
   if (options.interrupt) {
     for (const key of options.interruptKeys || [ESCAPE]) {
-      steps.push(() => term.write(key));
-      steps.push(() => wait(INTERRUPT_PAUSE_MS));
+      if (!await guard('')) return false;
+      term.write(key);
+      await wait(INTERRUPT_PAUSE_MS);
     }
   }
-  steps.push(() => term.write(text));
-  steps.push(() => wait(SUBMIT_PAUSE_MS));
-  steps.push(() => term.write('\r'));
-  return steps.reduce((chain, step) => chain.then(step), Promise.resolve());
+  if (!await guard('')) return false;
+  term.write(text);
+  await wait(SUBMIT_PAUSE_MS);
+  if (!await guard(text)) return false;
+  term.write('\r');
+  return true;
 }
 
 /**

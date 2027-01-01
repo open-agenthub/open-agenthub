@@ -42,6 +42,10 @@ if [ ! -e "$AGENTHUB_BROWSER_X11_SOCKET_DIR/X99" ]; then
   echo "$name-early" >> "$AGENTHUB_TEST_EVENTS"
   exit 42
 fi
+if [ "$name" = "websockify" ]; then
+  [ -z "$AGENTHUB_BROWSER_LEASE_TOKEN" ] || exit 43
+  [ "$AGENTHUB_BROWSER_VIEWER_TOKEN" = c68181ba1f1f10bf0ad670f0591b969d59474c008d11070b64a9862a6dd8aec0 ] || exit 44
+fi
 echo "$name" >> "$AGENTHUB_TEST_EVENTS"
 if [ "$name" = "x11vnc" ] || [ "$name" = "node" ]; then echo "$name-args:$*" >> "$AGENTHUB_TEST_EVENTS"; fi
 trap 'exit 0' TERM INT
@@ -55,6 +59,7 @@ while :; do sleep 1; done
       env: {
         ...process.env,
         PATH: `${binDirectory}:${process.env.PATH}`,
+        AGENTHUB_BROWSER_LEASE_TOKEN: 'fixture',
         AGENTHUB_BROWSER_X11_SOCKET_DIR: socketDirectory,
         AGENTHUB_BROWSER_X11_READY_ATTEMPTS: '50',
         // The real /data only exists inside the image, and creating it needs root.
@@ -66,7 +71,9 @@ while :; do sleep 1; done
 
     await waitFor(async () => {
       const events = await readEvents(eventsFile);
-      return events.some(event => event === 'node' || event === 'node-early') || child.exitCode !== null;
+      // The supervisor starts before the two display processes.
+      return (events.includes('node') && events.filter(event => event === 'websockify').length === 2)
+        || child.exitCode !== null;
     }, 5_000);
 
     // A script that already died (say, because a directory could not be created) has
@@ -87,6 +94,7 @@ while :; do sleep 1; done
     assert.ok(events.includes('Xvfb-ready'), `Xvfb never became ready: ${events.join(', ')}`);
     assert.ok(!events.some(event => event.endsWith('-early')), `display consumer started early: ${events.join(', ')}`);
 
+    assert.equal(events.filter(event => event === 'websockify').length, 2);
     const vncArguments = events.filter(event => event.startsWith('x11vnc-args:'));
     assert.equal(vncArguments.length, 2, `Expected writable and view-only x11vnc processes: ${events.join(', ')}`);
     assert.ok(vncArguments.every(event => event.includes('-xrandr resize')),

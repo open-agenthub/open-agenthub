@@ -169,7 +169,7 @@ public class AgentPodRequestsTests
         var port = ((IPEndPoint)pod.LocalEndpoint).Port;
 
         await Assert.ThrowsAsync<AgentPodNotConfirmedException>(() => AgentTerminal.SendInputAsync(
-            TestPods.Stale(new HttpClient()), "s1", "127.0.0.1", port, "a reply with a secret", default));
+            TestPods.Stale(new HttpClient()), "s1", "127.0.0.1", port, AgentKind.Claude, "a reply with a secret", default));
 
         Assert.False(pod.Pending(), "the relay connected to the unconfirmed address");
     }

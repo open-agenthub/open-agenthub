@@ -114,6 +114,13 @@ public static class TelegramSessionScenario
                         var frame = await socket.ReceiveAsync(buffer, stop.Token);
                         if (frame.MessageType == WebSocketMessageType.Close)
                         { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", stop.Token); break; }
+                        using var json = JsonDocument.Parse(buffer.AsMemory(0, frame.Count));
+                        if (json.RootElement.GetProperty("type").GetString() == "subscribe")
+                        {
+                            var idle = """{"type":"agenthub","subtype":"activity","state":"idle","source":"hooks"}"""u8.ToArray();
+                            await socket.SendAsync(idle, WebSocketMessageType.Text, true, stop.Token);
+                            continue;
+                        }
                     }
                     socket.Dispose();
                     continue;

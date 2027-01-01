@@ -18,7 +18,7 @@ public sealed record BrowserSecretAnswer(bool Typed, string? Refused, string? Si
 public static class BrowserSecretApi
 {
 
-    public static async Task<IActionResult> RunAsync(ControllerBase controller, SessionRecord session, (string PodIp, string LeaseId)? browser,
+    public static async Task<IActionResult> RunAsync(ControllerBase controller, SessionRecord session, (BrowserTarget Browser, string LeaseId)? browser,
         string? name, ISessionService sessions, IBrowserRuntimeClient runtime, ILogger log, CancellationToken ct)
     {
         controller.Response.Headers.CacheControl = "no-store";
@@ -27,7 +27,7 @@ public static class BrowserSecretApi
         if (!await sessions.HasBrowserGrantAsync(session, name, ct)) return Refused("browser_secret_unknown");
         try
         {
-            if (!await runtime.PrepareTypingAsync(target.PodIp, target.LeaseId, ct))
+            if (!await runtime.PrepareTypingAsync(target.Browser, target.LeaseId, ct))
                 return Refused("browser_reopen_page");
         }
         catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.NotFound) { return Refused("browser_restart_needed"); }
@@ -43,7 +43,7 @@ public static class BrowserSecretApi
         await sessions.RememberBrowserUseAsync(session, secret.Id);
         try
         {
-            var answer = await runtime.TypeSecretAsync(target.PodIp, target.LeaseId, secret, ct);
+            var answer = await runtime.TypeSecretAsync(target.Browser, target.LeaseId, secret, ct);
             // The browser is not trusted with what goes into the log: a site is an origin or nothing.
             var site = answer.Site is { Length: <= 300 } reported && Uri.TryCreate(reported, UriKind.Absolute, out var uri)
                 && uri.GetLeftPart(UriPartial.Authority) == reported ? reported : null;

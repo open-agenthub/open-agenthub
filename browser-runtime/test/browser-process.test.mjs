@@ -1,3 +1,4 @@
+import { emptyBrowserState } from './launch-browser.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -7,7 +8,7 @@ import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserProcess, BrowserPort } from '../browser-process.mjs';
-import { BrowserSupervisor } from '../supervisor.mjs';
+import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
 
 const executable = process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE;
 test('a later grant starts a fresh browser with the same cookies', {
@@ -69,14 +70,14 @@ test('a later grant starts a fresh browser with the same cookies', {
   await old.evaluate(() => { localStorage.setItem('status', 'first'); document.cookie = 'signed=in'; });
   const type = async () => {
     const response = await fetch('http://127.0.0.1:' + supervisor.healthServer.address().port + '/secret/type-v3', {
-      method: 'POST', headers: { 'X-Browser-Lease': 'running' },
+      method: 'POST', headers: { 'x-browser-viewer': viewerToken('fixture'), 'X-Browser-Lease': 'running' },
       body: JSON.stringify({ sites: [site], name: 'login', text: 'sample value' })
     });
     assert.equal(response.status, 200);
     return response.json();
   };
   const prepare = async () => (await fetch('http://127.0.0.1:' + supervisor.healthServer.address().port + '/secret/prepare-v3', {
-    method: 'POST', headers: { 'X-Browser-Lease': 'running' }
+    method: 'POST', headers: { 'x-browser-viewer': viewerToken('fixture'), 'X-Browser-Lease': 'running' }
   })).status;
   let stops = 0;
   const stop = launcher.stop.bind(launcher);
@@ -117,10 +118,10 @@ test('a failed restart keeps access closed and cannot confirm preparation', asyn
   const supervisor = new BrowserSupervisor({
     compatibility: { close: async () => calls.push('closed') },
     launcher: { restrict: async () => calls.push('restricted'), stop: () => { throw new Error('test'); } },
-    context: { cookies: async () => [] }, leaseId: 'running'
+    context: { cookies: async () => [] }, ...emptyBrowserState, leaseId: 'running'
   });
   supervisor.exposed = true;
-  const request = { method: 'POST', url: '/secret/prepare-v3', headers: { 'x-browser-lease': 'running' } };
+  const request = { method: 'POST', url: '/secret/prepare-v3', headers: { 'x-browser-viewer': viewerToken('fixture'), 'x-browser-lease': 'running' } };
   const statuses = [];
   const response = { writeHead(code) { statuses.push(code); return this; }, end() {} };
   await supervisor.handleRequest(request, response);

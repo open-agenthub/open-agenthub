@@ -71,6 +71,19 @@ describe('shared terminal capabilities', () => {
     expect(terminalMocks.terminals[1].options.convertEol).toBe(false)
   })
 
+  it.each([true, false])('keeps the composer draft for a dialog the chat cannot answer (guard %s)', async guarded => {
+    const wrapper = mount(TerminalPane, { props: { session: { id: 's1', phase: 'Running' } } })
+    await Promise.resolve(); await Promise.resolve()
+    const socket = terminalMocks.sockets[0]
+    const frame = data => socket.onmessage({ data: JSON.stringify({ type: 'agenthub', ...data }) })
+    frame({ subtype: 'activity', source: 'hooks', ...(guarded ? { guard: 1, state: 'idle' } : { state: 'waiting' }) })
+    const pending = wrapper.vm.submitMessage('later')
+    if (guarded) frame({ subtype: 'input', accepted: false })
+    await expect(pending).rejects.toMatchObject({ inputBlocked: true, retryable: true })
+    expect(socket.sent.filter(m => m.type === 'input').map(m => m.guard)).toEqual(guarded ? [true] : [])
+    wrapper.unmount()
+  })
+
   it('forwards collaborator input', async () => {
     mount(TerminalPane, { props: { session: { id: 's1', phase: 'Running' }, readonly: false } })
     await Promise.resolve(); await Promise.resolve()

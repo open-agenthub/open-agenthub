@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BrowserSupervisor } from '../supervisor.mjs';
-import { launchBrowser } from './launch-browser.mjs';
+import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
+import { emptyBrowserState, launchBrowser } from './launch-browser.mjs';
 
 const VALUE = 'synthetic value 1';
 const FORM = '<input id="user"><input id="field" type="password">';
@@ -40,7 +40,7 @@ test('real browser: a secret goes only into a fitting field on an allowed site',
       try { await step(); } catch (error) { t.diagnostic(`cleanup: ${error.message}`); }
     }
   });
-  const supervisor = new BrowserSupervisor({ cdpUrl: await launchBrowser(t, cleanup), leaseId: 'lease' });
+  const supervisor = new BrowserSupervisor({ cdpUrl: await launchBrowser(t, cleanup), ...emptyBrowserState, leaseId: 'lease' });
   cleanup.push(() => supervisor.shutdown());
   await supervisor.start();
   const { context } = supervisor;
@@ -49,7 +49,7 @@ test('real browser: a secret goes only into a fitting field on an allowed site',
   }));
   const page = context.pages()[0];
   const send = (body, lease = 'lease') => fetch('http://127.0.0.1:6081/secret/type-v3', {
-    method: 'POST', headers: { 'X-Browser-Lease': lease }, body: JSON.stringify({ text: VALUE, ...body }),
+    method: 'POST', headers: { 'x-browser-viewer': viewerToken('fixture'), 'X-Browser-Lease': lease }, body: JSON.stringify({ text: VALUE, ...body }),
   });
   const type = async (site, { field = '#field', frame = 0, allowed = [site], anyField } = {}) => {
     await page.goto(`${site}/`);
