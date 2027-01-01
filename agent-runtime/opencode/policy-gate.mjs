@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import hubWait from '../common/hub-wait.js';
+import mcpNames from '../common/mcp-names.js';
 
 const { endedByItself, hubError, isPassingStatus, tellAgent, waitForHub } = hubWait;
 
@@ -72,11 +73,13 @@ export const cleanName = name => name.replace(/[^A-Za-z0-9_-]/g, '_');
  * The joined name does not say where the server ends: `a_b_run` is `b_run` of `a` or `run` of
  * `a_b`. OpenCode does not say which it is, so every reading is returned
  * and the gate holds the call to all of them.
+ *
+ * `configured` gives the name the hub's rules have for a server that is called something else here.
  */
-export function hubTools(tool, args, servers = []) {
+export function hubTools(tool, args, servers = [], configured = name => name) {
   const readings = [];
   if (RESOURCE_TOOLS.includes(tool)) {
-    readings.push({ name: tool, input: args || {} });
+    readings.push({ name: tool, input: typeof args?.server === 'string' ? { ...args, server: configured(args.server) } : args || {} });
   } else if (tool === 'bash') {
     const command = args && typeof args.command === 'string' ? args.command : '';
     readings.push({ name: 'Bash', input: { command } });
@@ -84,7 +87,7 @@ export function hubTools(tool, args, servers = []) {
   for (const server of [...servers].sort((a, b) => b.length - a.length)) {
     const prefix = cleanName(server) + '_';
     if (tool.startsWith(prefix) && tool.length > prefix.length) {
-      readings.push({ name: 'mcp__' + cleanName(server) + '__' + tool.slice(prefix.length), input: {} });
+      readings.push({ name: 'mcp__' + configured(cleanName(server)) + '__' + tool.slice(prefix.length), input: {} });
     }
   }
   return readings.length ? readings : [{ name: tool, input: {} }];
@@ -254,7 +257,7 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
         throw new Error('This tool was not run: the list of MCP servers could not be read, so its policy is unknown. Restart the session if this stays.');
       }
     }
-    const readings = hubTools(tool, args, names);
+    const readings = hubTools(tool, args, names, name => mcpNames.configuredServer(name, env));
     // Every path without an answer ends in a denial. OpenCode's own rules are set to allow, so
     // there is no prompt behind this one to fall back on — not even in an interactive session.
     let verdict;

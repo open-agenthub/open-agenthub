@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { convertEach, refuse, saveReport } = require('../common/mcp-entries');
 
 const SERVER_NAME = /^[A-Za-z0-9_-]+$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -36,13 +37,13 @@ function placeholders(value) {
   return value.replace(PLACEHOLDER, (_, name) => '{env:' + name + '}');
 }
 
-function stringMap(value, keyPattern, label) {
+function stringMap(value, keyPattern, label, keyReason) {
   if (value === undefined) return undefined;
-  if (!record(value)) throw new Error(label + ' must be an object');
+  if (!record(value)) refuse('shape', label + ' must be an object');
   const out = {};
   for (const [key, item] of Object.entries(value)) {
-    if (keyPattern && !keyPattern.test(key)) throw new Error(label + ' has an invalid key');
-    if (typeof item !== 'string') throw new Error(label + ' values must be strings');
+    if (keyPattern && !keyPattern.test(key)) refuse(keyReason, label + ' has an invalid key');
+    if (typeof item !== 'string') refuse('shape', label + ' values must be strings');
     out[key] = placeholders(item);
   }
   return out;
@@ -50,32 +51,32 @@ function stringMap(value, keyPattern, label) {
 
 /** Converts one server of the hub's Claude-format MCP config into OpenCode's `mcp` shape. */
 function convertServer(server) {
-  if (!record(server)) throw new Error('server must be an object');
+  if (!record(server)) refuse('shape', 'server must be an object');
   const hasCommand = server.command !== undefined;
   const hasUrl = server.url !== undefined;
-  if (hasCommand && hasUrl) throw new Error('both command and url are set');
+  if (hasCommand && hasUrl) refuse('both', 'both command and url are set');
   let type = server.type;
   if (type === undefined) type = hasCommand ? 'stdio' : hasUrl ? 'http' : undefined;
 
   const out = {};
   if (type === 'stdio') {
-    if (typeof server.command !== 'string' || !server.command) throw new Error('command must be a string');
+    if (typeof server.command !== 'string' || !server.command) refuse('shape', 'command must be a string');
     const args = server.args === undefined ? [] : server.args;
-    if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) throw new Error('args must be strings');
+    if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) refuse('shape', 'args must be strings');
     out.type = 'local';
     out.command = [server.command, ...args];
-    const environment = stringMap(server.env, ENV_NAME, 'env');
+    const environment = stringMap(server.env, ENV_NAME, 'env', 'variable');
     if (environment) out.environment = environment;
   } else if (type === 'http' || type === 'streamable-http' || type === 'sse') {
     let url;
-    try { url = new URL(server.url); } catch { throw new Error('url must be valid'); }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('url must be http or https');
+    try { url = new URL(server.url); } catch { refuse('url', 'url must be valid'); }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') refuse('url', 'url must be http or https');
     out.type = 'remote';
     out.url = server.url;
-    const headers = stringMap(server.headers, null, 'headers');
+    const headers = stringMap(server.headers, null, 'headers', 'header');
     if (headers) out.headers = headers;
   } else {
-    throw new Error('unsupported transport');
+    refuse('transport', 'unsupported transport');
   }
   out.enabled = server.enabled !== false;
   return out;
@@ -83,24 +84,23 @@ function convertServer(server) {
 
 /**
  * Every server of the effective MCP config, in OpenCode's shape. A server that cannot be converted
- * is left out with a warning rather than failing the start: one bad entry in a shared catalogue
- * should cost that server, not the whole session.
+ * is left out rather than failing the start: one bad entry in a shared catalogue should cost that
+ * server, not the whole session. `report` collects those (common/mcp-entries.js).
  */
-function convertMcp(servers) {
-  const out = {};
-  if (!record(servers)) return out;
-  for (const name of Object.keys(servers).sort()) {
-    if (!SERVER_NAME.test(name)) {
-      warn('skipping MCP server with an invalid name');
-      continue;
-    }
-    try {
-      out[name] = convertServer(servers[name]);
-    } catch (error) {
-      warn('skipping MCP server ' + name + ': ' + error.message);
-    }
-  }
-  return out;
+function convertMcp(servers, report = []) {
+  return record(servers) ? convertEach(servers, (name, server) => {
+    if (!SERVER_NAME.test(name)) refuse('name', 'invalid server name');
+    return convertServer(server);
+  }, report) : {};
+}
+
+/** What was left out, before the session's instructions are written: they tell the agent. Not on every
+ * writing of the configuration, which also happens after a login or an account switch. */
+function reportMcp(env = process.env) {
+  const report = [];
+  const config = readJson(env.AGENTHUB_MCP_CONFIG);
+  convertMcp(record(config) ? config.mcpServers : undefined, report);
+  if (report.length) saveReport(report, 'opencode-mcp', env);
 }
 
 function readJson(file) {
@@ -199,7 +199,8 @@ function writeUserConfig(outputPath, env = process.env, deps = {}) {
   return config;
 }
 
-if (require.main === module) {
+if (require.main === module && process.argv[2] === '--mcp-report') reportMcp();
+else if (require.main === module) {
   const config = writeUserConfig(process.argv[2]);
   console.log('[opencode] model: ' + (config.model || 'OpenCode default') +
     ', MCP servers: ' + Object.keys(config.mcp || {}).length);
@@ -207,5 +208,5 @@ if (require.main === module) {
 
 module.exports = {
   ENDPOINT_PROVIDER, GO_MODEL_PREFERENCE, convertMcp, convertServer, defaultModel, endpointProvider, goProviderFor,
-  selectGoModel, userConfig, writeUserConfig
+  reportMcp, selectGoModel, userConfig, writeUserConfig
 };

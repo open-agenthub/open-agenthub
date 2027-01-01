@@ -20,7 +20,8 @@ const REASONS = Object.freeze({
   token: 'its Authorization header holds the token itself; this agent takes only "Bearer ${NAME}", the name of a session variable',
   url: 'its address is not a plain http or https address',
   other: 'this agent cannot read it',
-  // Not left out: the server is there, this field of it has no effect.
+  // Not left out: the server is there, under a name of ours or without the effect of one field.
+  renamed: 'another server has its name in this session',
   approval: 'automatic approvals ignored. Session approval settings apply'
 });
 const FILE = '/tmp/agenthub-mcp-report.json';
@@ -83,9 +84,12 @@ function serversOf(document) {
 
 const reportFile = env => env.AGENTHUB_MCP_REPORT_FILE || FILE;
 
+/** Adds to what an earlier step of this start reported; the entrypoint removes the file of the start before. */
 function saveReport(report, tag, env = process.env) {
   for (const line of report) console.error(`[${tag}] MCP server "${line.name}": ${sentence(line)}`);
-  try { fs.writeFileSync(reportFile(env), JSON.stringify(report), { mode: 0o600 }); } catch (error) {
+  const all = [...readReport(env), ...report].filter((line, index, lines) =>
+    index === lines.findIndex(other => other.name === line.name && other.reason === line.reason)).slice(0, MAX_SERVERS);
+  try { fs.writeFileSync(reportFile(env), JSON.stringify(all), { mode: 0o600 }); } catch (error) {
     // Telling about a missing server must not be what stops the session.
     console.error(`[${tag}] could not keep the MCP report: ${error.code || 'error'}`);
   }
@@ -95,17 +99,19 @@ function readReport(env = process.env) {
   try {
     const report = JSON.parse(fs.readFileSync(reportFile(env), 'utf8'));
     return Array.isArray(report) ? report.filter(line => line && typeof line.name === 'string' && Object.hasOwn(REASONS, line.reason)).slice(0, MAX_SERVERS)
-      .map(line => ({ name: plain(line.name, 64), reason: line.reason })) : [];
+      .map(line => ({ name: plain(line.name, 64), reason: line.reason,
+        ...(line.reason === 'renamed' ? { as: plain(line.as ?? '', 64), other: plain(line.other ?? '', 64) } : {}) })) : [];
   } catch { return []; }
 }
 
 function sentence(line) {
+  if (line.reason === 'renamed') return `called ${line.as} in this session, because "${line.other}" has its name already`;
   return REASONS[line.reason];
 }
 
 /** What the agent is told, or ''. */
 function reportText(report) {
-  const lines = report.map(line => `- ${line.name}: ${line.reason === 'approval' ? '' : 'not connected, '}${sentence(line)}`);
+  const lines = report.map(line => `- ${line.name}: ${['approval', 'renamed'].includes(line.reason) ? '' : 'not connected, '}${sentence(line)}`);
   return lines.length ? ['MCP servers of this session that are not as configured. If the task needs one, tell the user its name and the reason:', ...lines].join('\n') : '';
 }
 

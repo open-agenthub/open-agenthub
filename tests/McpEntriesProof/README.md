@@ -16,7 +16,8 @@ bash tests/McpEntriesProof/interactive.sh "$S" cursor
 bash tests/McpEntriesProof/openclaw.sh "$S"
 ```
 
-Each entrypoint gets a working local server and an unsupported header.
+Each entrypoint gets a working local server, a second one called "good.name", which arrives as
+`good_name`, and an unsupported header.
 Check the callback, agent instructions and logs for the server name and
 fixed reason. The marker must stay out of logs. Codex discovers the tool in
 the running session. Cursor reaches interactive login, then its CLI lists

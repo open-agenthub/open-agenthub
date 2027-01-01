@@ -75,16 +75,25 @@ public sealed class TelegramNotifier : ICompletionObserver, IAccountChat
     public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) =>
         NotifyAsync(s, eventType, message, ct, null);
 
+    public Task NotifyAsync(SessionRecord s, string eventType, string message, IReadOnlyDictionary<string, Guid> prompts, CancellationToken ct) =>
+        NotifyAsync(s, eventType, message, ct, null, prompts);
+
     internal async Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct,
-        Func<string, string, Task>? recordQuestion)
+        Func<string, string, Task>? recordQuestion, IReadOnlyDictionary<string, Guid>? prompts = null)
     {
         if (!_opts.CanRun) return;
         try
         {
             var binding = await _bindings.GetAsync("telegram", s.Id, ct);
 
+            // What was open when this was reported, and whether a newer prompt came since. The working indicator
+            // then belongs to that prompt, and so does the "done" notice that answers it.
+            var now = _completions is null ? null : await _completions.PromptsAsync(s.Id, ct);
+            Guid? prompt = (prompts ?? now) is { } open && open.TryGetValue(Platform, out var id) ? id : null;
+            var late = prompts is not null && now is not null && now.TryGetValue(Platform, out var latest) && latest != prompt;
+
             // The session produced an event — the working indicator (if any) is obsolete.
-            _indicator.Stop(s.Id);
+            if (!late) _indicator.Stop(s.Id);
 
             // Chats get re-linked and users opt out: the stored binding is only a hint —
             // the user row decides where (and whether) to send.
@@ -94,7 +103,7 @@ public sealed class TelegramNotifier : ICompletionObserver, IAccountChat
                 binding = null; // the create path re-validates and re-binds at the current chat
             }
 
-            if (binding?.StatusRef is { } statusRef)
+            if (!late && binding?.StatusRef is { } statusRef)
             {
                 await _tg.DeleteMessageAsync(binding.ChatId, statusRef, ct);
                 await _bindings.SetStatusRefAsync("telegram", s.Id, null, ct);
@@ -135,20 +144,18 @@ public sealed class TelegramNotifier : ICompletionObserver, IAccountChat
             await _bindings.FollowAsync("telegram", binding.ChatId, s.Id, s.Owner, ct);
 
             var messages = ChatFormatting.BuildAnswerMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), message);
-            for (var i = 0; i < messages.Count; i++)
-            {
-                if (i > 0) await Task.Delay(1100, ct); // Telegram tolerates ~1 msg/s per chat
-                if (i > 0 && !await _users.IsTelegramTargetAsync(s.Owner, binding.ChatId, ct)) return;
-                var mid = await _tg.SendMessageAsync(binding.ChatId, messages[i], binding.ThreadId, null, ct);
-                if (mid is null)
+            if (!await ChatFormatting.SendPartsAsync(messages,
+                async token => await _bindings.GetAsync(Platform, s.Id, token) is { } current && current.ChatId == binding.ChatId
+                    && await _users.IsTelegramTargetAsync(s.Owner, binding.ChatId, token),
+                async (i, text, token) =>
                 {
-                    _log.LogWarning("Telegram chunk {Index}/{Count} failed for session {Id} — stopping to avoid silent gaps", i + 1, messages.Count, s.Id);
-                    break;
-                }
-                if (i == 0 && _completions is not null) await _completions.AnsweredAsync(s, Platform, ct);
-                if (recordQuestion is not null) await recordQuestion(binding.ChatId, mid);
-                await _bindings.RecordMessageAsync("telegram", binding.ChatId, mid, s.Id, ct);
-            }
+                    if (await _tg.SendMessageAsync(binding.ChatId, text, binding.ThreadId, null, token) is not { } mid) return false;
+                    if (i == 0 && _completions is not null) await _completions.AnsweredAsync(s, Platform, prompt, token);
+                    if (recordQuestion is not null) await recordQuestion(binding.ChatId, mid);
+                    await _bindings.RecordMessageAsync(Platform, binding.ChatId, mid, s.Id, token);
+                    return true;
+                }, ct))
+                _log.LogWarning("Not every part of a message reached Telegram for session {Id}", s.Id);
         }
         catch (Exception ex) { _log.LogWarning(ex, "Telegram notify failed for session {Id}", s.Id); }
     }

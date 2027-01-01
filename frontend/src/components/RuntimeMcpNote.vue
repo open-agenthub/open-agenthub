@@ -18,9 +18,10 @@ const reasons = {
 <template>
   <div class="menu-info" data-runtime-mcp>
     <strong>MCP servers at startup</strong>
-    <span v-for="({ name, reason }, index) in problems" :key="index">
+    <span v-for="({ name, reason, as, other }, index) in problems" :key="index">
       <b>{{ name }}</b>
       <template v-if="reason === 'approval'"> — Automatic approvals ignored. Session approval settings apply.</template>
+      <template v-else-if="reason === 'renamed'"> — Called <b>{{ as }}</b> in this session, because <b>{{ other }}</b> has the same name there.</template>
       <template v-else> — Skipped. {{ reasons[reason] || 'This agent could not read the entry.' }}</template>
     </span>
   </div>

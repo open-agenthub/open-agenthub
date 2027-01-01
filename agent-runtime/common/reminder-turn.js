@@ -305,4 +305,4 @@ function runSummary(env = process.env, fsImpl = fs) {
   return turn && turn.only && !turn.error && turn.text && !asks(turn.text) ? whole(note.answer) : null;
 }
 
-module.exports = { REMINDER, asks, forget, idleMessage, isReminderTurn, promptSubmitted, remember, runSummary, transcriptInHome, turnKey, whole };
+module.exports = { REMINDER, asks, forget, idleMessage, isReminderTurn, promptSubmitted, readFrom, remember, runSummary, transcriptInHome, turnKey, whole };

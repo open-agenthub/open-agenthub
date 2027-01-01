@@ -252,7 +252,8 @@ if (require.main === module) {
   if (process.argv[2] === '--builtin') {
     process.stdout.write(builtinToml());
   } else if (process.argv[2] === '--managed') {
-    const toml = managedToml(process.env.AGENTHUB_HAS_MCP === '1' ? readDocument('/secrets/mcp/mcp.json') : '{}');
+    // The same document as for config.toml: under another name a server would be there twice, once unprotected.
+    const toml = managedToml(process.argv[3] ? readDocument(process.argv[3]) : '{}');
     fs.rmSync(MANAGED_FILE, { force: true });
     fs.writeFileSync(MANAGED_FILE, toml, { mode: 0o600, flag: 'wx' });
   } else {

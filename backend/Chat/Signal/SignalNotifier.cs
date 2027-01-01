@@ -109,17 +109,16 @@ public sealed class SignalNotifier : IAccountChat
             await _bindings.FollowAsync("signal", binding.ChatId, s.Id, s.Owner, ct);
 
             var messages = ChatFormatting.BuildAnswerMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), message);
-            for (var i = 0; i < messages.Count; i++)
-            {
-                if (i > 0) await Task.Delay(1100, ct); // pace multi-message answers
-                var ts = await _signal.SendAsync(binding.ChatId, messages[i], ct);
-                if (ts is null)
+            if (!await ChatFormatting.SendPartsAsync(messages,
+                async token => await _bindings.GetAsync("signal", s.Id, token) is { } current && await IsTargetCurrentAsync(s.Owner, current.ChatId, token)
+                    && current.ChatId == binding.ChatId,
+                async (_, text, token) =>
                 {
-                    _log.LogWarning("Signal chunk {Index}/{Count} failed for session {Id} — stopping to avoid silent gaps", i + 1, messages.Count, s.Id);
-                    break;
-                }
-                await _bindings.RecordMessageAsync("signal", binding.ChatId, ts, s.Id, ct);
-            }
+                    if (await _signal.SendAsync(binding.ChatId, text, token) is not { } ts) return false;
+                    await _bindings.RecordMessageAsync("signal", binding.ChatId, ts, s.Id, token);
+                    return true;
+                }, ct))
+                _log.LogWarning("Not every part of a message reached Signal for session {Id}", s.Id);
         }
         catch (Exception ex) { _log.LogWarning(ex, "Signal notify failed for session {Id}", s.Id); }
     }

@@ -64,6 +64,32 @@ const orgServers = [
 ]
 
 describe('McpServersPane', () => {
+  it('says at the field what a name may be, and warns when two become the same', async () => {
+    mocks.api.mcpServers.mockResolvedValue([...servers,
+      { ...servers[0], id: 'old', name: 'c/slash' }, { ...servers[1], id: 'twin', name: 'docs_example' }])
+    mocks.api.updateMcpServer.mockResolvedValue({})
+    const wrapper = mount(McpServersPane)
+    await flushPromises()
+    await wrapper.get('[data-mcp-add]').trigger('click')
+    const name = wrapper.get('[data-mcp-name]')
+    await name.setValue('new/server')
+    expect(wrapper.get('[data-mcp-name-problem]').text()).toContain('Use only letters')
+    expect(name.attributes('aria-invalid')).toBe('true')
+    expect(wrapper.get('[data-mcp-save]').attributes('disabled')).toBeDefined()
+    await name.setValue('docs.example')
+    expect(wrapper.find('[data-mcp-name-problem]').exists()).toBe(false)
+    expect(wrapper.get('[data-mcp-name-twin]').text()).toContain('docs_example')
+    expect(wrapper.get('[data-mcp-save]').attributes('disabled')).toBeUndefined()
+
+    // A name from before this rule: editing anything else still works.
+    await wrapper.findAll('[data-mcp-row]').find(row => row.text().includes('c/slash')).get('[data-mcp-edit]').trigger('click')
+    expect(wrapper.find('[data-mcp-name-problem]').exists()).toBe(false)
+    await wrapper.get('[data-mcp-desc]').setValue('changed')
+    await wrapper.get('[data-mcp-save]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.updateMcpServer).toHaveBeenCalledWith('old', expect.objectContaining({ name: 'c/slash', description: 'changed' }))
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.api.mcpServers.mockResolvedValue(servers)

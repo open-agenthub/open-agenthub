@@ -46,13 +46,17 @@ test('MCP servers are converted to OpenCode local and remote entries', () => {
 });
 
 test('an unconvertible MCP server is skipped instead of failing the session', () => {
+  const report = [];
   const mcp = userConfig.convertMcp({
     'bad name': { command: 'x' },
+    off: { command: 'x', disabled: true },
     both: { command: 'x', url: 'https://mcp.example.com' },
     ftp: { url: 'ftp://mcp.example.com' },
     ok: { command: 'node' }
-  });
+  }, report);
   assert.deepEqual(Object.keys(mcp), ['ok']);
+  // The same words as for the other agents, for the page and for the agent itself.
+  assert.deepEqual(report, [{ name: 'bad name', reason: 'name' }, { name: 'both', reason: 'both' }, { name: 'ftp', reason: 'url' }]);
 });
 
 test('Go model selection prefers the list, then any paid model the catalogue offers', () => {

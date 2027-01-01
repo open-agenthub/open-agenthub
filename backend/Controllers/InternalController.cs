@@ -69,9 +69,10 @@ public sealed class InternalController : AgentResponseController
         ISessionModelCatalogs? modelCatalogs = null, ISessionExecutionStore? executions = null, IProviderSwitchStore? providerSwitches = null,
         ISessionInterruptionStore? interruptions = null,
         DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null,
-        AccountNotices? accountNotices = null)
+        AccountNotices? accountNotices = null, ChatDeliveries? deliveries = null)
     {
         _accountNotices = accountNotices;
+        _deliveries = deliveries;
         _runs = runs;
         _interruptions = interruptions;
         _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedTelegramRelay).ToArray();
@@ -100,19 +101,33 @@ public sealed class InternalController : AgentResponseController
             ?? true;
     }
 
+    private readonly ChatDeliveries? _deliveries;
+
     private SharedTelegramRelay? SharedQuestions => _notifiers.OfType<SharedTelegramRelay>().FirstOrDefault();
 
     private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null)
     {
         var question = ordinary is { } id ? new SharedTelegramRelay.Prompt(id, dialog) : null;
-        // Fan out in parallel: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing)
-        // must not delay the others or the agent hook's POST. Every notifier catches
-        // its own failures internally, so WhenAll never observes an exception.
-        await Task.WhenAll(_notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver))
-            .Select(n => question is not null && n is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram
-                ? telegram.NotifyAsync(rec, ev, message, ct, question.RecordAsync)
-                : n.NotifyAsync(rec, ev, message, ct)));
-        if (question is not null) await SharedQuestions!.AskAsync(rec, message, question);
+        // Now, not at the delivery: a prompt that comes in between is not answered by this.
+        var prompts = _completions is null ? null : await _completions.PromptsAsync(rec.Id, ct);
+        // Each chat on its own: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing) must not delay the others
+        // or the agent hook's POST. Every notifier catches its own failures internally.
+        async Task NotifyAsync(INotifier notifier, CancellationToken token)
+        {
+            if (question is not null && notifier is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram)
+            {
+                await telegram.NotifyAsync(rec, ev, message, token, question.RecordAsync, prompts);
+                await SharedQuestions!.AskAsync(rec, message, question);
+            }
+            else if (prompts is not null && notifier is ICompletionObserver chat) await chat.NotifyAsync(rec, ev, message, prompts, token);
+            else await notifier.NotifyAsync(rec, ev, message, token);
+        }
+        var notifiers = _notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver)).ToList();
+        await Task.WhenAll(notifiers.Select(n =>
+            _deliveries?.Enqueue(rec.Id, n.GetType().Name, token => NotifyAsync(n, token)) == true ? Task.CompletedTask : NotifyAsync(n, ct)));
+        // The copies name the owner's Telegram messages, so they follow those.
+        if (question is not null && !notifiers.Any(n => n is AgentHub.Api.Chat.Telegram.TelegramNotifier))
+            await SharedQuestions!.AskAsync(rec, message, question);
         if (!skipChat && SharedQuestions is { } relay)
             await relay.NotifyAsync(rec, ev, message, ct);
     }
@@ -178,9 +193,12 @@ public sealed class InternalController : AgentResponseController
     /// <param name="Earlier">The answer the same turn gave before <paramref name="Message"/>, not yet relayed (#1090).</param>
     /// <param name="Continued">The turn already reported an answer, and <paramref name="Message"/> comes on top of it (#1105).</param>
     /// <param name="Turn">Names the turn, the same in every report of it. Runtimes without it have no additions.</param>
+    /// <param name="Waiting">The prompts that had not started when the turn ended (<see cref="ChatPromptKey"/>, #1121).</param>
+    /// <param name="Started">Of the prompts whose text the agent does not show while they wait, those that have started.</param>
     /// <param name="Failed"><paramref name="Message"/> is the CLI's report of a failed model call.</param>
     public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null, string? Earlier = null,
-        bool Continued = false, bool Failed = false, string? Turn = null);
+        bool Continued = false, bool Failed = false, string? Turn = null, string[]? Waiting = null,
+        string[]? Started = null);
 
     [HttpGet("commit-trailer"), ResponseCache(NoStore = true)]
     public async Task<IActionResult> CommitTrailer(string id, [FromServices] SessionDefaultsStore defaults, CancellationToken ct)
@@ -333,7 +351,8 @@ public sealed class InternalController : AgentResponseController
             && await _completions.TrackedAsync(id, ct);
         if (completion)
             await CompleteAsync(rec, body.Failed ? "stopped with an error" : body.Message.TrimEnd() is [.., '?' or '？'] ? "waiting for you" : "done",
-                body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued));
+                body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued,
+                    ChatPromptKey.Clean(body.Waiting), ChatPromptKey.Clean(body.Started)));
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();
@@ -386,7 +405,10 @@ public sealed class InternalController : AgentResponseController
             string.IsNullOrEmpty(p?.Name) || p.Name.EnumerateRunes().Count() > 64 ||
             p.Name.Any(Unprintable) ||
             p.Reason is not ("name" or "shape" or "fields" or "both" or "transport" or "empty" or "variable" or
-                "header" or "token" or "url" or "other" or "approval"))) return BadRequest();
+                "header" or "token" or "url" or "other" or "approval" or "renamed") ||
+            new[] { p.As, p.Other }.Any(name => p.Reason == "renamed"
+                ? string.IsNullOrEmpty(name) || name.EnumerateRunes().Count() > 64 || name.Any(Unprintable)
+                : name is not null))) return BadRequest();
         if (session.Mode == SessionMode.Scheduled)
         {
             if (_runs is null || Run is null) return NoContent();
@@ -621,7 +643,11 @@ public sealed class InternalController : AgentResponseController
         if (rec is null) return Unauthorized();
         if (body.Source is not ("mod" or "output")) return BadRequest("source must be mod or output");
         if (_accountFailover is null) return Ok(new AccountFailoverOutcome(null, null, AccountFailoverOutcome.Ignored));
-        return Ok(await _accountFailover.HandleAsync(rec, body, ct));
+        // The line is only an explanation. Without it the limit itself is still handled.
+        string? detail;
+        try { detail = string.IsNullOrWhiteSpace(body.Detail) ? null : await _svc.MaskSessionSecretsAsync(id, body.Detail, ct); }
+        catch (Exception) when (!ct.IsCancellationRequested) { detail = null; }
+        return Ok(await _accountFailover.HandleAsync(rec, body with { Detail = detail }, ct));
     }
 
     /// <summary>Claude refused the setup token this session runs on. The account is marked and nobody is moved: a broken
@@ -1268,6 +1294,16 @@ public sealed class InternalController : AgentResponseController
         return Ok(all.Where(s => s.ParentSessionId == id).Select(s => indices ? s with { QuestionTitle = null } : s).ToList());
     }
 
+    [HttpPost("peer/{childId}/control/{operation}")]
+    public async Task<IActionResult> Control(string id, string childId, string operation, ControlRequest request,
+        [FromServices] AgentControls controls, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } caller) return Unauthorized();
+        if (operation is not ("resume" or "pause")) return NotFound();
+        return Ok(await controls.ActAsync(new(caller.Owner, $"Session {caller.Id}", caller), childId,
+            operation == "resume", request, ct));
+    }
+
     /// <summary>Reads owned fleet status or sanitized status granted by named sharing.</summary>
     [HttpGet("peer/{childId}")]
     public async Task<IActionResult> GetPeer(string id, string childId, CancellationToken ct)
@@ -1558,8 +1594,7 @@ public sealed class InternalController : AgentResponseController
         // Best-effort visibility beyond the pull inbox: the same fan-out that carries
         // question/finished events to Slack/Telegram/n8n. The web app reads the message
         // itself from the public messages endpoint.
-        await NotifyAllAsync(target, "agent-message",
-            $"Agent \"{message.FromTitle ?? rec.Title}\" sent a message to \"{target.Title}\": {Truncate(text, 300)}", ct);
+        await NotifyAllAsync(target, "agent-message", await AgentMessageNoticeAsync(rec, message, target, text, ct), ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery,
             crossOwner ? null : all.FirstOrDefault(s => s.Id == target.Id), message, rec.Title, ct);
         return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
@@ -1602,6 +1637,23 @@ public sealed class InternalController : AgentResponseController
             m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId)),
             m.Body, m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
         return Ok(new { messages });
+    }
+
+    // The message itself is stored already, so a store that does not answer costs its text here and nothing else.
+    private async Task<string> AgentMessageNoticeAsync(SessionRecord from, SessionMessageRecord message, SessionRecord target, string text, CancellationToken ct)
+    {
+        try
+        {
+            var sender = await _svc.OwnerMaskAsync(from.Owner, ct);
+            var receiver = target.Owner == from.Owner ? sender : await _svc.OwnerMaskAsync(target.Owner, ct);
+            string Prepared(string? value) => receiver(sender(value ?? ""));
+            return $"Agent \"{Prepared(message.FromTitle ?? from.Title)}\" sent a message to \"{Prepared(target.Title)}\": " +
+                Truncate(Prepared(await _svc.MaskSessionSecretsAsync(from.Id, text, ct)), 300);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return $"Agent #{ChatFormatting.Tag(from.Id)} sent a message to #{ChatFormatting.Tag(target.Id)}.";
+        }
     }
 
     private static string Truncate(string text, int max) =>
