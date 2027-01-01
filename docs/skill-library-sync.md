@@ -204,3 +204,10 @@ the head cannot establish this origin, since a downloaded library copy also
 matches and must remain managed. Until the session has the new runtime,
 an edited folder with previously unseen content can still be saved without
 a version check. Only exact history matches can be recognized reliably then.
+
+An import matching an earlier version keeps the starting version of a
+known edit. Recording the matched revision as its base would turn the
+next edit into a spurious conflict. The runtime tells the agent how to
+publish the undo explicitly with `upload_skill`. It remembers the hash
+of a held edit so an unchanged folder need not scan object storage again
+on every upward sync. A new local edit triggers a new comparison.

@@ -291,7 +291,7 @@ export function createProxy(options = {}) {
     if (root && result && !result.isError && (message.method === 'initialize' || result.content)) {
       for (const [name, base] of Object.entries(sync.readManifest(root).bases)) {
         if (!sync.NAME_RE.test(name) || !fs.existsSync(path.join(root, name))) continue;
-        const notice = noticeFor(name, base);
+        const notice = sync.undoNotice(name, base) || noticeFor(name, base);
         if (!notice || announced.has(notice)) continue;
         if (message.method === 'initialize') result.instructions += '\n' + notice;
         else result.content.push({ type: 'text', text: notice });

@@ -7,7 +7,8 @@ public sealed record ImportedSkill(
     string Name, string? Description, string Content, IReadOnlyList<SkillFile>? Files,
     int? BaseVersion = null, string? BaseId = null);
 
-public sealed record SkillBase(string Name, string Id, int Version, bool SessionCreated = false);
+public sealed record SkillBase(string Name, string Id, int Version, bool SessionCreated = false,
+    int? EarlierVersion = null);
 
 public sealed record ImportSkillsRequest(IReadOnlyList<ImportedSkill>? Skills);
 
@@ -98,7 +99,13 @@ public sealed class SkillImporter
                 var sessionCreated = skill.BaseVersion == 0 && save.MatchedVersion == record.Version
                     && (await _skills.ListVersionsAsync(record.Id, ct)).Any(v =>
                         v.Version == record.Version && v.CreatedBy == request.SavedBy && v.Comment == request.Comment);
-                result.Bases.Add(new(name, record.Id, save.MatchedVersion ?? record.Version, sessionCreated));
+                // Matching an older revision does not mean the edit started there.
+                // Moving the base backwards would block the very next edit.
+                var historical = save.MatchedVersion != null && save.MatchedVersion != record.Version;
+                var origin = historical && skill.BaseVersion > 0
+                    ? skill.BaseVersion.Value : save.MatchedVersion ?? record.Version;
+                result.Bases.Add(new(name, record.Id, origin, sessionCreated,
+                    historical && skill.BaseVersion == record.Version ? save.MatchedVersion : null));
                 if (save.MatchedVersion != null)
                 {
                     unchanged.Add(name);

@@ -12,7 +12,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { readManifest, recordBase, writeManifest, withSkillLock, hashPayload, pullSkills, NAME_RE, MAX_CONTENT, MAX_FILES, safeFilePath } = require('./skills');
+const {
+  readManifest, recordBase, writeManifest, withSkillLock, hashPayload, pullSkills, undoNotice,
+  NAME_RE, MAX_CONTENT, MAX_FILES, safeFilePath
+} = require('./skills');
 
 const MAX_SKILLS = 50;
 const MAX_SCAN_DEPTH = 3;
@@ -84,7 +87,7 @@ function collectLocalSkills(skillsDir, deps = {}) {
     const content = readTextFile(path.join(dir, 'SKILL.md'), fsImpl);
     if (!content) continue;
     const base = manifest.bases[entry.name];
-    skills.push({
+    const skill = {
       // Zero means an untracked folder, distinct from legacy clients that
       // omit the field and have no way to report provenance.
       baseVersion: base?.version ?? 0,
@@ -93,7 +96,11 @@ function collectLocalSkills(skillsDir, deps = {}) {
       description: extractDescription(content),
       content,
       files: collectFiles(dir, fsImpl)
-    });
+    };
+    // Do not repeatedly fetch remote history for an unresolved, unchanged
+    // folder. A local change makes it eligible for the next scan.
+    if (deps.skipHeld && base?.heldHash === hashPayload(skill)) continue;
+    skills.push(skill);
   }
   return skills;
 }
@@ -107,7 +114,7 @@ async function syncUp(env = process.env, deps = {}) {
 
   const dir = path.join(home, '.claude', 'skills');
   const fsImpl = deps.fs || fs;
-  const skills = collectLocalSkills(dir, deps);
+  const skills = collectLocalSkills(dir, { ...deps, skipHeld: true });
   if (!skills.length) return { sent: 0 };
 
   // The parent terminates this process at eight seconds. Leave time to
@@ -136,7 +143,7 @@ async function syncUp(env = process.env, deps = {}) {
         if (!skill) continue;
         const manifest = readManifest(dir, fsImpl);
         if (manifest.skills.includes(name)) continue;
-        manifest.bases[name] = { ...manifest.bases[name], notice };
+        manifest.bases[name] = { ...manifest.bases[name], notice, heldHash: hashPayload(skill) };
         writeManifest(dir, manifest, fsImpl);
       }
     }, Math.max(0, Math.min(1500, deadline - Date.now())));
@@ -155,6 +162,10 @@ if (require.main === module) {
       return;
     }
     for (const notice of Object.values(result?.conflicts || {})) console.warn(notice);
+    for (const base of result?.bases || []) {
+      const notice = undoNotice(base.name, base);
+      if (notice) console.warn(notice);
+    }
     const summary = result
       ? ` (created: ${(result.created || []).length}, updated: ${(result.updated || []).length}, ` +
         `unchanged: ${(result.unchanged || []).length}, skipped: ${(result.skipped || []).length})`

@@ -75,13 +75,22 @@ try {
     assert.ok(!JSON.parse(fs.readFileSync(manifest, 'utf8')).skills.includes(created));
     fs.writeFileSync(file, '# updated here');
     assert.match(a.sync(), /updated: 1/);
-    assert.match(b.call('upload_skill', { name: created, content: '# changed elsewhere' }), /as v3/);
+    fs.writeFileSync(file, '# created here');
+    assert.match(a.sync(), /unchanged: 1/);
+    const held = JSON.parse(fs.readFileSync(manifest, 'utf8')).bases[created];
+    assert.equal(held.version, 2);
+    assert.equal(held.earlierVersion, 1);
+    assert.match(a.sync(), /No local skills|updated: 0/);
+    fs.writeFileSync(file, '# third edit');
+    assert.match(a.sync(), /updated: 1/);
+    assert.match(b.call('get_skill', { name: created }), /# third edit/);
+    assert.match(b.call('upload_skill', { name: created, content: '# changed elsewhere' }), /as v4/);
     fs.writeFileSync(file, '# unsaved edit');
     assert.match(a.sync(), /skipped: 1/);
     assert.equal(fs.readFileSync(file, 'utf8'), '# unsaved edit');
     assert.match(b.call('get_skill', { name: created }), /# changed elsewhere/);
-    assert.match(a.call('upload_skill', { name: created, path: localDir }), /now v3.*compare/);
-    console.log('Session-created folder synced twice, then kept its conflicting edit');
+    assert.match(a.call('upload_skill', { name: created, path: localDir }), /now v4.*compare/);
+    console.log('Session-created folder kept its base through an undo, saved the next edit and retained a conflict');
   }
 } finally {
   a.clean();

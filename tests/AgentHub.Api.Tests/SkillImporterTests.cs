@@ -158,4 +158,22 @@ public class SkillImporterTests
         Assert.Single(edit.Conflicts);
         Assert.Empty(await skills.ListByOwnerAsync("alice"));
     }
+
+    [Fact]
+    public async Task HistoricalMatchKeepsCurrentBaseForTheNextEdit()
+    {
+        var (importer, _) = Build();
+        async Task<SkillBase> Save(string text, SkillBase? origin = null)
+        {
+            var folder = new ImportedSkill("deploy", null, text, [], origin?.Version ?? 0, origin?.Id);
+            var result = await importer.ImportAsync(Session(), [folder], default);
+            return Assert.Single(result.Bases);
+        }
+        var first = await Save("# one");
+        var second = await Save("# two", first);
+        var undo = await Save("# one", second);
+        Assert.Equal(2, undo.Version);
+        Assert.Equal(1, undo.EarlierVersion);
+        Assert.Equal(3, (await Save("# next", undo)).Version);
+    }
 }

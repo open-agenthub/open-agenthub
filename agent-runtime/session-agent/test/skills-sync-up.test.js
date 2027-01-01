@@ -162,3 +162,27 @@ test('a deleted session folder leaves no conflict notice on the next pull', asyn
   assert.equal(require('../../common/skills').readManifest(root).bases.deploy, undefined);
   fs.rmSync(HOME, { recursive: true, force: true });
 });
+
+test('an unchanged held edit skips repeated history reads until the local text changes', async () => {
+  const HOME = tempHome();
+  const root = path.join(HOME, '.claude', 'skills');
+  const env = { HOME, AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 't' };
+  const send = async result => syncUp(env, { fetch: async () => ({ ok: true, json: async () => result }) });
+  try {
+    writeSkill(root, 'deploy', '# two');
+    await send({ created: ['deploy'], unchanged: [], bases: [{ name: 'deploy', id: 'item', version: 2 }] });
+    writeSkill(root, 'deploy', '# one');
+    await send({ unchanged: ['deploy'], bases: [{ name: 'deploy', id: 'item', version: 2, earlierVersion: 1 }] });
+    assert.equal((await syncUp(env, { fetch: () => assert.fail('same historical match') })).sent, 0);
+    const { createProxy } = await import('../../skills/server.mjs');
+    const client = { rpc: async () => ({ result: { instructions: '' } }) };
+    const proxy = createProxy({ client, env });
+    const reply = await proxy.handle({ method: 'initialize' });
+    assert.match(reply.result.instructions, /matches v1.*v2.*upload_skill/);
+    writeSkill(root, 'deploy', '# next');
+    assert.equal((await send({})).sent, 1);
+    assert.equal(collectLocalSkills(root)[0].baseVersion, 2);
+  } finally {
+    fs.rmSync(HOME, { recursive: true, force: true });
+  }
+});

@@ -195,6 +195,12 @@ function materializeSkills(payload, skillsDir, deps = {}) {
     const base = before.bases[name];
     // Never clobber a skill directory the user created inside the session.
     if (!wasManaged && fsImpl.existsSync(dir)) {
+      // Reconsider held content if the library moved while it was local.
+      if (base?.heldHash && (base.id !== skill.id || base.version !== skill.version)) {
+        bases[name] = { ...base };
+        delete bases[name].heldHash;
+        delete bases[name].earlierVersion;
+      }
       result.skipped.push(name);
       continue;
     }
@@ -310,6 +316,12 @@ async function withSkillLock(skillsDir, fsImpl, action, waitMs = 0) {
   }
 }
 
+function undoNotice(name, base) {
+  if (!NAME_RE.test(name) || !Number.isSafeInteger(base?.earlierVersion) ||
+      !Number.isSafeInteger(base.version)) return null;
+  return `Skill '${name}' matches v${base.earlierVersion} and the library is still at v${base.version}, so use upload_skill to publish this undo.`;
+}
+
 function conflictNotice(name, version) {
   if (!Number.isSafeInteger(version))
     return `Skill '${name}' is no longer in this library, so keep your edit and upload it under a new name.`;
@@ -322,6 +334,8 @@ function recordBase(skillsDir, skill, hash, managed, fsImpl = fs) {
   const manifest = readManifest(skillsDir, fsImpl);
   const { name, id, version } = skill;
   manifest.bases[name] = { id, version };
+  if (undoNotice(name, skill))
+    manifest.bases[name] = { id, version, earlierVersion: skill.earlierVersion, heldHash: hash };
   if (managed) {
     if (!manifest.skills.includes(name)) manifest.skills.push(name);
     manifest.hashes[name] = hash;
@@ -366,7 +380,7 @@ function summary(result) {
 
 module.exports = {
   materializeSkills, pullSkills, linkAgentsSkills, summary, hashDirectory, readManifest,
-  withSkillLock, recordBase, writeManifest, hashPayload, skillsDirFor, conflictNotice,
+  withSkillLock, recordBase, writeManifest, hashPayload, skillsDirFor, conflictNotice, undoNotice,
   MANIFEST, NAME_RE, MAX_CONTENT, MAX_FILES, safeFilePath
 };
 
