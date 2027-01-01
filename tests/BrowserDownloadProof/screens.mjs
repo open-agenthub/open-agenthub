@@ -61,7 +61,10 @@ try {
             const min = width === 390 ? 44 : 24
             assert.ok(box.width >= min && box.height >= min && box.y >= 0 && box.y + box.height <= inner(page))
           }
+          assert.deepEqual(await buttons.allTextContents(), ['Only this time', 'Allow until restart', 'Decline'])
           await buttons.first().focus()
+          await page.keyboard.press('Tab')
+          assert.ok(await buttons.nth(1).evaluate(el => el.matches(':focus-visible')))
           await page.keyboard.press('Tab')
           assert.ok(await buttons.last().evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'))
         }
@@ -69,6 +72,24 @@ try {
         if (panel === 'errors') await page.locator('.downloads summary').click()
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
         await page.screenshot({path:join(out, ['954',stage,panel,width,theme].join('-') + '.png')})
+        if (panel === 'upload' && stage === 'after') {
+          await page.getByRole('button', { name: 'Allow until restart' }).click()
+          const sites = page.locator('[data-upload-sites]')
+          await sites.locator('summary').click()
+          await page.locator('[data-upload]').waitFor()
+          const remove = sites.getByRole('button')
+          const box = await remove.boundingBox()
+          const min = width === 390 ? 44 : 24
+          assert.ok(box.width >= min && box.height >= min && box.y + box.height <= inner(page))
+          await page.screenshot({path:join(out, ['954',stage,'sites',width,theme].join('-') + '.png')})
+          await remove.click()
+          await sites.waitFor({state:'detached'})
+          await page.reload()
+          await page.getByRole('button', {name:'Only this time'}).focus()
+          await page.keyboard.press('Enter')
+          await page.locator('[data-upload-card]').waitFor({state:'detached'})
+          assert.equal(await sites.count(), 0)
+        }
       }
     }
     assert.deepEqual(errors, [])

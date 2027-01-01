@@ -512,6 +512,27 @@ public sealed class PostgresSessionStore : ISessionStore
                     OR (OLD.status IS DISTINCT FROM NEW.status AND NEW.status IN ('Paused','Pending')))
                 EXECUTE FUNCTION reset_reported_model();
             """, ct);
+        await SchemaScript.ApplyAsync(_db, "BrowserUploadSites", """
+            ALTER TABLE browser_uploads ADD COLUMN IF NOT EXISTS grant_id text,
+                ADD COLUMN IF NOT EXISTS auto_allowed boolean NOT NULL DEFAULT false;
+            CREATE TABLE IF NOT EXISTS browser_upload_sites (
+                id text PRIMARY KEY, session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                owner text NOT NULL, launch text NOT NULL, site text NOT NULL CHECK (site LIKE 'https://%'),
+                UNIQUE(session_id,site)
+            );
+            CREATE OR REPLACE FUNCTION reset_browser_upload_sites() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                DELETE FROM browser_upload_sites WHERE session_id=OLD.id;
+                UPDATE browser_uploads SET state='cancelled', manifest=NULL, ticket=NULL, client_id=NULL
+                    WHERE session_id=OLD.id AND state IN ('pending','approved');
+                RETURN NEW;
+            END $$;
+            -- A BEFORE trigger can reset model_launch even when it is absent from the SET list.
+            CREATE OR REPLACE TRIGGER reset_browser_upload_sites AFTER UPDATE ON sessions
+                FOR EACH ROW WHEN (OLD.owner IS DISTINCT FROM NEW.owner OR OLD.mode IS DISTINCT FROM NEW.mode
+                    OR OLD.model_launch IS DISTINCT FROM NEW.model_launch)
+                EXECUTE FUNCTION reset_browser_upload_sites();
+            """, ct);
         await SchemaScript.ApplyAsync(_db, "TerminalApproval", """
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS terminal_approvals JSONB NOT NULL DEFAULT '{}';
             CREATE OR REPLACE FUNCTION reset_terminal_approvals() RETURNS trigger LANGUAGE plpgsql AS $$

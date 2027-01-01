@@ -31,6 +31,7 @@ try
     await leases.InitializeAsync();
     await files.InitializeAsync();
     await sessions.UpsertAsync(Local.Session);
+    await sessions.BeginModelLaunchAsync("demo", "fixture-agent", "first");
     await leases.TryCreateAsync(new("demo", "one", Local.Hash, BrowserPhase.Running, "127.0.0.1", null, DateTime.UtcNow, DateTime.UtcNow));
     var fixture = new Local();
     var services = builder.Services;

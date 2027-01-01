@@ -4,8 +4,9 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
-const { CHROMIUM, PLAYWRIGHT, KUBECTL, ADMIN_KUBECONFIG, OUT } = process.env
+const { CHROMIUM, PLAYWRIGHT, KUBECTL, ADMIN_KUBECONFIG, OUT, MODULES } = process.env
 const { chromium } = createRequire(path.join(path.resolve(PLAYWRIGHT), 'x.js'))('playwright-core')
 const SETTING = 'AGENTHUB_PROJECT_SETTINGS', repo = 'https://git.example.com/team/shop.git'
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -36,6 +37,17 @@ async function startPod(id, { notUid, answer, startedAt = new Date().toISOString
     check(response.status === 204, 'the hub takes the answer of the runtime', String(response.status))
   }
   return { uid: p.metadata.uid, setting: env[SETTING] }
+}
+
+/** session_create of the agent's own tool server, as the runtime image has it, with the variables of this session's pod. */
+async function spawnChild(parent, url, more) {
+  const tool = path.join(OUT, 'tool')
+  if (!fs.existsSync(tool)) { fs.cpSync(new URL('../../agent-runtime/sessions', import.meta.url), tool + '/sessions', { recursive: true }); fs.symlinkSync(path.resolve(MODULES), tool + '/node_modules') }
+  const sdk = name => import(pathToFileURL(path.join(path.resolve(MODULES), '@modelcontextprotocol/sdk/dist/esm/client', name)))
+  const { Client } = await sdk('index.js'), { StdioClientTransport } = await sdk('stdio.js')
+  const client = new Client({ name: 'proof', version: '1' })
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [tool + '/sessions/server.mjs'], env: { PATH: process.env.PATH, ...envOf(pod(parent)) } }))
+  try { return JSON.parse((await client.callTool({ name: 'session_create', arguments: { title: 'child', agent: 'Claude', authMode: 'ApiKey', repos: [{ url }], ...more } })).content[0].text) } finally { await client.close() }
 }
 
 const browser = await chromium.launch({ executablePath: CHROMIUM, args: ['--no-sandbox', '--disable-dev-shm-usage'] })
@@ -100,6 +112,28 @@ try {
   await open(three.id)
   await page.locator('[data-session-problems] button').first().click()
   check((await page.locator(note).innerText()).includes('did not confirm that they were left out'), 'and the page says so')
+
+  const parent = await create('starts others', { repositorySettings: true }), elsewhere = 'https://elsewhere.example.com/x/y'
+  await startPod(parent.id, {})
+  const same = await spawnChild(parent.id, 'https://GIT.example.com/team/shop')
+  check((await startPod(same.id, {})).setting === '1' && !same.repositorySettingsReason, 'a child on the parent\'s repository starts as the parent does')
+  const other = await spawnChild(parent.id, elsewhere), otherPod = await startPod(other.id, { answer: leftOut })
+  check(otherPod.setting === '0' && other.repositorySettings === false, 'a child on another repository starts without the settings', otherPod.setting)
+  check(/has not allowed them for elsewhere\.example\.com\/x\/y/.test(other.repositorySettingsReason), 'and the agent is told why', String(other.repositorySettingsReason))
+  await open(other.id)
+  await page.getByRole('button', { name: /^Session actions/ }).click()
+  await page.screenshot({ path: OUT + '/hub-child.png' })
+  await page.locator(button).click(); await page.locator(button).click()
+  await page.getByRole('button', { name: 'Restart anyway' }).click()
+  check((await startPod(other.id, { notUid: otherPod.uid })).setting === '1', 'the owner uses them from the child\'s page')
+  const next = await spawnChild(parent.id, elsewhere + '.git')
+  check((await startPod(next.id, {})).setting === '1' && !next.repositorySettingsReason, 'and the next child on that repository has them')
+  const without = await spawnChild(parent.id, elsewhere, { repositorySettings: false })
+  check((await startPod(without.id, {})).setting === '0' && without.repositorySettings === false && !without.repositorySettingsReason, 'an agent can leave them out itself')
+  const strict = await create('leaves them out', { repositorySettings: false })
+  await startPod(strict.id, { answer: leftOut })
+  const below = await spawnChild(strict.id, repo)
+  check((await startPod(below.id, {})).setting === '0' && /session that started this one leaves them out/.test(below.repositorySettingsReason), 'a parent without them says so to its agent', String(below.repositorySettingsReason))
 } catch (error) { check(false, String(error.message).split('\n')[0]); await page.screenshot({ path: OUT + '/hub-error.png' }).catch(() => {}) }
 await browser.close()
 console.log(failed ? failed + ' failed' : 'ALL PASS'); process.exit(failed ? 1 : 0)

@@ -79,6 +79,8 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
             id = await store.BeginAsync(session, lease, new(request.ClientId, field.Ticket, field.Site, manifest), label, items, ct, request.Id);
             if (id is null) return new { state = "busy" };
         }
+        var state = await store.StatusAsync(session, id, ct);
+        if (state != "pending") return new { id, state };
         var link = configuration["FrontendOrigin"]?.TrimEnd('/');
         var notice = "A website upload needs your approval. Open the session in AgentHub.";
         if (!string.IsNullOrEmpty(link)) notice += $" {link}/s/{session.Id}";

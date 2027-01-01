@@ -11,6 +11,7 @@ import {
 import { auth } from '../auth.js'
 import { openSessionEvents } from '../lib/live.js'
 import DownloadButton from './DownloadButton.vue'
+import BrowserUploadSites from './BrowserUploadSites.vue'
 import BrowserUploadCard from './BrowserUploadCard.vue'
 import { provideDownloads } from '../lib/browser-downloads.js'
 import BrowserPane from './BrowserPane.vue'
@@ -232,7 +233,7 @@ function onPaneKey(event) {
   event.preventDefault()
   show('chat')
 }
-const { error: downloadError, uploads, refresh: refreshTransfers } = provideDownloads(props, id => {
+const { error: downloadError, uploads, sites, refresh: refreshTransfers } = provideDownloads(props, id => {
   selectedId.value = id
   browserCovers.value = false
   void openFiles()
@@ -314,6 +315,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="workspace-shell">
     <BrowserUploadCard v-if="waitingUpload" :key="waitingUpload.id" :request="waitingUpload" @done="refreshTransfers" />
+    <BrowserUploadSites v-if="sites.length" :key="session.id" :sites="sites" @removed="refreshTransfers" />
     <div v-if="browserPoppedOut" class="browser-return" role="status">
       Browser in separate window · <button type="button" @click="browserPane?.bringBack()">Bring back</button>
       <DownloadButton v-if="canWrite && !sharedToken" />

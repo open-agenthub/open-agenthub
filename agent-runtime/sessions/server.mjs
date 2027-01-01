@@ -55,6 +55,8 @@ const createSchema = z.object({
     // the schema, zod strips it and the child can clone a public repository but never push.
     providerId: z.string().max(128).optional()
   })).max(32).optional(),
+  // Left out of the schema it would be dropped before the hub sees it, and a "false" would start them after all.
+  repositorySettings: z.boolean().optional(),
   projectId: z.string().max(128).optional(),
   parentSessionId: z.string().max(128).optional(),
   schedule: z.string().max(128).optional(),
@@ -106,7 +108,10 @@ register('session_create', {
     + 'credentialId picks the stored provider login and gitPatIds (comma-separated, one per host, "none" for no '
     + 'token) the git tokens the child gets. secretIds (comma-separated ids from secrets_list, "none" for none) '
     + 'narrows the secrets it gets; omitted, it gets the project selection this session holds and grants marked inheritToChildren. Non-inheritable grants cannot be requested. accountFailover "off" keeps the child on its account '
-    + 'when that hits a usage limit; the default "auto" moves it to another available one.',
+    + 'when that hits a usage limit; the default "auto" moves it to another available one. '
+    + 'A repository this session does not have starts without its own agent settings (MCP servers, hooks, plugins, skills) '
+    + 'unless the owner allowed them for it; repositorySettingsReason in the result then says so, and only the owner can change it. '
+    + 'repositorySettings: false leaves them out in any case.',
   inputSchema: createSchema
 }, async (body) => text(sanitizeSession(await client.create(withCredentialSelection(withExpiry(body))))));
 
