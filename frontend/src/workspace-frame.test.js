@@ -57,7 +57,7 @@ describe('app shell without a top bar (#648)', () => {
     const account = side.get('[data-side-account]')
     expect(account.get('[data-account-menu]').text()).toContain('alice')
     // Usage & cost is a row of the navigation, once; Connections is in Settings (#826).
-    expect(side.findAll('[data-nav]').map(b => b.attributes('data-nav'))).toEqual(['inbox', 'sessions', 'routines', 'usage', 'guide'])
+    expect(side.findAll('[data-nav]').map(b => b.attributes('data-nav'))).toEqual(['inbox', 'sessions', 'routines', 'skills', 'usage', 'guide'])
     expect(account.text()).not.toMatch(/usage/i)
     expect(account.text()).not.toContain('Getting started')
     expect(account.find('button[aria-label="Settings"]').exists()).toBe(true)
@@ -74,7 +74,7 @@ describe('app shell without a top bar (#648)', () => {
     expect(wrapper.find('[data-sidebar-rail]').exists()).toBe(false)
     await wrapper.get('[data-sidebar-collapse]').trigger('click')
     const rail = wrapper.get('[data-sidebar-rail]')
-    expect(rail.findAll('button:not(.item)').map(b => b.attributes('aria-label'))).toEqual(['Show sidebar', 'New task', 'Find a session', 'Inbox', 'All sessions', 'Routines', 'Usage & cost', 'Getting started', 'Settings', 'Account — alice'])
+    expect(rail.findAll('button:not(.item)').map(b => b.attributes('aria-label'))).toEqual(['Show sidebar', 'New task', 'Find a session', 'Inbox', 'All sessions', 'Routines', 'Skills', 'Usage & cost', 'Getting started', 'Settings', 'Account — alice'])
     expect(rail.findAll('.item').map(b => b.text())).toEqual(['Profile', 'Sign out'])
     // The search on the rail brings the sidebar back and puts the cursor in its search box.
     await rail.get('[data-rail-search]').trigger('click')

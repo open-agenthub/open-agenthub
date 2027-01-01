@@ -108,6 +108,7 @@ builder.Services.AddHttpClient("mcp-gateway")
         AllowAutoRedirect = false
     });
 builder.Services.AddSingleton<AgentHub.Api.Library.ISkillStore, AgentHub.Api.Library.SkillStore>();
+builder.Services.AddSingleton<AgentHub.Api.Library.SkillBrowser>();
 // EE share matrix: registered as the core ILibraryShareReader so access resolution
 // consults real shares when the license is enabled (EmptyLibraryShareReader unused).
 builder.Services.AddSingleton<AgentHub.Api.Ee.Library.LibraryShareStore>();
