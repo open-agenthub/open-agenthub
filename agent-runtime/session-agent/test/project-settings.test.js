@@ -285,5 +285,11 @@ test('the hub always gets an answer when the settings are to be left out', t => 
   fs.writeFileSync(env.AGENTHUB_PROJECT_SETTINGS_REPORT, JSON.stringify({ leftOut: [...Array(60).keys()].map(String), own: ['x'.repeat(300), 'a\nb', 7] }));
   const report = startReport(env);
   assert.deepEqual([report.leftOut.length, report.own[0].length, report.own[1]], [50, 200, 'a b']);
+  for (const broken of ['', '{', 'null', '{"leftOut":"x"}']) {
+    fs.writeFileSync(env.AGENTHUB_PROJECT_SETTINGS_REPORT, broken);
+    assert.equal(startReport(env), null, broken);
+  }
+  fs.rmSync(env.AGENTHUB_PROJECT_SETTINGS_REPORT); fs.mkdirSync(env.AGENTHUB_PROJECT_SETTINGS_REPORT);
+  assert.equal(startReport(env), null);
   for (const value of ['1', undefined]) assert.equal(startReport({ ...env, AGENTHUB_PROJECT_SETTINGS: value }), null);
 });

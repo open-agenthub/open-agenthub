@@ -50,8 +50,8 @@ The field `repositorySettings` in the API and the MCP server may be missing. Tha
 changes silently. A child session never gets settings that its parent leaves out. A change applies at the next start; the
 restart for changed resources applies it too.
 
-The session page lists what was left out, what stays because of local changes, and a runtime that gave no answer, among the session's
-problems. From there the owner can use the settings after all, also when the session could not start without them.
+The session's menu lists what was left out. That is what the person chose, so it has no warning sign. Settings that stay because of
+local changes, and a session that did not confirm the choice, are among its problems. From there the owner can use the settings after all, also when the session could not start without them.
 
 - **Asking at every start** was rejected: people learn to click yes, and a routine has nobody to ask.
 - **Push rights as the default** were left for later: AgentHub does not ask the Git provider for them today.
@@ -59,7 +59,8 @@ problems. From there the owner can use the settings after all, also when the ses
 ## The answer of the runtime
 
 A session that is to run without the settings reports at its start what it did: the files left out, files that stay, or that there
-was nothing. No answer means that the runtime does not know the setting, and that the repository's settings may be in use. The
+was nothing. No answer, or a report that cannot be read, means that the repository's settings may be in use: the runtime can be too old to know
+the setting, or the answer did not reach the hub. The
 hub cannot see that before the start. A custom image is not such a case: every new pod copies the hub's runtime into it.
 
 A routine keeps the runtime that its schedule was written with. Leaving the settings out therefore also moves it to the current

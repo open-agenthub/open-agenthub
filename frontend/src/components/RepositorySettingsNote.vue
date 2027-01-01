@@ -6,11 +6,19 @@ import { couldNotLeaveOut, fileList, repositorySettingsState } from '../lib/repo
 import { canApplyNow } from '../lib/resources.js'
 import { notify } from '../lib/toasts.js'
 
-const props = defineProps({ session: { type: Object, required: true } })
+const props = defineProps({
+  session: { type: Object, required: true },
+  // In the session's menu: what was left out is what the person chose, so it is no problem and carries no sign.
+  // Everything else belongs to the problems.
+  menu: { type: Boolean, default: false }
+})
 const emit = defineEmits(['restarted'])
 const progress = useProgressWarnings()
-const state = computed(() => repositorySettingsState(props.session))
-const failed = computed(() => couldNotLeaveOut(props.session))
+const failed = computed(() => !props.menu && couldNotLeaveOut(props.session))
+const state = computed(() => {
+  const found = repositorySettingsState(props.session)
+  return found && (found.kind === 'leftOut') === props.menu ? found : null
+})
 const restartable = computed(() => canApplyNow(props.session))
 const armed = ref(false)
 const busy = ref(false)
@@ -56,7 +64,8 @@ async function allow() {
     <strong v-if="failed">Repository’s agent settings</strong>
     <template v-else-if="state.kind === 'noAnswer'">
       <strong>Repository’s agent settings may be in use</strong>
-      <span>This session’s image does not support leaving them out.</span>
+      <span>This session did not confirm that they were left out. Its agent version may be too old.
+        {{ session.outdatedImage ? 'Update and restart the session.' : 'Restart the session to try again.' }}</span>
     </template>
     <template v-else>
       <strong>{{ state.kind === 'kept' ? 'Some agent settings are still used' : 'Repository’s agent settings left out' }}</strong>

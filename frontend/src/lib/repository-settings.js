@@ -1,4 +1,5 @@
 // Whether a repository's own agent settings start with a session (docs/project-agent-settings.md).
+import { ref } from 'vue'
 
 /** One name for the addresses of a repository: "host/path". Kept in step with RepositorySettingsChoices.Key. */
 export function repositoryKey(url) {
@@ -39,6 +40,24 @@ export function repositorySettingsState(session) {
 /** The start that could not leave them out names this way on (agent-runtime/common/project-settings.js). */
 export function couldNotLeaveOut(session) {
   return session.repositorySettings === false && /agent settings of the repository could not be left out/.test(session.failureReason || '')
+}
+
+/** The person's last choices. A late or failed answer must not turn an "off" into the plain default, so whoever is about
+ * to send waits for it, and asks again after a failure, but not for long: the page also works without them. */
+export function useRepositoryChoices(load) {
+  const choices = ref({})
+  let loaded = false, pending = null
+  function read() {
+    pending ??= Promise.resolve().then(load).then(found => { choices.value = found || {}; loaded = true }, () => {}).finally(() => { pending = null })
+    return pending
+  }
+  async function ready(limit = 3000) {
+    if (loaded) return
+    let timer
+    await Promise.race([read(), new Promise(resolve => { timer = setTimeout(resolve, limit) })])
+    clearTimeout(timer)
+  }
+  return { choices, read: () => loaded ? undefined : read(), ready }
 }
 
 export function fileList(files, limit = 5) {

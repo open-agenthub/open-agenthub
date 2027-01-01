@@ -155,10 +155,11 @@ const startupFailure = computed(() => props.session.failureReason || '')
 // The hub lists these to the owner only; a recipient learns nothing about the owner's project.
 const runtimeMcpProblems = computed(() => managesSession.value ? props.session.runtimeMcpProblems || [] : [])
 const projectMcpProblems = computed(() => managesSession.value ? props.session.projectMcpProblems || [] : [])
-const settingsProblem = computed(() => managesSession.value && !couldNotLeaveOut(props.session) && !!repositorySettingsState(props.session))
+const settingsProblem = computed(() => managesSession.value && !couldNotLeaveOut(props.session) && ['kept', 'noAnswer'].includes(repositorySettingsState(props.session)?.kind))
 const problemCount = computed(() => [startupFailure.value, settingsProblem.value, saveWarning.value, historyGap.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
   + secretProblems.value + gitSignIn.refused.value.length + projectMcpProblems.value.length + runtimeMcpProblems.value.length)
 const settingsNote = ref(null)
+const settingsInfo = ref(null)
 const problemsMenu = ref(null)
 const secretNote = ref(null)
 // Viewers without manage rights get no Edit session, so this is where they see what the session holds.
@@ -1341,7 +1342,7 @@ function interruptWorkspaceAgent() {
           <button v-if="!isChat" type="button" class="menu-item" data-menu-closes @click="show('agent')">Check agent terminal</button>
         </div>
       </SessionMenu>
-      <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention">
+      <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention" @open-change="open => open || settingsInfo?.disarm()">
         <!-- What the old header said about the session next to its title (#648). -->
         <div class="menu-info" data-session-info>
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
@@ -1371,6 +1372,7 @@ function interruptWorkspaceAgent() {
             <span v-for="secret in effectiveSecrets" :key="secret.id" class="menu-meta" :data-session-secret="secret.id"><code>{{ secret.name }}</code> · {{ secret.delivery }} · {{ secret.provenance }} · {{ secret.inheritToChildren ? 'inherits to children' : 'this session only' }}</span>
           </details>
         </div>
+        <RepositorySettingsNote v-if="managesSession" ref="settingsInfo" menu :session="session" @restarted="emit('runtime-updated')" />
         <button type="button" class="menu-item" data-message-queue aria-haspopup="dialog" @click="openQueue">
           Message queue <span class="msg-badge">{{ queueCount }}</span>
         </button>

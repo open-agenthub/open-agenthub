@@ -61,6 +61,26 @@ describe('a repository’s own agent settings (#1028)', () => {
     expect(mocks.api.rememberRepositorySettings).toHaveBeenCalledWith([url], true)
     wrapper.unmount()
   })
+  it('does not send the plain default while a stored "off" is still on its way, or after a failed first answer', async () => {
+    const stored = { 'example.com/a': false }
+    for (const first of ['late', 'failed']) {
+      let answer
+      const repositorySettings = first === 'late' ? vi.fn(() => new Promise(resolve => { answer = resolve })) : vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(stored)
+      const wrapper = await open([{ url, providerId: 'p' }])
+      wrapper.unmount()
+      mocks.api.repositorySettings = repositorySettings
+      const page = mount(NewSessionDialog, { props: { projects: [], embedded: true }, attachTo: document.body, global: { stubs: { RepoPicker: picker([{ url, providerId: 'p' }]), AgentDecisionCard: true } } })
+      await flushPromises()
+      await page.get('[data-new-task]').setValue('Fix the build')
+      await page.get('[data-pick-repo]').trigger('click')
+      mocks.api.createSession.mockClear()
+      await page.get('[data-submit]').trigger('click')
+      if (first === 'late') { await flushPromises(); expect(mocks.api.createSession).not.toHaveBeenCalled(); answer(stored) }
+      await flushPromises()
+      expect(sent().repositorySettings, first).toBe(false)
+      page.unmount()
+    }
+  })
   it('counts a pasted address that the connected account lists, and works without the stored choices', async () => {
     const wrapper = await open([{ url }])
     mocks.api.repositorySettings.mockRejectedValue(new Error('offline'))

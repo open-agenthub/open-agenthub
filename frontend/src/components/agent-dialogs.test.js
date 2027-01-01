@@ -235,6 +235,27 @@ describe('agent-aware session dialogs', () => {
     }
   })
 
+  it('leaves the repository\'s agent settings out when an unlisted repository is added, and never switches them on', async () => {
+    const own = { url: 'https://example.com/a.git', providerId: 'p' }, other = { url: 'https://elsewhere.example.com/c/d.git' }, listed = { url: 'https://example.com/e.git', providerId: 'p' }
+    const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue'], template: '<div />' }
+    for (const [stored, added, choices, touch, expected] of [[true, other, {}, null, false], [true, listed, {}, null, true], [true, listed, { 'example.com/e': false }, null, false],
+      [false, listed, {}, null, false], [true, other, {}, true, true]]) {
+      Object.assign(mocks.api, { repositorySettings: vi.fn().mockResolvedValue(choices), rememberRepositorySettings: vi.fn().mockResolvedValue() })
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, repos: [own], repositorySettings: stored }, projects: [] }, ...mountOptions, global: { ...mountOptions.global, stubs: { ...mountOptions.global?.stubs, RepoPicker } } })
+      edit.findComponent(RepoPicker).vm.$emit('update:modelValue', [own, added]); await flushPromises()
+      const box = edit.get('[data-repository-settings]')
+      if (touch !== null) await box.setValue(touch)
+      expect(box.element.checked, JSON.stringify([stored, added, choices, touch])).toBe(expected)
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      const sent = mocks.api.updateSession.mock.calls.at(-1)[1]
+      expect(sent.repositorySettings).toBe(expected === stored ? undefined : expected)
+      expect(mocks.api.rememberRepositorySettings).not.toHaveBeenCalled()
+      // Taking it away again gives the session's own value back.
+      if (touch === null) { edit.findComponent(RepoPicker).vm.$emit('update:modelValue', [own]); await flushPromises(); expect(box.element.checked).toBe(stored) }
+      edit.unmount()
+    }
+  })
+
   it('hides shell command prefixes when editing or duplicating a Cursor session', async () => {
     const cursorSession = {
       ...baseSession,

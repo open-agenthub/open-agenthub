@@ -1,7 +1,7 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
 import RepositorySettings from "./RepositorySettings.vue"
-import { usedByDefault } from "../lib/repository-settings.js"
+import { usedByDefault, useRepositoryChoices } from "../lib/repository-settings.js"
 import RoutineBrowserField from './RoutineBrowserField.vue'
 import { browserZone } from '../lib/schedule.js'
 import RoutineFields from './RoutineFields.vue'
@@ -48,15 +48,15 @@ const ids = useId()
 const repos = ref([])
 // Whether the repository's own agent settings start with the session. Null until the person decides.
 const settingsChoice = ref(null)
-const settingsChoices = ref({})
+const { choices: settingsChoices, read: readSettingsChoices, ready: settingsChoicesReady } = useRepositoryChoices(() => api.repositorySettings())
 const listedRepos = ref([])
 const useSettings = computed({
   get: () => settingsChoice.value ?? usedByDefault(repos.value, settingsChoices.value, listedRepos.value),
   set: value => { settingsChoice.value = value }
 })
 // Another repository is another question; the answer for the first one says nothing about it.
-watch(() => repos.value.map(repo => repo.url).join('\n'), () => { settingsChoice.value = null })
-onMounted(async () => { try { settingsChoices.value = await api.repositorySettings() || {} } catch { /* Only a default. */ } })
+watch(() => repos.value.map(repo => repo.url).join('\n'), () => { settingsChoice.value = null; void readSettingsChoices() })
+onMounted(() => void readSettingsChoices())
 const developer = ref(null)
 const connected = ref(false)
 const credentialStatus = ref({})
@@ -443,6 +443,10 @@ async function submit() {
       ...resourcePayload(resources.value),
       ...autoDeletePayload(autoDelete.value)
     }))
+    if (request.repos.length && !remember) {
+      await settingsChoicesReady()
+      request.repositorySettings = usedByDefault(request.repos, settingsChoices.value, listedRepos.value)
+    }
     if (creatingProject.value) {
       const project = await api.createProject({ name: newProjectName.value.trim(), color: null })
       if (mine.cancelled) {
