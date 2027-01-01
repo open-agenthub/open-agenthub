@@ -228,3 +228,38 @@ the bundle separately and replace only empty or verified unchanged targets.
 A session-created skill follows library changes while its files match its
 last acknowledged upload. Keeping that hash separate from managed hashes
 preserves automatic uploads for subsequent edits.
+
+## The form in the web app (#1053)
+
+The form sends the version it was opened with as `baseVersion`. The store
+compares it where it compares a session's version, before the same conditional
+head update, so two hubs or a save at the same moment get the same answer.
+A second check in the controller was rejected: it could pass just before
+another save. Unlike a session, the form may rename a skill, so only the version
+is compared.
+
+A refused save answers 409 `skill_changed` without any content. The page then
+loads the current version through the normal route, which checks access again.
+Somebody who can no longer reach the skill learns only that it is gone. The
+typed text stays in the form in every case.
+
+The form shows the saved text beside the typed one. "Keep my text" saves
+nothing. It makes the version that was shown the new base, so that one more save
+in between is noticed as well. Merging both texts was rejected: two sets of
+instructions that were mixed line by line can say something nobody wrote.
+
+The form cannot change files, so a save keeps those of the version it builds
+on. The notice names the files that differ. Only when the skill was deleted do
+the files that were loaded with the form go into the new skill, because nobody
+has them any more. The form never makes that new skill by itself.
+
+The fields are read-only while a save is running, because a line typed then
+would be in the form but not in what is saved. A skill that is still loading
+opens only when nothing else was opened after it, and the page asks before it
+replaces unsaved text.
+
+- **No `baseVersion`** saves as before. Refusing would break open pages and
+  scripts during an update, and the history still has every version.
+- **Restore** is not compared. The person names one exact version, and what was
+  saved in between stays in the history. An open form sees the restore as a
+  newer version.

@@ -18,6 +18,12 @@ public sealed class SkillConflict(string message) : ArgumentException(message)
     {
         if (current.Name != request.Name || current.ProjectId != request.ProjectId)
             throw Missing(request.Name);
+        CheckVersion(current, baseVersion);
+    }
+
+    /// <summary>The only comparison of versions, for sessions and for the form. The form may rename a skill.</summary>
+    public static void CheckVersion(SkillRecord current, int? baseVersion)
+    {
         if (baseVersion != null && current.Version != baseVersion)
             throw Newer(current);
     }
@@ -242,6 +248,7 @@ public sealed class SkillStore : ISkillStore
             }
             SkillConflict.Check(current, request, session.BaseVersion);
         }
+        else SkillConflict.CheckVersion(current, request.BaseVersion);
         // A replica that loses the compare-and-swap must never write the winner's keys.
         // History is immutable, so checking its head in the UPDATE validates the entire
         // comparison without keeping a database lock during object storage I/O.
@@ -325,6 +332,7 @@ public sealed class SkillStore : ISkillStore
                 SkillConflict.Check(latest, request, current.Version);
             }
             if (latest == null) throw new KeyNotFoundException();
+            SkillConflict.CheckVersion(latest, request.BaseVersion);
             throw new ArgumentException("The skill changed concurrently — retry the save.");
         }
         if (inS3 || filesInS3.Any(stored => stored))
