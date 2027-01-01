@@ -353,6 +353,7 @@ provide('openGuide', openGuide)
 // couple panes that have nothing to do with licensing. Injected instead.
 provide('isAdmin', isAdmin)
 provide('openSettings', openSettings)
+provide('refreshSessions', () => refresh())
 async function resume(id) { await api.resumeSession(id); await refresh(); selectSession(id) }
 // The card already made the call; the list has to pick up the new mode before the session page
 // renders it, or the key'd TerminalView would keep showing the autonomous header.
