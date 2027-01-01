@@ -406,6 +406,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
 
 <style scoped>
 .secrets-pane { max-width: 760px; }
+.secrets-pane .add { min-height: var(--composer-hit); }
 .note { margin: 0 0 16px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
 .note code, small code { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .card { padding: 16px 18px; }
