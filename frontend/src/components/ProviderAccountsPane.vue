@@ -29,11 +29,17 @@ const busy = ref('')
 const editing = ref(null)
 const draftLabel = ref('')
 
+let loads = 0
 async function load() {
+  const mine = ++loads
   try {
-    accounts.value = (await api.listProviderAccounts()) || {}
+    const found = (await api.listProviderAccounts()) || {}
+    // An older answer that arrives late would bring back the list from before the last change.
+    if (mine !== loads) return
+    accounts.value = found
     listed.value = true
   } catch {
+    if (mine !== loads) return
     accounts.value = {}
     listed.value = false
   }
@@ -103,12 +109,23 @@ function closeForm() {
   return focus(id === 'new' ? '[data-add-setup-token]' : `[data-provider-account="${id}"] [data-token-replace]`)
 }
 const sessions = n => n === 1 ? 'One session' : `${n} sessions`
-async function stored({ restarted = 0, failed = 0 } = {}) {
-  note.value = (form.value === 'new' ? 'Token stored.' : 'Token replaced.')
+const storing = ref(false)
+async function store(body) {
+  const id = form.value
+  let result
+  storing.value = true
+  try {
+    result = id === 'new' ? await api.addSetupToken(body) : await api.replaceSetupToken(id, body)
+  } finally {
+    storing.value = false
+  }
+  const { restarted = 0, failed = 0 } = result || {}
+  note.value = (id === 'new' ? 'Token stored.' : 'Token replaced.')
     + (restarted ? ` ${sessions(restarted)} restarted with it.` : '')
     + (failed ? ` ${sessions(failed)} could not be reached and will use it after the next start.` : '')
-  await load()
+  // Before the list is loaded: by then another form can be open, with something typed in it.
   await closeForm()
+  await load()
   emit('changed')
 }
 // Another plan may pay from then on, so it is said before.
@@ -184,11 +201,11 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
                 <button v-if="isAccountExhausted(account)" type="button" class="chip" data-account-clear-exhausted
                   :disabled="busy === `${agent}/${account.id}`" @click="clearExhausted(agent, account)">clear limit</button>
                 <button type="button" class="chip" data-account-rename @click="startRename(agent, account)">rename</button>
-                <button v-if="isSetupToken(account)" type="button" class="chip replace" data-token-replace
+                <button v-if="isSetupToken(account)" type="button" class="chip replace" data-token-replace :disabled="storing"
                   :aria-label="`Replace token of ${account.label}`" @click="openForm(account.id)">replace token</button>
                 <button v-if="!account.isDefault && !isEndedToken(account)" type="button" class="chip" data-account-make-default
                   :disabled="busy === `${agent}/${account.id}`" @click="makeDefault(agent, account)">make default</button>
-                <button type="button" class="chip del" data-account-remove :disabled="busy === `${agent}/${account.id}`"
+                <button type="button" class="chip del" data-account-remove :disabled="busy === `${agent}/${account.id}` || storing && isSetupToken(account)"
                   :aria-label="`Remove stored ${agent} login ${account.label}`"
                   @click="askRemove(agent, account)">{{ busy === `${agent}/${account.id}` ? 'removing…' : 'remove ✕' }}</button>
                 <!-- On a phone four buttons would fill two lines of every row. -->
@@ -196,7 +213,7 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
                   <button type="button" class="menu-item" data-menu-closes data-menu-rename @click="startRename(agent, account)">Rename</button>
                   <button v-if="!account.isDefault && !isEndedToken(account)" type="button" class="menu-item" data-menu-closes data-menu-default
                     @click="makeDefault(agent, account)">Make default</button>
-                  <button type="button" class="menu-item del" data-menu-closes data-menu-remove @click="askRemove(agent, account)">Remove</button>
+                  <button type="button" class="menu-item del" data-menu-closes data-menu-remove :disabled="storing" @click="askRemove(agent, account)">Remove</button>
                 </SessionMenu>
               </template>
             </div>
@@ -205,7 +222,7 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
               <span><button type="button" data-remove-keep @click="keep(account.id)">Keep</button><button type="button" class="danger"
                 data-remove-confirm :disabled="!!busy" @click="removeToken(agent, account)">Remove</button></span>
             </div>
-            <SetupTokenForm v-if="form === account.id" class="replace-form" :account="account" @stored="stored" @cancel="closeForm" />
+            <SetupTokenForm v-if="form === account.id" class="replace-form" :account="account" :save="store" @cancel="closeForm" />
           </li>
         </ul>
       </template>
@@ -220,8 +237,8 @@ const removeAll = agent => run(agent, () => api.deleteSubscriptionCredential(age
       </small>
       <template v-if="agent === 'Claude' && listed">
         <p v-if="note" class="note" role="status" data-setup-note>{{ note }}</p>
-        <SetupTokenForm v-if="form === 'new'" @stored="stored" @cancel="closeForm" />
-        <button v-else type="button" class="add" data-add-setup-token @click="openForm('new')">Add setup token</button>
+        <SetupTokenForm v-if="form === 'new'" :save="store" @cancel="closeForm" />
+        <button v-else type="button" class="add" data-add-setup-token :disabled="storing" @click="openForm('new')">Add setup token</button>
       </template>
     </section>
     <p v-if="error" class="err" data-provider-accounts-error>{{ error }}</p>

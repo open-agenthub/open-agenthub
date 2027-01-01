@@ -115,6 +115,75 @@ describe('the settings', () => {
     expect(wrapper.get('[data-setup-note]').text()).toBe('Token replaced. 2 sessions restarted with it. One session could not be reached and will use it after the next start.')
     wrapper.unmount()
   })
+  it('leaves the next form alone when the list arrives late', async () => {
+    api.replaceSetupToken.mockResolvedValue({ account: token, restarted: 0, failed: 0 })
+    const wrapper = await pane(), lists = []
+    api.listProviderAccounts.mockImplementation(() => new Promise(done => lists.push(done)))
+    const replace = async () => {
+      await wrapper.get('[data-provider-account="a3"] [data-token-replace]').trigger('click')
+      await wrapper.get('[data-setup-token]').setValue(TOKEN)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+    }
+    await replace()
+    expect(wrapper.find('form').exists()).toBe(false)
+    // The same form once more: it is another one, although it belongs to the same account.
+    await wrapper.get('[data-provider-account="a3"] [data-token-replace]').trigger('click')
+    await wrapper.get('[data-setup-token]').setValue('next')
+    lists[0]({ Claude: [signIn, token, refused] })
+    await flushPromises()
+    expect(wrapper.get('[data-setup-token]').element.value).toBe('next')
+    await wrapper.get('[data-setup-cancel]').trigger('click')
+
+    await replace()
+    await replace()
+    await wrapper.get('[data-add-setup-token]').trigger('click')
+    await wrapper.get('[data-setup-label]').setValue('next')
+    lists[2]({ Claude: [signIn, token] })
+    await flushPromises()
+    lists[1]({ Claude: [signIn, token, refused] })
+    await flushPromises()
+    expect(wrapper.get('[data-setup-label]').element.value).toBe('next')
+    expect(wrapper.find('[data-provider-account="a3"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('keeps what was sent, and nothing takes the form away, while the token is being stored', async () => {
+    let fail
+    api.replaceSetupToken.mockImplementation(() => new Promise((_, no) => { fail = no }))
+    const wrapper = await pane()
+    await wrapper.get('[data-provider-account="a3"] [data-token-replace]').trigger('click')
+    await wrapper.get('[data-setup-token]').setValue(TOKEN)
+    await wrapper.get('form').trigger('submit')
+    const others = ['[data-add-setup-token]', '[data-provider-account="a2"] [data-token-replace]', '[data-provider-account="a3"] [data-account-remove]']
+    const state = () => [...wrapper.findAll('form input').map(i => i.element.readOnly), ...others.map(s => wrapper.get(s).element.disabled)]
+    expect(new Set(state())).toEqual(new Set([true]))
+    for (const s of others) await wrapper.get(s).trigger('click')
+    fail(new Error('Try again.'))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('Try again.')
+    expect(wrapper.get('[data-setup-token]').element.value).toBe(TOKEN)
+    expect(new Set(state())).toEqual(new Set([false]))
+    wrapper.unmount()
+  })
+  it('says that a token was stored also when its form is gone by then', async () => {
+    let done
+    api.replaceSetupToken.mockImplementation(() => new Promise(ok => { done = ok }))
+    const wrapper = await pane()
+    await wrapper.get('[data-provider-account="a3"] [data-token-replace]').trigger('click')
+    await wrapper.get('[data-setup-token]').setValue(TOKEN)
+    await wrapper.get('form').trigger('submit')
+    // Another row's change loads a list in which the account is missing.
+    api.updateProviderAccount.mockResolvedValue({})
+    api.listProviderAccounts.mockResolvedValue({ Claude: [signIn, token] })
+    await wrapper.get('[data-provider-account="a2"] [data-account-make-default]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('form').exists()).toBe(false)
+    done({ account: refused, restarted: 1, failed: 0 })
+    await flushPromises()
+    expect(wrapper.get('[data-setup-note]').text()).toBe('Token replaced. One session restarted with it.')
+    expect(wrapper.get('[data-add-setup-token]').element.disabled).toBe(false)
+    wrapper.unmount()
+  })
   it('asks before it removes a token, and removes a sign-in at once as before', async () => {
     const wrapper = await pane()
     await wrapper.get('[data-provider-account="a2"] [data-account-remove]').trigger('click')

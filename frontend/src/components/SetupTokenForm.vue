@@ -1,11 +1,11 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { api } from '../api.js'
 import { inOneYear, setupTokenMistake, startsLikeSetupToken } from '../lib/setup-token.js'
 
 /** Adds a Claude setup token, or with `account` replaces the token of that one (docs/claude-setup-token.md). */
-const props = defineProps({ account: { type: Object, default: null } })
-const emit = defineEmits(['stored', 'cancel'])
+// `save` belongs to the page: what it has to do afterwards must also happen when this form is gone by then.
+const props = defineProps({ account: { type: Object, default: null }, save: { type: Function, required: true } })
+defineEmits(['cancel'])
 
 const label = ref(''), token = ref(''), expires = ref(inOneYear())
 const error = ref(''), busy = ref(false)
@@ -20,9 +20,8 @@ async function store() {
   busy.value = true
   try {
     const body = { token: token.value, expiresAt: expires.value || null }
-    const stored = props.account ? await api.replaceSetupToken(props.account.id, body) : await api.addSetupToken({ ...body, label: label.value.trim() })
+    await props.save(props.account ? body : { ...body, label: label.value.trim() })
     token.value = ''
-    emit('stored', stored)
   } catch (e) {
     error.value = e?.message || 'The token could not be stored.'
   } finally {
@@ -40,16 +39,16 @@ async function store() {
       <li>Copy the token it prints and paste it here.</li>
     </ol>
     <div class="fields">
-      <label v-if="!account">Name<input v-model="label" data-setup-label maxlength="80" placeholder="Build server" autocomplete="off" /></label>
-      <label>Token<input v-model="token" data-setup-token type="password" autocomplete="off" spellcheck="false"
+      <label v-if="!account">Name<input v-model="label" :readonly="busy" data-setup-label maxlength="80" placeholder="Build server" autocomplete="off" /></label>
+      <label>Token<input v-model="token" :readonly="busy" data-setup-token type="password" autocomplete="off" spellcheck="false"
         placeholder="sk-ant-oat01-…" :aria-describedby="problem ? 'setup-token-error' : null" :aria-invalid="!!problem" @input="error = ''" /></label>
-      <label>Expires<input v-model="expires" type="date" data-setup-expires aria-describedby="setup-token-expires-hint" />
+      <label>Expires<input v-model="expires" :readonly="busy" type="date" data-setup-expires aria-describedby="setup-token-expires-hint" />
         <small id="setup-token-expires-hint">About one year after you created it.</small></label>
     </div>
     <p v-if="problem" id="setup-token-error" class="warn" :role="error ? 'alert' : null" data-setup-problem>{{ problem }}</p>
     <details :open="!account"><summary>What is different from a sign-in</summary>
       <ul>
-        <li>It works for about a year and cannot be renewed. When the date you enter comes near, AgentHub shows it here and sends you a message if a running session uses the account.</li>
+        <li>It works for about a year and cannot be renewed. When the date you enter comes near, AgentHub shows it here. If a running session uses the account and has a conversation in your chat app, you get a message there too.</li>
         <li>It can only ask Claude for answers. Remote Control and your plan’s name are not available.</li>
         <li>Claude Code does not know your plan, so it may start with another default model. Choose the model in the task if that matters.</li>
         <li>It counts against the same usage limits as your plan.</li>
