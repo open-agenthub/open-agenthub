@@ -6,10 +6,12 @@ export function sharedTokenFromPath(pathname) {
 
 // Pages of the shell with an address of their own (#783), so a reload or a bookmark lands on them
 // again. New task, edit and share have none: they are forms over a session or an empty draft.
-const PAGE_PATHS = { sessions: '/sessions', routines: '/routines', usage: '/usage', guide: '/getting-started' }
+const PAGE_PATHS = { sessions: '/sessions', routines: '/routines', skills: '/skills', usage: '/usage', guide: '/getting-started' }
 export function pagePath(page) { return PAGE_PATHS[page] || null }
 export function pageFromPath(pathname) {
   const path = String(pathname || '').replace(/\/$/, '')
+  // An open skill has an address below its page; SkillsPage reads the rest of it.
+  if (/^\/skills\/[^/]+$/.test(path)) return 'skills'
   return Object.keys(PAGE_PATHS).find(page => PAGE_PATHS[page] === path) || null
 }
 
