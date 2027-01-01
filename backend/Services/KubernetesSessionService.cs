@@ -2113,11 +2113,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
                 if (_runtimeUpdateLock is not null && held is null) continue;
-                // A missing report can also mean sign-in or a hub outage. Only the waiting
-                // runtime itself can give up a release while its pod still exists.
-                var present = await TryReadPodAsync($"session-{id}", ct) is not null;
                 var expired = await starts.ChangeAsync(owner, id, (s, now) =>
-                    (!present || s.Released is null) && s.Due(now) && !s.Collected
+                    s.CanExpire(now) && !s.Collected
                     ? s with { Expired = true } : null, ct);
                 if (expired is null) continue;
                 await EnsureLockKeptAsync(id, ct);
@@ -2580,7 +2577,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
-        if (rec.StartFiles?.Due(DateTime.UtcNow) == true) throw new InvalidOperationException(StartFiles.TimeoutReason);
+        if (rec.StartFiles?.CanExpire(DateTime.UtcNow) == true) throw new InvalidOperationException(StartFiles.TimeoutReason);
         RefusePendingReplacement(rec);
         if (rec.Mode == SessionMode.Scheduled)
             throw new ArgumentException("Scheduled sessions are not resumed; they run on their schedule.");
