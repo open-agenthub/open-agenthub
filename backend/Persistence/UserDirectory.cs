@@ -175,21 +175,27 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>Upsert the identity seen at login. Keeps existing Slack prefs.</summary>
-    public async Task RecordLoginAsync(string owner, string? email, string? displayName, CancellationToken ct = default)
+    /// <summary>
+    /// Upsert the identity seen at login. Keeps existing Slack prefs. With <paramref name="nameIsUsername"/>
+    /// the name is only a stand-in: it fills an empty field and never replaces the name from the identity provider.
+    /// </summary>
+    public async Task RecordLoginAsync(string owner, string? email, string? displayName, bool nameIsUsername = false,
+        CancellationToken ct = default)
     {
         const string sql = """
             INSERT INTO app_users (owner, email, display_name)
             VALUES (@o, @e, @d)
             ON CONFLICT (owner) DO UPDATE SET
                 email = COALESCE(EXCLUDED.email, app_users.email),
-                display_name = COALESCE(EXCLUDED.display_name, app_users.display_name),
+                display_name = CASE WHEN @u THEN COALESCE(app_users.display_name, EXCLUDED.display_name)
+                                    ELSE COALESCE(EXCLUDED.display_name, app_users.display_name) END,
                 updated_at = now();
             """;
         await using var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("o", owner);
         cmd.Parameters.AddWithValue("e", (object?)email ?? DBNull.Value);
         cmd.Parameters.AddWithValue("d", (object?)displayName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("u", nameIsUsername);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
