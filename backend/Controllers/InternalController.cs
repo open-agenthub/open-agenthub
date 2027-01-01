@@ -689,7 +689,7 @@ public sealed class InternalController : AgentResponseController
         return file is null ? Content("", "application/x-ndjson") : File(file, "application/x-ndjson");
     }
 
-    public record PermissionBody(string Tool, string? Input, string? Kind = null, string? Server = null, string? Nonce = null);
+    public record PermissionBody(string Tool, string? Input, string? Kind = null, string? Server = null, string? Nonce = null, string? InputHash = null);
     public record AgentPolicyBody(string Tool, JsonElement Input);
 
     /// <summary>
@@ -739,8 +739,12 @@ public sealed class InternalController : AgentResponseController
             SessionId = id, Owner = rec.Owner,
             Tool = tool,
             McpServer = resourceServer,
+            InputHash = body.InputHash is { Length: 64 } hash ? hash : null,
+            Launch = Uid("X-Agent-Launch"),
             Summary = accountEmail ? "Sends the signed-in account's email address" : PermissionRequestDescriptor.ForTool(body.Tool)
         };
+        // A person allowed exactly this call a moment ago, and its question was closed so that it is made again.
+        if (!accountEmail && await _permissions.TakeRepeatAsync(req, rec.Mode, ct)) return Ok(new { decision = "allow" });
         // The hook repeats a request whose answer it lost. The first one may have been filed all the
         // same; a second row would be asked twice, and one of the two would answer nothing.
         if (!await _permissions.CreateAsync(req, ct)) return Ok(new { id = req.Id });
@@ -770,18 +774,34 @@ public sealed class InternalController : AgentResponseController
     }
 
     /// <summary>
+    /// The hook is about to close the question this request belongs to, so that the call is made again. Answers
+    /// whether the person's "allow" will count for that call; if not, the question stays with the person.
+    /// </summary>
+    [HttpPost("permission/{reqId}/repeat")]
+    public async Task<IActionResult> OfferRepeat(string id, string reqId, CancellationToken ct)
+    {
+        var rec = await AuthAsync(id, ct);
+        if (rec is null) return Unauthorized();
+        return Ok(new { repeat = await _permissions.OfferRepeatAsync(reqId, rec, Uid("X-Agent-Launch"), ct) });
+    }
+
+    /// <summary>
     /// The hook gave up waiting: mark the request expired and defuse the chat prompt.
     /// Returns the final decision — if a click won the race against this expire, the
     /// hook gets that decision back and can still honor it.
     /// </summary>
     [HttpPost("permission/{reqId}/expire")]
-    public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct)
+    public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct, [FromQuery] bool answeredInSession = false)
     {
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct);
+        var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct, by: answeredInSession ? "session" : null);
         if (resolved is null)
+        {
+            // Decided already. If it was kept for a repeated call, that call will not come from this hook any more.
+            await _permissions.VoidRepeatsAsync(id, ct, reqId);
             return Ok(new { decision = await DecisionForAgentAsync(rec, reqId, ct) ?? "expired" });
+        }
         if (resolved.Platform is { } platform)
             foreach (var e in _promptEditors.Where(e => e.Platform == platform))
                 await e.MarkExpiredAsync(resolved, ct);

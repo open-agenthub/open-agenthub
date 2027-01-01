@@ -170,7 +170,7 @@ public sealed class TelegramUpdateService : BackgroundService
             return;
         }
 
-        var resolved = await _permissions.ResolveAsync(reqId, decision, request.SessionId, ct, request.Owner);
+        var resolved = await _permissions.ResolveAsync(reqId, decision, request.SessionId, ct, request.Owner, "telegram");
         var existing = resolved ?? await _permissions.GetAsync(reqId, request.SessionId, ct);
         if (existing is null || existing.Owner != request.Owner || !await CurrentAsync(existing))
         {
