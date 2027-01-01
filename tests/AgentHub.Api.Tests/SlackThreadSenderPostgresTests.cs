@@ -112,18 +112,35 @@ public class SlackThreadSenderPostgresTests
         Assert.Equal(SlackSenderGate.RefusedNotice, Assert.Single(rig.Slack.Ephemerals).Text);
     }
 
-    [PostgreSqlFact]
-    public async Task CollaboratorReplyAndClickAreAccepted()
+    [PostgreSqlTheory]
+    [InlineData("allow", "Bash")]
+    [InlineData("allowAlways", "Bash")]
+    [InlineData("deny", "Bash")]
+    [InlineData("allow", "NetworkPort(egress 5432/TCP)")]
+    public async Task CollaboratorCanReplyButThePermissionWaitsForTheOwner(string decision, string tool)
     {
         await using var rig = await Rig.CreateAsync();
         await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "bob", ShareRole.Collaborator);
+        await rig.Permissions.DeleteAsync("req1");
+        await rig.Permissions.CreateAsync(new PermissionRequest { Id = "req1", SessionId = "s1", Owner = "alice", Tool = tool });
+        await rig.Permissions.SetPromptMessageAsync("req1", "slack", Channel, "1700000000.000300");
         await rig.TextAsync("U_BOB", Secret);
-        await rig.ClickAsync("U_BOB", "deny");
-
         Assert.Equal(["s1"], rig.Pods.Confirmed);
+
+        await rig.ClickAsync("U_BOB", decision);
+        Assert.Null(await rig.DecisionAsync());
+        Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", tool));
+        Assert.DoesNotContain(rig.Slack.Posts, p => p.Method == "chat.update");
+        var notice = Assert.Single(rig.Slack.Ephemerals);
+        Assert.Equal("U_BOB", notice.User);
+        Assert.Contains("owner", notice.Text);
+
+        await rig.ClickAsync("U_ALICE", "deny");
         Assert.Equal("deny", await rig.DecisionAsync());
-        Assert.Contains(rig.Slack.Posts, p => p.Method == "chat.update" && p.Body.Contains("Denied"));
-        Assert.Empty(rig.Slack.Ephemerals);
+        rig.Slack.Clear();
+        await rig.ClickAsync("U_BOB", "allow");
+        Assert.DoesNotContain(rig.Slack.Posts, p => p.Method == "chat.update");
+        Assert.Equal("U_BOB", Assert.Single(rig.Slack.Ephemerals).User);
     }
 
     [PostgreSqlFact]
@@ -145,6 +162,8 @@ public class SlackThreadSenderPostgresTests
         await rig.TextAsync("U_BOB", "first");
         await rig.Db.Shares.DeleteDirectAsync("alice", "s1", "bob");
         await rig.TextAsync("U_BOB", Secret);
+        await rig.ClickAsync("U_BOB", "allow");
+        Assert.Null(await rig.DecisionAsync());
         Assert.Equal(["s1"], rig.Pods.Confirmed);
     }
 

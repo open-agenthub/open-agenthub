@@ -27,7 +27,7 @@ public sealed record SlackSenderDecision(SlackSenderVerdict Verdict, string? Pri
 
 /// <summary>
 /// Decides whether a Slack user may drive a session from its thread: type into it, ask
-/// "!status", or answer its permission prompts. A session thread can sit in a channel
+/// "!status", or answer questions. Permission buttons also require ownership. A session thread can sit in a channel
 /// (channel override, the instance fallback channel, "!new" in a channel), and everyone in
 /// that channel can post in the thread and click its buttons — so the thread itself is no
 /// proof of who is speaking. The Slack user is mapped to an AgentHub account the same way
@@ -37,12 +37,12 @@ public sealed record SlackSenderDecision(SlackSenderVerdict Verdict, string? Pri
 public sealed class SlackSenderGate(ISlackUserEmails slack, UserDirectory users, ISessionAccessService access)
 {
     public const string UnlinkedNotice =
-        ":lock: Only the session's owner can reply here or answer its prompts. Your Slack account is not linked to an " +
+        ":lock: Your Slack account is not linked to an " +
         "AgentHub account: its Slack email has to match the email of exactly one AgentHub user. " +
         "If the lookup failed, please try again.";
 
     public const string RefusedNotice =
-        ":lock: Only the session's owner (or a Collaborator it is shared with) can reply here or answer its prompts.";
+        ":lock: Only the session owner or a Collaborator can reply here. Only the owner can allow or deny requests.";
 
     // Telling a sender once is enough; a refusal on every message would turn the thread into
     // noise for its owner. In memory only: after a restart, or on another replica, a sender is
