@@ -1,9 +1,9 @@
 // The real session server and the real Claude Code on a made-up setup token, with a stand-in hub and provider.
 //   node server/server.mjs life | nomod <policy answer: empty|404|403|none>
 import assert from 'node:assert/strict'; import crypto from 'node:crypto'; import fs from 'node:fs'; import http from 'node:http'; import path from 'node:path'; import { execFileSync, spawn } from 'node:child_process'
-import { T, LOGINFILE, env as cliEnv, events, clear, setMode, dir, home, filesWith } from '../cli/lib.mjs'
+import { T, LOGINFILE, oneLine, env as cliEnv, events, clear, setMode, dir, home, filesWith } from '../cli/lib.mjs'
 const [which, policy = 'none'] = process.argv.slice(2), RUNTIME = path.resolve(process.env.AGENT), PROXY = +(process.env.PROXY_PORT || 18443), HUB = 18801, PORT = 18802, E = process.env.EVENTS || 'events2.jsonl'
-const sleep = ms => new Promise(r => setTimeout(r, ms)), t0 = Date.now(), say = (...a) => console.log(((Date.now() - t0) / 1000).toFixed(0).padStart(4) + 's', ...a)
+const sleep = ms => new Promise(r => setTimeout(r, ms)), t0 = Date.now(), say = (...a) => console.log(oneLine(((Date.now() - t0) / 1000).toFixed(0).padStart(4) + 's ' + a.join(' ')))
 const until = async (f, ms = 30000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await f()) return true; await sleep(200) } return false }
 
 // The runtime as the image has it, with the mod talking to this server and not to the one of the pod (port 7681).
@@ -51,4 +51,4 @@ try {
     await turn('between'); await sleep(8000); say('after the next turn: taken from the hub', inbox.length === 0, '| on the screen', screen.includes('MESSAGE-ONE'), '| calls', calls().length)
     posts.length = 0; await setMode('policy=' + policy + '&SETUP=429', PROXY); await turn('again'); await sleep(5000); const limit = posts.filter(p => /exhaust|limit|notify/.test(p.path)); say('at the limit, reported:', limit.map(p => p.path + ' ' + p.body.slice(0, 160)).join(' ; ') || 'NOTHING')
   }
-} catch (error) { say('FAILED', error.message); process.exitCode = 1 } finally { try { process.kill(-proc.pid, 'SIGTERM') } catch {} await sleep(1500); try { process.kill(-proc.pid, 'SIGKILL') } catch {} if (process.env.LOG) fs.writeFileSync(process.env.LOG, log + '\n=====\n' + screen + '\n=====\n' + posts.map(p => p.path + ' ' + p.body.slice(0, 300)).join('\n')); fs.rmSync(tmp, { recursive: true, force: true }); process.exit() }
+} catch (error) { say('FAILED', error.message); process.exitCode = 1 } finally { try { process.kill(-proc.pid, 'SIGTERM') } catch {} await sleep(1500); try { process.kill(-proc.pid, 'SIGKILL') } catch {} if (process.env.SHOW_LOG) process.stderr.write(log + '\n=====\n' + screen + '\n=====\n' + posts.map(p => p.path + ' ' + p.body.slice(0, 300)).join('\n')); fs.rmSync(tmp, { recursive: true, force: true }); process.exit() }

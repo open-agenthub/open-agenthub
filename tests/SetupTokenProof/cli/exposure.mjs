@@ -1,4 +1,4 @@
-import fs from 'node:fs'; import { T, home, run, clear, setMode, dir, here, filesWith } from './lib.mjs'
+import fs from 'node:fs'; import { T, home, run, setMode, dir, here, filesWith } from './lib.mjs'
 await setMode()
 const V = { CLAUDE_CODE_OAUTH_TOKEN: T.SETUP }, file = { claudeAiOauth: { accessToken: T.SETUP, expiresAt: Date.now() + 9e9, scopes: ['user:inference'] } }
 fs.writeFileSync(dir + 'fd-x', T.SETUP)

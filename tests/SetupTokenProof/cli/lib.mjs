@@ -10,6 +10,7 @@ export function home(name, file) {
 }
 export const LOGINFILE = () => ({ claudeAiOauth: { accessToken: T.LOGIN, refreshToken: 'rt-1', expiresAt: Date.now() + 8 * 3600e3, scopes: ['user:inference', 'user:profile', 'user:sessions:claude_code'], subscriptionType: 'max', rateLimitTier: 'default_claude_max_20x' } })
 export const env = (d, more, port = 18443) => ({ PATH: '/usr/bin:/bin', HOME: d, TERM: 'xterm-256color', LANG: 'C.UTF-8', HTTPS_PROXY: 'http://127.0.0.1:' + port, HTTP_PROXY: 'http://127.0.0.1:' + port, NODE_EXTRA_CA_CERTS: dir + 'ca.pem', DISABLE_AUTOUPDATER: '1', NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1', ...more })
+export const oneLine = text => String(text).replace(/[\r\n]+/g, ' ')
 export const events = (f = 'events2.jsonl') => fs.existsSync(dir + f) ? fs.readFileSync(dir + f, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []
 export const clear = (f = 'events2.jsonl') => fs.writeFileSync(dir + f, '')
 export const setMode = (q = '', port = 18443) => fetch(`http://127.0.0.1:${port}/mode?${q}`)

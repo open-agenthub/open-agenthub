@@ -157,6 +157,7 @@ public sealed class ClaudeSetupTokenTests
         // The mask is kept for a minute; a token stored in that time must not wait for it.
         Assert.DoesNotContain(Token('b'), (await rig.Service.OwnerMaskAsync("owner"))("it is " + Token('b')));
         var after = (await rig.Service.ListProviderAccountsAsync("owner"))["Claude"].Single();
-        Assert.Equal(("Office", false, (DateOnly?)null), (after.Label, after.NeedsLogin, after.ExpiresAt));
+        Assert.Equal(("Office", false), (after.Label, after.NeedsLogin));
+        Assert.Null(after.ExpiresAt);
     }
 }

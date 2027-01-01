@@ -12,7 +12,7 @@ const driver = require('../../claude/driver');
 const setup = require('../../claude/setup-token');
 const { watchCredential } = require('../../claude/auth-watcher');
 const { createSecretMask } = require('../../common/secret-mask');
-const { createHarness, requestHttp, until } = require('./common-server-harness');
+const { createHarness, requestHttp } = require('./common-server-harness');
 
 const TOKEN = 'sk-ant-oat01-' + 'a'.repeat(80) + '-AA';
 const OTHER = 'sk-ant-oat01-' + 'b'.repeat(80) + '-AA';

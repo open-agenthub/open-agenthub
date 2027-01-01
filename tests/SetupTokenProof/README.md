@@ -10,15 +10,15 @@ The real Claude Code against a stand-in provider on this machine. `mock.mjs` is 
 npm install --ignore-scripts --prefix <folder> @anthropic-ai/claude-code@<version in agent-runtime/claude/Dockerfile>
 export CLAUDE_BIN=<folder>/node_modules/@anthropic-ai/claude-code-linux-x64/claude WORK=<work folder>
 bash cli/prepare.sh "$WORK" ../../agent-runtime/claude/mods/agenthub-fleet
-node cli/mock.mjs &                                          # port 18443
+node cli/mock.mjs >> "$WORK/events2.jsonl" &               # port 18443
 node cli/precedence.mjs                                      # which credential wins
 node cli/exposure.mjs                                        # what tools, hooks and MCP servers can read
-PROXY_PORT=18453 EVENTS=eventsB.jsonl node cli/mock.mjs & node cli/refusal.mjs      # 401, 403, 429, expiry
-PROXY_PORT=18461 EVENTS=events-switch.jsonl node cli/mock.mjs & node cli/tui.mjs switch 18461
+PROXY_PORT=18453 node cli/mock.mjs >> "$WORK/eventsB.jsonl" & node cli/refusal.mjs        # 401, 403, 429, expiry
+PROXY_PORT=18461 node cli/mock.mjs >> "$WORK/events-switch.jsonl" & node cli/tui.mjs switch 18461
 ```
 
 `tui.mjs` runs `status`, `limit`, `policy`, `model`, `refused` or `switch` in the real terminal; each needs a stand-in
-of its own with the matching `EVENTS`. What the real provider answers to a setup token is not measured here.
+of its own that appends to `events-<case>.jsonl`. What the real provider answers to a setup token is not measured here.
 
 ## The session server (`server/`)
 
@@ -26,10 +26,11 @@ The real session server with the real CLI, the hooks as the entrypoint writes th
 the runtime's paths are fixed. `AGENT` is the `agent-runtime` folder, `NODE_PTY` a built `node-pty`.
 
 ```bash
-PROXY_PORT=18791 EVENTS=ev-server.jsonl node cli/mock.mjs &
+PROXY_PORT=18791 node cli/mock.mjs >> "$WORK/ev-server.jsonl" &
 export PROXY_PORT=18791 EVENTS=ev-server.jsonl PROOT=$(which proot) AGENT=../../agent-runtime
 node server/server.mjs life                     # start, replace, sign in, back, refused, masked; WITH_KEY=1 adds an API key
 node server/server.mjs nomod empty              # also 404, 403, none: what is left without the extension (about 2 minutes each)
+# SHOW_LOG=1 prints the server's log and the screen to stderr
 ```
 
 ## A hub from before this (`old-hub/`)
