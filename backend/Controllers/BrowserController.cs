@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentHub.Api.Browser;
+using AgentHub.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -67,7 +68,7 @@ public sealed class BrowserController(
     {
         if (request.ValueKind != JsonValueKind.Object || !request.TryGetProperty("action", out var action) ||
             action.ValueKind != JsonValueKind.String ||
-            action.GetString() is not ("open" or "navigate" or "snapshot" or "click" or "type" or "tabs" or "screenshot"))
+            action.GetString() is not ("open" or "navigate" or "snapshot" or "click" or "type" or "tabs" or "screenshot" or "focusField" or "submitField"))
             return BadRequest();
         (BrowserTarget Target, string Lease)? browser = lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (new BrowserTarget(address, lease.TokenHash), lease.LeaseId) : null;
         if (caller.Run is null && await browsers.GetConnectionAsync(id, ct) is { } connection)
@@ -89,12 +90,22 @@ public sealed class BrowserController(
     [RequestSizeLimit(BrowserDialogApi.MaxRequestBytes)]
     public Task<IActionResult> Dialog(string id, [FromBody] BrowserDialogRequest request,
         [FromServices] IBrowserRuntimeClient runtime, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
+        await BrowserDialogApi.RunAsync(this, await TargetAsync(caller, lease, ct), request, runtime, ct), ct);
+
+    /// <summary>Types a secret of the session by its name (docs/design/browser-secrets.md).</summary>
+    [HttpPost("secret-v3")]
+    [RequestSizeLimit(4096)]
+    public Task<IActionResult> Secret(string id, [FromBody] BrowserSecretRequest request, [FromServices] ISessionService sessions,
+        [FromServices] IBrowserRuntimeClient runtime, [FromServices] ILogger<BrowserController> log, CancellationToken ct) =>
+        ForCallerAsync(id, async (caller, lease) => await BrowserSecretApi.RunAsync(this, caller.Session,
+            await TargetAsync(caller, lease, ct), request.Name, sessions, runtime, log, ct), ct);
+
+    private async Task<(BrowserTarget, string)?> TargetAsync(BrowserCaller caller, BrowserLease? lease, CancellationToken ct)
     {
-        (BrowserTarget, string)? browser = lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (new BrowserTarget(address, lease.TokenHash), lease.LeaseId) : null;
-        if (caller.Run is null && await browsers.GetConnectionAsync(id, ct) is { } connection)
-            browser = (connection.Target, connection.LeaseId);
-        return await BrowserDialogApi.RunAsync(this, browser, request, runtime, ct);
-    }, ct);
+        if (caller.Run is null)
+            return await browsers.GetConnectionAsync(caller.Session.Id, ct) is { } connection ? (connection.Target, connection.LeaseId) : null;
+        return lease is { Phase: BrowserPhase.Running, PodIp: { } address } ? (new BrowserTarget(address, lease.TokenHash), lease.LeaseId) : null;
+    }
 
     [HttpDelete]
     public Task<IActionResult> Stop(string id, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>

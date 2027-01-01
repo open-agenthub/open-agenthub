@@ -29,6 +29,7 @@ INT_VALUES = ('backend.replicas', 'frontend.replicas', 'backend.database.maxPool
 SCHEMA_NAMES = frozenset((
     'AllowedAgentsStore',
     'ApiTokenStore',
+    'BrowserUses',
     'ChatBindingStore',
     'ChatCompletions',
     'ChatLinkCodeStore',

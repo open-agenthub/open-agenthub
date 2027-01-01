@@ -30,7 +30,7 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
     /// <summary><c>CanAnswer</c>: the caller may enter a value or refuse; a viewer only reads.</summary>
     public sealed record SecretRequestInfo(string Id, string SessionId, string? SessionTitle, string Name, string Delivery,
         string? Purpose, string Status, DateTime CreatedAt, string Owner, bool CanAnswer, string? AnsweredBy, DateTime? ResolvedAt,
-        bool CleanupPending = false);
+        bool CleanupPending = false, string? Site = null);
 
     // The title from the stored record rather than the session service, whose lookup also asks
     // the API server for the pod — once per request in a list. Who is answering is told only once
@@ -38,7 +38,7 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
     private async Task<SecretRequestInfo> InfoAsync(SecretRequest r, SessionAccessLevel level, CancellationToken ct, SessionRecord? session = null) =>
         new(r.Id, r.SessionId, (session ?? await records.GetAsync(r.Owner, r.SessionId, ct))?.Title, r.Name, r.Delivery,
             r.Purpose, r.PublicStatus, r.CreatedAt, r.Owner,
-            level >= SessionAccessLevel.Collaborator && r.Open, r.Open || r.CleanupPending ? null : r.AnsweredBy, r.ResolvedAt, r.CleanupPending);
+            level >= SessionAccessLevel.Collaborator && r.Open, r.Open || r.CleanupPending ? null : r.AnsweredBy, r.ResolvedAt, r.CleanupPending, r.Site);
 
     // The request's own owner comes first, so that owners do not depend on the sharing lookup.
     private async Task<SessionAccessLevel> LevelAsync(string owner, string sessionId, CancellationToken ct) =>
@@ -102,6 +102,7 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
         var byOwner = owner == Principal;
         if (!byOwner)
         {
+            // The site too: confirming it is part of answering, choosing another one is not.
             // An id would give the session a secret its owner stored for something else, or replace
             // the value of one that other sessions use. The name and the delivery are the agent's
             // request, not the caller's choice, for the same reason.
@@ -109,11 +110,13 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
                 return StatusCode(StatusCodes.Status403Forbidden, new { error = "stored_secret_is_the_owners" });
             if (string.IsNullOrEmpty(body.Secret?.Value)) return BadRequest("A value is required.");
             body = new ProvideSecretRequestBody(null, new UpsertSessionSecretRequest(request.Name, request.Delivery,
-                body.Secret.Value, EnteredBy(Principal, request.Purpose)) { EnteredByCollaborator = true });
+                body.Secret.Value, EnteredBy(Principal, request.Purpose),
+                Sites: request.Site is null ? null : [request.Site]) { EnteredByCollaborator = true });
         }
         var existingId = (body.Secret?.Id ?? body.SecretId)?.Trim();
         if (string.IsNullOrEmpty(existingId)) existingId = null;
         if (body.Secret is null && existingId is null) return BadRequest("secretId or secret is required.");
+        if (await SiteMissingAsync(request, existingId, body.Secret, ct)) return BadRequest(new { error = "site_not_allowed", site = request.Site });
         var outcome = await Answers.ProvideAsync(request, Principal, existingId, body.Secret, ct);
         return outcome.Result switch
         {
@@ -127,6 +130,19 @@ public sealed class SecretRequestsController(ISecretRequestStore requests, ISess
                 new { error = "secret_not_delivered", replaced = outcome.Replaced, cleanup = Text(outcome.Cleanup) }),
             _ => await NotOpenAsync(id, ct, outcome)
         };
+    }
+
+    // The agent asked for one website. An answer that does not allow it there would only make it ask again, and
+    // adding the site unasked would widen a stored secret, so the owner sends the sites along.
+    private async Task<bool> SiteMissingAsync(SecretRequest request, string? existingId, UpsertSessionSecretRequest? secret, CancellationToken ct)
+    {
+        if (request.Site is null) return false;
+        var stored = existingId is null ? null : (await sessions.ListSessionSecretsAsync(request.Owner, ct)).FirstOrDefault(s => s.Id == existingId);
+        // An unknown id has an error of its own.
+        if (existingId is not null && stored is null) return false;
+        if ((secret?.Delivery?.Trim().ToLowerInvariant() ?? stored?.Delivery) != SessionSecretDelivery.Browser) return false;
+        try { return !(secret?.Sites is { } sites ? BrowserSites.Normalize(sites) : stored?.Sites ?? []).Contains(request.Site); }
+        catch (ArgumentException) { return false; }
     }
 
     // The session can change between the check and the grant; the stored secret has its new value then.

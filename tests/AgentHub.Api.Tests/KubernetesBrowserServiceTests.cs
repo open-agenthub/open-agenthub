@@ -110,6 +110,16 @@ public sealed partial class KubernetesBrowserServiceTests
         var service = Service(leases, new RecordingBrowserCluster(), artifacts);
 
         Assert.Null(await service.MintStateUrlsAsync("lease-1", "wrong"));
+        Assert.Null(await service.LeaseSessionAsync("lease-1", "wrong", default));
+        Assert.Equal("session-1", (await service.LeaseSessionAsync("lease-1", rawToken, default))!.Id);
+        var controller = new AgentHub.Api.Controllers.BrowserLeaseController(service)
+        {
+            ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+        };
+        controller.Request.Headers["X-Agent-Token"] = "session-token";
+        Assert.IsType<Microsoft.AspNetCore.Mvc.UnauthorizedResult>(await controller.Values("lease-1", null!, default));
+        controller.Request.Headers["X-Browser-Token"] = "wrong";
+        Assert.IsType<Microsoft.AspNetCore.Mvc.UnauthorizedResult>(await controller.Values("lease-1", null!, default));
         var urls = await service.MintStateUrlsAsync("lease-1", rawToken);
 
         Assert.NotNull(urls);

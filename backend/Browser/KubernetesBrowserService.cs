@@ -112,6 +112,7 @@ public sealed class KubernetesBrowserService : IBrowserService
                         ControlNamespace = _controlNamespace,
                         // Without an address the supervisor neither restores nor saves anything.
                         CallbackUrl = run is not null ? "" : $"{_callbackBaseUrl}/internal/browser-leases/{lease.LeaseId}/state",
+                        PreparationUrl = $"{_callbackBaseUrl}/internal/browser-leases/{lease.LeaseId}/state/values",
                         Run = run,
                         LeaseToken = rawToken,
                         AgentPodIp = agentPodIp,
@@ -321,20 +322,27 @@ public sealed class KubernetesBrowserService : IBrowserService
         }
     }
 
-    public async Task<BrowserStateUrls?> MintStateUrlsAsync(
-        string leaseId, string token, CancellationToken ct = default)
+    public async Task<SessionRecord?> LeaseSessionAsync(string leaseId, string token, CancellationToken ct, bool prepare = false)
     {
         if (string.IsNullOrEmpty(token) || token.Length > 512) return null;
         var lease = await _leases.GetByLeaseAsync(leaseId, ct);
-        if (lease is null || lease.RunUid is not null) return null;
+        if (lease is null || (!prepare && lease.RunUid is not null)) return null;
         var supplied = HashToken(token);
         if (supplied.Length != lease.TokenHash.Length ||
             !CryptographicOperations.FixedTimeEquals(supplied, lease.TokenHash))
             return null;
 
         var session = await _sessions.GetByIdAsync(lease.SessionId, ct);
+        if (lease.RunUid is not null && session?.Mode != AgentHub.Api.Models.SessionMode.Scheduled) return null;
+        return session;
+    }
+
+    public async Task<BrowserStateUrls?> MintStateUrlsAsync(
+        string leaseId, string token, CancellationToken ct = default)
+    {
+        var session = await LeaseSessionAsync(leaseId, token, ct);
         if (session is null) return null;
-        var key = IArtifactStore.BrowserCookiesKey(SanitizeOwner(session.Owner), lease.SessionId);
+        var key = IArtifactStore.BrowserCookiesKey(SanitizeOwner(session.Owner), session.Id);
         return new BrowserStateUrls(
             _artifacts.PresignGet(key, StateUrlTtl),
             _artifacts.PresignPut(key, StateUrlTtl));

@@ -93,6 +93,16 @@ public interface ISessionService
     /// hook sends on to the chat relays. Default unchanged, for test doubles without secrets.</summary>
     Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default)
         => Task.FromResult(text);
+    Task<bool> HasBrowserGrantAsync(Persistence.SessionRecord session, string name, CancellationToken ct)
+        => throw new NotSupportedException();
+    Task<bool> RememberBrowserUseAsync(Persistence.SessionRecord session, string secretId)
+        => throw new NotSupportedException();
+    Task<(bool Restricted, IReadOnlyList<BrowserSecret> Used)> PrepareBrowserAsync(Persistence.SessionRecord session, CancellationToken ct)
+        => throw new NotSupportedException();
+    /// <summary>The secret of that name the session may have typed into its browser, with its value for the browser
+    /// pod alone. Null when it has none, or one that is delivered another way.</summary>
+    Task<BrowserSecret?> BrowserSecretAsync(Persistence.SessionRecord session, string name, CancellationToken ct = default)
+        => Task.FromResult<BrowserSecret?>(null);
     /// <summary>The same with everything the owner stored, whichever session holds it: for texts about several
     /// sessions, or about deleted ones. Kept for a short time.</summary>
     Task<Func<string, string>> OwnerMaskAsync(string owner, CancellationToken ct = default) => Task.FromResult<Func<string, string>>(text => text);

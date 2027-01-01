@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { chromium } from 'playwright-core';
 import { z } from 'zod';
-import { BrowserBackendClient, START_ERRORS } from './client.mjs';
+import { BrowserBackendClient, SECRET_ERRORS, START_ERRORS } from './client.mjs';
 import { PageClient } from './page-client.mjs';
 import browserTexts from '../common/browser-texts.js';
 
@@ -14,6 +14,9 @@ const text = value => ({
 const image = (data, mimeType) => ({ content: [{ type: 'image', data, mimeType }] });
 
 const ACTION_ERRORS = {
+  ...SECRET_ERRORS,
+  invalid_browser_text: 'Give either text or secret, not both.',
+  browser_text_unavailable: 'The page text could not be checked for secrets, so it is not shown. Try again.',
   browser_text_not_entered: 'The field did not take the text; nothing was typed. Take a new snapshot.',
   browser_text_unconfirmed: 'It could not be confirmed that the field holds the text. Take a new snapshot or a screenshot, and do not type again before you have looked.'
 };
@@ -55,12 +58,17 @@ const register = (name, config, handler) => server.registerTool(name, config, as
   let fault;
   const faulted = new Promise((_, reject) => { fault = reject; });
   inFlight.add(fault);
-  const run = () => handler(input ?? {});
   const lifecycle = ['browser_status', 'browser_start', 'browser_stop', 'browser_dialog'].includes(name);
+  const run = async () => {
+    const value = await handler(input ?? {});
+    if (value?.content) return value;
+    return text(value);
+  };
   try { return await Promise.race([lifecycle ? run() : pageAction(run), faulted]); }
   catch (error) {
     const code = await browser.recover() ? 'browser_connection_lost' : safeError(error);
-    return { ...text({ error: code, message: START_ERRORS[code] ?? ACTION_ERRORS[code] }), isError: true };
+    return { ...text({ error: code, message: START_ERRORS[code] ?? ACTION_ERRORS[code],
+      ...(Object.hasOwn(SECRET_ERRORS, code) && error.site && { site: error.site }) }), isError: true };
   } finally {
     inFlight.delete(fault);
   }
@@ -68,32 +76,38 @@ const register = (name, config, handler) => server.registerTool(name, config, as
 
 register('browser_start', {
   description: 'Start this agent session’s isolated visible Chromium browser.', inputSchema: z.object({})
-}, async () => text(await browser.start()));
+}, async () => browser.start());
 register('browser_status', {
   description: 'Get the state of this session’s visible browser.', inputSchema: z.object({})
-}, async () => text(await browser.status()));
+}, async () => browser.status());
 register('browser_stop', {
   description: 'Stop this session’s visible browser and release its resources.', inputSchema: z.object({})
-}, async () => text(await browser.stop()));
+}, async () => browser.stop());
 register('browser_navigate', {
   description: 'Navigate the active browser tab to an HTTP or HTTPS URL.',
   inputSchema: z.object({ url: z.string().url().max(4096) })
-}, async ({ url }) => text(await browser.navigate(url)));
+}, async ({ url }) => browser.navigate(url));
 register('browser_snapshot', {
   description: 'Return visible page text and current-revision element references.', inputSchema: z.object({})
-}, async () => text(await browser.snapshot()));
+}, async () => browser.snapshot());
 register('browser_click', {
   description: 'Click an element reference from the latest browser snapshot.',
   inputSchema: z.object({ ref: z.string().regex(/^e\d+-\d+$/).max(64) })
-}, async ({ ref }) => text(await browser.click(ref)));
+}, async ({ ref }) => browser.click(ref));
 register('browser_type', {
-  description: 'Replace text in an element from the latest snapshot.',
+  description: 'Replace text in an element from the latest snapshot. Give either text, or secret: the name of a '
+    + 'browser secret of this session, which AgentHub then types itself, only on websites its owner allows. '
+    + 'You never see its value.',
   inputSchema: z.object({
     ref: z.string().regex(/^e\d+-\d+$/).max(64),
-    text: z.string().max(32_768),
+    text: z.string().max(32_768).optional(),
+    secret: z.string().min(1).max(64).optional(),
     submit: z.boolean().optional().default(false)
   })
-}, async ({ ref, text: value, submit }) => text(await browser.type(ref, value, submit)));
+}, async ({ ref, text: value, secret, submit }) => {
+  if ((value === undefined) === (secret === undefined)) throw new Error('invalid_browser_text');
+  return secret === undefined ? browser.type(ref, value, submit) : browser.typeSecret(ref, secret, submit);
+});
 register('browser_screenshot', {
   description: 'Capture the active tab as a PNG or JPEG image.',
   inputSchema: z.object({
@@ -115,7 +129,7 @@ register('browser_dialog', {
 }, async input => {
   if ((input.id === undefined) !== (input.accept === undefined) ||
       (input.promptText !== undefined && !input.accept)) throw new Error('invalid_dialog_answer');
-  return text(await backend.dialog(input) ?? { answered: true });
+  return await backend.dialog(input) ?? { answered: true };
 });
 
 register('browser_tabs', {
@@ -125,7 +139,7 @@ register('browser_tabs', {
     index: z.number().int().min(0).max(50).optional(),
     url: z.string().url().max(4096).optional()
   })
-}, async ({ action, index, url }) => text(await browser.tabs(action, index, url)));
+}, async ({ action, index, url }) => browser.tabs(action, index, url));
 
 function safeError(error) {
   const message = error instanceof Error ? error.message : '';
@@ -147,7 +161,7 @@ function safeError(error) {
 // is dropped and the next call connects again. stderr only: stdout is the MCP stream.
 for (const event of ['uncaughtException', 'unhandledRejection']) {
   process.on(event, error => {
-    console.error(`[agenthub-browser] ${event}: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`[agenthub-browser] ${event}`);
     for (const fail of inFlight) fail(new Error('browser_operation_failed'));
     browser.drop();
   });

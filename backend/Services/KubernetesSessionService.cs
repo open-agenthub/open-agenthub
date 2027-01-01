@@ -241,6 +241,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         if (await ReadSecretOrNullAsync(UserSecretsName(owner), ct) is null) return;
         var removed = await ChangeUserSecretsAsync(owner, data => SessionSecretStore.Remove(data, id), ct);
+        await _store.ForgetBrowserUseAsync(owner, id, CancellationToken.None);
         if (removed) _log.LogInformation("Removed a secret for {Owner}", owner);
         // Strict, unlike a store write (#303): success has to mean no copy still holds the value,
         // and a delete repeated after a failure — the id already gone from the store — runs the
@@ -259,6 +260,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (await ReadSecretOrNullAsync(UserSecretsName(owner), CancellationToken.None) is not null
             && await ChangeUserSecretsAsync(owner, data => SessionSecretStore.Remove(data, secretId), CancellationToken.None))
             _log.LogInformation("Removed the secret of an answer that did not stand");
+        await _store.ForgetBrowserUseAsync(owner, secretId, CancellationToken.None);
         return true;
     }
 
@@ -437,8 +439,45 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             ? Encoding.UTF8.GetString(raw) : record?.McpConfigJson;
         var values = (files ?? new Dictionary<string, byte[]>())
             .Concat(env ?? new Dictionary<string, byte[]>())
+            .Concat(record is null ? [] : (await BrowserSecretsAsync(record, ct)).Select(s => KeyValuePair.Create(s.Name, s.Value)))
             .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config)).ToList();
         return texts.Select(text => SecretMask.Apply(text, values)).ToList();
+    }
+
+    public async Task<bool> HasBrowserGrantAsync(SessionRecord session, string name, CancellationToken ct)
+    {
+        var store = (await ReadSecretOrNullAsync(UserSecretsName(session.Owner), ct))?.Data;
+        var grants = (await SecretAccessResolverAsync(session.Owner, store, ct)).Effective(session);
+        return SessionSecretStore.Read(store).Count(entry => entry.Name == name &&
+            entry.Delivery == SessionSecretDelivery.Browser && grants.Contains(entry.Id)) == 1;
+    }
+
+    public Task<bool> RememberBrowserUseAsync(SessionRecord session, string secretId)
+        => _store.RecordBrowserUseAsync(session.Id, session.Owner, secretId, CancellationToken.None);
+
+    public async Task<(bool Restricted, IReadOnlyList<BrowserSecret> Used)> PrepareBrowserAsync(SessionRecord session, CancellationToken ct)
+    {
+        var used = await _store.BrowserUsesAsync(session.Id, session.Owner, ct);
+        var granted = await BrowserSecretsAsync(session, ct);
+        // A routine always starts without cookies. It needs the access mode only.
+        return (granted.Count != 0 || used.Count != 0, session.Mode == SessionMode.Scheduled
+            ? [] : granted.Where(secret => used.Contains(secret.Id)).ToList());
+    }
+
+    public async Task<BrowserSecret?> BrowserSecretAsync(SessionRecord session, string name, CancellationToken ct = default)
+        // Two of one name are refused wherever a session's set is decided. Should two edits at once have produced
+        // them, neither is used, as in SessionSecretDeliveryFactory.
+        => (await BrowserSecretsAsync(session, ct)).Where(s => s.Name == name).ToList() is [var only] ? only : null;
+
+    // These have no copy per session: the pod never holds them, and a revoked one is gone with the next request.
+    private async Task<IReadOnlyList<BrowserSecret>> BrowserSecretsAsync(SessionRecord session, CancellationToken ct)
+    {
+        var store = (await ReadSecretOrNullAsync(UserSecretsName(session.Owner), ct))?.Data;
+        var stored = SessionSecretStore.Read(store).Where(e => e.Delivery == SessionSecretDelivery.Browser).ToList();
+        if (stored.Count == 0) return [];
+        var allowed = (await SecretAccessResolverAsync(session.Owner, store, ct)).Effective(session);
+        return stored.Where(e => allowed.Contains(e.Id))
+            .Select(e => new BrowserSecret(e.Id, e.Name, e.Sites ?? [], e.AnyField, SessionSecretStore.Value(store, e.Id)!)).ToList();
     }
 
     /// <summary>

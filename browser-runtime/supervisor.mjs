@@ -1,3 +1,5 @@
+import { BrowserPort, BrowserProcess } from './browser-process.mjs';
+import { PageText } from './page-text.mjs';
 import { PageTools } from './page-tools.mjs';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { execFile as execFileCallback } from 'node:child_process';
@@ -42,6 +44,8 @@ const ALLOWED_SAME_SITE = new Set(['Strict', 'Lax', 'None']);
 // supervisor and Chromium's input pipeline; far above anything typed into a form.
 export const MAX_CLIPBOARD_CHARS = 262_144;
 const MAX_CLIPBOARD_REQUEST_BYTES = 2 * 1024 * 1024;
+// A secret has at most 16 KiB; JSON can write each byte as six.
+const MAX_SECRET_REQUEST_BYTES = 128 * 1024;
 // An error whose message is written in this file and holds at most a number. Only these messages
 // reach the log: those of Playwright and of a parser can quote the data they failed on.
 class SupervisorError extends Error {}
@@ -53,6 +57,14 @@ class ClipboardRequestError extends Error {
 }
 class ClipboardTargetError extends ClipboardRequestError {
   constructor(message) { super(message, 409); }
+}
+
+// Of one line: a line break would end the field or send the form.
+export function validateSecret(value) {
+  const { text, sites, anyField = false } = value ?? {};
+  if (typeof text !== 'string' || [...text].length < 8 || /[\r\n\0]/.test(text) || typeof anyField !== 'boolean' ||
+      !Array.isArray(sites) || !sites.every(site => typeof site === 'string')) throw new ClipboardRequestError('Secret request is invalid');
+  return { text, sites, anyField };
 }
 
 export function validateClipboardText(value) {
@@ -83,6 +95,35 @@ export function readActiveElement() {
   let active = document.activeElement;
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
   return active;
+}
+
+// Also in the isolated world. Checks the site and the field and types in one step, so nothing can
+// change in between, and only the document that was checked can get the text: execCommand acts on its
+// own document, while Input.insertText follows the focus. The site is the origin of this very
+// document, not of the page around it: a sign-in form in a frame belongs to the frame's site.
+export function typeIntoField(text, sites, anyField) {
+  const site = self.origin;
+  if (!site.startsWith('https://')) return { refused: 'not_https', site };
+  if (!sites.includes(site)) return { refused: 'site_not_allowed', site };
+  let field = document.activeElement;
+  while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+  const input = field instanceof HTMLInputElement;
+  if (!input && !(field instanceof HTMLTextAreaElement)) return { refused: 'no_field', site };
+  if (!(input && field.type === 'password')) {
+    if (input && !['text', 'email', 'tel', 'url', 'search', 'number'].includes(field.type)) return { refused: 'no_field', site };
+    if (!anyField) return { refused: 'not_a_password_field', site };
+  }
+  if (field.disabled || field.readOnly) return { refused: 'not_editable', site };
+  if (field.maxLength >= 0 && field.maxLength < text.length) return { refused: 'too_long', site };
+  // The field can be focused by a person as well as by the page tool.
+  field.setAttribute('data-agenthub-secret', '');
+  field.select();
+  // Selecting runs no script of the page, and nothing else can between these lines. Checked nonetheless,
+  // because the text cannot be taken back.
+  if (field.getRootNode().activeElement !== field) return { refused: 'no_field', site };
+  if (!document.execCommand('insertText', false, text)) return { refused: 'not_editable', site };
+  // The page can have changed it while it was typed.
+  return field.value === text ? { typed: true, site } : { refused: 'unconfirmed', site };
 }
 
 // The active element is a frame, or holds one in a closed shadow root, and which one is not known.
@@ -294,7 +335,14 @@ export class BrowserSupervisor {
     this.restoreBudgetMs = options.restoreBudgetMs ?? RESTORE_BUDGET_MS;
     this.addCookiesSettleMs = options.addCookiesSettleMs ?? ADD_COOKIES_SETTLE_MS;
     this.clipboardBudgetMs = options.clipboardBudgetMs ?? CLIPBOARD_BUDGET_MS;
-    this.pageTools = new PageTools(this.cdpUrl);
+    this.pageText = new PageText();
+    this.pageTools = new PageTools(this.cdpUrl, this.pageText.read);
+    this.preparationUrl = options.preparationUrl ?? (process.env.AGENTHUB_BROWSER_PREPARATION_URL ||
+      (this.callbackUrl ? this.callbackUrl + '/values' : ''));
+    this.process = options.launcher;
+    this.port = options.compatibility;
+    this.textReady = !this.preparationUrl && !this.token;
+    this.restricted = false;
     this.healthPort = options.healthPort ?? 6081;
     this.sleep = options.sleep ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
     this.resizeTail = Promise.resolve();
@@ -398,7 +446,7 @@ export class BrowserSupervisor {
       const now = await this.locateFocus(opened);
       if (now.key !== found.key) throw new ClipboardTargetError('The focus moved');
       if (Date.now() > deadline) throw new ClipboardTargetError('Chromium took too long');
-      return await action(now.frame.session, now.frame.text);
+      return await action(now.frame.session, now.frame.text, now.frame);
     } finally {
       // Not awaited: a stuck page may never answer.
       for (const focus of opened.values()) focus.close();
@@ -504,6 +552,44 @@ export class BrowserSupervisor {
     });
   }
 
+  // Types a stored secret into the field in use, on the sites its owner allows
+  // (docs/session-secrets.md). The hub sends both, and neither it nor the agent can tell which site
+  // the field is on; only this place can. The answer never holds the value.
+  async typeSecret({ text, sites, anyField }) {
+    return this.withFocusedFrame(async (session, _, frame) => {
+      const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agenthub-focus' });
+      const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+        functionDeclaration: typeIntoField.toString(), executionContextId, returnByValue: true,
+        arguments: [text, sites, anyField].map(value => ({ value })),
+      });
+      if (exceptionDetails || !result?.value) throw new SupervisorError('The field could not be read');
+      return result.value;
+    });
+  }
+
+  // Errors are reported by status only: a parser's message can quote the value.
+  async handleSecretRequest(request, response) {
+    response.setHeader('Cache-Control', 'no-store');
+    try {
+      const body = await readJsonRequestBounded(request, MAX_SECRET_REQUEST_BYTES, ClipboardRequestError);
+      // Required, unlike for a dialog: by the time a value arrives, another browser can have the address.
+      if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) throw new ClipboardTargetError('Another browser is meant');
+      if (!await this.prepareText()) return response.writeHead(503).end();
+      const secret = validateSecret(body);
+      if (this.exposed || this.restarting || (this.process && !this.restricted)) return response.writeHead(409).end();
+      // A lost response can leave the value in the document.
+      this.pageText.remember(secret.text, body.name, secret.sites);
+      const answer = await this.typeSecret(secret);
+      if (answer.site) answer.site = this.pageText.forOrigin(answer.site)(answer.site, true);
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(answer));
+    } catch (error) {
+      if (error instanceof ClipboardTargetError) diagnostic('secret not typed');
+      response.writeHead(error instanceof ClipboardRequestError ? error.status : error instanceof SyntaxError ? 400 : 500);
+      response.end();
+    }
+  }
+
   // Clipboard text is the user's own data: a failure is reported by status only and the text
   // never reaches a log line.
   async handleClipboardRequest(request, response) {
@@ -539,11 +625,19 @@ export class BrowserSupervisor {
     // initiating frame. A tab can close before the extra session attaches.
     try {
       const session = await this.context.newCDPSession(page);
+      const origins = new Map();
+      session.on('Page.frameNavigated', ({ frame }) => origins.set(frame.id, frame.securityOrigin));
+      session.on('Page.frameDetached', ({ frameId }) => origins.delete(frameId));
       session.on('Page.javascriptDialogOpening', event => {
-        this.dialogOrigins.set(page, dialogOrigin(event.url));
+        this.dialogOrigins.set(page, { site: dialogOrigin(event.url), origin: origins.get(event.frameId) });
       });
       session.on('Page.javascriptDialogClosed', () => this.dialogOrigins.delete(page));
       await session.send('Page.enable');
+      function remember({ frame, childFrames }) {
+        if (!origins.has(frame.id)) origins.set(frame.id, frame.securityOrigin);
+        childFrames?.forEach(remember);
+      }
+      remember((await session.send('Page.getFrameTree')).frameTree);
     } catch { this.dialogOrigins.delete(page); }
   }
 
@@ -561,10 +655,17 @@ export class BrowserSupervisor {
       const body = await readJsonRequestBounded(request, 65536);
       const [dialog, id] = this.dialogs.entries().next().value ?? [];
       if (body?.accept == null && body?.id == null) {
+        // The dialog and its frame information arrive on separate connections.
+        if (dialog && this.pageText.active) {
+          for (let n = 0; n < 20 && !this.dialogOrigins.has(dialog.page()); n++) await this.sleep(5);
+          if (!this.dialogs.has(dialog)) return response.end(JSON.stringify({ pending: null }));
+        }
+        const source = dialog && this.dialogOrigins.get(dialog.page());
+        const mask = this.pageText.forDialog(source?.origin);
         const pending = dialog ? {
-          id, origin: this.dialogOrigins.get(dialog.page()) ?? null,
-          type: dialog.type(), message: dialog.message().slice(0, 4096),
-          defaultPrompt: dialog.defaultValue().slice(0, 4096)
+          id, origin: mask(source?.site, true) ?? null,
+          type: dialog.type(), message: mask(dialog.message(), false, 4096).slice(0, 4096),
+          defaultPrompt: mask(dialog.defaultValue(), false, 4096).slice(0, 4096)
         } : null;
         response.end(JSON.stringify({ pending }));
         return;
@@ -594,6 +695,21 @@ export class BrowserSupervisor {
       response.end();
       return;
     }
+    if (request.method === 'POST' && request.url === '/secret/prepare-v3') {
+      if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) return response.writeHead(409).end();
+      try {
+        if (!await this.prepareText()) return response.writeHead(503).end();
+        if (this.exposed || this.restarting) {
+          this.restarting ??= this.restartPrivate();
+          await this.restarting;
+          return response.writeHead(202).end();
+        }
+        await this.process?.restrict();
+        this.restricted = true;
+        return response.writeHead(204).end();
+      } catch { return response.writeHead(503).end(); }
+    }
+    if (this.restarting && request.url !== '/healthz') return response.writeHead(503).end();
     if (request.method === 'POST' && request.url === '/page' &&
         request.headers['content-type']?.split(';')[0] === 'application/json') {
       if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) {
@@ -601,7 +717,9 @@ export class BrowserSupervisor {
         return;
       }
       try {
-        const result = await this.pageTools.handle(await readJsonRequestBounded(request, 256 * 1024));
+        const body = await readJsonRequestBounded(request, 256 * 1024);
+        const result = body?.action === 'open' || await this.prepareText()
+          ? await this.pageTools.handle(body) : { error: 'browser_text_unavailable' };
         response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         response.end(JSON.stringify(result));
       } catch { response.writeHead(400).end(); }
@@ -609,12 +727,17 @@ export class BrowserSupervisor {
     }
     if (request.method === 'POST' && request.url === '/dialog' &&
         request.headers['content-type']?.split(';')[0] === 'application/json') {
+      if (!await this.prepareText()) return response.writeHead(503).end();
       await this.handleDialog(request, response);
       return;
     }
     if (health) {
       response.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
       response.end('ok');
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/secret/type-v3') {
+      await this.handleSecretRequest(request, response);
       return;
     }
     if (request.method === 'POST' && (request.url === '/clipboard/paste' || request.url === '/clipboard/copy')) {
@@ -638,8 +761,7 @@ export class BrowserSupervisor {
     response.end();
   }
 
-  async start() {
-    const deadline = Date.now() + this.startBudgetMs;
+  async attach(deadline) {
     await waitForCdp(this.cdpUrl, this.fetch, Math.min(CDP_READY_TIMEOUT_MS, this.startBudgetMs));
     // Playwright reads a timeout of 0 as none.
     this.browser = await this.connect(this.cdpUrl, Math.max(1, deadline - Date.now()));
@@ -655,7 +777,40 @@ export class BrowserSupervisor {
     await Promise.all(this.context.pages().map(page => this.watchDialogPage(page)));
     await this.context.addInitScript(openPopupsAsTabs);
     this.context.on('page', page => void this.keepInFirstWindow(page).catch(() => undefined));
+  }
+
+  async restartPrivate() {
+    await this.port.close();
+    await this.process.restrict();
+    this.pageTools.close();
+    this.dialogs.clear();
+    const checkpoint = this.mayCheckpoint;
+    this.mayCheckpoint = false;
+    await this.checkpointTail;
+    const cookies = await this.context.cookies();
+    await this.process.stop();
+    await this.process.start();
+    await this.attach(Date.now() + this.startBudgetMs);
+    await this.context.addCookies(cookies);
+    this.mayCheckpoint = checkpoint;
+    this.exposed = false;
+    this.restricted = true;
+    // Clear only on success. A rejected restart keeps this browser unavailable
+    // because we cannot tell which parts of the transition completed.
+    this.restarting = null;
+  }
+
+  async start() {
+    const deadline = Date.now() + this.startBudgetMs;
+    this.restricted = await this.process?.restricted() ?? false;
+    await this.process?.start();
+    await this.attach(deadline);
+    await this.prepareText(Math.max(1, Math.min(3000, deadline - Date.now())));
     await this.restore(Math.min(this.restoreBudgetMs, deadline - Date.now()));
+    if (this.textReady && !this.restricted && this.port) {
+      await this.port.open();
+      this.exposed = true;
+    }
     this.timer = this.setInterval(() => void this.checkpoint(), this.checkpointSeconds * 1000);
     this.timer.unref?.();
     this.healthServer = http.createServer((request, response) => {
@@ -665,6 +820,33 @@ export class BrowserSupervisor {
       this.healthServer.once('error', reject);
       this.healthServer.listen(this.healthPort, '0.0.0.0', resolve);
     });
+  }
+
+  async prepareText(timeout = 3000) {
+    if (this.textReady) return true;
+    const signal = AbortSignal.timeout(timeout);
+    this.preparing ??= untilAborted(this.loadText(signal), signal).catch(() => false).finally(() => { this.preparing = null; });
+    return this.preparing;
+  }
+
+  async loadText(signal) {
+    if (!this.token || !this.preparationUrl) return false;
+    try {
+      const response = await this.fetch(this.preparationUrl, {
+        headers: { 'X-Browser-Token': this.token }, redirect: 'error', signal
+      });
+      if (!response.ok) return false;
+      const { restricted, entries } = await readJsonBounded(response, 8 * 1024 * 1024);
+      if (typeof restricted !== 'boolean') return false;
+      if (signal.aborted) return false;
+      if (!Array.isArray(entries) || !entries.every(item => typeof item?.text === 'string' &&
+          item.text && typeof item.name === 'string' && Array.isArray(item.sites) && item.sites.every(site => typeof site === 'string'))) return false;
+      for (const { text, name, sites } of entries) this.pageText.remember(text, name, sites);
+      this.restricted ||= restricted || entries.length > 0;
+      if (this.restricted) await this.process?.restrict();
+      this.textReady = true;
+      return true;
+    } catch { return false; }
   }
 
   async stateUrls(signal) {
@@ -786,11 +968,13 @@ export class BrowserSupervisor {
   async shutdown() {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    await this.port?.close();
     this.pageTools.close();
     if (this.timer) this.clearInterval(this.timer);
     await Promise.race([this.checkpoint(), new Promise(resolve => { const timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS); timer.unref?.(); })]);
     if (this.healthServer) await new Promise(resolve => this.healthServer.close(resolve));
     await this.browser?.close().catch(error => diagnostic('browser disconnect failed', error));
+    await this.process?.stop();
   }
 }
 
@@ -874,7 +1058,11 @@ function errorCategory(error) {
 }
 
 async function main() {
-  const supervisor = new BrowserSupervisor();
+  const [, , command, ...args] = process.argv;
+  const launcher = command ? new BrowserProcess(command, args, process.env.AGENTHUB_BROWSER_DATA_DIR || '/data',
+    () => process.exit(1)) : null;
+  const supervisor = new BrowserSupervisor({ launcher, compatibility: new BrowserPort() });
+  delete process.env.AGENTHUB_BROWSER_LEASE_TOKEN;
   const terminate = async () => { await supervisor.shutdown(); process.exit(0); };
   process.once('SIGTERM', terminate);
   process.once('SIGINT', terminate);

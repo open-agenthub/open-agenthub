@@ -42,12 +42,16 @@ if [ ! -e "$AGENTHUB_BROWSER_X11_SOCKET_DIR/X99" ]; then
   echo "$name-early" >> "$AGENTHUB_TEST_EVENTS"
   exit 42
 fi
+if [ "$name" = "websockify" ]; then
+  [ -z "$AGENTHUB_BROWSER_LEASE_TOKEN" ] || exit 43
+  [ "$AGENTHUB_BROWSER_VIEWER_TOKEN" = c68181ba1f1f10bf0ad670f0591b969d59474c008d11070b64a9862a6dd8aec0 ] || exit 44
+fi
 echo "$name" >> "$AGENTHUB_TEST_EVENTS"
-if [ "$name" = "x11vnc" ] || [ "$name" = "chromium" ]; then echo "$name-args:$*" >> "$AGENTHUB_TEST_EVENTS"; fi
+if [ "$name" = "x11vnc" ] || [ "$name" = "node" ]; then echo "$name-args:$*" >> "$AGENTHUB_TEST_EVENTS"; fi
 trap 'exit 0' TERM INT
 while :; do sleep 1; done
 `;
-    for (const name of ['chromium', 'x11vnc', 'websockify', 'socat', 'node']) {
+    for (const name of ['x11vnc', 'websockify', 'node']) {
       await writeExecutable(path.join(binDirectory, name), dependentStub);
     }
 
@@ -55,6 +59,7 @@ while :; do sleep 1; done
       env: {
         ...process.env,
         PATH: `${binDirectory}:${process.env.PATH}`,
+        AGENTHUB_BROWSER_LEASE_TOKEN: 'fixture',
         AGENTHUB_BROWSER_X11_SOCKET_DIR: socketDirectory,
         AGENTHUB_BROWSER_X11_READY_ATTEMPTS: '50',
         // The real /data only exists inside the image, and creating it needs root.
@@ -66,7 +71,9 @@ while :; do sleep 1; done
 
     await waitFor(async () => {
       const events = await readEvents(eventsFile);
-      return events.some(event => event === 'node' || event === 'node-early') || child.exitCode !== null;
+      // The supervisor starts before the two display processes.
+      return (events.includes('node') && events.filter(event => event === 'websockify').length === 2)
+        || child.exitCode !== null;
     }, 5_000);
 
     // A script that already died (say, because a directory could not be created) has
@@ -87,6 +94,7 @@ while :; do sleep 1; done
     assert.ok(events.includes('Xvfb-ready'), `Xvfb never became ready: ${events.join(', ')}`);
     assert.ok(!events.some(event => event.endsWith('-early')), `display consumer started early: ${events.join(', ')}`);
 
+    assert.equal(events.filter(event => event === 'websockify').length, 2);
     const vncArguments = events.filter(event => event.startsWith('x11vnc-args:'));
     assert.equal(vncArguments.length, 2, `Expected writable and view-only x11vnc processes: ${events.join(', ')}`);
     assert.ok(vncArguments.every(event => event.includes('-xrandr resize')),
@@ -94,9 +102,9 @@ while :; do sleep 1; done
     assert.ok(vncArguments.every(event => / -nosel /.test(event)),
       `x11vnc processes would share the browser clipboard with every viewer: ${vncArguments.join(', ')}`);
 
-    const chromiumArguments = events.filter(event => event.startsWith('chromium-args:'));
+    const chromiumArguments = events.filter(event => event.startsWith('node-args:/opt/browser/supervisor.mjs chromium'));
     assert.equal(chromiumArguments.length, 1, `Expected one Chromium process: ${events.join(', ')}`);
-    const switches = chromiumArguments[0].slice('chromium-args:'.length).split(' ');
+    const switches = chromiumArguments[0].slice('node-args:/opt/browser/supervisor.mjs chromium'.length).split(' ');
     // A pod has no GPU, and without this opt-in Chromium hands out no WebGL context at all.
     assert.ok(switches.includes('--enable-unsafe-swiftshader'),
       `Chromium is not opted into software WebGL, so getContext('webgl') returns null: ${switches.join(' ')}`);
@@ -110,7 +118,7 @@ while :; do sleep 1; done
     assert.ok(switches.includes('--no-sandbox'), `Chromium cannot start in the pod without --no-sandbox: ${switches.join(' ')}`);
 
     const readyIndex = events.indexOf('Xvfb-ready');
-    for (const name of ['chromium', 'x11vnc', 'websockify', 'socat', 'node']) {
+    for (const name of ['x11vnc', 'websockify', 'node']) {
       const index = events.indexOf(name);
       assert.ok(index > readyIndex, `${name} started before Xvfb: ${events.join(', ')}`);
     }

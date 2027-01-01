@@ -4,7 +4,7 @@ import { cpSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { resolve, join } from 'node:path';
-import { launchBrowser } from '../../browser-runtime/test/launch-browser.mjs';
+import { emptyBrowserState, launchBrowser } from '../../browser-runtime/test/launch-browser.mjs';
 import { BrowserSupervisor } from '../../browser-runtime/supervisor.mjs';
 
 const require = createRequire(resolve('agent-runtime/session-agent/package.json'));
@@ -35,7 +35,7 @@ async function connect() {
 }
 async function start() {
   const cdpUrl = await launchBrowser({ diagnostic: console.log }, cleanup);
-  const supervisor = new BrowserSupervisor({ cdpUrl, token: 'fixture', leaseId: 'first' });
+  const supervisor = new BrowserSupervisor({ cdpUrl, ...emptyBrowserState, leaseId: 'first' });
   await supervisor.start();
   cleanup.push(() => supervisor.shutdown());
   return supervisor;

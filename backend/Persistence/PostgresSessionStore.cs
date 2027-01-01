@@ -201,6 +201,11 @@ public interface ISessionStore
         return true;
     }
     Task SetTerminalApprovalAsync(string id, string owner, Guid waitId, bool open, CancellationToken ct = default) => Task.CompletedTask;
+    Task<bool> RecordBrowserUseAsync(string session, string owner, string secret, CancellationToken ct)
+        => throw new NotSupportedException();
+    Task<IReadOnlySet<string>> BrowserUsesAsync(string session, string owner, CancellationToken ct)
+        => throw new NotSupportedException();
+    Task ForgetBrowserUseAsync(string owner, string secret, CancellationToken ct) => Task.CompletedTask;
     Task SetQuestionPendingAsync(string id, bool pending, CancellationToken ct = default);
     Task AskAsync(string id, Guid question, CancellationToken ct) => SetQuestionPendingAsync(id, true, ct);
     /// <summary>Records whether a question dialog is open, and its question (#361).</summary>
@@ -401,6 +406,22 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS scheduled_browser BOOLEAN NOT NULL DEFAULT FALSE;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
+        await SchemaScript.ApplyAsync(_db, "BrowserUses", """
+            CREATE TABLE IF NOT EXISTS browser_uses (
+                session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                owner text NOT NULL,
+                secret_id text NOT NULL,
+                PRIMARY KEY(session_id,owner,secret_id)
+            );
+            CREATE INDEX IF NOT EXISTS browser_uses_secret ON browser_uses(owner,secret_id);
+            CREATE OR REPLACE FUNCTION clear_browser_uses() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                DELETE FROM browser_uses WHERE session_id=OLD.id;
+                RETURN NEW;
+            END $$;
+            CREATE OR REPLACE TRIGGER clear_browser_uses AFTER UPDATE OF owner ON sessions
+                FOR EACH ROW WHEN (OLD.owner IS DISTINCT FROM NEW.owner) EXECUTE FUNCTION clear_browser_uses();
+            """, ct);
         // A report belongs to one launch. Clear it also when an older hub starts the next pod.
         await SchemaScript.ApplyAsync(_db, "ReportedModel", """
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS reported_model TEXT;
@@ -680,6 +701,45 @@ public sealed class PostgresSessionStore : ISessionStore
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("wait", waitId.ToString("N"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<bool> RecordBrowserUseAsync(string session, string owner, string secret, CancellationToken ct)
+    {
+        // Serialize with ownership changes, including transfers on another hub.
+        await using var cmd = _db.CreateCommand("""
+            WITH current_session AS (
+                SELECT id,owner FROM sessions WHERE id=$1 AND owner=$2 FOR UPDATE
+            ), recorded AS (
+                INSERT INTO browser_uses(session_id,owner,secret_id)
+                SELECT id,owner,$3 FROM current_session
+                ON CONFLICT DO NOTHING
+            )
+            SELECT EXISTS (SELECT FROM current_session)
+            """);
+        cmd.Parameters.AddWithValue(session);
+        cmd.Parameters.AddWithValue(owner);
+        cmd.Parameters.AddWithValue(secret);
+        // An existing receipt is fine. A missing owner match is not.
+        return await cmd.ExecuteScalarAsync(ct) is true;
+    }
+
+    public async Task<IReadOnlySet<string>> BrowserUsesAsync(string session, string owner, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("SELECT secret_id FROM browser_uses WHERE session_id=$1 AND owner=$2");
+        cmd.Parameters.AddWithValue(session);
+        cmd.Parameters.AddWithValue(owner);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        while (await reader.ReadAsync(ct)) ids.Add(reader.GetString(0));
+        return ids;
+    }
+
+    public async Task ForgetBrowserUseAsync(string owner, string secret, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("DELETE FROM browser_uses WHERE owner=$1 AND secret_id=$2");
+        cmd.Parameters.AddWithValue(owner);
+        cmd.Parameters.AddWithValue(secret);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

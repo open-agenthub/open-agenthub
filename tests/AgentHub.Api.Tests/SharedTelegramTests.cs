@@ -440,6 +440,7 @@ public partial class SharedTelegramTests
         {
             nameof(ISessionService.OwnerMaskAsync) => StoreOffline ? Task.FromException<Func<string, string>>(new HttpRequestException())
                 : Task.FromResult(OwnerMask((string)args![0]!)),
+            nameof(ISessionService.ListSessionSecretsAsync) => Task.FromResult<IReadOnlyList<SessionSecretInfo>>([]),
             nameof(ISessionService.MaskSessionTextsAsync) => Task.FromResult<IReadOnlyList<string>>(
                 ((IReadOnlyList<string>)args![1]!).Select(t => t.Replace("private-value", "***")).ToArray()),
             nameof(ISessionService.MaskSessionSecretsAsync) => Task.FromResult(((string)args![1]!).Replace("private-value", "***")),
