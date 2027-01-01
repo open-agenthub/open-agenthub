@@ -27,6 +27,38 @@ public class SkillVersioningPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task ASaveOnTopOfAnOlderVersion_IsRefusedAndWritesNothing()
+    {
+        await using var db = await PostgresLibraryDatabase.CreateAsync();
+        var id = (await db.Skills.CreateAsync("alice", new SaveSkillRequest("deploy", null, "# v1", Files: [new("old.sh", "1")]))).Id;
+        Task<SkillRecord> SaveAsync(string text, int? baseVersion, string name = "deploy") =>
+            db.Skills.UpdateAsync("alice", id, new SaveSkillRequest(name, null, text, BaseVersion: baseVersion));
+        await db.Skills.UpdateAsync("alice", id, new SaveSkillRequest("deploy", null, "# v2", Files: [new("new.sh", "2")]));
+
+        await Assert.ThrowsAsync<SkillConflict>(() => SaveAsync("# mine", 1));
+        Assert.Equal(2, (await db.Skills.ListVersionsAsync(id)).Count);
+        // On top of the version just seen: its files stay, and the form may rename.
+        Assert.Equal(3, (await SaveAsync("# mine", 2, "release")).Version);
+        Assert.Equal("new.sh", Assert.Single(await db.Skills.GetFilesAsync(id, 3)).Path);
+        // A restore is a new version like any other.
+        await db.Skills.RestoreVersionAsync("alice", id, 1);
+        await Assert.ThrowsAsync<SkillConflict>(() => SaveAsync("# mine", 3));
+        // An older page and a script send no version.
+        Assert.Equal(5, (await SaveAsync("# script", null)).Version);
+
+        // At the same moment one wins, and the other is told like any late one.
+        var answers = await Task.WhenAll(Enumerable.Range(0, 8).Select(async i =>
+        {
+            try { return (await SaveAsync($"# {i}", 5)).Version; }
+            catch (SkillConflict) { return 0; }
+        }));
+        Assert.Equal(6, Assert.Single(answers, version => version != 0));
+        Assert.Equal(6, (await db.Skills.ListVersionsAsync(id)).Count);
+        await db.Skills.DeleteAsync("alice", id);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => SaveAsync("# mine", 6));
+    }
+
+    [PostgreSqlFact]
     public async Task Restore_RepublishesOldContent_AsNewHeadVersion()
     {
         await using var db = await PostgresLibraryDatabase.CreateAsync();
