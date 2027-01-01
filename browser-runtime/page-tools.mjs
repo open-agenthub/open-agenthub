@@ -61,6 +61,24 @@ export class PageTools {
     this.clients.clear();
   }
 
+  // The hub checks this exact origin with the owner. Keep the original handle
+  // so a replacement document cannot receive the file after the owner answers.
+  async uploadField(clientId, ref) {
+    const session = this.clients.get(clientId)?.session;
+    if (!session) throw new Error('browser_connection_lost');
+    const field = session.refs.resolve(ref);
+    const frame = await field.ownerFrame();
+    if (!frame || frame !== session.page.mainFrame() || !await field.evaluate(element =>
+      element.isConnected && element.tagName === 'INPUT' && element.type === 'file' &&
+      !element.matches(':disabled') && !element.hasAttribute('webkitdirectory')))
+      throw new Error('browser_upload_field');
+    const url = new URL(frame.url());
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+      throw new Error('browser_upload_https');
+    return { field, site: url.origin };
+  }
+
   async handle(body) {
     const { action, clientId } = body;
     let client = this.clients.get(clientId);

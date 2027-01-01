@@ -712,6 +712,34 @@ export class BrowserSupervisor {
       } catch { return response.writeHead(503).end(); }
     }
     if (this.restarting && request.url !== '/healthz') return response.writeHead(503).end();
+    if (request.method === 'POST' && ['/upload/field', '/upload/file'].includes(request.url)) {
+      if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) return response.writeHead(409).end();
+      const reply = value => {
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify(value));
+      };
+      try {
+        const { clientId, ref, site, name } = JSON.parse(Buffer.from(request.headers['x-browser-upload'], 'base64').toString());
+        if (request.url === '/upload/field') {
+          const target = await this.pageTools.uploadField(clientId, ref);
+          return reply({ site: target.site });
+        }
+        if (typeof name !== 'string' || !name.trim() || name.length > 255 || /[\\/\x00-\x1f]/.test(name))
+          return response.writeHead(400).end();
+        const buffer = await readRequestBytes(request, 50 * 1024 * 1024);
+        const target = await this.pageTools.uploadField(clientId, ref);
+        if (target.site !== site) return reply({ error: 'stale_browser_reference' });
+        // The page can start sending the file before its change handler returns.
+        // Never retry on a navigation or a lost response.
+        try {
+          await target.field.setInputFiles({ name, buffer, mimeType: 'application/octet-stream' }, { timeout: 15000 });
+          return reply({ site, uploaded: true });
+        } catch { return reply({ error: 'browser_upload_unconfirmed' }); }
+      } catch (error) {
+        const known = ['browser_upload_field', 'stale_browser_reference', 'browser_upload_https', 'browser_connection_lost'];
+        return reply({ error: known.includes(error.message) ? error.message : 'browser_upload_failed' });
+      }
+    }
     if (request.method === 'POST' && request.url === '/page' &&
         request.headers['content-type']?.split(';')[0] === 'application/json') {
       if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) {
@@ -986,6 +1014,10 @@ export class BrowserSupervisor {
 }
 
 async function readJsonRequestBounded(request, maxBytes, ErrorType = ViewportRequestError) {
+  return JSON.parse((await readRequestBytes(request, maxBytes, ErrorType)).toString('utf8'));
+}
+
+async function readRequestBytes(request, maxBytes, ErrorType = ViewportRequestError) {
   const chunks = [];
   let total = 0;
   for await (const chunk of request) {
@@ -993,7 +1025,7 @@ async function readJsonRequestBounded(request, maxBytes, ErrorType = ViewportReq
     if (total > maxBytes) throw new ErrorType('Request exceeds size limit', 413);
     chunks.push(Buffer.from(chunk));
   }
-  return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
+  return Buffer.concat(chunks, total);
 }
 
 async function waitForCdp(url, fetchImpl, timeoutMs) {
