@@ -1,5 +1,5 @@
 import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
-import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { BrowserPort } from '../browser-process.mjs';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
 import { launchBrowser } from './launch-browser.mjs';
 import { PageText } from '../page-text.mjs';
-import { Download, filename } from '../downloads.mjs';
+import { BrowserDownloads, Download, filename } from '../downloads.mjs';
 
 test('download labels are prepared before shortening', () => {
   for (const value of ['correct:horse?9', 'correct/horse-9', 'x'.repeat(130)]) {
@@ -517,7 +517,7 @@ test('a portal can target an existing frame during a download', {
   }
 });
 
-test('a large generated file releases its staging directory before another arm', {
+test('a large generated file leaves no bytes and the next arm clears its directory', {
   timeout: 30000, skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE
 }, async t => {
   const clean = [];
@@ -545,8 +545,20 @@ test('a large generated file releases its staging directory before another arm',
   assert.equal(await done.promise, 'too_large');
   await transfer.close();
   await new Promise(resolve => setTimeout(resolve, 3000));
-  const files = await readdir(directory, { recursive: true });
-  assert.deepEqual(files, []);
+  // Chromium can recreate the empty directory after cancellation. No bytes
+  // may survive, and the next arm must remove even a late directory.
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    assert.equal(entry.name, basename(transfer.folder));
+    assert.ok(entry.isDirectory());
+    assert.deepEqual(await readdir(transfer.folder), []);
+  }
+  await mkdir(transfer.folder, { recursive: true });
+  await new BrowserDownloads({}, directory).clearStage();
+  const next = new Download({ directory });
+  try {
+    await next.arm(endpoint, page, assert.fail, assert.fail);
+    assert.deepEqual(await readdir(directory), [basename(next.folder)]);
+  } finally { await next.close(); }
 });
 
 test('a closing export dialog starts a download in its parent', {
