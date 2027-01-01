@@ -383,6 +383,7 @@ function cancel() {
   if (start.value === 'late') return
   if (start.value === 'sent') { start.value = 'late'; return }
   if (attempt) attempt.cancelled = true
+  attachments.value = []
   emit('close')
 }
 const startNote = computed(() => answerLost.value ? `The connection was lost. Checking whether the ${needsSchedule.value ? 'routine was saved' : 'session has started'}…`
@@ -525,6 +526,7 @@ async function submit() {
     if (files.length) {
       const owner = auth.startOwner
       const local = await keepStart(owner, startKey, attachments.value.map(item => item.file))
+      if (local.cancelled) throw new Error('Sign in again before starting this task.')
       storageWarning.value = !local.saved
       if (mine.cancelled || owner !== auth.startOwner) {
         if (!local.existing) await discardStart(owner, startKey)
@@ -535,6 +537,8 @@ async function submit() {
     }
     const session = await startSession(api, request, { key: startKey, files, routine: needsSchedule.value, onLost: () => { answerLost.value = true },
       sending: () => { if (!mine.cancelled) start.value = 'sent'; return !mine.cancelled } })
+    // KeepAlive retains this form after creation. Recovery now belongs to the app.
+    attachments.value = []
     startKey = null
     if (remember) void api.rememberRepositorySettings(request.repos.map(repo => repo.url), request.repositorySettings).catch(() => {})
     if (start.value === 'late') {

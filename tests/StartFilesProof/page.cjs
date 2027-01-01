@@ -5,6 +5,40 @@ const { mkdir } = require('node:fs/promises');
 const { join } = require('node:path');
 const [stage, out, selected] = process.argv.slice(2);
 
+// Let a second tab finish signing out after the save starts but before its
+// IndexedDB connection is handed to the application.
+async function signOutDuringSave(browser) {
+  const context = await browser.newContext();
+  await context.route('**/blank', route => route.fulfill({ contentType: 'text/html', body: 'ok' }));
+  const first = await context.newPage();
+  const second = await context.newPage();
+  for (const tab of [first, second]) await tab.goto(process.env.UI + '/blank');
+  await first.evaluate(async () => {
+    const { keepStart } = await import('/src/lib/start-blobs.js');
+    const open = indexedDB.open.bind(indexedDB);
+    indexedDB.open = (...args) => {
+      indexedDB.open = open;
+      const request = open(...args);
+      request.addEventListener('success', event => {
+        event.stopImmediatePropagation();
+        window.releaseSave = () => request.onsuccess(event);
+      }, true);
+      return request;
+    };
+    window.saving = keepStart('one', 'k', [new File(['A'], 'a.txt')]);
+  });
+  await first.waitForFunction(() => !!window.releaseSave);
+  await second.evaluate(async () => (await import('/src/lib/start-blobs.js')).clearStarts('one'));
+  assert.ok(await first.evaluate(async () => {
+    window.releaseSave();
+    const result = await window.saving;
+    const { findStart } = await import('/src/lib/start-blobs.js');
+    const row = await findStart('one', 's', { createdSession: async () => ({ id: 's', waitingForFiles: {} }) });
+    return result.cancelled && !row;
+  }));
+  await context.close();
+}
+
 async function run(browser, width, colorScheme) {
   const height = width === 390 ? 844 : 900;
   const context = await browser.newContext({ viewport: { width, height }, colorScheme, hasTouch: width === 390 });
@@ -13,6 +47,7 @@ async function run(browser, width, colorScheme) {
   page.on('pageerror', error => errors.push(error.message));
   page.setDefaultTimeout(10000);
   const puts = [], requests = [];
+  const canLeave = () => page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   const countCopies = () => page.evaluate(async () => {
     if (!(await indexedDB.databases()).some(db => db.name === 'agenthub-start-files')) return 0;
     return new Promise((resolve, reject) => {
@@ -61,6 +96,7 @@ async function run(browser, width, colorScheme) {
     });
     await page.locator('[data-attachment]').waitFor();
     await page.locator('[data-new-cancel]').click();
+    assert.ok(await canLeave());
     await page.locator('button[data-new-task]:visible,[data-phone-new]:visible').first().click();
     assert.equal(await page.locator('[data-attachment]').count(), 0);
     assert.equal(await countCopies(), 0);
@@ -96,8 +132,9 @@ async function run(browser, width, colorScheme) {
     const choose = page.getByRole('button', { name: 'Choose file for meeting-notes.txt' });
     await choose.waitFor();
     assert.match(await page.locator('.waiting').innerText(), /meeting-notes.txt \(20 B\)/);
-    if (width === 390) await page.locator('[data-phone-bar]').waitFor();
+    if (width === 390) assert.equal(await page.locator('[data-phone-bar] .phone-page').innerText(), 'Waiting for files');
     assert.equal(await countCopies(), 1);
+    assert.ok(await canLeave());
     await shot('retry');
     for (const name of ['Retry', 'Start without the file', 'Delete', 'Choose file for meeting-notes.txt']) {
       const box = await page.getByRole('button', { name, exact: true }).boundingBox();
@@ -142,6 +179,7 @@ async function run(browser, width, colorScheme) {
   await mkdir(out, { recursive: true });
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
   try {
+    if (stage === 'after') await signOutDuringSave(browser);
     for (const width of selected ? [Number(selected)] : [390, 1440]) for (const theme of ['light', 'dark']) await run(browser, width, theme);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -207,14 +207,25 @@ browser stores the bytes in IndexedDB by signed-in account and key, never
 in the session list or in the creation request. Until that key is resolved
 a second selection cannot replace its original bytes. After a reload the
 browser looks up the session for that key before uploading any missing
-slots. A retry never needs a second session.
+slots. A retry never needs a second session. Once the owner explicitly
+chooses a replacement for a known slot, the browser updates that slot before
+sending it. A name and size cannot distinguish two files on retry. Where
+there is no local draft, the owner must select the file again after a failure.
+
+The upload countdown and reservations follow the hub clock. A regular list
+refresh checks a reservation again after it expires. An explicit Retry asks
+the hub directly because the browser clock can be wrong. A sign-out invalidates
+pending saves before deleting the account’s keys. Separating a lookup and an
+insert would let a late write recreate a file after sign-out.
 
 The application owns the upload so switching pages does not interrupt it.
 Tabs with Web Locks take turns reading the remaining slots and uploading.
 The hub also reserves each slot so that two tabs cannot store it twice.
 A filtered list or an older replica can omit the waiting state, so a list
 change alone cannot justify deleting the browser copy. The browser checks
-for delivery at the file endpoint or a retired creation key. Confirmation,
+for delivery at the file endpoint or a retired creation key. If that check
+is inconclusive it keeps the key and checks on later list refreshes with
+increasing delays of up to five minutes. Confirmation,
 sign-out or a day of age removes the local copy. When
 the browser is closed, cleanup runs on the next visit. Without local storage
 the current tab retains the files and asks the person to keep it open.

@@ -129,17 +129,102 @@ it.each(['absent', 'older replica'])('keeps unsaved bytes when the session is %s
   expect(close()).toBe(true)
 })
 
-it('leaves a slot being uploaded from another browser alone', async () => {
+it('rechecks a reserved slot on refresh and resumes after its last lease expires', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(10000)
+  const slot = { spec: { name: 'one.txt', size: 1 }, uploadUntil: new Date(70000).toISOString() }
   const session = { id: 's', phase: 'Running', waitingForFiles: { missing: 1 } }
   const api = {
     createdSession: async () => session,
-    startFiles: async () => ({ files: [{ spec: { name: 'one.txt', size: 1 }, uploadUntil: new Date(Date.now() + 60000).toISOString() }] }),
+    startFiles: async () => ({ files: [slot] }),
     uploadStartFile: vi.fn()
   }
   await keepStart('another', 'key', [new File(['a'], 'one.txt')])
-  const { transfers } = startUploads(ref([session]), api, { startOwner: 'another' }, vi.fn())
+  const sessions = ref([session])
+  const { transfers } = startUploads(sessions, api, { startOwner: 'another' }, vi.fn())
   await flushPromises()
   expect(api.uploadStartFile).not.toHaveBeenCalled()
   expect(transfers.get('s').error).toBe('')
+  expect(transfers.get('s').retryAt).toBe(70000)
+  slot.uploadUntil = new Date(110000).toISOString()
+  clock.mockReturnValue(70000)
+  sessions.value = [session]
+  await flushPromises()
+  expect(api.uploadStartFile).not.toHaveBeenCalled()
+  expect(transfers.get('s').retryAt).toBe(110000)
+  clock.mockReturnValue(110000)
+  sessions.value = [session]
+  await flushPromises()
+  expect(api.uploadStartFile).toHaveBeenCalledTimes(1)
+  expect(transfers.get('s').retryAt).toBeUndefined()
+  clock.mockRestore()
   await clearStarts('another')
+})
+
+it('retries the explicit replacement even when it has exactly the original name and size', async () => {
+  const session = { id: 's', phase: 'Running', waitingForFiles: { missing: 1 } }
+  const api = {
+    createdSession: async () => session,
+    startFiles: async () => ({ files: [{ spec: { name: 'one.txt', size: 1 } }] }),
+    uploadStartFile: vi.fn().mockRejectedValue(new Error('offline'))
+  }
+  const a = new File(['A'], 'one.txt')
+  const b = new File(['B'], 'one.txt')
+  await keepStart('replacement', 'key', [a])
+  const { transfers, deliver } = startUploads(ref([session]), api, { startOwner: 'replacement' }, vi.fn())
+  await flushPromises()
+  const t = transfers.get('s')
+  await deliver(t, null, { index: 0, file: b })
+  await deliver(t)
+  expect(await Promise.all(api.uploadStartFile.mock.calls.map(([, , file]) => file.text()))).toEqual(['A', 'B', 'B'])
+  await clearStarts('replacement')
+})
+
+it('does not restore a pending save after sign-out', async () => {
+  await Promise.all([keepStart('leaving', 'k', [new File(['A'], 'one.txt')]), clearStarts('leaving')])
+  const api = { createdSession: vi.fn() }
+  expect(await findStart('leaving', 's', api)).toBeUndefined()
+  expect(api.createdSession).not.toHaveBeenCalled()
+})
+
+it('backs off after an incomplete list and forgets the key once another tab finishes', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(10000)
+  try {
+    const session = { id: 's', phase: 'Running', waitingForFiles: { missing: 1 } }
+    const api = {
+      createdSession: async () => session,
+      startFiles: vi.fn().mockResolvedValue({ files: [{ spec: { name: 'one.txt', size: 1 } }] }),
+      uploadStartFile: vi.fn().mockRejectedValue(new Error('offline'))
+    }
+    await keepStart('later', 'k', [new File(['A'], 'one.txt')])
+    const list = ref([session])
+    startUploads(list, api, { startOwner: 'later' }, vi.fn())
+    await flushPromises()
+    list.value = []
+    await flushPromises()
+    api.startFiles.mockClear().mockResolvedValue({ released: 'current' })
+    list.value = [{ id: 's' }]
+    await flushPromises()
+    expect(api.startFiles).not.toHaveBeenCalled()
+    clock.mockReturnValue(15000)
+    list.value = [{ id: 's' }]
+    await flushPromises()
+    expect(api.startFiles).toHaveBeenCalledOnce()
+    expect(await findStart('later', 's', api)).toBeUndefined()
+  } finally { clock.mockRestore(); await clearStarts('later') }
+})
+
+it('lets the hub decide an explicit Retry even when the device sees a future reservation', async () => {
+  const session = { id: 's', phase: 'Running', waitingForFiles: { missing: 1 } }
+  const api = {
+    createdSession: async () => session,
+    startFiles: async () => ({ files: [{ spec: { name: 'one.txt', size: 1 }, uploadUntil: new Date(Date.now() + 1200000).toISOString() }] }),
+    uploadStartFile: vi.fn()
+  }
+  await keepStart('slow', 'k', [new File(['A'], 'one.txt')])
+  const { transfers, deliver } = startUploads(ref([session]), api, { startOwner: 'slow' }, vi.fn())
+  await flushPromises()
+  expect(api.uploadStartFile).not.toHaveBeenCalled()
+  await deliver(transfers.get('s'))
+  expect(api.uploadStartFile).toHaveBeenCalledOnce()
+  await clearStarts('slow')
 })

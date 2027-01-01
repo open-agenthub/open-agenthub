@@ -65,3 +65,7 @@ a file and checks that no upload occurred. It rejects the first upload,
 checks keyboard focus, then opens a second tab during Retry or reload. Both tabs see
 one successful upload. Cancel leaves no local copy. The first-turn proof covers the
 real file service.
+
+Before the new page screenshots, the proof holds the first IndexedDB open
+callback during a save. A second tab clears the same account. Releasing
+the callback must leave no recoverable file in memory or on disk.

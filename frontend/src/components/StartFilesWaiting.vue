@@ -1,12 +1,11 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useClock } from '../lib/clock.js'
 import { sizeLabel, terminalSafeFile } from '../lib/attachments.js'
 
 const props = defineProps({ session: Object, transfer: Object })
 const emit = defineEmits(['deliver', 'delete', 'resume'])
-const now = ref(Date.now())
-const timer = setInterval(() => { now.value = Date.now() }, 1000)
-onBeforeUnmount(() => clearInterval(timer))
+const now = useClock()
 const waiting = computed(() => props.session.waitingForFiles)
 const missing = computed(() => props.transfer?.state?.files.map((slot, index) => ({ ...slot, index }))
   .filter(slot => !slot.id || slot.id === props.transfer.state.failedId))
@@ -50,6 +49,7 @@ function replace(event, index) {
       <template v-else>
         <p v-if="transfer.unsaved">Keep this page open until all files arrive. This browser could not save a copy.</p>
         <p v-if="transfer.current">Uploading {{ transfer.current }}…</p>
+        <p v-if="transfer.retryAt" role="status">Another upload of this file may still be running. We’ll check again automatically.</p>
         <p v-if="transfer.error" role="alert">{{ transfer.error }}</p>
         <p v-if="waiting.readFailed">The agent could not read a file. Retry or select the file again.</p>
         <div class="actions">

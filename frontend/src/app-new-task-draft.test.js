@@ -135,6 +135,7 @@ it('keeps a file across navigation until Cancel and leaves dropped text to the e
   const leave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
   expect(leave()).toBe(false)
   await go('[data-new-cancel]')
+  expect(leave()).toBe(true)
   await go(newTask)
   expect(wrapper.find('[data-attachment]').exists()).toBe(false)
   expect(leave()).toBe(true)

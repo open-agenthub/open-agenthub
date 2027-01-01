@@ -6,6 +6,20 @@ const prefix = owner => JSON.stringify(owner) + ':'
 const slots = owner => IDBKeyRange.bound(prefix(owner), prefix(owner) + '\uffff')
 let timer
 
+// A different tab can sign out while this one waits for IndexedDB to open.
+const logoutKey = owner => 'agenthub-start-logout:' + prefix(owner)
+function generation(owner) {
+  try { return localStorage.getItem(logoutKey(owner)) }
+  catch { return null }
+}
+function forgetMemory(scope) {
+  for (const id of memory.keys()) if (id.startsWith(scope)) memory.delete(id)
+  updateWarning()
+}
+if (typeof window !== 'undefined') window.addEventListener('storage', event => {
+  if (event.key?.startsWith('agenthub-start-logout:')) forgetMemory(event.key.slice('agenthub-start-logout:'.length))
+})
+
 function warnOnClose(event) {
   event.preventDefault()
   event.returnValue = true
@@ -20,7 +34,9 @@ function updateWarning() {
 export async function checkDelivery(owner, key, sessionId, api) {
   // A list may be filtered or served by a replica that predates file starts.
   const state = await api.startFiles(sessionId).catch(() => null)
-  if (state?.released || state?.started) await discardStart(owner, key)
+  if (!state?.released && !state?.started) return false
+  await discardStart(owner, key)
+  return true
 }
 
 function transact(action) {
@@ -30,9 +46,14 @@ function transact(action) {
       const store = open.result.createObjectStore('starts')
       store.createIndex('expires', 'expires')
     }
-    open.onerror = open.onblocked = () => reject(new Error('Cannot store files here.'))
+    let blocked = false
+    open.onerror = open.onblocked = () => {
+      blocked = true
+      reject(new Error('Cannot store files here.'))
+    }
     open.onsuccess = () => {
       const db = open.result
+      if (blocked) return db.close()
       try {
         const tx = db.transaction('starts', 'readwrite')
         const request = action(tx.objectStore('starts'))
@@ -70,23 +91,54 @@ export async function keepStart(owner, key, files) {
   const id = prefix(owner) + key
   // A retry can reuse a key after a lost response. Never replace the original
   // bytes under that key just because a second file has the same name and size.
-  const prior = memory.get(id) || (owner && await transact(store => store.get(id)).catch(() => null))
-  if (prior?.expires > Date.now()) return { saved: !prior.unsaved, existing: true }
+  const prior = memory.get(id)
+  if (prior?.expires > Date.now()) return { saved: false, existing: true }
+  const stamp = generation(owner)
   const row = { files, unsaved: true, expires: Date.now() + day }
   memory.set(id, row)
+  const current = () => memory.get(id) === row && stamp === generation(owner)
   try {
     if (!owner) return { saved: false }
-    await transact(store => store.add({ ...row, unsaved: false }, id))
-    row.unsaved = false
+    // add is a single conditional write. A separate lookup would let a
+    // concurrent sign-out delete the range before the late insert.
+    await transact(store => current() && store.add({ ...row, unsaved: false }, id))
+    if (!current()) return { cancelled: true }
+    memory.delete(id)
     return { saved: true }
   } catch (error) {
+    if (!current()) return { cancelled: true }
     if (error?.name === 'ConstraintError') {
       memory.delete(id)
       return { existing: true, saved: true }
     }
     return { saved: false }
+  } finally {
+    if (memory.get(id) === row && !current()) memory.delete(id)
+    updateWarning()
+    void collectStarts()
   }
-  finally { updateWarning(); void collectStarts() }
+}
+
+// Retry in any tab must see the selected bytes, even if the PUT never arrived.
+// Update an existing row only, so logout or expiry cannot resurrect a draft.
+export async function replaceStartFile(owner, key, index, file) {
+  const id = prefix(owner) + key
+  const local = memory.get(id)
+  if (local) {
+    local.files[index] = file
+    return true
+  }
+  const saved = await transact(store => {
+    const read = store.get(id)
+    read.onsuccess = () => {
+      if (read.result) {
+        read.result.files[index] = file
+        store.put(read.result, id)
+      }
+    }
+    return read
+  })
+  return Boolean(saved)
 }
 
 export async function discardStart(owner, key) {
@@ -97,12 +149,12 @@ export async function discardStart(owner, key) {
 }
 
 export async function clearStarts(owner) {
-  for (const id of memory.keys()) if (id.startsWith(prefix(owner))) memory.delete(id)
-  updateWarning()
+  forgetMemory(prefix(owner))
+  try { localStorage.setItem(logoutKey(owner), crypto.randomUUID()) } catch { /* Memory-only tabs use the row identity. */ }
   await transact(store => store.delete(slots(owner))).catch(() => {})
 }
 
-export async function findStart(owner, sessionId, api) {
+export async function findStart(owner, sessionId, api, pending) {
   const ids = new Set([...memory.keys()].filter(id => id.startsWith(prefix(owner))))
   if (owner) for (const id of await transact(store => store.getAllKeys(slots(owner))).catch(() => [])) ids.add(id)
   for (const id of ids) {
@@ -112,7 +164,10 @@ export async function findStart(owner, sessionId, api) {
       return null
     })
     if (!session) continue
-    if (!session.waitingForFiles) { await checkDelivery(owner, key, session.id, api); continue }
+    if (!session.waitingForFiles) {
+      if (await checkDelivery(owner, key, session.id, api)) continue
+      pending?.(session.id, key)
+    }
     if (session.id !== sessionId) continue
     const row = memory.get(id) || await transact(store => store.get(id)).catch(() => null)
     if (row?.expires > Date.now()) return { key, files: row.files, unsaved: row.unsaved }
