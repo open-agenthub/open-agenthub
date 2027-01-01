@@ -84,6 +84,42 @@ public class RunReportTests
         Assert.Equal(expected == "The real answer.", notice!.Contains("The real answer."));
     }
 
+    // The first "Running" of a run gets 503 when another first request of the same run is recorded meanwhile. The pod repeats
+    // it after five seconds; a shorter run has reported its end by then, and repeats no "Running" any more.
+    [PostgreSqlTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AShortRunWhoseFirstReportWasRefused_StillSendsItsCompletionMessage(bool refused)
+    {
+        await using var db = await SceneAsync();
+        var chat = new ChatCompletions(db.Configuration);
+        var runs = new FakeRuns(A);
+        var first = new Hub(db, runs, A);
+        await first.StatusAsync("Running");
+        await first.StatusAsync("Succeeded", "The first answer.");
+        await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
+        Assert.Contains("The first answer.", (await chat.ClaimAsync(default))!.Value.Text);
+
+        runs.Now(B);
+        var second = new Hub(db, runs, B);
+        if (refused)
+        {
+            runs.AfterLook = async () =>
+            {
+                runs.AfterLook = null;
+                // The session agent sends this right after "Running".
+                await new Hub(db, runs, B).Controller.QuestionState("s1", new InternalController.QuestionStateBody(false, null), default);
+            };
+            await RefusedAsync(second.StatusAsync("Running"));
+        }
+        else Assert.IsType<NoContentResult>(await second.StatusAsync("Running"));
+        Assert.IsType<NoContentResult>(await second.StatusAsync("Succeeded", "The second answer."));
+
+        Assert.Equal("Succeeded", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+        await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
+        Assert.Contains("The second answer.", (await chat.ClaimAsync(default))?.Text ?? "(no message)");
+    }
+
     [PostgreSqlFact]
     public async Task OnlyTheCurrentRunReportsItsModel()
     {
