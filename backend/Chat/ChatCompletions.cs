@@ -112,26 +112,30 @@ public sealed class ChatCompletions(IConfiguration cfg)
         return (bool)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
-    public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct)
+    /// <param name="added">The notice comes on top of one for the same message (#1105): it is sent although that one
+    /// was, and joins it while it still waits. Without it a later notice replaces a waiting one and is dropped after it.</param>
+    public async Task QueueAsync(SessionRecord session, string platform, string notice, CancellationToken ct, bool added = false)
     {
         await using var conn = await _db.OpenConnectionAsync(ct);
-        await QueueAsync(conn, null, session, platform, notice, ct);
+        await QueueAsync(conn, null, session, platform, notice, ct, added);
     }
 
-    internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct)
+    internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct, bool added = false)
     {
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO chat_completions(session_id,platform,owner,notice,due)
             SELECT $1,$2,$3,$4,now()+interval '3 seconds'
             WHERE $5 OR EXISTS(SELECT FROM chat_completions WHERE session_id=$1 AND platform=$2 AND owner=$3)
-            ON CONFLICT(session_id,platform) DO UPDATE SET notice=$4, due=excluded.due
-            WHERE NOT chat_completions.answered AND chat_completions.owner=$3
+            ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false,
+                notice=CASE WHEN $6 THEN COALESCE(chat_completions.notice || E'\n\n', '') ELSE '' END || $4
+            WHERE ($6 OR NOT chat_completions.answered) AND chat_completions.owner=$3
             """, conn, tx);
         cmd.Parameters.AddWithValue(session.Id);
         cmd.Parameters.AddWithValue(platform);
         cmd.Parameters.AddWithValue(session.Owner);
         cmd.Parameters.AddWithValue(notice);
         cmd.Parameters.AddWithValue(session.Mode != SessionMode.Interactive);
+        cmd.Parameters.AddWithValue(added);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

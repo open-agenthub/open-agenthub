@@ -195,7 +195,7 @@ test('the idle notice after the skill reminder carries the answer before it', as
     await runHook(payload, env);
     assert.deepEqual(server.requests.map(request => request.body), [
       { message: 'The real answer.', event: 'question', idle: true },
-      { message: 'The tests pass.', event: 'question', idle: true, earlier: 'The real answer.' },
+      { message: 'The tests pass.', event: 'question', idle: true, earlier: 'The real answer.', continued: true },
       { message: 'The tests pass.', event: 'question', idle: true }
     ]);
   } finally {

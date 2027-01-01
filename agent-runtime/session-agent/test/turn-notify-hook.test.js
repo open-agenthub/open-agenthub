@@ -107,7 +107,7 @@ test('only the reminder\'s own continuation is left out; one that answered someo
     // The next continuation of the same turn answers another agent.
     say(rolloutLine('user', '<hook_prompt hook_run_id="stop:2">A peer asks</hook_prompt>', 'input_text'), rolloutLine('assistant', 'For the peer.'));
     await runHook(codexWrapper, { ...stop, stop_hook_active: true, last_assistant_message: 'For the peer.' }, env);
-    assert.deepEqual(server.requests.map(request => request.body), [{ event: 'question', message: 'For the peer.', idle: true }]);
+    assert.deepEqual(server.requests.map(request => request.body), [{ event: 'question', message: 'For the peer.', idle: true, continued: true }]);
   } finally {
     await server.close();
   }

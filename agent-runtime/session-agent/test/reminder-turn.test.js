@@ -129,7 +129,7 @@ test('claude: a failed model call in the reminder\'s turn is reported with the a
   const w = world(claude);
   w.ask();
   w.write(claude.reminder, claude.answer('API Error: 400', { isApiErrorMessage: true }));
-  assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: 'API Error: 400', earlier: R });
+  assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: 'API Error: 400', earlier: R, failed: true });
   assert.equal(reminderTurn.runSummary(w.env), null);
 });
 

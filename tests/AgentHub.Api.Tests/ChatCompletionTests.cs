@@ -38,4 +38,36 @@ public class ChatCompletionTests
         await store.ResetAsync("s1", false, default);
         Assert.False(await other.TrackedAsync("s1", default));
     }
+
+    // #1105: what the agent says after the answer it already reported for the same message.
+    [PostgreSqlFact]
+    public async Task AnAddedNoticeJoinsAWaitingOne_AndIsSentOnceAfterASentOne_OnlyWhereAskedFor()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("alice", "s1");
+        var store = new ChatCompletions(db.Configuration);
+        await store.InitializeAsync();
+        var session = (await db.Sessions.GetByIdAsync("s1"))!;
+        session.Mode = SessionMode.Interactive;
+        async Task<string?> DueAsync()
+        {
+            await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
+            return (await store.ClaimAsync(default))?.Text;
+        }
+        await store.QueueAsync(session, "telegram", "nobody asked", default, added: true);
+        Assert.Null(await DueAsync());
+
+        await store.BeginAsync("s1", "alice", "telegram", default);
+        await store.QueueAsync(session, "telegram", "answer", default);
+        await store.QueueAsync(session, "telegram", "question", default, added: true);
+        await store.QueueAsync(session, "slack", "question", default, added: true);
+        Assert.Equal("answer\n\nquestion", await DueAsync());
+        Assert.Null(await DueAsync());
+
+        await store.QueueAsync(session, "telegram", "late plain idle", default);
+        Assert.Null(await DueAsync());
+        await store.QueueAsync(session, "telegram", "error", default, added: true);
+        Assert.Equal("error", await DueAsync());
+        Assert.Null(await DueAsync());
+    }
 }

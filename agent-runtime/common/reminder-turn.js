@@ -262,7 +262,7 @@ function idleMessage(payload, env = process.env, fsImpl = fs) {
   const turn = since(note, env, fsImpl);
   if (!turn) return null;
   if (!turn.text || (turn.only && !turn.error && !asks(turn.text))) return { message: clip(note.answer) };
-  return { message: clip(turn.text), earlier: clip(note.answer) };
+  return { message: clip(turn.text), earlier: clip(note.answer), ...(turn.error ? { failed: true } : {}) };
 }
 
 /** The answer of an unattended run whose last turn was the reminder's, or null. */

@@ -45,6 +45,9 @@ const hub = http.createServer(async (request, response) => {
       headers: { 'content-type': 'application/json', 'x-agent-token': request.headers['x-agent-token'] }, body: raw })
     log('real hub answered', answer.status)
   }
+  // The session agent reports a submitted prompt, which ends the tracking of an answered one.
+  if (process.env.FORWARD && request.url === '/agenthub/turn' && data.event === 'prompt')
+    await fetch(`${process.env.FORWARD}/internal/sessions/s-codex/turn-started`, { method: 'POST', headers: { 'x-agent-token': request.headers['x-agent-token'] } })
   log('hub  ', request.url, raw)
   if (request.url === '/agenthub/turn' && data.event === 'stop') {
     stops++
@@ -83,6 +86,7 @@ const model = http.createServer(async (request, response) => {
     else if (reminder) {
       const first = !reminderRequested
       reminderRequested = true
+      if (first) await wait(Number(process.env.REMINDER_MS || 0))
       if (first && ['person', 'personmid'].includes(scenario)) await new Promise(resolve => { releaseReminder = resolve })
       if (scenario === 'error') { log('model reminder -> 400'); response.statusCode = 400; return response.end(JSON.stringify({ error: { message: 'MODEL FAILED', type: 'invalid_request_error' } })) }
       item = first && scenario === 'personmid' ? run('sleep 4') : say(scenario === 'question' ? 'Shall I save it as a skill?' : 'Nothing new for the library.')
@@ -156,7 +160,7 @@ try {
   await type('please do the work')
   await until(() => reminderRequested || userStops().length >= 2, 40000)
   if (scenario.startsWith('person')) { await wait(500); log('person types'); await type('PERSON has a question'); await wait(1500); releaseReminder() }
-  await wait(scenario === 'personmid' ? 7000 : 3000)
+  await wait((scenario === 'personmid' ? 7000 : 3000) + Number(process.env.REMINDER_MS || 0))
   }
 } finally {
   try { process.kill(-cli.pid, 'SIGKILL') } catch {}

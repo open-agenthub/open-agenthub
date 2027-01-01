@@ -184,7 +184,8 @@ export async function cli({ idle = false } = {}) {
   // The note is used up, and the answer in it is not masked. At the first stop of a turn it is not:
   // the reminder hook runs beside this one and may just have written it.
   if (isHookContinuation(payload) && isInteractive()) reminderTurn.forget();
-  if (body) await send(idle ? { ...body, idle: true } : body);
+  // The first stop of this turn sent its answer; this one comes on top of it (#1105).
+  if (body) await send({ ...body, ...(idle ? { idle: true } : {}), ...(isHookContinuation(payload) ? { continued: true } : {}) });
 }
 
 // A hook that throws blocks the agent for no reason, so every failure path here is silent.

@@ -55,6 +55,9 @@ const hub = http.createServer(async (request, response) => {
       headers: { 'content-type': 'application/json', 'x-agent-token': request.headers['x-agent-token'] }, body: raw })
     log('real hub answered', answer.status)
   }
+  // The session agent reports a submitted prompt, which ends the tracking of an answered one.
+  if (process.env.FORWARD && request.url === '/agenthub/turn' && data.event === 'prompt')
+    await fetch(`${process.env.FORWARD}/internal/sessions/s-claude/turn-started`, { method: 'POST', headers: { 'x-agent-token': request.headers['x-agent-token'] } })
   log('hub  ', request.url, raw)
   // The session agent's answer to a Stop: waiting messages become the continuation.
   if (request.url === '/agenthub/turn' && data.event === 'stop') {
@@ -91,6 +94,7 @@ const model = http.createServer(async (request, response) => {
     else if (fleet) blocks = [{ type: 'text', text: 'ANSWER TO THE AGENT' }]
     else if (reminder) {
       reminderRequested = true
+      await wait(Number(process.env.REMINDER_MS || 0))
       if (['person', 'personmid', 'priority'].includes(scenario)) await new Promise(resolve => { releaseReminder = resolve })
       if (scenario === 'error') { log('model', kind, '-> 400'); response.statusCode = 400; response.setHeader('content-type', 'application/json')
         return response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'MODEL FAILED' } })) }

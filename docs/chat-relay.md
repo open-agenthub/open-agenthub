@@ -95,6 +95,13 @@ than before or behind, a row nobody knows. The note holds the answer unmasked. I
 0600 beside its final name and renamed, no link is followed, and it is removed when it was used and at the
 next prompt. It lies in `TMPDIR`, outside the state directory a pause saves.
 
+A message that came from chat gets its answer as a short "done" notice and counts as answered from then
+on, so that a late idle notice cannot post a second time. A text given later in the same turn is no such
+repeat (#1105). The hooks mark it `continued`, and the hub adds it: it joins the notice while that still
+waits for its three seconds, and is a notice of its own afterwards. Treating it like any other notice
+dropped a question after "done", and before it replaced the answer. We did not reopen the message for
+every idle notice, because the plain ones repeat what was sent.
+
 An older runtime sends neither field and behaves as before. An older hub ignores both: it gets the answer
 in `message` for a plain reminder turn, and only the later text when something else was answered.
 

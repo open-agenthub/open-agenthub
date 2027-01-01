@@ -57,7 +57,7 @@ body="$(printf '%s' "$payload" | "$NODE_BIN" -e '
       try {
         const reminderTurn = require(process.argv[1]);
         const notice = reminderTurn.idleMessage(p);
-        if (notice) { msg = notice.message; if (notice.earlier) earlier = { earlier: notice.earlier }; }
+        if (notice) { msg = notice.message; if (notice.earlier) earlier = { earlier: notice.earlier, continued: true, failed: notice.failed }; }
         reminderTurn.forget();
       } catch {}
     }
