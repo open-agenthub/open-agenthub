@@ -1821,6 +1821,12 @@ function createCommonServer(options = {}) {
     publishActivity();
   }
 
+  function attachmentPath(file) {
+    return typeof driver.terminalAttachmentPath === 'function'
+      ? driver.terminalAttachmentPath(file, { env, home, fs })
+      : file.localPath;
+  }
+
   function attachmentDelivery() {
     const capabilities = driver.attachmentCapabilities;
     if (capabilities.localImagePaths) return 'localImagePaths';
@@ -3117,9 +3123,7 @@ function createCommonServer(options = {}) {
     const attachments = [];
     try {
       for (const file of records) {
-        const pastePath = typeof driver.terminalAttachmentPath === 'function'
-          ? driver.terminalAttachmentPath(file, { env, home, fs })
-          : file.localPath;
+        const pastePath = attachmentPath(file);
         if (!TERMINAL_PATH.test(pastePath)) return fileError(response, 422, 'attachment_path_unsafe');
         attachments.push({ id: file.id, name: file.name, mimeType: file.mimeType, size: file.size, path: pastePath });
       }
@@ -3317,7 +3321,7 @@ function createCommonServer(options = {}) {
           env.AGENTHUB_PROMPT
         ].filter(Boolean).join('\n');
         return records.length ? attachmentPrompt(text, records.map(file => ({
-          ...file, visualDelivery: attachmentDelivery()
+          ...file, localPath: attachmentPath(file), visualDelivery: attachmentDelivery()
         }))) : text;
       },
       launch(prompt) {

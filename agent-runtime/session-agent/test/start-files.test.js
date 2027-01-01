@@ -32,7 +32,7 @@ test('first turn waits for local bytes and hub confirmation, also after a lost r
   await tick();
   assert.equal(agent.children.length, 0);
   await again.shift()();
-  assert.deepEqual(replies, [{ revision: 'r', failed: true }]);
+  assert.deepEqual(replies, [{ revision: 'r', failedId: file.id }]);
   agent.materializer.materializeResult = [{ ...file, localPath: '/files/chart.png' }];
   await again.shift()();
   assert.equal(agent.children.length, 0);
@@ -61,7 +61,7 @@ test('both storage paths have readable bytes before the first turn', async t => 
   });
   await store.put(files[0].id, files[0].name, Readable.from([Buffer.from('one')]), 3);
   const materializer = new AttachmentMaterializer({ store, env: { ...env, AGENTHUB_SESSION_ID: 's' },
-    fetch: async url => url.endsWith('/materialize') ? Response.json(files) :
+    fetch: async (url, init) => url.endsWith('/materialize') ? Response.json(files.filter(f => JSON.parse(init.body).fileIds.includes(f.id))) :
       new Response('two', { headers: { 'Content-Length': '3' } }) });
   let first;
   await waitForStartFiles({ materializer, stopped: () => false, later: assert.fail,

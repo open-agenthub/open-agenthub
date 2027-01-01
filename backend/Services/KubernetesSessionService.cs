@@ -1734,6 +1734,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             AutoUpdateRuntimeImages = req.AutoUpdateRuntimeImages,
             Image = image, CommitTrailer = req.CommitTrailer, RepositorySettings = repositorySettings, RunAsRoot = req.RunAsRoot,
             AutoApprove = req.AutoApprove ?? (_defaults is null || (await _defaults.ReadAsync(ct)).AutoApprove),
+            StartFiles = req.InitialFiles is { } files ? StartFiles.New(files, DateTime.UtcNow) : null,
             ScheduledBrowser = req.ScheduledBrowser, RoutineUploadSites = uploadSites,
             Cpu = req.Cpu, Memory = req.Memory, CpuLimit = cpuLimit, MemoryLimit = memoryLimit,
             AgentSessionId = Guid.NewGuid().ToString(),
@@ -2101,6 +2102,23 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private bool RuntimeImageOutdated(SessionRecord record, V1Pod? pod) =>
         string.IsNullOrWhiteSpace(record.Image) && pod?.Spec?.Containers?.FirstOrDefault(c => c.Name == "agent") is { } agent &&
         agent.Image != AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages);
+
+    public async Task ExpireFileStartsAsync(StartFileStore starts, CancellationToken ct)
+    {
+        foreach (var (owner, id) in await starts.DueAsync(ct))
+        {
+            await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
+            if (_runtimeUpdateLock is not null && held is null) continue;
+            // Commit the refusal before touching the pod. Another hub can finish deletion after a restart.
+            var expired = await starts.ChangeAsync(owner, id, (s, now) => s.Due(now) && !s.Collected
+                ? s with { Expired = true } : null, ct);
+            if (expired is null) continue;
+            await EnsureLockKeptAsync(id, ct);
+            await TryDeletePodAsync($"session-{id}", ct);
+            if (await TryReadPodAsync($"session-{id}", ct) is null)
+                await starts.ChangeAsync(owner, id, (s, _) => s.Expired ? s with { Collected = true } : null, ct);
+        }
+    }
 
     public async Task ReconcileRuntimeImagesAsync(CancellationToken ct)
     {
@@ -2550,6 +2568,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
+        if (rec.StartFiles?.Due(DateTime.UtcNow) == true) throw new InvalidOperationException(StartFiles.TimeoutReason);
         RefusePendingReplacement(rec);
         if (rec.Mode == SessionMode.Scheduled)
             throw new ArgumentException("Scheduled sessions are not resumed; they run on their schedule.");
@@ -4387,7 +4406,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }, ct);
 
     private static string EffectivePhase(SessionRecord record, V1Pod? pod)
-        => LostByPlatform(record, pod) ? record.Status
+        => record.StartFiles?.Expired == true ? SessionStatus.Failed
+            : LostByPlatform(record, pod) ? record.Status
             : SessionStartupFailure.FromPod(pod, ParseRepos(record), record: record)?.Terminal == true
             ? SessionStatus.Failed : pod?.Status?.Phase ?? record.Status;
 
@@ -4403,6 +4423,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task ObserveFailureAsync(SessionRecord record, V1Pod? pod, CancellationToken ct)
     {
+        if (record.StartFiles?.Expired == true) return;
         var failure = SessionStartupFailure.FromPod(pod, ParseRepos(record), ResourceBounds.Memory(_opts).Ceiling, record);
         // Keep the last diagnostic when a finished pod is collected, but discard a transient
         // image/scheduling warning once the same pod becomes healthy.
@@ -4456,7 +4477,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         McpConfigJson = r.McpConfigJson, McpServerIds = ParseMcpServerIds(r),
         SaveWarning = r.SaveWarning, WarningSaveTime = r.WarningSaveTime,
         MaintenanceInProgress = r.MaintenanceUntil > DateTime.UtcNow,
-        FailureReason = string.IsNullOrEmpty(r.FailureReason) ? null : SessionStartupFailure.Redact(r.FailureReason),
+        WaitingForFiles = r.StartFiles is { Released: null, Expired: false } start
+            ? new(start.Files.Count(file => file.Id is null), start.Files.Length, start.Deadline, start.Confirmed, start.ReadFailed)
+            : null,
+        FailureReason = r.StartFiles?.Expired == true ? StartFiles.TimeoutReason : string.IsNullOrEmpty(r.FailureReason) ? null : SessionStartupFailure.Redact(r.FailureReason),
         Phase = phase, PodIp = podIp, CreatedAt = r.CreatedAt, Schedule = r.Schedule,
         TimeZone = r.Mode == SessionMode.Scheduled ? r.TimeZone : null,
         NextRunAt = r.Mode == SessionMode.Scheduled ? SessionSchedule.NextRun(r.Schedule, DateTimeOffset.UtcNow, r.TimeZone) : null,

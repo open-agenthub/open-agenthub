@@ -1,3 +1,5 @@
+using AgentHub.Api.Persistence;
+using Microsoft.Extensions.Configuration;
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
@@ -145,6 +147,31 @@ public sealed class SessionFileDeleteHttpPostgresTests
         Assert.Null((await rig.Registry.GetPresentationAsync("s1"))!.FileId);
     }
 
+    [PostgreSqlFact]
+    public async Task StartFilesAreReservedOnceAndOnlyByTheOwner()
+    {
+        await using var rig = await Rig.StartAsync();
+        var state = StartFiles.New([new("one.txt", "text/plain", 5), new("two.txt", "text/plain", 5)], DateTime.UtcNow);
+        await using var db = new Npgsql.NpgsqlConnection(rig.Database.Configuration.GetConnectionString("Postgres"));
+        await db.OpenAsync();
+        await using var cmd = new Npgsql.NpgsqlCommand("UPDATE sessions SET start_files=$1::jsonb WHERE id='s1'", db);
+        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(state));
+        await cmd.ExecuteNonQueryAsync();
+        const string url = "/api/sessions/s1/start-files";
+        foreach (var who in new[] { "bob", "carol" })
+            Assert.Equal(HttpStatusCode.NotFound, (await rig.Send(who, HttpMethod.Put, url + "/0", new StringContent("hello"))).StatusCode);
+        using var first = await rig.Send("alice", HttpMethod.Put, url + "/0", new StringContent("hello"));
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var after = (await first.Content.ReadFromJsonAsync<StartFiles>())!;
+        Assert.False(after.Confirmed);
+        Assert.NotNull(after.Files[0].Id);
+        Assert.Equal(HttpStatusCode.Conflict, (await rig.Send("alice", HttpMethod.Put, url + "/0", new StringContent("hello"))).StatusCode);
+        Assert.Single(rig.Artifacts.Objects);
+        Assert.Equal(HttpStatusCode.Conflict, (await rig.Send("alice", HttpMethod.Post, url + "/without-missing", new { state.Revision })).StatusCode);
+        using var release = await rig.Send("alice", HttpMethod.Post, url + "/without-missing", new { after.Revision });
+        Assert.True((await release.Content.ReadFromJsonAsync<StartFiles>())!.Confirmed);
+    }
+
     private sealed class Rig : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -192,6 +219,8 @@ public sealed class SessionFileDeleteHttpPostgresTests
                 new SessionAccessService(database.Shares, new FakeEnterpriseLicense(licensed)));
             builder.Services.AddSingleton<IArtifactStore>(artifacts);
             builder.Services.AddSingleton(options);
+            builder.Services.AddSingleton<ISessionStore>(database.Sessions);
+            builder.Services.AddSingleton(new StartFileStore(database.Configuration));
             builder.Services.AddSingleton<ISessionFileService>(new SessionFileService(
                 registry, artifacts, DispatchProxy.Create<IAgentFileClient, Unused>(),
                 DispatchProxy.Create<ISessionService, Unused>(), options));
@@ -261,11 +290,11 @@ public sealed class SessionFileDeleteHttpPostgresTests
             return (response.StatusCode, json.RootElement.GetProperty("code").GetString());
         }
 
-        private async Task<HttpResponseMessage> Send(string? user, HttpMethod method, string path, object? body = null)
+        public async Task<HttpResponseMessage> Send(string? user, HttpMethod method, string path, object? body = null)
         {
             using var request = new HttpRequestMessage(method, path);
             if (user is not null) request.Headers.Add(HeaderUser.Header, user);
-            if (body is not null) request.Content = JsonContent.Create(body);
+            if (body is not null) request.Content = body as HttpContent ?? JsonContent.Create(body);
             return await _http.SendAsync(request);
         }
 
@@ -301,7 +330,7 @@ public sealed class SessionFileDeleteHttpPostgresTests
     {
         protected override bool IsController(TypeInfo type) =>
             base.IsController(type) &&
-            (type == typeof(SessionFilesController) || type == typeof(SharedSessionFilesController));
+            (type == typeof(StartFilesController) || type == typeof(SessionFilesController) || type == typeof(SharedSessionFilesController));
     }
 
     public class Unused : DispatchProxy

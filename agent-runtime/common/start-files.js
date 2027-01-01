@@ -14,17 +14,26 @@ async function waitForStartFiles({ url, headers, fetch, materializer, format, st
     const { revision, files } = await response.json();
     if (!revision || !Array.isArray(files) || !files.length || files.length > 5) return;
     const chosen = files.filter(file => file.id);
-    let records;
+    const records = [];
+    // A resumed pod may have lost a local file but still have every object-backed one.
+    for (const file of chosen) {
+      try {
+        const [record] = await materializer.materialize([file.id]);
+        if (!record || record.id !== file.id || record.name !== file.name || record.size !== file.size)
+          throw new Error('attachment_batch_invalid');
+        records.push(record);
+      } catch {
+        await request({ revision, failedId: file.id });
+        return;
+      }
+    }
+    let prompt;
     try {
-      records = chosen.length ? await materializer.materialize(chosen.map(file => file.id)) : [];
-      if (records.length !== chosen.length || chosen.some(({ id, name, size }, i) =>
-        records[i].id !== id || records[i].name !== name || records[i].size !== size))
-        throw new Error('attachment_batch_invalid');
+      prompt = format(records, files.filter(file => !file.id).map(file => file.name));
     } catch {
-      await request({ revision, failed: true });
+      await request({ revision, failedId: chosen[0]?.id });
       return;
     }
-    const prompt = format(records, files.filter(file => !file.id).map(file => file.name));
     if (stopped()) return;
     const result = await request({ revision });
     if (result.status === 204) return prompt;

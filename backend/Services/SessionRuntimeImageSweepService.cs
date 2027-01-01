@@ -1,7 +1,7 @@
 namespace AgentHub.Api.Services;
 
 public sealed class SessionRuntimeImageSweepService(ISessionService sessions,
-    ILogger<SessionRuntimeImageSweepService> logger) : BackgroundService
+    ILogger<SessionRuntimeImageSweepService> logger, Persistence.StartFileStore starts) : BackgroundService
 {
     private void LogFailure(Exception exception) =>
         logger.LogWarning(exception, "Runtime image sweep failed; retrying next pass");
@@ -14,7 +14,10 @@ public sealed class SessionRuntimeImageSweepService(ISessionService sessions,
             try
             {
                 if (sessions is KubernetesSessionService cluster)
+                {
+                    await cluster.ExpireFileStartsAsync(starts, stoppingToken);
                     await cluster.ReconcileRuntimeImagesAsync(stoppingToken);
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (HttpRequestException exception) { LogFailure(exception); }
