@@ -5,7 +5,6 @@ const { openDialog } = require('../../common/input-guard');
 const { createHarness, requestHttp, FakeSocket } = require('./common-server-harness');
 
 const APPROVAL = ['Do you want to proceed?', '❯ 1. Yes', '  2. Yes, and always allow', '  3. No', 'Esc to cancel'];
-const later = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('a dialog of the CLI is told from a list the person wrote', () => {
   assert.ok(openDialog(APPROVAL));
@@ -28,7 +27,17 @@ async function agent(driver = {}, options = {}) {
   h.runtime.webSocketServer.connect(socket, '/');
   const draw = rows => h.terminals[0].emitData('\x1b[2J\x1b[H' + rows.join('\r\n'));
   const answers = () => socket.sent.map(data => { try { return JSON.parse(data); } catch { return null; } }).filter(frame => frame?.subtype === 'input').map(frame => frame.accepted);
-  const input = async (data, guard, launch) => { socket.emit('message', JSON.stringify({ type: 'input', data, launch, ...(guard !== undefined && { guard }) })); await later(20); };
+  // Guarded input is answered with a frame once it is written or refused. Until then the next thing must not be
+  // drawn: the guard reads the screen as it is when its turn comes, and rightly refuses at a dialog drawn by then.
+  const input = async (data, guard, launch) => {
+    const before = answers().length;
+    socket.emit('message', JSON.stringify({ type: 'input', data, launch, ...(guard !== undefined && { guard }) }));
+    if (guard === undefined) return;
+    for (const end = Date.now() + 10_000; answers().length === before;) {
+      assert.ok(Date.now() < end, 'no answer to ' + JSON.stringify(data));
+      await new Promise(setImmediate);
+    }
+  };
   const turn = (event, extra = {}) => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event, ...extra }), '127.0.0.1');
   return { h, draw, answers, input, turn, writes: h.terminals[0].writes };
 }
