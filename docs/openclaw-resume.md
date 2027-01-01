@@ -1,6 +1,6 @@
 # Reopening an OpenClaw terminal
 
-The terminal opens the newest saved conversation for its agent. The native
+The terminal opens the most recently used chat whose history is available. The native
 index maps a key such as `agent:main:main` to a transcript ID. A new chat or
 a reset can change the mapping. Each start reads the index again, including
 an in-place restart after changing accounts. Workspace displays the terminal
