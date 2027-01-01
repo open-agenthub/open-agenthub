@@ -68,3 +68,23 @@ export function saveBlob(blob, name) {
   // asynchronously after the click.
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
+
+/** The last saved file first. Files of a hub that sends no time keep their place at the end. */
+export function newestFirst(files) {
+  const time = file => Date.parse(file.savedAt) || 0
+  return [...files].sort((a, b) => time(b) - time(a))
+}
+
+/**
+ * When a file was saved, in the viewer's zone and language, short enough for the narrow list: the time today, day and
+ * time for about half a year, then the date with its year. A day without a year cannot be mistaken within that time.
+ */
+export function savedShort(iso, now = new Date()) {
+  const date = new Date(iso), clock = { hour: 'numeric', minute: '2-digit' }
+  if (date.toDateString() === now.toDateString()) return date.toLocaleTimeString([], clock)
+  const day = { day: 'numeric', month: 'short' }
+  return Math.abs(now - date) < 180 * 86_400_000 ? date.toLocaleString([], { ...day, ...clock }) : date.toLocaleDateString([], { ...day, year: 'numeric' })
+}
+
+/** The same to the second, which tells two files of one name apart. */
+export const savedExact = iso => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' })

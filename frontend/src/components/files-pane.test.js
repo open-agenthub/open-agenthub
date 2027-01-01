@@ -21,6 +21,21 @@ vi.mock('../api.js', () => ({
 }))
 
 describe('FilesPane', () => {
+  it('says when each file was saved, exactly for a screen reader and above the open file', () => {
+    const files = [{ id: 'b', name: 'report.pdf', size: 12, state: 'Ready', savedAt: '2026-12-31T10:20:30Z' },
+      { id: 'a', name: 'report.pdf', size: 12, state: 'Ready', savedAt: '2026-12-31T10:20:05Z' }, { id: 'old', name: 'from an older hub', size: 1, state: 'Ready' }]
+    const wrapper = mount(FilesPane, { props: { sessionId: 's1', files, selectedId: 'b' }, global: { stubs: { FilePreview: true } } })
+    const exact = iso => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' })
+    const time = wrapper.get('[data-file="b"] time')
+    expect(time.attributes('datetime')).toBe(files[0].savedAt)
+    expect(time.attributes('title')).toBe(`Saved ${exact(files[0].savedAt)}`)
+    // Read once, and not together with the two visible forms.
+    expect(time.findAll('span').filter(part => !part.attributes('aria-hidden')).map(part => part.text())).toEqual([`Saved ${exact(files[0].savedAt)}`])
+    expect(wrapper.get('[data-file="a"] time').text()).not.toBe(time.text())
+    expect(wrapper.get('[data-files-saved]').text()).toBe(`Saved ${exact(files[0].savedAt)}`)
+    expect(wrapper.find('[data-file="old"] time').exists()).toBe(false)
+  })
+
   it('leads to the skills of the session in one line, but not from a share link', async () => {
     mocks.api.browseSkills = vi.fn().mockResolvedValue({ items: [], session: { id: 's1', title: 't', usable: 12, saved: 1 } })
     const openSkills = vi.fn()
