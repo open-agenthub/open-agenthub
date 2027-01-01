@@ -83,6 +83,24 @@ public sealed record PodBuildContext
 /// <summary>Pure construction of provider- and authentication-specific pod specs.</summary>
 public static class AgentPodSpecFactory
 {
+    /// <summary>Read by agent-runtime/common/project-settings.js.</summary>
+    public const string RepositorySettingsVariable = "AGENTHUB_PROJECT_SETTINGS";
+
+    /// <summary>A session from before the choice has none and keeps using them.</summary>
+    public static string RepositorySettingsValue(bool? setting) => setting == false ? "0" : "1";
+
+    /// <summary>The same value in a routine's stored template, which an older hub wrote without it.</summary>
+    public static object RepositorySettingsOperation(V1PodSpec spec, bool setting)
+    {
+        var container = spec.Containers.ToList().FindIndex(c => c.Name == "agent");
+        if (container < 0) throw new InvalidOperationException("This schedule has no agent container. Recreate the session to change it.");
+        var variables = spec.Containers[container].Env ?? [];
+        var index = variables.ToList().FindIndex(v => v.Name == RepositorySettingsVariable);
+        var path = $"/spec/jobTemplate/spec/template/spec/containers/{container}/env/{(index < 0 ? "-" : index + "/value")}";
+        return new { op = "add", path, value = index < 0
+            ? (object)new { name = RepositorySettingsVariable, value = RepositorySettingsValue(setting) } : RepositorySettingsValue(setting) };
+    }
+
     public static string RuntimeImage(AgentKind agent, AgentRuntimeImages images) => agent switch
     {
         AgentKind.Codex => images.CodexImage,
@@ -238,6 +256,7 @@ public static class AgentPodSpecFactory
             // through: their permission settings are fixed when the process starts, which is what
             // this is for. A session that changes the flag has to be restarted for those two.
             new() { Name = "AGENTHUB_AUTO_APPROVE", Value = record.AutoApprove ? "1" : "0" },
+            new() { Name = RepositorySettingsVariable, Value = RepositorySettingsValue(record.RepositorySettings) },
             // Only a seed: the Claude hook asks /mcp-policy on every MCP call and remembers what it
             // last saw, because the owner can add or lift restrictions while the pod runs. It
             // decides what a call made while the backend is unreachable gets — deny, not an approval.

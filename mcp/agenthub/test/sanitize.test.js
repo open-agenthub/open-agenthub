@@ -99,3 +99,8 @@ test('sanitizeSession keeps the effective resources so a caller can read back th
   const resources = { cpuRequest: '1', cpuLimit: '4', memoryRequest: '1Gi', memoryLimit: '6Gi' };
   assert.deepEqual(sanitizeSession({ id: 's1', resources, cpuLimit: '4' }).resources, resources);
 });
+
+test('sanitizeSession says whether and why the repository\'s own agent settings are left out', () => {
+  const answer = { id: 's1', repositorySettings: false, repositorySettingsReason: 'The owner has not allowed them.' };
+  assert.deepEqual(sanitizeSession(answer), answer);
+});

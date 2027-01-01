@@ -89,6 +89,11 @@ public sealed class AgentHubMcpTools(
         [Description("\"true\" or \"false\". Approve tool-permission requests automatically. "
                      + "Omit for the instance default (initially on). Pass false to require approval.")]
         string? autoApprove = null,
+        [Description("\"true\" or \"false\". Whether the MCP servers, hooks, plugins and skills the repository brings start "
+                     + "with the session. Default true. AGENTS.md and CLAUDE.md are always read. With "
+                     + "parentSessionId they start only if the parent has them, and for a repository the parent does not have only "
+                     + "if the owner allowed them for it; repositorySettingsReason in the answer says why not.")]
+        string? repositorySettings = null,
         [Description("\"true\" or \"false\". Run the container as root so the agent can install "
                      + "packages (apt, npm -g). Off by default: it gives up the read-only root "
                      + "filesystem, so only turn it on for a task that genuinely needs tooling the "
@@ -136,6 +141,7 @@ public sealed class AgentHubMcpTools(
             ParentSessionId = parentSessionId,
             Schedule = schedule, TimeZone = timeZone,
             AutoApprove = ParseFlag(autoApprove),
+            RepositorySettings = ParseFlag(repositorySettings),
             RunAsRoot = ParseFlag(runAsRoot) ?? false,
             AutoDeleteAfterSeconds = ParseAutoDeleteAfter(autoDeleteAfter),
             AutoDeleteFrom = autoDeleteFrom,

@@ -18,7 +18,10 @@ const SAFE_KEYS = [
   // back that the session was created the way it asked (docs/credential-scopes.md).
   'credentialId', 'gitPatIds',
   // The account the last start mounted and the failover setting (docs/account-limits.md).
-  'resolvedCredentialId', 'accountFailover'
+  'resolvedCredentialId', 'accountFailover',
+  // Whether the repository's own agent settings start with it, and why not when nobody asked for that, so that the
+  // agent can tell its owner (docs/project-agent-settings.md).
+  'repositorySettings', 'repositorySettingsReason'
 ];
 
 /**

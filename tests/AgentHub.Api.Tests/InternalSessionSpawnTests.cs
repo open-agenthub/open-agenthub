@@ -40,6 +40,25 @@ public class InternalSessionSpawnTests
         Assert.Equal("child", svc.CreateRequest.Title);
     }
 
+    [Theory]
+    [InlineData(null, null, null, false)]
+    [InlineData(null, false, false, false)]
+    [InlineData(null, true, true, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, null, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, false, false, true)]
+    public async Task Spawn_CanLeaveRepositorySettingsOut_ButNotBringThemIn_AndSaysWhy(bool? parentValue, bool? asked, bool? expected, bool explained)
+    {
+        var svc = new RecordingSessionService();
+        var parent = Parent();
+        parent.RepositorySettings = parentValue;
+        await Controller(parent, svc).Spawn(ParentId, new CreateSessionRequest { Title = "child", Prompt = "p", RepositorySettings = asked }, CancellationToken.None);
+        // What the service makes of the request: the two steps together decide, and a reason lost in the first is never told.
+        var (value, reason) = ChildRepositorySettings.Decide(parent.RepositorySettings, [], svc.CreateRequest!.Repos, svc.CreateRequest.RepositorySettings, new Dictionary<string, bool>());
+        Assert.Equal((expected, explained), (value, reason is not null));
+    }
+
     [Fact]
     public async Task Spawn_WithoutProjectOrMcp_InheritsBothFromTheParent()
     {

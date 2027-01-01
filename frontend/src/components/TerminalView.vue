@@ -24,6 +24,8 @@ import RuntimeMcpNote from './RuntimeMcpNote.vue'
 import ProjectMcpNote from './ProjectMcpNote.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SessionStartupFailure from './SessionStartupFailure.vue'
+import RepositorySettingsNote from './RepositorySettingsNote.vue'
+import { couldNotLeaveOut, repositorySettingsState } from '../lib/repository-settings.js'
 import { useRefusedGitProviders } from '../lib/git-sign-in.js'
 import { canPause, isSessionStopped, questionTooltip, statusLabel, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
@@ -153,8 +155,11 @@ const startupFailure = computed(() => props.session.failureReason || '')
 // The hub lists these to the owner only; a recipient learns nothing about the owner's project.
 const runtimeMcpProblems = computed(() => managesSession.value ? props.session.runtimeMcpProblems || [] : [])
 const projectMcpProblems = computed(() => managesSession.value ? props.session.projectMcpProblems || [] : [])
-const problemCount = computed(() => [startupFailure.value, saveWarning.value, historyGap.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
+const settingsProblem = computed(() => managesSession.value && !couldNotLeaveOut(props.session) && ['kept', 'noAnswer'].includes(repositorySettingsState(props.session)?.kind))
+const problemCount = computed(() => [startupFailure.value, settingsProblem.value, saveWarning.value, historyGap.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
   + secretProblems.value + gitSignIn.refused.value.length + projectMcpProblems.value.length + runtimeMcpProblems.value.length)
+const settingsNote = ref(null)
+const settingsInfo = ref(null)
 const problemsMenu = ref(null)
 const secretNote = ref(null)
 // Viewers without manage rights get no Edit session, so this is where they see what the session holds.
@@ -1297,12 +1302,13 @@ function interruptWorkspaceAgent() {
         <button class="bar-btn icon-btn wide-only" aria-label="Share session" title="Share session" :aria-expanded="shareOpen ? 'true' : 'false'" data-share-toggle
           @click="shareOpen = !shareOpen; localOpen = false"><NavIcon name="share" /></button>
       </template>
-      <SessionMenu v-if="problemCount" ref="problemsMenu" class="problems" placement="up" data-session-problems @open-change="open => open || secretNote?.disarm()"
+      <SessionMenu v-if="problemCount" ref="problemsMenu" class="problems" placement="up" data-session-problems @open-change="open => open || (secretNote?.disarm(), settingsNote?.disarm())"
         :label="`${problemCount} session problem${problemCount === 1 ? '' : 's'}`">
         <template #trigger><span class="warning" aria-hidden="true">⚠ {{ problemCount }}</span></template>
         <div v-if="startupFailure" class="menu-info" data-startup-failure-problem>
           <SessionStartupFailure compact :reason="startupFailure" :failed="session.phase === 'Failed'" />
         </div>
+        <RepositorySettingsNote v-if="managesSession" ref="settingsNote" :session="session" @restarted="emit('runtime-updated')" />
         <SecretRestartNote v-if="secretProblems" ref="secretNote" menu :session="session" @restarted="emit('runtime-updated')" />
         <div v-for="p in gitSignIn.refused.value" :key="p.id" class="menu-info" :data-git-sign-in="p.id">
           <strong>{{ p.displayName }} sign-in expired</strong>
@@ -1336,7 +1342,7 @@ function interruptWorkspaceAgent() {
           <button v-if="!isChat" type="button" class="menu-item" data-menu-closes @click="show('agent')">Check agent terminal</button>
         </div>
       </SessionMenu>
-      <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention">
+      <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention" @open-change="open => open || settingsInfo?.disarm()">
         <!-- What the old header said about the session next to its title (#648). -->
         <div class="menu-info" data-session-info>
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
@@ -1365,6 +1371,9 @@ function interruptWorkspaceAgent() {
             <summary>Secrets ({{ effectiveSecrets.length }})</summary>
             <span v-for="secret in effectiveSecrets" :key="secret.id" class="menu-meta" :data-session-secret="secret.id"><code>{{ secret.name }}</code> · {{ secret.delivery }} · {{ secret.provenance }} · {{ secret.inheritToChildren ? 'inherits to children' : 'this session only' }}</span>
           </details>
+        </div>
+        <div class="settings-info">
+          <RepositorySettingsNote v-if="managesSession" ref="settingsInfo" menu :session="session" @restarted="emit('runtime-updated')" />
         </div>
         <button type="button" class="menu-item" data-message-queue aria-haspopup="dialog" @click="openQueue">
           Message queue <span class="msg-badge">{{ queueCount }}</span>
@@ -1494,8 +1503,8 @@ function interruptWorkspaceAgent() {
 /* :deep, because some entries come from child components (SecretRestartNote, the startup failure). */
 .problems :deep(.menu-info) { display: flex; flex-direction: column; gap: 3px; padding: 6px 10px 8px; margin-bottom: 2px; border-bottom: 1px solid var(--border-2); font-size: 13px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 .problems :deep(.menu-info:last-child) { border-bottom: none; }
-.problems :deep(.menu-item) { display: flex; align-items: center; width: 100%; min-height: 24px; padding: 7px 0; border: none; border-radius: 8px; background: none; color: var(--accent); font-size: 12px; text-align: left; }
-.problems :deep(.menu-item:hover), .problems :deep(.menu-item:focus-visible) { background: var(--panel-2); }
+.problems :deep(.menu-item), .settings-info :deep(.menu-item) { display: flex; align-items: center; width: 100%; min-height: 24px; padding: 7px 0; border: none; border-radius: 8px; background: none; color: var(--accent); font-size: 12px; text-align: left; }
+.problems :deep(.menu-item:hover), .problems :deep(.menu-item:focus-visible), .settings-info :deep(.menu-item:hover), .settings-info :deep(.menu-item:focus-visible) { background: var(--panel-2); }
 .problems :deep(.menu-item.armed) { color: var(--warn); }
 .problems :deep(.menu-info code) { font-family: var(--mono); font-size: 12px; }
 .problem-error { color: var(--danger); font-family: var(--mono); font-size: 11px; }
@@ -1695,7 +1704,7 @@ function interruptWorkspaceAgent() {
   .terminal-tabs { --composer-target: 44px; --composer-hit: 44px; }
   .terminal-tabs > button[data-terminal-tab] { min-height: 44px; }
   /* The popover scrolls, so reserve the full hit area inside each row. */
-  .menu-item, .problems :deep(.menu-item) { min-height: var(--composer-hit); }
+  .menu-item, .problems :deep(.menu-item), .settings-info :deep(.menu-item) { min-height: var(--composer-hit); }
   .menu-secrets summary { min-height: var(--composer-hit); line-height: var(--composer-hit); }
   .session-bar { padding-top: 7px; }
   .term-keys { padding-block: 7px; padding-inline: 8px; gap: 4px; }

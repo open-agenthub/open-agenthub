@@ -1,5 +1,7 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
+import RepositorySettings from "./RepositorySettings.vue"
+import { usedByDefault, useRepositoryChoices } from "../lib/repository-settings.js"
 import RoutineFields from './RoutineFields.vue'
 import RoutineBrowserField from './RoutineBrowserField.vue'
 import { systemPromptError } from '../lib/new-task.js'
@@ -53,7 +55,22 @@ const envSecretsDirty = computed(() => {
 })
 const resourcesPending = computed(() => resourcesDirty.value || props.session.resourcesPendingRestart)
 const secretsPending = computed(() => envSecretsDirty.value || props.session.secretsPendingRestart)
-const offerRestart = computed(() => !scheduled.value && canApplyNow(props.session) && (resourcesPending.value || secretsPending.value))
+const repos = ref([])
+// A session from before the choice has none and uses them. A repository that is added here counts as in New task, but
+// only ever to leave the settings out: what the session already does without is not switched on by a default.
+const settingsChoice = ref(null)
+const listedRepos = ref([])
+const { choices: settingsChoices, read: readSettingsChoices, ready: settingsChoicesReady } = useRepositoryChoices(() => api.repositorySettings())
+const storedSettings = computed(() => props.session.repositorySettings ?? true)
+const addedRepos = computed(() => repos.value.filter(repo => !(props.session.repos || []).some(before => before.url === repo.url)))
+watch(() => addedRepos.value.length, count => { if (count) void readSettingsChoices() })
+const useSettings = computed({
+  get: () => settingsChoice.value ?? (storedSettings.value && usedByDefault(addedRepos.value, settingsChoices.value, listedRepos.value)),
+  set: value => { settingsChoice.value = value }
+})
+const repositorySettingsDirty = computed(() => useSettings.value !== storedSettings.value)
+const repositorySettingsPending = computed(() => repositorySettingsDirty.value || props.session.repositorySettingsPendingRestart)
+const offerRestart = computed(() => !scheduled.value && canApplyNow(props.session) && (resourcesPending.value || secretsPending.value || repositorySettingsPending.value))
 // When the changes apply, said once beside Save.
 const nextStartNote = computed(() => !scheduled.value && !offerRestart.value && resourcesDirty.value && props.session.phase === 'Running')
 const timingNote = computed(() => {
@@ -65,9 +82,8 @@ const timingNote = computed(() => {
   if (nextStartNote.value) return `New resources apply at the session's next start; a running ${props.session.mode.toLowerCase()} session is not restarted for them.`
   return 'Title, auto approve, auto-delete and secret files apply now; image, root mode, resources, system prompt and secret variables at the next start.'
 })
-const restartWhat = computed(() => [resourcesPending.value && 'resources', secretsPending.value && 'secret variables'].filter(Boolean).join(' and '))
+const restartWhat = computed(() => [resourcesPending.value && 'resources', secretsPending.value && 'secret variables', repositorySettingsPending.value && 'repository setting'].filter(Boolean).join(' and '))
 const autoDelete = ref(autoDeleteForm(null))
-const repos = ref([])
 const developer = ref(null)
 const connected = ref(false)
 const busy = ref(false)
@@ -122,6 +138,7 @@ const taskMissing = computed(() => taskEdited.value && !f.value.prompt.trim())
 const automated = computed(() => props.session.mode !== 'Interactive')
 
 function reset(session) {
+  settingsChoice.value = null
   f.value = {
     title: session.title,
     timeZone: session.timeZone || 'Etc/UTC',
@@ -240,6 +257,11 @@ async function save() {
     // Off has to be said as 0: null would mean "leave the stored deadline alone".
     const expiry = autoDeletePayload(autoDelete.value, { off: 0 })
     if (scheduled.value && props.session.schedule && !f.value.schedule.trim()) { error.value = 'Choose when this routine runs before you save it.'; busy.value = false; return }
+    // What the page showed at the click is the limit: a late answer can leave the settings out, never bring them in, and
+    // it must not add a restart that nobody was offered.
+    const shown = useSettings.value, restart = offerRestart.value && restartNow.value
+    if (settingsChoice.value === null && storedSettings.value && addedRepos.value.length) await settingsChoicesReady()
+    const newSettings = shown && useSettings.value
     const payload = scheduled.value
       // Auto approve and the auto-delete deadline are not part of the pod spec, so they are
       // safe to change for a scheduled session. Its schedule patches the CronJob itself;
@@ -270,6 +292,7 @@ async function save() {
           ...(ephemeralApiSources.length ? { ephemeralApiSources } : {}),
           projectId: f.value.projectId || null
         }
+    if (newSettings !== storedSettings.value) payload.repositorySettings = newSettings
     if (!scheduled.value && f.value.authMode !== 'Auto') {
       Object.assign(payload, agentPayload(f.value))
     }
@@ -288,9 +311,9 @@ async function save() {
     }
     if (f.value.autoUpdateRuntimeImages !== (props.session.autoUpdateRuntimeImages ?? 'default'))
       payload.autoUpdateRuntimeImages = f.value.autoUpdateRuntimeImages === 'default' ? null : f.value.autoUpdateRuntimeImages
-    const restart = offerRestart.value && restartNow.value
     if (restart && !await progress.confirm(props.session.id, 'Restart')) return
     let updated = await api.updateSession(props.session.id, payload)
+    if (payload.repositorySettings !== undefined && settingsChoice.value !== null) void api.rememberRepositorySettings(repos.value.map(repo => repo.url), payload.repositorySettings).catch(() => {})
     if (restart) {
       // Saved first, so a refused restart loses nothing: the values then apply at the next start.
       try {
@@ -429,7 +452,12 @@ async function save() {
         </div>
         <div v-if="!scheduled" class="card sect">
           <label>Repositories</label>
-          <RepoPicker v-model="repos" @connected="connected = $event" />
+          <RepoPicker v-model="repos" @connected="connected = $event" @listed="listedRepos.push($event)" />
+          <RepositorySettings v-if="repos.length" v-model="useSettings" :several="repos.length > 1" />
+        </div>
+        <div v-else-if="repos.length" class="card sect">
+          <label>Repositories</label>
+          <RepositorySettings v-model="useSettings" :several="repos.length > 1" note="Applies from the next run." />
         </div>
         <div class="card sect">
           <label>Git access</label>

@@ -7,6 +7,10 @@ fi
 if [ "$1" = "-e" ]; then
   exec /usr/local/bin/node "$@"
 fi
+# Leaves the repository's agent settings out, or brings them back; runs on every start.
+if [ "$1" = "/opt/session-agent/common/project-settings.js" ]; then
+  exec /usr/local/bin/node "$@"
+fi
 # Writes the values the built-in MCP servers start with; runs on every start.
 if [ "$1" = "/opt/session-agent/common/builtin-servers.js" ]; then
   exec /usr/local/bin/node "$@"

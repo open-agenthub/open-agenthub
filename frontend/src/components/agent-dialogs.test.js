@@ -218,6 +218,66 @@ describe('agent-aware session dialogs', () => {
     }))
   })
 
+  it('sends the choice about the repository\'s agent settings only when it changed', async () => {
+    mocks.api.rememberRepositorySettings = vi.fn().mockResolvedValue()
+    const repos = [{ url: 'https://example.com/a.git' }]
+    for (const [stored, shown] of [[undefined, true], [false, false]]) {
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, repos, repositorySettings: stored }, projects: [] }, ...mountOptions })
+      const box = edit.get('[data-repository-settings]')
+      expect(box.element.checked).toBe(shown)
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1]).not.toHaveProperty('repositorySettings')
+      await box.setValue(!shown)
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1].repositorySettings).toBe(!shown)
+      expect(mocks.api.rememberRepositorySettings).toHaveBeenLastCalledWith([repos[0].url], !shown)
+      edit.unmount()
+    }
+  })
+
+  it('leaves the repository\'s agent settings out when an unlisted repository is added, and never switches them on', async () => {
+    const own = { url: 'https://example.com/a.git', providerId: 'p' }, other = { url: 'https://elsewhere.example.com/c/d.git' }, listed = { url: 'https://example.com/e.git', providerId: 'p' }
+    const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue'], template: '<div />' }
+    for (const [stored, added, choices, touch, expected] of [[true, other, {}, null, false], [true, listed, {}, null, true], [true, listed, { 'example.com/e': false }, null, false],
+      [false, listed, {}, null, false], [true, other, {}, true, true]]) {
+      Object.assign(mocks.api, { repositorySettings: vi.fn().mockResolvedValue(choices), rememberRepositorySettings: vi.fn().mockResolvedValue() })
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, repos: [own], repositorySettings: stored }, projects: [] }, ...mountOptions, global: { ...mountOptions.global, stubs: { ...mountOptions.global?.stubs, RepoPicker } } })
+      edit.findComponent(RepoPicker).vm.$emit('update:modelValue', [own, added]); await flushPromises()
+      const box = edit.get('[data-repository-settings]')
+      if (touch !== null) await box.setValue(touch)
+      expect(box.element.checked, JSON.stringify([stored, added, choices, touch])).toBe(expected)
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      const sent = mocks.api.updateSession.mock.calls.at(-1)[1]
+      expect(sent.repositorySettings).toBe(expected === stored ? undefined : expected)
+      expect(mocks.api.rememberRepositorySettings).not.toHaveBeenCalled()
+      // Taking it away again gives the session's own value back.
+      if (touch === null) { edit.findComponent(RepoPicker).vm.$emit('update:modelValue', [own]); await flushPromises(); expect(box.element.checked).toBe(stored) }
+      edit.unmount()
+    }
+  })
+
+  it('never turns the repository box on after Save was clicked, and restarts nothing that was not offered', async () => {
+    const own = { url: 'https://example.com/a.git', providerId: 'p' }, other = { url: 'https://elsewhere.example.com/c/d.git' }, known = { url: 'https://example.com/e.git', providerId: 'p' }
+    const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue', 'listed'], template: '<div />' }
+    for (const [added, choices, listed, shown, expected] of [[other, { 'elsewhere.example.com/c/d': true }, null, false, false], [other, {}, 'elsewhere.example.com/c/d', false, false],
+      [known, { 'example.com/e': false }, null, true, false]]) {
+      let answer
+      Object.assign(mocks.api, { repositorySettings: vi.fn(() => new Promise(resolve => { answer = resolve })), rememberRepositorySettings: vi.fn().mockResolvedValue(), applySessionResources: vi.fn() })
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, phase: 'Running', repos: [own], repositorySettings: true }, projects: [] }, ...mountOptions, global: { ...mountOptions.global, stubs: { ...mountOptions.global?.stubs, RepoPicker } } })
+      const picker = edit.findComponent(RepoPicker)
+      picker.vm.$emit('update:modelValue', [own, added]); await flushPromises()
+      expect(edit.get('[data-repository-settings]').element.checked).toBe(shown)
+      await edit.find('[data-resources-restart] input').exists() && await edit.get('[data-resources-restart] input').setValue(false)
+      mocks.api.updateSession.mockClear()
+      await edit.get('[data-submit]').trigger('click')
+      if (listed) picker.vm.$emit('listed', listed)
+      answer(choices); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1].repositorySettings, JSON.stringify(choices) + listed).toBe(expected)
+      expect(mocks.api.applySessionResources).not.toHaveBeenCalled()
+      edit.unmount()
+    }
+  })
+
   it('hides shell command prefixes when editing or duplicating a Cursor session', async () => {
     const cursorSession = {
       ...baseSession,

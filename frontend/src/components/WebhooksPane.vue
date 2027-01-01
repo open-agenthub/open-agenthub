@@ -1,4 +1,5 @@
 <script setup>
+import RepositorySettings from './RepositorySettings.vue'
 import { onMounted, ref } from 'vue'
 import { api, config } from '../api.js'
 
@@ -24,6 +25,8 @@ const repoFilter = ref('')
 const promptTemplate = ref(DEFAULT_TEMPLATE)
 const agent = ref('Claude')
 const autoApprove = ref(false)
+// Off: somebody else's event starts these sessions.
+const repositorySettings = ref(false)
 const creating = ref(false)
 
 // { trigger, secret } from the last create — the secret is never retrievable again.
@@ -56,10 +59,12 @@ async function create() {
       repoFilter: repoFilter.value.trim() || null,
       promptTemplate: promptTemplate.value,
       agent: agent.value,
-      autoApprove: autoApprove.value
+      autoApprove: autoApprove.value,
+      repositorySettings: repositorySettings.value
     })
     copiedUrl.value = false; copiedSecret.value = false
-    name.value = ''; repoFilter.value = ''
+    // The next trigger may be for other repositories, so this answer does not carry over.
+    name.value = ''; repoFilter.value = ''; repositorySettings.value = false
     await load()
   } catch (e) { error.value = String(e.message || e) }
   finally { creating.value = false }
@@ -166,6 +171,7 @@ function providerName(id) {
             Auto-approve tool permissions (session runs unattended)
           </label>
         </div>
+        <RepositorySettings v-model="repositorySettings" />
         <div class="actions">
           <button class="primary" data-webhook-create
             :disabled="creating || !name.trim() || !promptTemplate.trim() || !events.length"
@@ -186,6 +192,7 @@ function providerName(id) {
               <span v-if="t.providerId">via {{ providerName(t.providerId) }}</span>
               <span v-if="t.repoFilter">filter: {{ t.repoFilter }}</span>
               <span>agent: {{ t.agent }}</span>
+              <span v-if="t.repositorySettings === false" data-webhook-repository-settings>repository’s agent settings left out</span>
               <span v-if="t.lastTriggeredAt">last triggered {{ new Date(t.lastTriggeredAt).toLocaleString() }}</span>
             </div>
           </div>

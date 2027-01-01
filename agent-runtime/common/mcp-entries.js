@@ -118,4 +118,4 @@ async function sendReport(report, send, sleep = ms => new Promise(resolve => set
   return false;
 }
 
-module.exports = { EntryError, REASONS, convertEach, readReport, refuse, reportText, saveReport, sendReport, serversOf };
+module.exports = { EntryError, REASONS, convertEach, plain, readReport, refuse, reportText, saveReport, sendReport, serversOf };

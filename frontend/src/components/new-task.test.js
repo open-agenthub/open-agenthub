@@ -24,6 +24,112 @@ beforeEach(() => {
     previewSchedule: vi.fn().mockResolvedValue({ nextRunAt: null }), createSession: vi.fn().mockResolvedValue({ id: 'n1' }) })
 })
 
+describe('a repository’s own agent settings (#1028)', () => {
+  const picker = repos => ({ emits: ['update:modelValue', 'listed'], template: `<button data-pick-repo @click="$emit('update:modelValue', repos)"></button><button data-listed @click="$emit('listed', 'example.com/a')"></button>`, data: () => ({ repos }) })
+  const open = async (repos, choices = {}) => {
+    Object.assign(mocks.api, { repositorySettings: vi.fn().mockResolvedValue(choices), rememberRepositorySettings: vi.fn().mockResolvedValue() })
+    const wrapper = mount(NewSessionDialog, { props: { projects: [], embedded: true }, attachTo: document.body, global: { stubs: { RepoPicker: picker(repos), AgentDecisionCard: true } } })
+    await flushPromises()
+    await wrapper.get('[data-new-task]').setValue('Fix the build')
+    return wrapper
+  }
+  const url = 'https://example.com/a.git'
+  const box = wrapper => wrapper.get('[data-repository-settings]')
+
+  it('asks nothing and sends nothing without a repository', async () => {
+    const wrapper = await open([{ url }])
+    expect(wrapper.find('[data-repository-settings]').exists()).toBe(false)
+    await submit(wrapper)
+    expect(sent().repositorySettings).toBeNull()
+    wrapper.unmount()
+  })
+  it('follows where the repository comes from, and remembers only what the person chose', async () => {
+    for (const [repos, choices, expected] of [[[{ url, providerId: 'p' }], {}, true], [[{ url }], {}, false], [[{ url }], { 'example.com/a': true }, true], [[{ url, providerId: 'p' }], { 'example.com/a': false }, false]]) {
+      const wrapper = await open(repos, choices)
+      await wrapper.get('[data-pick-repo]').trigger('click')
+      expect(box(wrapper).element.checked).toBe(expected)
+      await submit(wrapper)
+      expect(sent().repositorySettings).toBe(expected)
+      expect(mocks.api.rememberRepositorySettings).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+    const wrapper = await open([{ url }])
+    await wrapper.get('[data-pick-repo]').trigger('click')
+    await box(wrapper).setValue(true)
+    await submit(wrapper)
+    expect(sent().repositorySettings).toBe(true)
+    expect(mocks.api.rememberRepositorySettings).toHaveBeenCalledWith([url], true)
+    wrapper.unmount()
+  })
+  it('does not send the plain default while a stored "off" is still on its way, or after a failed first answer', async () => {
+    const stored = { 'example.com/a': false }
+    for (const first of ['late', 'failed']) {
+      let answer
+      const repositorySettings = first === 'late' ? vi.fn(() => new Promise(resolve => { answer = resolve })) : vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(stored)
+      const wrapper = await open([{ url, providerId: 'p' }])
+      wrapper.unmount()
+      mocks.api.repositorySettings = repositorySettings
+      const page = mount(NewSessionDialog, { props: { projects: [], embedded: true }, attachTo: document.body, global: { stubs: { RepoPicker: picker([{ url, providerId: 'p' }]), AgentDecisionCard: true } } })
+      await flushPromises()
+      await page.get('[data-new-task]').setValue('Fix the build')
+      await page.get('[data-pick-repo]').trigger('click')
+      mocks.api.createSession.mockClear()
+      await page.get('[data-submit]').trigger('click')
+      if (first === 'late') { await flushPromises(); expect(mocks.api.createSession).not.toHaveBeenCalled(); answer(stored) }
+      await flushPromises()
+      expect(sent().repositorySettings, first).toBe(false)
+      page.unmount()
+    }
+  })
+  it('never turns the box on after the click: what was shown is the limit', async () => {
+    for (const late of ['stored on', 'listed']) {
+      let answer
+      const wrapper = await open([{ url }])
+      wrapper.unmount()
+      mocks.api.repositorySettings = vi.fn(() => new Promise(resolve => { answer = resolve }))
+      const page = mount(NewSessionDialog, { props: { projects: [], embedded: true }, attachTo: document.body, global: { stubs: { RepoPicker: picker([{ url }]), AgentDecisionCard: true } } })
+      await flushPromises()
+      await page.get('[data-new-task]').setValue('Fix the build')
+      await page.get('[data-pick-repo]').trigger('click')
+      expect(box(page).element.checked).toBe(false)
+      await page.get('[data-submit]').trigger('click')
+      if (late === 'listed') await page.get('[data-listed]').trigger('click')
+      answer(late === 'listed' ? {} : { 'example.com/a': true })
+      await flushPromises()
+      expect(sent().repositorySettings, late).toBe(false)
+      page.unmount()
+    }
+  })
+  it('creates no project when the start was cancelled while it waited', async () => {
+    let answer
+    const wrapper = await open([{ url }])
+    wrapper.unmount()
+    Object.assign(mocks.api, { repositorySettings: vi.fn(() => new Promise(resolve => { answer = resolve })), createProject: vi.fn().mockResolvedValue({ id: 'p9', name: 'Shop' }) })
+    const page = mount(NewSessionDialog, { props: { projects: [], embedded: true }, attachTo: document.body, global: { stubs: { RepoPicker: picker([{ url }]), AgentDecisionCard: true } } })
+    await flushPromises()
+    await page.get('[data-new-task]').setValue('Fix the build')
+    await page.get('[data-pick-repo]').trigger('click')
+    await page.findAll('select').find(select => select.html().includes('__new__')).setValue('__new__')
+    await page.get('input[id="new-project-name"]').setValue('Shop')
+    mocks.api.createSession.mockClear()
+    await page.get('[data-submit]').trigger('click')
+    await page.get('[data-new-cancel]').trigger('click')
+    answer({}); await flushPromises()
+    expect(mocks.api.createProject).not.toHaveBeenCalled()
+    expect(mocks.api.createSession).not.toHaveBeenCalled()
+    page.unmount()
+  })
+  it('counts a pasted address that the connected account lists, and works without the stored choices', async () => {
+    const wrapper = await open([{ url }])
+    mocks.api.repositorySettings.mockRejectedValue(new Error('offline'))
+    await wrapper.get('[data-pick-repo]').trigger('click')
+    expect(box(wrapper).element.checked).toBe(false)
+    await wrapper.get('[data-listed]').trigger('click')
+    expect(box(wrapper).element.checked).toBe(true)
+    wrapper.unmount()
+  })
+})
+
 describe('New task page (#783)', () => {
   it('starts a described task now, named by its first words, with the rules as an instruction', async () => {
     const wrapper = await page()

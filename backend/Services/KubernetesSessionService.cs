@@ -78,6 +78,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private const string ComponentLabel = "agenthub.dev/component";
     private static readonly TimeSpan PresignTtl = TimeSpan.FromHours(12);
 
+    private readonly RepositorySettingsChoices? _settingsChoices;
+
     public KubernetesSessionService(IConfiguration cfg, ISessionStore store, IProjectStore projects,
         IArtifactStore artifacts, IBrowserService browsers, IGitAuthService gitAuth,
         Usage.UsageLimitService usageLimits, IAllowedAgentsProvider allowedAgents,
@@ -99,8 +101,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         ISessionSecretCopyLock? secretCopyLock = null,
         ISessionStartMarker? startMarker = null,
         SessionInterruptionOptions? interruptionOptions = null,
-        IHostApplicationLifetime? lifetime = null)
+        IHostApplicationLifetime? lifetime = null,
+        RepositorySettingsChoices? settingsChoices = null)
     {
+        _settingsChoices = settingsChoices;
         _lifetime = lifetime;
         _interruptionOptions = interruptionOptions ?? new();
         _startMarker = startMarker;
@@ -1700,6 +1704,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var policy = EffectivePolicy(req.Policy, req.AllowedTools);
         var (autoDeleteAfter, autoDeleteFrom) = SessionExpiry.ForCreate(req.AutoDeleteAfterSeconds, req.AutoDeleteFrom, req.Mode);
 
+        var (repositorySettings, settingsReason) = await RepositorySettingsForAsync(owner, req, repos, ct);
+
         var id = Guid.NewGuid().ToString("n")[..12];
         var rec = new SessionRecord
         {
@@ -1726,7 +1732,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             AgentPolicyJson = SerializePolicy(policy),
             AllowedToolsJson = SerializeAllowedTools(policy.AllowedTools),
             AutoUpdateRuntimeImages = req.AutoUpdateRuntimeImages,
-            Image = image, CommitTrailer = req.CommitTrailer, RunAsRoot = req.RunAsRoot,
+            Image = image, CommitTrailer = req.CommitTrailer, RepositorySettings = repositorySettings, RunAsRoot = req.RunAsRoot,
             AutoApprove = req.AutoApprove ?? (_defaults is null || (await _defaults.ReadAsync(ct)).AutoApprove),
             ScheduledBrowser = req.ScheduledBrowser, RoutineUploadSites = uploadSites,
             Cpu = req.Cpu, Memory = req.Memory, CpuLimit = cpuLimit, MemoryLimit = memoryLimit,
@@ -1780,7 +1786,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (once is not null) await ConfirmAsync(owner, once.Key, rec);
         // The start may have used up its time. What became of it is still to be told.
         using var answer = new CancellationTokenSource(SettleLimit);
-        return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: once is null ? ct : answer.Token);
+        return (await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: once is null ? ct : answer.Token)) with { RepositorySettingsReason = settingsReason };
     }
 
     public async Task<SessionInfo> DuplicateSessionAsync(string owner, string id, DuplicateSessionRequest request, CancellationToken ct = default)
@@ -2387,7 +2393,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             return (await GetSessionAsync(owner, id, ct))!;
         }
         var pod = await TryReadPodAsync($"session-{id}", ct);
-        if (!ResourcesPendingRestart(record, pod) && !await SecretsPendingRestartAsync(id, pod, ct))
+        if (!ResourcesPendingRestart(record, pod) && !RepositorySettingsState.PendingRestart(record, pod) && !await SecretsPendingRestartAsync(id, pod, ct))
             return (await GetSessionAsync(owner, id, ct))!;
         // An autonomous task resumed from its prompt may repeat what it already did outside, as
         // docs/session-runtime-image-updates.md explains; it gets the values at its next start.
@@ -2610,7 +2616,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         SecretIds = SessionSecretSelection.Parse(rec.SecretIdsJson)?.ToList(),
         Policy = ParsePolicy(rec),
         AllowedTools = ParseAllowedTools(rec),
-        Image = rec.Image, CommitTrailer = rec.CommitTrailer, RunAsRoot = rec.RunAsRoot, AutoApprove = rec.AutoApprove,
+        Image = rec.Image, CommitTrailer = rec.CommitTrailer, RepositorySettings = rec.RepositorySettings, RunAsRoot = rec.RunAsRoot, AutoApprove = rec.AutoApprove,
         Cpu = rec.Cpu, Memory = rec.Memory, CpuLimit = rec.CpuLimit, MemoryLimit = rec.MemoryLimit
     };
 
@@ -2982,13 +2988,22 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     }
 
+    /// <summary>However the session was created: an agent must not be the one that brings the settings in.</summary>
+    private async Task<(bool? Value, string? Reason)> RepositorySettingsForAsync(string owner, CreateSessionRequest req, List<RepoRef> repos, CancellationToken ct)
+    {
+        if (req.ParentSessionId is not { Length: > 0 } id || await _store.GetByIdAsync(id, ct) is not { } parent || parent.Owner != owner)
+            return (req.RepositorySettings, null);
+        var choices = _settingsChoices is null ? new Dictionary<string, bool>() : await _settingsChoices.ListAsync(owner, ct);
+        return ChildRepositorySettings.Decide(parent.RepositorySettings, ParseRepos(parent), repos, req.RepositorySettings, choices);
+    }
+
     /// <summary>
     /// Writes a scheduled session's new task (#724) or browser setting into its CronJob template. A variable's
     /// position is read from the template and pinned by its resourceVersion, so a secret sync that
     /// rewrote the variable block in between cannot make this replace another variable; the patch
     /// is then read and tried again, like <see cref="RefreshScheduledSecretEnvAsync"/>.
     /// </summary>
-    private async Task PatchScheduledTemplateAsync(SessionRecord record, string? prompt, bool? browser, CancellationToken ct)
+    private async Task PatchScheduledTemplateAsync(SessionRecord record, string? prompt, bool? browser, bool? repositorySettings, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -3003,6 +3018,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             // "add" rather than "replace": an empty value can be left out of the stored object,
             // and "replace" fails on a member that is not there.
             if (prompt is not null) operations.Add(new { op = "add", path = ScheduledTemplatePrompt.ValuePath(spec), value = prompt });
+            if (repositorySettings is { } use) operations.Add(AgentPodSpecFactory.RepositorySettingsOperation(spec, use));
             if (browser is { } on) operations.AddRange(ScheduledTemplateBrowser.Operations(spec, on));
             if (record.UploadSitesEdited)
             {
@@ -3014,14 +3030,24 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 operations.Add(new { op = "add", path = path + "/" + RoutineUploadPolicy.Annotation,
                     value = string.Join(",", record.RoutineUploadSites.Values) });
             }
-            // An older runtime cannot identify its run or select files from its own output.
-            if ((browser == true || (record.UploadSitesEdited && record.RoutineUploadSites.Count > 0)) && string.IsNullOrWhiteSpace(record.Image))
-                operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages)));
+            // An older runtime does not name its run, so the hub would refuse it the browser (BrowserRequestAuthorizer).
+            // It also does not know how to leave a repository's settings out, and would start with them.
+            var runtime = AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages);
+            if (string.IsNullOrWhiteSpace(record.Image))
+            {
+                if (browser == true || repositorySettings == false || (record.UploadSitesEdited && record.RoutineUploadSites.Count > 0))
+                    operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, runtime));
+            }
+            // An image of its own stays. The runtime that the pod copies into it is the hub's.
+            else if (repositorySettings == false) operations.AddRange(ScheduledTemplateUpdate.CopiedRuntimeOperations(spec, runtime));
+            // A template of an older hub does not name its runs, and the runtime's answer would be ignored. The browser's
+            // operations bring the same variables.
+            if (repositorySettings == false && browser is null) operations.AddRange(ScheduledTemplateUpdate.Operations(spec));
             try
             {
                 await _k8s.BatchV1.PatchNamespacedCronJobAsync(new V1Patch(KubernetesJson.Serialize(operations), V1Patch.PatchType.JsonPatch),
                     cron.Metadata.Name, _opts.Namespace, cancellationToken: ct);
-                _log.LogInformation("Updated the task or browser setting of schedule {Name}", cron.Metadata.Name);
+                _log.LogInformation("Updated the task or a setting of schedule {Name}", cron.Metadata.Name);
                 return;
             }
             catch (k8s.Autorest.HttpOperationException e) when ((int)e.Response.StatusCode is 409 or 422 && attempt < 3)
@@ -3252,12 +3278,17 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var newBrowser = req.ScheduledBrowser is { } wanted && wanted != rec.ScheduledBrowser ? req.ScheduledBrowser : null;
         rec.UploadSitesEdited = editedSites is not null || newBrowser == false;
         rec.RoutineUploadSites = uploadSites;
-        if (newTask is not null || newBrowser is not null || rec.UploadSitesEdited)
+        // Only a routine has a template; any other session reads the record at its next start.
+        var newSettings = req.RepositorySettings is { } use && use != rec.RepositorySettings ? req.RepositorySettings : null;
+        var templateSettings = rec.Mode == SessionMode.Scheduled ? newSettings : null;
+        if (newTask is not null || newBrowser is not null || templateSettings is not null || rec.UploadSitesEdited)
         {
-            await PatchScheduledTemplateAsync(rec, newTask, newBrowser, ct);
+            await PatchScheduledTemplateAsync(rec, newTask, newBrowser, templateSettings, ct);
             rec.Prompt = newTask ?? rec.Prompt;
             rec.ScheduledBrowser = newBrowser ?? rec.ScheduledBrowser;
         }
+
+        rec.RepositorySettings = newSettings ?? rec.RepositorySettings;
 
         if (req.Schedule is not null || req.TimeZone is not null)
         {
@@ -3300,7 +3331,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var pod = await TryReadPodAsync($"session-{id}", ct);
         await ObserveFailureAsync(rec, pod, ct);
         return await ToInfoAsync(rec, EffectivePhase(rec, pod), pod?.Status?.PodIP,
-            await _browsers.GetSummaryAsync(id, ct), ct) with { ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
+            await _browsers.GetSummaryAsync(id, ct), ct) with { ResourcesPendingRestart = ResourcesPendingRestart(rec, pod), RepositorySettingsPendingRestart = RepositorySettingsState.PendingRestart(rec, pod),
+                RepositorySettingsUnanswered = RepositorySettingsState.Unanswered(rec, pod, DateTime.UtcNow),
                 SecretsPendingRestart = await SecretsPendingRestartAsync(id, pod, ct) };
     }
 
@@ -3749,7 +3781,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     .Where(s => secretResolver.Effective(r).Contains(s.Id)).ToList(),
                 ProjectMcpProblems = ProjectMcpProblems(r, r.ProjectId is null ? null : projectsById.GetValueOrDefault(r.ProjectId),
                     mcpState, scheduledTemplates.GetValueOrDefault(r.Id)),
-                ResourcesPendingRestart = ResourcesPendingRestart(r, pod),
+                ResourcesPendingRestart = ResourcesPendingRestart(r, pod), RepositorySettingsPendingRestart = RepositorySettingsState.PendingRestart(r, pod),
+                RepositorySettingsUnanswered = RepositorySettingsState.Unanswered(r, pod, DateTime.UtcNow),
                 SecretsPendingRestart = SecretsPendingRestart(pod, envVersions.GetValueOrDefault(r.Id)),
                 ScheduleMoveUnfinished = unfinishedMoves.Contains(r.Id),
                 ScheduleSecretsOutdated = !unfinishedMoves.Contains(r.Id) && envCopies.TryGetValue(r.Id, out var envCopy)
@@ -3801,7 +3834,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var project = rec.ProjectId is null ? null : await _projects.GetAsync(owner, rec.ProjectId, ct);
         var mcpState = await ProjectMcpStateAsync(owner, McpIdsOf([rec], project is null ? [] : [project]), ct);
         return WithSchedule(info, schedule, template is not null) with { OutdatedImage = RuntimeImageOutdated(rec, pod),
-            ProjectMcpProblems = ProjectMcpProblems(rec, project, mcpState, template), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
+            ProjectMcpProblems = ProjectMcpProblems(rec, project, mcpState, template), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod), RepositorySettingsPendingRestart = RepositorySettingsState.PendingRestart(rec, pod),
+                RepositorySettingsUnanswered = RepositorySettingsState.Unanswered(rec, pod, DateTime.UtcNow),
             ScheduleMoveUnfinished = moveUnfinished, ScheduleSecretsOutdated = secretsOutdated,
             SecretsWithdrawn = SecretsWithdrawn(livePod, template, envCopy is not null),
             SecretsPendingRestart = livePod is not null && SecretsPendingRestart(livePod, envCopy?.Metadata?.ResourceVersion) };
@@ -4420,7 +4454,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId, Prompt = r.Prompt, AllowedTools = ParsePolicy(r).AllowedTools,
         Agent = r.Agent, AuthMode = r.AuthMode, OpenClawApiKeySource = r.OpenClawApiKeySource,
         ModelEndpointUrl = r.ModelEndpointUrl, ModelName = r.ModelName, ReportedModel = r.ReportedModel,
-        RuntimeMcpProblems = r.RuntimeMcpProblems,
+        RuntimeMcpProblems = r.RuntimeMcpProblems, RepositorySettingsReport = r.RepositorySettingsReport,
         CredentialId = r.CredentialId, ResolvedCredentialId = r.ResolvedCredentialId,
         GitPatIds = GitPatSelection.Parse(r.GitPatIdsJson),
         SecretIds = SessionSecretSelection.Parse(r.SecretIdsJson),
@@ -4434,8 +4468,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         CanResume = SessionStatus.CanResume(r.Mode, phase),
         CanConvertToInteractive = SessionStatus.CanConvertToInteractive(r.Mode, phase),
         ConvertedFrom = r.ConvertedFrom,
-        Image = r.Image, CommitTrailer = r.CommitTrailer, RunAsRoot = r.RunAsRoot, AutoApprove = r.AutoApprove, ScheduledBrowser = r.ScheduledBrowser,
-        RoutineUploadSites = r.ScheduledBrowser ? r.RoutineUploadSites.Keys.Order().ToArray() : null, Cpu = r.Cpu, Memory = r.Memory,
+        Image = r.Image, CommitTrailer = r.CommitTrailer, RepositorySettings = r.RepositorySettings, RunAsRoot = r.RunAsRoot, AutoApprove = r.AutoApprove, ScheduledBrowser = r.ScheduledBrowser, Cpu = r.Cpu, Memory = r.Memory,
+        RoutineUploadSites = r.ScheduledBrowser ? r.RoutineUploadSites.Keys.Order().ToArray() : null,
         CpuLimit = r.CpuLimit, MemoryLimit = r.MemoryLimit,
         Resources = EffectiveResources(r.Cpu, r.CpuLimit, r.Memory, r.MemoryLimit),
         Browser = browser ?? BrowserSummary.Stopped,
