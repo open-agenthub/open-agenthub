@@ -8,6 +8,7 @@ const test = require('node:test');
 
 const driver = require('../../opencode/driver');
 const { validateDriver } = require('../../common/driver-contract');
+const { assertTaskIsText } = require('../../common/prompt-argument');
 
 function environment(overrides = {}) {
   return {
@@ -135,6 +136,13 @@ test('another version than the image has does not start, before a sign-in or a r
       assert.ok(run.stderr.startsWith(`OpenCode does not start: this session needs version 1.19.6, but ${shown} is installed. `), run.stderr);
     }
   }
+  // The look at the command before a start does not ask, so a start asks once.
+  const asked = path.join(bin, 'asked');
+  installed(`echo x >> ${asked}; echo 1.19.6`);
+  assertTaskIsText(driver, { PATH: bin + ':/usr/bin:/bin', OPENCODE_VERSION: '1.19.6', AGENTHUB_MODE: 'interactive' }, false);
+  assert.equal(fs.existsSync(asked), false);
+  start(); start();
+  assert.equal(fs.readFileSync(asked, 'utf8'), 'x\nx\n');
   // A custom image does not name a version.
   assert.equal(start({ OPENCODE_VERSION: '' }).cmd, 'opencode');
 });

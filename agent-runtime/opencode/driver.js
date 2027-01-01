@@ -54,8 +54,9 @@ function otherVersion(env) {
     + 'Approvals would not be certain with it. Pause and resume the session to get the right version back.';
 }
 
-function buildCommand(env, allowResume) {
-  const problem = otherVersion(env);
+// `trial`: the command is only looked at, not started (prompt-argument.js), and asking for the version takes 0.3 seconds.
+function buildCommand(env, allowResume, { trial = false } = {}) {
+  const problem = trial ? '' : otherVersion(env);
   if (problem) return { cmd: 'bash', args: ['-c', 'echo "$1" >&2; exit 1', 'opencode', problem] };
   // The default model in the user config was chosen for the login the session started with. A
   // login swapped in by the hub may be for another provider, and a Go model left in the config
