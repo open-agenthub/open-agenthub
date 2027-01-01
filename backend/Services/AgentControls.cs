@@ -70,12 +70,15 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
         try
         {
             var target = await policy.TargetAsync(owner, source?.Id, id, ct);
+            string PauseReply() => target.Mode == SessionMode.Autonomous
+                ? "The session was saved and paused. Only the owner can resume this autonomous task in AgentHub."
+                : "The session was saved and paused.";
             var operation = resume ? "resume" : "pause";
             async Task<ControlReply?> Previous() =>
                 await store.OutcomeAsync(request.RequestId, owner, source?.Id, id, operation, ct) switch
                 {
                     "pending" => new("pending", "This attempt is still pending. Check again with the same request ID."),
-                    "paused" => new("paused", "The session was saved and paused."),
+                    "paused" => new("paused", PauseReply()),
                     "resumed" => new("resumed", "Resume requested. Check session_get for progress."),
                     "failed" => new("failed", "This attempt was unsuccessful or unconfirmed. Check session_get. Use a new request ID for a new attempt."),
                     _ => null
@@ -111,6 +114,12 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
                         return Refuse("Only a paused or failed session can resume. Check its current state.");
                     if (!resume && target.Status != SessionStatus.Running)
                         return Refuse("Only a running session can pause. Check its current state.");
+                    if (resume && target.Agent == AgentKind.OpenClaw)
+                        return Refuse("OpenClaw needs an updated runtime to reopen its chat. Ask the owner to check it in AgentHub.");
+                    if (!resume && target.Mode == SessionMode.Autonomous && !request.Interrupt)
+                        return Refuse("An autonomous task requires interrupt=true to pause. Only its owner can resume it in AgentHub.");
+                    if (resume && target.Mode == SessionMode.Autonomous && !await runtime.CanRetryFirstAsync(target, expected, ct))
+                        return Refuse("It would run its task again from the start. Ask the owner to resume it in AgentHub.");
                     var saved = resume && await runtime.HasAgentArchiveAsync(target, ct);
                     if (resume && !saved && !await runtime.CanRetryFirstAsync(target, expected, ct))
                         return Refuse("There is no verified saved conversation and the first task may already have run. Ask the owner to check before resuming in AgentHub.");
@@ -145,7 +154,7 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
                         await store.FinishAsync(request.RequestId, "paused", finish.Token);
                         reserved = false;
                         outcome = "paused";
-                        return new(outcome, "The session was saved and paused.");
+                        return new(outcome, PauseReply());
                     }
                     catch (RuntimeUpdateConfirmationRequiredException) when (!request.Interrupt)
                     {

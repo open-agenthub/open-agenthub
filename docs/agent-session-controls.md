@@ -62,3 +62,13 @@ save status alone. A pause ends the pod, including any background processes
 a CLI left running after its turn. A conversation archive cannot restart them.
 
 Cursor: not tested with a real conversation.
+
+## Autonomous tasks
+
+The current mode is visible through session_get. An autonomous driver takes
+a task argument on every launch. Agent resume would give it the original
+task again, even if the driver restores a conversation. Only a proven first
+start that never reached the agent may be retried. An autonomous pause requires
+explicit interruption because only the owner can subsequently resume it.
+Conversion changes the mode, so a converted interactive session uses the normal
+interactive restore without an initial task.

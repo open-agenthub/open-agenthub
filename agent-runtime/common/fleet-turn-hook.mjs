@@ -9,12 +9,10 @@
 //
 // The session agent does the deciding: it takes the messages from the hub inbox, counts how
 // often one turn has been continued this way, and knows whether the turn is draining for an
-// update. This script only reports the event and prints what it is given back. Codex joins the
-// reasons of every blocking Stop hook, so the skill reminder on the same Stop still gets through.
-//
-// Interactive sessions only. An autonomous run ends with its turn, and its plain messages stay
-// in the inbox for agent_inbox, as they do for an autonomous Claude.
+// update. Stop also decides the reminder here so that a blocking hook cannot race an
+// idle report. Autonomous runs keep the reminder without taking any fleet messages.
 
+import { decide } from './skill-reminder-hook.mjs';
 import { pathToFileURL } from 'node:url';
 import agentApprovals from './agent-approvals.js';
 import agentQuestions from './agent-questions.js';
@@ -99,12 +97,14 @@ export async function report(event, env = process.env, fetchImpl = fetch, detail
 
 /** What the hook prints: a continuation for a Stop that has messages to hand over, else nothing. */
 export async function run(payload, env = process.env, fetchImpl = fetch) {
-  if (!isInteractive(env)) return null;
+  const reminder = payload.hook_event_name === 'Stop' ? decide(payload, env) : null;
+  if (!isInteractive(env)) return reminder;
   const event = eventOf(payload);
-  if (!event) return null;
-  const text = await report(event, env, fetchImpl, detailsOf(event, payload));
-  if (event !== 'stop' || !text) return null;
-  return { decision: 'block', reason: text };
+  if (!event) return reminder;
+  const details = reminder ? { continuing: true } : detailsOf(event, payload);
+  const text = await report(event, env, fetchImpl, details);
+  if (event !== 'stop' || !text) return reminder;
+  return { decision: 'block', reason: [text, reminder?.reason].filter(Boolean).join('\n\n') };
 }
 
 /** Entry point, reached through codex/fleet-turn-hook.js. Prints nothing unless it blocks: Codex

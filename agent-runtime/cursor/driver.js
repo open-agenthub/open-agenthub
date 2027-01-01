@@ -31,6 +31,12 @@ function buildCommand(env, allowResume) {
   const mode = (env.AGENTHUB_MODE || 'interactive').toLowerCase();
   const prompt = env.AGENTHUB_PROMPT || '';
   const chatId = sessionId(env);
+  // A generation-zero resume uses the UUID the hub stored when it created this session.
+  // An absent or damaged pointer must never select the initial prompt branch.
+  if (allowResume && env.AGENTHUB_REQUIRE_NATIVE_RESUME === '1' &&
+      (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(chatId) ||
+       (env.AGENTHUB_NATIVE_SESSION_ID && env.AGENTHUB_NATIVE_SESSION_ID !== chatId)))
+    throw new Error('The saved chat ID is missing or invalid. Check the saved conversation before resuming.');
   const restoredResume = allowResume && env.AGENTHUB_RESUME === '1' &&
     env.AGENTHUB_STATE_RESTORED === '1' && chatId;
 

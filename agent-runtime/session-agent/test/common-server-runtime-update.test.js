@@ -74,6 +74,9 @@ test('idle pause requires a completed terminal hook and an empty prompt', async 
   assert.equal((await pause()).status, 409);
   await hook('question');
   assert.equal((await pause()).status, 409);
+  await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event:'stop', continuing:true }), '127.0.0.1');
+  clock += 3000;
+  assert.equal((await pause()).status, 409);
   await hook('stop');
   clock += 3000;
   assert.equal((await drain(h)).status, 409);

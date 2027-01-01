@@ -230,6 +230,25 @@ public class SessionStartWithoutPodTests
         Assert.Null((await scene.RowAsync()).FailureReason);
     }
 
+    [PostgreSqlTheory]
+    [InlineData("Paused")]
+    [InlineData("Failed")]
+    public async Task AgentControlsRefuseAnAutonomousReplayBeforeAsking(string status)
+    {
+        await using var scene = await Scene.StartAsync(status, savedState: true);
+        var db = scene.Database;
+        await db.AddSessionAsync("owner", "source");
+        await scene.SqlAsync("UPDATE sessions SET parent_session_id = 'source', mode = 'Autonomous' WHERE id = 'sid'");
+        var store = new AgentControlStore(db.Configuration);
+        var controls = new AgentControls(new AgentControlPolicy(db.Sessions, new PostgresProjectStore(db.Configuration)),
+            store, scene.Locks, scene.Service, null!);
+        var caller = new ControlCaller("owner", "session source", await db.Sessions.GetByIdAsync("source"));
+        var result = await controls.ActAsync(caller, "sid", true, new("Try again", Guid.NewGuid()), default);
+        Assert.Contains("run its task again", result.Message);
+        Assert.Empty(scene.Rig.Started);
+        Assert.Empty(await store.HistoryAsync("owner", "sid", default));
+    }
+
     [PostgreSqlFact]
     public async Task AgentControlsRecordTheApprovedClientOnTheOwnersSession()
     {

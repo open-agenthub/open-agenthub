@@ -1657,9 +1657,11 @@ function createCommonServer(options = {}) {
           .filter(line => !line.includes(removed)).join('\n');
         secretMask.refresh();
         const reason = exitReason(driver.name, exitCode, signal, shown, text => secretMask.mask(text));
-        failureReason = stallInterruption || reason;
+        failureReason = stallInterruption || (nativeResumeRequired && attemptedResume &&
+          driver.isMissingResume(attemptOutput, exitCode)
+          ? 'The agent could not open its saved conversation. Check the saved state before resuming.' : reason);
         fs.writeFileSync(env.TERMINATION_MESSAGE_PATH || '/dev/termination-log',
-          stallInterruption ? stallInterruption + ' ' + reason : reason);
+          stallInterruption ? stallInterruption + ' ' + reason : failureReason);
       }).catch(() => { /* not in a pod */ }).finally(report);
     });
   }
@@ -2559,9 +2561,10 @@ function createCommonServer(options = {}) {
     if (event === 'question') { questionNumber += 1; openHubQuestion(activityQuestions); }
     else if (event !== 'prompt') closeHubQuestion();
     const text = event === 'idle' || (runtimeDraining && !providerTargetRequest && !providerSourceRequest) || restartReason !== null ? null : await nextTurn.turnEvent(event);
+    if (event === 'stop' && body.continuing && !text) await nextTurn.turnEvent('prompt');
     publishActivity();
     sendJson(response, 200, text ? { text } : {});
-    if (event === 'stop' && !text && nextTurn.state === 'idle') completedHookTurn = true;
+    if (event === 'stop' && !body.continuing && !text && nextTurn.state === 'idle') completedHookTurn = true;
     if (event === 'stop' && !text) setTimeoutImpl(deliverNextTurnIfIdle, IDLE_QUIET_MS + 100);
   }
 

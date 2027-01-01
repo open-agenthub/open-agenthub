@@ -219,13 +219,13 @@ register('session_wait', {
   text(await waitForSession(sessionId => client.get(sessionId), id, { timeoutMs, intervalMs })));
 
 register('session_pause', {
-  description: 'Save and pause a running session. Pausing stops background processes. Wait for idle unless the owner explicitly wants to interrupt. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.',
+  description: 'Save and pause a running session. Pausing stops background processes. Check session_get for mode. Autonomous sessions require interrupt=true and only their owner can resume them. Wait for idle unless the owner explicitly wants to interrupt. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.',
   inputSchema: z.object({ id: z.string().min(1).max(128), requestId: z.string().uuid(),
     reason: z.string().min(1).max(500), interrupt: z.boolean().optional() })
 }, async ({ id, ...request }) => text(await client.control(id, 'pause', request)));
 
 register('session_resume', {
-  description: 'Resume a paused or failed session. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt. Ask the owner to resume a personal pause in AgentHub.',
+  description: 'Resume a paused or failed session. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt. Autonomous tasks must never have started. Ask the owner to resume a personal pause in AgentHub.',
   inputSchema: z.object({ id: z.string().min(1).max(128), requestId: z.string().uuid(),
     reason: z.string().min(1).max(500) })
 }, async ({ id, ...request }) => text(await client.control(id, 'resume', request)));

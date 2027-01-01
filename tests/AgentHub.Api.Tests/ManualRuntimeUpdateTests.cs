@@ -30,6 +30,7 @@ public class ManualRuntimeUpdateTests
 {
     [PostgreSqlTheory]
     [InlineData("idle")]
+    [InlineData("autonomous")]
     [InlineData("interrupt")]
     [InlineData("stale")]
     [InlineData("changed")]
@@ -42,6 +43,7 @@ public class ManualRuntimeUpdateTests
         await projects.InitializeAsync();
         var project = await projects.CreateAsync("owner", new("Reports", null));
         rig.Record.ProjectId = project.Id;
+        if (scenario == "autonomous") rig.Record.Mode = SessionMode.Autonomous;
         await db.Sessions.UpsertAsync(rig.Record);
         var store = new AgentControlStore(db.Configuration);
         var controls = new AgentControls(new AgentControlPolicy(db.Sessions, projects), store, rig.Lock, rig.Service(db.Sessions), null!);
@@ -51,17 +53,25 @@ public class ManualRuntimeUpdateTests
         var request = new ControlRequest("Save the report", Guid.NewGuid(), scenario == "interrupt");
         Task<ControlReply> Pause(ControlRequest attempt) =>
             controls.ActAsync(new("owner", "via API token desk"), "session", false, attempt, default);
+        if (scenario == "autonomous")
+        {
+            var refusal = await Pause(request);
+            Assert.Contains("interrupt=true", refusal.Message);
+            Assert.False(rig.Saving.Task.IsCompleted);
+            request = request with { Interrupt = true, RequestId = Guid.NewGuid() };
+        }
         var task = Pause(request);
         await Task.WhenAny(task, rig.Saving.Task).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(rig.Saving.Task.IsCompleted);
         Assert.Equal("pending", (await Pause(request)).Status);
-        Assert.Equal(scenario != "interrupt", rig.IdleRequested);
+        Assert.Equal(!request.Interrupt, rig.IdleRequested);
         Assert.False(rig.Deleting);
         if (scenario == "disabled")
             await projects.UpdateAsync("owner", project.Id, new(null, null, null, AgentControls: false));
         rig.FinishSave.TrySetResult();
         var result = await task;
-        var paused = scenario is "idle" or "interrupt";
+        var paused = scenario is "idle" or "interrupt" or "autonomous";
+        if (scenario == "autonomous") Assert.Contains("Only the owner", result.Message);
         Assert.Equal(paused ? "paused" : "refused", result.Status);
         if (scenario == "idle") Assert.Equal(result, await Pause(request));
         if (scenario == "stale")
