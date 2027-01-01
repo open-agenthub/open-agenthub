@@ -226,6 +226,40 @@ public class SessionStartWithoutPodTests
     }
 
     [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AgentControlsAskOnceForThisPauseAndRequireARecentAnswer(bool recent)
+    {
+        await using var scene = await Scene.StartAsync(savedState: true);
+        var db = scene.Database;
+        await db.AddSessionAsync("owner", "source");
+        await scene.SqlAsync("UPDATE sessions SET parent_session_id = 'source' WHERE id = 'sid'");
+        var decisions = new PostgresDecisionRequestStore(db.Configuration);
+        await decisions.InitializeAsync();
+        var store = new AgentControlStore(db.Configuration);
+        var controls = new AgentControls(new AgentControlPolicy(db.Sessions, new PostgresProjectStore(db.Configuration)),
+            store, scene.Locks, scene.Service, new DecisionRequestService(decisions, db.Sessions, null!, scene.Service, [], []));
+        var caller = new ControlCaller("owner", "session source", await db.Sessions.GetByIdAsync("source"));
+        var request = new ControlRequest("Continue the report", Guid.NewGuid());
+        var pending = await controls.ActAsync(caller, "sid", true, request, default);
+        Assert.Equal("pending", pending.Status);
+        Assert.Empty(scene.Rig.Started);
+        var answered = await decisions.ResolveAsync(pending.DecisionId!, new("answered", "Allow one resume", 1, "owner", "web"));
+        Assert.NotNull(answered);
+        if (!recent) await scene.SqlAsync("UPDATE decision_requests SET resolved_at = now() - interval '11 minutes'");
+        var result = await controls.ActAsync(caller, "sid", true, request with { DecisionId = pending.DecisionId }, default);
+        Assert.Equal(recent ? "resumed" : "refused", result.Status);
+        if (recent)
+        {
+            Assert.Equal(["pod"], scene.Rig.Started);
+            var row = Assert.Single(await store.HistoryAsync("owner", "sid", default));
+            Assert.Equal("Continue the report", row.Reason);
+            Assert.Equal("resumed", row.Outcome);
+        }
+        else Assert.Empty(scene.Rig.Started);
+    }
+
+    [PostgreSqlTheory]
     [InlineData(403, true)]
     [InlineData(422, true)]
     [InlineData(503, false)]

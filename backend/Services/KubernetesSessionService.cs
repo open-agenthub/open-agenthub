@@ -2590,7 +2590,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// <param name="recovery">The interruption recovery restarts the session, not its owner
     /// (docs/session-interruption-recovery.md): its restart count stays, and the idle countdown is
     /// not reset by a start nobody asked for.</param>
-    private async Task<SessionInfo> ResumeSessionCoreAsync(string owner, string id, CancellationToken ct, bool recovery = false, bool requireArchive = false)
+    private async Task<SessionInfo> ResumeSessionCoreAsync(string owner, string id, CancellationToken ct, bool recovery = false, bool requireArchive = false,
+        Func<CancellationToken, Task>? beforeResume = null)
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
@@ -2610,6 +2611,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await EnforceUsageLimitAsync(owner, rec.Agent, rec.AuthMode, rec.Mode, ct);
 
         await EnsureLockKeptAsync(id, ct);
+        if (beforeResume is not null) await beforeResume(ct);
         await _browsers.StopAsync(id, ct);
         if (rec.WorkspacePersistent) await ProducerCleanup(id).DeleteAsync(id, ct);
         else

@@ -29,6 +29,6 @@ public sealed class AgentControlPolicy(ISessionStore sessions, IProjectStore pro
     private async Task CheckProjectAsync(string owner, string? id, CancellationToken ct)
     {
         if (id is not null && await projects.GetAsync(owner, id, ct) is not { Deleting: false, AgentControls: true })
-            throw new InvalidOperationException("The project does not allow agents to pause or resume sessions.");
+            throw new ControlRefusedException("The project does not allow agents to pause or resume sessions. Ask the owner to check project settings.");
     }
 }

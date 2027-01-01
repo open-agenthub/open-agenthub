@@ -34,7 +34,7 @@ public class AgentControlTests
         {
             await projects.UpdateAsync("owner", project.Id, new(null, null, null, AgentControls: false));
             await projects.UpdateAsync("owner", project.Id, new(project.Name, null, null));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => Target("child"));
+            await Assert.ThrowsAsync<ControlRefusedException>(() => Target("child"));
             await projects.UpdateAsync("owner", project.Id, new(null, null, null, AgentControls: true));
         }
     }
@@ -88,12 +88,12 @@ public class AgentControlTests
                 Assert.Null(await decisions.ResolveAsync(id, new("answered", "Yes", 1, "other", "web")));
             Assert.NotNull(await decisions.ResolveAsync(id, new("answered", "Yes", 1, "owner", "web")));
         }
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Reserve("ordinary", pause));
+        await Assert.ThrowsAsync<ControlRefusedException>(() => Reserve("ordinary", pause));
         await Reserve("allow", pause);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Reserve("allow", pause));
+        await Assert.ThrowsAsync<ControlRefusedException>(() => Reserve("allow", pause));
         await db.Sessions.UpdateStatusAsync("target", "Running");
         await db.Sessions.UpdateStatusAsync("target", "Paused");
         var later = await store.ReadAsync("owner", "target", default);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Reserve("later", later));
+        await Assert.ThrowsAsync<ControlRefusedException>(() => Reserve("later", later));
     }
 }

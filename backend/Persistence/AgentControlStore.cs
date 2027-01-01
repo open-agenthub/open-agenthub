@@ -2,6 +2,9 @@ using Npgsql;
 
 namespace AgentHub.Api.Persistence;
 
+// Only these fixed instructions can be returned to a tool when a check fails.
+public sealed class ControlRefusedException(string message) : InvalidOperationException(message);
+
 public sealed record ControlState(Guid Epoch, DateTime? PausedAt, string? Actor, bool AgentPaused, string? FirstLaunch = null, bool NeverStarted = false);
 public sealed record ControlAttempt(Guid Id, string Operation, string Actor, string Reason, DateTime At, string Outcome);
 
@@ -103,7 +106,7 @@ public sealed class AgentControlStore(IConfiguration configuration)
         check.Parameters.AddWithValue(target);
         check.Parameters.AddWithValue(owner);
         check.Parameters.AddWithValue(state.Epoch);
-        var phase = await check.ExecuteScalarAsync(ct) as string ?? throw new InvalidOperationException("The session changed.");
+        var phase = await check.ExecuteScalarAsync(ct) as string ?? throw new ControlRefusedException("The session changed. Check session_get before trying again.");
         if (source is not null)
         {
             await using var caller = new NpgsqlCommand("""
@@ -111,13 +114,13 @@ public sealed class AgentControlStore(IConfiguration configuration)
                 """, connection, tx);
             caller.Parameters.AddWithValue(source);
             caller.Parameters.AddWithValue(owner);
-            caller.Parameters.AddWithValue(sourceEpoch ?? throw new InvalidOperationException("The calling session changed."));
-            if (await caller.ExecuteScalarAsync(ct) is null) throw new InvalidOperationException("The calling session changed.");
+            caller.Parameters.AddWithValue(sourceEpoch ?? throw new ControlRefusedException("The calling session changed. Check session_get before trying again."));
+            if (await caller.ExecuteScalarAsync(ct) is null) throw new ControlRefusedException("The calling session changed. Check session_get before trying again.");
         }
         var consent = operation == "resume" && phase == "Paused" && !state.AgentPaused;
         if (consent)
         {
-            if (source is null || permission is null) throw new InvalidOperationException("Ask the owner to resume this session in AgentHub.");
+            if (source is null || permission is null) throw new ControlRefusedException("Ask the owner to resume this session in AgentHub.");
             await using var grant = new NpgsqlCommand("""
                 SELECT 1 FROM decision_requests WHERE id = $1 AND owner = $2 AND session_id = $3
                     AND resume_binding = $4 AND answered_by = owner AND answer_option = 1 AND status = 'answered'
@@ -127,7 +130,7 @@ public sealed class AgentControlStore(IConfiguration configuration)
             grant.Parameters.AddWithValue(owner);
             grant.Parameters.AddWithValue(source);
             grant.Parameters.AddWithValue(Binding(target, state.Epoch, sourceEpoch!.Value));
-            if (await grant.ExecuteScalarAsync(ct) is null) throw new InvalidOperationException("The owner has not allowed this resume.");
+            if (await grant.ExecuteScalarAsync(ct) is null) throw new ControlRefusedException("There is no current approval for this pause. Ask the owner to resume in AgentHub.");
         }
         if (operation == "resume")
         {
@@ -137,7 +140,7 @@ public sealed class AgentControlStore(IConfiguration configuration)
                 """, connection, tx);
             count.Parameters.AddWithValue(target);
             if ((long)(await count.ExecuteScalarAsync(ct))! >= 3)
-                throw new InvalidOperationException("Three resume attempts in the last hour. Ask the owner to check the session.");
+                throw new ControlRefusedException("Three resume attempts in the last hour. Ask the owner to check the session.");
         }
         await using var insert = new NpgsqlCommand("""
             INSERT INTO session_controls(id,session_id,owner,source_id,operation,actor,reason,permission)
@@ -152,7 +155,7 @@ public sealed class AgentControlStore(IConfiguration configuration)
         insert.Parameters.AddWithValue(reason);
         insert.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, consent ? permission! : DBNull.Value);
         if (await insert.ExecuteNonQueryAsync(ct) != 1)
-            throw new InvalidOperationException("This request or approval was already used. Check the session.");
+            throw new ControlRefusedException("This request or approval was already used. Check the session.");
         await tx.CommitAsync(ct);
     }
 

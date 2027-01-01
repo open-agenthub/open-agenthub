@@ -34,8 +34,8 @@ public sealed partial class KubernetesSessionService
         _artifacts.IsConfigured && await _artifacts.HeadAsync(
             AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(target.Owner), target), ct) is { Size: > 0 };
 
-    internal Task<SessionInfo> ResumeFromAgentAsync(SessionRecord target, bool requireArchive, CancellationToken ct) =>
-        ResumeSessionCoreAsync(target.Owner, target.Id, ct, requireArchive: requireArchive);
+    internal Task<SessionInfo> ResumeFromAgentAsync(SessionRecord target, bool requireArchive, Func<CancellationToken, Task> check, CancellationToken ct) =>
+        ResumeSessionCoreAsync(target.Owner, target.Id, ct, requireArchive: requireArchive, beforeResume: check);
 
     internal async Task PauseFromAgentAsync(SessionRecord target, bool interrupt, Func<CancellationToken, Task> check, CancellationToken ct)
     {
@@ -83,7 +83,7 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
                 target = await policy.TargetAsync(owner, source?.Id, id, token);
                 if ((await store.ReadAsync(owner, id, token)).Epoch != expected.Epoch ||
                     source is not null && (await store.ReadAsync(owner, source.Id, token)).Epoch != origin!.Epoch)
-                    throw new InvalidOperationException("The session changed.");
+                    throw new ControlRefusedException("The session changed. Check session_get before trying again.");
             }
             while (true)
             {
@@ -119,7 +119,7 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
                     if (resume)
                     {
                         await Check(ct);
-                        var result = await runtime.ResumeFromAgentAsync(target, saved, ct);
+                        var result = await runtime.ResumeFromAgentAsync(target, saved, Check, ct);
                         if (result.Phase == SessionStatus.Failed) return Refuse("The start failed. Check session_get before retrying.");
                         outcome = "resumed";
                         return new(outcome, "Resume requested. Check session_get for progress.");
@@ -127,6 +127,10 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
                     try
                     {
                         await runtime.PauseFromAgentAsync(target, request.Interrupt, Check, ct);
+                        // Capture this pause's epoch while the lifecycle lock still excludes a later human pause.
+                        using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                        await store.FinishAsync(request.RequestId, "paused", finish.Token);
+                        reserved = false;
                         outcome = "paused";
                         return new(outcome, "The session was saved and paused.");
                     }
@@ -141,8 +145,7 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
             }
         }
         catch (KeyNotFoundException) { return Refuse("Session unavailable. Check ownership and project membership."); }
-        catch (InvalidOperationException e) when (e.Message.StartsWith("Three resume attempts", StringComparison.Ordinal))
-        { return Refuse("Three resume attempts in the last hour. Ask the owner to check the session."); }
+        catch (ControlRefusedException e) { return Refuse(e.Message); }
         catch (Exception e) when (e is not OutOfMemoryException && !ct.IsCancellationRequested)
         { return Refuse("The operation could not be confirmed. Check the session and project settings in AgentHub."); }
         finally
