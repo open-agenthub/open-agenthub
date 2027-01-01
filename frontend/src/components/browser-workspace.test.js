@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import FilesPane from './FilesPane.vue'
 import BrowserPane from './BrowserPane.vue'
 import SessionWorkspace from './SessionWorkspace.vue'
+import UploadLine from './workspace/UploadLine.vue'
 import DownloadLines from './workspace/DownloadLines.vue'
 import { api, browserUrl, sharedBrowserUrl } from '../api.js'
 
@@ -307,14 +308,14 @@ it('offers one selection first and lets the owner see and remove website permiss
   const card = wrapper.get('[data-upload-card]')
   expect(card.text()).toContain('without asking until this session restarts')
   const buttons = card.findAll('button')
-  expect(buttons.map(b => b.text())).toEqual(['Only this time', 'This website for this session', 'Decline'])
+  expect(buttons.map(b => b.text())).toEqual(['Only this time', 'Allow until restart', 'Decline'])
   expect(buttons[0].classes()).toContain('primary')
   expect(buttons[1].classes()).not.toContain('primary')
   await buttons[1].trigger('click')
   await flushPromises()
   expect(api.allowUploadSite).toHaveBeenCalledWith('one')
   const latest = wrapper.get('[data-upload][role="status"]')
-  for (const text of ['Uploaded', request.site, 'one.csv', '12 B', 'Website permission'])
+  for (const text of ['Uploaded', request.site, 'one.csv', '12 B', 'Sent without asking'])
     expect(latest.text()).toContain(text)
   await wrapper.get('[data-upload-sites] button').trigger('click')
   await flushPromises()
@@ -326,3 +327,66 @@ it('offers one selection first and lets the owner see and remove website permiss
   expect(wrapper.find('[data-upload]').exists()).toBe(false)
   wrapper.unmount()
 })
+
+const granted = { uploads: [], sites: [{ id: 'grant', site: 'https://example.com' }] }
+const stopped = { id: 's1', phase: 'Running', browser: { phase: 'Stopped' } }
+
+it('keeps Remove through a browser stop and retries an older reply only until the sites are known', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  api.browserUploads.mockResolvedValueOnce(granted).mockResolvedValueOnce([]).mockResolvedValueOnce(granted)
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { ...stopped, browser: { phase: 'Running' } }, canWrite: true }
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.get('[data-upload-sites]').text()).toContain('Remove')
+    await wrapper.setProps({ session: stopped })
+    await flushPromises()
+    expect(wrapper.get('[data-upload-sites]').text()).toContain('Remove')
+    const reads = api.browserUploads.mock.calls.length
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(api.browserUploads.mock.calls).toHaveLength(reads + 1)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(api.browserUploads.mock.calls).toHaveLength(reads + 1)
+    api.browserUploads.mockResolvedValueOnce({ uploads: [], sites: [] })
+    await wrapper.setProps({ session: { ...stopped, executionGeneration: 2 } })
+    await flushPromises()
+    expect(wrapper.find('[data-upload-sites]').exists()).toBe(false)
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it('shows Remove when download history fails and clears it on a change of access', async () => {
+  api.browserDownloads.mockRejectedValueOnce(new Error('offline'))
+  api.browserUploads.mockResolvedValueOnce(granted)
+  const wrapper = mount(SessionWorkspace, { props: { session: stopped, canWrite: true } })
+  try {
+    await flushPromises()
+    expect(wrapper.get('[data-upload-sites]').text()).toContain('Remove')
+    await wrapper.setProps({ canWrite: false })
+    expect(wrapper.find('[data-upload-sites]').exists()).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+it('recovers a stopped session after a failed sites read and refreshes on resume', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  api.browserUploads.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(granted)
+  const wrapper = mount(SessionWorkspace, { props: { session: stopped, canWrite: true } })
+  try {
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(wrapper.get('[data-upload-sites]').text()).toContain('Remove')
+    api.browserUploads.mockResolvedValueOnce({ uploads: [], sites: [] })
+    await wrapper.setProps({ session: { ...stopped, phase: 'Pending' } })
+    await flushPromises()
+    expect(wrapper.find('[data-upload-sites]').exists()).toBe(false)
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it.each(['uploaded', 'sending', 'unconfirmed', 'cancelled', 'changed', 'page_changed'])(
+  'describes a %s transfer under website permission', state => {
+    const row = { state, site: 'https://example.com', items: [], byPermission: true }
+    const wrapper = mount(UploadLine, { props: { row } })
+    expect(wrapper.text()).toContain(['uploaded', 'sending', 'unconfirmed'].includes(state)
+      ? 'Sent without asking' : 'Allowed without asking')
+    wrapper.unmount()
+  })

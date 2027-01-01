@@ -61,9 +61,9 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
         await ExpireAsync(session.Owner, ct);
         var id = requestId ?? Guid.NewGuid().ToString("N");
         await using var cmd = db.CreateCommand("""
-            INSERT INTO browser_uploads(id,session_id,owner,lease_id,state,site,label,items,client_id,ticket,manifest,grant_id)
+            INSERT INTO browser_uploads(id,session_id,owner,lease_id,state,site,label,items,client_id,ticket,manifest,grant_id,auto_allowed)
             SELECT @id,s.id,s.owner,b.lease_id,CASE WHEN g.id IS NULL THEN 'pending' ELSE 'approved' END,
-                   @site,@label,@items::jsonb,@client,@ticket,@manifest::jsonb,g.id
+                   @site,@label,@items::jsonb,@client,@ticket,@manifest::jsonb,g.id,g.id IS NOT NULL
             FROM sessions s JOIN browser_leases b ON b.session_id=s.id
             LEFT JOIN LATERAL (
                 SELECT id FROM browser_upload_sites
@@ -94,7 +94,7 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
                 site LIKE 'https://%' AND EXISTS (
                     SELECT 1 FROM sessions s WHERE s.id=u.session_id AND s.owner=u.owner
                       AND s.mode='Interactive' AND NULLIF(s.model_launch,'') IS NOT NULL),
-                grant_id IS NOT NULL
+                auto_allowed
             FROM browser_uploads u
             WHERE owner=@owner AND ((@session='' AND state='pending') OR session_id=@session)
             ORDER BY created_at DESC LIMIT 200
@@ -144,7 +144,9 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("grant", Guid.NewGuid().ToString("N"));
-        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+        // A conflicting grant must roll back the decision in the same statement.
+        try { return await cmd.ExecuteNonQueryAsync(ct) == 1; }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation) { return false; }
     }
 
     // Cancellation and delivery compete on the same row. Deleting a grant

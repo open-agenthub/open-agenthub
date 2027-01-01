@@ -13,7 +13,7 @@ the agent. Viewers and share links cannot request or approve uploads.
 
 ## B1. Permission for this launch
 
-The owner can choose “Only this time”, “This website for this session” or
+The owner can choose “Only this time”, “Allow until restart” or
 “Decline”. One selection comes first in keyboard order. The broader choice
 is never preselected. Explain that the page can pass the files on immediately
 and that eligible later files go there without a question until the session

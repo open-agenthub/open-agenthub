@@ -14,25 +14,31 @@ export function provideDownloads(props, open) {
   const active = computed(() => items.value.find(row => row.viewer && row.state === 'armed'))
   let timer, revision = 0
 
+  async function readSites(id, current) {
+    if (!props.canWrite || props.session.sharedBy || !api.browserUploads) return
+    const selections = await api.browserUploads(id).catch(() => null)
+    if (current !== revision) return
+    if (selections) uploads.value = Array.isArray(selections) ? selections : selections.uploads
+    if (Array.isArray(selections?.sites)) sites.value = selections.sites
+    else if (props.session.browser?.phase !== 'Running') {
+      // An older replica returns only the receipts. Keep Remove available
+      // until an authoritative list arrives, even after the browser stops.
+      timer = setTimeout(() => readSites(id, current), 15000)
+    }
+  }
+
   async function refresh() {
     if (pending.value) return
     const current = ++revision
     clearTimeout(timer)
     if (props.sharedToken || !props.session.browser) return
-    try {
-      const id = props.session.id
-      const [rows, selections] = await Promise.all([
-        api.browserDownloads(id),
-        props.canWrite && !props.session.sharedBy && api.browserUploads ? api.browserUploads(id).catch(() => null) : []
-      ])
-      if (current === revision && selections) {
-        // Older replicas return the array only. Keep the last known controls
-        // until a replica that supports permissions can refresh them.
-        uploads.value = Array.isArray(selections) ? selections : selections.uploads
-        if (Array.isArray(selections.sites)) sites.value = selections.sites
-      }
-      if (current === revision) items.value = Array.isArray(rows) ? rows : []
-    } catch { /* Older hubs have no transfer history. */ }
+    const id = props.session.id
+    // A missing download history must not hide a successful permission read.
+    const siteRead = readSites(id, current)
+    const rows = await api.browserDownloads?.(id).catch(() => null)
+    if (current !== revision) return
+    if (Array.isArray(rows)) items.value = rows
+    await siteRead
     if (current !== revision || props.session.browser?.phase !== 'Running') return
     timer = setTimeout(refresh, document.hidden ? 15000 : active.value ? 1000 : 3000)
   }
@@ -58,10 +64,13 @@ export function provideDownloads(props, open) {
     }
   }
 
-  watch([() => props.session.id, () => props.sharedToken, () => props.session.browser?.phase, () => props.canWrite, () => props.session.sharedBy], () => {
+  const access = [() => props.session.id, () => props.session.owner, () => props.sharedToken,
+    () => props.canWrite, () => props.session.sharedBy]
+  watch(access, () => { sites.value = [] }, { flush: 'sync' })
+  watch([...access, () => props.session.browser?.phase, () => props.session.phase,
+    () => props.session.executionGeneration, () => props.session.podIp, () => props.session.mode], () => {
     items.value = []
     uploads.value = []
-    sites.value = []
     error.value = ''
     pending.value = false
     void refresh()

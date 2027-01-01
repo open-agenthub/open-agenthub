@@ -35,7 +35,7 @@ async function answer(allow, site = false) {
     <div v-if="request.canAllowSite">If you allow this website, later files go there without asking until this session restarts. Collaborators can ask the agent to send files too.</div>
     <div class="actions">
       <button type="button" class="primary" :disabled="busy" @click="answer(true)">{{ request.canAllowSite ? 'Only this time' : request.items.length === 1 ? 'Send file' : 'Send files' }}</button>
-      <button v-if="request.canAllowSite" type="button" :disabled="busy" @click="answer(true, true)">This website for this session</button>
+      <button v-if="request.canAllowSite" type="button" :disabled="busy" @click="answer(true, true)">Allow until restart</button>
       <button type="button" :disabled="busy" @click="answer(false)">Decline</button>
     </div>
     <div v-if="error" role="alert">{{ error }}</div>

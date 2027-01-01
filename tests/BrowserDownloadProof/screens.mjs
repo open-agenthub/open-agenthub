@@ -61,7 +61,7 @@ try {
             const min = width === 390 ? 44 : 24
             assert.ok(box.width >= min && box.height >= min && box.y >= 0 && box.y + box.height <= inner(page))
           }
-          assert.deepEqual(await buttons.allTextContents(), ['Only this time', 'This website for this session', 'Decline'])
+          assert.deepEqual(await buttons.allTextContents(), ['Only this time', 'Allow until restart', 'Decline'])
           await buttons.first().focus()
           await page.keyboard.press('Tab')
           assert.ok(await buttons.nth(1).evaluate(el => el.matches(':focus-visible')))
@@ -73,7 +73,7 @@ try {
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
         await page.screenshot({path:join(out, ['954',stage,panel,width,theme].join('-') + '.png')})
         if (panel === 'upload' && stage === 'after') {
-          await page.getByRole('button', { name: 'This website for this session' }).click()
+          await page.getByRole('button', { name: 'Allow until restart' }).click()
           const sites = page.locator('[data-upload-sites]')
           await sites.locator('summary').click()
           await page.locator('[data-upload]').waitFor()

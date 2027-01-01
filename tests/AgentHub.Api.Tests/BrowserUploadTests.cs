@@ -91,8 +91,18 @@ public class BrowserUploadTests
             Assert.False(await second.AllowSiteAsync("alice", id, ct));
             Assert.NotNull(await second.ClaimAsync(session, id, "lease", ct));
             await first.FinishAsync(session, id, "uploaded", ct);
+            Assert.False(Assert.Single(await second.ListAsync("alice", "s1", ct), row => row.Id == id).ByPermission);
             return Assert.Single(await second.SitesAsync("alice", "s1", ct)).Id;
         }
+        var pending = await Begin();
+        await db.ExecuteAsync("""
+            INSERT INTO browser_upload_sites(id,session_id,owner,launch,site)
+            VALUES ('other','s1','alice','first','https://example.com')
+            """);
+        Assert.False(await second.AllowSiteAsync("alice", pending, ct));
+        Assert.Equal("pending", await first.StatusAsync(session, pending, ct));
+        Assert.True(await first.RevokeAsync("alice", "other", ct));
+        await first.CancelAsync(session, pending, ct);
         var grant = await Allow();
         Assert.Empty(await second.SitesAsync("bob", "s1", ct));
         foreach (var site in new[] { "https://example.com:8443", "https://a.example.com", "http://127.0.0.1" })

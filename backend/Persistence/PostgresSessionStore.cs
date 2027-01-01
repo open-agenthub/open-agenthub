@@ -502,7 +502,8 @@ public sealed class PostgresSessionStore : ISessionStore
                 EXECUTE FUNCTION reset_reported_model();
             """, ct);
         await SchemaScript.ApplyAsync(_db, "BrowserUploadSites", """
-            ALTER TABLE browser_uploads ADD COLUMN IF NOT EXISTS grant_id text;
+            ALTER TABLE browser_uploads ADD COLUMN IF NOT EXISTS grant_id text,
+                ADD COLUMN IF NOT EXISTS auto_allowed boolean NOT NULL DEFAULT false;
             CREATE TABLE IF NOT EXISTS browser_upload_sites (
                 id text PRIMARY KEY, session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
                 owner text NOT NULL, launch text NOT NULL, site text NOT NULL CHECK (site LIKE 'https://%'),
