@@ -21,6 +21,10 @@ skills and takes seconds with 3,000 (#1099). The parsed text is now kept in the 
 - **The hub asks for the trigger at the start** instead of trusting that the script ran once. Without a working
   trigger the column would answer with old text, so it is not used.
 
+**After switching the trigger off by hand:** skills changed meanwhile keep their old parsed text, and the hub cannot
+see that. Switch the trigger on again, run `UPDATE skills SET search_vector = NULL;` and restart the hub. It fills the
+column again, and searches are right from the `UPDATE` on.
+
 `idx_skills_fts` stays for now. Nothing in the new query needs it, and without it a save would be faster, but an
 older version would lose it after a rollback. It can go in a later release.
 
