@@ -163,13 +163,17 @@ public sealed class InternalController : AgentResponseController
         return _observers.Select(observer => (observer.Platform, text)).ToList();
     }
 
-    public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null);
+    /// <summary>The session agent's report that a run starts or has ended.</summary>
+    /// <param name="Summary">What an unattended run answered, when its transcript ends with the skill reminder's
+    /// turn and its last text is no longer that (#1090). Older runtimes do not send it.</param>
+    public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null, string? Summary = null);
     /// <summary>A hook's "the agent waits" notification, relayed to the chat bridges.</summary>
     /// <param name="Message">What the relays post.</param>
     /// <param name="Event">The relay event, "question" for every hook today.</param>
     /// <param name="Idle">The turn ended without a question of its own (Claude Code's
     /// <c>idle_prompt</c>, the Codex and OpenCode turn ends), so it does not mark the session pending.</param>
-    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null);
+    /// <param name="Earlier">The answer the same turn gave before <paramref name="Message"/>, not yet relayed (#1090).</param>
+    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null, string? Earlier = null);
 
     [HttpGet("commit-trailer"), ResponseCache(NoStore = true)]
     public async Task<IActionResult> CommitTrailer(string id, [FromServices] SessionDefaultsStore defaults, CancellationToken ct)
@@ -254,6 +258,8 @@ public sealed class InternalController : AgentResponseController
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> FinalNoticesAsync(SessionRecord rec, StatusBody body, CancellationToken ct)
     {
+        if (body.Status == "Succeeded" && !string.IsNullOrWhiteSpace(body.Summary))
+            return await CompletionNoticesAsync(rec, "done", body.Summary, null, ct);
         var transcript = body.HasTranscript == false ? null
             : rec.ExecutionGeneration > 0 && _executions is not null
                 ? (await _executions.SnapshotAsync(rec.Owner, rec.Id, rec.ExecutionGeneration, ct))?.Transcript
@@ -341,10 +347,12 @@ public sealed class InternalController : AgentResponseController
         }
         // Codex's and Cursor's turn hooks send the agent's last message, which may quote a secret
         // the agent just read; the relays post it to a chat that outlives the session.
-        await NotifyAllAsync(rec, body.Event ?? "question",
-            string.IsNullOrWhiteSpace(body.Message)
-                ? "The agent is waiting for your reply."
-                : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion,
+        var message = string.IsNullOrWhiteSpace(body.Message)
+            ? "The agent is waiting for your reply."
+            : ChatFormatting.ShortenAnswer(await _svc.MaskSessionSecretsAsync(id, body.Message, ct));
+        if (!string.IsNullOrWhiteSpace(body.Earlier))
+            message = ChatFormatting.WithEarlier(await _svc.MaskSessionSecretsAsync(id, body.Earlier, ct), message);
+        await NotifyAllAsync(rec, body.Event ?? "question", message, ct, skipChat: completion,
                 ordinary: ordinary, dialog: rec.Agent == AgentKind.Claude && body.SingleReply &&
                     body.QuestionNumber is > 0 && Request.Headers["X-Agent-Launch"].ToString() is { Length: > 0 and <= 128 } launch
                     ? new(launch, body.QuestionNumber.Value) : null);
@@ -353,7 +361,7 @@ public sealed class InternalController : AgentResponseController
         if ((body.Idle == true || rec.Agent == AgentKind.Cursor) && rec.Mode == SessionMode.Interactive &&
             !string.IsNullOrWhiteSpace(body.Message))
             foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
-                await relay.CompleteAsync(rec, body.Message, ct);
+                await relay.CompleteAsync(rec, message, ct);
         return NoContent();
     }
 
@@ -689,7 +697,7 @@ public sealed class InternalController : AgentResponseController
         return file is null ? Content("", "application/x-ndjson") : File(file, "application/x-ndjson");
     }
 
-    public record PermissionBody(string Tool, string? Input, string? Kind = null, string? Server = null, string? Nonce = null);
+    public record PermissionBody(string Tool, string? Input, string? Kind = null, string? Server = null, string? Nonce = null, string? InputHash = null);
     public record AgentPolicyBody(string Tool, JsonElement Input);
 
     /// <summary>
@@ -739,8 +747,12 @@ public sealed class InternalController : AgentResponseController
             SessionId = id, Owner = rec.Owner,
             Tool = tool,
             McpServer = resourceServer,
+            InputHash = body.InputHash is { Length: 64 } hash ? hash : null,
+            Launch = Uid("X-Agent-Launch"),
             Summary = accountEmail ? "Sends the signed-in account's email address" : PermissionRequestDescriptor.ForTool(body.Tool)
         };
+        // A person allowed exactly this call a moment ago, and its question was closed so that it is made again.
+        if (!accountEmail && await _permissions.TakeRepeatAsync(req, rec.Mode, ct)) return Ok(new { decision = "allow" });
         // The hook repeats a request whose answer it lost. The first one may have been filed all the
         // same; a second row would be asked twice, and one of the two would answer nothing.
         if (!await _permissions.CreateAsync(req, ct)) return Ok(new { id = req.Id });
@@ -770,18 +782,35 @@ public sealed class InternalController : AgentResponseController
     }
 
     /// <summary>
+    /// The hook is about to close the question this request belongs to, so that the call is made again. Answers
+    /// whether the person's "allow" will count for that call; if not, the question stays with the person.
+    /// </summary>
+    [HttpPost("permission/{reqId}/repeat")]
+    public async Task<IActionResult> OfferRepeat(string id, string reqId, CancellationToken ct)
+    {
+        var rec = await AuthAsync(id, ct);
+        if (rec is null) return Unauthorized();
+        return Ok(new { repeat = await _permissions.OfferRepeatAsync(reqId, rec, Uid("X-Agent-Launch"), ct) });
+    }
+
+    /// <summary>
     /// The hook gave up waiting: mark the request expired and defuse the chat prompt.
     /// Returns the final decision — if a click won the race against this expire, the
     /// hook gets that decision back and can still honor it.
     /// </summary>
     [HttpPost("permission/{reqId}/expire")]
-    public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct)
+    public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct,
+        [FromQuery] bool answeredInSession = false, [FromQuery] bool interrupted = false)
     {
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct);
+        var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct, by: answeredInSession ? "session" : interrupted ? "interrupted" : null);
         if (resolved is null)
+        {
+            // Decided already. If it was kept for a repeated call, that call will not come from this hook any more.
+            await _permissions.VoidRepeatsAsync(id, ct, reqId);
             return Ok(new { decision = await DecisionForAgentAsync(rec, reqId, ct) ?? "expired" });
+        }
         if (resolved.Platform is { } platform)
             foreach (var e in _promptEditors.Where(e => e.Platform == platform))
                 await e.MarkExpiredAsync(resolved, ct);

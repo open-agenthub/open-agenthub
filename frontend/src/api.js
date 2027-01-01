@@ -383,6 +383,9 @@ export const api = {
   // Hybrid skill search (FTS + optional vector similarity on the server).
   searchSkills: (q, projectId) => req('GET', `/skills/search?q=${encodeURIComponent(q)}`
     + (projectId != null ? `&projectId=${encodeURIComponent(projectId)}` : '')),
+  // Looking around: every readable library, and one page of skills ({ library, q, session, saved, sort, offset, limit }).
+  skillLibraries: () => req('GET', '/skills/libraries'),
+  browseSkills: (query = {}) => req('GET', `/skills/browse?${new URLSearchParams(Object.entries(query).filter(([, value]) => value || value === 0))}`),
   skillVersions: (id) => req('GET', `/skills/${encodeURIComponent(id)}/versions`),
   skillVersion: (id, version) => req('GET', `/skills/${encodeURIComponent(id)}/versions/${version}`),
   restoreSkillVersion: (id, version) => req('POST', `/skills/${encodeURIComponent(id)}/restore`, { version }),

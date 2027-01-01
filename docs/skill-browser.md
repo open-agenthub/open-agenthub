@@ -29,3 +29,23 @@ Settings → Skills was a list with a form. It did not say what the system alrea
   a person may read comes from shares, groups and the license, and a second copy of that rule in a query could drift.
 - **Search returns its 50 best hits**, not pages: past those, a ranking says little.
 - **`searchByMeaning` says configured, not working.** A provider that fails leaves the search by words, as before.
+
+## The page
+
+`/skills` in the sidebar, with one line in the Files pane of a session that leads to the skills of that session.
+
+- **A page, not a part of the files browser.** Both were built as pictures first. *Rejected: a tab in the Files pane*: it
+  exists only inside a session, so somebody would have to open any session to see what all of them know; beside the chat it
+  has half the room; and it put the skills of every project under the files of one session.
+- **All libraries first.** People do not know where something was learned. Each row names its library, and one library is a
+  filter.
+- **Names read as words, with the real name on the same row.** The real name is what the agent and the settings use.
+- **The search field promises what the hub can do.** "Describe what you need" only with search by meaning, otherwise "Search
+  for words".
+- **Text of a skill is foreign text.** It goes through the renderer of the transcripts, which escapes first; files that are
+  not Markdown are shown as plain text.
+- **The comparison is made in the browser**, from two versions the person may read anyway. Past four million pairs of lines
+  the middle counts as replaced, and 1000 rows are drawn at a time: the largest skill would be tens of thousands.
+- **Adding, editing, sharing and deleting stay in Settings → Skills** for now; the page leads there, and for
+  an open skill right to its form. Restoring a version is
+  here, because here one sees what it would change.

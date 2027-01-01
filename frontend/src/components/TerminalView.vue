@@ -174,7 +174,8 @@ const workspaceActivity = computed(() => {
   // saying its turn waits in a permission dialog. A question, a CLI menu or a waiting turn the
   // runtime did not label is an answer the person owes.
   if (pendingPermissions.value.length || (agentActivity.value.state === 'waiting' && agentActivity.value.reason === 'approval'))
-    return { state: 'waiting', reason: 'approval' }
+    // With a request at the hub there is somebody to answer it, whatever the runtime said before.
+    return { state: 'waiting', reason: 'approval', hubAway: !pendingPermissions.value.length && Boolean(agentActivity.value.hubAway) }
   // Not the session's questionPending (#343): the hub sets it for the chat relays whenever a turn
   // ends — Claude Code's idle notification a minute after every answer, the Codex, Cursor and
   // OpenCode turn hooks at once — so it said "Waiting for your answer" at nearly every idle prompt.

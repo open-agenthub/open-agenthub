@@ -117,7 +117,7 @@ describe('continuing an autonomous session interactively', () => {
     expect(mountTerminal(finished({ agent: 'Codex' })).find('[data-convert-hint]').text()).toContain('keeps the conversation')
     expect(mountTerminal(finished({ agent: 'OpenCode' })).find('[data-convert-hint]').text()).toContain('keeps the conversation')
     expect(mountTerminal(finished({ agent: 'Cursor' })).find('[data-convert-hint]').text()).toContain('new conversation in the same workspace')
-    expect(mountTerminal(finished({ agent: 'OpenClaw' })).find('[data-convert-hint]').text()).toContain('new conversation in the same workspace')
+    expect(mountTerminal(finished({ agent: 'OpenClaw' })).find('[data-convert-hint]').text()).toContain('keeps the conversation')
   })
 
   it('shows a refusal inline instead of a popup and stays on the card', async () => {

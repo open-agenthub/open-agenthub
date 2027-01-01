@@ -256,8 +256,8 @@ register('session_delete', {
 
 register('session_convert', {
   description: 'Continue a finished or paused Autonomous descendant session as an Interactive one, so '
-    + 'a person can take its conversation on (hand them its id). Claude and Codex keep the conversation; '
-    + 'Cursor and OpenClaw start a new one in the same workspace. Resumes right away unless resume is '
+    + 'a person can take its conversation on (hand them its id). Claude, Codex, OpenCode and OpenClaw keep the conversation. '
+    + 'Cursor starts a new one in the same workspace. Resumes right away unless resume is '
     + 'false. Fails with sessions_backend_http_409 while the session is running or is not Autonomous.',
   inputSchema: z.object({
     sessionId: z.string().min(1).max(128),

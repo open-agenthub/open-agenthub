@@ -448,7 +448,7 @@ public sealed class SlackSocketModeService : BackgroundService
         }
 
         // Notification preferences govern updates to the channel, not the sender's identity.
-        var resolved = await _permissions.ResolveAsync(reqId, decision, request.SessionId, ct, request.Owner);
+        var resolved = await _permissions.ResolveAsync(reqId, decision, request.SessionId, ct, request.Owner, "slack");
         if (_targets is not null && await _targets.ForThreadAsync(request.Owner,
             await _threads.GetBySessionAsync(request.SessionId, ct), ct) != (channel ?? request.Channel)) return;
         if (resolved is null)

@@ -114,8 +114,6 @@ public sealed class AgentControls(AgentControlPolicy policy, AgentControlStore s
                         return Refuse("Only a paused or failed session can resume. Check its current state.");
                     if (!resume && target.Status != SessionStatus.Running)
                         return Refuse("Only a running session can pause. Check its current state.");
-                    if (resume && target.Agent == AgentKind.OpenClaw)
-                        return Refuse("OpenClaw needs an updated runtime to reopen its chat. Ask the owner to check it in AgentHub.");
                     if (!resume && target.Mode == SessionMode.Autonomous && !request.Interrupt)
                         return Refuse("An autonomous task requires interrupt=true to pause. Only its owner can resume it in AgentHub.");
                     if (resume && target.Mode == SessionMode.Autonomous && !await runtime.CanRetryFirstAsync(target, expected, ct))
